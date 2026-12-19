@@ -9,7 +9,7 @@ import type { MailpitMessageSchema } from './tidy-inbox.mts';
 
 type MailpitMessage = typeof MailpitMessageSchema.Type;
 const mailpit = 'https://mailpit.invalid';
-const message = (id: string, subject = 'Order OBJ-2026-0001', address = 'customer@demo.ontos'): MailpitMessage => ({
+const message = (id: string, subject = 'Order OBJ-2026-0001', address = 'zakaznik@firma.cz'): MailpitMessage => ({
   Created: '2026-10-27T12:00:00Z',
   ID: id,
   Subject: subject,
@@ -17,12 +17,14 @@ const message = (id: string, subject = 'Order OBJ-2026-0001', address = 'custome
 });
 
 it('selects only removed AKROS orders and test recipients', () => {
+  const reminderSubject = 'Payment reminder';
   const messages = [
     message('removed'),
     message('kept', 'Order OBJ-2026-0002'),
-    message('test', 'Payment reminder', 'qa@example.invalid'),
-    message('audit', 'Agenda notification', 'audit@demo.ontos'),
-    message('other', 'Payment reminder'),
+    message('test', reminderSubject, 'qa@example.invalid'),
+    message('audit', 'Agenda notification', 'qa@akros-e2e.test'),
+    message('other', reminderSubject),
+    message('real', reminderSubject, 'martin.testa@firma.cz'),
   ];
   expect(messagesToDelete(messages, new Set(['OBJ-2026-0001'])).map((item) => item.ID)).toEqual([
     'removed',

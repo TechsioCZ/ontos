@@ -68,9 +68,14 @@ export const localizeHref = (href: string, locale: string | undefined): string =
     : `/${locale}${localizePath(href, locale)}`;
 };
 
-/** The same page (internal Czech route path, from `stripLocale`) in another market, in that market's own words. */
-export const sameRouteIn = (storePath: string, locale: string): string =>
-  localizeHref(storePath, locale);
+/**
+ * The same page (internal Czech route path, from `stripLocale`) with the same query (search text, filters, sort,
+ * pagination) in another market, in that market's own words. Query parameter names are not translated.
+ */
+export const sameRouteIn = (storePath: string, query: string, locale: string): string => {
+  const search = new URLSearchParams(query).toString();
+  return localizeHref(search === "" ? storePath : `${storePath}?${search}`, locale);
+};
 
 const SAME_SITE_BASE = "https://storefront.invalid";
 

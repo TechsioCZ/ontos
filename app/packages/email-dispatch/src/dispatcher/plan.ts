@@ -12,6 +12,7 @@ import {
   AGENDA_OPTIONAL_EMAIL_CATEGORIES,
   AKROS_LEGAL_ENTITY_ID,
 } from './contract.ts';
+import type { OrderEmailLanguage } from './order-email-copy.ts';
 import type { AkrosOrderEmailEvent } from './templates.ts';
 import {
   agendaNotificationEmail,
@@ -82,6 +83,8 @@ export const planAkrosOrderEmails = (
   order: AkrosOrderInput,
   options: {
     readonly enabledSince: string;
+    /** The order's Market language (`orderEmailLanguage`): every e-mail of the order is written in it. */
+    readonly language: OrderEmailLanguage;
     readonly legalEntityId: string;
     readonly storefrontName: 'AKROS' | 'ŠroubShop';
     readonly storefrontUrl: string;
@@ -98,6 +101,7 @@ export const planAkrosOrderEmails = (
   }
   return orderEmailEvents(order).map((e) => {
     const rendered = akrosOrderEmail(order, e.event, {
+      language: options.language,
       reason: e.reason,
       storefrontName: options.storefrontName,
       storefrontUrl: options.storefrontUrl,

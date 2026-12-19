@@ -3,13 +3,14 @@ import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { EffectLogger } from 'drizzle-orm/effect-core';
 import { DefaultServices, make } from 'drizzle-orm/effect-postgres';
-import { Deferred, Effect, Fiber, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { RecordsViewSchema } from '../../shared/apis/records.ts';
+import { DemoOrderExportRequestSchema } from '../../shared/apis/demo-order-export.ts';
 import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRelations, orders } from '../../src/database/schema.ts';
-import { orderPage } from '../../src/services/merchandise-queries.ts';
+import { orderExportPage, orderPage } from '../../src/services/merchandise-queries.ts';
 import { whereScope } from '../../src/services/merchandise-store.ts';
 import type { MerchandiseFixture } from './support/merchandise-database.ts';
 import { at, decodeState, withMerchandise } from './support/merchandise-database.ts';
@@ -196,4 +197,143 @@ it.live('a concurrent committed insertion cannot split the order count from its 
 );
 it.live('a concurrent committed removal cannot split the order count from its page snapshot', () =>
   concurrentOrderChange('remove'),
+);
+
+interface ExportOrderFields {
+  erpImport?: unknown;
+  status?: OrderStatus;
+  updatedAt?: DateTime.Utc;
+}
+const exportDocument = (
+  id: string,
+  number: string,
+  createdAt: string,
+  { updatedAt, ...fields }: ExportOrderFields = {},
+) => ({
+  ...document(id, number),
+  ...fields,
+  createdAt,
+  updatedAt: updatedAt === undefined ? createdAt : DateTime.formatIso(updatedAt),
+});
+const exportBaseline = decodeState({
+  movements: [],
+  orders: [
+    exportDocument('a-pending', 'OBJ-2026-0101', '2026-10-18T08:00:00.000Z'),
+    exportDocument('b-rejected', 'OBJ-2026-0102', '2026-10-18T09:00:00.000Z', {
+      erpImport: { _tag: 'Rejected', reason: 'Chybí IČO', rejectedSince: at },
+    }),
+    exportDocument('c-imported', 'OBJ-2026-0103', '2026-10-18T10:00:00.000Z', {
+      erpImport: { _tag: 'Imported', documentNumber: 'OPP-1/2026', reportedAt: at },
+      status: 'SHIPPED',
+    }),
+    exportDocument('d-cancelled', 'OBJ-2026-0104', '2026-10-18T11:00:00.000Z', { status: 'CANCELLED' }),
+    exportDocument('e-changed', 'OBJ-2026-0105', '2026-10-18T12:00:00.000Z', {
+      status: 'CONFIRMED',
+      updatedAt: DateTime.makeUnsafe('2026-10-20T08:00:00.000Z'),
+    }),
+  ],
+  products: [],
+});
+const exportSummary = (
+  db: Parameters<typeof orderExportPage>[0],
+  scope: MerchandiseFixture['scope'],
+  input: Partial<typeof DemoOrderExportRequestSchema.Encoded>,
+) =>
+  orderExportPage(
+    db,
+    scope,
+    Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ limit: 100, offset: 0, ...input }),
+  ).pipe(Effect.map((page) => ({ ids: page.orders.map(({ id }) => id), total: page.total })));
+const insertExportOrder = (fixture: MerchandiseFixture, added: ReturnType<typeof exportDocument>) =>
+  Effect.gen(function* insertLaterOrder() {
+    yield* fixture.db.insert(orders).values({
+      ...fixture.scope,
+      channel: added.channel,
+      createdAt: new Date(added.createdAt),
+      document: added,
+      id: added.id,
+      number: added.number,
+      partyId: added.partyId,
+      removed: false,
+      searchText: added.number.toLowerCase(),
+      status: added.status,
+      totalMinor: added.totalMinor,
+      updatedAt: new Date(added.updatedAt),
+    });
+  });
+
+it.live('the integrator export filters by ERP report, status and change time, alone and combined', () =>
+  withMerchandise(exportBaseline, (fixture) =>
+    Effect.gen(function* exportFilters() {
+      const all = ['a-pending', 'b-rejected', 'c-imported', 'd-cancelled', 'e-changed'];
+      expect(yield* exportSummary(fixture.db, fixture.scope, {})).toEqual({ ids: all, total: 5 });
+      expect(yield* exportSummary(fixture.db, fixture.scope, { erpImport: 'pending' })).toEqual({
+        ids: ['a-pending', 'b-rejected', 'e-changed'],
+        total: 3,
+      });
+      expect(yield* exportSummary(fixture.db, fixture.scope, { erpImport: 'rejected' })).toEqual({
+        ids: ['b-rejected'],
+        total: 1,
+      });
+      expect(yield* exportSummary(fixture.db, fixture.scope, { erpImport: 'imported' })).toEqual({
+        ids: ['c-imported'],
+        total: 1,
+      });
+      expect(yield* exportSummary(fixture.db, fixture.scope, { erpImport: 'none' })).toEqual({
+        ids: ['a-pending', 'd-cancelled', 'e-changed'],
+        total: 3,
+      });
+      expect(yield* exportSummary(fixture.db, fixture.scope, { excludeStatus: 'CANCELLED' })).toEqual({
+        ids: ['a-pending', 'b-rejected', 'c-imported', 'e-changed'],
+        total: 4,
+      });
+      expect(yield* exportSummary(fixture.db, fixture.scope, { status: ['SHIPPED'] })).toEqual({
+        ids: ['c-imported'],
+        total: 1,
+      });
+      expect(
+        yield* exportSummary(fixture.db, fixture.scope, { excludeStatus: 'CANCELLED', status: ['CANCELLED'] }),
+      ).toEqual({ ids: [], total: 0 });
+      expect(yield* exportSummary(fixture.db, fixture.scope, { updatedSince: '2026-10-19T00:00:00.000Z' })).toEqual({
+        ids: ['e-changed'],
+        total: 1,
+      });
+      expect(
+        yield* exportSummary(fixture.db, fixture.scope, {
+          erpImport: 'pending',
+          excludeStatus: 'CANCELLED',
+          status: ['NEW', 'CONFIRMED'],
+        }),
+      ).toEqual({
+        ids: ['a-pending', 'b-rejected', 'e-changed'],
+        total: 3,
+      });
+      expect(
+        yield* exportSummary(fixture.db, fixture.scope, {
+          erpImport: 'pending',
+          updatedSince: '2026-10-19T00:00:00.000Z',
+        }),
+      ).toEqual({
+        ids: ['e-changed'],
+        total: 1,
+      });
+    }),
+  ),
+);
+
+it.live('an export page read while an order is added neither skips nor repeats an order', () =>
+  withMerchandise(exportBaseline, (fixture) =>
+    Effect.gen(function* stableExportPages() {
+      const first = yield* exportSummary(fixture.db, fixture.scope, { limit: 2, offset: 0 });
+      expect(first).toEqual({ ids: ['a-pending', 'b-rejected'], total: 5 });
+      yield* insertExportOrder(
+        fixture,
+        exportDocument('f-added', 'OBJ-2026-0106', '2026-10-19T09:00:00.000Z', { status: 'NEW' }),
+      );
+      const second = yield* exportSummary(fixture.db, fixture.scope, { limit: 2, offset: 2 });
+      expect(second).toEqual({ ids: ['c-imported', 'd-cancelled'], total: 6 });
+      const third = yield* exportSummary(fixture.db, fixture.scope, { limit: 2, offset: 4 });
+      expect(third).toEqual({ ids: ['e-changed', 'f-added'], total: 6 });
+    }),
+  ),
 );

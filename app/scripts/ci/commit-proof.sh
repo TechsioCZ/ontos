@@ -19,8 +19,12 @@
 #        because the next planner would compare with the last green push and re-test the unfixed part.
 #   Every failed lookup is no proof: the gates run, and this step never fails the job.
 #   require-full   Before stage delivery: require a successful candidate dispatch of the canonical workspace gates
-#                  workflow on GITHUB_SHA and its full plan record. A full plan proves the whole commit regardless
-#                  of the base, so no previous push is consulted. Without proof, fail the delivery job.
+#                  workflow on RELEASE_SHA and its full plan record. A full plan proves the whole commit regardless
+#                  of the base, so no previous push is consulted. While the newest candidate run of the commit is
+#                  still queued or running, wait for its verdict (PROOF_WAIT_SECONDS, default 2700, polling every
+#                  PROOF_POLL_SECONDS, default 20), then judge by the same rules. Without proof, fail the delivery
+#                  job. With proof, print run_id=<the proving run> to GITHUB_OUTPUT: the delivery takes that run's
+#                  STABLE unit builds.
 #
 # Only jobs of a run can upload artifacts into it, and the run is found by workflow id, event, branch, commit and
 # conclusion, so the record was written by the workflow file at this very commit.
@@ -145,20 +149,31 @@ full_proof_missing() {
 }
 
 require_full_proof() {
-  local repository="${GITHUB_REPOSITORY:-}" head="${GITHUB_SHA:-}"
+  local repository="${GITHUB_REPOSITORY:-}" head="${RELEASE_SHA:-}"
+  local wait_seconds="${PROOF_WAIT_SECONDS:-2700}" poll_seconds="${PROOF_POLL_SECONDS:-20}"
   [[ -n "$repository" && "$head" =~ ^[0-9a-f]{40}$ && "$head" != "$(printf '0%.0s' {1..40})" ]] ||
     full_proof_missing 'The delivery repository or commit is missing or invalid.'
+  [[ "$wait_seconds" =~ ^[0-9]+$ && "$poll_seconds" =~ ^[1-9][0-9]*$ ]] ||
+    full_proof_missing 'PROOF_WAIT_SECONDS and PROOF_POLL_SECONDS must be whole seconds.'
 
   # Look up the non-delivery workflow by its canonical file, not this stage run's workflow or a display name.
-  local workflow workflow_id candidates run_id url status conclusion record
+  local workflow workflow_id candidates run_id url status conclusion record deadline
   workflow="$(gh api "repos/$repository/actions/workflows/$GATES_WORKFLOW")" ||
     full_proof_missing 'The workspace gates workflow is unreadable.'
   workflow_id="$(jq -ers --arg path ".github/workflows/$GATES_WORKFLOW" 'select(length == 1)
     | .[0] | select(.path == $path) | .id | select(type == "number" and . > 0 and floor == .)' <<<"$workflow")" ||
     full_proof_missing 'The workspace gates workflow is unrecognized.'
-  candidates="$(candidate_runs "$repository" "$workflow_id" "$head" all)" ||
-    full_proof_missing "The candidate runs of $head are unreadable."
-  [[ -n "$candidates" ]] || full_proof_missing "No successful workspace gates candidate dispatch ran on $head."
+  # The newest candidate run still working gets its verdict before the rules below judge the list.
+  deadline=$((SECONDS + wait_seconds))
+  while :; do
+    candidates="$(candidate_runs "$repository" "$workflow_id" "$head" all)" ||
+      full_proof_missing "The candidate runs of $head are unreadable."
+    [[ -n "$candidates" ]] || full_proof_missing "No successful workspace gates candidate dispatch ran on $head."
+    IFS=$'\t' read -r run_id url status conclusion <<<"${candidates%%$'\n'*}"
+    if [[ "$status" == completed ]] || ((SECONDS >= deadline)); then break; fi
+    echo "Run $url is $status on $head; waiting for its verdict ($((deadline - SECONDS)) s left)."
+    sleep "$poll_seconds"
+  done
 
   # A full success supersedes earlier failures, but cannot hide a newer failed, cancelled or unfinished run.
   # A later narrowed success does not supersede an intervening failure either. The workspace-gates job verifies
@@ -173,6 +188,7 @@ require_full_proof() {
       and (."base-ref" | type == "string") and (.base | strings | . == "" or test("^[0-9a-f]{40}$")))' \
       <<<"$record" >/dev/null 2>&1; then
       echo "Run $url passed full workspace gates on $head."
+      if [[ -n "${GITHUB_OUTPUT:-}" ]]; then printf 'run_id=%s\n' "$run_id" >>"$GITHUB_OUTPUT"; fi
       return 0
     fi
     echo "$url has no valid full plan record for $head; it does not count." >&2

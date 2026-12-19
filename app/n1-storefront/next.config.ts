@@ -1,9 +1,27 @@
 import path from "node:path";
 import type { NextConfig } from "next";
 
+// The one declared source of the deployed revision is ONTOS_SOURCE_REVISION, which scripts/zerops/build-storefront.sh
+// sets to the release commit for every artifact (the DEV deploy and the STABLE deploy both run it). `next build` has no
+// other source and fails without it; `next dev` and the tests do not produce an artifact, so they carry their mode.
+const sourceRevision = (() => {
+  if (process.env.NODE_ENV !== "production") {
+    return process.env.NODE_ENV ?? "development";
+  }
+  const revision = process.env.ONTOS_SOURCE_REVISION;
+  if (!revision || !/^[a-f0-9]{40}$/u.test(revision)) {
+    throw new Error(
+      "ONTOS_SOURCE_REVISION must be the 40-character release commit for a production build",
+    );
+  }
+  return revision;
+})();
+
 const config: NextConfig = {
   agentRules: false,
-  env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
+  env: {
+    ONTOS_SOURCE_REVISION: sourceRevision,
+  },
   experimental: {
     dynamicOnHover: true,
     staleTimes: { dynamic: 30, static: 30 },

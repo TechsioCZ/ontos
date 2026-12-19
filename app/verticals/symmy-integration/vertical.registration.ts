@@ -19,6 +19,7 @@ export const symmyIntegrationRegistration = defineVerticalRuntimeRegistration({
       'symmy-source-organization-facts': () => import('./src/api/symmy-source-organization-facts-client.ts'),
       'symmy-sync-admission': () => import('./src/api/symmy-sync-admission-client.ts'),
       'symmy-sync-admission-detail': () => import('./src/api/symmy-sync-admission-detail-client.ts'),
+      'symmy-variant-sales-terms': () => import('./src/api/symmy-variant-sales-terms-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {

@@ -30,7 +30,7 @@ A green website or legacy catalog relay alone is not proof. No accounts, binding
 ## DEV delivery
 
 `zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.
-The branch allows updates while retaining deletion/non-fast-forward protection. Preserved STABLE has no push-triggered delivery: `zerops-stage.yml` is dispatch-only and disabled in GitHub; legacy entrypoints are disabled or guarded.
+The branch allows updates while retaining deletion/non-fast-forward protection. Preserved STABLE has no push-triggered delivery: `zerops-stage.yml` is dispatch-only and disabled in GitHub; legacy entrypoints are disabled or guarded. `release.sh <candidate/branch | SHA on demo/sales-crm>` releases one CI-proven commit: it waits for (or dispatches) the full candidate proof, fast-forwards the trunk only when the proven commit is ahead of it, enables the workflow, dispatches it with `sha`, waits, prints the failed jobs and steps, and disables the workflow again.
 These deployment checks prove release identity and availability, not authenticated account rights or external integration journeys.
 
 ## Existing DEV release machinery

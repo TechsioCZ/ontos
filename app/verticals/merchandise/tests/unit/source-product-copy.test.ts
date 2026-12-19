@@ -185,6 +185,19 @@ it.effect('does not create a new product or stock movement without an accepted p
   }),
 );
 
+it.effect('takes an existing source row off sale when the ERP price is not sellable, and back on with a price', () =>
+  Effect.gen(function* unsellablePrice() {
+    const created = yield* apply(empty, source, 'priced');
+    expect(created.state.products[0]?.published).toBe(true);
+    const imprecise = { ...source, variants: [{ ...source.variants[0], priceNetMinor: null }] };
+    const offSale = yield* apply(created.state, imprecise, 'imprecise', changedTime);
+    expect(offSale.sourceUpsert?.outcome).toBe('UPDATED');
+    expect(offSale.state.products[0]?.published).toBe(false);
+    const repriced = yield* apply(offSale.state, source, 'repriced', newerTime);
+    expect(repriced.state.products[0]?.published).toBe(true);
+  }),
+);
+
 it.effect('treats either sign of a zero variant price as an unchanged source value', () =>
   Effect.gen(function* replayZeroPrice() {
     const zeroVariant = {
@@ -545,5 +558,35 @@ it.effect('an imported variant remembers even a zero-delta source change indepen
       'return',
     );
     expect(returned.state.movements.map(({ delta }) => delta)).toEqual([7, 7, -1, -1, 2, 2]);
+  }),
+);
+
+it.effect('the ERP description replaces the shop text when sent, an empty one clears it, a left-out one keeps it', () =>
+  Effect.gen(function* sourceDescription() {
+    const created = yield* apply(empty, { ...source, description: 'Původní popis z Abry' }, 'described');
+    expect(created.state.products[0]?.description).toBe('Původní popis z Abry');
+    const changed = yield* apply(
+      created.state,
+      { ...source, description: 'Nový popis z Abry', sourceUpdatedAt: '2026-11-21T10:00:00Z' },
+      'redescribed',
+      changedTime,
+    );
+    expect(changed.sourceUpsert?.outcome).toBe('UPDATED');
+    expect(changed.state.products[0]?.description).toBe('Nový popis z Abry');
+    const kept = yield* apply(
+      changed.state,
+      { ...source, sourceUpdatedAt: '2026-11-21T10:00:00Z' },
+      'kept',
+      changedTime,
+    );
+    expect(kept.state.products[0]?.description).toBe('Nový popis z Abry');
+    const cleared = yield* apply(
+      changed.state,
+      { ...source, description: '', sourceUpdatedAt: '2026-11-22T10:00:00Z' },
+      'cleared',
+      newerTime,
+    );
+    expect(cleared.sourceUpsert?.outcome).toBe('UPDATED');
+    expect(cleared.state.products[0]).not.toHaveProperty('description');
   }),
 );

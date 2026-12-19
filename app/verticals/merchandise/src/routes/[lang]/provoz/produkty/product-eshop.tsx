@@ -85,11 +85,13 @@ import {
 import type { CuttingDraft, VariantDetailDraft, VariantDraft } from './product-variants-form.ts';
 import {
   czkText,
+  orderModeOf,
   parseCzkText,
   parseQuantityText,
   priceTiersOf,
   tierDraftsOf,
   tierRowsInvalid,
+  variantOrderModeOf,
   variantTiersShown,
 } from './product-sales-terms-draft.ts';
 
@@ -144,9 +146,11 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   description: '',
   flags: { isAction: false, isNew: false, isRecommended: false, isSale: false },
   imageSrc: '',
-  minimumIsStep: false,
+  minimumFromErp: false,
   minimumQuantityText: '',
+  orderQuantityMode: 'LEGACY_PACKAGES',
   originalPriceText: '',
+  packageFromErp: false,
   packageQuantityText: '',
   parameters: [],
   sourceUnit: '',
@@ -199,12 +203,14 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
     isSale: variant.isSale === true,
   },
   imageSrc: variant.imageSrc ?? '',
-  minimumIsStep: variant.orderQuantityMode === 'MINIMUM_MULTIPLE',
+  minimumFromErp: variant.sourceOrderMultiple !== undefined,
   minimumQuantityText: optionalText(variant.minimumQuantity),
+  orderQuantityMode: orderModeOf(variant.orderQuantityMode),
   originalPriceText:
     variant.originalPriceMinor === undefined || variant.originalPriceMinor === 0
       ? ''
       : czkText(variant.originalPriceMinor),
+  packageFromErp: variant.sourcePackaging === true,
   packageQuantityText: optionalText(variant.packageQuantity),
   parameters: (variant.parameters ?? []).map((parameter, index) => ({ ...parameter, key: index })),
   sourceUnit: variant.sourceUnit ?? '',
@@ -741,6 +747,10 @@ const withVariantDetails = (kept: ProductVariant | EditableVariant, draft: Varia
   const minimum = parseQuantityText(draft.minimumQuantityText);
   if (minimum !== null) {
     variant.minimumQuantity = minimum;
+  }
+  const orderQuantityMode = variantOrderModeOf(draft, kept.orderQuantityMode);
+  if (orderQuantityMode !== undefined) {
+    variant.orderQuantityMode = orderQuantityMode;
   }
   const packageQuantity = parseQuantityText(draft.packageQuantityText);
   if (packageQuantity !== null) {

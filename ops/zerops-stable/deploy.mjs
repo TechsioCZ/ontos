@@ -224,7 +224,7 @@ export async function buildArtifacts({
     for (const [pkg, setup] of storefrontBuilds(config)) {
       run('bash', ['scripts/zerops/build-storefront.sh', pkg, setup], {
         cwd: app,
-        env: { ...process.env, RUNNER_TEMP: runner, GITHUB_SHA: commit, GITHUB_ENV: join(work, 'github-env') },
+        env: { ...process.env, RUNNER_TEMP: runner, RELEASE_SHA: commit, GITHUB_ENV: join(work, 'github-env') },
       });
     }
     // The builds wrote only ignored outputs: what they built is the tagged source.

@@ -1,7 +1,14 @@
 // Sales-terms drafts: Kč and quantity text parsing and the quantity tier rows the product and variant editors share.
 import { Schema } from 'effect';
+import type { ProductPatch } from '../../../../../shared/actions/apply-command.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import { moneyInputText } from '../../../../form-number.ts';
+import {
+  firstOrderableQuantity,
+  normalizeQuantity,
+  orderQuantityStep,
+} from '@app/merchandise-storefront-contracts/order-quantity';
+import type { OrderQuantityMode } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 /** Kč text to minor units; null for empty or invalid text. */
 export const parseCzkText = (text: string): number | null => {
@@ -149,4 +156,130 @@ export const nextTierKey = (tiers: readonly TierDraft[]): number => {
     next = Math.max(next, tier.key + 1);
   }
   return next;
+};
+
+/** Why a minimum whose order rule the ERP owns (`sourceOrderMultiple`) is shown but cannot be edited here. */
+export const erpOrderMultipleHelp =
+  'Určuje ERP (Abra, nedělitelné množství): objednat lze jen násobky tohoto množství. Změňte ho v ERP.';
+
+/** Why a pack the ERP owns (`sourcePackaging`) is shown but cannot be edited here. */
+export const erpPackageHelp = 'Velikost balení určuje ERP (Abra). Změňte ji v ERP.';
+
+/** The order mode a stored value means: only `MINIMUM_MULTIPLE` is a multiple; anything else is the legacy mode. */
+export const orderModeOf = (mode: string | undefined): OrderQuantityMode =>
+  mode === 'MINIMUM_MULTIPLE' ? 'MINIMUM_MULTIPLE' : 'LEGACY_PACKAGES';
+
+/** A product without variants whose order rule the ERP owns: its mode is shown, never edited (the ERP's multiple or pack). */
+export const orderModeLockedOf = (product: Pick<ProductRecord, 'sourceOrderMultiple' | 'sourcePackaging'>): boolean =>
+  product.sourceOrderMultiple !== undefined || product.sourcePackaging === true;
+
+/** The order rule fields of a variant draft: the ERP's fixed rule locks the mode, as it does for a product. */
+export interface VariantOrderRuleDraft {
+  readonly minimumFromErp?: boolean | undefined;
+  readonly orderQuantityMode?: OrderQuantityMode | undefined;
+  readonly packageFromErp?: boolean | undefined;
+}
+
+/** Whether a variant's mode is shown, never edited: the ERP's multiple or pack fixes it. */
+export const variantOrderModeLockedOf = (draft: VariantOrderRuleDraft): boolean =>
+  draft.minimumFromErp === true || draft.packageFromErp === true;
+
+/**
+ * The mode a variant saves: the staff choice, or the mode the row stores when the ERP fixes it (the server recomputes an
+ * ERP-fixed row, so a choice there would not be kept).
+ */
+export const variantOrderModeOf = (
+  draft: VariantOrderRuleDraft,
+  stored: OrderQuantityMode | undefined,
+): OrderQuantityMode | undefined => (variantOrderModeLockedOf(draft) ? stored : orderModeOf(draft.orderQuantityMode));
+
+const shownText = (value: number): string => normalizeQuantity(value).toString().replace('.', ',');
+
+/**
+ * The order rule as the shopper meets it, e.g. "Zákazník může objednat 10, 20, 30 … ks"; null without a minimum. Only the
+ * storefront's own rule ({@link orderQuantityStep}, {@link firstOrderableQuantity}) decides the numbers shown.
+ */
+export const orderRulePreview = (rule: {
+  readonly minimum: number | null;
+  readonly mode: OrderQuantityMode;
+  readonly packageQuantity: number | null;
+  readonly unit: string;
+}): string | null => {
+  if (rule.minimum === null) {
+    return null;
+  }
+  const quantity = {
+    minimumQuantity: rule.minimum,
+    orderQuantityMode: rule.mode,
+    packageQuantity: rule.packageQuantity ?? undefined,
+  };
+  const unit = rule.unit.trim() === '' ? '' : ` ${rule.unit.trim()}`;
+  const step = orderQuantityStep(quantity);
+  if (step === undefined) {
+    return `Zákazník může objednat od ${shownText(rule.minimum)}${unit} v libovolném množství.`;
+  }
+  const first = firstOrderableQuantity(quantity);
+  const shown = [0, 1, 2].map((index) => shownText(first + index * step));
+  return `Zákazník může objednat ${shown.join(', ')} …${unit}`;
+};
+
+/** The sales terms of one product as its draft holds them. */
+export interface SalesTermsDraft {
+  readonly minimumText: string;
+  readonly orderMode: OrderQuantityMode;
+  readonly originalText: string;
+  readonly packageText: string;
+  readonly sourceUnit: string;
+  readonly tiers: readonly TierDraft[];
+  /** The minimum `tiers` were written for: the rows follow a minimum changed since ({@link tiersAtMinimum}). */
+  readonly tiersMinimumText: string;
+}
+
+/** The product fields the sales terms read. */
+export type SalesTermsProduct = Pick<ProductRecord, 'sourceUnit' | 'unit' | 'variantRecords'>;
+
+export const hasRealVariants = (product: SalesTermsProduct): boolean => (product.variantRecords ?? []).length > 0;
+
+/** The tier rows the draft saves: its rows as they sell at its minimum. */
+export const shownTiersOf = (draft: SalesTermsDraft): readonly TierDraft[] =>
+  tiersAtMinimum(draft.tiers, parseQuantityText(draft.tiersMinimumText), parseQuantityText(draft.minimumText));
+
+/** Only the changed sales terms. A patch cannot delete a key: an emptied unit sends the product's unit, no price 0. */
+export const salesTermsPatchOf = (
+  draft: SalesTermsDraft,
+  confirmed: SalesTermsDraft,
+  product: SalesTermsProduct,
+): ProductPatch => {
+  const patch: { -readonly [Key in keyof ProductPatch]: ProductPatch[Key] } = {};
+  const sourceUnit = draft.sourceUnit.trim();
+  if (sourceUnit !== confirmed.sourceUnit.trim()) {
+    if (sourceUnit !== '') {
+      patch.sourceUnit = sourceUnit;
+    } else if (product.sourceUnit !== undefined) {
+      patch.sourceUnit = product.unit;
+    }
+  }
+  if (draft.originalText.trim() !== confirmed.originalText.trim()) {
+    patch.originalPriceMinor = parseCzkText(draft.originalText) ?? 0;
+  }
+  if (hasRealVariants(product)) {
+    return patch;
+  }
+  const minimum = parseQuantityText(draft.minimumText) ?? 1;
+  if (minimum !== parseQuantityText(confirmed.minimumText)) {
+    patch.minimumQuantity = minimum;
+  }
+  // An emptied package sends 0 (no package): the owner treats only a positive package as a step.
+  const packageQuantity = draft.packageText.trim() === '' ? 0 : parseQuantityText(draft.packageText);
+  if (packageQuantity !== null && packageQuantity !== (parseQuantityText(confirmed.packageText) ?? 0)) {
+    patch.packageQuantity = packageQuantity;
+  }
+  if (draft.orderMode !== confirmed.orderMode) {
+    patch.orderQuantityMode = draft.orderMode;
+  }
+  const tiers = priceTiersOf(shownTiersOf(draft));
+  if (!sameTiers(tiers, priceTiersOf(shownTiersOf(confirmed)))) {
+    patch.priceTiers = tiers;
+  }
+  return patch;
 };

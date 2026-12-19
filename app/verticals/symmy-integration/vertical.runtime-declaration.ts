@@ -33,6 +33,8 @@ import { SymmySyncAdmissionApi } from './shared/apis/symmy-sync-admission.ts';
 import { SymmySyncAdmissionDetailApi } from './shared/apis/symmy-sync-admission-detail.ts';
 import { symmySyncAdmissionDetailRead } from './src/api/symmy-sync-admission-detail.read.ts';
 import { symmySyncAdmissionRead } from './src/api/symmy-sync-admission.read.ts';
+import { SymmyVariantSalesTermsApi } from './shared/apis/symmy-variant-sales-terms.ts';
+import { symmyVariantSalesTermsRead } from './src/api/symmy-variant-sales-terms.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 import { executeSymmyJobWorker } from './src/workers/execute-symmy-job.worker.ts';
@@ -236,6 +238,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       'symmy-source-organization-facts': SymmySourceOrganizationFactsApi,
       'symmy-sync-admission': SymmySyncAdmissionApi,
       'symmy-sync-admission-detail': SymmySyncAdmissionDetailApi,
+      'symmy-variant-sales-terms': SymmyVariantSalesTermsApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -277,6 +280,11 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         apiKey: 'symmy-sync-admission',
         operationKey: 'symmySyncAdmission.execute',
         registration: symmySyncAdmissionRead,
+      },
+      {
+        apiKey: 'symmy-variant-sales-terms',
+        operationKey: 'symmyVariantSalesTerms.execute',
+        registration: symmyVariantSalesTermsRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -412,6 +420,7 @@ export const symmyIntegrationRuntimeDeclaration: VerticalRuntimeRegistrationInpu
     symmySourceOrganizationFactsRead,
     symmySyncAdmissionDetailRead,
     symmySyncAdmissionRead,
+    symmyVariantSalesTermsRead,
     // </generated-module-registration-reads>
   ],
 };

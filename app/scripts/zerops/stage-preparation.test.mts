@@ -28,10 +28,10 @@ for (const status of [0, 23]) {
       const fs = yield* FileSystem.FileSystem;
       const { steps } = Schema.decodeUnknownSync(Workflow)(parse(yield* fs.readFileString(workflow))).jobs.deliver;
       const start = steps.findIndex((step) => step.name === 'Start reading the delivery history');
-      const install = steps.findIndex((step) => step.name === 'Install the planner and identity tooling');
+      const install = steps.findIndex((step) => step.name === 'Install the planner, identity and login tooling');
       const finish = steps.findIndex((step) => step.name === 'Finish reading the delivery history');
       const plan = steps.findIndex((step) => step.name === 'Plan from the last verified run, never HEAD parent');
-      expect(start).toBeGreaterThan(steps.findIndex((step) => step.name.includes('Refuse a superseded')));
+      expect(start).toBeGreaterThan(steps.findIndex((step) => step.name === 'Require full CI proof for this commit'));
       expect(install).toBeGreaterThan(start);
       expect(finish).toBeGreaterThan(install);
       expect(plan).toBeGreaterThan(finish);

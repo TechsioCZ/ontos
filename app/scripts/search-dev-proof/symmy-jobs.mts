@@ -426,7 +426,7 @@ const symmyJobProof = ({ config, fallback, session, signed, word }: ProofRun) =>
           {
             identifier: { type: 'erpId', value: runWord },
             name: `Proof ${runWord}`,
-            variants: [{ sku: `${runWord}-1` }],
+            variants: [{ identifier: { type: 'variantId', value: `${runWord}-1` }, sku: `${runWord}-1` }],
           },
         ],
       }).pipe(orStepFailed('decode the products batch'));

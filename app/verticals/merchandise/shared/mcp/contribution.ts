@@ -1,6 +1,5 @@
 /** Catalog, stock and order tools offered to agents, without approval plumbing or demo maintenance. */
 import { OntosMcpHidden, defineOntosMcpContribution } from '@app/core-runtime';
-import { PRODUCT_DETAIL_PAGE_LIMIT } from '../apis/records.ts';
 
 export const merchandiseMcpContribution = defineOntosMcpContribution({
   actions: { 'bootstrap-playground-catalog': 'hidden' },
@@ -102,6 +101,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
       title: { cs: 'Změnit nabídku produktu v trhu', en: 'Change a product offer in a market' },
     },
     SetSymmyLink: 'hidden',
+    StartStorefrontPayment: 'hidden',
     UpsertSourceProduct: 'hidden',
     // Tax activation and staff run the resync; agents never resync VAT rates themselves.
     SyncTaxRates: 'hidden',
@@ -133,8 +133,8 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     'product-detail': OntosMcpHidden,
     records: {
       description: {
-        cs: `Produkty, sklad a objednávky. Bez view.summary nese produkt varianty a stránka má nejvýš ${PRODUCT_DETAIL_PAGE_LIMIT} produkty bez ohledu na view.limit; seznamy čtěte s view.summary: true, view.offset posouvejte o počet vrácených. view.markets: true vrátí trhy (režim, měna, kurz, počty výjimek); view.marketExceptions { marketId } výjimky produktů trhu; view.productId přidá productMarkets s nabídkou a cenou v trzích.`,
-        en: `Products, stock and orders. Without view.summary each product carries its variants and a page holds at most ${PRODUCT_DETAIL_PAGE_LIMIT} products regardless of view.limit; read lists with view.summary: true, advancing view.offset by the count returned. view.markets: true returns markets (mode, currency, rate, exceptions); view.marketExceptions { marketId } a market's product exceptions; view.productId adds productMarkets.`,
+        cs: `Produkty, sklad a objednávky. Bez view.summary nese produkt varianty; stránka obsahuje až view.limit produktů v rozpočtu variant (productsTruncatedByBudget: pokračujte od productsNextOffset). Seznamy: view.summary: true, view.offset posouvejte o počet vrácených. view.markets: true vrátí trhy; view.marketExceptions { marketId } výjimky trhu; view.productId přidá productMarkets.`,
+        en: `Products, stock and orders. Without view.summary each product carries its variants; a page holds up to view.limit products within a variant budget (productsTruncatedByBudget: continue from productsNextOffset). Lists: view.summary: true, advance view.offset by the count. view.markets: true returns markets; view.marketExceptions { marketId } market exceptions; view.productId adds productMarkets.`,
       },
       title: { cs: 'Přehled produktů, skladu a objednávek', en: 'Products, stock and orders overview' },
     },

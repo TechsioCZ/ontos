@@ -36,6 +36,7 @@ import {
   cartCollectionStorageKey,
 } from "@/features/cart/cart-collection";
 import type { CartCollection, DefaultCartNames } from "@/features/cart/cart-collection";
+import { onCustomerDataReset } from "@/features/cart/reset-customer-data";
 
 const selectCartAction = "select-cart";
 const clearCartAction = "clear-cart";
@@ -103,6 +104,7 @@ type CartProviderAction =
   | CartAction
   | { cart: CartState; item: CartSelection; quantity: number; type: "verified-add" }
   | { collection: CartCollection; type: "hydrate" }
+  | { collection: CartCollection; type: "reset-customer" }
   | { id: string; type: typeof selectCartAction }
   | { id: string; name: string; type: "add-cart" }
   | { id: string; type: "remove-cart" }
@@ -238,9 +240,21 @@ const applyVerifiedAddition = (
   };
 };
 
-const providerReducer = (
+/** Another person signs in or out: nothing of the previous carts stays, not even an undo of a removed line. */
+const resetCustomerCarts = (
   state: CartProviderState,
-  action: CartProviderAction,
+  collection: CartCollection,
+): CartProviderState => ({
+  ...state,
+  ...collection,
+  cart: getActiveCart(collection),
+  feedback: null,
+  removedItem: null,
+});
+
+const reduceCartAction = (
+  state: CartProviderState,
+  action: Exclude<CartProviderAction, { type: "reset-customer" }>,
 ): CartProviderState => {
   if (action.type === "verified-add") {
     return applyVerifiedAddition(state, action);
@@ -317,6 +331,11 @@ const providerReducer = (
 
   return { ...state, cart: cartReducer(state.cart, action) };
 };
+
+const providerReducer = (state: CartProviderState, action: CartProviderAction): CartProviderState =>
+  action.type === "reset-customer"
+    ? resetCustomerCarts(state, action.collection)
+    : reduceCartAction(state, action);
 
 const cartLineSchema = Schema.Struct({
   cut: Schema.optionalKey(CartCutRequestSchema),
@@ -500,6 +519,17 @@ const useCartContextValue = (
       });
     }
   }, [storage, cartKey, collectionKey, commission, defaultName]);
+
+  useEffect(
+    () =>
+      onCustomerDataReset(() =>
+        providerDispatch({
+          collection: createCartCollection(createEmptyCart(), { commission, default: defaultName }),
+          type: "reset-customer",
+        }),
+      ),
+    [commission, defaultName],
+  );
 
   useEffect(() => {
     const resolvedStorage = storage === undefined ? window.localStorage : storage;

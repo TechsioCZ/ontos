@@ -5854,6 +5854,73 @@
         }
       ]
     },
+    "storefront-catalog-reads.inventory-on-hand": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/inventory-on-hand",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "customerConfigurationId": "customer-config-1",
+              "variantIds": [
+                "33333333-3333-4333-8333-333333333333"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": [
+                {
+                  "positions": [
+                    {
+                      "locationName": "Sklad Praha",
+                      "quantity": "3"
+                    }
+                  ],
+                  "variantId": "33333333-3333-4333-8333-333333333333"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/inventory-on-hand",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "customerConfigurationId": "customer-config-1",
+              "variantIds": [
+                "33333333-3333-4333-8333-333333333333"
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "storefront-inquiries.submit": {
       "availability": "PUBLISHED",
       "exchanges": [

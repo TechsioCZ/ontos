@@ -10,8 +10,8 @@ import { MUTATION_MARKER } from '../zerops/delivery-plan.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 // Hotfix delivery (6c6620eafb, 5b13f3af9b, 0fcf2ae30d): the stage delivery installs no browsers and runs no warm-up,
-// MCP OAuth or N1 checkout proof; it checks that every public origin answers. Every built run delivers, superseded or
-// not, and skips only when stage already runs a newer commit. The tests of the removed browser setup, proof steps and
+// MCP OAuth or N1 checkout proof; it checks that every public origin answers. Every release delivers its commit, also
+// after newer trunk pushes, and skips only when stage already runs a newer commit. The tests of the removed browser setup, proof steps and
 // stale-head refusal went with them; stage-proofs.sh itself stays, and its own contract below still holds.
 const PROOFS_SCRIPT = path.resolve(import.meta.dirname, '../zerops/stage-proofs.sh');
 const OAUTH_SIGNAL = 'oauth-started';
@@ -21,7 +21,6 @@ const PACKAGED_BUILD_FLAG = '--expect-build-id=-packaged-build';
 const ORIGINS_CHECK = 'Check that the stage origins answer';
 const DELIVER_STAGE = './.github/actions/deliver-stage';
 const SKIP_NEWER = 'Skip when stage already runs a newer commit';
-const SUPERSEDED = 'End here when a newer push superseded this run';
 const Step = Schema.Struct({
   'continue-on-error': Schema.optionalKey(Schema.Boolean),
   env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -34,7 +33,7 @@ const Step = Schema.Struct({
   'working-directory': Schema.optionalKey(Schema.String),
 });
 const Job = Schema.Struct({ steps: Schema.Array(Step), 'timeout-minutes': Schema.Number });
-const Workflow = Schema.Struct({ jobs: Schema.Struct({ deliver: Job, deliver_app: Job }) });
+const Workflow = Schema.Struct({ jobs: Schema.Struct({ deliver: Job }) });
 const Action = Schema.Struct({ runs: Schema.Struct({ steps: Schema.Array(Step) }) });
 const repository = path.resolve(import.meta.dirname, '../../..');
 const readWorkflow = Effect.gen(function* readVerificationWorkflow() {
@@ -42,7 +41,7 @@ const readWorkflow = Effect.gen(function* readVerificationWorkflow() {
   const source = yield* fs.readFileString(path.join(repository, '.github/workflows/zerops-stage.yml'));
   return yield* Schema.decodeUnknownEffect(Workflow)(parse(source));
 });
-/** The delivery deliver_app runs (.github/actions/deliver-stage): pushes, waits, then the origin check. */
+/** The delivery the release job runs (.github/actions/deliver-stage): pushes, waits, then the origin check. */
 const readDelivery = Effect.gen(function* readDeliveryAction() {
   const fs = yield* FileSystem.FileSystem;
   const source = yield* fs.readFileString(path.join(repository, '.github/actions/deliver-stage/action.yml'));
@@ -60,22 +59,20 @@ it.effect('installs no verification browser and runs no proof in the stage deliv
 it.effect('checks every origin after every wait, unconditionally, in the one delivering job', () =>
   Effect.gen(function* originsAfterWaits() {
     const { jobs } = yield* readWorkflow;
-    expect(jobs.deliver['timeout-minutes']).toBe(95);
-    expect(jobs.deliver_app['timeout-minutes']).toBe(95);
-    // Only deliver_app delivers; the planning job never mutates stage.
-    expect(jobs.deliver.steps.some((step) => step.uses === DELIVER_STAGE)).toBe(false);
-    expect(jobs.deliver.steps.some((step) => step.name === MUTATION_MARKER)).toBe(false);
-    expect(jobs.deliver_app.steps.some((step) => step.uses === DELIVER_STAGE)).toBe(true);
+    // Up to 45 minutes for a proof still running (commit-proof.sh), then the delivery's own 95.
+    expect(jobs.deliver['timeout-minutes']).toBe(110);
+    expect(jobs.deliver.steps.filter((step) => step.uses === DELIVER_STAGE)).toHaveLength(1);
+    expect(jobs.deliver.steps.filter((step) => step.name === MUTATION_MARKER)).toHaveLength(1);
     const steps = yield* readDelivery;
     const index = (name: string) => steps.findIndex((step) => step.name === name);
     const waitApp = index('Wait for the app deployment');
     const waitStorefronts = index('Wait for the storefront deployments');
     expect(steps[waitApp]?.run).toBe('bash app/scripts/zerops/stage-push.sh wait app');
     expect(steps[waitApp]?.['continue-on-error']).toBeUndefined();
-    const superseded = index(SUPERSEDED);
-    expect(superseded).toBeGreaterThan(Math.max(waitApp, waitStorefronts));
+    // A newer trunk push no longer ends a release early: every release checks the origins.
+    expect(steps.some((step) => (step.run ?? '').includes('stage-push.sh superseded'))).toBe(false);
     const check = steps[index(ORIGINS_CHECK)];
-    expect(index(ORIGINS_CHECK)).toBeGreaterThan(superseded);
+    expect(index(ORIGINS_CHECK)).toBeGreaterThan(Math.max(waitApp, waitStorefronts));
     expect(check?.if).toBeUndefined();
     expect(check?.['continue-on-error']).toBeUndefined();
   }).pipe(Effect.provide(NodeServices.layer)),
@@ -146,8 +143,8 @@ printf '{"userData":[{"key":"appVersionName","content":"%s"}]}' "$DEPLOYED"
 /** The compare read (gh api …/compare/<this run>...<deployed> --jq .status): ahead when the deployed one is newer. */
 const fakeGh = `#!/usr/bin/env bash
 case "$2" in
-  *"/compare/$GITHUB_SHA...$NEWER") echo ahead ;;
-  *"/compare/$GITHUB_SHA...$OLDER") echo behind ;;
+  *"/compare/$RELEASE_SHA...$NEWER") echo ahead ;;
+  *"/compare/$RELEASE_SHA...$OLDER") echo behind ;;
   *) echo diverged ;;
 esac
 `;
@@ -159,53 +156,57 @@ for (const scenario of [
   { current: false, deployed: NEWER, name: 'stage runs a newer commit', planned: 'app' },
   { current: false, deployed: NEWER, name: 'the first planned storefront runs a newer commit', planned: 'storefront' },
 ]) {
-  it.effect(`deliver_app delivers a superseded run, and skips only when stage runs newer: ${scenario.name}`, () =>
-    Effect.gen(function* skipOnlyNewer() {
-      const fs = yield* FileSystem.FileSystem;
-      const { steps } = (yield* readWorkflow).jobs.deliver_app;
-      const index = (name: string) => steps.findIndex((step) => step.name === name);
-      const skip = steps[index(SKIP_NEWER)];
-      const mark = steps[index(MUTATION_MARKER)];
-      const delivery = steps.findIndex((step) => step.uses === DELIVER_STAGE);
-      if (skip?.run === undefined || mark === undefined) {
-        return yield* Effect.die('deliver_app must decide whether to deliver and mark its attempt');
-      }
-      // The decision precedes the mark, and the mark every secret sync and push; both follow the decision.
-      expect(index(SKIP_NEWER)).toBeLessThan(index(MUTATION_MARKER));
-      expect(index(MUTATION_MARKER)).toBeLessThan(delivery);
-      expect(mark.if).toBe("steps.head.outputs.current == 'true'");
-      expect(steps[delivery]?.if).toBe(mark.if);
-      expect(mark.run ?? '').not.toMatch(/ls-remote|current_head/u);
-      const directory = yield* fs.makeTempDirectoryScoped();
-      for (const [name, source] of Object.entries({ curl: fakeZeropsCurl, gh: fakeGh })) {
-        yield* fs.writeFileString(path.join(directory, name), source);
-        yield* fs.chmod(path.join(directory, name), 0o700);
-      }
-      const output = path.join(directory, 'output');
-      yield* fs.writeFileString(output, '');
-      const result = yield* collectToolingProcess(
-        ChildProcess.make('/bin/bash', ['-e', '-o', 'pipefail', '-c', skip.run], {
-          env: {
-            CALLS: path.join(directory, 'calls'),
-            DEPLOYED: scenario.deployed,
-            GITHUB_OUTPUT: output,
-            GITHUB_REPOSITORY: 'owner/repo',
-            GITHUB_SHA: HEAD,
-            NEWER,
-            OLDER,
-            PATH: `${directory}:${yield* Config.String('PATH')}`,
-            PLANNED: `app:app-id:${String(scenario.planned === 'app')} storefront:storefront-id:true shop:shop-id:true n1:n1-id:false`,
-          },
-        }),
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect((yield* fs.readFileString(output)).includes('current=true')).toBe(scenario.current);
-      // Only the first planned service decides.
-      expect((yield* fs.readFileString(path.join(directory, 'calls'))).trim().split('\n')).toEqual([
-        `https://api.app-prg1.zerops.io/api/rest/public/service-stack/${scenario.planned}-id`,
-      ]);
-      return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  it.effect(
+    `the release delivers after newer trunk pushes, and skips only when stage runs newer: ${scenario.name}`,
+    () =>
+      Effect.gen(function* skipOnlyNewer() {
+        const fs = yield* FileSystem.FileSystem;
+        const { steps } = (yield* readWorkflow).jobs.deliver;
+        const index = (name: string) => steps.findIndex((step) => step.name === name);
+        const skip = steps[index(SKIP_NEWER)];
+        const mark = steps[index(MUTATION_MARKER)];
+        const delivery = steps.findIndex((step) => step.uses === DELIVER_STAGE);
+        if (skip?.run === undefined || mark === undefined) {
+          return yield* Effect.die('the release must decide whether to deliver and mark its attempt');
+        }
+        // The decision precedes the mark, and the mark every secret sync and push; both follow the decision.
+        expect(index(SKIP_NEWER)).toBeLessThan(index(MUTATION_MARKER));
+        expect(index(MUTATION_MARKER)).toBeLessThan(delivery);
+        expect(mark.if).toBe("steps.head.outputs.current == 'true'");
+        expect(steps[delivery]?.if).toBe(mark.if);
+        expect(mark.run ?? '').not.toMatch(/ls-remote|current_head/u);
+        const directory = yield* fs.makeTempDirectoryScoped();
+        for (const [name, source] of Object.entries({ curl: fakeZeropsCurl, gh: fakeGh })) {
+          yield* fs.writeFileString(path.join(directory, name), source);
+          yield* fs.chmod(path.join(directory, name), 0o700);
+        }
+        const output = path.join(directory, 'output');
+        yield* fs.writeFileString(output, '');
+        const result = yield* collectToolingProcess(
+          ChildProcess.make('/bin/bash', ['-e', '-o', 'pipefail', '-c', skip.run], {
+            env: {
+              CALLS: path.join(directory, 'calls'),
+              DEPLOYED: scenario.deployed,
+              GITHUB_OUTPUT: output,
+              GITHUB_REPOSITORY: 'owner/repo',
+              // The dispatch's own head is newer than the release; only RELEASE_SHA decides.
+              GITHUB_SHA: NEWER,
+              NEWER,
+              OLDER,
+              PATH: `${directory}:${yield* Config.String('PATH')}`,
+              PLANNED: `app:app-id:${String(scenario.planned === 'app')} storefront:storefront-id:true shop:shop-id:true n1:n1-id:false`,
+              RELEASE_SHA: HEAD,
+            },
+          }),
+        );
+        expect(result.status, result.stderr).toBe(0);
+        expect((yield* fs.readFileString(output)).includes('current=true')).toBe(scenario.current);
+        // Only the first planned service decides.
+        expect((yield* fs.readFileString(path.join(directory, 'calls'))).trim().split('\n')).toEqual([
+          `https://api.app-prg1.zerops.io/api/rest/public/service-stack/${scenario.planned}-id`,
+        ]);
+        return yield* Effect.void;
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 }
 

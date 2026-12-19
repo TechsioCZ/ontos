@@ -7,6 +7,7 @@ import { Result, Schema } from "effect";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { refreshHeaderSession } from "@/features/account/header-session";
 import StoreLink from "@/components/store-link";
 
 type Operation = "read" | "resume" | "restart";
@@ -21,6 +22,18 @@ const terminal = (state: Progress["state"]) =>
   state === "FAILED" || state === "TERMINATED" || state === "COMPLETE";
 
 const methods = { read: "GET", restart: "PUT", resume: "POST" };
+
+/** Why one progress request was refused: its status and the wait the server asked for when it throttled. */
+const refusalSchema = Schema.Struct({
+  retryAfterMs: Schema.optional(Schema.Number),
+  status: Schema.Number,
+});
+const isRefusal = Schema.is(refusalSchema);
+
+const retryAfterOf = (response: Response): number | undefined => {
+  const seconds = Number(response.headers.get("retry-after"));
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 120) * 1000 : undefined;
+};
 const loadProgress = async (
   operation: Operation,
   copy: EnrollmentCopy,
@@ -37,7 +50,13 @@ const loadProgress = async (
     if (Result.isFailure(refusal)) {
       throw refusal.failure;
     }
-    throw new Error(refusal.success.message ?? copy.temporarilyUnavailable);
+    const retryAfterMs = retryAfterOf(response);
+    throw new Error(refusal.success.message ?? copy.temporarilyUnavailable, {
+      cause:
+        retryAfterMs === undefined
+          ? { status: response.status }
+          : { retryAfterMs, status: response.status },
+    });
   }
   const decoded = decodeProgress(await response.json());
   if (Result.isFailure(decoded)) {
@@ -48,8 +67,11 @@ const loadProgress = async (
 
 const admissionRechecks = 10;
 const admissionRecheckDelay = 1000;
-const pendingRechecks = 20;
-const pendingRecheckDelay = 5000;
+/**
+ * Waiting for the hosted worker backs off: quick while a registration usually finishes, then rarely, about 100 s in
+ * all. A fixed fast cadence for minutes made the page's own polling the thing that was throttled.
+ */
+const pendingRecheckDelays = [2000, 3000, 5000, 10_000, 20_000, 30_000, 30_000];
 
 const waitForProgressRecheck = async (signal: AbortSignal, delay: number): Promise<void> => {
   signal.throwIfAborted();
@@ -70,11 +92,12 @@ const waitForProgressRecheck = async (signal: AbortSignal, delay: number): Promi
 interface ProgressObserver {
   copy: EnrollmentCopy;
   setProgress: Dispatch<SetStateAction<Progress>>;
+  /** Only a request in flight holds the controls; waiting between automatic checks never does. */
+  setWaiting: (waiting: boolean) => void;
   signal: AbortSignal;
 }
 interface RecheckPolicy {
-  delay: number;
-  remaining: number;
+  delays: readonly number[];
   state: string;
 }
 const observeProgress = async (
@@ -82,14 +105,32 @@ const observeProgress = async (
   policy: RecheckPolicy,
   observer: ProgressObserver,
 ): Promise<Progress> => {
-  if (result.state !== policy.state || policy.remaining === 0) {
+  const [delay, ...later] = policy.delays;
+  if (result.state !== policy.state || delay === undefined) {
     return result;
   }
-  await waitForProgressRecheck(observer.signal, policy.delay);
-  const next = await loadProgress("read", observer.copy, observer.signal);
+  observer.setWaiting(true);
+  await waitForProgressRecheck(observer.signal, delay);
+  observer.setWaiting(false);
+  let next: Progress;
+  try {
+    next = await loadProgress("read", observer.copy, observer.signal);
+  } catch (error) {
+    // A throttled automatic check is not the shopper's error: wait as asked and keep observing.
+    const refusal = Error.isError(error) && isRefusal(error.cause) ? error.cause : undefined;
+    if (refusal?.status === 429 && later.length > 0) {
+      const [following, ...rest] = later;
+      return await observeProgress(
+        result,
+        { ...policy, delays: [Math.max(refusal.retryAfterMs ?? 0, following ?? 0), ...rest] },
+        observer,
+      );
+    }
+    throw error;
+  }
   observer.signal.throwIfAborted();
   observer.setProgress(next);
-  return await observeProgress(next, { ...policy, remaining: policy.remaining - 1 }, observer);
+  return await observeProgress(next, { ...policy, delays: later }, observer);
 };
 
 interface ProgressCheck {
@@ -99,6 +140,7 @@ interface ProgressCheck {
   setError: Dispatch<SetStateAction<string>>;
   setPending: Dispatch<SetStateAction<boolean>>;
   setProgress: Dispatch<SetStateAction<Progress>>;
+  setWaiting: Dispatch<SetStateAction<boolean>>;
   storeHref: ReturnType<typeof useStoreHref>;
 }
 
@@ -106,6 +148,8 @@ interface ProgressCheck {
 class EnrollmentCheck {
   readonly controller = new AbortController();
   readonly check: ProgressCheck;
+  /** True only while it waits between automatic checks: a shopper's action may then replace it. */
+  waiting = false;
 
   constructor(check: ProgressCheck) {
     this.check = check;
@@ -122,7 +166,15 @@ class EnrollmentCheck {
     }
     check.request.current = this;
     const { signal } = this.controller;
-    const observer = { copy: check.copy, setProgress: check.setProgress, signal };
+    const observer: ProgressObserver = {
+      copy: check.copy,
+      setProgress: check.setProgress,
+      setWaiting: (waiting) => {
+        this.waiting = waiting;
+        check.setWaiting(waiting);
+      },
+      signal,
+    };
     try {
       let result = await loadProgress(operation, check.copy, signal);
       signal.throwIfAborted();
@@ -144,7 +196,7 @@ class EnrollmentCheck {
       if (operation === "resume" || resumed) {
         result = await observeProgress(
           result,
-          { delay: pendingRecheckDelay, remaining: pendingRechecks, state: "IN_PROGRESS" },
+          { delays: pendingRecheckDelays, state: "IN_PROGRESS" },
           observer,
         );
         signal.throwIfAborted();
@@ -158,11 +210,15 @@ class EnrollmentCheck {
       // can establish ADMITTED; an error or any other owner state stops these read-only checks.
       result = await observeProgress(
         result,
-        { delay: admissionRecheckDelay, remaining: admissionRechecks, state: "COMPLETE" },
+        {
+          delays: Array.from({ length: admissionRechecks }, () => admissionRecheckDelay),
+          state: "COMPLETE",
+        },
         observer,
       );
       signal.throwIfAborted();
       if (result.state === "ADMITTED") {
+        refreshHeaderSession();
         check.router.replace(check.storeHref("/muj-ucet"));
       }
     } catch (error) {
@@ -174,6 +230,7 @@ class EnrollmentCheck {
         check.request.current = null;
         if (!signal.aborted) {
           check.setPending(false);
+          check.setWaiting(false);
         }
       }
     }
@@ -210,6 +267,9 @@ export const EnrollmentProgress = () => {
   const copy = useDictionary().auth.enrollment;
   const [progress, setProgress] = useState<Progress>({});
   const [pending, setPending] = useState(true);
+  const [waiting, setWaiting] = useState(false);
+  // Controls are held only while a request is in flight, never while the page waits for its next automatic check.
+  const busy = pending && !waiting;
   const [error, setError] = useState("");
   const request = useRef<EnrollmentCheck | null>(null);
 
@@ -221,6 +281,7 @@ export const EnrollmentProgress = () => {
       setError,
       setPending,
       setProgress,
+      setWaiting,
       storeHref,
     });
     void check.run("read", true);
@@ -231,10 +292,16 @@ export const EnrollmentProgress = () => {
   }, [copy, router, storeHref]);
 
   const refresh = (operation: Operation) => {
+    if (request.current?.waiting === true) {
+      // The shopper acts between two automatic checks: their request replaces the observation.
+      request.current.abort();
+      request.current = null;
+    }
     if (request.current !== null) {
       return;
     }
     setPending(true);
+    setWaiting(false);
     setError("");
     const check = new EnrollmentCheck({
       copy,
@@ -243,6 +310,7 @@ export const EnrollmentProgress = () => {
       setError,
       setPending,
       setProgress,
+      setWaiting,
       storeHref,
     });
     void check.run(operation, false);
@@ -253,17 +321,17 @@ export const EnrollmentProgress = () => {
       <output>{progressMessage(progress, pending, copy)}</output>
       {error && <p role="alert">{error}</p>}
       <Button
-        disabled={pending}
+        disabled={busy}
         onClick={() => {
           refresh("read");
         }}
         severity="primary"
       >
-        {pending ? copy.checking : copy.check}
+        {busy ? copy.checking : copy.check}
       </Button>
       {!terminal(progress.state) && Boolean(progress.state) && progress.state !== "ADMITTED" && (
         <Button
-          disabled={pending}
+          disabled={busy}
           onClick={() => {
             refresh("resume");
           }}
@@ -274,7 +342,7 @@ export const EnrollmentProgress = () => {
       )}
       {progress.state === "FAILED" && (
         <Button
-          disabled={pending}
+          disabled={busy}
           onClick={() => {
             refresh("restart");
           }}

@@ -171,6 +171,7 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'search.list': declared('search.list'),
       'search.suggestions': declared('search.suggestions'),
       // Demo divergence: the demo storefronts' groups (`demo-storefront-groups.ts`).
+      'storefront-catalog-reads.inventory-on-hand': declared('storefront-catalog-reads.inventory-on-hand'),
       'storefront-catalog-reads.market-catalog': declared('storefront-catalog-reads.market-catalog'),
       'storefront-catalog-reads.media': declared('storefront-catalog-reads.media'),
       'storefront-inquiries.submit': declared('storefront-inquiries.submit'),

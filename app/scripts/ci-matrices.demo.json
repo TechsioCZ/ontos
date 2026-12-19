@@ -31,7 +31,6 @@
         "app/scripts/zerops/sync-service-secret.sh",
         "app/scripts/zerops/unpack-app-release.sh",
         "app/scripts/zerops/verify-service.mjs",
-        "app/scripts/zerops/zerops-unit-build-seconds.mts",
         "app/scripts/zerops/*.test.mts",
         "app/scripts/tests/*.test.mts",
         "app/scripts/tests/zerops-deployment.fixture.mts"

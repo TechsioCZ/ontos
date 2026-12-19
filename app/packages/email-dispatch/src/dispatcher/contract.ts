@@ -158,6 +158,20 @@ export const emailStatusLabels = {
 export const SIAMPARK_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000021';
 export const OBCHODNI_FIRMA_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000020';
 
+export const EmailMarketIdSchema = Schema.String.pipe(Schema.brand('EmailMarketId'));
+
+/** The shipping method codes of a storefront order (merchandise `ShippingMethodSchema`). */
+export const AkrosOrderShippingMethodSchema = Schema.Literals(['ZASILKOVNA', 'PPL', 'CESKA_POSTA', 'OSOBNI_ODBER']);
+export type AkrosOrderShippingMethod = typeof AkrosOrderShippingMethodSchema.Type;
+
+/** The payment method codes of a storefront order (merchandise `StorefrontPaymentMethodSchema`). */
+export const AkrosOrderPaymentMethodSchema = Schema.Literals([
+  'BANK_TRANSFER_ADVANCE',
+  'CASH_ON_DELIVERY',
+  'ONLINE_GATEWAY',
+]);
+export type AkrosOrderPaymentMethod = typeof AkrosOrderPaymentMethodSchema.Type;
+
 /** Minimal read shape of a persisted AKROS order (demo_merchandise.orders document, encoded form). */
 export const AkrosOrderInputSchema = Schema.Struct({
   channel: Schema.optionalKey(Schema.String),
@@ -215,15 +229,17 @@ export const AkrosOrderInputSchema = Schema.Struct({
     Schema.Struct({
       currency: Schema.Literals(['CZK', 'EUR', 'PLN']),
       marketCode: Schema.String,
-      marketId: Schema.String.pipe(Schema.brand('EmailMarketId')),
+      marketId: EmailMarketIdSchema,
     }),
   ),
   number: Schema.String,
+  /** The storefront payment selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
+  payment: Schema.optionalKey(Schema.Struct({ method: AkrosOrderPaymentMethodSchema })),
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
+  /** The storefront shipping selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
   shipping: Schema.optionalKey(
     Schema.Struct({
-      label: Schema.String,
-      method: Schema.String,
+      method: AkrosOrderShippingMethodSchema,
       priceMinor: Schema.Finite,
     }),
   ),

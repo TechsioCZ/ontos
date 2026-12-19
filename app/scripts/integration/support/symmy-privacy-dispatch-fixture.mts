@@ -292,7 +292,13 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
   const submit = Effect.fn('PrivacyDispatchNative.submit')(function* submit(key: string) {
     // The public products body: its name is the private intent the job retains until Privacy dispatches its erasure.
     const payload = {
-      products: [{ identifier: { type: 'sku', value: key }, name: privateIntentMarker, variants: [{}] }],
+      products: [
+        {
+          identifier: { type: 'sku', value: key },
+          name: privateIntentMarker,
+          variants: [{ identifier: { type: 'sku', value: `${key}-variant` } }],
+        },
+      ],
     };
     const response = yield* client.post(`${shell.baseUrl}/api/symmy/v1/products/batch`, {
       body: yield* HttpBody.json(payload),

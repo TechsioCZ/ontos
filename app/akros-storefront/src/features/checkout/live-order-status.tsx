@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 import { isOnlinePaymentDue } from "@/ontos/order-model";
+import { methodName } from "./method-name";
 import { OnlinePaymentDue } from "./online-payment";
 
 /** Polling interval of the live OntOS order status on the confirmation page. */
@@ -165,9 +166,12 @@ const formatTime = (iso: string, locale: string) => {
 };
 
 export const LiveOrderStatus = ({
+  cardGateway,
   clientRequestId,
   orderId,
 }: {
+  /** The demo card gateway runs here (`ONTOS_DEMO_CARD_GATEWAY`); without it no card payment can be made. */
+  cardGateway: boolean;
   clientRequestId: string;
   orderId: string;
 }) => {
@@ -184,7 +188,9 @@ export const LiveOrderStatus = ({
     state.kind === "ready" && state.status !== undefined ? statusLabels[state.status] : undefined;
 
   const paymentDue =
-    state.kind === "ready" && isOnlinePaymentDue({ payment: state.payment, status: state.status });
+    cardGateway &&
+    state.kind === "ready" &&
+    isOnlinePaymentDue({ payment: state.payment, status: state.status });
 
   return (
     <>
@@ -202,7 +208,9 @@ export const LiveOrderStatus = ({
             </strong>
             {state.payment !== undefined && (
               <span className="block text-sm">
-                {copy.payment} {state.payment.label} · {account.paymentStatus[state.payment.status]}
+                {copy.payment}{" "}
+                {methodName(checkout.methods, "payment", state.payment.method, state.payment.label)}{" "}
+                · {account.paymentStatus[state.payment.status]}
               </span>
             )}
             <span className="block text-xs text-(--color-fg-secondary)">

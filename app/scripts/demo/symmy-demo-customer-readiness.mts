@@ -425,6 +425,21 @@ export const checkSymmyDemoCustomerImportReadiness = Effect.fn('SymmyDemoCustome
     if (sourceProcessingGrantFor(authorization, use, principal) === undefined) {
       missing.push(`privacy_authority_not_current: the authorization grants the intake use to no ${identity}`);
     }
+    // A customer group's membership batch reads each member's current profile, person or organization, as both.
+    for (const kind of ['RETAIL_CUSTOMER_PROFILE', 'COUNTERPARTY_PURCHASING_PROFILE'] as const) {
+      const memberRead = {
+        consumerModuleId: 'commerce.customer-context',
+        operation: 'customer-profile-source.read',
+        partySourceReference: { source },
+        source,
+        target: { kind },
+      };
+      if (sourceProcessingGrantFor(authorization, memberRead, principal) === undefined) {
+        missing.push(
+          `privacy_authority_not_current: the authorization grants the ${kind} member read to no ${identity}`,
+        );
+      }
+    }
   }
   return missing;
 });

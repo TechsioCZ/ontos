@@ -6,6 +6,9 @@ import type { RecordOrderErpImportPayloadSchema } from './apply-command.ts';
 export { RecordOrderErpImportPayloadSchema } from './apply-command.ts';
 export { ApplyCommandResultSchema as RecordOrderErpImportResultSchema } from './apply-command.ts';
 export type RecordOrderErpImportPayload = typeof RecordOrderErpImportPayloadSchema.Type;
+export { MerchandiseOrderErpConflictProblemSchema } from '../merchandise-action-problems.ts';
+export { OrderErpConflictCodeSchema } from '../errors/merchandise-order-erp-conflict.ts';
+export type { OrderErpConflictCode } from '../errors/merchandise-order-erp-conflict.ts';
 
 /** The enrolled Symmy integration reports, per exported order, whether the ERP imported or refused it. */
 export const SYMMY_DEMO_ORDER_IMPORT_RESULT_WORKLOAD = 'demo.merchandise.symmy-order-import-result';

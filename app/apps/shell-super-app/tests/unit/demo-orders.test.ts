@@ -17,6 +17,7 @@ import {
   SymmyDemoOrdersQuerySchema,
   SymmyDemoOrdersResponseSchema,
   SymmyDemoOrdersUrlQuerySchema,
+  decodeSymmyDemoOrderFilters,
   mapSymmyDemoOrder,
   symmyDemoOrdersResultMatches,
 } from '../../api/symmy/demo-orders-contract.ts';
@@ -107,7 +108,8 @@ it('preserves AKROS billing company, delivery, shipping and the editable note in
   assert.deepEqual(detail.order.billingCompany, billingCompany);
   assert.deepEqual(detail.order.deliveryRecipient, stored.deliveryRecipient);
   assert.deepEqual(detail.order.deliveryAddress, stored.deliveryAddress);
-  assert.deepEqual(detail.order.shipping, stored.shipping);
+  // 12,10 Kč at 21 % contains 10,00 Kč net.
+  assert.deepEqual(detail.order.shipping, { ...stored.shipping, netMinor: 1000 });
   assert.equal(detail.order.note, note);
   assert.deepEqual(detail.order.payment, payment);
 });
@@ -165,11 +167,10 @@ it('exports a net-first order so an integrator can rebuild it: net unit prices, 
       { totalMinor: 25_410, totalNetMinor: 21_000, totalVatMinor: 4410, unitPriceMinor: 200, vatRate: 21 },
     ],
   );
-  // Goods 2 213,00 net with VAT 464,73 once; PPL 129 Kč is a fixed gross row: 106,61 net + 22,39 VAT.
-  assert.deepEqual(order.vatSummary, [
-    { kind: 'GOODS', netMinor: 221_300, vatMinor: 46_473, vatRate: 21 },
-    { kind: 'SHIPPING', netMinor: 10_661, vatMinor: 2239, vatRate: 21 },
-  ]);
+  // PPL 129 Kč contains 129 / 1,21 = 106,61 net, the ERP shipping row's net. One 21 % base: goods 2 213,00 + 106,61 =
+  // 2 319,61 net, VAT 21 % × 2 319,61 = 487,1181 → 487,12; 2 319,61 + 487,12 = 2 806,73 = the stored total.
+  assert.equal(order.shipping?.netMinor, 10_661);
+  assert.deepEqual(order.vatSummary, [{ netMinor: 231_961, vatMinor: 48_712, vatRate: 21 }]);
   assert.equal(order.totalNetMinor, 231_961);
   assert.equal(Schema.is(SymmyDemoOrderSchema)(order), true);
   // An order stored by an earlier rule carries its stored totals only.
@@ -286,6 +287,99 @@ it('rejects invalid pagination and invalid detail IDs at the request boundary', 
   assert.throws(() => {
     Schema.decodeUnknownSync(SymmyDemoOrdersUrlQuerySchema)({ limit: '0' });
   });
+});
+
+it.effect('each export filter and their combinations reach the owner request, and absent filters are left out', () =>
+  Effect.gen(function* filters() {
+    const updatedSince = '2026-12-01T08:00:00.000Z';
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({}), {});
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ erpImport: 'pending' }), { erpImport: 'pending' });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ erpImport: 'none' }), { erpImport: 'none' });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ excludeStatus: 'CANCELLED' }), {
+      excludeStatus: 'CANCELLED',
+    });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ status: 'NEW,SHIPPED' }), { status: ['NEW', 'SHIPPED'] });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ updatedSince }), { updatedSince });
+    const combined = yield* decodeSymmyDemoOrderFilters({
+      erpImport: 'rejected',
+      excludeStatus: 'CANCELLED',
+      status: 'NEW,CONFIRMED',
+      updatedSince,
+    });
+    assert.deepEqual(combined, {
+      erpImport: 'rejected',
+      excludeStatus: 'CANCELLED',
+      status: ['NEW', 'CONFIRMED'],
+      updatedSince,
+    });
+    const payload = Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ limit: 100, offset: 0, ...combined });
+    const calls: Request[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      calls.push(new Request(input, init));
+      return Response.json({ count: 0, legalEntityId, orders: [], tenantId });
+    };
+    yield* executeDemoOrderExportWithAuthorization(payload, Redacted.make('Bearer filtered'), 'filters-test', {
+      baseUrl: 'https://owner.example.test/merchandise-api',
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+    const [request] = calls;
+    assert.ok(request);
+    assert.deepEqual(yield* Effect.promise(() => request.json()), { limit: 100, offset: 0, ...combined });
+  }),
+);
+
+it.effect('an unknown or malformed filter value answers 400 and names the allowed values', () =>
+  Effect.gen(function* badFilters() {
+    const cases: readonly [Parameters<typeof decodeSymmyDemoOrderFilters>[0], string][] = [
+      [{ erpImport: 'sent' }, 'erpImport must be one of: pending, rejected, imported, none.'],
+      [{ excludeStatus: 'NEW' }, 'excludeStatus must be: CANCELLED.'],
+      [
+        { status: 'NEW,ARCHIVED' },
+        'status must be a comma separated list of: NEW, CONFIRMED, PACKING, SHIPPED, DELIVERED, CANCELLED.',
+      ],
+      [
+        { status: '' },
+        'status must be a comma separated list of: NEW, CONFIRMED, PACKING, SHIPPED, DELIVERED, CANCELLED.',
+      ],
+      [{ updatedSince: '2026-12-01T08:00:00+01:00' }, 'updatedSince must be a UTC ISO timestamp ending in Z.'],
+      [{ updatedSince: 'yesterday' }, 'updatedSince must be a UTC ISO timestamp ending in Z.'],
+    ];
+    for (const [query, detail] of cases) {
+      const problem = yield* decodeSymmyDemoOrderFilters(query).pipe(Effect.flip);
+      assert.equal(problem.status, 400);
+      assert.equal(problem.detail, detail);
+    }
+  }),
+);
+
+it('the owner request schema accepts only the declared filter values', () => {
+  assert.throws(() => {
+    Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ erpImport: 'sent', limit: 1, offset: 0 });
+  });
+  assert.throws(() => {
+    Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ excludeStatus: 'NEW', limit: 1, offset: 0 });
+  });
+  assert.throws(() => {
+    Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ limit: 1, offset: 0, status: [] });
+  });
+});
+
+it('the list query accepts the filters as text, so the 400 can name the allowed values', () => {
+  assert.deepEqual(
+    Schema.decodeUnknownSync(SymmyDemoOrdersUrlQuerySchema)({
+      erpImport: 'pending',
+      excludeStatus: 'CANCELLED',
+      limit: '100',
+      status: 'NEW,SHIPPED',
+      updatedSince: '2026-12-01T08:00:00.000Z',
+    }),
+    {
+      erpImport: 'pending',
+      excludeStatus: 'CANCELLED',
+      limit: 100,
+      status: 'NEW,SHIPPED',
+      updatedSince: '2026-12-01T08:00:00.000Z',
+    },
+  );
 });
 
 it.effect('the real owner client sends the exact authenticated page/detail and composition revision', () =>

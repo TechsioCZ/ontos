@@ -21,6 +21,7 @@ import { SymmySyncAdmissionApi } from './apis/symmy-sync-admission.ts';
 import { SymmyCompanyRoutesApi } from './apis/symmy-company-routes.ts';
 import { SymmyCompanyStockSourceApi } from './apis/symmy-company-stock-source.ts';
 import { SymmySyncAdmissionDetailApi } from './apis/symmy-sync-admission-detail.ts';
+import { SymmyVariantSalesTermsApi } from './apis/symmy-variant-sales-terms.ts';
 // </generated-governed-http-api-imports>
 
 export const symmyIntegrationMarkerSchema = Schema.Struct({
@@ -58,6 +59,7 @@ export const symmyIntegrationApi = HttpApi.make('SymmyIntegrationApi')
   .addHttpApi(SymmyCompanyRoutesApi)
   .addHttpApi(SymmyCompanyStockSourceApi)
   .addHttpApi(SymmySyncAdmissionDetailApi)
+  .addHttpApi(SymmyVariantSalesTermsApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

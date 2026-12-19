@@ -33725,6 +33725,31 @@
                           "payment": {
                             "type": "object",
                             "properties": {
+                              "erp": {
+                                "type": "object",
+                                "properties": {
+                                  "documentNumber": {
+                                    "type": "string"
+                                  },
+                                  "paidAt": {
+                                    "type": "string"
+                                  },
+                                  "paidMinor": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reportedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "documentNumber",
+                                  "paidMinor",
+                                  "reportedAt"
+                                ],
+                                "additionalProperties": false
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -33831,6 +33856,88 @@
                           },
                           "updatedAt": {
                             "type": "string"
+                          },
+                          "erpState": {
+                            "type": "object",
+                            "properties": {
+                              "documents": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "dueAt": {
+                                      "type": "string"
+                                    },
+                                    "issuedAt": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "DEPOSIT_INVOICE",
+                                        "INVOICE",
+                                        "CREDIT_NOTE",
+                                        "DELIVERY_NOTE"
+                                      ]
+                                    },
+                                    "number": {
+                                      "type": "string"
+                                    },
+                                    "paidMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "totalMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "variableSymbol": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "number"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50
+                              },
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              }
+                            },
+                            "required": [
+                              "observedAt"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -34078,6 +34185,15 @@
                           },
                           "catalogVariantId": {
                             "type": "string"
+                          },
+                          "sourceOrderMultiple": {
+                            "type": "number"
+                          },
+                          "sourcePackaging": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
                           },
                           "symmyLinkRefusedAt": {
                             "type": "string"
@@ -34621,6 +34737,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -35352,6 +35477,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -37232,6 +37366,31 @@
                           "payment": {
                             "type": "object",
                             "properties": {
+                              "erp": {
+                                "type": "object",
+                                "properties": {
+                                  "documentNumber": {
+                                    "type": "string"
+                                  },
+                                  "paidAt": {
+                                    "type": "string"
+                                  },
+                                  "paidMinor": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reportedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "documentNumber",
+                                  "paidMinor",
+                                  "reportedAt"
+                                ],
+                                "additionalProperties": false
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -37338,6 +37497,88 @@
                           },
                           "updatedAt": {
                             "type": "string"
+                          },
+                          "erpState": {
+                            "type": "object",
+                            "properties": {
+                              "documents": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "dueAt": {
+                                      "type": "string"
+                                    },
+                                    "issuedAt": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "DEPOSIT_INVOICE",
+                                        "INVOICE",
+                                        "CREDIT_NOTE",
+                                        "DELIVERY_NOTE"
+                                      ]
+                                    },
+                                    "number": {
+                                      "type": "string"
+                                    },
+                                    "paidMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "totalMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "variableSymbol": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "number"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50
+                              },
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              }
+                            },
+                            "required": [
+                              "observedAt"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -37585,6 +37826,15 @@
                           },
                           "catalogVariantId": {
                             "type": "string"
+                          },
+                          "sourceOrderMultiple": {
+                            "type": "number"
+                          },
+                          "sourcePackaging": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
                           },
                           "symmyLinkRefusedAt": {
                             "type": "string"
@@ -38128,6 +38378,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -38859,6 +39118,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -39465,7 +39733,9 @@
                               "PRICE_UNAVAILABLE",
                               "SHIPPING_PRICE_CHANGED",
                               "PAYMENT_PRICE_CHANGED",
+                              "PAYMENT_UNAVAILABLE",
                               "ORDER_NOT_PAYABLE",
+                              "ORDER_ALREADY_PAID",
                               "TOTAL_CHANGED",
                               "MARKET_UNAVAILABLE",
                               "NOT_OFFERED_IN_MARKET"
@@ -39708,12 +39978,38 @@
                         "REJECTED",
                         "VALID",
                         "PAYMENT_RECORDED",
+                        "PAYMENT_STARTED",
                         "ABANDONED"
                       ]
                     },
                     "payment": {
                       "type": "object",
                       "properties": {
+                        "erp": {
+                          "type": "object",
+                          "properties": {
+                            "documentNumber": {
+                              "type": "string"
+                            },
+                            "paidAt": {
+                              "type": "string"
+                            },
+                            "paidMinor": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "reportedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "documentNumber",
+                            "paidMinor",
+                            "reportedAt"
+                          ],
+                          "additionalProperties": false
+                        },
                         "label": {
                           "type": "string"
                         },
@@ -39974,7 +40270,7 @@
             }
           }
         },
-        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; an outcome for an order staff cancelled meanwhile is refused (`ORDER_NOT_PAYABLE`) and records nothing. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
+        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; an outcome for an order staff cancelled meanwhile is refused (`ORDER_NOT_PAYABLE`) and records nothing. It opens an online payment of a placed order again (`StartStorefrontPayment`, outcome `PAYMENT_STARTED`, nothing written) only for its own shopper: the guest naming the order’s secret `clientRequestId`, or the customer whose `customerAccountId` the portal session proves; another shopper’s order is `NOT_FOUND`, a cancelled one `ORDER_NOT_PAYABLE` and a paid one `ORDER_ALREADY_PAID`. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -40336,6 +40632,37 @@
                           "orderId",
                           "outcome",
                           "providerRef"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": [
+                              "StartStorefrontPayment"
+                            ]
+                          },
+                          "clientRequestId": {
+                            "type": "string",
+                            "minLength": 4,
+                            "maxLength": 120
+                          },
+                          "customerAccountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "orderId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "_tag",
+                          "orderId"
                         ],
                         "additionalProperties": false
                       },
@@ -41698,6 +42025,360 @@
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.catalog.api.catalog-media-content"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/catalog-reads/inventory-on-hand": {
+      "post": {
+        "tags": [
+          "storefront-catalog-reads"
+        ],
+        "operationId": "storefront-catalog-reads.inventory-on-hand",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "positions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "locationName": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 300
+                                },
+                                "quantity": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 100
+                                }
+                              },
+                              "required": [
+                                "locationName"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "variantId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "positions",
+                          "variantId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "The warehouses (Stock Locations) and their informational on-hand figures of the requested Catalog Variants of the storefront’s Tenant, in request order under the Customer Configuration Inventory names; `quantity` is absent when Inventory holds no established figure and `positions` is empty when Inventory has no bound, located Stock Item. Promises no Reservation and no Availability.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "customerConfigurationId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "variantIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 300
+                    },
+                    "minItems": 1,
+                    "maxItems": 100
+                  }
+                },
+                "required": [
+                  "customerConfigurationId",
+                  "variantIds"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-catalog-reads.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-catalog-reads.test.ts",
+              "rows": [
+                "RD-03"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.inventory.api.catalog-variant-on-hand-page"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }

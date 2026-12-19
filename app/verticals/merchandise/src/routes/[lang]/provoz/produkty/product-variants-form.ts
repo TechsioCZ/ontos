@@ -9,6 +9,7 @@ import {
   FormRoot,
   NumberTextSchema,
   NumericField,
+  RadioField,
   SwitchField,
   TextAreaField,
   TextField,
@@ -22,9 +23,9 @@ import { Atom } from 'effect/reactivity';
 import type { FC, ReactNode } from 'react';
 import { jsx } from 'react/jsx-runtime';
 import { VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { OrderQuantityMode, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
-import { TierDraftSchema, parseCzkText } from './product-sales-terms-draft.ts';
+import { TierDraftSchema, orderModeOf, parseCzkText } from './product-sales-terms-draft.ts';
 import type { TierDraft } from './product-sales-terms-draft.ts';
 
 export interface VariantParameterDraft {
@@ -58,9 +59,13 @@ export interface VariantDetailDraft {
   readonly description: string;
   readonly flags: VariantFlagsDraft;
   readonly imageSrc: string;
-  readonly minimumIsStep?: boolean;
+  /** The ERP owns the order rule (`sourceOrderMultiple`): the minimum is shown, never edited. */
+  readonly minimumFromErp?: boolean;
   readonly minimumQuantityText: string;
+  readonly orderQuantityMode?: OrderQuantityMode;
   readonly originalPriceText: string;
+  /** The ERP owns the pack (`sourcePackaging`): it is shown, never edited. */
+  readonly packageFromErp?: boolean;
   readonly packageQuantityText: string;
   readonly parameters: readonly VariantParameterDraft[];
   readonly sourceUnit: string;
@@ -108,10 +113,12 @@ const VariantRowSchema = Schema.Struct({
   isRecommended: Schema.Boolean,
   isSale: Schema.Boolean,
   key: Schema.String,
-  minimumIsStep: Schema.Boolean,
+  minimumFromErp: Schema.Boolean,
   minimumQuantityText: Schema.String,
   name: Schema.String,
+  orderQuantityMode: Schema.String,
   originalPriceText: Schema.String,
+  packageFromErp: Schema.Boolean,
   packageQuantityText: Schema.String,
   parameters: VariantParametersSchema,
   price: NumberTextSchema,
@@ -140,10 +147,12 @@ const variantsForm = FormReact.make(
         isRecommended: SwitchField,
         isSale: SwitchField,
         key: unrenderedField<string>(),
-        minimumIsStep: unrenderedField<boolean>(),
+        minimumFromErp: unrenderedField<boolean>(),
         minimumQuantityText: TextField,
         name: TextField,
+        orderQuantityMode: RadioField,
         originalPriceText: TextField,
+        packageFromErp: unrenderedField<boolean>(),
         packageQuantityText: TextField,
         parameters: TextLensField<VariantParameters>,
         price: NumericField,
@@ -172,10 +181,12 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   isRecommended: draft.flags.isRecommended,
   isSale: draft.flags.isSale,
   key: draft.key,
-  minimumIsStep: draft.minimumIsStep === true,
+  minimumFromErp: draft.minimumFromErp === true,
   minimumQuantityText: draft.minimumQuantityText,
   name: draft.name,
+  orderQuantityMode: orderModeOf(draft.orderQuantityMode),
   originalPriceText: draft.originalPriceText,
+  packageFromErp: draft.packageFromErp === true,
   packageQuantityText: draft.packageQuantityText,
   parameters: draft.parameters,
   price: { number: (parseCzkText(draft.priceText) ?? Number.NaN) / 100, text: draft.priceText },
@@ -195,10 +206,12 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     flags: { isAction: row.isAction, isNew: row.isNew, isRecommended: row.isRecommended, isSale: row.isSale },
     imageSrc: row.imageSrc,
     key: row.key,
-    minimumIsStep: row.minimumIsStep,
+    minimumFromErp: row.minimumFromErp,
     minimumQuantityText: row.minimumQuantityText,
     name: row.name,
+    orderQuantityMode: orderModeOf(row.orderQuantityMode),
     originalPriceText: row.originalPriceText,
+    packageFromErp: row.packageFromErp,
     packageQuantityText: row.packageQuantityText,
     parameters: row.parameters,
     priceText: row.price.text,
@@ -229,6 +242,7 @@ type InputProps = FormReact.ExtractExtraProps<typeof TextField>;
 type TextareaProps = FormReact.ExtractExtraProps<typeof TextAreaField>;
 type NumericProps = FormReact.ExtractExtraProps<typeof NumericField>;
 type SwitchProps = FormReact.ExtractExtraProps<typeof SwitchField>;
+type RadioProps = FormReact.ExtractExtraProps<typeof RadioField>;
 
 /**
  * The inputs of the tab: the list's search box and the inputs of a variant's row, which render inside the row's
@@ -246,6 +260,7 @@ export const variantsFields: {
     readonly Item: FC<{ readonly children: ReactNode; readonly index: number }>;
     readonly minimumQuantityText: FC<InputProps>;
     readonly name: FC<InputProps>;
+    readonly orderQuantityMode: FC<RadioProps>;
     readonly originalPriceText: FC<InputProps>;
     readonly packageQuantityText: FC<InputProps>;
     readonly parameters: FC<TextLensProps<VariantParameters>>;

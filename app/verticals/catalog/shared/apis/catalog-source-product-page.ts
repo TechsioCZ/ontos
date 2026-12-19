@@ -26,6 +26,13 @@ export const CatalogSourceProductPageResponseSchema = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
       entityKind: Schema.Literal('PRODUCT'),
+      /**
+       * Every current owner-authored locale with its description, which is absent when the locale holds a name only. A
+       * locale missing here holds no texts; the immutable Product creation description is a different value.
+       */
+      localizedDescriptions: Schema.Array(
+        Schema.Struct({ description: Schema.optionalKey(Schema.String), locale: StoredCatalogLocaleSchema }),
+      ),
       /** Current owner-authored names, distinct from the immutable Product creation text. */
       localizedNames: Schema.Array(Schema.Struct({ locale: StoredCatalogLocaleSchema, name: ProductNameSchema })),
       originalActionInvocationId: ProductUuidSchema,

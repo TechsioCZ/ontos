@@ -190,7 +190,7 @@ describe("OntOS submission recovery", () => {
         if (url.endsWith("/checkout")) {
           return Response.json({
             paymentMethods: [
-              { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+              { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
             ],
             shippingMethods:
               requests.length && remount ? [] : [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
@@ -334,7 +334,7 @@ describe("OntOS submission recovery", () => {
         if (url.endsWith("/checkout")) {
           return Response.json({
             paymentMethods: [
-              { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+              { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
             ],
             shippingMethods: [
               { id: "PPL", priceMinor: 12_900, title: "PPL" },
@@ -411,7 +411,9 @@ describe("OntOS submission recovery", () => {
       const url = new URL(request.url).pathname;
       if (url.endsWith("/checkout")) {
         return Response.json({
-          paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+          paymentMethods: [
+            { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+          ],
           shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
         });
       }
@@ -484,7 +486,9 @@ describe("OntOS submission recovery", () => {
       const url = new URL(request.url).pathname;
       if (url.endsWith("/checkout")) {
         return Response.json({
-          paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+          paymentMethods: [
+            { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+          ],
           shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
         });
       }
@@ -549,7 +553,9 @@ describe("OntOS submission recovery", () => {
       const url = new URL(request.url).pathname;
       if (url.endsWith("/checkout")) {
         return Response.json({
-          paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+          paymentMethods: [
+            { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+          ],
           shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
         });
       }
@@ -628,7 +634,7 @@ describe("OntOS submission recovery", () => {
         if (url.endsWith("/checkout")) {
           return Response.json({
             paymentMethods: [
-              { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+              { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
             ],
             shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
           });

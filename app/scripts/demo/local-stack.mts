@@ -106,6 +106,9 @@ const up = Effect.gen(function* up() {
   const evidence = path.join(scratch, 'legacy-completion-evidence');
   yield* fs.makeDirectory(evidence, { mode: 0o700, recursive: true });
   let env = {
+    // The demo's second Mailpit (compose.demo.yml) is the test sink for recipients on reserved test domains.
+    EMAIL_TEST_SMTP_HOST: '127.0.0.1',
+    EMAIL_TEST_SMTP_PORT: '1026',
     ...envFile,
     EMAIL_DISPATCHER_PORT: String(options.dispatcherPort),
     MISE_ARGV0: '',

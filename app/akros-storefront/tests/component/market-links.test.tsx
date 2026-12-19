@@ -1,4 +1,8 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  PathnameContext,
+  SearchParamsContext,
+} from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { afterEach, describe, expect, it } from "vitest";
 
 import StoreLink from "@/components/store-link";
@@ -57,6 +61,9 @@ const CartPrice = () => {
     <output aria-label="Cena">{ready ? formatPrice(cart.lines[0]?.priceMinor ?? 0) : ""}</output>
   );
 };
+
+const searchQuery = new URLSearchParams("q=DIN 934&page=2");
+const categoryQuery = new URLSearchParams("sort=price-asc&page=3");
 
 const href = (name: string) => screen.getByRole("link", { name }).getAttribute("href");
 
@@ -119,6 +126,31 @@ describe("market links", () => {
       ["EN · €", "/en"],
     ]);
     expect(links[1].getAttribute("aria-current")).toBe("page");
+  });
+
+  it("keeps the search query, filters and page when switching the market", () => {
+    render(
+      <PathnameContext.Provider value="/sk/vyhladavanie">
+        <SearchParamsContext.Provider value={searchQuery}>
+          <MarketProvider market={slovak}>
+            <MarketSwitcher />
+          </MarketProvider>
+        </SearchParamsContext.Provider>
+      </PathnameContext.Provider>,
+    );
+    expect(href("EN · €")).toBe("/en/search?q=DIN+934&page=2");
+    expect(href("CZ · Kč")).toBe("/cs/vyhledavani?q=DIN+934&page=2");
+    cleanup();
+    render(
+      <PathnameContext.Provider value="/en/category/matice">
+        <SearchParamsContext.Provider value={categoryQuery}>
+          <MarketProvider market={slovak}>
+            <MarketSwitcher />
+          </MarketProvider>
+        </SearchParamsContext.Provider>
+      </PathnameContext.Provider>,
+    );
+    expect(href("SK · €")).toBe("/sk/kategoria/matice?sort=price-asc&page=3");
   });
 });
 

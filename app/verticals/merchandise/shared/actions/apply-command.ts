@@ -17,12 +17,14 @@ import {
   QuantitySchema,
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  StartStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { MerchandiseScopeMismatch } from '../errors/merchandise-scope-mismatch.ts';
 import { MerchandiseNotFound } from '../errors/merchandise-not-found.ts';
 import { MerchandiseLifecycleConflict } from '../errors/merchandise-lifecycle-conflict.ts';
+import { MerchandiseOrderErpConflict } from '../errors/merchandise-order-erp-conflict.ts';
 import { MerchandiseRevisionConflict } from '../errors/merchandise-revision-conflict.ts';
 import { MerchandisePersistenceUnavailable } from '../errors/merchandise-persistence-unavailable.ts';
 import { MerchandiseReferenceUnavailable } from '../errors/merchandise-reference-unavailable.ts';
@@ -35,14 +37,21 @@ import {
   CatalogVariantIdReferenceSchema,
   ProductIdReferenceSchema,
   EntityIdSchema,
+  ErpAbraStatusSchema,
   ErpDocumentNumberSchema,
+  ErpImportRejectedLinesSchema,
   ErpImportRejectionReasonSchema,
+  ErpRecordIdSchema,
   ImageRefSchema,
   MinorAmountSchema,
   OpportunityIdSchema,
   OrderAddressSchema,
   OrderContactSchema,
+  OrderErpReportedStatusSchema,
+  OrderErpDocumentsSchema,
+  OrderErpShipmentsSchema,
   OrderIdSchema,
+  OrderPaymentStatusSchema,
   OrderStatusSchema,
   PartyIdSchema,
   ProductIdSchema,
@@ -428,16 +437,59 @@ const ApplyChangeOrderStatusCommandSchema = Schema.TaggedStruct('ChangeOrderStat
 });
 
 /**
- * The ERP integrator's report on one exported order: imported as an ERP document, or refused with the ERP's reason.
- * Only the order's ERP import state changes; the order itself never does.
+ * What the ERP holds for an order it imported, read by the integrator at `observedAt`. Applied to the order:
+ * - `status` moves the order forward only (jumps allowed, e.g. NEW → SHIPPED); CANCELLED returns its stock and is refused
+ *   once shipped. A status behind the order's is refused.
+ * - `payment` (bank transfer and cash on delivery only, in the order's currency) is the amount the ERP holds as paid:
+ *   it makes the payment PAID once it reaches the order total, never lowers a recorded amount, never pays a cancelled
+ *   order.
+ * - `shipments` and `documents` replace the stored ones when present and are kept when absent.
+ * A report older than the stored one is stale and changes nothing; the same report again changes nothing.
+ */
+export const OrderErpStateReportSchema = Schema.TaggedStruct('StateReported', {
+  abraStatus: Schema.optionalKey(ErpAbraStatusSchema),
+  documents: Schema.optionalKey(OrderErpDocumentsSchema),
+  /** The ERP order document: its id, and its number, which must be the one reported as imported. */
+  erpDocument: Schema.Struct({ id: ErpRecordIdSchema, number: ErpDocumentNumberSchema }),
+  observedAt: Schema.DateTimeUtcFromString,
+  payment: Schema.optionalKey(
+    Schema.Struct({
+      currencyCode: MarketCurrencySchema,
+      /** The ERP document the money was matched to; absent: the order's own ERP document. */
+      documentNumber: Schema.optionalKey(ErpDocumentNumberSchema),
+      paidAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+      paidMinor: MinorAmountSchema,
+    }),
+  ),
+  shipments: Schema.optionalKey(OrderErpShipmentsSchema),
+  status: Schema.optionalKey(OrderErpReportedStatusSchema),
+});
+export type OrderErpStateReport = typeof OrderErpStateReportSchema.Type;
+
+/**
+ * The ERP integrator's report on one exported order: imported as an ERP document, refused with the ERP's reason, or,
+ * once imported, the state the ERP holds for it (`StateReported`). Import reports change only the order's ERP import
+ * state; a state report also applies the ERP's status and payment to the order.
  */
 export const ApplyRecordOrderErpImportCommandSchema = Schema.TaggedStruct('RecordOrderErpImport', {
   orderId: OrderIdSchema,
   result: Schema.Union([
     Schema.TaggedStruct('Imported', { documentNumber: ErpDocumentNumberSchema }),
-    Schema.TaggedStruct('Rejected', { reason: ErpImportRejectionReasonSchema }),
+    Schema.TaggedStruct('Rejected', {
+      lines: Schema.optionalKey(ErpImportRejectedLinesSchema),
+      reason: ErpImportRejectionReasonSchema,
+    }),
+    OrderErpStateReportSchema,
   ]),
 });
+
+/** What a `StateReported` did: applied, nothing new (`unchanged`), or older than the stored report (`stale`). */
+export const OrderErpStateOutcomeSchema = Schema.Struct({
+  outcome: Schema.Literals(['applied', 'unchanged', 'stale']),
+  paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),
+  status: OrderStatusSchema,
+});
+export type OrderErpStateOutcome = typeof OrderErpStateOutcomeSchema.Type;
 
 const ApplyLinkOrderCustomerCommandSchema = Schema.TaggedStruct('LinkOrderCustomer', {
   counterpartyRef: CounterpartyRefSchema,
@@ -479,6 +531,19 @@ export type SourceLocalizedNames = typeof SourceLocalizedNamesSchema.Type;
 export const SourceLocalizedVariantNamesSchema = sourceNamesSchema(LocalizedVariantNameSchema);
 export type SourceLocalizedVariantNames = typeof SourceLocalizedVariantNamesSchema.Type;
 
+/** A positive quantity of at most six decimal places, no larger than one order line takes. */
+const SourceOrderQuantitySchema = Schema.Finite.check(
+  Schema.isGreaterThan(0),
+  Schema.isLessThanOrEqualTo(MAX_QUANTITY),
+  Schema.makeFilter(
+    (quantity) =>
+      Option.exists(
+        BigDecimal.fromNumber(quantity),
+        (amount) => BigDecimal.normalize(amount).scale <= QUANTITY_DECIMAL_PLACES,
+      ) || 'A source quantity must have at most six decimal places',
+  ),
+);
+
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
  * server-owned provenance. Idempotent: the product id derives from catalogProductId, a replay changes nothing, and a
@@ -488,6 +553,7 @@ export type SourceLocalizedVariantNames = typeof SourceLocalizedVariantNamesSche
 export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('UpsertSourceProduct', {
   catalogProductId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogProductIdReferenceSchema)),
   categoryName: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  /** The ERP's shop description: a text replaces the row's, `''` clears it, a left-out description keeps the row's. */
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(20_000))),
   erpCode: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   imageUrl: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
@@ -513,6 +579,18 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       /** The variant's labels per language, like the product's names: a label sets, `null` clears, absent keeps. */
       localized: Schema.optionalKey(SourceLocalizedVariantNamesSchema),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
+      /**
+       * The ERP's order multiple (Abra's indivisible quantity): a line must be a multiple of it and it is the minimum.
+       * The ERP then owns the variant's order rule (`sourceOrderMultiple`). `null`: the ERP holds none, so no step is
+       * forced; a rule the ERP set goes and one staff set stays. Left out, the stored rule stays.
+       */
+      orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
+      /**
+       * The ERP's pieces per pack, sold as whole packs beside loose pieces (in whole steps, of the multiple or of 1); the
+       * ERP then owns the pack (`sourcePackaging`). `null`: the ERP holds none; a pack it set goes, one staff set stays.
+       * Left out, the stored pack stays.
+       */
+      packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),
@@ -586,6 +664,8 @@ export const MerchandiseCommandSchema = Schema.Union([
    */
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  /** Storefront: opens a placed order's online payment again for its own shopper; writes nothing. */
+  StartStorefrontPaymentCommandSchema,
   /** Storefront: settles a submission whose answer was lost (its order, or a fence against a late send). */
   AbandonStorefrontSubmissionCommandSchema,
   ApplyRecordOrderErpImportCommandSchema,
@@ -606,6 +686,8 @@ export type MerchandiseCommandPayloadEncoded = typeof MerchandiseCommandPayloadS
 /** Identifiers of the entities the command created or changed, in command order. */
 export const ApplyCommandResultSchema = Schema.Struct({
   entityIds: Schema.Array(EntityIdSchema),
+  /** RecordOrderErpImport `StateReported`: what the report did and the order's status and payment after it. */
+  erpState: Schema.optionalKey(OrderErpStateOutcomeSchema),
   /** The gallery reference of an image a ChangeProductImages upload stored. */
   image: Schema.optionalKey(ImageRefSchema),
   /** ConfigureMarket: the market's revision after the change. */
@@ -622,6 +704,7 @@ export const MerchandiseErrorSchema = Schema.Union([
   MerchandiseScopeMismatch,
   MerchandiseNotFound,
   MerchandiseLifecycleConflict,
+  MerchandiseOrderErpConflict,
   MerchandiseRevisionConflict,
   MerchandisePersistenceUnavailable,
   MerchandiseReferenceUnavailable,
@@ -633,6 +716,7 @@ export type MerchandiseError = typeof MerchandiseErrorSchema.Type;
 export { MerchandiseScopeMismatch } from '../errors/merchandise-scope-mismatch.ts';
 export { MerchandiseNotFound } from '../errors/merchandise-not-found.ts';
 export { MerchandiseLifecycleConflict } from '../errors/merchandise-lifecycle-conflict.ts';
+export { MerchandiseOrderErpConflict } from '../errors/merchandise-order-erp-conflict.ts';
 export { MerchandiseRevisionConflict } from '../errors/merchandise-revision-conflict.ts';
 export { MerchandisePersistenceUnavailable } from '../errors/merchandise-persistence-unavailable.ts';
 export { MerchandiseReferenceUnavailable } from '../errors/merchandise-reference-unavailable.ts';

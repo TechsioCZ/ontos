@@ -69,6 +69,38 @@ const SymmyProductPriceSchema = Schema.Struct({
   unitBasis: Schema.optionalKey(identity.unitBasis),
 });
 
+/** Two rows with one identifier would be one source record, so rows naming an identifier twice are refused. */
+const distinctIdentifiers = (
+  rows: readonly { readonly identifier: { readonly type: string; readonly value: string } }[],
+) => new Set(rows.map(({ identifier }) => `${identifier.type}\u0000${identifier.value}`)).size === rows.length;
+
+/** The largest order quantity the shop takes on one line, the bound of every quantity the ERP states. */
+const SYMMY_MAX_ORDER_QUANTITY = 1_000_000;
+
+/** A quantity the ERP states in the variant's unit: a positive decimal text of at most six places. */
+export const SymmyOrderQuantityTextSchema = Schema.String.check(
+  Schema.isPattern(/^(?:0|[1-9]\d{0,6})(?:\.\d{1,6})?$/u),
+  Schema.makeFilter(
+    (text) =>
+      (Number(text) > 0 && Number(text) <= SYMMY_MAX_ORDER_QUANTITY) ||
+      `A quantity must be above 0 and at most ${String(SYMMY_MAX_ORDER_QUANTITY)}`,
+  ),
+);
+
+/**
+ * The sales terms the ERP owns on one variant. `orderMultiple` is the quantity a line must be a multiple of (Abra
+ * `storeunits.x_indivisiblequantity`); it is also the minimum. `packageQuantity` is the pieces in one pack, which the
+ * shop sells as whole packs beside loose pieces. `null` states that the ERP holds none (no multiple: no step, any
+ * quantity from 1; no pack): what the ERP set earlier goes, what staff set stays. A term left out is not stated: the
+ * shop keeps what it has.
+ */
+export const SymmyVariantSalesTermsSchema = Schema.Struct({
+  // An external codec on purpose: `null` (the ERP holds none) and a left-out key (not stated) mean different things.
+  orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
+  packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
+});
+export type SymmyVariantSalesTerms = typeof SymmyVariantSalesTermsSchema.Type;
+
 const SymmyProductVariantSchema = Schema.Struct({
   gtin: Schema.optionalKey(
     Schema.Struct({
@@ -76,11 +108,12 @@ const SymmyProductVariantSchema = Schema.Struct({
       effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
     }),
   ),
-  identifier: Schema.optionalKey(
-    Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: identifierValue }),
-  ),
+  /** The variant's source record: a re-sent variant with the same identifier is the same Variant. */
+  identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: identifierValue }),
   localized: Schema.Array(SymmyProductLocalizedSchema),
   prices: Schema.Array(SymmyProductPriceSchema),
+  /** The ERP's sales terms of the variant, kept per Catalog Variant for the shop (no owner effect). */
+  salesTerms: Schema.optionalKey(SymmyVariantSalesTermsSchema),
   /** The ERP item number, assigned as the Variant's SKU in Catalog. */
   sku: Schema.optionalKey(AssignSkuPayloadSchema.fields.code),
 });
@@ -99,9 +132,8 @@ export const SymmyProductRowSchema = Schema.Struct({
     ),
   ),
   description: Schema.optionalKey(ProductDescriptionSchema),
-  identifier: Schema.optionalKey(
-    Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: identifierValue }),
-  ),
+  /** The product's source record: a re-sent product with the same identifier is the same Product. */
+  identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: identifierValue }),
   lifecycle: Schema.optionalKey(ProductLifecycleSchema),
   /** The Product's own texts, one per locale, written as Catalog's localized Product facts. */
   localized: Schema.optionalKey(Schema.Array(SymmyProductLocalizedSchema)),
@@ -111,7 +143,11 @@ export const SymmyProductRowSchema = Schema.Struct({
       (kinds) => new Set(kinds).size === kinds.length || 'A product names each unsupported group at most once',
     ),
   ),
-  variants: Schema.NonEmptyArray(SymmyProductVariantSchema),
+  variants: Schema.NonEmptyArray(SymmyProductVariantSchema).check(
+    Schema.makeFilter(
+      (variants) => distinctIdentifiers(variants) || 'The variants of a product need distinct identifiers',
+    ),
+  ),
 });
 export type SymmyProductRow = typeof SymmyProductRowSchema.Type;
 
@@ -191,6 +227,9 @@ export const SymmyProductPlanSizeSchema = Schema.Array(
 ).check(Schema.makeFilter((products) => symmyProductBatchLimit(products)));
 
 export const SymmyProductRowsSchema = Schema.NonEmptyArray(SymmyProductRowSchema).check(
+  Schema.makeFilter(
+    (products) => distinctIdentifiers(products) || 'The products of a request need distinct identifiers',
+  ),
   Schema.makeFilter((products) => symmyProductBatchLimit(products)),
 );
 export type SymmyProductRows = typeof SymmyProductRowsSchema.Type;

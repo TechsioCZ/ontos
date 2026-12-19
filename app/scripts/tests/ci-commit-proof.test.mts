@@ -125,6 +125,8 @@ const artifactOf = (run: number, id: number, fields: ArtifactFields = {}) => ({
 
 interface Route {
   readonly exit?: number;
+  /** What every later call of the same route answers, as an API state that changes between polls. */
+  readonly later?: Buffer | string;
   readonly stderr?: string;
   readonly stdout?: Buffer | string;
 }
@@ -171,10 +173,12 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       for (const file of [calls, output, summary]) {
         writeFileSync(file, '');
       }
-      const branches = Object.entries(routes).map(([args, { exit = 0, stderr = '', stdout = '' }], index) => {
+      const branches = Object.entries(routes).map(([args, { exit = 0, later, stderr = '', stdout = '' }], index) => {
         writeFileSync(path.join(bin, `stdout-${index}`), stdout);
         writeFileSync(path.join(bin, `stderr-${index}`), stderr);
-        return `  '${args}') cat '${bin}/stdout-${index}'; cat '${bin}/stderr-${index}' >&2; exit ${exit} ;;`;
+        writeFileSync(path.join(bin, `later-${index}`), later ?? stdout);
+        const answer = `if [ -e '${bin}/called-${index}' ]; then cat '${bin}/later-${index}'; else touch '${bin}/called-${index}'; cat '${bin}/stdout-${index}'; fi`;
+        return `  '${args}') ${answer}; cat '${bin}/stderr-${index}' >&2; exit ${exit} ;;`;
       });
       writeFileSync(
         path.join(bin, 'gh'),
@@ -214,6 +218,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         log: stdout,
         proven: /^proven=(?<proven>\w+)$/mu.exec(outputs)?.groups?.['proven'],
         run: /^run=(?<run>.+)$/mu.exec(outputs)?.groups?.['run'],
+        runId: /^run_id=(?<id>.+)$/mu.exec(outputs)?.groups?.['id'],
         status,
         stderr,
         summary: readFileSync(summary, 'utf-8'),
@@ -238,9 +243,17 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       ...artifactOf(CANDIDATE_RUN, 7),
       [artifactZip(7)]: { stdout: record },
     });
-    // Stage delivery has no preceding-push comparison or CI step outputs available.
+    // Stage delivery has no preceding-push comparison. It releases RELEASE_SHA, never the dispatch's own GITHUB_SHA,
+    // and waits for nothing unless a case says so.
     const requireFull = (routes: Readonly<Record<string, Route>>, environment?: Readonly<Record<string, string>>) =>
-      check('require-full', routes, { BEFORE_SHA: '', GITHUB_OUTPUT: '', ...environment });
+      check('require-full', routes, {
+        BEFORE_SHA: '',
+        GITHUB_SHA: OLDER,
+        PROOF_POLL_SECONDS: '1',
+        PROOF_WAIT_SECONDS: '0',
+        RELEASE_SHA: HEAD,
+        ...environment,
+      });
     const blocked = (routes: Readonly<Record<string, Route>>, label: string, environment?: Record<string, string>) => {
       const result = requireFull(routes, environment);
       expect(result.status, label).toBe(1);
@@ -397,6 +410,8 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         const proof = requireFull(fullProof(record));
         expect(proof.status, proof.stderr).toBe(0);
         expect(proof.log, label).toContain(`Run ${runUrl(CANDIDATE_RUN)} passed full workspace gates on ${HEAD}`);
+        // The delivery takes this run's STABLE unit builds.
+        expect(proof.runId, label).toBe(String(CANDIDATE_RUN));
         expect(proof.calls, label).toEqual([GATES_LOOKUP, DISPATCH_LIST, artifactList(CANDIDATE_RUN), artifactZip(7)]);
       }
       // Unlike find, even a narrowed proof against the immediately previous commit cannot release stage.
@@ -412,6 +427,35 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       });
       expect(earlierFull.status, earlierFull.stderr).toBe(0);
       expect(earlierFull.log).toContain(`Run ${runUrl(OLDER_CANDIDATE_RUN)} passed full workspace gates on ${HEAD}`);
+      expect(earlierFull.runId).toBe(String(OLDER_CANDIDATE_RUN));
+
+      // A proof still running is waited for, then judged by the same rules: its success releases, its failure refuses.
+      // Only the newest run is waited for, and only until the deadline.
+      const running = { ...candidate(), conclusion: null, status: 'in_progress' };
+      const waited = requireFull(
+        { ...fullProof(), [DISPATCH_LIST]: { later: runs([candidate()]), stdout: runs([running]) } },
+        { PROOF_WAIT_SECONDS: '60' },
+      );
+      expect(waited.status, waited.stderr).toBe(0);
+      expect(waited.log).toContain(`Run ${runUrl(CANDIDATE_RUN)} is in_progress on ${HEAD}; waiting for its verdict`);
+      expect(waited.runId).toBe(String(CANDIDATE_RUN));
+      expect(waited.calls).toEqual([
+        GATES_LOOKUP,
+        DISPATCH_LIST,
+        DISPATCH_LIST,
+        artifactList(CANDIDATE_RUN),
+        artifactZip(7),
+      ]);
+      const failedAfterWait = blocked(
+        {
+          ...fullProof(),
+          [DISPATCH_LIST]: { later: runs([{ ...candidate(), conclusion: 'failure' }]), stdout: runs([running]) },
+        },
+        'a running proof that fails',
+        { PROOF_WAIT_SECONDS: '60' },
+      );
+      expect(failedAfterWait.calls).toEqual([GATES_LOOKUP, DISPATCH_LIST, DISPATCH_LIST]);
+      expect(failedAfterWait.runId).toBeUndefined();
 
       // An earlier green full run cannot hide a newer failure, cancellation or unfinished candidate on this head.
       const newerCandidateId = CANDIDATE_RUN + 1;
@@ -531,7 +575,8 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         blocked({ ...fullProof(), [route]: response }, label);
       }
       expect(blocked(fullProof(), 'unset repository', { GITHUB_REPOSITORY: '' }).calls).toEqual([]);
-      expect(blocked(fullProof(), 'invalid SHA', { GITHUB_SHA: '0'.repeat(40) }).calls).toEqual([]);
+      expect(blocked(fullProof(), 'invalid SHA', { RELEASE_SHA: '0'.repeat(40) }).calls).toEqual([]);
+      expect(blocked(fullProof(), 'no release commit', { RELEASE_SHA: '' }).calls).toEqual([]);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }

@@ -82,7 +82,12 @@ export const symmyRetentionPolicyMatchesRoute = (policy: SymmyJobRetentionPolicy
     plan.sourceRouteRevision === demo.revision &&
     plan.sourceMappingVersion === demo.revision &&
     isDemoMembershipSelector(selector) &&
-    plan.items.every(({ source }) => source.issuerId === demo.issuer && source.sourceNamespace === demo.namespace)
+    // The group's own source, or the ERP membership source of its customers (`erp-membership-v1:<namespace>`).
+    plan.items.every(
+      ({ source }) =>
+        source.issuerId === demo.issuer &&
+        (source.sourceNamespace === demo.namespace || source.sourceNamespace === `erp-membership-v1:${demo.namespace}`),
+    )
   );
 };
 export const SymmyJobLifecycleMetadataSchema = Schema.Struct({

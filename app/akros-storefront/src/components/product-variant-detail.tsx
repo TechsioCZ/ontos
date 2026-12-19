@@ -18,6 +18,7 @@ import { useDictionary, useFormatPrice, useMoney, useStoreHref } from "@/ontos/m
 import { ProductShare } from "./product-share";
 import { ProductVariantActions } from "./product-variant-actions";
 import { ProductVariantImage } from "./product-variant-image";
+import { StockLocations } from "./stock-locations";
 
 const subscribeToMount = () => () => {
   // The mount snapshot is constant, so there is no subscription to clean up.
@@ -124,6 +125,13 @@ const VariantDetailBody = ({
           ))}
         </dl>
         <AvailabilityStatus {...describeVariantAvailability(cs, variant)} />
+        <StockLocations
+          dictionary={cs}
+          locale={money.locale}
+          locations={variant.stockLocations}
+          mode="detail"
+          unit={variant.unit}
+        />
         <div className="sf-variant-detail__price">
           {(variant.priceUnavailableReason !== undefined &&
             variant.priceUnavailableReason !== "") ||

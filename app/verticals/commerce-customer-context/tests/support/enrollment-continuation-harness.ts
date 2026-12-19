@@ -8,6 +8,7 @@ import type {
   CommerceEnrollmentContinuationService,
   CommerceEnrollmentContinuationSweepPass,
 } from '../../src/enrollment/continuation/enrollment-continuation.ts';
+import { attemptRejected } from '../../src/enrollment/attempts/errors.ts';
 import type { CommerceEnrollmentAttemptError } from '../../src/enrollment/attempts/errors.ts';
 import { journeyTransitionIdentity } from '../../src/enrollment/journeys/journey-contracts.ts';
 import type { JourneyTransitionSpec } from '../../src/enrollment/journeys/journey-contracts.ts';
@@ -57,6 +58,8 @@ export interface EnrollmentContinuationScript {
   /** Authoritative resolution for one reconciliation, by transition key. */
   readonly resolutions?: Readonly<Record<string, EnrollmentAcceptanceOwnerResolution>>;
   readonly subject: RetailSelfEnrollmentPreparationSubject;
+  /** A final refusal of the journey subject, as Core's refused binding read produces it. */
+  readonly subjectRefusal?: string;
   /** Transition keys this deployment registers no owner effect for. */
   readonly unregistered?: readonly string[];
   /** Provider-owned pre-claim gate; omitted only by scenarios unrelated to verification. */
@@ -107,9 +110,12 @@ export const makeEnrollmentContinuationHarness = Effect.fnUntraced(function* mak
       }),
     verificationRequired: script.verificationRequired ?? (() => Effect.succeed(false)),
   });
+  const { subjectRefusal } = script;
   const subjectLive = Layer.succeed(CommerceEnrollmentPreparationSubjectResolver, {
     resolve: (input) =>
-      Effect.succeed({ ...script.subject, portalEnrollmentAttemptId: input.portalEnrollmentAttemptId }),
+      subjectRefusal === undefined
+        ? Effect.succeed({ ...script.subject, portalEnrollmentAttemptId: input.portalEnrollmentAttemptId })
+        : Effect.fail(attemptRejected(subjectRefusal, input.portalEnrollmentAttemptId)),
   });
   const continuation = yield* CommerceEnrollmentContinuation.pipe(
     Effect.provide(

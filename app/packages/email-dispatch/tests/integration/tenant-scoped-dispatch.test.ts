@@ -3,7 +3,19 @@
 import { NodeCrypto, NodeFileSystem, NodePath } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { PgClient } from '@effect/sql-pg';
-import { Config, ConfigProvider, Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import {
+  Config,
+  ConfigProvider,
+  Context,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Redacted,
+  Schema,
+} from 'effect';
 import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
@@ -82,16 +94,17 @@ class DeliveryTestFixture extends Context.Service<
 
 const sent: { readonly recipient: string; readonly subject: string; readonly text: string }[] = [];
 const transport: EmailTransportRuntime = {
-  deliveryLayer: (_from, recipient) =>
+  kind: 'smtp',
+  provider: { configured: true, label: 'recording transport' },
+  providerLayer: () =>
     Layer.succeed(EmailDeliveryService, {
       send: (message) =>
         Effect.sync(() => {
-          sent.push({ recipient, subject: message.subject, text: Redacted.value(message.text) });
+          sent.push({ recipient: message.to, subject: message.subject, text: Redacted.value(message.text) });
           return { accepted: true as const, id: `message-${sent.length}` };
         }),
     }),
-  kind: 'smtp',
-  provider: { configured: true, label: 'recording transport' },
+  testSinkLayer: Option.none(),
 };
 
 const DeliveryTestLive = Layer.effectContext(

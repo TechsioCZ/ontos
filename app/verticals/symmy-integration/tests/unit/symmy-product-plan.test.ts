@@ -21,6 +21,7 @@ import {
   buildSymmyProductPlan,
   provisionStockItemOperation,
   readinessOperations,
+  symmyProductVariantSalesTerms,
 } from '../../src/persistence/symmy-product-plan.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -85,13 +86,26 @@ type Json = typeof Schema.Json.Type;
 type Fields = Readonly<Record<string, Json>>;
 const variant = (extra: Fields = {}) => ({ localized: [], prices: [], ...extra });
 const price = (extra: Fields = {}) => ({ amount: '25.50', currencyCode: 'CZK', ...extra });
-const product = (extra: Fields = {}, variants: readonly Json[] = [variant()]) => ({
+type ProductFixture = Fields & { readonly variants: readonly Fields[] };
+const product = (extra: Fields = {}, variants: readonly Fields[] = [variant()]): ProductFixture => ({
   name: 'Chair',
   unsupported: [],
-  variants,
   ...extra,
+  variants,
 });
-const rowsOf = (...rows: readonly Json[]) => Schema.decodeUnknownSync(SymmyProductRowsSchema)(rows);
+/** Names every row and variant that names no identifier of its own by its position, so each is its own record. */
+const identified = (row: ProductFixture, index: number): ProductFixture => ({
+  identifier: { type: 'erpId', value: `P-${index}` },
+  ...row,
+  variants: row.variants.map((entry, position) => ({
+    identifier: { type: 'variantId', value: `P-${index}-V-${position}` },
+    ...entry,
+  })),
+});
+const rowsOf = (...rows: readonly ProductFixture[]) =>
+  Schema.decodeUnknownSync(SymmyProductRowsSchema)(rows.map((row, index) => identified(row, index)));
+const decodeRows = (rows: readonly ProductFixture[]) =>
+  Schema.decodeUnknownResult(SymmyProductRowsSchema)(rows.map((row, index) => identified(row, index)));
 const texts = (count: number): readonly Json[] =>
   Array.from({ length: count }, (_, index) => ({ locale: `en-x-l${index}`, name: 'Chair' }));
 
@@ -171,6 +185,12 @@ const skuRequestOf = (effect: Effect_) =>
       Match.option,
     ),
   );
+
+const evidenceRefsOf = (plan: SymmyFixtureExecutionPlan) =>
+  textRequestOf(effectOf(plan, 'product-0-variant-0', 'variant-facts-0'))?.evidenceRefs;
+const created = (plan: SymmyFixtureExecutionPlan) => createPayloadOf(effectOf(plan, 'product-0', 'product-create'));
+const priceRecordOf = (plan: SymmyFixtureExecutionPlan) =>
+  priceRequestOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'))?.sourceAssertion.sourceRecord;
 
 it.effect('plans a GTIN on its exact variant and waits for an explicit ACTIVE transition', () =>
   Effect.gen(function* gtinPlan() {
@@ -587,8 +607,8 @@ it('rejects noncanonical readiness locales at route enrollment', () => {
   ).toBe('cs-CZ');
 });
 
-it.effect('keeps eligible SKU work when another ACTIVE row cannot satisfy the readiness policy', () =>
-  Effect.gen(function* mixedReadiness() {
+it.effect('readies, activates and prices an ACTIVE row whatever unsupported hints it reports', () =>
+  Effect.gen(function* hintedReadiness() {
     const readyTemplate = decodeTemplate({
       ...templateInput(priceDefaults),
       catalogReadiness: { divisible: false, kind: 'AXIS_FREE_UNTYPED', locale: 'cs-CZ', unitRef },
@@ -598,33 +618,29 @@ it.effect('keeps eligible SKU work when another ACTIVE row cannot satisfy the re
         enroll('PRICE', 'enrolled-price', priceDefine),
       ],
     });
-    for (const ineligible of [
-      product({ lifecycle: 'ACTIVE', unsupported: ['AttributeHint'] }, [variant({ prices: [price()] })]),
-      product({ lifecycle: 'ACTIVE', unsupported: ['ClassificationHint'] }, [variant({ prices: [price()] })]),
-    ]) {
+    for (const hint of ['AttributeHint', 'ClassificationHint'] as const) {
       const plan = Option.getOrThrow(
-        yield* build(rowsOf(ineligible, product({ lifecycle: 'ACTIVE' }, [variant({ prices: [price()] })])), {
+        yield* build(rowsOf(product({ lifecycle: 'ACTIVE', unsupported: [hint] }, [variant({ prices: [price()] })])), {
           template: readyTemplate,
         }),
       );
-      expect(itemOf(plan, 'product-0').effects.map(({ effectKey }) => effectKey)).toEqual(['product-create']);
-      expect(itemOf(plan, 'product-0').unsupportedBranches).toEqual(
-        expect.arrayContaining([
-          { branchKey: 'PriceHint', kind: 'PriceHint' },
-          {
-            branchKey: ineligible.unsupported[0] ?? 'ClassificationHint',
-            kind: ineligible.unsupported[0] ?? 'ClassificationHint',
-          },
-        ]),
-      );
-      expect(itemKeys(plan).some((key) => key.startsWith('product-0-variant-') && key.includes('-price-'))).toBe(false);
-      expect(effectOf(plan, 'product-1', 'readiness-untyped').operation.entrypointKey).toBe(
+      expect(itemOf(plan, 'product-0').effects.map(({ effectKey }) => effectKey)).toEqual([
+        'product-create',
+        'readiness-axes',
+        'readiness-confirm',
+        'readiness-name',
+        'readiness-activate',
+        'readiness-unit',
+        'readiness-untyped',
+      ]);
+      expect(effectOf(plan, 'product-0', 'readiness-untyped').operation.entrypointKey).toBe(
         'commerce.catalog.decide-product-type-unnecessary',
       );
-      expect(itemOf(plan, 'product-1-variant-0-price-0').effects[0]?.dependsOn).toContainEqual({
+      expect(itemOf(plan, 'product-0-variant-0-price-0').effects[0]?.dependsOn).toContainEqual({
         effectKey: 'readiness-untyped',
-        itemKey: 'product-1',
+        itemKey: 'product-0',
       });
+      expect(itemOf(plan, 'product-0').unsupportedBranches).toEqual([{ branchKey: hint, kind: hint }]);
     }
   }),
 );
@@ -679,6 +695,45 @@ const variantCreateOf = (effect: Effect_) =>
   );
 
 describe('Symmy product plan from the public rows', () => {
+  it.effect(
+    'keeps each stated sales term for the very Catalog Variant the plan creates, and plans no effect for it',
+    () =>
+      Effect.gen(function* salesTermsByVariant() {
+        const stated = rowsOf(
+          product({}, [
+            variant({ salesTerms: { orderMultiple: '10' } }),
+            variant({ salesTerms: { orderMultiple: null } }),
+            variant(),
+          ]),
+          product({}, [variant()]),
+        );
+        const plan = Option.getOrThrow(yield* build(stated));
+        const terms = yield* symmyProductVariantSalesTerms({ digest, rows: stated, tenantId });
+        const initial = created(plan)?.variantId;
+        const further = variantCreateOf(effectOf(plan, 'product-0-variant-1', 'variant-create'))?.payload.variantRef;
+        assert.isDefined(initial);
+        assert.isDefined(further);
+        expect(terms).toEqual([
+          { salesTerms: { orderMultiple: '10' }, variantId: initial },
+          { salesTerms: { orderMultiple: null }, variantId: further.resourceId },
+        ]);
+        // A term is no owner write: the same rows without terms plan exactly the same effects.
+        const unstated = rowsOf(product({}, [variant(), variant(), variant()]), product({}, [variant()]));
+        const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
+        expect(encode(plan)).toEqual(encode(Option.getOrThrow(yield* build(unstated))));
+        expect(yield* symmyProductVariantSalesTerms({ digest, rows: unstated, tenantId })).toEqual([]);
+      }),
+  );
+
+  it('refuses a sales term that is not a positive decimal text', () => {
+    for (const orderMultiple of ['0', '-1', '1.0000001', '2000000', 5]) {
+      expect(Result.isFailure(decodeRows([product({}, [variant({ salesTerms: { orderMultiple } })])]))).toBe(true);
+    }
+    expect(Result.isSuccess(decodeRows([product({}, [variant({ salesTerms: { orderMultiple: '0.25' } })])]))).toBe(
+      true,
+    );
+  });
+
   it.effect('maps a plain product to one Product create with a derived initial variant', () =>
     Effect.gen(function* maps() {
       const plan = Option.getOrThrow(
@@ -721,18 +776,64 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
-  it.effect('derives every identity from the idempotency key and the position, so a replay is the same plan', () =>
-    Effect.gen(function* derives() {
-      const rows = rowsOf(product({}, [variant({ prices: [price()] }), variant()]), product());
+  it.effect(
+    'derives only the occurrences from the idempotency key, so a replay under the same key is the same plan',
+    () =>
+      Effect.gen(function* derives() {
+        const rows = rowsOf(product({}, [variant({ prices: [price()] }), variant()]), product());
+        const first = Option.getOrThrow(yield* build(rows));
+        const second = Option.getOrThrow(yield* build(rows));
+        const other = Option.getOrThrow(yield* build(rows, { idempotencyKey: 'product-key-2' }));
+        const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
+        expect(encode(second)).toEqual(encode(first));
+        expect(other.items.map(({ sourceOccurrenceId }) => sourceOccurrenceId)).not.toEqual(
+          first.items.map(({ sourceOccurrenceId }) => sourceOccurrenceId),
+        );
+        expect(other.items.map(({ source }) => source)).toEqual(first.items.map(({ source }) => source));
+        expect(first.items[0]?.source.sourceRecordId).toBe('product:erpId:P-0');
+      }),
+  );
+
+  it.effect('gives the same product under a new idempotency key the same record, evidence and Variant', () =>
+    Effect.gen(function* resent() {
+      const rows = rowsOf(
+        product({ identifier: { type: 'erpId', value: '1111S999025000' } }, [
+          variant({
+            identifier: { type: 'variantId', value: 'OC60000101' },
+            localized: [{ locale: 'cs', name: 'Šroub' }],
+            prices: [price()],
+          }),
+        ]),
+      );
       const first = Option.getOrThrow(yield* build(rows));
-      const second = Option.getOrThrow(yield* build(rows));
-      const other = Option.getOrThrow(yield* build(rows, { idempotencyKey: 'product-key-2' }));
-      const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
-      expect(encode(second)).toEqual(encode(first));
-      expect(encode(other)).not.toEqual(encode(first));
-      expect(first.items[0]?.source.sourceRecordId).toMatch(/^symmy-product:[0-9a-f]{64}$/u);
+      const again = Option.getOrThrow(yield* build(rows, { idempotencyKey: 'product-key-resent' }));
+      expect(evidenceRefsOf(again)).toEqual(evidenceRefsOf(first));
+      expect(evidenceRefsOf(first)?.[0]).toMatch(/^symmy-product:[0-9a-f]{64}$/u);
+      expect(itemOf(again, 'product-0').source.sourceRecordId).toBe('product:erpId:1111S999025000');
+      expect(itemOf(again, 'product-0').source).toEqual(itemOf(first, 'product-0').source);
+      expect(created(again)?.sourceCorrelation).toEqual(created(first)?.sourceCorrelation);
+      expect(created(again)?.sourceCorrelation?.initialVariantRecordId).toBe('variant:variantId:OC60000101');
+      expect(created(again)?.variantId).toBe(created(first)?.variantId);
+      expect(created(again)?.variantId).toBeDefined();
+      expect(priceRecordOf(again)).toEqual(priceRecordOf(first));
+      expect(itemOf(again, 'product-0').sourceOccurrenceId).not.toBe(itemOf(first, 'product-0').sourceOccurrenceId);
     }),
   );
+
+  it('refuses a row or a variant without an identifier and an identifier named twice', () => {
+    const decode = Schema.decodeUnknownResult(SymmyProductRowsSchema);
+    const named = identified(product({}, [variant(), variant()]), 0);
+    expect(Result.isSuccess(decode([named]))).toBe(true);
+    const { identifier: _product, ...unnamed } = named;
+    expect(Result.isFailure(decode([unnamed]))).toBe(true);
+    const [initial, further] = named.variants;
+    const { identifier: _variant, ...unnamedVariant } = initial ?? {};
+    expect(Result.isFailure(decode([{ ...named, variants: [unnamedVariant, further] }]))).toBe(true);
+    expect(Result.isFailure(decode([{ ...named, variants: [initial, initial] }]))).toBe(true);
+    expect(Result.isFailure(decode([named, named]))).toBe(true);
+    // The same variant identifier under two products is two records, scoped by their products.
+    expect(Result.isSuccess(decode([named, { ...named, identifier: { type: 'erpId', value: 'P-other' } }]))).toBe(true);
+  });
 
   it.effect('keeps the business intent of a named product the same under another key, so a re-send is a replay', () =>
     Effect.gen(function* replays() {
@@ -1355,7 +1456,7 @@ describe('Symmy product plan size', () => {
   });
 
   it('accepts a product of 32 effects and rejects one of 33', () => {
-    const decode = Schema.decodeUnknownResult(SymmyProductRowsSchema);
+    const decode = decodeRows;
     expect(Result.isSuccess(decode([product({}, [variant({ localized: texts(31) })])]))).toBe(true);
     expect(Result.isFailure(decode([product({}, [variant({ localized: texts(32) })])]))).toBe(true);
     expect(Result.isFailure(decode([product({ localized: texts(16) }, [variant({ localized: texts(16) })])]))).toBe(
@@ -1364,7 +1465,7 @@ describe('Symmy product plan size', () => {
   });
 
   it('rejects a request that needs more than sixteen plan items', () => {
-    const decode = Schema.decodeUnknownResult(SymmyProductRowsSchema);
+    const decode = decodeRows;
     expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => product())))).toBe(true);
     const priced = Array.from({ length: 9 }, () => product({}, [variant({ prices: [price()] })]));
     expect(Result.isFailure(decode(priced))).toBe(true);

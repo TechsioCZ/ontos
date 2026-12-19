@@ -1,6 +1,7 @@
 import "server-only";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import { grossUnitPriceMinor } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { exactHundredthsOf } from "@app/pricing-contracts/domain/exact-decimal";
 // The signed-in customer's own Price Group prices of the products imported or linked through the ERP connector Symmy
 // (a product or variant carrying `catalogVariantId`). Merchandise holds only the no-group price every shopper sees;
 // the customer's group price is in Pricing, which names a customer only for Commerce's portal. So the price is read
@@ -93,18 +94,6 @@ const priceScope = (): PriceScope | undefined => {
   return scope;
 };
 
-/** Decimal text of a PRE_TAX amount in the currency's major unit (`4.69`) to minor units (469), as the Symmy copy reads it. */
-const minorOf = (amount: string): number | undefined => {
-  const match = /^(?<whole>\d+)(?:\.(?<fraction>\d+))?$/u.exec(amount.trim());
-  if (match === null) {
-    return undefined;
-  }
-  const minor = Math.round(
-    Number(`${match.groups?.whole ?? "0"}.${match.groups?.fraction ?? "0"}`) * 100,
-  );
-  return Number.isSafeInteger(minor) && minor > 0 ? minor : undefined;
-};
-
 /** The gross unit price shown next to the net one (net first: the order is charged the net). */
 const grossOf = grossUnitPriceMinor;
 
@@ -194,9 +183,17 @@ const collectGroupPrice = (
     return;
   }
   const { currencyCode, netAmount, priceGroupId, variantId } = price;
-  const netMinor = minorOf(netAmount);
   // Only the customer's own Price Group is a personal price; the no-group Price is the shared one.
-  if (priceGroupId !== undefined && netMinor !== undefined && currencyCode === expectedCurrency) {
+  if (priceGroupId === undefined || currencyCode !== expectedCurrency) {
+    return;
+  }
+  const netMinor = exactHundredthsOf(netAmount);
+  if (netMinor === undefined) {
+    // The shop sells in whole haléře: a group price with more decimals is never rounded, nor replaced by the shared one.
+    fail(`PRICE_PRECISION for ${variantId}`);
+    return;
+  }
+  if (netMinor > 0) {
     found.set(variantId, { catalogVariantId: variantId, netMinor, priceGroupId });
   }
 };

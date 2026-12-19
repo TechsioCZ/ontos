@@ -1,8 +1,9 @@
-import { Config, Effect, Option, Schema } from 'effect';
+import { Config, Effect, Match, Option, Schema } from 'effect';
 import type { Layer } from 'effect';
 import type { Digest } from 'effect/crypto';
 
 import type { EmailProviderView } from './dispatcher/contract.ts';
+import { recipientKind } from './dispatcher/recipients.ts';
 import type { EmailDeliveryService } from '@app/email-delivery/server';
 
 const orderEmailStorefrontUrl = Schema.Trim.check(Schema.isPattern(/^https?:\/\/[^\s]+$/u));
@@ -24,7 +25,6 @@ export const EmailEnvironmentSchema = Schema.Struct({
   ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: Schema.optional(legalEntityId),
   ONTOS_EMAIL_DISPATCH_SECRET: Schema.optional(Schema.RedactedFromValue(Schema.String)),
   ONTOS_EMAIL_FROM: Schema.optional(Schema.String),
-  ONTOS_EMAIL_UNDELIVERABLE_DOMAINS: Schema.optional(Schema.String),
   ONTOS_PUBLIC_URL: Schema.optional(Schema.String),
   SIAMPARK_AGENDA_EMAIL_FROM: Schema.optional(Schema.String),
   SIAMPARK_EMAIL_FROM: Schema.optional(Schema.String),
@@ -57,19 +57,40 @@ export const emailSettings = Config.all({
     Config.map(Option.getOrUndefined),
   ),
   ONTOS_EMAIL_FROM: optionalString('ONTOS_EMAIL_FROM'),
-  ONTOS_EMAIL_UNDELIVERABLE_DOMAINS: optionalString('ONTOS_EMAIL_UNDELIVERABLE_DOMAINS'),
   ONTOS_PUBLIC_URL: optionalString('ONTOS_PUBLIC_URL'),
   SIAMPARK_AGENDA_EMAIL_FROM: optionalString('SIAMPARK_AGENDA_EMAIL_FROM'),
   SIAMPARK_EMAIL_FROM: optionalString('SIAMPARK_EMAIL_FROM'),
   SMTP_FROM: optionalString('SMTP_FROM'),
 });
 
+export type EmailDeliveryLayer = Layer.Layer<EmailDeliveryService, never, Digest.Digest>;
+
 /** A Layer per configured submission; its resources belong to the dispatching request. */
 export interface EmailTransportRuntime {
-  readonly deliveryLayer: (from: string, recipient: string) => Layer.Layer<EmailDeliveryService, never, Digest.Digest>;
   readonly kind: 'cloudflare' | 'cloudflare-api' | 'smtp';
   readonly provider: EmailProviderView;
+  /** The deployment's real provider. Only `recipientDelivery` chooses it. */
+  readonly providerLayer: (from: string) => EmailDeliveryLayer;
+  /** The environment's explicitly configured test sink (`EMAIL_TEST_SMTP_HOST`/`PORT`); none on a Worker. */
+  readonly testSinkLayer: Option.Option<(from: string) => EmailDeliveryLayer>;
 }
+
+/**
+ * The one routing rule for every outgoing e-mail (dispatcher and Portal Auth alike): a real address goes to the provider,
+ * an address on a reserved test domain goes to the configured test sink and never to the provider, and anything else is
+ * not sent. `None` means skip, recorded as `undeliverable_recipient`.
+ */
+export const recipientDelivery = (
+  transport: EmailTransportRuntime,
+  from: string,
+  recipient: string,
+): Option.Option<EmailDeliveryLayer> =>
+  Match.value(recipientKind(recipient)).pipe(
+    Match.when('real', () => Option.some(transport.providerLayer(from))),
+    Match.when('test', () => transport.testSinkLayer.pipe(Option.map((sink) => sink(from)))),
+    Match.when('invalid', () => Option.none()),
+    Match.exhaustive,
+  );
 
 export const configuredProvider = Config.String('EMAIL_PROVIDER').pipe(
   Config.withDefault('smtp'),

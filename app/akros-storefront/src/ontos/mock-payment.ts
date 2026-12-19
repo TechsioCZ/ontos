@@ -1,9 +1,10 @@
 import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
 import "server-only";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Option, Schema } from "effect";
 import { getConfig } from "./config";
-import { storefrontRead } from "./gateway";
+import { storefrontAction, storefrontRead } from "./gateway";
+import type { Shopper } from "./gateway";
 import { DEFAULT_MARKET_LOCALE, isLocaleSegment, localizeHref } from "./market-locale";
 import { isOnlinePaymentDue } from "./order-model";
 import type { OnlinePaymentOrder } from "./order-model";
@@ -51,8 +52,9 @@ export const signMockPaymentToken = ({
 
 /** The gateway page's query parameter that carries why OntOS recorded no payment outcome. */
 export const MOCK_PAYMENT_REFUSAL_PARAM = "refused";
-/** The order was cancelled: the owner refuses its payment (ORDER_NOT_PAYABLE). */
-export const NOT_PAYABLE = "not-payable";
+/** The refusals the gateway page explains to the shopper (a payment outage is a 503 instead). */
+export const ShownPaymentRefusal = Schema.Literals(["not-found", "not-payable", "paid"]);
+export const decodeShownPaymentRefusal = Schema.decodeUnknownOption(ShownPaymentRefusal);
 
 /** The demo gateway page of one signed payment session, in its market's own path words. */
 export const mockPaymentPath = (locale: string, token: string) =>
@@ -116,70 +118,101 @@ export const mockPaymentReference = (token: string, outcome: string) => {
   return { invocationKey: `sf-mock-${digest.slice(32, 64)}-${digest.slice(64, 88)}`, providerRef };
 };
 
-const decodeGuestReceipt = Schema.decodeUnknownOption(
-  Schema.Struct({
-    orders: Schema.Array(
-      Schema.Struct({
-        channel: Schema.optionalKey(Schema.String),
-        clientRequestId: Schema.optionalKey(Schema.String),
-        id: Schema.String,
-        market: Schema.optionalKey(Schema.Struct({ marketId: Schema.String })),
-        number: Schema.String,
-        payment: Schema.optionalKey(
-          Schema.Struct({ method: Schema.String, status: Schema.optionalKey(Schema.String) }),
-        ),
-        status: Schema.String,
-        totalMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-      }),
-    ),
-  }),
+const decodeStart = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({
+      market: Schema.optionalKey(Schema.Struct({ marketId: Schema.String })),
+      orderId: Schema.String.check(Schema.isMinLength(1)),
+      orderNumber: Schema.String.check(Schema.isMinLength(1)),
+      outcome: Schema.Literal("PAYMENT_STARTED"),
+      payment: Schema.optionalKey(
+        Schema.Struct({ method: Schema.String, status: Schema.optionalKey(Schema.String) }),
+      ),
+      status: Schema.optionalKey(Schema.String),
+      totalMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    }),
+    Schema.Struct({
+      issues: Schema.Array(Schema.Struct({ code: Schema.String })),
+      outcome: Schema.Literal("REJECTED"),
+    }),
+  ]),
 );
 
+/** Why OntOS refuses a payment command for an order: the same reasons open and record a payment. */
+export type PaymentRefusal = "not-found" | "paid" | "not-payable" | "unavailable";
+const RefusalCodeSchema = Schema.Literals([
+  "NOT_FOUND",
+  "ORDER_ALREADY_PAID",
+  "ORDER_NOT_PAYABLE",
+  "PAYMENT_UNAVAILABLE",
+]);
+const isRefusalCode = Schema.is(RefusalCodeSchema);
+const refusals = {
+  NOT_FOUND: "not-found",
+  ORDER_ALREADY_PAID: "paid",
+  ORDER_NOT_PAYABLE: "not-payable",
+  PAYMENT_UNAVAILABLE: "unavailable",
+} as const satisfies Record<typeof RefusalCodeSchema.Type, PaymentRefusal>;
+
+/** The reason among the issue codes of a REJECTED owner answer; undefined when none of them is a payment refusal. */
+export const paymentRefusalOf = (codes: readonly string[]): PaymentRefusal | undefined => {
+  const code = codes.find(isRefusalCode);
+  return code === undefined ? undefined : refusals[code];
+};
+
+/** Who asks to pay: a guest by the order's secret submission id, a customer by the account the portal session proves. */
+export type PaymentStartProof =
+  | { readonly clientRequestId: string }
+  | { readonly customerAccountId: string; readonly shopper: Shopper };
+
 /**
- * A guest's own order, proven by the secret submission id the storefront generated for it (the owner's guest receipt
- * read): null unless it is this storefront order of the request's market.
+ * Opens the online payment of one placed order again, through the owner's storefront order Action
+ * (`StartStorefrontPayment`): OntOS answers the order only to its own shopper and decides whether it can still be paid.
+ * Nothing is written. Every press is its own invocation.
  */
-export const readGuestPaymentOrder = async (
-  {
-    clientRequestId,
-    marketId,
-    orderId,
-  }: { clientRequestId: string; marketId: string | undefined; orderId: string },
+export const startOnlinePayment = async (
+  orderId: string,
+  marketId: string | undefined,
+  proof: PaymentStartProof,
   options: OperationOptions = {},
-): Promise<OnlinePaymentOrder | null> => {
-  const raw = await storefrontRead(
-    "/merchandise/records",
-    {
-      view: {
-        includeCategories: false,
-        limit: 0,
-        orderClientRequestId: clientRequestId,
-        ordersLimit: 1,
-        storefront: true,
-      },
-    },
-    options,
+): Promise<{ order: OnlinePaymentOrder } | { refused: PaymentRefusal }> => {
+  const command =
+    "clientRequestId" in proof
+      ? { _tag: "StartStorefrontPayment" as const, clientRequestId: proof.clientRequestId, orderId }
+      : {
+          _tag: "StartStorefrontPayment" as const,
+          customerAccountId: proof.customerAccountId,
+          orderId,
+        };
+  const answer = await storefrontAction(
+    "/orders",
+    { command, expectedRevision: 0 },
+    `sf-pay-start-${randomUUID()}`,
+    "shopper" in proof ? { ...options, shopper: proof.shopper } : options,
   );
-  const receipt = Option.getOrUndefined(decodeGuestReceipt(raw));
-  if (receipt === undefined || receipt.orders.length > 1) {
-    throw new Error("OntOS order receipt response is malformed");
+  const decoded = Option.getOrUndefined(decodeStart(answer));
+  if (decoded === undefined) {
+    throw new Error("OntOS payment start answer is malformed");
   }
-  const [order] = receipt.orders;
-  if (
-    order === undefined ||
-    order.id !== orderId ||
-    order.clientRequestId !== clientRequestId ||
-    order.channel !== "STOREFRONT" ||
-    order.market?.marketId !== marketId
-  ) {
-    return null;
+  if (decoded.outcome === "REJECTED") {
+    const refused = paymentRefusalOf(decoded.issues.map((issue) => issue.code));
+    if (refused === undefined) {
+      throw new Error("OntOS refused the payment start for an unknown reason");
+    }
+    return { refused };
+  }
+  if (decoded.market?.marketId !== marketId) {
+    // An order of another market is not this storefront market's to pay.
+    return { refused: "not-found" };
   }
   return {
-    orderId: order.id,
-    orderNumber: order.number,
-    payment: order.payment,
-    status: order.status,
-    totalMinor: order.totalMinor,
+    order: {
+      orderId: decoded.orderId,
+      orderNumber: decoded.orderNumber,
+      payment: decoded.payment,
+      status: decoded.status,
+      totalMinor: decoded.totalMinor,
+    },
   };
 };
 

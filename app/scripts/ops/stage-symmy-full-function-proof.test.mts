@@ -1094,8 +1094,8 @@ await test('order export needs real nonempty persisted orders, lines and consist
   }
 });
 
-await test('a net-first order export is reproduced from its net unit prices, VAT rates and gross shipping', () => {
-  // 1,5 × 1,01 = 1,515 → 1,52 net, VAT 0,32; PPL 1,21 gross is a fixed gross row (1,00 net + 0,21 VAT): 3,05.
+await test('a net-first order export is reproduced from its net unit prices, VAT rates and shipping net', () => {
+  // 1,5 × 1,01 = 1,515 → 1,52 net (its own VAT 0,32 is information only).
   const line = {
     productId: 'p',
     quantity: 1.5,
@@ -1113,14 +1113,12 @@ await test('a net-first order export is reproduced from its net unit prices, VAT
     lines: [line],
     number: 'OBJ',
     pricesIncludeVat: false,
-    shipping: { label: 'PPL', method: 'PPL', priceMinor: 121, vatRate: 21 },
+    // 1,21 at 21 % contains 1,00 net; one 21 % base 1,52 + 1,00 = 2,52, VAT 0,5292 → 0,53, total 3,05.
+    shipping: { label: 'PPL', method: 'PPL', netMinor: 100, priceMinor: 121, vatRate: 21 },
     totalMinor: 305,
     totalNetMinor: 252,
     totalVatMinor: 53,
-    vatSummary: [
-      { kind: 'GOODS', netMinor: 152, vatMinor: 32, vatRate: 21 },
-      { kind: 'SHIPPING', netMinor: 100, vatMinor: 21, vatRate: 21 },
-    ],
+    vatSummary: [{ netMinor: 252, vatMinor: 53, vatRate: 21 }],
   };
   assert.doesNotThrow(() => Result.getOrThrow(assertOrderSnapshots([order])));
   for (const wrong of [
@@ -1128,13 +1126,16 @@ await test('a net-first order export is reproduced from its net unit prices, VAT
     { ...order, shipping: { ...order.shipping, vatRate: 0 } },
     Object.fromEntries(Object.entries(order).filter(([key]) => key !== 'shipping')),
     { ...order, totalMinor: 184, totalNetMinor: 152, totalVatMinor: 32 },
+    { ...order, vatSummary: [{ netMinor: 252, vatMinor: 52, vatRate: 21 }] },
+    // Goods and shipping VAT rounded apart (0,32 + 0,21) is not the one 21 % base.
     {
       ...order,
       vatSummary: [
-        { kind: 'GOODS', netMinor: 152, vatMinor: 31, vatRate: 21 },
-        { kind: 'SHIPPING', netMinor: 100, vatMinor: 22, vatRate: 21 },
+        { netMinor: 152, vatMinor: 32, vatRate: 21 },
+        { netMinor: 100, vatMinor: 21, vatRate: 21 },
       ],
     },
+    { ...order, shipping: { ...order.shipping, netMinor: 101 } },
   ]) {
     assert.throws(() => Result.getOrThrow(assertOrderSnapshots([wrong])), /FAIL order-export:/u);
   }

@@ -63,7 +63,13 @@ const expectNavigation = async (href: string | null) => {
 
 const expectSingleNavigation = async (href: string | null) => {
   await expectNavigation(href);
-  expect(network.requests.filter((request) => request.method === "GET")).toHaveLength(1);
+  // The header reads who is signed in on every page; that read is not a navigation.
+  expect(
+    network.requests.filter(
+      (request) =>
+        request.method === "GET" && new URL(request.url).pathname !== "/api/ontos/account",
+    ),
+  ).toHaveLength(1);
 };
 
 const expectInactiveNavigation = (name: string) => {

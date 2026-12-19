@@ -225,11 +225,18 @@ it.effect('keeps the source create immutable while Czech localized facts change 
           );
         }
         if (statement.startsWith('select') && statement.includes('"product_localized_facts"')) {
-          if (statement.startsWith('select "locale", "name", "product_id"')) {
+          if (statement.startsWith('select "description", "locale", "name", "product_id" from')) {
             return Effect.succeed(
               current === undefined
                 ? []
-                : [{ locale: current.locale, name: current.name, productId: current.productId }],
+                : [
+                    {
+                      description: current.description,
+                      locale: current.locale,
+                      name: current.name,
+                      productId: current.productId,
+                    },
+                  ],
             );
           }
           return Effect.succeed(

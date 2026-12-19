@@ -12,6 +12,7 @@ import {
 } from '@app/admin-ui';
 import type { RowIntentProps } from '@app/admin-ui';
 import { Data, Effect, Match, MutableRef, Option, Predicate, Random, Result, Schema } from 'effect';
+import { HttpClientError } from 'effect/http';
 import {
   changeConcerns,
   definePageData,
@@ -42,6 +43,7 @@ import type { DetailRead } from '../../../../runtime/kept-detail.ts';
 import { useSettledPageData } from '../../../../runtime/page-data-hooks.ts';
 import type { SettledPageData } from '../../../../runtime/page-data-hooks.ts';
 import { customerDirectoryData } from './customers-directory.ts';
+import type { OrderErpImportFilter } from './order-erp-import.ts';
 
 const ORDERS_MODULE = 'demo.merchandise';
 
@@ -49,6 +51,8 @@ const ORDERS_MODULE = 'demo.merchandise';
 export interface OrdersQuery {
   /** Customers whose register name matches `search`; their orders match it too. */
   readonly customerPartyIds: readonly string[];
+  /** What the ERP integrator reported; WAITING and OVERDUE list the oldest order first. Null = no ERP filter. */
+  readonly erpImport: OrderErpImportFilter | null;
   readonly limit: number;
   readonly offset: number;
   readonly search: string;
@@ -104,6 +108,9 @@ export const ordersView = (query: OrdersQuery) => {
   }
   if (query.status !== null) {
     view.orderStatus = query.status;
+  }
+  if (query.erpImport !== null) {
+    view.orderErpImport = query.erpImport;
   }
   if (query.taggedIds !== null) {
     view.taggedOrderIds = [...query.taggedIds];
@@ -170,6 +177,7 @@ const ordersPageKey = ({ legalEntityId, query, scope }: OrdersPageInput): string
       String(query.limit),
       String(query.offset),
       query.status ?? '',
+      query.erpImport ?? '',
       search,
       search === '' ? '' : Result.getOrThrow(encodeQueryIds(query.customerPartyIds)),
       query.taggedIds === null ? '*' : Result.getOrThrow(encodeQueryIds(query.taggedIds)),
@@ -213,6 +221,7 @@ export const forgetRememberedOrders = (): void => {
 /** The page the orders list opens with: no filters, newest first. */
 export const firstOrdersPage = (limit: number): OrdersQuery => ({
   customerPartyIds: [],
+  erpImport: null,
   limit,
   offset: 0,
   search: '',
@@ -442,7 +451,9 @@ const listedRows = (source: OrdersPageInput): Effect.Effect<Option.Option<Record
   return Effect.succeed(snapshot.state === 'ready' ? Option.some(snapshot.value) : Option.none());
 };
 
-const loadDetailInput = Effect.fn('OrdersRecords.loadDetailInput')(function* loadDetailInput(input: OrderDetailInput) {
+const loadDetailRecords = Effect.fn('OrdersRecords.loadDetailInput')(function* loadDetailRecords(
+  input: OrderDetailInput,
+) {
   const source = input.source === undefined ? undefined : Option.getOrUndefined(yield* listedRows(input.source));
   const listed = source?.orders.find((order) => order.id === input.orderId);
   const record =
@@ -453,6 +464,29 @@ const loadDetailInput = Effect.fn('OrdersRecords.loadDetailInput')(function* loa
   const detail = yield* loadOrderDetail(record.order);
   return { ...detail, order: record.order, revision: Math.max(record.revision, detail.revision) };
 });
+
+/** A detail read still running after this long fails, so the page shows its error and retry instead of loading. */
+const ORDER_DETAIL_TIMEOUT = '20 seconds';
+
+const OrderDetailTimedOut = Data.TaggedError('OrderDetailTimedOut')<{ readonly limit: string }>;
+
+/** The connection dropped before the server answered. */
+const isNetworkFailure = (error: Effect.Error<ReturnType<typeof loadDetailRecords>>): boolean =>
+  HttpClientError.isHttpClientError(error) &&
+  Match.value(error.reason).pipe(
+    Match.tag('TransportError', () => true),
+    Match.orElse(() => false),
+  );
+
+/** One order's detail: a dropped connection is retried once, and a read still running after the limit times out. */
+const loadDetailInput = (input: OrderDetailInput) =>
+  loadDetailRecords(input).pipe(
+    Effect.retry({ times: 1, while: isNetworkFailure }),
+    Effect.timeoutOrElse({
+      duration: ORDER_DETAIL_TIMEOUT,
+      orElse: () => Effect.fail(new OrderDetailTimedOut({ limit: ORDER_DETAIL_TIMEOUT })),
+    }),
+  );
 
 const ORDER_DETAIL_CHANGES_FROM = ['merchandise'];
 
@@ -782,7 +816,7 @@ export const useOrders = (
     () => (countsOn ? orderCountsData.snapshot(countsKey) : pageDataPending),
     () => pageDataPending,
   );
-  const { limit, offset, search, status } = query;
+  const { erpImport, limit, offset, search, status } = query;
   const customerPartyIdsJson = Result.getOrThrow(encodeQueryIds(query.customerPartyIds));
   const taggedIdsJson = query.taggedIds === null ? null : Result.getOrThrow(encodeQueryIds(query.taggedIds));
   // Rebuild the request in the effect; equal query values need no object-identity memo or new ensure.
@@ -791,6 +825,7 @@ export const useOrders = (
       legalEntityId,
       query: {
         customerPartyIds: Result.getOrThrow(decodeQueryIds(customerPartyIdsJson)),
+        erpImport,
         limit,
         offset,
         search,
@@ -799,7 +834,7 @@ export const useOrders = (
       },
       scope,
     });
-  }, [customerPartyIdsJson, legalEntityId, limit, offset, scope, search, status, taggedIdsJson]);
+  }, [customerPartyIdsJson, erpImport, legalEntityId, limit, offset, scope, search, status, taggedIdsJson]);
   // A reader that shows the list keeps its key registered, so a detail read of the same list joins it instead of
   // skipping it (`listedRows`).
   useEffect(() => {
@@ -909,15 +944,15 @@ export type OrderDetailState =
   | { readonly status: 'idle' }
   | { readonly status: 'not-found' }
   | { readonly status: 'loading'; readonly summary?: OrderDetailSummary | undefined }
-  | { readonly cause: Effect.Error<ReturnType<typeof loadOrderDetail>>; readonly status: 'error' }
+  | { readonly cause: OrderDetailFailure; readonly status: 'error' }
   | ({
       readonly order: Order;
       /** The order shown is the last one read: reading it again failed with this cause. */
-      readonly reloadFailure?: Effect.Error<ReturnType<typeof loadOrderDetail>>;
+      readonly reloadFailure?: OrderDetailFailure;
       readonly status: 'ready';
     } & OrderDetailRecords);
 
-type OrderDetailFailure = Effect.Error<ReturnType<typeof loadOrderDetail>>;
+type OrderDetailFailure = Effect.Error<ReturnType<typeof loadDetailInput>>;
 type ReadyOrderDetail = Extract<OrderDetailState, { readonly status: 'ready' }>;
 
 /** Failures of a denied read (signed out, no access): they never keep the shown order, its fields or actions. */

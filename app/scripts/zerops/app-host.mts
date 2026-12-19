@@ -233,6 +233,7 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
   ['party-writer', 'AKROS customer discovery failed phase=party-writer'],
   ['commerce-writer', 'AKROS customer discovery failed phase=commerce-writer'],
   ['party-reader', 'AKROS customer discovery failed phase=party-reader'],
+  ['membership-decision-key', 'AKROS customer discovery failed phase=membership-decision-key'],
 ]);
 
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
@@ -320,6 +321,8 @@ type OwnerSecrets = typeof OwnerSecretsSchema.Type;
  * own connection URLs, as it did as a separate service.
  */
 const OWNED_KEYS = {
+  // The Commerce receiver's key for its ERP membership decision attestation (symmy-demo-customer-authority.mts).
+  'commerce-customer-context': ['ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY'],
   [OUTBOX_HOST_ID]: ['PARTY_REGISTRY_WORKER_DATABASE_URL'],
   'party-registry': ['PARTY_REGISTRY_DATABASE_URL'],
   [SHELL_ID]: ['SHELL_GATEWAY_ISSUER_DATABASE_URL'],
@@ -355,6 +358,7 @@ const HOST_CONTROLLED_KEYS: ReadonlySet<string> = new Set([
   'MODERN_SERVER_RENDER_RESOURCES',
   'NODE_ENV',
   'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL',
+  'ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY',
   'ONTOS_GATEWAY_ISSUER',
   'ONTOS_SHELL_GATEWAY_BASE_URL',
   'ONTOS_SHELL_RENDER_API_URL',
@@ -403,7 +407,8 @@ export const processEnvironment = (
     environment: {
       ...Object.fromEntries(hidden.map((key) => [key, undefined])),
       ...Object.fromEntries(own),
-      ...derived,
+      // A host-derived setting an owner holds alone reaches only the processes that serve it.
+      ...Object.fromEntries(Object.entries(derived).filter(([key]) => !removed.has(key))),
     } satisfies ChildEnvironment,
   };
 };

@@ -4,7 +4,10 @@
       "minimumLabel": "Minimum order quantity",
       "minimumMultipleLabel": "Minimum order quantity and storefront increment",
       "minimumMultipleHelp": "Orders must also be multiples of this quantity. Empty means 1.",
-      "legacyMinimumHelp": "The smallest order quantity. Package size determines the required multiple."
+      "legacyMinimumHelp": "The smallest order quantity. Package size determines the required multiple.",
+      "modeLabel": "Ordering",
+      "modeAny": "Any quantity from the minimum",
+      "modeMultiples": "Only multiples of the minimum"
     },
     "language": {
       "cs": "Czech",
@@ -236,11 +239,44 @@
               "undeliverable_recipient": "The customer's address is a test or undeliverable address; nothing is sent."
             }
           },
-          "erpImport": "ERP import"
+          "erpImport": "ERP import",
+          "erpState": "ERP state",
+          "erpStateValue": "{{status}} (reported {{observedAt}})",
+          "erpStateNoStatus": "Reported {{observedAt}}",
+          "erpDocuments": "ERP documents",
+          "erpDocumentKind": {
+            "DEPOSIT_INVOICE": "Advance invoice",
+            "INVOICE": "Invoice",
+            "CREDIT_NOTE": "Credit note",
+            "DELIVERY_NOTE": "Delivery note"
+          },
+          "erpDocumentIssued": "issued {{issuedAt}}",
+          "erpDocumentDue": "due {{dueAt}}",
+          "erpDocumentTotal": "amount {{total}}",
+          "erpDocumentPaid": "paid {{paid}}",
+          "erpDocumentVariableSymbol": "VS {{variableSymbol}}",
+          "shipments": "Shipments",
+          "shipmentShipped": "shipped {{shippedAt}}",
+          "shipmentTrack": "Track shipment",
+          "paymentErp": "Paid according to the ERP: {{paid}} (document {{documentNumber}}, reported {{reportedAt}})",
+          "goodsNet": "Goods excl. VAT",
+          "shippingNet": "Shipping excl. VAT",
+          "shippingTariff": "tariff {{gross}} incl. VAT",
+          "paymentFee": "Payment fee (excl. VAT)",
+          "vatRateBase": "VAT base {{rate}} %",
+          "vatRateAmount": "VAT {{rate}} %"
         },
         "filters": {
           "allStatuses": "All statuses",
-          "status": "Status"
+          "status": "Status",
+          "erpImport": "ERP import",
+          "allErpImports": "All",
+          "erpImportValues": {
+            "WAITING": "Waiting for ERP",
+            "OVERDUE": "Waiting over 30 min",
+            "REJECTED": "Refused by ERP",
+            "IMPORTED": "In ERP"
+          }
         },
         "source": {
           "manual": "Manual",
@@ -302,7 +338,18 @@
           "rejected": "Refused by ERP",
           "rejectedDetail": "The ERP has refused the order since {{rejectedSince}}: {{reason}}",
           "waiting": "Waiting for ERP",
-          "waitingDetail": "The ERP integration has not yet reported whether it took the order"
+          "waitingDetail": "The ERP integration has not yet reported whether it took the order. Waiting since {{waitingSince}} ({{age}}).",
+          "waitingFor": "Waiting for ERP · {{age}}",
+          "overdueDetail": "The ERP integration has not yet reported whether it took the order and it has waited over 30 minutes: since {{waitingSince}} ({{age}}).",
+          "editLocked": "The order is in the ERP as document {{documentNumber}}; change it in Abra.",
+          "lineCodes": {
+            "other": "The ERP refused this line",
+            "priceMismatch": "The price differs in the ERP",
+            "quantityNotMultiple": "Quantity is not a multiple of the sales pack",
+            "unknownItem": "The ERP does not know this item"
+          },
+          "hintGeneric": "Change the line as its reason says; the order is passed on at the next run.",
+          "hintQuantity": "Change the quantity to a multiple of {{multiple}}; the order is passed on at the next run."
         }
       },
       "productDetail": {

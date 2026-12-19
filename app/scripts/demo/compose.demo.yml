@@ -35,8 +35,8 @@ services:
       timeout: 3s
       retries: 20
 
-  # Separate capture for test/QA recipients (*.invalid, *.test, audit/critic/fixer/test addresses): the e-mail
-  # dispatcher routes them here, never to the demo inbox above. SMTP 127.0.0.1:1026, UI + API http://localhost:8026.
+  # Separate capture for recipients on reserved test domains (example.com, *.test, *.invalid, *.demo, …): the e-mail
+  # dispatcher routes them here (EMAIL_TEST_SMTP_HOST/PORT, set by email-dispatcher/restart.sh), never to the demo inbox above. SMTP 127.0.0.1:1026, UI + API http://localhost:8026.
   ontos-mailpit-test:
     image: axllent/mailpit:v1.31.6
     container_name: ontos-demo-mailpit-test

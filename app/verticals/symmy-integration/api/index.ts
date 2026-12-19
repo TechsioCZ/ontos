@@ -108,6 +108,7 @@ import { symmySyncAdmissionDetailReadApiLive } from './symmy-sync-admission-deta
 import { symmySyncAdmissionReadApiLive } from './symmy-sync-admission-read-server.ts';
 import { symmyCompanyRoutesReadApiLive } from './symmy-company-routes-read-server.ts';
 import { symmyCompanyStockSourceReadApiLive } from './symmy-company-stock-source-read-server.ts';
+import { symmyVariantSalesTermsReadApiLive } from './symmy-variant-sales-terms-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -365,6 +366,7 @@ const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   symmySyncAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyCompanyRoutesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyCompanyStockSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  symmyVariantSalesTermsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   GovernedReadLayer.provide(governedReadRuntimeLive),

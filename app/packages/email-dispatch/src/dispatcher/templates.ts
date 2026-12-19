@@ -2,6 +2,8 @@ import { amountRuleOf, lineGrossMinor as orderLineGrossMinor } from '@app/shared
 import { Match } from 'effect';
 import type { AgendaNotificationInput, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
+import type { OrderEmailCopy, OrderEmailLanguage } from './order-email-copy.ts';
+import { orderEmailCopy } from './order-email-copy.ts';
 
 export const AkrosOrderEmailEventSchema = EmailDeliveryEventSchema.pick([
   'ORDER_CREATED',
@@ -28,11 +30,14 @@ export const escapeHtml = (value: string): string =>
 
 const currencySymbols = { CZK: 'Kč', EUR: '€', PLN: 'zł' } as const;
 
-/** Amounts of one order in the currency of the Market it was placed in (CZK for orders without a Market). */
+/**
+ * Amounts of one order in the currency of the Market it was placed in (CZK for orders without a Market), written as
+ * the e-mail's language writes numbers.
+ */
 export const formatOrderMoney =
-  (order: AkrosOrderInput) =>
+  (order: AkrosOrderInput, numberLocale: string) =>
   (minor: number): string =>
-    `${(minor / 100).toLocaleString('cs-CZ', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} ${
+    `${(minor / 100).toLocaleString(numberLocale, { maximumFractionDigits: 2, minimumFractionDigits: 2 })} ${
       currencySymbols[order.market?.currency ?? 'CZK']
     }`;
 
@@ -40,33 +45,36 @@ export const formatOrderMoney =
 export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number =>
   orderLineGrossMinor(line, amountRuleOf(order));
 
-const layout = (brand: string, color: string, title: string, bodyHtml: string, footerHtml: string): string =>
-  `<!doctype html><html lang="cs"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>` +
+const layout = (
+  language: string,
+  brand: string,
+  color: string,
+  title: string,
+  bodyHtml: string,
+  footerHtml: string,
+): string =>
+  `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>` +
   `<body style="margin:0;background:#f4f4f5;font-family:Arial,Helvetica,sans-serif;color:#18181b">` +
   `<div style="max-width:600px;margin:0 auto;background:#ffffff;padding:24px">` +
   `<div style="font-size:22px;font-weight:bold;color:${color};margin-bottom:16px">${escapeHtml(brand)}</div>` +
   `<h1 style="font-size:18px;margin:0 0 16px">${escapeHtml(title)}</h1>${bodyHtml}` +
   `<hr style="border:none;border-top:1px solid #e4e4e7;margin:24px 0"><div style="font-size:12px;color:#52525b">${footerHtml}</div></div></body></html>`;
 
-const statusLabels = {
-  CANCELLED: 'Stornovaná',
-  CONFIRMED: 'Zpracovává se',
-  DELIVERED: 'Dokončená',
-  ORDER_CREATED: 'Nová',
-  SHIPPED: 'Předáno dopravci',
-} satisfies Readonly<Record<AkrosOrderEmailEvent, string>>;
-
-const demoNote =
-  'Ukázkové prostředí OntOS (DEMO): tento e-mail byl skutečně odeslán přes SMTP, ale zboží se nevychystává, ' +
-  'nepředává dopravci ani nedoručuje a nic se neplatí.';
-
 /** Personal pickup: the SHIPPED transition means „ready for pickup“, never „handed to a carrier“. */
 export const isPickupOrder = (order: AkrosOrderInput): boolean => order.shipping?.method === 'OSOBNI_ODBER';
 
-/** Customer-facing shipping label: the staff-side „(simulace)“ marker is covered by the DEMO footer instead. */
-export const customerShippingLabel = (order: AkrosOrderInput): string =>
-  (order.shipping?.label ?? 'doprava dle objednávky').replace(/(?<!\s)\s*\(simulace\)\s*$/u, '').trim() ||
-  'doprava dle objednávky';
+/**
+ * The shopper's name of the order's shipping method in the e-mail's language, by method code (the stored label is the
+ * Czech staff and ERP name). Personal pickup names the e-shop's own pickup point, as the order does.
+ */
+export const shippingMethodName = (
+  shipping: NonNullable<AkrosOrderInput['shipping']>,
+  copy: OrderEmailCopy,
+  brand: string,
+): string => {
+  const name = copy.shippingMethods[shipping.method];
+  return shipping.method === 'OSOBNI_ODBER' ? `${name} – ${brand}` : name;
+};
 
 /** Czech receipt label of one e-mailed event (shown next to „Odesláno e-mailem“ in the shop and staff app). */
 export const orderEventLabel = (order: AkrosOrderInput, event: AkrosOrderEmailEvent): string =>
@@ -79,59 +87,38 @@ export const orderEventLabel = (order: AkrosOrderInput, event: AkrosOrderEmailEv
     Match.exhaustive,
   );
 
-const subjectOf = (event: AkrosOrderEmailEvent, number: string, pickup: boolean, brand: string): string =>
-  Match.value(event).pipe(
-    Match.when('ORDER_CREATED', () => `${brand} – přijali jsme vaši objednávku ${number}`),
-    Match.when('CONFIRMED', () => `${brand} – objednávka ${number} se zpracovává`),
-    Match.when('SHIPPED', () =>
-      pickup
-        ? `${brand} – objednávka ${number} je připravena k vyzvednutí`
-        : `${brand} – objednávka ${number} byla předána dopravci`,
-    ),
-    Match.when('DELIVERED', () => `${brand} – objednávka ${number} je dokončená`),
-    Match.when('CANCELLED', () => `${brand} – objednávka ${number} byla stornována`),
-    Match.exhaustive,
-  );
-
-const leadOf = (event: AkrosOrderEmailEvent, number: string, shippingLabel: string, pickup: boolean): string =>
-  Match.value(event).pipe(
-    Match.when(
-      'ORDER_CREATED',
-      () => `Děkujeme za vaši objednávku č. ${number}. Přijali jsme ji a předali ke zpracování.`,
-    ),
-    Match.when(
-      'CONFIRMED',
-      () => `Vaši objednávku č. ${number} jsme přijali ke zpracování a připravujeme ji k expedici.`,
-    ),
-    Match.when('SHIPPED', () =>
-      pickup
-        ? `Objednávka č. ${number} je připravena k vyzvednutí (${shippingLabel}).`
-        : `Objednávku č. ${number} jsme předali dopravci (${shippingLabel}).`,
-    ),
-    Match.when('DELIVERED', () => `Objednávka č. ${number} je dokončená. Děkujeme za nákup.`),
-    Match.when('CANCELLED', () => `Objednávka č. ${number} byla stornována.`),
-    Match.exhaustive,
-  );
-
+/** One storefront order e-mail to the shopper, wholly in `language` (the order's Market language). */
 export const akrosOrderEmail = (
   order: AkrosOrderInput,
   event: AkrosOrderEmailEvent,
   options: {
+    readonly language: OrderEmailLanguage;
     readonly reason?: string | undefined;
     readonly storefrontName?: 'AKROS' | 'ŠroubShop';
     readonly storefrontUrl: string;
   },
 ): RenderedEmail => {
-  const { number } = order;
+  const copy = orderEmailCopy[options.language];
+  const { number, payment, shipping } = order;
   const pickup = isPickupOrder(order);
-  const shippingLabel = customerShippingLabel(order);
   const brand = options.storefrontName ?? 'ŠroubShop';
-  const subject = subjectOf(event, number, pickup, brand);
+  const shippingName = shipping === undefined ? undefined : shippingMethodName(shipping, copy, brand);
+  const subject =
+    event === 'SHIPPED' ? copy.subject.SHIPPED(brand, number, pickup) : copy.subject[event](brand, number);
   const { reason } = options;
-  const reasonSuffix = event === 'CANCELLED' && reason !== undefined && reason !== '' ? ` Důvod: ${reason}` : '';
-  const lead = `${leadOf(event, number, shippingLabel, pickup)}${reasonSuffix}`;
-  const status = event === 'SHIPPED' && pickup ? 'Připraveno k vyzvednutí' : statusLabels[event];
-  const money = formatOrderMoney(order);
+  const reasonSuffix =
+    event === 'CANCELLED' && reason !== undefined && reason !== '' ? ` ${copy.reason} ${reason}` : '';
+  const lead = `${
+    event === 'SHIPPED'
+      ? copy.lead.SHIPPED(number, shippingName === undefined ? '' : ` (${shippingName})`, pickup)
+      : copy.lead[event](number)
+  }${reasonSuffix}`;
+  const status = Match.value(event).pipe(
+    Match.when('SHIPPED', () => (pickup ? copy.pickupStatus : copy.carrierStatus)),
+    Match.orElse((other) => copy.statuses[other]),
+  );
+  const { numberLocale } = copy;
+  const money = formatOrderMoney(order, numberLocale);
   const lines = order.lines.map((line) => {
     const hasVariant = line.variantName !== undefined && line.variantName !== '';
     return {
@@ -139,25 +126,37 @@ export const akrosOrderEmail = (
       price: money(lineGrossMinor(order, line)),
       quantity:
         line.cut === undefined
-          ? line.quantity.toLocaleString('cs-CZ')
-          : `${line.cut.pieceCount.toLocaleString('cs-CZ')} × ${line.cut.cutLengthMm.toLocaleString('cs-CZ')} mm`,
+          ? line.quantity.toLocaleString(numberLocale)
+          : `${line.cut.pieceCount.toLocaleString(numberLocale)} × ${line.cut.cutLengthMm.toLocaleString(numberLocale)} mm`,
     };
   });
-  const shippingPrice = money(order.shipping?.priceMinor ?? 0);
-  const total = money(order.totalMinor);
-  const vat = money(order.totalVatMinor);
+  const shippingLine =
+    shipping === undefined || shippingName === undefined
+      ? []
+      : [`${copy.shipping} – ${shippingName}: ${money(shipping.priceMinor)} ${copy.inclVat}`];
+  const paymentLine = payment === undefined ? [] : [`${copy.payment}: ${copy.paymentMethods[payment.method]}`];
+  // The stored totals: VAT is computed once per rate over all the order's nets (shipping included), so the recap is
+  // net + VAT = total; line grosses and the shipping tariff are information and can differ from it by a rounding unit.
+  const totals = [
+    `${copy.totalExclVat}: ${money(order.totalMinor - order.totalVatMinor)}`,
+    `${copy.vat}: ${money(order.totalVatMinor)}`,
+  ];
+  const total = `${copy.totalInclVat}: `;
+  const totalAmount = money(order.totalMinor);
   const address = order.deliveryAddress;
   const { storefrontUrl } = options;
 
   const text = [
-    'Dobrý den,',
+    copy.greeting,
     lead,
-    `Aktuální stav: ${status}`,
-    ['Shrnutí objednávky', ...lines.map((l) => `${l.name}\nMnožství: ${l.quantity}\n${l.price}`)].join('\n\n'),
-    `Doprava – ${shippingLabel}: ${shippingPrice}\nCelkem vč. DPH: ${total}\nz toho DPH: ${vat}`,
-    ...(address === undefined ? [] : [`Doručovací adresa\n${address.street}\n${address.postalCode} ${address.city}`]),
-    `S pozdravem\nTým e-shopu ${brand}`,
-    `${demoNote}\nObchod ${brand}: ${storefrontUrl}`,
+    `${copy.currentStatus}: ${status}`,
+    [copy.summary, ...lines.map((l) => `${l.name}\n${copy.quantity}: ${l.quantity}\n${l.price}`)].join('\n\n'),
+    [...shippingLine, ...paymentLine, ...totals, `${total}${totalAmount}`].join('\n'),
+    ...(address === undefined
+      ? []
+      : [`${copy.deliveryAddress}\n${address.street}\n${address.postalCode} ${address.city}`]),
+    `${copy.regards}\n${copy.team(brand)}`,
+    `${copy.demoNote}\n${copy.shop(brand)}: ${storefrontUrl}`,
   ].join('\n\n');
 
   const rows = lines
@@ -171,27 +170,30 @@ export const akrosOrderEmail = (
   const deliveryAddress =
     address === undefined
       ? ''
-      : `<h2 style="font-size:15px;margin:24px 0 8px">Doručovací adresa</h2>` +
+      : `<h2 style="font-size:15px;margin:24px 0 8px">${escapeHtml(copy.deliveryAddress)}</h2>` +
         `<p>${escapeHtml(address.street)}<br>${escapeHtml(address.postalCode)} ${escapeHtml(address.city)}</p>`;
+  const header = (label: string, align: 'left' | 'right') =>
+    `<th style="text-align:${align};padding:6px 0;border-bottom:1px solid #e4e4e7">${escapeHtml(label)}</th>`;
   const body =
-    `<p>Dobrý den,</p>` +
+    `<p>${escapeHtml(copy.greeting)}</p>` +
     `<p>${escapeHtml(lead)}</p>` +
-    `<p>Aktuální stav: <strong>${escapeHtml(status)}</strong></p>` +
-    `<h2 style="font-size:15px;margin:24px 0 8px">Shrnutí objednávky</h2>` +
+    `<p>${escapeHtml(copy.currentStatus)}: <strong>${escapeHtml(status)}</strong></p>` +
+    `<h2 style="font-size:15px;margin:24px 0 8px">${escapeHtml(copy.summary)}</h2>` +
     `<table style="width:100%;border-collapse:collapse;font-size:14px">` +
-    `<thead><tr>` +
-    `<th style="text-align:left;padding:6px 0;border-bottom:1px solid #e4e4e7">Položka</th>` +
-    `<th style="text-align:right;padding:6px 0;border-bottom:1px solid #e4e4e7">Množství</th>` +
-    `<th style="text-align:right;padding:6px 0;border-bottom:1px solid #e4e4e7">Cena</th>` +
-    `</tr></thead><tbody>${rows}</tbody></table>` +
-    `<p style="margin:12px 0 0">Doprava – ${escapeHtml(shippingLabel)}: ${escapeHtml(shippingPrice)}<br>` +
-    `Celkem vč. DPH: <strong>${escapeHtml(total)}</strong><br>` +
-    `z toho DPH: ${escapeHtml(vat)}</p>${deliveryAddress}<p>S pozdravem<br>Tým e-shopu ${brand}</p>`;
+    `<thead><tr>${header(copy.item, 'left')}${header(copy.quantity, 'right')}${header(copy.price, 'right')}</tr></thead>` +
+    `<tbody>${rows}</tbody></table>` +
+    `<p style="margin:12px 0 0">${[...shippingLine, ...paymentLine, ...totals].map(escapeHtml).join('<br>')}<br>` +
+    `${escapeHtml(total)}<strong>${escapeHtml(totalAmount)}</strong></p>${deliveryAddress}` +
+    `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
   const footer =
-    `<p style="margin:0 0 8px">${escapeHtml(demoNote)}</p>` +
-    `<p style="margin:0">Obchod ${brand}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
+    `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
+    `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
 
-  return { html: layout(brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer), subject, text };
+  return {
+    html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    subject,
+    text,
+  };
 };
 
 /** Display name of the issuing company: legal name without the „(demo)“ suffix. */
@@ -213,7 +215,7 @@ export const rentReminderEmail = (input: RentReminderInput): RenderedEmail => {
     .map((paragraph) => `<p style="margin:0 0 12px">${escapeHtml(paragraph).replaceAll('\n', '<br>')}</p>`)
     .join('');
   const color = input.legalEntityId === SIAMPARK_LEGAL_ENTITY_ID ? '#0f766e' : '#1e3a8a';
-  return { html: layout(company, color, subject, paragraphs, escapeHtml(footerText)), subject, text };
+  return { html: layout('cs', company, color, subject, paragraphs, escapeHtml(footerText)), subject, text };
 };
 
 /** Same wording as the in-app notification centre (facility-operations locales agenda.json „inbox.category“). */
@@ -286,5 +288,5 @@ export const agendaNotificationEmail = (input: {
     `<p>Dobrý den,</p><p>${escapeHtml(introduction)}</p>` +
     `<ul style="padding-left:20px">${rows}</ul>` +
     `<p><a href="${escapeHtml(agendaUrl)}">Otevřít Moje agenda</a></p>`;
-  return { html: layout(company, '#0f766e', subject, body, escapeHtml(footerText)), subject, text };
+  return { html: layout('cs', company, '#0f766e', subject, body, escapeHtml(footerText)), subject, text };
 };

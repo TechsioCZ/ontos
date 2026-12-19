@@ -12,6 +12,8 @@ import { FormInput } from "@/components/form-controls";
 import StoreLink from "@/components/store-link";
 import { VerificationResendForm } from "@/components/verification-resend-form";
 import { marketRequestHeaders } from "@/ontos/market-locale";
+import { browserIsGuest, refreshHeaderSession } from "@/features/account/header-session";
+import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 const accountResponseSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
@@ -75,12 +77,21 @@ export const LoginForm = () => {
     setErrorMessage("");
     setVerificationRequired(false);
     try {
+      // Read before the sign-in replaces the session it describes.
+      const wasGuest = browserIsGuest();
       const result = await submitAccount(new FormData(form), "login");
       if (!result.ok) {
         setVerificationRequired(result.code === "verification_required");
         setErrorMessage(result.message ?? copy.accountUnavailable);
       } else if (result.outcome === "SESSION_CREATED") {
+        // A guest signing in keeps their cart and checkout ("Košík i rozpracované údaje zůstanou zachované"); the cart
+        // check prices them for the account. Signing in over another signed-in person, or from a state the header
+        // could not read, starts empty: never another account's lines, prices or address on a shared device.
+        if (!wasGuest) {
+          resetCustomerData();
+        }
         form.reset();
+        refreshHeaderSession();
         router.push(storeHref("/dokonceni-registrace"));
         router.refresh();
       } else {

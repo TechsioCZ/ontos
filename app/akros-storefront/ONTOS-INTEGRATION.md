@@ -144,9 +144,9 @@ Outage shows a Czech error, never prototype stock. Header search shows a failed 
 error with **Zkusit znovu**, never as „0 produktů“; pages use the error boundary with a retry button.
 
 Cart remains Kai's browser-local named cart storage, labelled **Demonstrační košík – nejde o skutečný
-nákup**. `POST /api/ontos/cart` (`{cart, deliveryId?}`) revalidates fresh owner prices, applicable
-quantity tiers, availability, stock, minimum and package multiples, then asks OntOS itself to validate
-the same lines without saving (`PlaceStorefrontOrder` with `dryRun:true`). The response is
+nákup**. `POST /api/ontos/cart` (`{cart, deliveryId?}`) reads fresh owner records, then asks OntOS itself to validate
+the lines without saving (`PlaceStorefrontOrder` with `dryRun:true`) by the rule in
+[Pravidlo kontroly ceny a dostupnosti](#pravidlo-kontroly-ceny-a-dostupnosti-t03-t11). The response is
 `{cart, priceChanged, issues, lineIssues[{productId,variantId,code,message}], canCheckout, totals}`;
 `totals` (`totalMinor`, `totalVatMinor`, `netMinor`, `shippingMinor`) are the owner's dry-run totals,
 so the browser never computes VAT. A blocked line names product and variant and shows its state
@@ -349,11 +349,56 @@ returned.
 | DELIVERED | Dokončená                   |
 | CANCELLED | Stornovaná                  |
 
+### Pravidlo kontroly ceny a dostupnosti (T03, T11)
+
+Platí pro vydání s pravidlem částek `NET_FIRST` (trunk `demo/sales-crm` od 2026-12-17). STABLE do dalšího vydání
+porovnává ceny s DPH. `PlaceStorefrontOrder` kontroluje vše níže na serveru, při ověření košíku (`dryRun`) i při
+odeslání objednávky. Odmítnutí vrátí výsledek `REJECTED` se srozumitelnými důvody a nic neuloží.
+
+**Cena.** Porovnává se jednotková cena bez DPH, kterou zákazník viděl, s aktuální cenou bez DPH v OntOS v okamžiku
+odeslání. Je to základní cena z Pricingu (u propojených produktů poslední cena, kterou poslala Symmy z Abry), případně
+cena množstevního pásma, kterého řádek dosáhne. Přihlášený zákazník s vlastní cenovou skupinou platí cenu své skupiny,
+ale jen když ji storefront uvádí pro vlastní katalogovou variantu dané položky. Jakýkoli rozdíl, i 0,01 Kč, objednávku
+odmítne (`PRICE_CHANGED`). Košík ukáže starou a novou cenu a pokračovat lze až po „Přijmout nové ceny“. Chybějící nebo
+nulovou cenu nelze objednat (`PRICE_UNAVAILABLE`).
+
+**Dostupnost.** Rozhoduje stav skladu v OntOS (`stockOnHand`). Je to poslední množství volné k prodeji, které poslala
+Symmy; každá objednávka e-shopu ho hned sníží a další číslo od Symmy ho celé nahradí.
+
+- Množství nad stavem skladu se odmítne (`INSUFFICIENT_STOCK` s `availableQuantity`, „k dispozici je jen N ks“).
+- Stav 0 nebo nižší než první objednatelné množství (minimum zaokrouhlené nahoru na celá balení) znamená „není skladem“
+  (`OUT_OF_STOCK`): 999 ks položky prodávané po 1 000 ks není skladem.
+- Položka, jejíž stav skladu nikdy nedorazil, ukazuje „dostupnost nyní nelze ověřit“ a nelze ji objednat
+  (`AVAILABILITY_UNKNOWN`).
+- Minimum a násobky balení: `MINIMUM_QUANTITY`, `PACKAGE_QUANTITY`. Neaktivní nebo nezveřejněný produkt:
+  `NOT_AVAILABLE`.
+- Objednávka zboží, které není skladem (backorder), neexistuje.
+- Stav od Symmy s `businessObservedAt` v čase objednávky téže varianty nebo dříve se do e-shopu nepromítne, protože
+  Abra tu objednávku ještě nemusí mít. Při testu proto po objednávce posílejte stav načtený z Abry až po jejím importu.
+
+**Doprava, platba a celková cena** musí odpovídat rekapitulaci, kterou zákazník viděl; jinak `SHIPPING_PRICE_CHANGED`,
+`PAYMENT_PRICE_CHANGED` nebo `TOTAL_CHANGED`.
+
+**Přijatá objednávka** sníží sklad ve stejném uložení. Drží si vlastní jednotkové ceny, sazby DPH a součty; pozdější
+změna ceníku ani stavu skladu ji nezmění. Export do Symmy posílá uložené hodnoty a Symmy je má do Abry zapsat s
+jednotkovou cenou z OntOS, ne s cenou z ceníku Abry.
+
+**Zpoždění na straně OntOS.** Cíl: přijatá změna ceny nebo stavu se v e-shopu ukáže při dalším zobrazení stránky po
+dokončení úlohy (zatím neměřeno). Celková doba je interval, ve kterém Symmy čte Abru, plus toto zpoždění.
+
+**Otevřené body, které rozhodne a potvrdí AKROS se Symmy:**
+
+- které sklady Abry tvoří množství, které Symmy posílá (dnes pozorováno: součet všech skladů);
+- zda se odečítají rezervace a otevřené objednávky e-shopu, které Abra ještě nevydala;
+- zda je „bez objednávky zboží, které není skladem“ požadované pravidlo;
+- časový limit, do kdy se změna ceny nebo stavu musí projevit v e-shopu, a interval, ve kterém Symmy čte Abru.
+
+Pokrytí testy: `tests/unit/ontos-quote.test.ts`, `tests/unit/ontos-owner-issues.test.ts`,
+`tests/component/ontos-cart-revalidation.test.tsx`.
+
 ### Order placement and stock
 
-- `PlaceStorefrontOrder` re-validates price and tier, stock, minimum and package multiples on the server.
-  A mismatch returns outcome `REJECTED` with readable issues and saves nothing.
-- Insufficient stock returns `REJECTED` with issue `INSUFFICIENT_STOCK` and `availableQuantity`.
+- The price and availability rule is the section above.
 - A `PLACED` order writes one negative ORDER stock movement per line, in the same optimistic-revision save as the
   order. Reference is the order number, note `Objednávka <číslo> z e-shopu`.
 - A concurrent order that loses the revision race retries up to twice against the newer state.

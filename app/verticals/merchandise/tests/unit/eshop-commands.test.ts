@@ -1,10 +1,17 @@
 import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
+import {
+  MerchandiseCommandSchema,
+  MerchandiseLifecycleConflict,
+  MerchandiseOrderErpConflict,
+} from '../../shared/actions/apply-command.ts';
+import type { MerchandiseError } from '../../shared/actions/apply-command.ts';
+import type { OrderErpConflictCode } from '../../shared/errors/merchandise-order-erp-conflict.ts';
 import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import { StorefrontRecordsAnswerSchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
-import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
+import { erpImportedOrderEditReason, evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../shared/domain/order-totals.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
@@ -25,10 +32,19 @@ const t0 = DateTime.makeUnsafe('2026-10-19T10:00:00Z');
 const empty: MerchandiseState = { movements: [], orders: [], products: [] };
 const decodeCommand = Schema.decodeUnknownSync(MerchandiseCommandSchema);
 const isConflict = Schema.is(MerchandiseLifecycleConflict);
+/** The ERP report refusal: the rule's stable code and the one sentence naming it and the conflicting values. */
+const expectErpRefusal = (failure: MerchandiseError, code: OrderErpConflictCode, reason: string) => {
+  expect(Schema.is(MerchandiseOrderErpConflict)(failure)).toBe(true);
+  expect(failure).toMatchObject({ code, reason });
+};
 type CommandInput = typeof MerchandiseCommandSchema.Encoded;
 
+/** The DEV demo: its deployment offers the demo card gateway. */
 const apply = (state: MerchandiseState, command: CommandInput, resourceId: string, tax = TEST_TAX) =>
-  evolveMerchandiseState(state, decodeCommand(command), { actor, now: t0, resourceId, tax });
+  evolveMerchandiseState(state, decodeCommand(command), { actor, demoCardGateway: true, now: t0, resourceId, tax });
+/** A deployment without the demo card gateway (STABLE): no card payment at all. */
+const applyWithoutGateway = (state: MerchandiseState, command: CommandInput, resourceId: string) =>
+  evolveMerchandiseState(state, decodeCommand(command), { actor, now: t0, resourceId, tax: TEST_TAX });
 
 /** A non-payer sells without VAT: Tax's regime, not a 0 % product rate. */
 const NON_PAYER_TAX = {
@@ -1215,6 +1231,140 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
   }),
 );
 
+/** The issue codes of a storefront answer. */
+const issueOf = (result: { storefrontOrder?: { issues: readonly { code: string }[] } }) =>
+  result.storefrontOrder?.issues.map((issue) => issue.code);
+
+it.effect('a card payment is opened again only for its own shopper until it is paid: cancel or fail, retry, pay', () =>
+  Effect.gen(function* startStorefrontPayment() {
+    const state = yield* seeded;
+    const clientRequestId = 'retry-request-0001';
+    const placed = yield* apply(state, guestOrder({ clientRequestId, paymentMethod: 'ONLINE_GATEWAY' }), 'retry-order');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const start = (
+      from: MerchandiseState,
+      proof: { clientRequestId?: string; customerAccountId?: string },
+      id: string,
+    ) => apply(from, { _tag: 'StartStorefrontPayment', orderId: order.id, ...proof }, id);
+    const record = (from: MerchandiseState, outcome: 'PAID' | 'FAILED' | 'CANCELLED', ref: string, id: string) =>
+      apply(
+        from,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome,
+          providerRef: `mock-00000000-0000-0000-0000-${ref}`,
+        },
+        id,
+      );
+
+    // The guest who holds the order's secret submission id gets what the gateway needs, and nothing is written.
+    const opened = yield* start(placed.state, { clientRequestId }, 'start-1');
+    expect(opened.storefrontOrder).toMatchObject({
+      orderId: order.id,
+      orderNumber: order.number,
+      outcome: 'PAYMENT_STARTED',
+      paymentStatus: 'PENDING',
+      totalMinor: order.totalMinor,
+    });
+    expect(opened.entityIds).toEqual([]);
+    expect(opened.state).toBe(placed.state);
+
+    // start -> cancel -> retry -> pay
+    const cancelled = yield* record(placed.state, 'CANCELLED', '000000000011', 'cancel-1');
+    const reopened = yield* start(cancelled.state, { clientRequestId }, 'start-2');
+    expect(reopened.storefrontOrder).toMatchObject({ outcome: 'PAYMENT_STARTED', paymentStatus: 'CANCELLED' });
+    const paid = yield* record(reopened.state, 'PAID', '000000000012', 'pay-1');
+    expect(EffectArray.getUnsafe(paid.state.orders, 0).payment?.status).toBe('PAID');
+
+    // failed -> retry -> pay
+    const failed = yield* record(placed.state, 'FAILED', '000000000013', 'fail-1');
+    const afterFailure = yield* start(failed.state, { clientRequestId }, 'start-3');
+    expect(afterFailure.storefrontOrder).toMatchObject({ outcome: 'PAYMENT_STARTED', paymentStatus: 'FAILED' });
+    const paidAfterFailure = yield* record(afterFailure.state, 'PAID', '000000000014', 'pay-2');
+    expect(EffectArray.getUnsafe(paidAfterFailure.state.orders, 0).payment?.status).toBe('PAID');
+
+    // A paid order opens no new payment, with its own reason.
+    const again = yield* start(paid.state, { clientRequestId }, 'start-paid');
+    expect(again.storefrontOrder).toMatchObject({ outcome: 'REJECTED' });
+    expect(issueOf(again)).toEqual(['ORDER_ALREADY_PAID']);
+    expect(again.state).toBe(paid.state);
+
+    // Another shopper's proof, or none, finds nothing.
+    for (const proof of [{ clientRequestId: 'retry-request-0002' }, { customerAccountId: 'customer-1' }, {}]) {
+      const foreign = yield* start(cancelled.state, proof, 'start-foreign');
+      expect(issueOf(foreign)).toEqual(['NOT_FOUND']);
+      expect(foreign.storefrontOrder).not.toHaveProperty('orderId');
+      expect(foreign.storefrontOrder).not.toHaveProperty('totalMinor');
+    }
+
+    // A cancelled order cannot be paid.
+    const staffCancelled = yield* apply(
+      cancelled.state,
+      { _tag: 'ChangeOrderStatus', id: order.id, status: 'CANCELLED' },
+      'cancel-order',
+    );
+    expect(issueOf(yield* start(staffCancelled.state, { clientRequestId }, 'start-cancelled'))).toEqual([
+      'ORDER_NOT_PAYABLE',
+    ]);
+
+    // Where the demo gateway is switched off, no payment is opened.
+    const switchedOff = yield* applyWithoutGateway(
+      cancelled.state,
+      { _tag: 'StartStorefrontPayment', clientRequestId, orderId: order.id },
+      'start-off',
+    );
+    expect(issueOf(switchedOff)).toEqual(['PAYMENT_UNAVAILABLE']);
+  }),
+);
+
+it.effect('a signed-in customer reopens the card payment of their own order only', () =>
+  Effect.gen(function* customerStartsPayment() {
+    const placed = yield* apply(
+      yield* seeded,
+      guestOrder({
+        clientRequestId: 'customer-retry-0001',
+        customerAccountId: 'customer-1',
+        paymentMethod: 'ONLINE_GATEWAY',
+      }),
+      'customer-retry-order',
+    );
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const own = yield* apply(
+      placed.state,
+      { _tag: 'StartStorefrontPayment', customerAccountId: 'customer-1', orderId: order.id },
+      'customer-start',
+    );
+    expect(own.storefrontOrder).toMatchObject({ orderId: order.id, outcome: 'PAYMENT_STARTED' });
+    const other = yield* apply(
+      placed.state,
+      { _tag: 'StartStorefrontPayment', customerAccountId: 'customer-2', orderId: order.id },
+      'customer-start-other',
+    );
+    expect(other.storefrontOrder?.issues.map((issue) => issue.code)).toEqual(['NOT_FOUND']);
+    // A cash on delivery order has no card payment to open.
+    const cash = yield* apply(
+      yield* seeded,
+      guestOrder({
+        clientRequestId: 'cash-retry-0001',
+        customerAccountId: 'customer-1',
+        paymentMethod: 'CASH_ON_DELIVERY',
+      }),
+      'cash-retry-order',
+    );
+    const cashStart = yield* apply(
+      cash.state,
+      {
+        _tag: 'StartStorefrontPayment',
+        customerAccountId: 'customer-1',
+        orderId: EffectArray.getUnsafe(cash.state.orders, 0).id,
+      },
+      'cash-start',
+    );
+    expect(cashStart.storefrontOrder?.issues.map((issue) => issue.code)).toEqual(['ORDER_NOT_PAYABLE']);
+  }),
+);
+
 type ErpImportResultInput = Extract<CommandInput, { _tag: 'RecordOrderErpImport' }>['result'];
 const refusal = (reason: string): ErpImportResultInput => ({ _tag: 'Rejected', reason });
 const document = (documentNumber: string): ErpImportResultInput => ({ _tag: 'Imported', documentNumber });
@@ -1254,9 +1404,16 @@ it.effect('the ERP integrator report is stored on the order: refused since the f
     const row = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, importedOrder);
     expect((yield* decodeOrderDocument(row.document)).erpImport).toEqual(importedReport);
     expect((yield* report(imported.state, document('OPP-47/2025'))).state).toBe(imported.state);
-    for (const result of [document('OPP-48/2025'), refusal(reason)]) {
-      expect(isConflict(yield* report(imported.state, result).pipe(Effect.flip))).toBe(true);
-    }
+    expectErpRefusal(
+      yield* report(imported.state, document('OPP-48/2025')).pipe(Effect.flip),
+      'order_erp_already_imported',
+      'The order is already imported as ERP document OPP-47/2025 and cannot be reported again as ERP document OPP-48/2025.',
+    );
+    expectErpRefusal(
+      yield* report(imported.state, refusal(reason)).pipe(Effect.flip),
+      'order_erp_already_imported',
+      'The order is already imported as ERP document OPP-47/2025 and cannot be reported again as rejected.',
+    );
   }),
 );
 
@@ -1282,5 +1439,442 @@ it.effect('local acceptance: every storefront payment choice persists its state,
       expect(order.totalMinor).toBe(65_701);
       expect(placed.storefrontOrder?.totalMinor).toBe(order.totalMinor);
     }
+  }),
+);
+
+it.effect('a deployment without the demo card gateway neither offers nor accepts a card payment', () =>
+  Effect.gen(function* gatewayOff() {
+    const state = yield* seeded;
+    const refused = yield* applyWithoutGateway(
+      state,
+      guestOrder({ clientRequestId: 'card-request-0001', paymentMethod: 'ONLINE_GATEWAY' }),
+      'card-off',
+    );
+    expect(refused.storefrontOrder).toMatchObject({ issues: [{ code: 'PAYMENT_UNAVAILABLE' }], outcome: 'REJECTED' });
+    expect(refused.state.orders).toHaveLength(0);
+    const transfer = yield* applyWithoutGateway(
+      state,
+      guestOrder({ clientRequestId: 'transfer-request-01', paymentMethod: 'BANK_TRANSFER_ADVANCE' }),
+      'transfer-on',
+    );
+    expect(transfer.storefrontOrder?.outcome).toBe('PLACED');
+    // A card order placed while the gateway was on is never paid by the mock once it is off.
+    const placed = yield* apply(
+      state,
+      guestOrder({ clientRequestId: 'card-request-0002', paymentMethod: 'ONLINE_GATEWAY' }),
+      'card-on',
+    );
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const paid = yield* applyWithoutGateway(
+      placed.state,
+      {
+        _tag: 'RecordStorefrontPayment',
+        orderId: order.id,
+        outcome: 'PAID',
+        providerRef: 'mock-00000000-0000-0000-0000-000000000001',
+      },
+      'card-paid-off',
+    ).pipe(Effect.flip);
+    expect(isConflict(paid)).toBe(true);
+  }),
+);
+
+it.effect('a guest e-mail is stored lower case however the shopper typed it', () =>
+  Effect.gen(function* guestEmail() {
+    const placed = yield* apply(
+      yield* seeded,
+      guestOrder({ contact: { email: '  Jan.Novak@Example.CZ ', name: 'Jan Novák' } }),
+      'mixed-case',
+    );
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    expect(order.contact?.email).toBe('jan.novak@example.cz');
+    const row = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, order);
+    expect((yield* decodeOrderDocument(row.document)).contact?.email).toBe('jan.novak@example.cz');
+  }),
+);
+
+it.effect('cash on delivery is labelled as dobírka, never as cash at a store', () =>
+  Effect.gen(function* codLabel() {
+    const placed = yield* apply(
+      yield* seeded,
+      guestOrder({ clientRequestId: 'cod-request-0001', paymentMethod: 'CASH_ON_DELIVERY' }),
+      'cod-label',
+    );
+    expect(EffectArray.getUnsafe(placed.state.orders, 0).payment?.label).toBe('Dobírka (platba při převzetí)');
+  }),
+);
+
+const ERP_DOCUMENT = { id: '2A00000101', number: 'OPP-47/2025' } as const;
+const erpReadAt = DateTime.makeUnsafe('2026-10-19T11:00:00Z');
+const erpLaterReadAt = DateTime.makeUnsafe('2026-10-19T12:00:00Z');
+const erpReportedAt = DateTime.makeUnsafe('2026-10-19T13:00:00Z');
+type StateReportInput = Extract<ErpImportResultInput, { _tag: 'StateReported' }>;
+const stateReport = (observedAt: string, fields: Partial<StateReportInput> = {}): StateReportInput => ({
+  _tag: 'StateReported',
+  erpDocument: ERP_DOCUMENT,
+  observedAt,
+  ...fields,
+});
+
+/** A storefront order the ERP imported as OPP-47/2025. */
+const importedOrder = (paymentMethod: PlaceStorefrontOrderInput['paymentMethod'] = 'BANK_TRANSFER_ADVANCE') =>
+  Effect.gen(function* imported() {
+    const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0001', paymentMethod }), 'erp');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const reported = yield* apply(
+      placed.state,
+      { _tag: 'RecordOrderErpImport', orderId: order.id, result: document(ERP_DOCUMENT.number) },
+      'erp-import',
+    );
+    return { order, state: reported.state };
+  });
+
+const reportState = (from: MerchandiseState, orderId: string, result: ErpImportResultInput, now = erpReportedAt) =>
+  evolveMerchandiseState(from, decodeCommand({ _tag: 'RecordOrderErpImport', orderId, result }), {
+    actor,
+    now,
+    resourceId: 'erp-state',
+    tax: TEST_TAX,
+  });
+
+it.effect('the ERP state moves an imported order forward, skipping steps, and never back', () =>
+  Effect.gen(function* erpStatus() {
+    const { order, state } = yield* importedOrder();
+    const shipped = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', {
+        abraStatus: 'Expedováno',
+        shipments: [
+          {
+            carrier: 'PPL',
+            trackingNumber: '40512345678',
+            trackingUrl: 'https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678',
+          },
+        ],
+        status: 'SHIPPED',
+      }),
+    );
+    expect(shipped.erpState).toEqual({ outcome: 'applied', paymentStatus: 'UNPAID', status: 'SHIPPED' });
+    const shippedOrder = EffectArray.getUnsafe(shipped.state.orders, 0);
+    expect(shippedOrder.status).toBe('SHIPPED');
+    expect(shippedOrder.updatedAt).toEqual(erpReportedAt);
+    expect(shippedOrder.history?.at(-1)).toMatchObject({
+      actorLabel: 'ABRA',
+      after: 'Předáno dopravci',
+      before: 'Nová',
+      kind: 'STATUS',
+    });
+    expect(shippedOrder.erpState).toMatchObject({
+      abraStatus: 'Expedováno',
+      erpDocumentId: '2A00000101',
+      observedAt: erpReadAt,
+    });
+    expect(shippedOrder.erpState?.shipments).toHaveLength(1);
+    // The same report again, a report with nothing new and an older report change nothing.
+    const replay = yield* reportState(
+      shipped.state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { status: 'SHIPPED' }),
+    );
+    expect(replay.erpState?.outcome).toBe('unchanged');
+    expect(replay.state).toBe(shipped.state);
+    const stale = yield* reportState(
+      shipped.state,
+      order.id,
+      stateReport('2026-10-19T10:30:00Z', { status: 'CONFIRMED' }),
+    );
+    expect(stale.erpState).toMatchObject({ outcome: 'stale', status: 'SHIPPED' });
+    expect(stale.state).toBe(shipped.state);
+    // A newer report behind the order's status is refused, so is a cancel of a shipped order.
+    const back = (status: 'CANCELLED' | 'CONFIRMED') =>
+      reportState(shipped.state, order.id, stateReport('2026-10-19T12:00:00Z', { status })).pipe(Effect.flip);
+    expectErpRefusal(
+      yield* back('CONFIRMED'),
+      'order_erp_status_backwards',
+      'The ERP reports status CONFIRMED but the order is already SHIPPED; the status never moves back.',
+    );
+    expectErpRefusal(
+      yield* back('CANCELLED'),
+      'order_erp_cancel_after_shipped',
+      'The ERP reports status CANCELLED but the order is already SHIPPED; a shipped order cannot be cancelled.',
+    );
+    // Shipments and documents are replaced as a whole when sent, kept when left out.
+    const invoiced = yield* reportState(
+      shipped.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', {
+        documents: [{ issuedAt: '2026-10-19T11:30:00Z', kind: 'INVOICE', number: 'FV-12/2025', totalMinor: 65_701 }],
+        status: 'DELIVERED',
+      }),
+    );
+    const invoicedOrder = EffectArray.getUnsafe(invoiced.state.orders, 0);
+    expect(invoicedOrder.status).toBe('DELIVERED');
+    expect(invoicedOrder.erpState?.shipments).toEqual(shippedOrder.erpState?.shipments);
+    expect(invoicedOrder.erpState?.documents?.map((entry) => entry.number)).toEqual(['FV-12/2025']);
+    expect(invoicedOrder.erpState?.observedAt).toEqual(erpLaterReadAt);
+    // The customer sees shipments and document numbers, never the ERP's ids or raw state.
+    const answer = Schema.encodeSync(StorefrontRecordsAnswerSchema)({
+      orders: [invoicedOrder],
+      products: [],
+      revision: 1,
+    });
+    expect(answer.orders[0]?.erpState).toMatchObject({
+      documents: [{ number: 'FV-12/2025' }],
+      shipments: [{ carrier: 'PPL' }],
+    });
+    expect(answer.orders[0]?.erpState).not.toHaveProperty('erpDocumentId');
+    expect(answer.orders[0]?.erpState).not.toHaveProperty('abraStatus');
+    expect(answer.orders[0]).not.toHaveProperty('erpImport');
+    // A different content under the same read time is refused rather than guessed.
+    const sameInstant = yield* reportState(
+      invoiced.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', { abraStatus: 'Uzavřeno' }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      sameInstant,
+      'order_erp_observed_at_conflict',
+      'A report observed at 2026-10-19T12:00:00.000Z is already stored with different content; send a new observedAt.',
+    );
+  }),
+);
+
+it.effect('the ERP state of an order not imported, or imported as another document, is refused', () =>
+  Effect.gen(function* erpStateIdentity() {
+    const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0002' }), 'erp-waiting');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const waiting = yield* reportState(
+      placed.state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { status: 'CONFIRMED' }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      waiting,
+      'order_erp_not_imported',
+      'The order has not been reported as imported yet; report its import first.',
+    );
+    const rejected = yield* apply(
+      placed.state,
+      { _tag: 'RecordOrderErpImport', orderId: order.id, result: refusal('Chybí IČO') },
+      'erp-rejected',
+    );
+    expectErpRefusal(
+      yield* reportState(rejected.state, order.id, stateReport('2026-10-19T11:00:00Z')).pipe(Effect.flip),
+      'order_erp_not_imported',
+      'The order was last reported as rejected by the ERP, not imported; report its import first.',
+    );
+    const { order: imported, state } = yield* importedOrder();
+    const other = yield* reportState(state, imported.id, {
+      ...stateReport('2026-10-19T11:00:00Z'),
+      erpDocument: { id: '2A00000101', number: 'OPP-48/2025' },
+    }).pipe(Effect.flip);
+    expectErpRefusal(
+      other,
+      'order_erp_document_mismatch',
+      'The order was imported as ERP document OPP-47/2025, not OPP-48/2025.',
+    );
+    const stated = yield* reportState(state, imported.id, stateReport('2026-10-19T11:00:00Z'));
+    const otherId = yield* reportState(stated.state, imported.id, {
+      ...stateReport('2026-10-19T12:00:00Z'),
+      erpDocument: { id: '2A00000102', number: ERP_DOCUMENT.number },
+    }).pipe(Effect.flip);
+    expectErpRefusal(
+      otherId,
+      'order_erp_document_id_mismatch',
+      'ERP document OPP-47/2025 was reported with ERP id 2A00000101, not 2A00000102.',
+    );
+  }),
+);
+
+it.effect('an ERP cancel returns the order stock', () =>
+  Effect.gen(function* erpCancel() {
+    const { order, state } = yield* importedOrder();
+    const product = EffectArray.getUnsafe(state.products, 0);
+    expect(recordOf(product, state.movements).variantRecords?.[0]?.stockOnHand).toBe(8);
+    const cancelled = yield* reportState(state, order.id, stateReport('2026-10-19T11:00:00Z', { status: 'CANCELLED' }));
+    expect(EffectArray.getUnsafe(cancelled.state.orders, 0).status).toBe('CANCELLED');
+    expect(recordOf(product, cancelled.state.movements).variantRecords?.[0]?.stockOnHand).toBe(10);
+    const paidAfterCancel = yield* reportState(
+      cancelled.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      paidAfterCancel,
+      'order_erp_payment_cancelled_order',
+      'The ERP reports paidMinor 65701 of the 65701 order total but the order is CANCELLED; a cancelled order never becomes paid.',
+    );
+    const revived = yield* reportState(
+      cancelled.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', { status: 'CONFIRMED' }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      revived,
+      'order_erp_order_cancelled',
+      'The order is CANCELLED and stays cancelled; the ERP reports status CONFIRMED.',
+    );
+  }),
+);
+
+it.effect('the ERP paid amount pays a bank-transfer order only in full and never lowers it', () =>
+  Effect.gen(function* erpPayment() {
+    const { order, state } = yield* importedOrder();
+    const partial = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', {
+        payment: { currencyCode: 'CZK', documentNumber: 'ZF-3/2025', paidMinor: 30_000 },
+      }),
+    );
+    const partialOrder = EffectArray.getUnsafe(partial.state.orders, 0);
+    expect(partial.erpState).toEqual({ outcome: 'applied', paymentStatus: 'UNPAID', status: 'NEW' });
+    expect(partialOrder.payment).toMatchObject({
+      erp: { documentNumber: 'ZF-3/2025', paidMinor: 30_000, reportedAt: erpReportedAt },
+      method: 'BANK_TRANSFER_ADVANCE',
+      status: 'UNPAID',
+    });
+    expect(partialOrder.payment).not.toHaveProperty('provider');
+    expect(partialOrder.status).toBe('NEW');
+    const paid = yield* reportState(
+      partial.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', {
+        payment: {
+          currencyCode: 'CZK',
+          documentNumber: 'ZF-3/2025',
+          paidAt: '2026-10-19T11:45:00Z',
+          paidMinor: 65_701,
+        },
+      }),
+    );
+    const paidOrder = EffectArray.getUnsafe(paid.state.orders, 0);
+    expect(paid.erpState).toEqual({ outcome: 'applied', paymentStatus: 'PAID', status: 'NEW' });
+    expect(paidOrder.payment?.status).toBe('PAID');
+    expect(paidOrder.history?.at(-1)).toMatchObject({
+      actorLabel: 'ABRA',
+      after: 'Platba zaplacena',
+      before: 'Platba neuhrazena',
+      kind: 'PAYMENT',
+    });
+    const lower = yield* reportState(
+      paid.state,
+      order.id,
+      stateReport('2026-10-19T13:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 10_000 } }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      lower,
+      'order_erp_paid_amount_decreased',
+      'The ERP reports paidMinor 10000, lower than the paidMinor 65701 already reported; a paid amount never decreases.',
+    );
+    const otherCurrency = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'EUR', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      otherCurrency,
+      'order_erp_currency_mismatch',
+      'The ERP payment is in EUR but the order is in CZK.',
+    );
+  }),
+);
+
+it.effect('the ERP never records a card payment: the gateway owns it', () =>
+  Effect.gen(function* erpCardPayment() {
+    const { order, state } = yield* importedOrder('ONLINE_GATEWAY');
+    const refused = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      refused,
+      'order_erp_payment_card',
+      'The order is paid by card through the payment gateway, so the ERP payment is not recorded.',
+    );
+  }),
+);
+
+it.effect('the ERP never records a payment on an order without a bank transfer or cash on delivery payment', () =>
+  Effect.gen(function* erpWithoutPayment() {
+    const { order, state } = yield* importedOrder();
+    const { payment: _payment, ...unpaid } = EffectArray.getUnsafe(state.orders, 0);
+    const refused = yield* reportState(
+      { ...state, orders: [unpaid] },
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      refused,
+      'order_erp_payment_missing',
+      'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+    );
+  }),
+);
+
+it.effect('an order the ERP imported is no longer edited in OntOS; a refused one is', () =>
+  Effect.gen(function* erpEditLock() {
+    const { order, state } = yield* importedOrder();
+    const locked = yield* apply(state, { _tag: 'EditOrder', id: order.id, note: 'Volat předem' }, 'edit-imported').pipe(
+      Effect.flip,
+    );
+    expect(locked).toMatchObject({ reason: erpImportedOrderEditReason(ERP_DOCUMENT.number) });
+    // Status changes stay separate commands.
+    const confirmed = yield* apply(state, { _tag: 'ChangeOrderStatus', id: order.id, status: 'CONFIRMED' }, 'confirm');
+    expect(EffectArray.getUnsafe(confirmed.state.orders, 0).status).toBe('CONFIRMED');
+    const placed = yield* apply(yield* seeded, guestOrder({ clientRequestId: 'erp-state-0003' }), 'erp-refused');
+    const waiting = EffectArray.getUnsafe(placed.state.orders, 0);
+    const refused = yield* apply(
+      placed.state,
+      { _tag: 'RecordOrderErpImport', orderId: waiting.id, result: refusal('Chybí IČO') },
+      'erp-refusal',
+    );
+    const edited = yield* apply(refused.state, { _tag: 'EditOrder', id: waiting.id, note: 'Opraveno' }, 'edit-refused');
+    expect(EffectArray.getUnsafe(edited.state.orders, 0).note).toBe('Opraveno');
+  }),
+);
+
+it.effect('a refusal names its refused lines; the same lines again change nothing, other lines are a new refusal', () =>
+  Effect.gen(function* erpRefusedLines() {
+    const state = yield* seeded;
+    const placed = yield* apply(state, guestOrder({ clientRequestId: 'erp-request-lines' }), 'erp-order-lines');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const t1 = DateTime.makeUnsafe('2026-10-19T10:15:00Z');
+    const report = (from: MerchandiseState, result: ErpImportResultInput, now = t0) =>
+      evolveMerchandiseState(from, decodeCommand({ _tag: 'RecordOrderErpImport', orderId: order.id, result }), {
+        actor,
+        now,
+        resourceId: 'erp-report-lines',
+        tax: TEST_TAX,
+      });
+    const reason = 'Položka SKU ERP-SKU-1: množství 2 ks není násobkem nedělitelného množství 10 ks';
+    const lines = [
+      {
+        code: 'QUANTITY_NOT_MULTIPLE',
+        detail: 'objednáno 2 ks, prodává se jen po 10 ks',
+        orderedQuantity: '2',
+        requiredMultiple: '10',
+        sku: 'ERP-SKU-1',
+      },
+    ] as const;
+    const refused = yield* report(placed.state, { _tag: 'Rejected', lines, reason });
+    expect(EffectArray.getUnsafe(refused.state.orders, 0).erpImport).toEqual(
+      OrderErpRejectedSchema.make({ lines, reason, rejectedSince: t0 }),
+    );
+    // The integrator retries the same refusal on every pull: nothing changes.
+    expect((yield* report(refused.state, { _tag: 'Rejected', lines, reason }, t1)).state).toBe(refused.state);
+    // Other lines for the same reason are a new refusal; the first refusal time is kept.
+    const otherLines = [{ code: 'UNKNOWN_ITEM', sku: 'ERP-SKU-1' }] as const;
+    const changed = yield* report(refused.state, { _tag: 'Rejected', lines: otherLines, reason }, t1);
+    expect(EffectArray.getUnsafe(changed.state.orders, 0).erpImport).toEqual(
+      OrderErpRejectedSchema.make({ lines: otherLines, reason, rejectedSince: t0 }),
+    );
+    // A refusal that names no lines drops the stored lines and keeps the refusal as before.
+    const plain = yield* report(changed.state, refusal(reason), t1);
+    expect(EffectArray.getUnsafe(plain.state.orders, 0).erpImport).toEqual(
+      OrderErpRejectedSchema.make({ reason, rejectedSince: t0 }),
+    );
   }),
 );

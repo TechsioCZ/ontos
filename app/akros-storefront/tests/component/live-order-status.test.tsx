@@ -22,7 +22,7 @@ describe("LiveOrderStatus", () => {
     try {
       browserAt(network.origin);
       const { container } = render(
-        <LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />,
+        <LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />,
       );
       expect(statusTextOf(container)).toBeTruthy();
       await waitFor(() => expect(screen.getByText("Zpracovává se")).toBeDefined());
@@ -47,7 +47,9 @@ describe("LiveOrderStatus", () => {
     const network = await serveHttp(() => Response.json({}, { status }));
     try {
       browserAt(network.origin);
-      const first = render(<LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />);
+      const first = render(
+        <LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />,
+      );
       const loading = statusTextOf(first.container);
       expect(loading).toBeTruthy();
       await waitFor(() => expect(statusTextOf(first.container)).not.toBe(loading));
@@ -58,7 +60,7 @@ describe("LiveOrderStatus", () => {
 
       status = 503;
       const second = render(
-        <LiveOrderStatus clientRequestId={clientRequestId} orderId={orderId} />,
+        <LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />,
       );
       const nextLoading = statusTextOf(second.container);
       await waitFor(() => expect(statusTextOf(second.container)).not.toBe(nextLoading));

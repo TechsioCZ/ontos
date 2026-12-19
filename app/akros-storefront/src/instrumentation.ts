@@ -90,11 +90,7 @@ export const register = async () => {
     runtime.runFork(
       Effect.acquireUseRelease(
         Effect.sync(() => observeShellConnections(process.env.ONTOS_SHELL_URL)),
-        () =>
-          startStorefrontObservability(
-            "akros-storefront",
-            process.env.ONTOS_SOURCE_REVISION ?? "unknown",
-          ),
+        () => startStorefrontObservability("akros-storefront", process.env.ONTOS_SOURCE_REVISION),
         (stop) => Effect.sync(stop),
       ).pipe(
         Effect.ensuring(

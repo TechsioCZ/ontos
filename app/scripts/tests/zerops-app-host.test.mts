@@ -375,6 +375,18 @@ describe('processEnvironment', () => {
     );
   });
 
+  it('hands the Commerce ERP membership decision key only to the processes that serve Commerce', () => {
+    const withKey = { ...derived, ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: 'decision' };
+    expect(
+      processEnvironment(['commerce-customer-context'], {}, withKey).environment[
+        'ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY'
+      ],
+    ).toBe('decision');
+    expect(
+      processEnvironment(['shell-super-app'], {}, withKey).environment['ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY'],
+    ).toBeUndefined();
+  });
+
   it('merges the owner secrets of every served owner', () => {
     const secrets = {
       crm: { CRM_KEY: 'crm-value' },

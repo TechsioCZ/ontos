@@ -10,7 +10,7 @@
 # which is all a storefront push carries (scripts/zerops/push-service.sh).
 set -euo pipefail
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
-: "${GITHUB_SHA:?GITHUB_SHA is required}"
+: "${RELEASE_SHA:?RELEASE_SHA is required}"
 package="${1:?package is required}"
 setup="${2:?setup is required}"
 case "$package:$setup" in
@@ -19,6 +19,9 @@ case "$package:$setup" in
 esac
 started="$(date +%s)"
 export NEXT_TELEMETRY_DISABLED=1
+# The release commit the storefronts are built from, not the dispatch's trunk head: the artifact proof and the
+# deployed telemetry must name it.
+export ONTOS_SOURCE_REVISION="$RELEASE_SHA"
 
 # Both clients consume the same resource policy and native instrumentation. Test its real streams and controller
 # parsing before packaging it; a source-only import test cannot prove the relocated server contains the hook.
@@ -53,7 +56,7 @@ mv "$package/.next/standalone" "$out/$package"
 cp -a "$package/.next/static" "$out/$package/$package/.next/static"
 cp -a "$package/public" "$out/$package/$package/public"
 test -f "$out/$package/$package/server.js"
-node scripts/zerops/prove-storefront-artifact.mts "$out/$package" "$package" "$GITHUB_SHA"
+node scripts/zerops/prove-storefront-artifact.mts "$out/$package" "$package" "$RELEASE_SHA"
 native="$(find "$out" -name '*.node' -print)"
 if [ -n "$native" ]; then echo "::error::native addons in the standalone server:"; echo "$native"; exit 1; fi
 absolute="$(find "$out" -type l -lname '/*' -print)"
@@ -64,7 +67,7 @@ tar --create --gzip --sort=name --owner=0 --group=0 --numeric-owner \
 inputs=("$package" apps packages verticals tsconfig.json tsconfig.base.json)
 inputs+=(package.json pnpm-lock.yaml pnpm-workspace.yaml patches .mise.toml)
 input_digest="$(git ls-files -s -- "${inputs[@]}" | sha256sum | cut -d' ' -f1)"
-jq -n --arg setup "$setup" --arg package "$package" --arg sourceRevision "$GITHUB_SHA" \
+jq -n --arg setup "$setup" --arg package "$package" --arg sourceRevision "$RELEASE_SHA" \
   --arg inputDigest "$input_digest" \
   --arg archiveSha256 "$(sha256sum "$push/.zerops-storefront.tar.gz" | cut -d' ' -f1)" \
   --arg node "$(mise exec -- node -p process.versions.node)" \

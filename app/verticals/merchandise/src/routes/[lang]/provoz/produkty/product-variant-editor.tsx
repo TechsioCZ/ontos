@@ -17,10 +17,15 @@ import { ACCEPTED_IMAGE_TYPES, MAX_SOURCE_IMAGE_BYTES } from './product-image-pr
 import { useImageSource } from './product-image-source.ts';
 import { PriceTierRows } from './product-sales-terms.tsx';
 import {
+  erpOrderMultipleHelp,
+  erpPackageHelp,
   nextTierKey,
+  orderModeOf,
+  orderRulePreview,
   parseQuantityText,
   tiersAtMinimumNote,
   variantMinimumOf,
+  variantOrderModeLockedOf,
   variantTiersShown,
 } from './product-sales-terms-draft.ts';
 import type { TierDraft } from './product-sales-terms-draft.ts';
@@ -468,6 +473,14 @@ const VariantCuttingFields = ({ cuttingInvalid, disabled, draft, idPrefix, onCha
 export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
   const { t } = useModernI18n();
   const { disabled, draft, idPrefix } = props;
+  // The ERP's multiple or pack fixes the mode; the preview shows the rule the shopper meets as typed.
+  const modeHelp = draft.minimumFromErp === true ? erpOrderMultipleHelp : erpPackageHelp;
+  const preview = orderRulePreview({
+    minimum: variantMinimumOf(draft.minimumQuantityText),
+    mode: orderModeOf(draft.orderQuantityMode),
+    packageQuantity: parseQuantityText(draft.packageQuantityText),
+    unit: draft.unit,
+  });
   return (
     <div className="flex flex-col gap-200 p-200">
       <ParameterRows {...props} />
@@ -481,20 +494,37 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           ))}
         </div>
         <variantsFields.rows.minimumQuantityText
-          disabled={disabled}
-          helpText={t(
-            draft.minimumIsStep === true
-              ? 'merchandise.quantity.minimumMultipleHelp'
-              : 'merchandise.quantity.legacyMinimumHelp',
-          )}
+          disabled={disabled || draft.minimumFromErp === true}
+          helpText={
+            draft.minimumFromErp === true
+              ? erpOrderMultipleHelp
+              : t(
+                  draft.orderQuantityMode === 'MINIMUM_MULTIPLE'
+                    ? 'merchandise.quantity.minimumMultipleHelp'
+                    : 'merchandise.quantity.legacyMinimumHelp',
+                )
+          }
           id={`${idPrefix}-minimum`}
           inputMode="decimal"
           label={t('merchandise.ui.minimumOrderQuantity')}
           name={`${idPrefix}-minimum`}
           size="sm"
         />
+        <div className="flex flex-col gap-100 sm:col-span-2">
+          <variantsFields.rows.orderQuantityMode
+            disabled={disabled || variantOrderModeLockedOf(draft)}
+            {...(variantOrderModeLockedOf(draft) ? { helpText: modeHelp } : {})}
+            items={[
+              { label: t('merchandise.quantity.modeAny'), value: 'LEGACY_PACKAGES' },
+              { label: t('merchandise.quantity.modeMultiples'), value: 'MINIMUM_MULTIPLE' },
+            ]}
+            label={t('merchandise.quantity.modeLabel')}
+          />
+          {preview === null ? null : <p className="text-fg-secondary text-sm">{preview}</p>}
+        </div>
         <variantsFields.rows.packageQuantityText
-          disabled={disabled}
+          disabled={disabled || draft.packageFromErp === true}
+          {...(draft.packageFromErp === true ? { helpText: erpPackageHelp } : {})}
           id={`${idPrefix}-package`}
           inputMode="decimal"
           label={t('merchandise.ui.unitsPerPack')}

@@ -24,7 +24,11 @@ const pagePaths = (directory: string): string[] =>
     if (name !== "page.tsx") {
       return [];
     }
-    const segments = path.relative(appRoot, directory).split("/").filter(Boolean);
+    // A route group (`(home)`) organizes files without adding a path segment.
+    const segments = path
+      .relative(appRoot, directory)
+      .split("/")
+      .filter((segment) => segment !== "" && !(segment.startsWith("(") && segment.endsWith(")")));
     const firstDynamic = segments.findIndex((segment) => segment.startsWith("["));
     const fixed = firstDynamic === -1 ? segments : segments.slice(0, firstDynamic);
     return [`/${fixed.join("/")}`];
@@ -94,10 +98,29 @@ describe("storefront page paths per language", () => {
   });
 
   it("sends the switcher to the same page in the other language", () => {
-    expect(sameRouteIn(stripLocale("/sk/kosik/zhrnutie"), "en")).toBe("/en/cart/summary");
-    expect(sameRouteIn(stripLocale("/en/cart/summary"), "sk")).toBe("/sk/kosik/zhrnutie");
-    expect(sameRouteIn(stripLocale("/en/product/matice"), "cs")).toBe("/cs/produkt/matice");
-    expect(sameRouteIn(stripLocale("/en"), "cs")).toBe("/cs");
+    expect(sameRouteIn(stripLocale("/sk/kosik/zhrnutie"), "", "en")).toBe("/en/cart/summary");
+    expect(sameRouteIn(stripLocale("/en/cart/summary"), "", "sk")).toBe("/sk/kosik/zhrnutie");
+    expect(sameRouteIn(stripLocale("/en/product/matice"), "", "cs")).toBe("/cs/produkt/matice");
+    expect(sameRouteIn(stripLocale("/en"), "", "cs")).toBe("/cs");
+  });
+
+  it("keeps the query of the page when switching the language", () => {
+    expect(sameRouteIn(stripLocale("/sk/vyhladavanie"), "q=DIN+934", "en")).toBe(
+      "/en/search?q=DIN+934",
+    );
+    expect(sameRouteIn(stripLocale("/en/search"), "q=DIN 934&page=3", "cs")).toBe(
+      "/cs/vyhledavani?q=DIN+934&page=3",
+    );
+    expect(
+      sameRouteIn(stripLocale("/cs/kategorie/matice"), "q=pozink&sort=price-desc&page=2", "sk"),
+    ).toBe("/sk/kategoria/matice?q=pozink&sort=price-desc&page=2");
+    expect(sameRouteIn(stripLocale("/sk/historia-objednavok"), "offset=20", "en")).toBe(
+      "/en/order-history?offset=20",
+    );
+    expect(sameRouteIn(stripLocale("/en/product/matice"), "variant=m8", "sk")).toBe(
+      "/sk/produkt/matice?variant=m8",
+    );
+    expect(sameRouteIn(stripLocale("/sk"), "q=šroub", "cs")).toBe("/cs?q=%C5%A1roub");
   });
 
   it("accepts only a market's own payment page as the payment redirect", () => {

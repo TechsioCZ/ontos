@@ -2,6 +2,7 @@ import type { StorefrontPublicChangeChannelContext } from '@app/commerce-storefr
 import {
   AbandonStorefrontSubmissionCommandSchema,
   ApplyPlaceStorefrontOrderCommandSchema,
+  StartStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import type { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-contracts/storefront-order';
@@ -46,9 +47,15 @@ const PlacedOrderAnswerSchema = Schema.Struct({
 /** Merchandise parked the order for approval: nothing is placed until someone approves it. */
 const ProposalAnswerSchema = Schema.TaggedStruct('ActionProposalAccepted', {});
 
-/** A placed order is one of the records the Action wrote; any other outcome wrote none. */
+/**
+ * A placed order is one of the records the Action wrote; an opened payment names its order and wrote nothing; any other
+ * outcome wrote nothing and names no order.
+ */
 const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerSchema.Type) => {
   const written: readonly string[] = entityIds;
+  if (storefrontOrder.outcome === 'PAYMENT_STARTED') {
+    return storefrontOrder.orderId !== undefined && written.length === 0;
+  }
   return storefrontOrder.outcome === 'PLACED' ||
     storefrontOrder.outcome === 'REPLAYED' ||
     storefrontOrder.outcome === 'PAYMENT_RECORDED'
@@ -58,7 +65,8 @@ const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerS
 
 /**
  * A guest order names no customer; one that does names exactly the proven account and, if any, its Party. Settling a
- * submission names the account its order may belong to: the same proof, so no client learns another customer's order.
+ * submission or opening a payment names the account its order may belong to: the same proof, so no client learns
+ * another customer's order.
  */
 const admitCustomer = (
   { command }: PlaceStorefrontOrderPayload,
@@ -67,7 +75,8 @@ const admitCustomer = (
 ) => {
   const named =
     Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(command) ||
-    Schema.is(AbandonStorefrontSubmissionCommandSchema)(command)
+    Schema.is(AbandonStorefrontSubmissionCommandSchema)(command) ||
+    Schema.is(StartStorefrontPaymentCommandSchema)(command)
       ? command
       : undefined;
   if (named === undefined) {

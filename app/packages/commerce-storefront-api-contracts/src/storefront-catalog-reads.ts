@@ -1,8 +1,9 @@
 /**
- * Demo divergence (demo/sales-crm only): the demo storefronts' (AKROS, N1) reads of the Market Catalog and Catalog that
- * main's Storefront API answers otherwise (`markets.list`, `contents`). The demo storefronts still choose their market by
- * path locale from the current Market Catalog and serve the images of ERP-imported Catalog products themselves; each
- * answer holds only the fields they use, never an owner schema.
+ * Demo divergence (demo/sales-crm only): the demo storefronts' (AKROS, N1) reads of the Market Catalog, Catalog images
+ * and Inventory warehouses that main's Storefront API answers otherwise (`markets.list`, `contents`). The demo
+ * storefronts still choose their market by path locale from the current Market Catalog, serve the images of ERP-imported
+ * Catalog products themselves and show the warehouses Inventory holds for linked Catalog variants; each answer holds
+ * only the fields they use, never an owner schema.
  */
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
@@ -17,6 +18,8 @@ import { storefrontProblemSchemas } from './problems.ts';
 export const CURRENT_MARKET_CATALOG = 'commerce.market-catalog.api.current-market-catalog';
 /** Catalog's governed delivery of one assigned Product image. */
 export const CATALOG_MEDIA_CONTENT = 'commerce.catalog.api.catalog-media-content';
+/** Inventory's governed read of the on-hand positions per Catalog Variant. */
+export const INVENTORY_ON_HAND = 'commerce.inventory.api.catalog-variant-on-hand-page';
 
 const TEST_FILE = 'storefront-catalog-reads';
 const audience = { actors: ['guest'], channels: ['B2C', 'B2B'] } as const;
@@ -79,6 +82,40 @@ export const StorefrontCatalogMediaSchema = Schema.Struct({
 });
 export type StorefrontCatalogMedia = typeof StorefrontCatalogMediaSchema.Type;
 
+const customerConfigurationId = Schema.toEncoded(text.pipe(Schema.brand('CustomerConfigurationId')));
+const catalogVariantId = Schema.toEncoded(text.pipe(Schema.brand('CatalogVariantId')));
+const quantityText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100));
+
+/** The Catalog Variants whose warehouses (Stock Locations) with on-hand quantities the storefront asks for. */
+export const StorefrontInventoryOnHandQuestionSchema = Schema.Struct({
+  customerConfigurationId,
+  variantIds: Schema.Array(catalogVariantId).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(100),
+    Schema.makeFilter((ids) => new Set(ids).size === ids.length || 'Each Catalog Variant is named once'),
+  ),
+});
+export type StorefrontInventoryOnHandQuestion = typeof StorefrontInventoryOnHandQuestionSchema.Type;
+
+/** One warehouse (Stock Location) and its informational on-hand figure; the figure is absent when none is established. */
+export const StorefrontInventoryOnHandPositionSchema = Schema.Struct({
+  locationName: text,
+  quantity: Schema.optionalKey(quantityText),
+});
+export type StorefrontInventoryOnHandPosition = typeof StorefrontInventoryOnHandPositionSchema.Type;
+
+/** One requested Catalog Variant's warehouses, in request order; `positions` is empty when none is bound or located. */
+export const StorefrontInventoryOnHandItemSchema = Schema.Struct({
+  positions: Schema.Array(StorefrontInventoryOnHandPositionSchema),
+  variantId: catalogVariantId,
+});
+export type StorefrontInventoryOnHandItem = typeof StorefrontInventoryOnHandItemSchema.Type;
+
+export const StorefrontInventoryOnHandSchema = Schema.Struct({
+  items: Schema.Array(StorefrontInventoryOnHandItemSchema),
+});
+export type StorefrontInventoryOnHand = typeof StorefrontInventoryOnHandSchema.Type;
+
 const readCodes = [
   'AUTHORIZATION_UNAVAILABLE',
   'INTERNAL_ERROR',
@@ -106,6 +143,11 @@ const storefrontCatalogReadsEndpoints = [
     payload: StorefrontCatalogMediaQuestionSchema,
     success: StorefrontCatalogMediaSchema,
   }),
+  HttpApiEndpoint.post('inventory-on-hand', '/storefront/v1/catalog-reads/inventory-on-hand', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontInventoryOnHandQuestionSchema,
+    success: StorefrontInventoryOnHandSchema,
+  }),
 ] as const;
 
 export const StorefrontCatalogReadsChannelApi = HttpApi.make('StorefrontCatalogReadsChannelApi').add(
@@ -114,6 +156,15 @@ export const StorefrontCatalogReadsChannelApi = HttpApi.make('StorefrontCatalogR
     .middleware(StorefrontChannelBoundary)
     .annotateMerge(
       storefrontEndpoints(storefrontCatalogReadsEndpoints, {
+        'inventory-on-hand': publicRead({
+          audience,
+          errorCodes: readCodes,
+          negative: [edgeTest(TEST_FILE, 'ID-03', 'RD-08')],
+          ownerOperations: [INVENTORY_ON_HAND],
+          positive: [edgeTest(TEST_FILE, 'RD-03')],
+          purpose:
+            'The warehouses (Stock Locations) and their informational on-hand figures of the requested Catalog Variants of the storefront’s Tenant, in request order under the Customer Configuration Inventory names; `quantity` is absent when Inventory holds no established figure and `positions` is empty when Inventory has no bound, located Stock Item. Promises no Reservation and no Availability.',
+        }),
         'market-catalog': publicRead({
           audience,
           errorCodes: readCodes,

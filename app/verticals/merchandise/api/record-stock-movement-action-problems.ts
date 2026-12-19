@@ -2,10 +2,14 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug record-stock-movement
 // @ontos-action-http-domain-problem MerchandiseNotImplemented=shared/merchandise-action-problems.ts#MerchandiseNotImplementedProblemSchema#mapMerchandiseNotImplementedProblem
+// @ontos-action-http-domain-problem MerchandiseOrderErpConflict=shared/merchandise-action-problems.ts#MerchandiseOrderErpConflictProblemSchema#mapMerchandiseOrderErpConflictProblem
 import type { ActionCoreError } from '@app/core-runtime';
 import { Effect, HttpApiMiddleware } from '@modern-js/bff-effect/effect-edge';
 import { Match, Schema } from 'effect';
-import { mapMerchandiseNotImplementedProblem } from '../shared/merchandise-action-problems.ts';
+import {
+  mapMerchandiseNotImplementedProblem,
+  mapMerchandiseOrderErpConflictProblem,
+} from '../shared/merchandise-action-problems.ts';
 import {
   RecordStockMovementActionAlreadyCommittedProblemSchema,
   RecordStockMovementActionAuthenticationProblemSchema,
@@ -179,6 +183,7 @@ const mapDomainProblem = (error: DomainError): RecordStockMovementActionProblem 
         mapDomainIdentity(merchandiseLifecycleConflictProblemByCode[failure.code]),
       MerchandiseNotFound: () => recordStockMovementActionProblem.notFound('merchandise_not_found'),
       MerchandiseNotImplemented: (failure) => mapMerchandiseNotImplementedProblem(failure),
+      MerchandiseOrderErpConflict: (failure) => mapMerchandiseOrderErpConflictProblem(failure),
       MerchandisePermissionDenied: () => recordStockMovementActionProblem.forbidden('merchandise_permission_denied'),
       MerchandisePersistenceUnavailable: () =>
         recordStockMovementActionProblem.unavailable('merchandise_persistence_unavailable'),

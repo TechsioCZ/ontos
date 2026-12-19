@@ -20,7 +20,7 @@ const ChangeQuantity = () => {
   );
 };
 
-it("keeps summary rows but hides every amount while repricing and after a failed quote", async () => {
+it("keeps the last confirmed amounts while repricing and hides them after a failed quote", async () => {
   const reprice = Promise.withResolvers<null>();
   const network = await serveHttp(async (request) => {
     const { pathname } = new URL(request.url);
@@ -95,6 +95,8 @@ it("keeps summary rows but hides every amount while repricing and after a failed
       "100 Kč",
       "121 Kč",
     ]);
+    const note = () => summary.querySelector("p")?.textContent;
+    expect(note()).toBe("DPH a částky bez daně spočítal OntOS při ověření košíku.");
     const expectMasked = () => {
       expect(terms.every((term) => term.isConnected)).toBe(true);
       expect(values.every((value) => value.isConnected)).toBe(true);
@@ -107,8 +109,17 @@ it("keeps summary rows but hides every amount while repricing and after a failed
       ]);
     };
     fireEvent.click(screen.getByRole("button", { name: "Změnit množství" }));
-    expectMasked();
+    // While the new quote is fetched, the last confirmed amounts stay, marked as updating: no dashes, no zeros.
+    expect(values.map((value) => value.textContent)).toEqual([
+      "121 Kč",
+      "Bude vybráno",
+      "21 Kč",
+      "100 Kč",
+      "121 Kč",
+    ]);
     expect(summary.getAttribute("aria-busy")).toBe("true");
+    expect(summary.dataset.sfCheckoutSummary).toBe("updating");
+    expect(note()).toBe("Aktualizuji částky podle OntOS…");
     reprice.resolve(null);
     await waitFor(() => expect(summary.getAttribute("aria-busy")).toBe("false"));
     expectMasked();

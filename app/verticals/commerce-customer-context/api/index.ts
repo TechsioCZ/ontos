@@ -445,7 +445,7 @@ const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabase
 
 /** What the installed platform mail transport needs to build one delivery; the root supplies it once. */
 type CommercePortalAuthPlatformEmailTransportServices = Layer.Services<
-  ReturnType<Parameters<CommercePortalAuthPlatformEmailSubmit>[0]['deliveryLayer']>
+  Parameters<CommercePortalAuthPlatformEmailSubmit>[0]
 >;
 
 /** The root closes each platform email submission over the host's WebCrypto digest. */
@@ -455,12 +455,10 @@ const commercePortalAuthPlatformEmailDeliveryLive = Layer.unwrap(
     return CommercePortalAuthPlatformEmailDeliveryLive(
       Effect.fn('CommercePortalAuth.submitPlatformEmail')(
         function* submitPortalEmail(
-          transport: Parameters<CommercePortalAuthPlatformEmailSubmit>[0],
-          from: Parameters<CommercePortalAuthPlatformEmailSubmit>[1],
-          message: Parameters<CommercePortalAuthPlatformEmailSubmit>[2],
+          delivery: Parameters<CommercePortalAuthPlatformEmailSubmit>[0],
+          message: Parameters<CommercePortalAuthPlatformEmailSubmit>[1],
         ) {
-          const delivery = yield* Layer.build(transport.deliveryLayer(from, message.to));
-          const service = Context.get(delivery, EmailDeliveryService);
+          const service = Context.get(yield* Layer.build(delivery), EmailDeliveryService);
           return yield* service.send(message);
         },
         Effect.scoped,

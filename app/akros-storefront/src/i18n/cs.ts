@@ -49,6 +49,17 @@ export const cs = {
       cutReorderAction: "Nastavit stejný řez",
       cutReorderHint: "Cenu a dostupnost uvidíte před přidáním do košíku.",
       cutReorderTitle: "Nařezané profily",
+      erpDocumentDue: (date: string) => `splatnost ${date}`,
+      erpDocumentIssued: (date: string) => `vystaveno ${date}`,
+      erpDocumentKinds: {
+        CREDIT_NOTE: "Dobropis",
+        DELIVERY_NOTE: "Dodací list",
+        DEPOSIT_INVOICE: "Zálohová faktura",
+        INVOICE: "Faktura",
+      },
+      erpDocumentPaid: (amount: string) => `uhrazeno ${amount}`,
+      erpDocuments: "Doklady",
+      erpDocumentVariableSymbol: (symbol: string) => `VS ${symbol}`,
       lineCount: "Počet položek",
       lines: "Objednané položky",
       lineTotal: "Celkem",
@@ -59,6 +70,10 @@ export const cs = {
       quantity: "Množství",
       savedAmounts:
         "Částky jsou uložené při objednání. Platba ukazuje zvolený způsob a aktuální stav úhrady.",
+      shipmentNumber: (trackingNumber: string) => `Číslo zásilky ${trackingNumber}`,
+      shipments: "Zásilky",
+      shipmentShipped: (date: string) => `odesláno ${date}`,
+      shipmentTrack: "Sledovat u dopravce",
       status: "Stav",
       summary: "Přehled objednávky",
       title: (orderNumber: string) => `Objednávka ${orderNumber}`,
@@ -265,7 +280,7 @@ export const cs = {
       failed:
         "Původní registrace byla zamítnuta. Můžete zahájit nové přijetí se stejným ověřeným účtem; již potvrzené údaje se zachovají a původní zamítnutý krok se neopakuje.",
       intro:
-        "Registrace se po přihlášení dokončí sama, obvykle během několika sekund. Nakupovat můžete hned. Tady vidíte její stav a můžete ji obnovit, kdyby se zastavila.",
+        "Registrace se po přihlášení dokončí sama, obvykle během několika sekund. Než se dokončí, účet ještě nemůže nakupovat. Tady vidíte její stav a můžete ji obnovit, kdyby se zastavila.",
       logIn: "Přihlásit se ověřeným účtem",
       restart: "Zahájit nové přijetí účtu",
       resume: "Obnovit registraci",
@@ -616,15 +631,30 @@ export const cs = {
       payment: "Platba:",
       updated: "Aktualizováno",
     },
+    /** Shipping and payment method names by method code; the order keeps the Czech name the ERP reads. */
+    methods: {
+      payment: {
+        BANK_TRANSFER_ADVANCE: "Bankovní převod",
+        CASH_ON_DELIVERY: "Dobírka (platba při převzetí)",
+        ONLINE_GATEWAY: "Platba kartou (demo)",
+      },
+      shipping: {
+        CESKA_POSTA: "Česká pošta – doručení na adresu",
+        OSOBNI_ODBER: "Osobní odběr",
+        PPL: "PPL – doručení na adresu",
+        ZASILKOVNA: "Zásilkovna – výdejní místo",
+      },
+    },
     name: "Jméno a příjmení",
     paymentMock: {
       amount: "Částka k zaplacení",
+      backToOrder: "Zpět k objednávce",
       cancel: "Zrušit platbu",
       demo: "DEMO",
+      fail: "Platba selhala",
       intro:
         "Toto je testovací platební brána. Žádná skutečná platba ani platební karta se nepoužije.",
       note: "Platební údaje zde nezadáváte. Po potvrzení se výsledek odešle do OntOS a vrátíte se na přehled objednávky.",
-      notPayable: "Objednávka byla stornována a platbu už nepřijímá. Platba nebyla zaznamenána.",
       order: "Číslo objednávky",
       pay: "Zaplatit testovací kartou",
       title: "Platba kartou (demo)",
@@ -716,6 +746,7 @@ export const cs = {
       deliveryUnconfirmed:
         "Zvolený způsob dopravy OntOS nepotvrdil; vyberte dopravu z aktuální nabídky.",
       pending: "DPH a cenu bez daně ukážeme, až OntOS potvrdí celý košík.",
+      updating: "Aktualizuji částky podle OntOS…",
     },
     unconfirmed: {
       checking: "Ověřuji v OntOS…",
@@ -854,17 +885,12 @@ export const cs = {
     priceTo: (symbol: string) => `Cena do (${symbol})`,
     query: "Název nebo SKU",
     queryPlaceholder: "Hledat v kategorii",
-    sort: "Řazení",
-    sortName: "Název A–Z",
-    sortPriceAsc: "Cena od nejnižší",
-    sortPriceDesc: "Cena od nejvyšší",
-    submit: "Filtrovat",
     unitPriceNote: "Cena za jednotku s DPH, u variant nejnižší cena „od“.",
   },
   footer: {
     bankTransfer: "Bankovní převod",
     carriers: "Dopravci",
-    cash: "Platba v hotovosti",
+    cash: "Dobírka",
     claims: "Reklamační řád",
     contact: "Kontakt",
     cookies: "Cookies",
@@ -901,12 +927,16 @@ export const cs = {
     favorites: "Oblíbené",
     home: "Domů",
     information: "Informace",
+    loggingOut: "Odhlašuji…",
     login: "Přihlášení",
+    logout: "Odhlásit se",
+    logoutFailed: "Odhlášení se nepodařilo. Zkuste to znovu.",
     menu: "Menu",
     mobileNavigation: "Mobilní navigace",
     openNavigation: "Otevřít navigaci",
     partnerProgram: "Partnerský program",
     personalNavigation: "Osobní navigace",
+    registration: "Dokončení registrace",
     steel: "Hutní materiál",
     terms: "Obchodní podmínky",
     utilityNavigation: "Pomocná navigace",
@@ -1034,6 +1064,15 @@ export const cs = {
     selectQuantity: "Zvolte množství",
     sendToFriend: "Poslat kamarádovi",
     sku: "Kód produktu",
+    stockLocations: "Sklady",
+    stockLocationsSummary: (count: number) => {
+      if (count === 1) {
+        return "v 1 skladu";
+      }
+      const preposition = count >= 2 && count <= 4 ? "ve" : "v";
+      return `${preposition} ${formatCount(count)} skladech`;
+    },
+    stockLocationUnknown: "Neznámé",
     stockStatus: {
       "below-package": "Skladem méně než balení",
       "in-stock": "Skladem",
@@ -1253,8 +1292,10 @@ export const cs = {
     },
     payment: {
       invalid: "Neplatný požadavek na platbu.",
-      notDue: "Tuto objednávku už nelze zaplatit online: je zaplacená nebo stornovaná.",
       notFound: "Objednávka nebyla nalezena.",
+      notPayable: "Tuto objednávku už nelze zaplatit online: je stornovaná nebo se neplatí kartou.",
+      paid: "Objednávka je už zaplacená. Další platba není potřeba.",
+      unavailable: "Platba kartou není v tomto obchodě dostupná.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebyl nalezen." },
     profile: {
@@ -1286,7 +1327,7 @@ export const cs = {
     details: orderDetailTitle,
     historyHeading: "Historie objednávky v OntOS",
     historyNote:
-      "OntOS neposkytuje sledování dopravce, polohu kurýra ani odhad doručení. Níže jsou skutečné uložené změny stavu objednávky.",
+      "Číslo zásilky a odkaz na sledování u dopravce se zobrazí, jakmile zásilku nahlásí náš systém ERP. Polohu kurýra ani odhad doručení OntOS neposkytuje. Níže jsou skutečné uložené změny stavu objednávky.",
     noHistory: "Historie změn není u této objednávky uložená.",
     noOrders: "Zatím nemáte žádnou objednávku.",
     statuses: {

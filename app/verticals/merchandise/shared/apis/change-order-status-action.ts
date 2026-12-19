@@ -2,12 +2,16 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug change-order-status
 // @ontos-action-http-domain-problem MerchandiseNotImplemented=shared/merchandise-action-problems.ts#MerchandiseNotImplementedProblemSchema#mapMerchandiseNotImplementedProblem
+// @ontos-action-http-domain-problem MerchandiseOrderErpConflict=shared/merchandise-action-problems.ts#MerchandiseOrderErpConflictProblemSchema#mapMerchandiseOrderErpConflictProblem
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
-import { MerchandiseNotImplementedProblemSchema } from '../merchandise-action-problems.ts';
+import {
+  MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
+} from '../merchandise-action-problems.ts';
 import { ChangeOrderStatusPayloadSchema, ChangeOrderStatusResultSchema } from '../actions/change-order-status.ts';
 
 export { ChangeOrderStatusPayloadSchema } from '../actions/change-order-status.ts';
@@ -111,6 +115,7 @@ export const ChangeOrderStatusActionInternalProblemSchema = makeProblemDetailsSc
 
 export type ChangeOrderStatusActionProblem =
   | typeof MerchandiseNotImplementedProblemSchema.Type
+  | typeof MerchandiseOrderErpConflictProblemSchema.Type
   | typeof ChangeOrderStatusActionInvalidProblemSchema.Type
   | typeof ChangeOrderStatusActionAuthenticationProblemSchema.Type
   | typeof ChangeOrderStatusActionForbiddenProblemSchema.Type
@@ -130,6 +135,7 @@ export class ChangeOrderStatusActionSchemaErrorMiddleware extends HttpApiMiddlew
 
 const actionErrors = [
   MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
   ChangeOrderStatusActionInvalidProblemSchema,
   ChangeOrderStatusActionAuthenticationProblemSchema,
   ChangeOrderStatusActionForbiddenProblemSchema,

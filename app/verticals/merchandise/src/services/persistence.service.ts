@@ -28,6 +28,7 @@ import type { PrincipalRef } from '@app/core-runtime/permissions/principal-ref';
 
 import {
   MerchandiseLifecycleConflict,
+  MerchandiseOrderErpConflict,
   MerchandisePermissionDenied,
   MerchandisePersistenceUnavailable,
   MerchandiseReferenceUnavailable,
@@ -41,10 +42,18 @@ import {
 import type {
   MerchandiseCommandPayload,
   MerchandiseCommand,
+  OrderErpStateOutcome,
+  OrderErpStateReport,
   SourceLocalizedNames,
   SourceUpsertResult,
 } from '../../shared/actions/apply-command.ts';
-import type { StorefrontIssue, StorefrontOrderResult } from '@app/merchandise-storefront-contracts/storefront-order';
+import { orderErpStateOf } from './order-erp-state.ts';
+import type { OrderErpPaymentChange, OrderErpStateApply } from './order-erp-state.ts';
+import type {
+  StorefrontIssue,
+  StorefrontIssueCode,
+  StorefrontOrderResult,
+} from '@app/merchandise-storefront-contracts/storefront-order';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
 import { productStorefrontOf } from './product-storefront.ts';
 import type {
@@ -61,6 +70,7 @@ import {
   EntityIdSchema,
   OrderErpImportedSchema,
   OrderErpRejectedSchema,
+  ErpImportRejectedLinesSchema,
   OrderIdSchema,
   OrderLineSchema,
   PartyIdSchema,
@@ -70,6 +80,7 @@ import {
   StockMovementIdSchema,
   VariantIdSchema,
   grossUnitPriceMinor,
+  orderCurrency,
   sameSku,
   shippingMethodFor,
   shippingMethods,
@@ -84,11 +95,13 @@ import type {
   OrderLine,
   OrderErpImport,
   OrderPayment,
+  OrderQuantityMode,
   OrderShipping,
   OrderStatus,
   Product,
   ProductVariant,
   StockMovement,
+  StorefrontPaymentMethod,
   ProfileCutting,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { amountRuleOf, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
@@ -284,6 +297,8 @@ const pickupBrandOf = (state: MerchandiseState, input: MerchandiseCommandInput) 
 /** Result of applying one command to the state. */
 export interface MerchandiseChange {
   readonly entityIds: readonly EntityId[];
+  /** RecordOrderErpImport `StateReported`: what the ERP report did. */
+  readonly erpState?: OrderErpStateOutcome;
   /** UpsertSourceProduct: what the import did to the row. */
   readonly sourceUpsert?: SourceUpsertResult;
   readonly state: MerchandiseState;
@@ -291,7 +306,7 @@ export interface MerchandiseChange {
 }
 
 /** Errors command logic raises from the state alone. Persistence adds its own around this. */
-export type MerchandiseCommandError = MerchandiseLifecycleConflict | MerchandiseNotFound;
+export type MerchandiseCommandError = MerchandiseLifecycleConflict | MerchandiseOrderErpConflict | MerchandiseNotFound;
 
 /**
  * The company's VAT as one command sees it: `book` is what Tax answered for this command (absent when Tax could not be
@@ -323,6 +338,8 @@ export interface MerchandiseCommandInput {
   readonly canConfirmWholeBars?: boolean;
   readonly cutPilotEnabled?: boolean;
   readonly cutToLengthEnabled?: boolean;
+  /** The deployment offers the demo card gateway (`ONTOS_DEMO_CARD_GATEWAY`); off when absent. */
+  readonly demoCardGateway?: boolean;
   /** PlaceStorefrontOrder with `marketId`: the market's price list and offer, resolved by persistence. */
   readonly market?: OrderMarketContext;
   readonly now: DateTime.Utc;
@@ -795,12 +812,111 @@ const carriedVariantTiers = (
     rate,
   });
 
+/** The sales terms the ERP states for one product or variant: a value sets, `null` states none, `undefined` keeps. */
+interface SourceSalesTerms {
+  readonly orderMultiple?: number | null | undefined;
+  readonly packageQuantity?: number | null | undefined;
+}
+
+/** The order rule and pack of one product or variant. */
+interface OrderTerms {
+  readonly minimumQuantity?: number;
+  readonly orderQuantityMode?: OrderQuantityMode;
+  readonly packageQuantity?: number;
+  readonly sourceOrderMultiple?: number;
+  readonly sourcePackaging?: true;
+}
+
+/**
+ * The order rule and pack after the ERP's terms. A stated multiple (Abra's indivisible quantity) is the minimum and the
+ * step (`MINIMUM_MULTIPLE`) and the ERP owns it (`sourceOrderMultiple`); a stated pack is the ERP's (`sourcePackaging`).
+ * `null` means the ERP holds none: what the ERP had set goes (no minimum, no step: any quantity of 1 or more, decimals
+ * too), and what it never set stays the row's own. A pack is sold beside loose pieces only under `MINIMUM_MULTIPLE` (the
+ * legacy mode would force it as a multiple), so a row with a pack and no multiple is ordered in whole units.
+ */
+const ruledOrderTerms = (row: OrderTerms, terms: SourceSalesTerms): OrderTerms => {
+  const erpPack = row.sourcePackaging === true ? row.packageQuantity : undefined;
+  const erpRuled = row.sourceOrderMultiple !== undefined || erpPack !== undefined;
+  // What the ERP never set is the row's own (staff's or the native catalogue's) and stays.
+  const own: { -readonly [Key in keyof OrderTerms]: OrderTerms[Key] } = {};
+  if (row.sourceOrderMultiple === undefined && row.minimumQuantity !== undefined) {
+    own.minimumQuantity = row.minimumQuantity;
+  }
+  if (row.sourcePackaging !== true && row.packageQuantity !== undefined) {
+    own.packageQuantity = row.packageQuantity;
+  }
+  if (!erpRuled && row.orderQuantityMode !== undefined) {
+    own.orderQuantityMode = row.orderQuantityMode;
+  }
+  const multiple = terms.orderMultiple === undefined ? row.sourceOrderMultiple : (terms.orderMultiple ?? undefined);
+  const pack = terms.packageQuantity === undefined ? erpPack : (terms.packageQuantity ?? undefined);
+  if (multiple !== undefined) {
+    own.minimumQuantity = multiple;
+    own.sourceOrderMultiple = multiple;
+  }
+  if (pack !== undefined) {
+    own.packageQuantity = pack;
+    own.sourcePackaging = true;
+  }
+  if (multiple !== undefined || (own.packageQuantity !== undefined && (pack !== undefined || erpRuled))) {
+    own.orderQuantityMode = 'MINIMUM_MULTIPLE';
+  }
+  return own;
+};
+
+const statesNothing = (terms: SourceSalesTerms) =>
+  terms.orderMultiple === undefined && terms.packageQuantity === undefined;
+
+/** What staff cannot change on a row whose terms the ERP owns: they stay as stored. */
+const storedSourceTerms = (stored: Product | ProductVariant | undefined): SourceSalesTerms => ({
+  orderMultiple: stored?.sourceOrderMultiple,
+  packageQuantity: stored?.sourcePackaging === true ? stored.packageQuantity : undefined,
+});
+
+const productWithSourceTerms = (product: Product, terms: SourceSalesTerms): Product => {
+  if (statesNothing(terms)) {
+    return product;
+  }
+  const {
+    minimumQuantity: _minimum,
+    orderQuantityMode: _mode,
+    packageQuantity: _pack,
+    sourceOrderMultiple: _multiple,
+    sourcePackaging: _packaging,
+    ...rest
+  } = product;
+  return { ...rest, ...ruledOrderTerms(product, terms) };
+};
+
+const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms): ProductVariant => {
+  if (statesNothing(terms)) {
+    return variant;
+  }
+  const {
+    minimumQuantity: _minimum,
+    orderQuantityMode: _mode,
+    packageQuantity: _pack,
+    sourceOrderMultiple: _multiple,
+    sourcePackaging: _packaging,
+    ...rest
+  } = variant;
+  return { ...rest, ...ruledOrderTerms(variant, terms) };
+};
+
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
-  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant; a client value is ignored.
-  const { catalogVariantId: _clientCatalogVariant, ...withoutSource } = variant;
-  return previous?.catalogVariantId === undefined
-    ? withoutSource
-    : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
+  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so do the order rule and
+  // pack the ERP owns (a staff edit keeps them); a client value of any of them is ignored.
+  const {
+    catalogVariantId: _clientCatalogVariant,
+    sourceOrderMultiple: _clientOrderMultiple,
+    sourcePackaging: _clientPackaging,
+    ...withoutSource
+  } = variant;
+  const sourced =
+    previous?.catalogVariantId === undefined
+      ? withoutSource
+      : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
+  return variantWithSourceTerms(sourced, storedSourceTerms(previous));
 };
 
 const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
@@ -1014,6 +1130,11 @@ const sourceOwnedKey = (product: Product) =>
     product.category,
     product.description,
     product.unit,
+    product.minimumQuantity,
+    product.orderQuantityMode,
+    product.sourceOrderMultiple,
+    product.packageQuantity,
+    product.sourcePackaging,
     product.sku,
     product.erpCode,
     product.catalogProductId,
@@ -1032,6 +1153,11 @@ const sourceOwnedKey = (product: Product) =>
       variant.unit,
       variant.priceMinor === 0 ? 0 : variant.priceMinor,
       variant.catalogVariantId,
+      variant.minimumQuantity,
+      variant.orderQuantityMode,
+      variant.sourceOrderMultiple,
+      variant.packageQuantity,
+      variant.sourcePackaging,
     ]),
   ]);
 
@@ -1134,7 +1260,9 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
     return yield* Effect.undefined;
   }
   const plainPrice = plain?.priceNetMinor ?? undefined;
-  const base = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
+  const repricedTarget = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
+  // The ERP's sales terms go with its price: onto the plain product, or onto each linked variant below.
+  const base = plain === undefined ? repricedTarget : productWithSourceTerms(repricedTarget, plain);
   const variants =
     target.variants === undefined
       ? undefined
@@ -1152,7 +1280,10 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
               price === undefined || price === native.priceMinor
                 ? [native]
                 : yield* normalizeVariants(target, [{ ...untiered, priceMinor: price }], input);
-            return { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId };
+            return variantWithSourceTerms(
+              { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId },
+              pair.source,
+            );
           }),
           { concurrency: 1 },
         );
@@ -1197,8 +1328,10 @@ const setSymmyLink = Effect.fn('Merchandise.setSymmyLink')(function* setSymmyLin
 
 /**
  * One Symmy product as an ordinary product row (see ApplyUpsertSourceProductCommandSchema). Symmy owns the name, code,
- * lifecycle, unit, price and stock; a description or picture is filled only while the row has none, so staff
- * enrichment stays. A missing or zero price never sells: the row stays unpublished until a price arrives.
+ * lifecycle, unit, price, stock, the order rule and pack once it sends them (see sourceSalesTermsOf) and, when it
+ * sends one, the description: a sent text replaces the row's, an empty one
+ * clears it, and a left-out description keeps the row's. A picture is filled only while the row has none, so staff
+ * gallery enrichment stays. A missing or zero price never sells: the row stays unpublished until a price arrives.
  */
 const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourceVariantsOf(
   state: MerchandiseState,
@@ -1235,8 +1368,9 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
   );
   const normalized = yield* reconciledVariants(state, repricedSingle, incoming, input);
   return normalized.map((variant, index) => {
-    const catalogVariantId = value.variants[index]?.catalogVariantId;
-    return catalogVariantId === undefined ? variant : { ...variant, catalogVariantId };
+    const source = value.variants[index];
+    const ruled = source === undefined ? variant : variantWithSourceTerms(variant, source);
+    return source === undefined ? ruled : { ...ruled, catalogVariantId: source.catalogVariantId };
   });
 });
 
@@ -1285,6 +1419,18 @@ const sourceProductStart = Effect.fn('Merchandise.sourceProductStart')(function*
   return { created, repricedSingle, single };
 });
 
+/** The ERP's description: a sent text replaces the row's, an empty one clears it, a left-out one keeps it. */
+const sourceDescribed = (product: Product, description: string | undefined): Product => {
+  if (description === undefined) {
+    return product;
+  }
+  if (description === '') {
+    const { description: _cleared, ...undescribed } = product;
+    return undescribed;
+  }
+  return { ...product, description };
+};
+
 const sourceProductPresentation = (
   repricedSingle: Product,
   value: CommandOf<'UpsertSourceProduct'>,
@@ -1330,25 +1476,31 @@ const sourceProductPresentation = (
     unit: sourceUnitOf(single?.unit, repricedSingle.unit),
   };
   const categorized = value.categoryName === undefined ? withSource : { ...withSource, category: value.categoryName };
-  const described =
-    value.description !== undefined && (repricedSingle.description ?? '') === ''
-      ? { ...categorized, description: value.description }
-      : categorized;
+  const described = sourceDescribed(categorized, value.description);
   const illustrated =
     value.imageUrl !== undefined && (repricedSingle.images ?? []).length === 0
       ? { ...described, images: [value.imageUrl], imageSrc: value.imageUrl }
       : described;
-  const sourced = single === undefined ? illustrated : { ...illustrated, catalogVariantId: single.catalogVariantId };
+  const sourced =
+    single === undefined
+      ? illustrated
+      : productWithSourceTerms({ ...illustrated, catalogVariantId: single.catalogVariantId }, single);
   return variants === undefined ? sourced : { ...sourced, variants };
 };
+
+type SourceObservations = NonNullable<SourceVariantInput['stockObservations']>;
 
 interface SourceStockTarget {
   readonly source: SourceVariantInput;
   readonly variantId?: NonNullable<StockMovement['variantId']>;
 }
 
-// A delayed count can advance the checkpoint and still predate a linked shop order.
-const predatesLinkedOrder = (state: MerchandiseState, product: Product, { source, variantId }: SourceStockTarget) => {
+// A delayed count can advance the checkpoint and still predate a linked shop order: that order's movement.
+const linkedOrderAfter = (
+  state: MerchandiseState,
+  product: Product,
+  { source, variantId }: SourceStockTarget,
+): StockMovement | undefined => {
   const wasLinked =
     variantId === undefined
       ? product.catalogVariantId === source.catalogVariantId
@@ -1356,17 +1508,64 @@ const predatesLinkedOrder = (state: MerchandiseState, product: Product, { source
           (variant) => variant.id === variantId && variant.catalogVariantId === source.catalogVariantId,
         ) === true;
   const times = Object.values(source.stockObservations ?? {});
-  return (
-    wasLinked &&
-    times.length > 0 &&
-    state.movements.some(
-      (movement) =>
-        movement.productId === product.id &&
-        movement.variantId === variantId &&
-        movement.reason === 'ORDER' &&
-        times.every((at) => DateTime.isLessThanOrEqualTo(at, movement.at)),
-    )
+  if (!wasLinked || times.length === 0) {
+    return undefined;
+  }
+  return state.movements.find(
+    (movement) =>
+      movement.productId === product.id &&
+      movement.variantId === variantId &&
+      movement.reason === 'ORDER' &&
+      times.every((at) => DateTime.isLessThanOrEqualTo(at, movement.at)),
   );
+};
+
+/** Why an ERP stock figure is not applied to the shop, with what identifies the skip in the logs. */
+interface SourceStockSkip {
+  readonly details: Readonly<Record<string, string>>;
+  readonly message: string;
+}
+
+/** An ERP stock figure the shop does not apply; logged so a figure that never shows can be traced. */
+const logSkippedSourceStock = (
+  { details, message }: SourceStockSkip,
+  product: Product,
+  { source, variantId }: SourceStockTarget,
+  onHand: number,
+) =>
+  Effect.logWarning(message).pipe(
+    Effect.annotateLogs({
+      ...details,
+      catalogVariantId: source.catalogVariantId,
+      erpCode: product.erpCode ?? '',
+      observations: Object.entries(source.stockObservations ?? {})
+        .map(([position, at]) => `${position}=${DateTime.formatIso(at)}`)
+        .join(','),
+      onHand,
+      productId: product.id,
+      variantId: variantId ?? '',
+    }),
+  );
+
+/** A delayed or undated balance must not replace a position's newer checkpoint, even at a different quantity. */
+const staleSourceObservation = (
+  previous: SourceObservations | undefined,
+  observations: SourceObservations | undefined,
+): SourceStockSkip | undefined => {
+  const positions = Object.entries(observations ?? {});
+  if (previous !== undefined && positions.length === 0) {
+    return { details: {}, message: 'Symmy stock figure skipped: undated after a dated checkpoint' };
+  }
+  for (const [position, at] of positions) {
+    const checkpoint = previous?.[position];
+    if (checkpoint !== undefined && DateTime.isLessThan(at, checkpoint)) {
+      return {
+        details: { checkpointAt: DateTime.formatIso(checkpoint), position },
+        message: 'Symmy stock figure skipped: observed before the stored checkpoint',
+      };
+    }
+  }
+  return undefined;
 };
 
 /** Consume each absolute Inventory observation once, even when it already matches the ledger. */
@@ -1392,23 +1591,26 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       if (sameBalance && Equal.equals(previous.observations, observations)) {
         return [];
       }
-      // A delayed or undated balance must not replace a position's newer checkpoint, even at a different quantity.
-      const positions = Object.entries(observations ?? {});
-      if (previous?.observations !== undefined && positions.length === 0) {
-        return [];
-      }
-      if (
-        positions.some(([id, at]) => {
-          const before = previous?.observations?.[id];
-          return before !== undefined && DateTime.isLessThan(at, before);
-        })
-      ) {
+      const stale = staleSourceObservation(previous?.observations, observations);
+      if (stale !== undefined) {
+        yield* logSkippedSourceStock(stale, product, target, onHand);
         return [];
       }
       const balance = { catalogVariantId, onHand, ...stockVariantFields(variantId) };
       balances.set(variantId, observations === undefined ? balance : { ...balance, observations });
       // A newer timestamp alone is not a receipt: ERP may not have imported the sale yet.
-      if (sameBalance || predatesLinkedOrder(state, product, target)) {
+      if (sameBalance) {
+        return [];
+      }
+      const laterOrder = linkedOrderAfter(state, product, target);
+      if (laterOrder !== undefined) {
+        const details = {
+          orderMovementAt: DateTime.formatIso(laterOrder.at),
+          orderMovementId: laterOrder.id,
+          orderReference: laterOrder.reference ?? '',
+        };
+        const message = 'Symmy stock figure skipped: observed before a later shop order';
+        yield* logSkippedSourceStock({ details, message }, product, target, onHand);
         return [];
       }
       const current =
@@ -1570,7 +1772,10 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   const multiPrices = (variants ?? []).flatMap((variant) =>
     variant.priceMinor === undefined || variant.priceMinor <= 0 ? [] : [variant.priceMinor],
   );
-  const priced = single === undefined ? multiPrices.length > 0 : repricedSingle.currentPriceMinor > 0;
+  // A Variant the ERP prices beyond what the shop holds exactly (`priceNetMinor: null`) keeps the whole row off sale.
+  const priced =
+    !value.variants.some((variant) => variant.priceNetMinor === null) &&
+    (single === undefined ? multiPrices.length > 0 : repricedSingle.currentPriceMinor > 0);
   // Never a row at 0 Kč: a Symmy product without a price is not created; a row that exists still takes its stock.
   if (created && !priced) {
     yield* Console.log(`[merchandise-source-upsert] ${value.sourceRecordId} not created: no price`);
@@ -1684,7 +1889,11 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const { localized: patchLocalized, ...plainPatch } = patch;
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
-  const patched = { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product;
+  // The order rule and pack the ERP owns stay: a staff edit keeps them.
+  const patched = productWithSourceTerms(
+    { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
+    storedSourceTerms(product),
+  );
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };
   let categorized: Product = merged;
   if (patchAdditionalCategoryIds !== undefined) {
@@ -1894,6 +2103,24 @@ interface OrderBuild {
 }
 
 /**
+ * Abra refuses a line that is not a whole multiple of its indivisible quantity, whichever channel placed the order, so
+ * a staff order or edit is held to the ERP's multiple (`sourceOrderMultiple`) too. Staff keep their freedom below a
+ * minimum only the shop set.
+ */
+const refuseOffErpMultiple = Effect.fn('Merchandise.refuseOffErpMultiple')(function* refuseOffErpMultiple(
+  unit: Product | ProductVariant,
+  quantity: number,
+) {
+  const multiple = unit.sourceOrderMultiple;
+  if (multiple !== undefined && (quantity <= 0 || !isQuantityMultipleOf(quantity, multiple))) {
+    return yield* conflict(
+      `${unit.sku ?? ''}: ERP (Abra) přijme jen násobky nedělitelného množství ${String(multiple)}.`.trim(),
+    );
+  }
+  return yield* Effect.void;
+});
+
+/**
  * Snapshots one line (name, SKU, current net price, VAT rate) and its ORDER movement onto the build.
  * Stock is checked against the running ledger, so a product listed twice cannot oversell.
  */
@@ -1911,6 +2138,7 @@ const addOrderLine = Effect.fn('Merchandise.addOrderLine')(function* addOrderLin
   if (variant === undefined && realVariantsOf(product).length > 0) {
     return yield* conflict(`Choose a variant of ${product.sku}`);
   }
+  yield* refuseOffErpMultiple(variant ?? product, request.quantity);
   const available =
     variant === undefined
       ? stockOnHandOf(build.movements, product.id)
@@ -2429,6 +2657,10 @@ const returnOrderStock = (state: MerchandiseState, order: Order, input: Merchand
   );
 };
 
+/** The AKROS test-cutting order only proves the write; nothing but a cancel moves it. */
+const isCutPilotOrder = (order: Order) =>
+  order.lines.some((line) => line.cut !== undefined && line.sku === AKROS_CUT_PILOT.sku);
+
 /** Cancelling returns the order's outstanding stock debit. */
 const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* changeOrderStatus(
   state: MerchandiseState,
@@ -2442,10 +2674,7 @@ const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* c
   if (existing.demoCleanup !== undefined) {
     return yield* conflict('Odstraněnou DEMO objednávku nelze dále zpracovávat');
   }
-  if (
-    existing.lines.some((line) => line.cut !== undefined && line.sku === AKROS_CUT_PILOT.sku) &&
-    value.status !== 'CANCELLED'
-  ) {
+  if (isCutPilotOrder(existing) && value.status !== 'CANCELLED') {
     return yield* conflict('Objednávka testovacího řezání je určena pouze k ověření zápisu.');
   }
   const allowed: readonly OrderStatus[] = orderTransitions[existing.status];
@@ -2500,7 +2729,10 @@ const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): Stor
     };
     return line.cut === undefined ? result : { ...result, cut: line.cut };
   });
-const storefrontResultOf = (order: Order, outcome: 'PLACED' | 'REPLAYED'): StorefrontOrderResult => {
+const storefrontResultOf = (
+  order: Order,
+  outcome: 'PLACED' | 'REPLAYED' | 'PAYMENT_STARTED',
+): StorefrontOrderResult => {
   const result = {
     issues: [],
     lines: storefrontLines(order),
@@ -2947,8 +3179,22 @@ const checkedStorefrontUnit = (
   return { ...resolved, ...cutCheck };
 };
 
-const checkoutPaymentMethods = () =>
-  (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY'] as const).map((id) => ({
+/**
+ * The demo card gateway (a hosted mock whose click records PAID) is offered and accepted only where the deployment
+ * switches it on with `ONTOS_DEMO_CARD_GATEWAY=true` (the DEV demo). Elsewhere no card payment exists at all.
+ */
+const demoCardGatewayEnabled = Config.String('ONTOS_DEMO_CARD_GATEWAY').pipe(
+  Effect.orElseSucceed(() => ''),
+  Effect.map((value) => value === 'true'),
+);
+
+const offeredPaymentMethods = (demoCardGateway: boolean) =>
+  demoCardGateway
+    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY'] as const)
+    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY'] as const);
+
+const checkoutPaymentMethods = (demoCardGateway: boolean) =>
+  offeredPaymentMethods(demoCardGateway).map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
     title: storefrontPaymentMethods[id].label,
@@ -3139,6 +3385,9 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   if (order.channel !== 'STOREFRONT' || order.payment === undefined || order.payment.method !== 'ONLINE_GATEWAY') {
     return yield* conflict('Objednávka nemá online platbu');
   }
+  if (value.outcome === 'PAID' && input.demoCardGateway !== true) {
+    return yield* conflict('Platební brána je v tomto prostředí vypnutá; platbu kartou nelze přijmout.');
+  }
   const current = order.payment.status ?? 'UNPAID';
   // The same gateway outcome again is a replay; a new attempt after a cancelled or failed one is recorded as its own.
   if (current === value.outcome && order.payment.providerRef === value.providerRef) {
@@ -3196,37 +3445,63 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   };
 });
 
-type ErpImportResult = CommandOf<'RecordOrderErpImport'>['result'];
+type ErpImportResult = Exclude<CommandOf<'RecordOrderErpImport'>['result'], { readonly _tag: 'StateReported' }>;
 type ImportedReport = typeof OrderErpImportedSchema.Type;
 type RejectedReport = typeof OrderErpRejectedSchema.Type;
-type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseLifecycleConflict>;
+type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseOrderErpConflict>;
 
 const erpImportUnchanged: ErpImportChange = Effect.succeed(Option.none());
 const erpImportChanged = (report: OrderErpImport): ErpImportChange => Effect.succeed(Option.some(report));
 
+type RefusalResult = Extract<ErpImportResult, { readonly _tag: 'Rejected' }>;
+type RefusedLines = NonNullable<RejectedReport['lines']>;
+const refusedLinesEquivalence = Schema.toEquivalence(ErpImportRejectedLinesSchema);
+
+/** The same refused lines: absent on both sides, or equal on both. */
+const sameRefusedLines = (stored: RefusedLines | undefined, next: RefusedLines | undefined): boolean =>
+  stored === undefined || next === undefined ? stored === next : refusedLinesEquivalence(stored, next);
+
+/** A refusal as stored: its lines only when the ERP named them. */
+const refusalImport = (rejectedSince: DateTime.Utc, refusal: RefusalResult): RejectedReport =>
+  refusal.lines === undefined
+    ? OrderErpRejectedSchema.make({ reason: refusal.reason, rejectedSince })
+    : OrderErpRejectedSchema.make({ lines: refusal.lines, reason: refusal.reason, rejectedSince });
+
 const firstErpImport = (result: ErpImportResult, now: DateTime.Utc): OrderErpImport =>
   Match.value(result).pipe(
     Match.tag('Imported', ({ documentNumber }) => OrderErpImportedSchema.make({ documentNumber, reportedAt: now })),
-    Match.tag('Rejected', ({ reason }) => OrderErpRejectedSchema.make({ reason, rejectedSince: now })),
+    Match.tag('Rejected', (refusal) => refusalImport(now, refusal)),
     Match.exhaustive,
+  );
+
+const alreadyImported = (imported: ImportedReport, reported: string): ErpImportChange =>
+  Effect.fail(
+    new MerchandiseOrderErpConflict({
+      code: 'order_erp_already_imported',
+      reason: `The order is already imported as ERP document ${imported.documentNumber} and cannot be reported again ${reported}.`,
+    }),
   );
 
 /** An imported order stays under its one ERP document: the same report again is a no-op, any other a conflict. */
 const afterImported = (imported: ImportedReport, result: ErpImportResult): ErpImportChange =>
   Match.value(result).pipe(
-    Match.tag('Imported', ({ documentNumber }) => documentNumber === imported.documentNumber),
-    Match.tag('Rejected', () => false),
+    Match.tag('Imported', ({ documentNumber }) =>
+      documentNumber === imported.documentNumber
+        ? erpImportUnchanged
+        : alreadyImported(imported, `as ERP document ${documentNumber}`),
+    ),
+    Match.tag('Rejected', () => alreadyImported(imported, 'as rejected')),
     Match.exhaustive,
-  )
-    ? erpImportUnchanged
-    : Effect.fail(conflict(`Objednávka už je v ERP jako doklad ${imported.documentNumber}`));
+  );
 
-/** A refused order keeps when it was first refused while the refusals go on; the same reason again is a no-op. */
+/** A refused order keeps when it was first refused while the refusals go on; the same reason and lines are a no-op. */
 const afterRejected = (rejected: RejectedReport, result: ErpImportResult, now: DateTime.Utc): ErpImportChange =>
   Match.value(result).pipe(
     Match.tag('Imported', (imported) => erpImportChanged(firstErpImport(imported, now))),
-    Match.tag('Rejected', ({ reason }) =>
-      reason === rejected.reason ? erpImportUnchanged : erpImportChanged({ ...rejected, reason }),
+    Match.tag('Rejected', (refusal) =>
+      refusal.reason === rejected.reason && sameRefusedLines(refusal.lines, rejected.lines)
+        ? erpImportUnchanged
+        : erpImportChanged(refusalImport(rejected.rejectedSince, refusal)),
     ),
     Match.exhaustive,
   );
@@ -3247,16 +3522,115 @@ const nextOrderErpImport = (
       ),
   });
 
-const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(function* recordErpImport(
+const ERP_ACTOR_LABEL = 'ABRA';
+/** A state report's outcome being assembled. */
+type ErpStateOutcomeDraft = Mutable<OrderErpStateOutcome>;
+/** An order an ERP state report is being applied to. */
+type ErpStatedOrder = Mutable<StoredOrder>;
+
+/** What a state report did, with the order's status and payment after it. */
+const erpStateOutcome = (outcome: OrderErpStateOutcome['outcome'], order: Order): OrderErpStateOutcome => {
+  const result: ErpStateOutcomeDraft = { outcome, status: order.status };
+  if (order.payment !== undefined) {
+    result.paymentStatus = order.payment.status ?? 'UNPAID';
+  }
+  return result;
+};
+
+/** The audit entries of an applied ERP state: who changed the status and the payment, and by how much. */
+const erpStateHistory = (
+  order: Order,
+  status: Option.Option<OrderStatus>,
+  payment: Option.Option<OrderErpPaymentChange>,
+  input: MerchandiseCommandInput,
+): OrderHistoryEntry[] => {
+  const history: OrderHistoryEntry[] = [];
+  if (Option.isSome(status)) {
+    history.push(
+      historyEntry(input, {
+        actorLabel: ERP_ACTOR_LABEL,
+        after: orderStatusLabels[status.value],
+        before: orderStatusLabels[order.status],
+        kind: 'STATUS',
+      }),
+    );
+  }
+  if (Option.isSome(payment)) {
+    const { after, before, payment: paid } = payment.value;
+    const currency = orderCurrency(order);
+    history.push(
+      historyEntry(input, {
+        actorLabel: ERP_ACTOR_LABEL,
+        after: paymentStatusLabel[after],
+        before: paymentStatusLabel[before],
+        kind: 'PAYMENT',
+        reason: `Uhrazeno v ERP ${money(paid.erp?.paidMinor ?? 0, currency)} z ${money(order.totalMinor, currency)} (doklad ${paid.erp?.documentNumber ?? ''})`,
+      }),
+    );
+  }
+  return history;
+};
+
+/** Writes an applied ERP state on the order; an ERP cancel returns the order's stock like a staff cancel. */
+const applyOrderErpState = Effect.fn('Merchandise.applyOrderErpState')(function* applyOrderErpState(
   state: MerchandiseState,
-  value: CommandOf<'RecordOrderErpImport'>,
+  order: StoredOrder,
+  { erpState, payment, status }: OrderErpStateApply,
   input: MerchandiseCommandInput,
 ) {
-  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
-  if (order === undefined) {
-    return yield* notFound(ORDER_MISSING);
+  const updated: ErpStatedOrder = {
+    ...order,
+    erpState,
+    history: [...(order.history ?? []), ...erpStateHistory(order, status, payment, input)],
+    status: Option.getOrElse(status, () => order.status),
+    updatedAt: input.now,
+  };
+  if (Option.isSome(payment)) {
+    updated.payment = payment.value.payment;
   }
-  const change = yield* nextOrderErpImport(Option.fromUndefinedOr(order.erpImport), value.result, input.now);
+  const orders = state.orders.map((entry) => (entry.id === updated.id ? updated : entry));
+  const result = { entityIds: [yield* entityIdOf(order.id)], erpState: erpStateOutcome('applied', updated) };
+  if (updated.status !== 'CANCELLED' || order.status === 'CANCELLED' || !orderMovesStock(state, order)) {
+    return { ...result, state: { ...state, orders } };
+  }
+  const restored = yield* returnOrderStock(state, order, input, `Storno objednávky ${order.number} v ERP`);
+  return { ...result, state: { ...state, movements: [...state.movements, ...restored], orders } };
+});
+
+/**
+ * Applies what the ERP holds for an imported order (`orderErpStateOf`): its status, its paid amount, its shipments and
+ * documents. A real change, so the order's updatedAt moves and status changes notify the customer like staff ones.
+ */
+const recordOrderErpState = Effect.fn('Merchandise.recordOrderErpState')(function* recordOrderErpState(
+  state: MerchandiseState,
+  order: StoredOrder,
+  report: OrderErpStateReport,
+  input: MerchandiseCommandInput,
+) {
+  if (report.status !== undefined && report.status !== 'CANCELLED' && isCutPilotOrder(order)) {
+    return yield* new MerchandiseOrderErpConflict({
+      code: 'order_erp_test_order',
+      reason: `The order is a write-verification test order, which the ERP may only cancel; it reports status ${report.status}.`,
+    });
+  }
+  const decision = yield* orderErpStateOf(order, report, input.now);
+  const entityIds = [yield* entityIdOf(order.id)];
+  return yield* Match.value(decision).pipe(
+    Match.tag('Stale', () => Effect.succeed({ entityIds, erpState: erpStateOutcome('stale', order), state })),
+    Match.tag('Unchanged', () => Effect.succeed({ entityIds, erpState: erpStateOutcome('unchanged', order), state })),
+    Match.tag('Apply', (applied) => applyOrderErpState(state, order, applied, input)),
+    Match.exhaustive,
+  );
+});
+
+/** The integrator's import report (imported or refused): only the order's ERP import state changes. */
+const recordOrderErpImportReport = Effect.fn('Merchandise.recordOrderErpImportReport')(function* recordImportReport(
+  state: MerchandiseState,
+  order: StoredOrder,
+  result: ErpImportResult,
+  input: MerchandiseCommandInput,
+) {
+  const change = yield* nextOrderErpImport(Option.fromUndefinedOr(order.erpImport), result, input.now);
   const entityIds = [yield* entityIdOf(order.id)];
   return Option.match(change, {
     onNone: () => ({ entityIds, state }),
@@ -3271,6 +3645,22 @@ const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(funct
   });
 });
 
+/** The ERP integrator's report on an exported order: its import, or once imported, the state the ERP holds. */
+const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(function* recordErpImport(
+  state: MerchandiseState,
+  value: CommandOf<'RecordOrderErpImport'>,
+  input: MerchandiseCommandInput,
+) {
+  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
+  if (order === undefined) {
+    return yield* notFound(ORDER_MISSING);
+  }
+  return yield* Match.value(value.result).pipe(
+    Match.tag('StateReported', (report) => recordOrderErpState(state, order, report, input)),
+    Match.orElse((result) => recordOrderErpImportReport(state, order, result, input)),
+  );
+});
+
 const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
   payment === undefined ? order : { ...order, payment };
 
@@ -3278,8 +3668,16 @@ const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined)
 const checkedStorefrontPayment = (
   value: CommandOf<'PlaceStorefrontOrder'>,
   market: OrderMarket | undefined,
+  input: MerchandiseCommandInput,
   issues: StorefrontIssue[],
 ): OrderPayment | undefined => {
+  const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods(input.demoCardGateway === true);
+  if (value.paymentMethod !== undefined && !offered.includes(value.paymentMethod)) {
+    issues.push({
+      code: 'PAYMENT_UNAVAILABLE',
+      message: 'Zvolený způsob platby není k dispozici. Vyberte prosím jiný.',
+    });
+  }
   const payment = storefrontPaymentOf(value.paymentMethod);
   const paymentIssue = paymentIssueOf(value, payment, market);
   if (paymentIssue !== undefined) {
@@ -3328,6 +3726,52 @@ const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(fun
   const entity = yield* entityIdOf(replay.id);
   return { entityIds: [entity], state, storefrontOrder: storefrontResultOf(replay, 'REPLAYED') };
 });
+
+const startRefusal = (code: StorefrontIssueCode, message: string): StorefrontOrderResult => ({
+  issues: [{ code, message }],
+  lines: [],
+  outcome: 'REJECTED',
+});
+
+/**
+ * Opens an order's online payment again for its own shopper only: the guest who holds the order's secret submission id
+ * or the customer whose account the edge proved. It writes nothing; the gateway outcome is recorded by
+ * RecordStorefrontPayment. Any order the caller cannot prove is answered as missing, so no other shopper's order is
+ * revealed.
+ */
+const startStorefrontPayment = (
+  state: MerchandiseState,
+  value: CommandOf<'StartStorefrontPayment'>,
+  input: MerchandiseCommandInput,
+): MerchandiseChange => {
+  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
+  const proven =
+    order !== undefined &&
+    order.channel === 'STOREFRONT' &&
+    ((value.clientRequestId !== undefined && order.clientRequestId === value.clientRequestId) ||
+      (value.customerAccountId !== undefined && order.customerAccountId === value.customerAccountId));
+  const refused = (code: StorefrontIssueCode, message: string) => ({
+    entityIds: [],
+    state,
+    storefrontOrder: startRefusal(code, message),
+  });
+  if (!proven) {
+    return refused('NOT_FOUND', 'Objednávka nebyla nalezena.');
+  }
+  if (order.payment?.method !== 'ONLINE_GATEWAY') {
+    return refused('ORDER_NOT_PAYABLE', 'Objednávka se neplatí kartou online.');
+  }
+  if (order.status === 'CANCELLED') {
+    return refused('ORDER_NOT_PAYABLE', 'Objednávka je stornovaná, platbu nelze přijmout.');
+  }
+  if (order.payment.status === 'PAID') {
+    return refused('ORDER_ALREADY_PAID', 'Objednávka je už zaplacená.');
+  }
+  if (input.demoCardGateway !== true) {
+    return refused('PAYMENT_UNAVAILABLE', 'Platební brána je v tomto prostředí vypnutá.');
+  }
+  return { entityIds: [], state, storefrontOrder: storefrontResultOf(order, 'PAYMENT_STARTED') };
+};
 
 const abandonedSubmissionResult: StorefrontOrderResult = { issues: [], lines: [], outcome: 'ABANDONED' };
 
@@ -3444,7 +3888,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const payment = checkedStorefrontPayment(value, market, issues);
+  const payment = checkedStorefrontPayment(value, market, input, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: false });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -3698,6 +4142,15 @@ const editedOrderLines = Effect.fn('Merchandise.editedOrderLines')(function* edi
       seen.add(key);
       const before = previous.get(key);
       yield* validateEditedStorefrontQuantity(state, existing, request, before, input);
+      if (before?.quantity !== request.quantity) {
+        // A changed or added line of any channel reaches Abra: it must be a multiple the ERP accepts.
+        const product = state.products.find((entry) => entry.id === request.productId);
+        const variant = product?.variants?.find((entry) => entry.id === request.variantId);
+        const unit = request.variantId === undefined ? product : variant;
+        if (unit !== undefined) {
+          yield* refuseOffErpMultiple(unit, request.quantity);
+        }
+      }
       // A line the editor added (also one it removed and added again) is priced as a new line, never kept.
       const kept = request.offeredUnitPriceMinor === undefined ? before : undefined;
       if (kept !== undefined) {
@@ -3821,6 +4274,10 @@ const editedOrderDetails = (
 export const LEGACY_GROSS_ORDER_AMOUNTS_REASON =
   'Objednávka je uložena s cenami s DPH podle dřívějšího pravidla; její položky, doprava a platba se už nemění.';
 
+/** Why an order the ERP imported cannot be edited in OntOS. */
+export const erpImportedOrderEditReason = (documentNumber: string) =>
+  `Objednávka je v ERP jako doklad ${documentNumber}; změňte ji v Abře.`;
+
 /**
  * The edited order with its amounts: computed net first when its lines, shipping or payment changed, else its stored
  * totals. An order stored by the gross-first rule (before 2026-12-17) keeps its stored totals as facts: they are never
@@ -3853,6 +4310,10 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
     existing.status === 'SHIPPED'
   ) {
     return yield* conflict('Only open orders before the carrier hand-over can be edited');
+  }
+  // Every editable field was exported; the ERP document is the order now. A refused order stays editable for its fix.
+  if (Schema.is(OrderErpImportedSchema)(existing.erpImport)) {
+    return yield* conflict(erpImportedOrderEditReason(existing.erpImport.documentNumber));
   }
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
@@ -3934,6 +4395,9 @@ const commandChange = (
   }
   if (Predicate.isTagged(command, 'AbandonStorefrontSubmission')) {
     return abandonStorefrontSubmission(state, command);
+  }
+  if (Predicate.isTagged(command, 'StartStorefrontPayment')) {
+    return Effect.succeed(startStorefrontPayment(state, command, input));
   }
   if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
     return recordOrderErpImport(state, command, input);
@@ -4321,6 +4785,7 @@ export const workingSetRequestOf = (
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
       RecordStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RemoveDemoOrder: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
+      StartStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       // The product's categories as stored: a restore drops memberships of categories deleted meanwhile.
       RestoreProduct: (value): WorkingSetRequest => ({ productCategoryMemberships: true, productIds: [value.id] }),
       SetSymmyLink: (value): WorkingSetRequest => ({ productIds: [value.id] }),
@@ -4715,12 +5180,24 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
   Predicate.isTagged(command, 'RecordStorefrontPayment') ||
   Predicate.isTagged(command, 'AbandonStorefrontSubmission') ||
+  Predicate.isTagged(command, 'StartStorefrontPayment') ||
   // The integrator reports on an exported order, whatever the catalog revision it last read.
   Predicate.isTagged(command, 'RecordOrderErpImport') ||
   Predicate.isTagged(command, 'SyncTaxRates') ||
   // An idempotent source upsert compares against the locked rows themselves; a replay writes nothing.
   Predicate.isTagged(command, 'UpsertSourceProduct') ||
   (Predicate.isTagged(command, 'ChangeProductImages') && !Predicate.isTagged(command.change, 'Set'));
+
+/** Staff page fields: the next offset when products remain, and whether the detail variant budget cut the page short. */
+const withStaffPageFields = (
+  response: RecordsResponse,
+  page: { readonly nextOffset: number | undefined; readonly truncatedByBudget: boolean },
+): RecordsResponse => {
+  const fields = { productsTruncatedByBudget: page.truncatedByBudget };
+  return page.nextOffset === undefined
+    ? { ...response, ...fields }
+    : { ...response, ...fields, productsNextOffset: page.nextOffset };
+};
 
 export const persistenceService = Effect.fn('Merchandise.persistenceService')(
   function* makePersistence(
@@ -4967,7 +5444,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           : undefined;
       const storefrontBrand = storefrontBrandOf(legalEntityId);
       const cutting = yield* cutConfiguration(command);
-      const baseInput = { actor, ...cutting, now, resourceId, tax } satisfies MerchandiseCommandInput;
+      const demoCardGateway = yield* demoCardGatewayEnabled;
+      const baseInput = { actor, ...cutting, demoCardGateway, now, resourceId, tax } satisfies MerchandiseCommandInput;
       const marketInput = market === undefined ? baseInput : { ...baseInput, market };
       const commandInput: MerchandiseCommandInput =
         storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };
@@ -4975,6 +5453,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const revision = yield* persist(working, change.state, now, tax, synced);
       if (change.sourceUpsert !== undefined) {
         return { entityIds: [...change.entityIds], revision, sourceUpsert: change.sourceUpsert };
+      }
+      if (change.erpState !== undefined) {
+        return { entityIds: [...change.entityIds], erpState: change.erpState, revision };
       }
       const version = productVersionAfter(change.state, command);
       return change.storefrontOrder === undefined
@@ -5126,7 +5607,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               checkout: {
                 carrierTrackingAvailable: false,
                 paymentAvailable: true,
-                paymentMethods: checkoutPaymentMethods(),
+                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled),
                 shippingMethods: checkoutShippingMethods(market.scope.pricing),
               },
             }
@@ -5386,12 +5867,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
     /**
      * The records read's transaction step: database queries only; rights come from {@link merchandiseRecordsGrants}
      * and the company's rates from Tax ({@link prepareReadTaxRates}), both prepared before it.
-     * `detailLimit` lifts the 2-product cap of variant-carrying pages for in-process callers (agent review).
      */
     const records = Effect.fn('Merchandise.records')(function* records(
       request: RecordsRequest,
       readPrepared: RecordsPrepared,
-      options: { readonly detailLimit?: number } = {},
     ) {
       const { grants, tax } = readPrepared;
       const view = request.view ?? {};
@@ -5424,7 +5903,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       const [staffPage, shop] = yield* Effect.all(
         [
-          staffProducts(transaction, store, view, storefront, options).pipe(Effect.mapError(unavailable)),
+          staffProducts(transaction, store, view, storefront).pipe(Effect.mapError(unavailable)),
           productStorefrontOf(legalEntityId, {
             akros: AKROS_STOREFRONT_ORIGIN,
             shop: SHOP_STOREFRONT_ORIGIN,
@@ -5457,7 +5936,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             },
             symmyProductCount: 0,
           };
-      const staffResponse = {
+      const recordsResponse = {
         ...catalogMetadata,
         ...marketMetadata,
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
@@ -5471,11 +5950,14 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         symmyProductCount: totals.symmyProductCount,
         totalProducts: page.total,
       } satisfies RecordsResponse;
-      // Staff only: the storefront answer never carries how many orders the ERP integrator reported.
+      // Staff only: the storefront answer never says the detail variant budget cut its page short or how many orders
+      // the ERP integrator reported.
+      const staffResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
+      const pagedResponse = staffResponse;
       const withErpReports: RecordsResponse =
         'erpReportedOrderCount' in totals
-          ? { ...staffResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
-          : staffResponse;
+          ? { ...pagedResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
+          : pagedResponse;
       const withSettings =
         view.storefrontCatalogSettings === true
           ? { ...withErpReports, storefrontCatalogSettings: head.storefrontCatalogSettings }

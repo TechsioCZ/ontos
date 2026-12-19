@@ -8,8 +8,8 @@ as the WebAssembly build `xmllint-wasm` that the lockfile pins, so no runner ins
 | ------------------ | --------------------------------------------------------------------------------- |
 | Source             | <https://www.stormware.cz/schema/version_2/> (`data.xsd` plus its import closure) |
 | Product            | STORMWARE POHODA XML dataPack 2.0                                                 |
-| Retrieved          | 2026-11-04                                                                        |
-| Files              | 73 `*.xsd` (the transitive `xs:import` closure of `data.xsd`)                     |
+| Retrieved          | 2026-12-18                                                                        |
+| Files              | 74 `*.xsd` (the transitive `xs:import` closure of `data.xsd`)                     |
 | Integrity          | one SHA-256 per file, in `sha256sum`/`shasum -c` format                           |
 | License/provenance | Published by STORMWARE s.r.o. for POHODA integration; not redistributed here      |
 

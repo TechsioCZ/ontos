@@ -4,7 +4,10 @@
       "minimumLabel": "Minimální odběr",
       "minimumMultipleLabel": "Minimální odběr (zároveň násobek v e-shopu)",
       "minimumMultipleHelp": "Zároveň násobek, po kterém se varianta objednává. Prázdné = 1.",
-      "legacyMinimumHelp": "Nejmenší množství pro objednání. Povinný násobek určuje počet v balení."
+      "legacyMinimumHelp": "Nejmenší množství pro objednání. Povinný násobek určuje počet v balení.",
+      "modeLabel": "Způsob objednání",
+      "modeAny": "Libovolné množství od minima",
+      "modeMultiples": "Jen násobky minima"
     },
     "language": {
       "cs": "Čeština",
@@ -236,11 +239,44 @@
               "undeliverable_recipient": "Adresa zákazníka je testovací nebo nedoručitelná, e-mail se neposílá."
             }
           },
-          "erpImport": "Import do ERP"
+          "erpImport": "Import do ERP",
+          "erpState": "Stav v ERP",
+          "erpStateValue": "{{status}} (nahlášeno {{observedAt}})",
+          "erpStateNoStatus": "Nahlášeno {{observedAt}}",
+          "erpDocuments": "Doklady v ERP",
+          "erpDocumentKind": {
+            "DEPOSIT_INVOICE": "Zálohová faktura",
+            "INVOICE": "Faktura",
+            "CREDIT_NOTE": "Dobropis",
+            "DELIVERY_NOTE": "Dodací list"
+          },
+          "erpDocumentIssued": "vystaveno {{issuedAt}}",
+          "erpDocumentDue": "splatnost {{dueAt}}",
+          "erpDocumentTotal": "částka {{total}}",
+          "erpDocumentPaid": "uhrazeno {{paid}}",
+          "erpDocumentVariableSymbol": "VS {{variableSymbol}}",
+          "shipments": "Zásilky",
+          "shipmentShipped": "odesláno {{shippedAt}}",
+          "shipmentTrack": "Sledovat zásilku",
+          "paymentErp": "Uhrazeno podle ERP: {{paid}} (doklad {{documentNumber}}, nahlášeno {{reportedAt}})",
+          "goodsNet": "Zboží bez DPH",
+          "shippingNet": "Doprava bez DPH",
+          "shippingTariff": "tarif {{gross}} s DPH",
+          "paymentFee": "Poplatek za platbu (bez DPH)",
+          "vatRateBase": "Základ DPH {{rate}} %",
+          "vatRateAmount": "DPH {{rate}} %"
         },
         "filters": {
           "allStatuses": "Všechny stavy",
-          "status": "Stav"
+          "status": "Stav",
+          "erpImport": "Import do ERP",
+          "allErpImports": "Vše",
+          "erpImportValues": {
+            "WAITING": "Čeká na ERP",
+            "OVERDUE": "Čeká déle než 30 min",
+            "REJECTED": "Odmítnuto ERP",
+            "IMPORTED": "V ERP"
+          }
         },
         "source": {
           "manual": "Ručně",
@@ -302,7 +338,18 @@
           "rejected": "Odmítnuto ERP",
           "rejectedDetail": "ERP objednávku odmítá od {{rejectedSince}}: {{reason}}",
           "waiting": "Čeká na ERP",
-          "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala"
+          "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala. Čeká od {{waitingSince}} ({{age}}).",
+          "waitingFor": "Čeká na ERP · {{age}}",
+          "overdueDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala, a čeká už déle než 30 minut: od {{waitingSince}} ({{age}}).",
+          "editLocked": "Objednávka je v ERP jako doklad {{documentNumber}}; změňte ji v Abře.",
+          "lineCodes": {
+            "other": "ERP tento řádek odmítla",
+            "priceMismatch": "Cena v ERP nesouhlasí",
+            "quantityNotMultiple": "Množství není násobkem prodejního balení",
+            "unknownItem": "ERP tuto položku nezná"
+          },
+          "hintGeneric": "Upravte řádek podle důvodu u něj; objednávka se přenese při dalším běhu.",
+          "hintQuantity": "Upravte množství na násobek {{multiple}}; objednávka se přenese při dalším běhu."
         }
       },
       "productDetail": {

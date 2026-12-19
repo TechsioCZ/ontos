@@ -51,6 +51,17 @@ export const sk: Dictionary = {
       cutReorderAction: "Nastaviť rovnaký rez",
       cutReorderHint: "Cenu a dostupnosť uvidíte pred pridaním do košíka.",
       cutReorderTitle: "Narezané profily",
+      erpDocumentDue: (date: string) => `splatnosť ${date}`,
+      erpDocumentIssued: (date: string) => `vystavené ${date}`,
+      erpDocumentKinds: {
+        CREDIT_NOTE: "Dobropis",
+        DELIVERY_NOTE: "Dodací list",
+        DEPOSIT_INVOICE: "Zálohová faktúra",
+        INVOICE: "Faktúra",
+      },
+      erpDocumentPaid: (amount: string) => `uhradené ${amount}`,
+      erpDocuments: "Doklady",
+      erpDocumentVariableSymbol: (symbol: string) => `VS ${symbol}`,
       lineCount: "Počet položiek",
       lines: "Objednané položky",
       lineTotal: "Spolu",
@@ -61,6 +72,10 @@ export const sk: Dictionary = {
       quantity: "Množstvo",
       savedAmounts:
         "Sumy sú uložené pri objednaní. Platba ukazuje zvolený spôsob a aktuálny stav úhrady.",
+      shipmentNumber: (trackingNumber: string) => `Číslo zásielky ${trackingNumber}`,
+      shipments: "Zásielky",
+      shipmentShipped: (date: string) => `odoslané ${date}`,
+      shipmentTrack: "Sledovať u dopravcu",
       status: "Stav",
       summary: "Prehľad objednávky",
       title: (orderNumber: string) => `Objednávka ${orderNumber}`,
@@ -267,7 +282,7 @@ export const sk: Dictionary = {
       failed:
         "Pôvodná registrácia bola zamietnutá. Môžete začať nové prijatie s rovnakým overeným účtom; už potvrdené údaje sa zachovajú a pôvodný zamietnutý krok sa neopakuje.",
       intro:
-        "Registrácia sa po prihlásení dokončí sama, zvyčajne v priebehu niekoľkých sekúnd. Nakupovať môžete hneď. Tu vidíte jej stav a môžete ju obnoviť, keby sa zastavila.",
+        "Registrácia sa po prihlásení dokončí sama, zvyčajne v priebehu niekoľkých sekúnd. Kým sa nedokončí, účet ešte nemôže nakupovať. Tu vidíte jej stav a môžete ju obnoviť, keby sa zastavila.",
       logIn: "Prihlásiť sa overeným účtom",
       restart: "Začať nové prijatie účtu",
       resume: "Obnoviť registráciu",
@@ -618,15 +633,30 @@ export const sk: Dictionary = {
       payment: "Platba:",
       updated: "Aktualizované",
     },
+    /** Shipping and payment method names by method code; the order keeps the Czech name the ERP reads. */
+    methods: {
+      payment: {
+        BANK_TRANSFER_ADVANCE: "Bankový prevod",
+        CASH_ON_DELIVERY: "Dobierka (platba pri prevzatí)",
+        ONLINE_GATEWAY: "Platba kartou (demo)",
+      },
+      shipping: {
+        CESKA_POSTA: "Česká pošta – doručenie na adresu",
+        OSOBNI_ODBER: "Osobný odber",
+        PPL: "PPL – doručenie na adresu",
+        ZASILKOVNA: "Zásielkovňa – výdajné miesto",
+      },
+    },
     name: "Meno a priezvisko",
     paymentMock: {
       amount: "Suma na zaplatenie",
+      backToOrder: "Späť k objednávke",
       cancel: "Zrušiť platbu",
       demo: "DEMO",
+      fail: "Platba zlyhala",
       intro:
         "Toto je testovacia platobná brána. Žiadna skutočná platba ani platobná karta sa nepoužije.",
       note: "Platobné údaje tu nezadávate. Po potvrdení sa výsledok odošle do OntOS a vrátite sa na prehľad objednávky.",
-      notPayable: "Objednávka bola stornovaná a platbu už neprijíma. Platba nebola zaznamenaná.",
       order: "Číslo objednávky",
       pay: "Zaplatiť testovacou kartou",
       title: "Platba kartou (demo)",
@@ -718,6 +748,7 @@ export const sk: Dictionary = {
       deliveryUnconfirmed:
         "Zvolený spôsob dopravy OntOS nepotvrdil; vyberte dopravu z aktuálnej ponuky.",
       pending: "DPH a cenu bez DPH zobrazíme, až keď OntOS potvrdí celý košík.",
+      updating: "Aktualizujem sumy podľa OntOS…",
     },
     unconfirmed: {
       checking: "Overujem v OntOS…",
@@ -856,17 +887,12 @@ export const sk: Dictionary = {
     priceTo: (symbol: string) => `Cena do (${symbol})`,
     query: "Názov alebo SKU",
     queryPlaceholder: "Hľadať v kategórii",
-    sort: "Zoradenie",
-    sortName: "Názov A–Z",
-    sortPriceAsc: "Cena od najnižšej",
-    sortPriceDesc: "Cena od najvyššej",
-    submit: "Filtrovať",
     unitPriceNote: "Cena za jednotku s DPH, pri variantoch najnižšia cena „od“.",
   },
   footer: {
     bankTransfer: "Bankový prevod",
     carriers: "Dopravcovia",
-    cash: "Platba v hotovosti",
+    cash: "Dobierka",
     claims: "Reklamačný poriadok",
     contact: "Kontakt",
     cookies: "Cookies",
@@ -902,12 +928,16 @@ export const sk: Dictionary = {
     favorites: "Obľúbené",
     home: "Domov",
     information: "Informácie",
+    loggingOut: "Odhlasujem…",
     login: "Prihlásenie",
+    logout: "Odhlásiť sa",
+    logoutFailed: "Odhlásenie sa nepodarilo. Skúste to znova.",
     menu: "Menu",
     mobileNavigation: "Mobilná navigácia",
     openNavigation: "Otvoriť navigáciu",
     partnerProgram: "Partnerský program",
     personalNavigation: "Osobná navigácia",
+    registration: "Dokončenie registrácie",
     steel: "Hutnícky materiál",
     terms: "Obchodné podmienky",
     utilityNavigation: "Pomocná navigácia",
@@ -1035,6 +1065,10 @@ export const sk: Dictionary = {
     selectQuantity: "Zvoľte množstvo",
     sendToFriend: "Poslať priateľovi",
     sku: "Kód produktu",
+    stockLocations: "Sklady",
+    stockLocationsSummary: (count: number) =>
+      count === 1 ? "v 1 sklade" : `v ${formatCount(count)} skladoch`,
+    stockLocationUnknown: "Neznáme",
     stockStatus: {
       "below-package": "Skladom menej ako balenie",
       "in-stock": "Skladom",
@@ -1255,8 +1289,11 @@ export const sk: Dictionary = {
     },
     payment: {
       invalid: "Neplatná požiadavka na platbu.",
-      notDue: "Túto objednávku už nie je možné zaplatiť online: je zaplatená alebo stornovaná.",
       notFound: "Objednávka nebola nájdená.",
+      notPayable:
+        "Túto objednávku už nie je možné zaplatiť online: je stornovaná alebo sa neplatí kartou.",
+      paid: "Objednávka je už zaplatená. Ďalšia platba nie je potrebná.",
+      unavailable: "Platba kartou nie je v tomto obchode dostupná.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebol nájdený." },
     profile: {
@@ -1289,7 +1326,7 @@ export const sk: Dictionary = {
     details: orderDetailTitle,
     historyHeading: "História objednávky v OntOS",
     historyNote:
-      "OntOS neposkytuje sledovanie zásielky u dopravcu, polohu kuriéra ani odhad doručenia. Nižšie sú skutočné uložené zmeny stavu objednávky.",
+      "Číslo zásielky a odkaz na sledovanie u dopravcu sa zobrazia, keď zásielku nahlási náš systém ERP. Polohu kuriéra ani odhad doručenia OntOS neposkytuje. Nižšie sú skutočné uložené zmeny stavu objednávky.",
     noHistory: "História zmien nie je pri tejto objednávke uložená.",
     noOrders: "Zatiaľ nemáte žiadnu objednávku.",
     statuses: {

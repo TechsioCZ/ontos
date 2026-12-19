@@ -166,6 +166,7 @@ const productsProjection = Schema.decodeUnknownSync(SymmyInternalProductsProject
   products: [
     {
       id: `~c14r1.${'p'.repeat(43)}`,
+      localizedDescriptions: [],
       localizedNames: [],
       product: productsNative,
       source_record_id: 'source-product-a',
@@ -568,6 +569,12 @@ const publicProduct = {
   ],
 };
 const publicProductsBody = { products: [publicProduct] };
+/** A minimal public product with its own identifiers, so many of them in one body stay distinct records. */
+const namedProduct = (index: number, name: string, variant: Readonly<Record<string, Schema.Json>> = {}) => ({
+  identifier: { type: 'erpId', value: `P-${index}` },
+  name,
+  variants: [{ identifier: { type: 'variantId', value: `P-${index}-V-0` }, ...variant }],
+});
 const publicProductRows = [
   {
     identifier: { type: 'sku', value: 'SKU-1' },
@@ -758,15 +765,18 @@ it.effect('rejects the internal plan, authority overrides and credentials nested
       400,
     );
     expect((yield* submit({ products: [{ ...product, variants: [] }] })).status).toBe(400);
+    const { identifier: _identifier, ...unnamed } = product;
+    expect((yield* submit({ products: [unnamed] })).status).toBe(400);
+    expect((yield* submit({ products: [product, product] })).status).toBe(400);
     expect((yield* submit({ products: [] })).status).toBe(400);
     expect(
-      (yield* submit({ products: Array.from({ length: 17 }, () => ({ name: 'P', variants: [{}] })) })).status,
+      (yield* submit({ products: Array.from({ length: 17 }, (_, index) => namedProduct(index, 'P')) })).status,
     ).toBe(400);
     expect((yield* submit(publicProductsBody, '?contractVersion=INTERNAL_C14')).status).toBe(400);
     const reflected = yield* submit({ products: [{ ...product, name: `Private ${validKey}` }] });
     expect(reflected.status).toBe(400);
     expect(yield* Effect.promise(() => reflected.text())).not.toContain(validKey);
-    expect(server.authAttempts).toEqual(Array.from({ length: 12 }, () => validKey));
+    expect(server.authAttempts).toEqual(Array.from({ length: 14 }, () => validKey));
   }),
 );
 
@@ -786,9 +796,9 @@ it.effect(
             method: 'POST',
           }),
         );
-      expect((yield* submit({ products: [{ name: 'P', variants: [{ localized: texts(33) }] }] })).status).toBe(400);
-      const priced = { name: 'P', variants: [{ prices: [{ amount: '1', currencyCode: 'CZK' }] }] };
-      expect((yield* submit({ products: Array.from({ length: 9 }, () => priced) })).status).toBe(400);
+      expect((yield* submit({ products: [namedProduct(0, 'P', { localized: texts(33) })] })).status).toBe(400);
+      const priced = (index: number) => namedProduct(index, 'P', { prices: [{ amount: '1', currencyCode: 'CZK' }] });
+      expect((yield* submit({ products: Array.from({ length: 9 }, (_, index) => priced(index)) })).status).toBe(400);
       expect(server.authAttempts).toEqual([validKey, validKey]);
     }),
 );
@@ -3067,7 +3077,7 @@ it.effect('maps a typed submit payload SchemaError to HTTP 400 after authenticat
     );
     const response = yield* Effect.promise(() =>
       server.request(SYMMY_ROUTES.productsBatch.path, {
-        body: JSON.stringify({ products: [{ name: 'Schema boundary', variants: [{}] }] }),
+        body: JSON.stringify({ products: [namedProduct(0, 'Schema boundary')] }),
         headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
         method: 'POST',
       }),
@@ -3115,7 +3125,7 @@ it.effect('authenticates and admits the caller of every route before decoding or
     const routes = Object.values(ShellAuthenticationApi.groups.symmy.endpoints).map(
       ({ identifier, method, path }) => [identifier, { method, path }] as const,
     );
-    expect(routes).toHaveLength(22);
+    expect(routes).toHaveLength(23);
     expect(routes).toContainEqual([
       'adminCustomerExport',
       { method: 'GET', path: SYMMY_ROUTES.adminCustomerExport.path },
@@ -3127,6 +3137,7 @@ it.effect('authenticates and admits the caller of every route before decoding or
         'demoCategories',
         'demoMedia',
         'demoOrderErpImport',
+        'demoOrderErpState',
       ]),
     );
     for (const [, definition] of routes) {
@@ -3431,7 +3442,7 @@ it.effect('requires an exact idempotency key and rejects reflected credentials b
     expect((yield* submit({ ...common, 'idempotency-key': `job-${validKey}` })).status).toBe(400);
     const reflected = yield* submit(
       { ...common, 'idempotency-key': idempotencyKey },
-      productsJson({ products: [{ name: validKey, variants: [{}] }] }).body,
+      productsJson({ products: [namedProduct(0, validKey)] }).body,
     );
     expect(reflected.status).toBe(400);
     expect(yield* Effect.promise(() => reflected.text())).not.toContain(validKey);

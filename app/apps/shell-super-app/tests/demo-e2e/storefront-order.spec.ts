@@ -71,8 +71,8 @@ demoTest(
     await page.getByRole('link', { exact: true, name: 'Košík, 1 položka' }).click();
     await page.getByRole('button', { exact: true, name: 'Objednat bez registrace' }).click();
     const payment = page.getByRole('region', { exact: true, name: 'Platba' });
-    await payment.getByRole('radio', { name: 'Platba v hotovosti' }).click();
-    await expect(payment.getByRole('radio', { name: 'Platba v hotovosti' })).toBeChecked();
+    await payment.getByRole('radio', { name: 'Dobírka (platba při převzetí)' }).click();
+    await expect(payment.getByRole('radio', { name: 'Dobírka (platba při převzetí)' })).toBeChecked();
     const shipping = page.getByRole('region', { exact: true, name: 'Doprava' });
     await shipping.getByText(shippingMethod, { exact: true }).click();
     await expect(shipping.getByRole('radio', { name: shippingMethod })).toBeChecked();

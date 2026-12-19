@@ -6,7 +6,7 @@
 import { NodeServices } from '@effect/platform-node';
 import { ApplyCommandPayloadSchema } from '../../verticals/workforce/shared/actions/apply-command.ts';
 import { EmployeeSchema } from '../../verticals/workforce/shared/apis/records.ts';
-import { Config, Console, Effect, Exit, FileSystem, Layer, Redacted, Schema } from 'effect';
+import { Config, Console, Effect, Exit, FileSystem, Layer, Schema } from 'effect';
 import { Argument, Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 
@@ -142,9 +142,7 @@ if (import.meta.main) {
           Config.withDefault('.scratch/demo-seed'),
         );
         const checkpoint = seedWriteCheckpoint(fs, seedCheckpointDirectory({ ...target, shellUrl: origin }, root));
-        const password = yield* Config.Redacted('ONTOS_DEMO_SEED_PASSWORD').pipe(
-          Config.withDefault(Redacted.make('password1234')),
-        );
+        const password = yield* Config.Redacted('ONTOS_DEMO_SEED_PASSWORD');
         const email = yield* Config.String('ONTOS_DEMO_SEED_EMAIL').pipe(
           Config.withDefault(companies[companyKey].email),
         );

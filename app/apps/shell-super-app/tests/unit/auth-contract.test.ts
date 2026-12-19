@@ -126,6 +126,7 @@ it('wraps every assembled Symmy endpoint in its authentication inside the defect
       'demoMedia',
       'demoOrder',
       'demoOrderErpImport',
+      'demoOrderErpState',
       'demoOrders',
     ].toSorted(),
   );

@@ -21,7 +21,6 @@ export type {
   OrderAmounts,
   OrderTotalsSummary,
   VatRateAmounts,
-  VatSummaryRow,
 } from '@app/shared-contracts/order-line-amounts';
 
 /** Fixed demo order series; numbers are `OBJ-2026-0001`, `OBJ-2026-0002`, … (same convention as invoices). */

@@ -107,21 +107,21 @@ The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.
 
 ## Ports
 
-| Port            | Service                                                                           |
-| --------------- | --------------------------------------------------------------------------------- |
-| 3020            | Shell: http://localhost:3020/cs                                                   |
-| 3041            | Development composition (`/active`).                                              |
-| 4125 / 4126     | CRM / facility operations                                                         |
-| 4101            | commerce-customer-context (API only)                                              |
-| 4102            | party-registry                                                                    |
-| 4117            | work-tasks                                                                        |
-| 4118            | finance-billing                                                                   |
-| 4114–4116, 4119 | Property Portfolio, Property Leasing, Legal Agreements, and CRM Activities        |
-| 1025 / 8025     | Mailpit: SMTP (127.0.0.1 only) / web UI + API http://localhost:8025               |
-| 1026 / 8026     | Test Mailpit (test/QA recipients only): SMTP / web UI + API http://localhost:8026 |
-| 3096            | E-mail dispatcher: read-only delivery receipts (127.0.0.1)                        |
-| 5433            | Postgres (`siampark_demo` database, admin `ontos_admin`)                          |
-| 50051 / 8443    | SpiceDB gRPC / HTTP (TLS)                                                         |
+| Port            | Service                                                                              |
+| --------------- | ------------------------------------------------------------------------------------ |
+| 3020            | Shell: http://localhost:3020/cs                                                      |
+| 3041            | Development composition (`/active`).                                                 |
+| 4125 / 4126     | CRM / facility operations                                                            |
+| 4101            | commerce-customer-context (API only)                                                 |
+| 4102            | party-registry                                                                       |
+| 4117            | work-tasks                                                                           |
+| 4118            | finance-billing                                                                      |
+| 4114–4116, 4119 | Property Portfolio, Property Leasing, Legal Agreements, and CRM Activities           |
+| 1025 / 8025     | Mailpit: SMTP (127.0.0.1 only) / web UI + API http://localhost:8025                  |
+| 1026 / 8026     | Test Mailpit (reserved test domains only): SMTP / web UI + API http://localhost:8026 |
+| 3096            | E-mail dispatcher: read-only delivery receipts (127.0.0.1)                           |
+| 5433            | Postgres (`siampark_demo` database, admin `ontos_admin`)                             |
+| 50051 / 8443    | SpiceDB gRPC / HTTP (TLS)                                                            |
 
 ## Real e-mail (SMTP, Mailpit)
 
@@ -149,15 +149,18 @@ e-mailem“ and offers only „Kopírovat text“ / „Stáhnout návrh“ (noth
 „E-mail není nastaven“. To show it: `EMAIL_PROVIDER=none scripts/demo/email-dispatcher/restart.sh`, then
 `scripts/demo/email-dispatcher/restart.sh` again to switch e-mail back on.
 
-Presentable demo inbox: e-mails to test/QA addresses (`*.invalid`, `*.test`, `*audit*`, `*critic*`, `*fixer*`,
-`*test*@…`, see `recipients.ts`) are still really sent over SMTP, but to the separate test Mailpit
-(container `ontos-demo-mailpit-test`, SMTP 127.0.0.1:1026, http://localhost:8026), never to the demo inbox on :8025.
-Test and proof scripts must use such an address and check delivery on `http://localhost:8026/api/v1/messages`;
-the ledger and the receipts („Odesláno e-mailem“) are the same as for real recipients. Demo-story orders use a
-presentable fictitious address (guide: `pavel.dvorak@dvorak-stavby.demo`). `EMAIL_TEST_SMTP_HOST=none` turns the
-separation off. To clear leftovers from older runs: `node --env-file=.env scripts/demo/email-dispatcher/tidy-inbox.mts`
-(dry run) and `… --apply` deletes from the demo inbox only messages about removed (soft-deleted) ŠroubShop orders and
-messages to test/audit addresses; the ledger and the domain data stay untouched.
+Presentable demo inbox: whether a recipient is a test address is decided by its domain alone, never by words in the
+address (`martin.testa@firma.cz` is a real customer). Recipients on reserved test domains (`example.com/.net/.org`,
+`*.example`, `*.test`, `*.invalid`, `*.local`, `*.localhost` and the seeded `*.demo`, `demo.ontos`, `example.cz`,
+`test.com`; see `recipients.ts`) go only to the test sink the environment configures (`EMAIL_TEST_SMTP_HOST` /
+`EMAIL_TEST_SMTP_PORT`; the local demo sets the separate test Mailpit, container `ontos-demo-mailpit-test`, SMTP
+127.0.0.1:1026, http://localhost:8026), never to the provider or the demo inbox on :8025. With no sink configured they
+are not sent and the ledger records them SKIPPED (`undeliverable_recipient`); Portal Auth mail logs the same.
+Test and proof scripts must use such an address (e.g. `qa@akros-e2e.test`) and check delivery on
+`http://localhost:8026/api/v1/messages`. To clear leftovers from older runs:
+`node --env-file=.env scripts/demo/email-dispatcher/tidy-inbox.mts` (dry run) and `… --apply` deletes from the demo
+inbox only messages about removed (soft-deleted) ŠroubShop orders and messages to reserved test domains; the ledger
+and the domain data stay untouched.
 
 The dispatcher claims each e-mail in its own ledger `demo_email.deliveries` (primary key = dedupe key) before
 sending. SMTP unreachable before any data was sent → `RETRY` with backoff (10 s, 20 s, 40 s, then every 60 s,
@@ -196,7 +199,7 @@ after it is configured.
 | `AKROS_EMAIL_FROM`                              | `ŠroubShop e-shop <eshop@sroubarna.demo>`                | Sender of ŠroubShop order e-mails                                                                                                                                                                      |
 | `SIAMPARK_EMAIL_FROM`                           | `Nájempark – finanční oddělení <finance@najempark.demo>` | Sender of Nájempark payment reminders                                                                                                                                                                  |
 | `OBCHODNI_FIRMA_EMAIL_FROM`                     | `Obchodní firma – účtárna <ucetni@demo.ontos>`           | Sender of Obchodní firma payment reminders                                                                                                                                                             |
-| `EMAIL_TEST_SMTP_HOST` / `EMAIL_TEST_SMTP_PORT` | `127.0.0.1` / `1026`                                     | Test capture for test/QA recipients (second Mailpit); `none` = send them to `SMTP_HOST` too                                                                                                            |
+| `EMAIL_TEST_SMTP_HOST` / `EMAIL_TEST_SMTP_PORT` | Unset (local demo: `127.0.0.1` / `1026`)                 | Test sink for recipients on reserved test domains (second Mailpit); unset = such recipients are skipped, never sent                                                                                    |
 | `EMAIL_PROVIDER`                                | `smtp`                                                   | `none` = no e-mail provider configured: nothing is sent, the UI offers only copy/download                                                                                                              |
 | `SIAMPARK_AGENDA_EMAIL_FROM`                    | `Nájempark – upozornění <provoz@najempark.demo>`         | Sender of Nájempark agenda notifications                                                                                                                                                               |
 | `ONTOS_PUBLIC_URL`                              | `http://localhost:3020`                                  | Links to the staff app in agenda e-mails                                                                                                                                                               |

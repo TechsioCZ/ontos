@@ -124,6 +124,59 @@ describe("account orders from OntOS", () => {
     expect(screen.getAllByText("242,00 Kč").length).toBeGreaterThan(0);
   });
 
+  it("lists the ERP's documents and parcels with the carrier's tracking link", () => {
+    const reportedOrder: CustomerOrder = {
+      ...orders[0],
+      erpState: {
+        documents: [
+          {
+            issuedAt: "2026-10-13T08:00:00Z",
+            kind: "INVOICE",
+            number: "FV-12/2026",
+            paidMinor: 24_200,
+            totalMinor: 24_200,
+            variableSymbol: "2026002",
+          },
+        ],
+        observedAt: "2026-10-13T08:05:00Z",
+        shipments: [
+          {
+            carrier: "PPL",
+            trackingNumber: "40512345678",
+            trackingUrl: "https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678",
+          },
+        ],
+      },
+    };
+    render(
+      <CartProvider storage={null}>
+        <AccountOrderDetail order={reportedOrder} />
+      </CartProvider>,
+    );
+    const documents = document.querySelector<HTMLElement>("[data-order-documents]");
+    assert.ok(documents);
+    expect(within(documents).getByText("Faktura FV-12/2026")).toBeTruthy();
+    expect(documents.textContent).toContain("uhrazeno 242,00\u00A0Kč");
+    expect(documents.textContent).toContain("VS 2026002");
+    const shipments = document.querySelector<HTMLElement>("[data-order-shipments]");
+    assert.ok(shipments);
+    expect(within(shipments).getByText("Číslo zásilky 40512345678")).toBeTruthy();
+    expect(within(shipments).getByText("PPL")).toBeTruthy();
+    expect(
+      within(shipments).getByRole("link", { name: "Sledovat u dopravce" }).getAttribute("href"),
+    ).toBe("https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678");
+  });
+
+  it("shows no ERP panels before the ERP reports anything", () => {
+    render(
+      <CartProvider storage={null}>
+        <AccountOrderDetail order={orders[0]} />
+      </CartProvider>,
+    );
+    expect(document.querySelector("[data-order-documents]")).toBeNull();
+    expect(document.querySelector("[data-order-shipments]")).toBeNull();
+  });
+
   it("shows the selected payment method and its recorded status", () => {
     const paidOrder: CustomerOrder = {
       ...orders[0],

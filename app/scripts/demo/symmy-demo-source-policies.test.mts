@@ -200,10 +200,18 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
         route: { mappingVersion: 'v1', routeId: request.routeId },
         rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)([
           {
+            identifier: { type: 'erpId', value: 'new-demo-product' },
             lifecycle: 'ACTIVE',
             name: 'Approved demo product',
             unsupported: [],
-            variants: [{ localized: [], prices: [], sku: 'new-demo-sku' }],
+            variants: [
+              {
+                identifier: { type: 'variantId', value: 'new-demo-variant' },
+                localized: [],
+                prices: [],
+                sku: 'new-demo-sku',
+              },
+            ],
           },
         ]),
         template: ready,

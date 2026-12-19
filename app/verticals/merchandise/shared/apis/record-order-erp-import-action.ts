@@ -2,12 +2,16 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug record-order-erp-import
 // @ontos-action-http-domain-problem MerchandiseNotImplemented=shared/merchandise-action-problems.ts#MerchandiseNotImplementedProblemSchema#mapMerchandiseNotImplementedProblem
+// @ontos-action-http-domain-problem MerchandiseOrderErpConflict=shared/merchandise-action-problems.ts#MerchandiseOrderErpConflictProblemSchema#mapMerchandiseOrderErpConflictProblem
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
-import { MerchandiseNotImplementedProblemSchema } from '../merchandise-action-problems.ts';
+import {
+  MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
+} from '../merchandise-action-problems.ts';
 import {
   RecordOrderErpImportPayloadSchema,
   RecordOrderErpImportResultSchema,
@@ -114,6 +118,7 @@ export const RecordOrderErpImportActionInternalProblemSchema = makeProblemDetail
 
 export type RecordOrderErpImportActionProblem =
   | typeof MerchandiseNotImplementedProblemSchema.Type
+  | typeof MerchandiseOrderErpConflictProblemSchema.Type
   | typeof RecordOrderErpImportActionInvalidProblemSchema.Type
   | typeof RecordOrderErpImportActionAuthenticationProblemSchema.Type
   | typeof RecordOrderErpImportActionForbiddenProblemSchema.Type
@@ -133,6 +138,7 @@ export class RecordOrderErpImportActionSchemaErrorMiddleware extends HttpApiMidd
 
 export const recordOrderErpImportActionErrors = [
   MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
   RecordOrderErpImportActionInvalidProblemSchema,
   RecordOrderErpImportActionAuthenticationProblemSchema,
   RecordOrderErpImportActionForbiddenProblemSchema,

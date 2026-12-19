@@ -102,7 +102,7 @@ const committedText = (revision: string, filename: string) => git(['show', `${re
 const plan = Command.make('plan', { directory: Argument.String('directory') }, ({ directory }) =>
   Effect.gen(function* writePlan() {
     const fs = yield* FileSystem.FileSystem;
-    const head = yield* Config.String('GITHUB_SHA');
+    const head = yield* Config.String('RELEASE_SHA');
     const runAttempt = yield* Config.Number('GITHUB_RUN_ATTEMPT');
     const runNumber = yield* Config.Number('GITHUB_RUN_NUMBER');
     const event = yield* Config.String('GITHUB_EVENT_NAME');

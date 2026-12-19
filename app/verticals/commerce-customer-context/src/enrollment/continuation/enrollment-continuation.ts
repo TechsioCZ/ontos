@@ -8,6 +8,7 @@ import { Clock, Context, DateTime, Effect, Layer, Option, Ref, Schema, Semaphore
 
 import {
   EnrollmentActionInvocationIdSchema,
+  EnrollmentDigestSchema,
   ReadEnrollmentOwnerOperationInputSchema,
   isEnrollmentAttemptTerminal,
 } from '../../../shared/enrollment-contracts.ts';
@@ -33,6 +34,7 @@ import { journeyTransitionIdentity, journeyTransitions } from '../journeys/journ
 import type { JourneyTransitionSpec } from '../journeys/journey-contracts.ts';
 import {
   OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE,
+  retailPartyCandidateDigest,
   retailSelfEnrollmentEvidenceReference,
 } from '../journeys/retail-self-enrollment-contracts.ts';
 import { enrollmentJourneyDefinitionForAttempt } from '../orchestration/completion.ts';
@@ -58,7 +60,10 @@ import {
 } from '../orchestration/owner-transition-production.ts';
 import { CommerceEnrollmentPreparationSubjectResolver } from '../orchestration/preparation-subject.ts';
 import type { CommerceEnrollmentPreparationSubjectResolve } from '../orchestration/preparation-subject.ts';
-import { CommerceEnrollmentOwnerEffectUnavailable } from '../orchestration/owner-transition-errors.ts';
+import {
+  CommerceEnrollmentOwnerEffectRejected,
+  CommerceEnrollmentOwnerEffectUnavailable,
+} from '../orchestration/owner-transition-errors.ts';
 
 /**
  * `POST /enrollment/start` commits one Attempt and the one provider account its claim authorizes;
@@ -71,6 +76,9 @@ import { CommerceEnrollmentOwnerEffectUnavailable } from '../orchestration/owner
 
 const CONTINUATION_WORKER_PREFIX = 'commerce.customer-context.enrollment-continuation';
 const CONTINUATION_INVOCATION_PURPOSE = 'commerce.portal-enrollment.continuation.owner-invocation';
+const SUBJECT_REFUSAL_PURPOSE = 'commerce.portal-enrollment.continuation.subject-refused';
+/** The owner outcome a final refusal of the journey subject is recorded under. */
+export const JOURNEY_SUBJECT_REFUSED_CODE = 'journey_subject_refused';
 const LEASE_DURATION_MS = 30_000;
 /** Enrollment bursts queue here rather than flooding the owners a journey dispatches into. */
 const CONTINUATION_CONCURRENCY = 8;
@@ -432,6 +440,50 @@ const runTransition = Effect.fn('CommerceEnrollmentContinuation.runTransition')(
 });
 
 /**
+ * A final refusal of the journey subject (Core refused the binding read, the Attempt names no usable company) is a
+ * decision no later pass can change. Left as an error it kept the Attempt IN_PROGRESS for good and the shopper on an
+ * endless wait, so it is recorded as the owner rejection of the transition it blocked: the driver claims that
+ * transition, records it FAILED with the refusal as its reason, and the pass fails the Attempt, which the shopper sees
+ * as a failed registration with its restart. Nothing reaches an owner; only an unclaimed transition is recorded so, so
+ * an owner's own answer on record is never overwritten.
+ */
+const subjectRefusalEffect = (
+  attempt: EnrollmentAttemptSnapshot,
+  transition: JourneyTransitionSpec,
+  reason: string,
+): Effect.Effect<Option.Option<CommerceEnrollmentRegisteredOwnerEffect>, CommerceEnrollmentAttemptError> =>
+  Schema.decodeEffect(EnrollmentDigestSchema)(
+    retailPartyCandidateDigest([
+      SUBJECT_REFUSAL_PURPOSE,
+      attempt.tenantId,
+      attempt.portalEnrollmentAttemptId,
+      transition.ownerModuleKey,
+      transition.transitionKey,
+    ]),
+  ).pipe(
+    Effect.mapError((cause) =>
+      attemptRejected('The refused journey subject could not be recorded', attempt.portalEnrollmentAttemptId, cause),
+    ),
+    Effect.tap(() =>
+      Effect.annotateLogs(Effect.logError('The Commerce enrollment journey subject was refused; failing the Attempt'), {
+        portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
+        reason,
+        transition: `${transition.ownerModuleKey}/${transition.transitionKey}`,
+      }),
+    ),
+    Effect.map((requestDigest) => {
+      const refused = new CommerceEnrollmentOwnerEffectRejected({
+        code: JOURNEY_SUBJECT_REFUSED_CODE,
+        reason: reason.slice(0, 500),
+      });
+      return Option.some<CommerceEnrollmentRegisteredOwnerEffect>({
+        dispatch: Option.some({ effect: () => Effect.fail(refused), requestDigest }),
+        reconcile: () => Effect.fail(refused),
+      });
+    }),
+  );
+
+/**
  * One pass over the journey: re-read the Attempt, find the first required transition the journal
  * has not proven, and run exactly that one. `advance` loops the pass, so every step sees a fresh
  * Attempt revision and a freshly resolved subject.
@@ -520,7 +572,12 @@ const advancePass = Effect.fn('CommerceEnrollmentContinuation.pass')(function* a
           portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
           tenantId: attempt.tenantId,
         })
-        .pipe(Effect.flatMap((subject) => seams.registry.resolve(next, { ...ownerContext, subject })));
+        .pipe(
+          Effect.flatMap((subject) => seams.registry.resolve(next, { ...ownerContext, subject })),
+          Effect.catchTag('CommerceEnrollmentAttemptRejected', (refusal) =>
+            Option.isNone(operation) ? subjectRefusalEffect(attempt, next, refusal.reason) : Effect.fail(refusal),
+          ),
+        );
   if (Option.isNone(owner)) {
     return halted('NO_OWNER_EFFECT', next);
   }

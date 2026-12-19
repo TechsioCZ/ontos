@@ -58,6 +58,7 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
     'route_retention_policies',
     'sync_admissions',
     'sync_admission_attempts',
+    'variant_sales_terms',
   ].includes(name),
   name,
   read_allowed: ![
@@ -67,7 +68,12 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
     'route_enrollment_records',
   ].includes(name),
   // UPDATE, DELETE, TRUNCATE, REFERENCES or TRIGGER; the runtime role only updates these tables, under tenant RLS.
-  unsafe_mutation: ['executor_workload_grants', 'job_routes', 'route_price_read_sources'].includes(name),
+  unsafe_mutation: [
+    'executor_workload_grants',
+    'job_routes',
+    'route_price_read_sources',
+    'variant_sales_terms',
+  ].includes(name),
 });
 
 /** One line per absent or unexpected table and per row security flag or runtime grant that differs. */

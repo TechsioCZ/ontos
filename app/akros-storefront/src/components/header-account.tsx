@@ -1,0 +1,91 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Button } from "@techsio/ui-kit/atoms/button";
+import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
+import StoreLink from "@/components/store-link";
+import { publishHeaderSession, useHeaderSession } from "@/features/account/header-session";
+import { resetCustomerData } from "@/features/cart/reset-customer-data";
+import { useDictionary, useStoreHref } from "@/ontos/market-context";
+
+export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) => {
+  const copy = useDictionary().header;
+  const router = useRouter();
+  const storeHref = useStoreHref();
+  const session = useHeaderSession();
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  // The mobile menu lists full-width ghost entries; the utility bar a compact link with its lock icon.
+  const look = block
+    ? ({ appearance: "ghost", block: true, className: "justify-start" } as const)
+    : ({ icon: "icon-[mdi--lock]", iconSize: "sm" } as const);
+  if (session === null || session === "anonymous") {
+    return (
+      <LinkButton
+        as={StoreLink}
+        data-sf-header-login
+        href="/prihlaseni"
+        severity="secondary"
+        size="sm"
+        {...look}
+      >
+        {copy.login}
+      </LinkButton>
+    );
+  }
+
+  const logout = async () => {
+    setPending(true);
+    setFailed(false);
+    let signedOut: boolean;
+    try {
+      const response = await fetch("/api/ontos/account", {
+        body: JSON.stringify({ operation: "logout" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      });
+      signedOut = response.ok;
+    } catch {
+      signedOut = false;
+    }
+    setPending(false);
+    if (!signedOut) {
+      setFailed(true);
+      return;
+    }
+    // The next person on this device never sees this one's carts, checkout or order.
+    resetCustomerData();
+    publishHeaderSession("anonymous");
+    router.replace(storeHref("/prihlaseni"));
+    router.refresh();
+  };
+
+  return (
+    <span className="sf-header__session" data-sf-header-session={session}>
+      <LinkButton
+        as={StoreLink}
+        href={session === "authenticated" ? "/muj-ucet" : "/dokonceni-registrace"}
+        severity="secondary"
+        size="sm"
+        {...look}
+      >
+        {session === "authenticated" ? copy.account : copy.registration}
+      </LinkButton>
+      <Button
+        appearance="ghost"
+        block={block}
+        disabled={pending}
+        onClick={() => {
+          void logout();
+        }}
+        severity="secondary"
+        size="sm"
+      >
+        {pending ? copy.loggingOut : copy.logout}
+      </Button>
+      {failed && <span role="alert">{copy.logoutFailed}</span>}
+    </span>
+  );
+};

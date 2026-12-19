@@ -24,7 +24,7 @@ import { Effect, Layer, Schema } from 'effect';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
-import { PRODUCT_DETAIL_PAGE_LIMIT, RecordsRequestSchema } from '../../shared/apis/records.ts';
+import { RecordsRequestSchema } from '../../shared/apis/records.ts';
 import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import { merchandiseMcpContribution } from '../../shared/mcp/contribution.ts';
 
@@ -82,14 +82,14 @@ it('rejects fractional money amounts', () => {
   expect(Schema.is(MinorAmountSchema)(19_950)).toBe(true);
 });
 
-it('tells agents that a records page without summary holds at most the detail cap of products', () => {
+it('tells agents that a records page without summary is cut by the variant budget and says so', () => {
   const { description } = merchandiseMcpContribution.reads.records;
   expect(Schema.is(OntosMcpTextSchema)(description)).toBe(true);
   expect(description.en).toContain(
-    `a page holds at most ${PRODUCT_DETAIL_PAGE_LIMIT} products regardless of view.limit; read lists with view.summary: true`,
+    'a page holds up to view.limit products within a variant budget (productsTruncatedByBudget: continue from productsNextOffset). Lists: view.summary: true',
   );
   expect(description.cs).toContain(
-    `stránka má nejvýš ${PRODUCT_DETAIL_PAGE_LIMIT} produkty bez ohledu na view.limit; seznamy čtěte s view.summary: true`,
+    'stránka obsahuje až view.limit produktů v rozpočtu variant (productsTruncatedByBudget: pokračujte od productsNextOffset). Seznamy: view.summary: true',
   );
 });
 

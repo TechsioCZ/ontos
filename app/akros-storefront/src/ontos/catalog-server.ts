@@ -15,6 +15,7 @@ import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
 import { createSharedReader, renewSharedReads } from "./shared-read";
 import { withCustomerPrices } from "./customer-prices";
+import { withWarehouseStock } from "./warehouse-stock";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { CatalogSnapshot, ProductPage } from "./catalog-projection";
 
@@ -239,7 +240,11 @@ const loadProducts = (key: string, operation: Operation) => async () => {
  * `charged`: the read prices what a cart quote or an order charges (see `withCustomerPrices`). `shared`: the shared
  * answer only, for a caller that lays the customer's prices over it itself (`withCustomerPrices`).
  */
-type ProductReadOptions = OperationOptions & { charged?: boolean; shared?: boolean };
+type ProductReadOptions = OperationOptions & {
+  charged?: boolean;
+  shared?: boolean;
+  warehouses?: boolean;
+};
 
 /**
  * One bounded product read without the category tree. Equal reads share only the current render.
@@ -250,7 +255,7 @@ export const readProducts = async (
   query: CatalogQuery,
   fields: CatalogFields,
   fresh = false,
-  { charged = false, shared = false, ...options }: ProductReadOptions = {},
+  { charged = false, shared = false, warehouses = false, ...options }: ProductReadOptions = {},
 ): Promise<ProductPage> =>
   await catalogWork(options, async (operation) => {
     // A fresh read needs no revision: it is the owner's current state.
@@ -267,7 +272,8 @@ export const readProducts = async (
           async (detached) => await loadProducts(key, detached)(),
           { caller: operation, generation: revision, stale: true, waitMs: waitMsOf(operation) },
         );
-    return shared ? page : await withCustomerPrices(page, operation, charged);
+    const stocked = warehouses ? await withWarehouseStock(page, operation) : page;
+    return shared ? stocked : await withCustomerPrices(stocked, operation, charged);
   });
 
 /** Fresh full records of the cart's products, each carrying only the cart's variants (cart quote). */
@@ -508,14 +514,19 @@ export const getCatalogPage = async (
   {
     categorySlug,
     fields = "card",
+    warehouses = false,
     ...options
-  }: OperationOptions & { categorySlug?: string; fields?: CatalogFields } = {},
+  }: OperationOptions & {
+    categorySlug?: string;
+    fields?: CatalogFields;
+    warehouses?: boolean;
+  } = {},
 ): Promise<CatalogPage> =>
   await catalogWork(options, async (operation) => {
     const [pages, categories] = await Promise.all([
       Promise.all(
         ownerQueries(query).map(
-          async (owner) => await readProducts(owner, fields, false, { operation }),
+          async (owner) => await readProducts(owner, fields, false, { operation, warehouses }),
         ),
       ),
       getCategoryTree(categorySlug, { operation }),

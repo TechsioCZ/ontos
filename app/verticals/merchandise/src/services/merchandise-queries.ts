@@ -1,6 +1,6 @@
 // Bounded reads over the normalized merchandise tables. Every list is paged and filtered in PostgreSQL; the
 // largest unit a read ever materializes is one page of products (with variants only for detail reads).
-import { and, asc, desc, eq, inArray, like, mapColumnsInSQLToAlias, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, like, lt, mapColumnsInSQLToAlias, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -8,6 +8,7 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
 import { MOVEMENT_PAGE_LIMIT, PRODUCT_DETAIL_PAGE_LIMIT } from '../../shared/apis/records.ts';
 import type { CategoryTrail, LedgerMovement, RecordsView } from '../../shared/apis/records.ts';
+import type { DemoOrderExportRequest } from '../../shared/apis/demo-order-export.ts';
 import type {
   StorefrontCatalogQuery,
   StorefrontCatalogQuerySchema,
@@ -66,6 +67,7 @@ import {
 } from '@app/merchandise-storefront-contracts/localized-names';
 import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
+import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';
 import { productInMarketCurrency, searchVariantOffer } from './market-pricing.ts';
 import {
@@ -486,55 +488,105 @@ const staffProductOrder = (sort: RecordsView['productSort']): SQL[] =>
     Match.orElse(() => [asc(products.ordinal)]),
   );
 
-/** Staff (and plain storefront) product page; customers never see price, content or photo history. */
-export const staffProducts = (
+/** Variants one staff detail page may carry in total (one product can hold ~400, ~400 kB): see `RecordsView`. */
+export const DETAIL_VARIANT_BUDGET = 200;
+
+/**
+ * How many leading rows of a page a detail read takes: up to `limit`, and while their variants stay within `budget`.
+ * The first row is always taken, so paging advances even past one product with more variants than the budget.
+ */
+export const rowsWithinVariantBudget = (
+  rows: readonly { readonly variantCount?: number }[],
+  limit: number,
+  budget = DETAIL_VARIANT_BUDGET,
+): number => {
+  let count = 0;
+  let variants = 0;
+  for (const row of rows) {
+    const rowVariants = row.variantCount ?? 0;
+    if (count === limit || (count > 0 && variants + rowVariants > budget)) {
+      break;
+    }
+    count += 1;
+    variants += rowVariants;
+  }
+  return count;
+};
+
+/**
+ * Staff (and plain storefront) product page; customers never see price, content or photo history. A summary page
+ * holds `limit` rows. A detail page holds `limit` products while their variants fit the budget: the rows are chosen by
+ * their variant counts first, and only the chosen products are read with their variants. `nextOffset` is the offset of
+ * the following page when products remain; `truncatedByBudget` says the budget, not `limit`, ended the page.
+ */
+export const staffProducts = Effect.fn('MerchandiseQueries.staffProducts')(function* staffProducts(
   db: MerchandiseDb,
   scope: StoreScope,
   view: RecordsView,
   storefront: boolean,
-  input: { readonly detailLimit?: number } = {},
-) =>
-  productPage(db, scope, {
-    filters: staffProductFilters(view, storefront, scope),
-    limit:
-      view.summary === true
-        ? (view.limit ?? DEFAULT_PRODUCT_LIMIT)
-        : Math.min(view.limit ?? PRODUCT_DETAIL_PAGE_LIMIT, input.detailLimit ?? PRODUCT_DETAIL_PAGE_LIMIT),
-    offset: view.offset ?? 0,
-    orderBy: staffProductOrder(view.productSort),
-    variantCount: view.summary === true,
-    variants: view.summary !== true,
-    variantSummary: view.summary === true,
-  }).pipe(
-    Effect.map((page) => ({
-      ...page,
-      products: page.products.map((record): ProductRecord => {
-        if (view.summary === true) {
-          const { contentHistory: _history, photoLibrary: _library, ...summary } = record;
-          const row = { ...summary, priceHistory: [] };
-          return storefront ? withStorefrontVat(row, page.rates, page.held) : withStaffVat(row, page.rates, page.held);
-        }
-        if (!storefront) {
-          return withStaffVat(record, page.rates, page.held);
-        }
-        const {
-          contentHistory: _content,
-          formerSlugs: _former,
-          photoLibrary: _library,
-          sourceLocales: _owned,
-          variants: _raw,
-          ...publicProduct
-        } = record;
-        const projected = withStorefrontVat({ ...publicProduct, priceHistory: [] }, page.rates, page.held);
-        return record.variantRecords === undefined
-          ? projected
-          : {
-              ...projected,
-              variantRecords: record.variantRecords.map((variant) => ({ ...variant, priceHistory: [] })),
-            };
-      }),
-    })),
-  );
+) {
+  const requested = view.limit ?? DEFAULT_PRODUCT_LIMIT;
+  const summary = view.summary === true;
+  const offset = view.offset ?? 0;
+  const filters = staffProductFilters(view, storefront, scope);
+  const orderBy = staffProductOrder(view.productSort);
+  const listed = yield* productPage(db, scope, {
+    filters,
+    limit: requested,
+    offset,
+    orderBy,
+    variantCount: true,
+    variants: false,
+    variantSummary: summary,
+  });
+  const count = summary ? listed.products.length : rowsWithinVariantBudget(listed.products, requested);
+  const page =
+    summary || count === 0
+      ? listed
+      : yield* productPage(db, scope, {
+          filters,
+          limit: count,
+          offset,
+          orderBy,
+          variantCount: false,
+          variants: true,
+          variantSummary: false,
+        });
+  const rows = page.products.map((record): ProductRecord => {
+    if (summary) {
+      const { contentHistory: _history, photoLibrary: _library, ...row } = record;
+      const withoutHistory = { ...row, priceHistory: [] };
+      return storefront
+        ? withStorefrontVat(withoutHistory, page.rates, page.held)
+        : withStaffVat(withoutHistory, page.rates, page.held);
+    }
+    if (!storefront) {
+      return withStaffVat(record, page.rates, page.held);
+    }
+    const {
+      contentHistory: _content,
+      formerSlugs: _former,
+      photoLibrary: _library,
+      sourceLocales: _owned,
+      variants: _raw,
+      ...publicProduct
+    } = record;
+    const projected = withStorefrontVat({ ...publicProduct, priceHistory: [] }, page.rates, page.held);
+    return record.variantRecords === undefined
+      ? projected
+      : {
+          ...projected,
+          variantRecords: record.variantRecords.map((variant) => ({ ...variant, priceHistory: [] })),
+        };
+  });
+  const shown = rows.length;
+  return {
+    ...page,
+    nextOffset: shown > 0 && offset + shown < page.total ? offset + shown : undefined,
+    products: rows,
+    truncatedByBudget: count < listed.products.length,
+  };
+});
 
 /** At most this many distinct product category labels; free-text categories of one company stay far below it. */
 const PRODUCT_CATEGORY_LIMIT = 500;
@@ -1557,11 +1609,32 @@ const orderSearchFilter = (view: RecordsView): SQL | undefined => {
   return partyIds.length === 0 ? ownText : or(ownText, inArray(orders.partyId, [...partyIds]));
 };
 
+/** Nothing reported by the ERP integrator and not cancelled: the order waits (same rule as the staff badge). */
+const waitingForErp = () => and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'));
+
+const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undefined =>
+  view.orderErpImport === undefined
+    ? undefined
+    : Match.value(view.orderErpImport).pipe(
+        Match.when('WAITING', waitingForErp),
+        Match.when('OVERDUE', () =>
+          and(
+            waitingForErp(),
+            lt(orders.createdAt, DateTime.toDate(DateTime.subtractDuration(now, ERP_IMPORT_OVERDUE_AFTER))),
+          ),
+        ),
+        Match.when('REJECTED', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Rejected'`),
+        Match.when('IMPORTED', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
+        Match.exhaustive,
+      );
+
 export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* orderPage(
   db: MerchandiseDb,
   scope: StoreScope,
   view: RecordsView,
 ) {
+  // Orders waiting on the ERP list the longest-waiting first; every other list, the newest first.
+  const direction = view.orderErpImport === 'WAITING' || view.orderErpImport === 'OVERDUE' ? asc : desc;
   const where = and(
     whereScope(orders, scope),
     eq(orders.removed, false),
@@ -1571,6 +1644,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     view.orderOpportunityId === undefined ? undefined : eq(orders.opportunityId, view.orderOpportunityId),
     view.taggedOrderIds === undefined ? undefined : idsFilter(orders.id, view.taggedOrderIds),
     orderSearchFilter(view),
+    orderErpImportFilter(view, yield* DateTime.now),
   );
   const limit = view.ordersLimit ?? DEFAULT_ORDER_LIMIT;
   // The count's single row survives an empty/out-of-range page. Both relations use the same statement snapshot,
@@ -1584,7 +1658,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     .select({ createdAt: orders.createdAt, document: orders.document, id: orders.id, ordinal: orders.ordinal })
     .from(orders)
     .where(where)
-    .orderBy(desc(orders.createdAt), desc(orders.ordinal))
+    .orderBy(direction(orders.createdAt), direction(orders.ordinal))
     .limit(limit)
     .offset(view.ordersOffset ?? 0)
     .as('order_page');
@@ -1593,7 +1667,71 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
       .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
       .from(counted)
       .leftJoin(selected, sql`true`)
-      .orderBy(desc(selected.createdAt), desc(selected.ordinal)),
+      .orderBy(direction(selected.createdAt), direction(selected.ordinal)),
+    'Orders could not be read',
+  );
+  const total = result[0]?.total ?? 0;
+  const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
+  const decoded = yield* Effect.forEach(rows, (row) => decodeOrderDocument(row.document), {
+    concurrency: 1,
+  }).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
+  return { orders: decoded, total };
+});
+
+/** The ERP's report state as the integrator's export filter sees it (see `DemoOrderExportErpImportFilterSchema`). */
+const erpImportExportFilter = (state: DemoOrderExportRequest['erpImport']): SQL | undefined =>
+  state === undefined
+    ? undefined
+    : Match.value(state).pipe(
+        Match.when('pending', () =>
+          and(
+            ne(orders.status, 'CANCELLED'),
+            sql`coalesce(${orders.document}->'erpImport'->>'_tag', '') <> 'Imported'`,
+          ),
+        ),
+        Match.when('rejected', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Rejected'`),
+        Match.when('imported', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
+        Match.when('none', () => sql`${orders.document}->'erpImport' is null`),
+        Match.exhaustive,
+      );
+
+/**
+ * The integrator's export page: one statement counts the filtered set and selects its page. Oldest first, then id, so
+ * a page read while orders arrive neither skips nor repeats an order.
+ */
+export const orderExportPage = Effect.fn('MerchandiseQueries.orderExportPage')(function* orderExportPage(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  input: DemoOrderExportRequest,
+) {
+  const where = and(
+    whereScope(orders, scope),
+    eq(orders.removed, false),
+    input.orderId === undefined ? undefined : eq(orders.id, input.orderId),
+    input.status === undefined ? undefined : inArray(orders.status, [...input.status]),
+    input.excludeStatus === undefined ? undefined : ne(orders.status, input.excludeStatus),
+    input.updatedSince === undefined ? undefined : gte(orders.updatedAt, DateTime.toDate(input.updatedSince)),
+    erpImportExportFilter(input.erpImport),
+  );
+  const counted = db
+    .select({ total: sql<number>`count(*)::int`.as('total') })
+    .from(orders)
+    .where(where)
+    .as('order_total');
+  const selected = db
+    .select({ createdAt: orders.createdAt, document: orders.document, id: orders.id })
+    .from(orders)
+    .where(where)
+    .orderBy(asc(orders.createdAt), asc(orders.id))
+    .limit(input.limit)
+    .offset(input.offset)
+    .as('order_page');
+  const result = yield* query(
+    db
+      .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
+      .from(counted)
+      .leftJoin(selected, sql`true`)
+      .orderBy(asc(selected.createdAt), asc(selected.id)),
     'Orders could not be read',
   );
   const total = result[0]?.total ?? 0;

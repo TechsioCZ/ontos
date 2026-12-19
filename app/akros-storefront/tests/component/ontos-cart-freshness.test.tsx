@@ -7,6 +7,7 @@ import type { CartState } from "@/features/cart/cart-state";
 import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-revalidation";
 import { cs } from "@/i18n/cs";
 import { browserAt, serveHttp } from "../support/http";
+import { NextRouter } from "../support/router";
 import { renderStorefront as render } from "../support/storefront";
 
 const cart: CartState = {
@@ -85,6 +86,7 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
     </CartProvider>,
   );
   await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
+  expect(screen.getByLabelText("Continue").textContent).toBe("true");
   try {
     mode = "hold";
     act(() => {
@@ -92,17 +94,26 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
     });
     await act(async () => {
       await heldArrived.promise;
-      // Past the old 9.75 s lifetime and the 8 s request timeout, with no answer.
+    });
+    // The amount stays shown, but nobody continues on it while OntOS is asked again.
+    expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
+    expect(screen.getByLabelText("Continue").textContent).toBe("false");
+    expect(screen.getByText(cs.cart.quote.checking)).not.toBeNull();
+    await act(async () => {
+      // Past the old 9.75 s lifetime and the old 8 s browser timeout, with no answer: a slow owner is no failure.
       await setTimeout(10_200);
     });
     expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
     expect(screen.getByLabelText("Status").textContent).toBe("ready");
-    expect(screen.getByLabelText("Continue").textContent).toBe("true");
-    expect(screen.getByText(cs.cart.quote.refreshFailed)).not.toBeNull();
+    expect(screen.getByLabelText("Continue").textContent).toBe("false");
+    expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull();
   } finally {
     held.resolve(null);
   }
   await network.idle();
+  // The newest check always ends in its answer.
+  await waitFor(() => expect(screen.getByLabelText("Continue").textContent).toBe("true"));
+  expect(screen.getByText(cs.cart.quote.verified)).not.toBeNull();
   mode = "fail";
   act(() => {
     window.dispatchEvent(new Event("focus"));
@@ -114,23 +125,16 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
   act(() => {
     screen.getByRole("button", { name: cs.cart.quote.retry }).click();
   });
-  await waitFor(() => expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull());
-  await network.idle();
+  await waitFor(() => expect(screen.getByText(cs.cart.quote.verified)).not.toBeNull());
+  expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull();
   expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
-  expect(screen.getByText(cs.cart.quote.verified)).not.toBeNull();
 }, 20_000);
-it("keeps a freshly verified amount visible when the owner refresh updates stock metadata", async () => {
-  const refreshArrived = Promise.withResolvers<null>();
-  const releaseRefresh = Promise.withResolvers<null>();
+it("takes the stock metadata an answer refreshed without asking OntOS about that cart again", async () => {
   network = await serveHttp(async (request) => {
     if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
       return new Response("Unknown endpoint", { status: 404 });
     }
     const { cart: posted }: { cart: CartState } = await request.json();
-    if (posted.lines[0]?.stockCount === 9) {
-      refreshArrived.resolve(null);
-      await releaseRefresh.promise;
-    }
     return Response.json({
       canCheckout: true,
       cart: {
@@ -144,30 +148,136 @@ it("keeps a freshly verified amount visible when the owner refresh updates stock
   });
   browserAt(network.origin);
   localStorage.setItem("akros-demo-cart-v3", JSON.stringify(cart));
-  try {
+  render(
+    <CartProvider>
+      <CartQuoteProvider>
+        <Probe />
+      </CartQuoteProvider>
+    </CartProvider>,
+  );
+  await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
+  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  await act(async () => {
+    await setTimeout(300);
+  });
+  await network.idle();
+  // The answer is the refreshed cart's answer: a second check would only hold the shopper back.
+  expect(network.requests).toHaveLength(1);
+  expect(JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null")).toMatchObject({
+    lines: [{ stockCount: 9 }],
+  });
+  expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
+  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+});
+
+it("checks again when the shopper returns to the tab and shows a price change as soon as OntOS answers", async () => {
+  let raised = false;
+  const answer = Promise.withResolvers<null>();
+  const asked = Promise.withResolvers<null>();
+  network = await serveHttp(async (request) => {
+    if (new URL(request.url).pathname !== "/api/ontos/cart" || request.method !== "POST") {
+      return new Response("Unknown endpoint", { status: 404 });
+    }
+    const { cart: posted }: { cart: CartState } = await request.json();
+    if (!raised) {
+      return Response.json({
+        canCheckout: true,
+        cart: posted,
+        issues: [],
+        priceChanged: false,
+        totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
+      });
+    }
+    asked.resolve(null);
+    await answer.promise;
+    return Response.json({
+      canCheckout: false,
+      cart: { ...posted, lines: posted.lines.map((line) => ({ ...line, priceMinor: 133 })) },
+      issues: [],
+      priceChanged: true,
+      totals: null,
+    });
+  });
+  browserAt(network.origin);
+  localStorage.setItem("akros-demo-cart-v3", JSON.stringify(cart));
+  render(
+    <CartProvider>
+      <CartQuoteProvider>
+        <Probe />
+        <CartRevalidation />
+      </CartQuoteProvider>
+    </CartProvider>,
+  );
+  await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
+  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  raised = true;
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await act(async () => {
+    await asked.promise;
+  });
+  expect(screen.getByLabelText("Continue").textContent).toBe("false");
+  expect(screen.queryByText(cs.cart.quote.priceChangedTitle)).toBeNull();
+  await act(async () => {
+    answer.resolve(null);
+    await network?.idle();
+  });
+  expect(screen.getByText(cs.cart.quote.priceChangedTitle)).not.toBeNull();
+  expect(screen.getByLabelText("Continue").textContent).toBe("false");
+});
+
+it("checks again when the shopper enters the next checkout step", async () => {
+  let quotes = 0;
+  const held = Promise.withResolvers<null>();
+  const asked = Promise.withResolvers<null>();
+  network = await serveHttp(async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname !== "/api/ontos/cart" || request.method !== "POST") {
+      return new Response("Unknown endpoint", { status: 404 });
+    }
+    const { cart: posted }: { cart: CartState } = await request.json();
+    quotes += 1;
+    if (quotes === 2) {
+      asked.resolve(null);
+      await held.promise;
+    }
+    return Response.json({
+      canCheckout: true,
+      cart: posted,
+      issues: [],
+      priceChanged: false,
+      totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
+    });
+  });
+  browserAt(`${network.origin}/cs/kosik/dodaci-udaje`);
+  window.localStorage.setItem("akros-demo-cart-v3", JSON.stringify(cart));
+  await act(async () => {
     render(
-      <CartProvider>
-        <CartQuoteProvider>
-          <Probe />
-        </CartQuoteProvider>
-      </CartProvider>,
+      <NextRouter>
+        <CartProvider>
+          <CartQuoteProvider>
+            <Probe />
+          </CartQuoteProvider>
+        </CartProvider>
+      </NextRouter>,
     );
-    await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
-    expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
-    await act(async () => {
-      await refreshArrived.promise;
-      await setTimeout(200);
-    });
-    expect(network.requests).toHaveLength(2);
-    expect(await network.requests[1]?.json()).toMatchObject({
-      cart: { lines: [{ stockCount: 9 }] },
-    });
-    expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
-    expect(screen.getByLabelText("Continue").textContent).toBe("true");
-  } finally {
-    await act(async () => {
-      releaseRefresh.resolve(null);
-      await network?.idle();
-    });
-  }
+  });
+  await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
+  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  expect(quotes).toBe(1);
+  act(() => {
+    window.history.pushState(null, "", "/cs/kosik/shrnuti");
+  });
+  await act(async () => {
+    await asked.promise;
+  });
+  // The recap does not offer to send on the answer read on the previous step.
+  expect(screen.getByLabelText("Continue").textContent).toBe("false");
+  await act(async () => {
+    held.resolve(null);
+    await network?.idle();
+  });
+  await waitFor(() => expect(screen.getByLabelText("Continue").textContent).toBe("true"));
+  expect(quotes).toBe(2);
 });

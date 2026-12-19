@@ -216,13 +216,15 @@ export interface SourceProcessingEligibilityServices {
   ) => Effect.Effect<boolean, ReadHandlerUnavailable | StandingProofRequired>;
 }
 
+const customerProfileSourceRead = 'customer-profile-source.read';
+const partyEvidenceRead = 'EVIDENCE_READ';
 /** The operations the source-sync policy answers, per consumer; the boot self-check reads the same table. */
 export const sourceSyncOperations = {
   // Communications never inherits the demo's source-customer-sync authority.
   [commerceConsumer]: [
     'PROFILE_CREATE',
     'customer-profile-source.write',
-    'customer-profile-source.read',
+    customerProfileSourceRead,
     'customer-profile-source.recover',
     'saved-address-source.add',
     'saved-address-source.current',
@@ -235,7 +237,7 @@ export const sourceSyncOperations = {
     'CREATE',
     'MATCH',
     'RECOVER_CREATE',
-    'EVIDENCE_READ',
+    partyEvidenceRead,
     'PROFILE_EXPORT',
     'ORGANIZATION_BUSINESS_NAME_EXPORT',
     'ONBOARD_COUNTERPARTY_CUSTOMER',
@@ -249,19 +251,75 @@ export const sourceSyncOperations = {
   readonly string[]
 >;
 
+const isSourceSyncMembershipUse = (request: SourceProcessingEligibilityRequest) =>
+  request.consumerModuleId === commerceConsumer &&
+  (request.operation === 'customer-group-membership.write' ||
+    request.operation === 'customer-group-membership.recover');
+/**
+ * The namespaces the group memberships of the policy's source are written under: the source's own, and the reserved
+ * ERP membership namespace of the same source (`erp-membership-v1:<namespace>`), whose memberships only the Symmy
+ * job writes.
+ */
+const sourceSyncMembershipNamespaces = (policy: SourceSyncProcessingPolicy): readonly string[] => [
+  policy.namespace,
+  `erp-membership-v1:${policy.namespace}`,
+];
+
+/**
+ * Symmy's intake of a member of a group: the CUSTOMER_GROUP_MEMBERSHIP record of the group's membership source, naming
+ * an organisation's purchasing profile as its group membership, or a person's retail profile. In source-sync mode the
+ * policy answers it without a subject admission or CHILD binding: an organisation is never a Privacy subject, and the
+ * person's own customer record was already decided by the same policy when it was imported.
+ */
+const isMembershipIntake = (request: SourceProcessingEligibilityRequest) =>
+  request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
+  request.operation === SymmyCustomerSourceIntakeOperation &&
+  request.source?.recordType === 'CUSTOMER_GROUP_MEMBERSHIP' &&
+  ((request.target?.kind === 'COUNTERPARTY_PURCHASING_PROFILE' &&
+    request.organizationBusinessUse === 'GROUP_MEMBERSHIP') ||
+    (request.target?.kind === 'RETAIL_CUSTOMER_PROFILE' && request.organizationBusinessUse === undefined)) &&
+  request.describedSubjectSource === undefined &&
+  request.partySourceReference === undefined &&
+  request.preparation === undefined;
+
+/**
+ * Under the group membership route the policy answers only what a membership needs: Commerce's read of the member's
+ * current profile, Party's evidence read of the member, the membership write (and its receipt recovery) and Symmy's
+ * intake of the membership. Every customer write (profile, address, Party create, update, onboarding,
+ * contact point) stays with the customers route.
+ */
+const isSourceSyncMembershipRouteUse = (request: SourceProcessingEligibilityRequest) =>
+  isSourceSyncMembershipUse(request) ||
+  isMembershipIntake(request) ||
+  (request.consumerModuleId === commerceConsumer && request.operation === customerProfileSourceRead) ||
+  (request.consumerModuleId === partyConsumer && request.operation === partyEvidenceRead);
+
 const sourceSyncRecordMatches = (
   policy: SourceSyncProcessingPolicy,
   request: SourceProcessingEligibilityRequest,
   source: NonNullable<SourceProcessingEligibilityRequest['source']>,
 ): boolean => {
-  const membership =
-    request.consumerModuleId === commerceConsumer &&
-    (request.operation === 'customer-group-membership.write' ||
-      request.operation === 'customer-group-membership.recover');
+  const membership = isSourceSyncMembershipUse(request);
   const intake = request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule;
-  const customerSource = source.routeRef === policy.customerRouteId && source.recordType === 'CUSTOMER';
-  const groupSource = source.routeRef === policy.groupRouteId && source.recordType === 'CUSTOMER_GROUP';
-  const membershipSource = source.routeRef === policy.groupRouteId && source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP';
+  if (intake && isMembershipIntake(request)) {
+    return (
+      sourceSyncMembershipNamespaces(policy).includes(source.namespace) &&
+      source.routeRef === policy.groupRouteId &&
+      source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP'
+    );
+  }
+  const customerSource =
+    source.namespace === policy.namespace &&
+    source.routeRef === policy.customerRouteId &&
+    source.recordType === 'CUSTOMER';
+  const groupSource =
+    source.namespace === policy.namespace &&
+    source.routeRef === policy.groupRouteId &&
+    source.recordType === 'CUSTOMER_GROUP';
+  const membershipSource =
+    sourceSyncMembershipNamespaces(policy).includes(source.namespace) &&
+    source.routeRef === policy.groupRouteId &&
+    source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP';
   if (intake) {
     // A source-wide sync policy cannot prove an exact business use or a child's subject binding.
     return (
@@ -300,14 +358,15 @@ export const sourceSyncProcessingPolicyMatches = (
   const { source } = request;
   const route = readVerifiedGatewayRouteScope(scope);
   if (
-    // A selected group carrying a customer needs its own standing grant, not the customersBatch sync policy.
-    (route?.routeKey === 'customerGroupCustomersBatch' && source?.recordType === 'CUSTOMER') ||
+    // Under the group membership route the policy answers only the membership's own uses.
+    (route?.routeKey === 'customerGroupCustomersBatch' && !isSourceSyncMembershipRouteUse(request)) ||
+    // A membership intake is answered only on the membership route itself.
+    (isMembershipIntake(request) && route?.routeKey !== 'customerGroupCustomersBatch') ||
     request.consumerModuleId === CommunicationsSourceProcessingConsumerModule ||
     scope.tenantId !== policy.tenantId ||
     scope.legalEntityId !== policy.legalEntityId ||
     source === null ||
     source.issuer !== policy.issuer ||
-    source.namespace !== policy.namespace ||
     !sourceSyncCallersMatch(policy, scope, route) ||
     !sourceSyncOperations[request.consumerModuleId].includes(request.operation)
   ) {
@@ -391,6 +450,10 @@ const nativeIntakeRequestMatches = (
       (describedSubjectSource === undefined || describedSubjectSource.recordType === 'CUSTOMER')
     );
   }
+  // An organisation's membership names its business use; every other selected record names none.
+  if (selected && isMembershipIntake(request)) {
+    return true;
+  }
   if (
     !selected ||
     describedSubjectSource !== undefined ||
@@ -439,10 +502,11 @@ const nativeCustomerProofMatches = (
     return false;
   }
   if (actor === partyRegistryAppId) {
+    // Party proves a person on the record alone; a counterparty (an organization customer) again on its own Party.
     return (
       request.consumerModuleId === partyConsumer &&
       request.operation === 'EVIDENCE_READ' &&
-      target === null &&
+      (target === null || target.kind === 'PARTY') &&
       partySourceReference === undefined
     );
   }

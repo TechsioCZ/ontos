@@ -15,6 +15,7 @@ import {
 import type { SymmySourceReadScope } from './source-read-projections.ts';
 import {
   SymmyDemoOrdersQuerySchema,
+  decodeSymmyDemoOrderFilters,
   mapSymmyDemoOrder,
   symmyDemoOrdersResultMatches,
   symmyDemoOrderNotFoundProblem,
@@ -30,21 +31,15 @@ export const validateSymmyDemoOrdersResult = (
 ): Effect.Effect<void, SymmyIngressProblem> =>
   symmyDemoOrdersResultMatches(result, expected) ? Effect.void : Effect.fail(symmyUnavailableProblem);
 
-/** Both list and detail use the same request-local authenticated, route-enrolled company scope. */
-export const readSymmyDemoOrders = Effect.fn('SymmyDemoOrders.read')(function* read(
+/** One owner export read for a decoded request: list paging with its filters, or a single order by `orderId`. */
+const exportSymmyDemoOrders = Effect.fn('SymmyDemoOrders.export')(function* exportOrders(
   scope: SymmySourceReadScope,
-  query: SymmyDemoOrdersQuery,
+  raw: typeof DemoOrderExportRequestSchema.Encoded,
   admission: SymmyIngressAdmission,
   newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
-  orderId?: string,
 ) {
   yield* requireRouteRead(scope, demoOrderExportOperation.moduleId, demoOrderExportOperation.entrypointKey);
   const legalEntityId = yield* requireRouteCompany(scope);
-  const parsed = yield* Schema.decodeUnknownEffect(SymmyDemoOrdersQuerySchema)(query).pipe(
-    Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
-  );
-  const paging = { limit: parsed.limit ?? 50, offset: parsed.offset ?? 0 };
-  const raw = orderId === undefined ? paging : { limit: 1, offset: 0, orderId };
   const payload = yield* Schema.decodeUnknownEffect(DemoOrderExportRequestSchema)(raw).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
   );
@@ -64,13 +59,32 @@ export const readSymmyDemoOrders = Effect.fn('SymmyDemoOrders.read')(function* r
   };
 });
 
+/** The list: paging and the integrator's filters. Both list and detail share the request-local company scope. */
+export const readSymmyDemoOrders = Effect.fn('SymmyDemoOrders.read')(function* read(
+  scope: SymmySourceReadScope,
+  query: SymmyDemoOrdersQuery,
+  admission: SymmyIngressAdmission,
+  newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
+) {
+  const parsed = yield* Schema.decodeUnknownEffect(SymmyDemoOrdersQuerySchema)(query).pipe(
+    Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
+  );
+  const filters = yield* decodeSymmyDemoOrderFilters(parsed);
+  return yield* exportSymmyDemoOrders(
+    scope,
+    { ...filters, limit: parsed.limit ?? 50, offset: parsed.offset ?? 0 },
+    admission,
+    newRequestIdentifier,
+  );
+});
+
 export const readSymmyDemoOrder = Effect.fn('SymmyDemoOrders.detail')(function* read(
   scope: SymmySourceReadScope,
   orderId: string,
   admission: SymmyIngressAdmission,
   newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
 ) {
-  const result = yield* readSymmyDemoOrders(scope, {}, admission, newRequestIdentifier, orderId);
+  const result = yield* exportSymmyDemoOrders(scope, { limit: 1, offset: 0, orderId }, admission, newRequestIdentifier);
   const [order] = result.orders;
   if (order === undefined) {
     return yield* Effect.fail(symmyDemoOrderNotFoundProblem);

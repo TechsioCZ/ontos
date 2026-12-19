@@ -28,12 +28,14 @@ export {
   SymmyProductPlanSizeSchema,
   SymmyProductPriceGroupFactsSchema,
   SymmyProductRowsSchema,
+  SymmyVariantSalesTermsSchema,
 } from './domain/symmy-product-batch.ts';
 export type {
   SymmyProductHintKind,
   SymmyProductPriceGroupFacts,
   SymmyProductRow,
   SymmyProductRows,
+  SymmyVariantSalesTerms,
 } from './domain/symmy-product-batch.ts';
 export {
   SymmyCustomerPlanSizeSchema,

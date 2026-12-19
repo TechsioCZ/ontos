@@ -35,7 +35,14 @@ const subscribe = () => constVoid;
 const unhydrated = Symbol("guest receipt not yet hydrated");
 const readServerSnapshot = (): typeof unhydrated => unhydrated;
 
-export const GuestOrderConfirmation = ({ orderId }: { orderId: string }) => {
+export const GuestOrderConfirmation = ({
+  cardGateway,
+  orderId,
+}: {
+  /** The demo card gateway runs here (`ONTOS_DEMO_CARD_GATEWAY`); without it no card payment can be made. */
+  cardGateway: boolean;
+  orderId: string;
+}) => {
   const { checkout } = useDictionary();
   const copy = checkout.placed;
   const stored = useSyncExternalStore<string | null | typeof unhydrated>(
@@ -63,7 +70,11 @@ export const GuestOrderConfirmation = ({ orderId }: { orderId: string }) => {
       <header className="grid gap-4">
         <h1 className="text-lg font-bold">{copy.saved(order.orderNumber)}</h1>
         <p>{copy.guestText}</p>
-        <LiveOrderStatus clientRequestId={order.clientRequestId} orderId={order.orderId} />
+        <LiveOrderStatus
+          cardGateway={cardGateway}
+          clientRequestId={order.clientRequestId}
+          orderId={order.orderId}
+        />
       </header>
       {order.note !== undefined && order.note !== "" && (
         <section aria-labelledby="guest-order-note-title" className="grid gap-2 wrap-anywhere">

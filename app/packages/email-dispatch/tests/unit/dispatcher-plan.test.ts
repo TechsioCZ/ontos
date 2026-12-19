@@ -9,7 +9,7 @@ import {
   planRentReminderEmail,
   planStorefrontInquiryEmail,
 } from '../../src/dispatcher/plan.ts';
-import { isTestRecipient, testCaptureFromEnvironment } from '../../src/dispatcher/recipients.ts';
+import { recipientKind, testCaptureFromEnvironment } from '../../src/dispatcher/recipients.ts';
 import { addressOf, agendaSenderFor, senderFor } from '../../src/dispatcher/senders.ts';
 import { akrosOrderEmail, formatOrderMoney } from '../../src/dispatcher/templates.ts';
 
@@ -17,6 +17,7 @@ const orderId = 'e8747ac9-8730-4fc5-b7ba-8ae9f9daade1';
 const enabledSince = '2026-10-21T07:00:00.000Z';
 const planOptions = {
   enabledSince,
+  language: 'cs' as const,
   legalEntityId: '71000000-0000-4000-8000-000000000024',
   storefrontName: 'ŠroubShop' as const,
   storefrontUrl: 'http://localhost:3070',
@@ -48,7 +49,7 @@ const baseOrder: AkrosOrderInput = {
   ],
   number: 'OBJ-2026-0030',
   pricesIncludeVat: true,
-  shipping: { label: 'Osobní odběr – ŠroubShop (simulace)', method: 'OSOBNI_ODBER', priceMinor: 0 },
+  shipping: { method: 'OSOBNI_ODBER', priceMinor: 0 },
   status: 'DELIVERED',
   totalMinor: 54_000,
   totalVatMinor: 9372,
@@ -95,6 +96,7 @@ describe('AKROS order e-mail', () => {
       },
       {
         enabledSince: '2026-10-01T00:00:00.000Z',
+        language: 'cs',
         legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
         storefrontName: 'AKROS',
         storefrontUrl: 'https://akros.example.test',
@@ -113,6 +115,7 @@ describe('ŠroubShop order e-mail planning', () => {
   test('uses the pseudonym in every subject, signature and HTML header for the fixed demo company', () => {
     for (const event of ['ORDER_CREATED', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const) {
       const rendered = akrosOrderEmail(baseOrder, event, {
+        language: 'cs',
         storefrontUrl: 'https://ontos-stage-shop.web-revolution.cz',
       });
       expect(rendered.subject).toContain('ŠroubShop');
@@ -195,19 +198,22 @@ describe('ŠroubShop order e-mail planning', () => {
   });
 
   test('formats minor units as Czech koruna with decimals', () => {
-    expect(formatOrderMoney(baseOrder)(54_000).replaceAll(/\s/gu, ' ')).toBe('540,00 Kč');
+    expect(formatOrderMoney(baseOrder, 'cs-CZ')(54_000).replaceAll(/\s/gu, ' ')).toBe('540,00 Kč');
   });
 
   test('an order placed in a euro Market is e-mailed in euros', () => {
     const order = { ...baseOrder, market: { currency: 'EUR' as const, marketCode: 'AKROS-SK', marketId: 'sk' } };
-    expect(formatOrderMoney(order)(1160).replaceAll(/\s/gu, ' ')).toBe('11,60 €');
-    const rendered = akrosOrderEmail(order, 'ORDER_CREATED', { storefrontUrl: 'http://localhost:3070' });
+    expect(formatOrderMoney(order, 'cs-CZ')(1160).replaceAll(/\s/gu, ' ')).toBe('11,60 €');
+    const rendered = akrosOrderEmail(order, 'ORDER_CREATED', {
+      language: 'sk',
+      storefrontUrl: 'http://localhost:3070',
+    });
     expect(rendered.text.includes('Kč')).toBe(false);
     expect(rendered.text.includes('€')).toBe(true);
   });
 
   test('renders the order e-mail directly with the storefront link in the footer', () => {
-    const rendered = akrosOrderEmail(baseOrder, 'SHIPPED', { storefrontUrl: 'http://localhost:3070' });
+    const rendered = akrosOrderEmail(baseOrder, 'SHIPPED', { language: 'cs', storefrontUrl: 'http://localhost:3070' });
     expect(rendered.text.includes('Obchod ŠroubShop: http://localhost:3070')).toBe(true);
   });
 
@@ -223,10 +229,10 @@ describe('ŠroubShop order e-mail planning', () => {
     }
   });
 
-  test('a carrier order is „předána dopravci“ with the label without the staff-side marker', () => {
+  test('a carrier order is „předána dopravci“ with the method named by its code', () => {
     const order: AkrosOrderInput = {
       ...baseOrder,
-      shipping: { label: 'PPL – doručení na adresu (simulace)', method: 'PPL', priceMinor: 12_900 },
+      shipping: { method: 'PPL', priceMinor: 12_900 },
     };
     const shipped = planAkrosOrderEmails(order, planOptions).find((e) => e.event === 'SHIPPED');
     expect(shipped?.subject).toBe('ŠroubShop – objednávka OBJ-2026-0030 byla předána dopravci');
@@ -347,6 +353,7 @@ describe('delivery outcome classification', () => {
 describe('AKROS status label in e-mails', () => {
   test('CONFIRMED reads „Zpracovává se“ like the staff app and the storefront', () => {
     const email = akrosOrderEmail({ ...baseOrder, status: 'CONFIRMED' }, 'CONFIRMED', {
+      language: 'cs',
       storefrontUrl: 'http://localhost:3070',
     });
     expect(email.text).toContain('Aktuální stav: Zpracovává se');
@@ -469,44 +476,47 @@ describe('agenda notification e-mails', () => {
   );
 });
 
-describe('test recipients go to the separate test capture, never the demo inbox', () => {
-  test('reserved test domains and QA markers are test recipients', () => {
+describe('test recipients are decided by a reserved domain, never by words in the address', () => {
+  test('reserved test domains and the seeded demo domains are test recipients', () => {
     for (const address of [
       'jan.novak@example.invalid',
       'Marek.Hruska@EXAMPLE.INVALID',
-      'x@shop.test',
-      'fakturace.audit@firma.cz',
-      'critic1@najempark.demo',
-      'fixer@hanak.demo',
-      'qa-test@akros.demo',
+      'x@akros-e2e.test',
+      'zakaznik@example.com',
       'a@audit.example',
-    ]) {
-      expect(isTestRecipient(address)).toBe(true);
-    }
-  });
-  test('demo-story recipients stay in the demo inbox', () => {
-    for (const address of [
       'operations@najempark.demo',
-      'pavel.dvorak@dvorak-stavby.demo',
-      'fakturace@kavarnauparku.cz',
-      'fakturace@odberatel.example',
-      'obchodnik.a@hanak.demo',
+      'ucetni@demo.ontos',
+      'eva.testova@example.cz',
+      'demo@test.com',
+      'kiosk@printer.local',
     ]) {
-      expect(isTestRecipient(address)).toBe(false);
+      expect(recipientKind(address)).toBe('test');
     }
   });
-  test.effect('test capture defaults to the second Mailpit and can be switched off', () =>
+  test('real customers are real whatever their address contains', () => {
+    for (const address of [
+      'martin.testa@firma.cz',
+      'contest@firma.cz',
+      'fakturace.audit@firma.cz',
+      'critic@kavarnauparku.cz',
+      'reqx.fixer@techsio.cz',
+      'person@demo.ontos.attacker.dev',
+      'tester@notdemo.cz',
+    ]) {
+      expect(recipientKind(address)).toBe('real');
+    }
+  });
+  test('a malformed address is not an address', () => {
+    for (const address of ['', 'no-at-sign', 'a@b', 'a b@firma.cz']) {
+      expect(recipientKind(address)).toBe('invalid');
+    }
+  });
+  test.effect('a test sink exists only when the environment configures one', () =>
     Effect.gen(function* testCaptureConfiguration() {
-      expect(yield* testCaptureFromEnvironment({})).toEqual(Option.some({ host: '127.0.0.1', port: 1026 }));
+      expect(Option.isNone(yield* testCaptureFromEnvironment({}))).toBe(true);
       expect(
         yield* testCaptureFromEnvironment({ EMAIL_TEST_SMTP_HOST: 'mail-test', EMAIL_TEST_SMTP_PORT: '2525' }),
-      ).toEqual(
-        Option.some({
-          host: 'mail-test',
-          port: 2525,
-        }),
-      );
-      expect(Option.isNone(yield* testCaptureFromEnvironment({ EMAIL_TEST_SMTP_HOST: 'none' }))).toBe(true);
+      ).toEqual(Option.some({ host: 'mail-test', port: 2525 }));
     }),
   );
 });

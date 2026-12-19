@@ -44,9 +44,15 @@ import {
   SymmyDemoOrderIdSchema,
   SymmyDemoOrderNotFoundProblemSchema,
   SymmyDemoOrderResponseSchema,
+  SymmyDemoOrdersFilterProblemSchema,
   SymmyDemoOrdersResponseSchema,
   SymmyDemoOrdersUrlQuerySchema,
 } from '../api/symmy/demo-orders-contract.ts';
+import {
+  SymmyDemoOrderErpStateErrors,
+  SymmyDemoOrderErpStateRequestSchema,
+  SymmyDemoOrderErpStateResponseSchema,
+} from '../api/symmy/demo-order-erp-state-contract.ts';
 import {
   SymmyDemoCatalogBatchResponseSchema,
   SymmyDemoCatalogRevisionResponseSchema,
@@ -125,6 +131,7 @@ const productsBatchEndpoint = HttpApiEndpoint.post('productsBatch', SYMMY_ROUTES
 
 const demoOrdersEndpoint = HttpApiEndpoint.get('demoOrders', '/api/symmy/v1/orders', {
   ...symmyReadOptions,
+  error: [...symmyReadOptions.error, SymmyDemoOrdersFilterProblemSchema],
   query: SymmyDemoOrdersUrlQuerySchema,
   success: SymmyDemoOrdersResponseSchema,
 });
@@ -144,6 +151,13 @@ const demoOrderErpImportEndpoint = HttpApiEndpoint.post('demoOrderErpImport', '/
   params: Schema.Struct({ id: SymmyDemoOrderIdSchema }),
   payload: SymmyDemoOrderErpImportRequestSchema,
   success: SymmyDemoOrderErpImportResponseSchema,
+});
+const demoOrderErpStateEndpoint = HttpApiEndpoint.post('demoOrderErpState', '/api/symmy/v1/orders/:id/erp-state', {
+  ...symmyWriteOptions,
+  error: SymmyDemoOrderErpStateErrors,
+  params: Schema.Struct({ id: SymmyDemoOrderIdSchema }),
+  payload: SymmyDemoOrderErpStateRequestSchema,
+  success: SymmyDemoOrderErpStateResponseSchema,
 });
 const demoCategoriesEndpoint = HttpApiEndpoint.post('demoCategories', '/api/symmy/v1/categories/batch', {
   ...symmyWriteOptions,
@@ -193,6 +207,7 @@ type SymmyAuthenticatedEndpoints = HttpApiEndpoint.AddMiddleware<
     | typeof demoOrdersEndpoint
     | typeof demoOrderEndpoint
     | typeof demoOrderErpImportEndpoint
+    | typeof demoOrderErpStateEndpoint
     | typeof demoCategoriesEndpoint
     | typeof demoCatalogProductsEndpoint
     | typeof demoCatalogRevisionEndpoint
@@ -232,6 +247,7 @@ export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('s
     demoOrdersEndpoint,
     demoOrderEndpoint,
     demoOrderErpImportEndpoint,
+    demoOrderErpStateEndpoint,
     demoCategoriesEndpoint,
     demoCatalogProductsEndpoint,
     demoCatalogRevisionEndpoint,

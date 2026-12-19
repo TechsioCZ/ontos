@@ -164,6 +164,28 @@ it('authorizes new demo membership route IDs under one explicit source-family re
   ).toBe(true);
 });
 
+it('keeps the family policy for the ERP membership route of the same group source, and for no other namespace', () => {
+  const policy = Schema.decodeUnknownSync(SymmyJobRetentionPolicySchema)(demoFamilyPolicy);
+  const route = demoRoute();
+  const withNamespace = (sourceNamespace: string) =>
+    Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      ...route.fixturePlan,
+      items: route.fixturePlan.items.map((item) => ({
+        ...item,
+        source: { ...item.source, entityKind: 'CUSTOMER_GROUP_MEMBERSHIP', sourceNamespace },
+      })),
+    });
+  expect(
+    symmyRetentionPolicyMatchesRoute(policy, {
+      ...route,
+      fixturePlan: withNamespace(`erp-membership-v1:${demo.namespace}`),
+    }),
+  ).toBe(true);
+  expect(
+    symmyRetentionPolicyMatchesRoute(policy, { ...route, fixturePlan: withNamespace('erp-membership-v1:another') }),
+  ).toBe(false);
+});
+
 it('keeps the physical retention policy while matching the enrolled logical group source', () => {
   const policy = Schema.decodeUnknownSync(SymmyJobRetentionPolicySchema)(demoFamilyPolicy);
   const route = demoRoute();

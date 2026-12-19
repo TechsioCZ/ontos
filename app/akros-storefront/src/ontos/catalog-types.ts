@@ -56,6 +56,11 @@ const catalogPriceTier = Schema.Struct({
   priceExcludingVatMinor: Schema.Number,
   priceMinor: Schema.Number,
 }).mapFields(Struct.map(Schema.mutableKey));
+const catalogStockLocation = Schema.Struct({
+  name: Schema.String,
+  quantity: Schema.optional(Schema.String),
+}).mapFields(Struct.map(Schema.mutableKey));
+export type CatalogStockLocation = typeof catalogStockLocation.Type;
 const catalogFlags = {
   isAction: Schema.Boolean,
   isNew: Schema.Boolean,
@@ -100,6 +105,7 @@ export const CatalogProductVariantSchema = Schema.Struct({
   /** kg per sales unit (kg/ks or kg/m) from the AKROS source feed index (`src/ontos/variant-weights.ts`); absent = unknown. */
   sourceNetWeight: Schema.optional(Schema.Number),
   stockCount: Schema.Number,
+  stockLocations: Schema.optional(Schema.mutable(Schema.Array(catalogStockLocation))),
   unit: Schema.String,
   vatRate: Schema.optional(Schema.Number),
 }).mapFields(Struct.map(Schema.mutableKey));
@@ -228,6 +234,7 @@ export interface CatalogProduct {
   sku: string;
   slug: string;
   stockCount: number;
+  stockLocations?: CatalogStockLocation[];
   unit: string;
   variantSummary: CatalogVariantSummary;
   vatRate?: number;
