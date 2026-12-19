@@ -54,6 +54,13 @@ const listing = StorefrontListingRequestSchema.mapFields(
       request.retail?.pricing === 'one_unit' ||
       'A price range or price order requires a priced Retail listing',
   ),
+  Schema.makeFilter(
+    ({ retail, stock }) =>
+      stock === undefined || retail?.pricing === undefined || 'Stock is not asked beside Retail pricing',
+  ),
+  Schema.makeFilter(
+    ({ b2b, stock }) => stock === undefined || b2b === undefined || 'Stock is answered for B2C storefronts only',
+  ),
 );
 
 // Check both original representations before a default Struct parser can discard a partial or misplaced selection.
