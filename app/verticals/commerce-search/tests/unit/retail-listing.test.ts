@@ -960,6 +960,41 @@ it.effect('discards Catalog results on expiry, revocation or publication change 
   }),
 );
 
+it.effect('serves no late Catalog price change after the customer scope is revoked', () =>
+  Effect.gen(function* latePriceChange() {
+    const attempt = yield* fixture();
+    const query = { hiddenProduct: 'excluded', pageSize: 24, sort: 'TITLE_DESC' } as const;
+    const priced = yield* attempt({ ...query, pricing: products.slice(0, 2) }).result;
+    if (priced.state !== 'results' || !('retailPricing' in priced)) {
+      throw new Error('Expected a priced Retail listing');
+    }
+    // The shopper's scope is revoked, and Catalog then answers a later price assessment for the same priced Products.
+    yield* TestClock.adjust(1000);
+    const later = DateTime.add(assessedAt, { seconds: 1 });
+    const refused = attempt({
+      ...query,
+      catalogAssessedAt: later,
+      disclosure: 'refused',
+      pricing: products.slice(0, 2),
+    });
+    yield* expectUnavailable(refused);
+    expect(refused.events.filter((event) => event !== 'fence')).toEqual(['inventory', 'disclose']);
+    const changed = attempt({
+      ...query,
+      catalogAssessedAt: later,
+      disclosure: 'revoked',
+      pricing: products.slice(0, 2),
+    });
+    yield* expectUnavailable(changed);
+    expect(changed.events.filter((event) => ['disclose', 'page', 'catalog'].includes(event))).toEqual([
+      'disclose',
+      'page',
+      'catalog',
+      'disclose',
+    ]);
+  }),
+);
+
 it.effect('rejects a missing or moved serving entry only observed at the final fence', () =>
   Effect.gen(function* finalFence() {
     const attempt = yield* fixture();
