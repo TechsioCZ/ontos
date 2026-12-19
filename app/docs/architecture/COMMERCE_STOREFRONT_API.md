@@ -897,8 +897,10 @@ No deployment grants it. Its published users are the signed-in [price](#price), 
 and the customer's [own marketing Consent](#own-marketing-consent). The Product Owner signed off the three pairs of
 8 December 2026 (Customer Context to Payment Term Catalog, Customer Context to Party Registry, Privacy to Customer
 Context) on 8 December 2026, in a chat approval in the implementing session; that is a Product Owner sign-off, not an
-independent security audit, and agents reviewed each lane's change. No person has security-reviewed Pricing's relay;
-a Product Owner security review is required before its release. Each pair stays off until the operator grants it.
+independent security audit, and agents reviewed each lane's change. The 19 December 2026 Product Owner decision retains the narrow Pricing → Promotion pair. A static agent review
+is recorded in [ADR-0035](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md#amendment-19-december-2026-pricing-to-promotion),
+including the Promotion Read's residual subject-binding risk. The required named security sign-off before production
+release is still outstanding. Each pair stays off until the operator grants it under the ADR's release conditions.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
@@ -909,9 +911,9 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
    "subject"`.
 2. A reviewed pair, in the admitted release: for a [display price](#price), `pricing` to
    `commerce-customer-context`, `catalog`, `commerce-market-catalog` or, when Promotion is installed, `promotion`
-   (an agent-made addition of December 2026 for #1803 and #1808: Pricing asks Promotion for the Current proof of
-   every price calculation, offer-free ones included, and Promotion's `pricing-delegation-surface` test pins the two
-   operations admitting `pricing`; it has no Product Owner sign-off or security review yet); for the
+   (added in #1803/#1808 and retained by Q1 A on 19 December 2026: Pricing asks for the Current proof, offer-free
+   calculations included; the `pricing-delegation-surface` test pins the receiving operations. The proof Read is
+   `identity`, the issue Action is `rights`; the production release conditions in ADR-0035 still apply); for the
    [payment term preference set](#payment-terms) (ADR-0035 amendment of 8 December 2026),
    `commerce-customer-context` to `payment-term-catalog`, whose only operation admitting Customer Context is the
    Current read `current-payment-terms`; for an [invitation](#counterparty-invitations)'s contact,
@@ -950,6 +952,11 @@ module in a test. Party Registry lets a relayed customer reach only `contact-poi
 operations that admit Customer Context by identity alone (`counterparty-read`, `party-match`, `create-party`)
 refuse a Commerce Portal session themselves.
 
+For future purchase operations, [ADR-0041](../../../docs/adr/0041-storefront-principle-of-one-endpoint.md#customer-bound-purchase-composition)
+requires independent fresh first-hop customer assertions from D24 where needed and exact owner-verified purchase
+inputs. It does not expand the relay list or authorize a workload to substitute for a customer. The full Cart
+purchase path is not yet built.
+
 ## Guest
 
 A request without `Ontos-Customer-Session` is a Guest. Public routes need no Account, login or
@@ -965,8 +972,10 @@ stay unpublished.
 
 #### Guest session
 
-Decided by the implementing agent under owner delegation, not approved by a Product Owner
-([ADR-0037 addition](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)).
+The original public issuance route was retired in #2280. The remaining handling of existing references is described
+below. [ADR-0037's 19 December amendment](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-19-december-2026-guest-continuity-and-purchase-operations)
+records the target: the first Cart operation obtains or verifies Customer Context continuity internally (#1931/#1974),
+without a public preparatory call. That Cart adoption is not implemented here.
 
 - Customer Context owns session issuance. The Storefront API only accepts existing references.
 - Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a

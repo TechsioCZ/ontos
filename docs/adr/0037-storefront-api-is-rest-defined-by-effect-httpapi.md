@@ -16,7 +16,9 @@ status: accepted
 >
 > **Addition of 10 December 2026.** One additive [Guest session](#addition-of-10-december-2026-guest-session) route and
 > request header (#1803), made under the product owner's delegation of the open decisions to the implementing session.
-> Its shape and the facts it verifies are decided by the implementing agent and are not approved by a Product Owner.
+> Its shape and the facts it verifies were decided by the implementing agent. The public issuance route was removed
+> in #2280; the [19 December 2026 amendment](#amendment-19-december-2026-guest-continuity-and-purchase-operations)
+> records the current boundary.
 >
 > **Amendment proposed on 10 December 2026: [Questions](#amendment-questions-proposed).** Raised by the #1599 delivery
 > (Commerce Search storefront) as a decision for the owner of this ADR; it is `proposed`, not accepted. It adds one
@@ -223,6 +225,8 @@ decides.
 
 ## Addition of 10 December 2026: Guest session
 
+**Historical wire contract; the separate issuance route was retired in #2280.** See the amendment below.
+
 Decided by the implementing agent under owner delegation, not approved by a Product Owner. The delegation allows exactly
 one additive change of the frozen interface; no existing route, field, status or error code changes, and a request
 without the new header is answered as before. The [As built](#as-built) counts describe the state before this addition
@@ -243,6 +247,27 @@ and before the three [questions](#amendment-questions-proposed): the definition 
   as the deployment's `ONTOS_GUEST_SESSION_LIFETIME` says; there is no default in a deployment.
 - **Revocation** is Customer Context's Action `commerce.customer-context.revoke-guest-session`, for an operator. It has
   no Storefront route.
+
+## Amendment, 19 December 2026: Guest continuity and purchase operations
+
+The Product Owner chose the Q2 A direction in #1906: keep one-hop customer delegation and compose purchase
+operations within OntOS as required by [ADR-0041](0041-storefront-principle-of-one-endpoint.md#customer-bound-purchase-composition).
+
+- `POST /storefront/v1/guest-sessions` is no longer published (merged #2280; the
+  [retired-route test](../../app/verticals/commerce-storefront-api/tests/unit/storefront-openapi.test.ts) expects 404).
+  The remaining optional Guest reference on supported display reads does not establish Cart authority.
+- On the first purchase operation requiring Guest continuity, the OntOS application operation obtains it internally
+  through Customer Context's existing `commerce.customer-context.issue-guest-session` Action or verifies the
+  existing continuity. The externally meaningful result includes the required continuity under the approved
+  contract. Public browsing stays session-free; no Guest Principal, second issuer, public preparatory endpoint,
+  or client-side orchestration is introduced. This is target behavior (#1931, #1974, #2112, #2171), not a claim
+  that Cart routes are implemented.
+- For signed-in operations the edge issues fresh, audience-specific customer assertions directly from the verified
+  session when required. An invalid customer session must not fall through to Guest for a purchase operation.
+  Application identity alone never supplies a signed-in customer's authority.
+
+New Cart or Checkout routes still require the D24 owner's approval of the concrete compatible REST/OpenAPI change
+under this ADR. No route, field, role or delegation pair is added by this documentation amendment.
 
 ## Amendment: Questions (proposed)
 

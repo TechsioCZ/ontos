@@ -48,8 +48,9 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
   customer relay starts at Customer Context. The customer's context decides the Purchase Currency again for their
   own Purchasing Subject, from the Current policy and the Pricing support sealed in the storefront reference, and is
   refused when the currency is no longer allowed for them.
-- **Pricing may relay a signed-in customer** under ADR-0035, over exactly `pricing` to `commerce-customer-context`,
-  `catalog` and `commerce-market-catalog`. Each is dormant until the Tenant's `delegation-revalidate` grant for that
+- **Pricing may relay a signed-in customer** under ADR-0035, over the fixed pairs `pricing` to `commerce-customer-context`,
+  `catalog`, `commerce-market-catalog` and, when installed, `promotion` (see the
+  [19 December 2026 amendment of ADR-0035](0035-delegation-for-signed-in-shop-customers.md#amendment-19-december-2026-pricing-to-promotion)). Each is dormant until the Tenant's `delegation-revalidate` grant for that
   destination that names Pricing (`sourceAudience: "pricing"`). A grant that names no source never admits Pricing, and
   Pricing's grant admits no other source: the user approved this relay only if it stays off until reviewed.
 - **A customer asks Pricing under Pricing's own portal role**, holding `commerce.pricing.decision.read` and nothing
@@ -60,13 +61,16 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
 - **Revocation.** Revoking a binding or grant ends a customer's context at its next use. An anonymous context cannot be
   withdrawn by itself: it ends with its five minutes, with the storefront's credential, or with rotation of the key,
   which ends every context. It grants nothing beyond what anonymous browsing may see.
-- **Only Pricing's opt-in names its source.** The other pairs of ADR-0035 stay opted in per destination: such a grant
-  admits every reviewed source of that destination except Pricing.
+- **Every opt-in names its source.** Since the 8 December 2026 amendment of ADR-0035, each grant names one Tenant,
+  source and destination. An unnamed grant admits no relay. The Pricing → Promotion pair remains dormant until
+  the explicit security release conditions in ADR-0035 are met.
 - **What a relayed customer can reach.** Delegation is addressed to a module, so besides the price decision's own reads
   a compromised Pricing could ask, for a customer it is serving: in Catalog the selection evidence and Variant snapshot
   reads; in Market Catalog the current catalog read; in Customer Context the proposal basis operations, which bind every
   basis to its buyer, and the Price Group resolution, which refuses a relayed customer any profile but their own. The
-  lists are pinned by a test in each destination module.
+  lists are pinned by a test in each destination module. In Promotion the Current proof Read uses `identity`; the
+  issue Action uses `rights` and is not authorized by the display role. The residual subject-binding risk and
+  release gate are recorded in ADR-0035.
 - **The currency of a decision is verified only when issued.** Purchase Context verification carries no currency, so
   Customer Context cannot see that Pricing was asked about the currency it resolved. The edge takes it from the issued
   context; a signed-in customer calling Pricing directly could ask about another currency Pricing supports. Today the
@@ -104,9 +108,11 @@ preflight reports the owner-backed Guest reader as BLOCKED.
 
 ## Note of 10 December 2026: Guest session
 
-Decided by the implementing agent under owner delegation, not approved by a Product Owner (#1803). A storefront may now
-obtain a Guest session that Customer Context records, and present it on the price and availability
-([ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)). Such
+Historical addition decided by the implementing agent under owner delegation (#1803). Customer Context can issue a
+recorded Guest session; a storefront can present an existing reference on price and availability. The separate public
+issuance route was removed in #2280; see [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-19-december-2026-guest-continuity-and-purchase-operations).
+For the first Cart operation, OntOS obtains or verifies continuity internally through Customer Context, without a
+preliminary storefront request. This is the accepted one-operation boundary from ADR-0041 and #1931/#2171. Such
 a request is no longer display-only about its Guest: the context seals the session, Customer Context reads it again at
 every verification and states its own session and evidence references with the record's revision. The price stays a
 display price: no Quotation, no reservation, no Order input. A request without a session keeps the

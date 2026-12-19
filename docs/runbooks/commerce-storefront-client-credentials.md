@@ -256,7 +256,7 @@ customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)
    missing key or a smaller number answers that route 503.
 2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
    `commerce.market-catalog` and `commerce.catalog`. Pricing's database migrations are applied.
-3. **Pricing's module binding.** Pricing calls Customer Context, Catalog and Market Catalog while it
+3. **Pricing's module binding.** Pricing calls Customer Context, Catalog, Market Catalog and Promotion (when installed) while it
    answers: its module credential, Shell gateway URL and entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
    updated with every release.
 4. **Customer Context** purchasing context key (`ONTOS_PURCHASING_CONTEXT_KEY`), a Current Purchase
@@ -659,8 +659,12 @@ remove it.
 
 Off until an operator switches it on by name
 ([ADR-0036](../adr/0036-display-price-before-a-cart.md)), **after** a security review of the relay: one
-entry for each destination (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
-`"sourceAudience": "pricing"`, and the storefront's `gateway-context` entry for `pricing`. A
+entry for each required destination (`commerce-customer-context`, `catalog`, `commerce-market-catalog`,
+`promotion` when installed), each with `"sourceAudience": "pricing"`, and the storefront's `gateway-context`
+entry for `pricing`. The separate Promotion pair was retained by the Product Owner on 19 December 2026 but is
+**not security-signed-off**. Do not add its grant until the conditions in
+[ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-19-december-2026-pricing-to-promotion)
+are satisfied and the named security review is recorded. Do not enable a broader relay for Cart. A
 `delegation-revalidate` entry without `sourceAudience`, including one already granted for
 `commerce-customer-context`, never admits Pricing. Beside the list above:
 
