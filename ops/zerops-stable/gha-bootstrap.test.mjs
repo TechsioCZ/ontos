@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -27,11 +28,13 @@ import {
   ensureCommercePortal,
   ensureOwnerKeys,
   ensureStorefrontSecrets,
+  main,
   modulesScript,
   parseBootstrapBundle,
   parsePortalBundle,
   portalOwnerSecrets,
   publishAccessRelease,
+  readCatalogs,
   recordAccessHistory,
   runRemote,
   salesDataInput,
@@ -430,6 +433,24 @@ test('historical recording covers a release once any catalog matched it and fail
     },
   };
   await assert.rejects(recordAccessHistory({ apply: true, catalogs, config, deps: stopped, log }), /must be active/u);
+});
+
+test('access-history needs exactly its catalogs directory and reads only NNNN.json in order', async () => {
+  await assert.rejects(main(['access-history', '--config', 'missing.json'], { env: {} }), /access-history --config DEV\.json --catalogs DIR/u);
+  await assert.rejects(main(['access-release', '--config', 'missing.json', '--catalogs', 'x'], { env: {} }), /Usage/u);
+  const directory = mkdtempSync(path.join(tmpdir(), 'ontos-release-catalogs-'));
+  try {
+    writeFileSync(path.join(directory, '0002.json'), 'two');
+    writeFileSync(path.join(directory, '0001.json'), 'one');
+    writeFileSync(path.join(directory, 'notes.txt'), 'ignored');
+    writeFileSync(path.join(directory, '10.json'), 'ignored too');
+    assert.deepEqual(readCatalogs(directory), [
+      { name: '0001.json', text: 'one' },
+      { name: '0002.json', text: 'two' },
+    ]);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
 });
 
 test('the workload plan fingerprint is read from the dry run output', () => {

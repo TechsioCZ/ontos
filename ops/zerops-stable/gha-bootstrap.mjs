@@ -10,6 +10,7 @@
 //     node ops/zerops-stable/gha-bootstrap.mjs accounts --config DEV.json [--apply]
 //   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs owner-keys --config DEV.json [--apply]
 //   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs access-release --config DEV.json [--apply]
+//   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs access-history --config DEV.json --catalogs DIR [--apply]
 //   ZEROPS_TOKEN=… STABLE_BOOTSTRAP_JSON=… \
 //     node ops/zerops-stable/gha-bootstrap.mjs commerce-portal --config DEV.json --apply
 //
@@ -40,6 +41,10 @@
 //   a promotion (#2249). authorization-catalog-publish.mts publishes the build's catalog when its declarations differ
 //   and records each tenant's Novinky; untouched full-access roles follow it. Then erp-editor-grants.mts writes the
 //   shop operators' ERP editor roles again against the published release. Without --apply both only check.
+// access-history (DEV, after access-release; over `ssh app`): for each DIR/NNNN.json, oldest first,
+//   authorization-catalog-publish.mts --historical-declarations records the field paths of releases published before
+//   releases carried them, so a role pinned on such a release keeps its field-group reads. A catalog that reproduces
+//   no release is skipped. The phase fails while a release stays without paths. Without --apply it only checks.
 // commerce-portal (every install of a running project, after the app install): each storefront tenant's Commerce
 //   portal as after-app leaves it (commercePortal). It replaces the token-only portal principal of earlier releases.
 //   It reads only the bundle's spec and accounts, so a reduced DEV topology accepts the full STABLE bundle.
@@ -57,7 +62,7 @@
 // to the Zerops secret store; a rerun reads them back from there.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -934,6 +939,13 @@ export const recordAccessHistory = async ({ apply, catalogs, config, deps, log }
   return { applied: apply, files: catalogs.length, matchedFiles, releasesWithoutPaths: remaining };
 };
 
+/** The release catalogs of DIR: its NNNN.json files in name order (oldest first). */
+export const readCatalogs = (directory) =>
+  readdirSync(directory)
+    .filter((name) => /^\d{4}\.json$/u.test(name))
+    .sort()
+    .map((name) => ({ name, text: readFileSync(path.join(directory, name), 'utf8') }));
+
 /** Waits until the public Shell answers its session endpoint again (after an app restart). */
 export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 * 60_000, pollMs = 10_000 } = {}) => {
   const deadline = Date.now() + timeoutMs;
@@ -1314,18 +1326,19 @@ export const reconcileAccounts = async ({ activations = [], shares = [], apply, 
 };
 
 const USAGE =
-  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access|owner-keys|access-release|commerce-portal --config DEV.json [--apply]';
-const UNTAGGED_PHASES = ['accounts', 'accounts-access', 'owner-keys', 'access-release', 'commerce-portal'];
+  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access|owner-keys|access-release|commerce-portal --config DEV.json [--apply] | access-history --config DEV.json --catalogs DIR [--apply]';
+const UNTAGGED_PHASES = ['accounts', 'accounts-access', 'owner-keys', 'access-release', 'access-history', 'commerce-portal'];
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
   if (!['before-app', 'after-app', ...UNTAGGED_PHASES].includes(phase)) fail(USAGE);
   const { values } = parseArgs({
     args: rest,
-    options: { apply: { default: false, type: 'boolean' }, config: { type: 'string' }, tag: { type: 'string' } },
+    options: { apply: { default: false, type: 'boolean' }, catalogs: { type: 'string' }, config: { type: 'string' }, tag: { type: 'string' } },
     strict: true,
   });
   if (!values.config || UNTAGGED_PHASES.includes(phase) === Boolean(values.tag)) fail(USAGE);
+  if ((phase === 'access-history') !== Boolean(values.catalogs)) fail(USAGE);
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
@@ -1341,6 +1354,15 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   }
   if (phase === 'access-release') {
     return publishAccessRelease({ apply: values.apply, config, deps: { assertServices, remote: (script) => runRemote(script) }, log });
+  }
+  if (phase === 'access-history') {
+    return recordAccessHistory({
+      apply: values.apply,
+      catalogs: readCatalogs(values.catalogs),
+      config,
+      deps: { assertServices, remote: (script) => runRemote(script, { capture: true }) },
+      log,
+    });
   }
   if (phase.startsWith('accounts')) {
     const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
