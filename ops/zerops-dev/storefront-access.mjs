@@ -255,8 +255,11 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
   const idKey = b2b ? 'AKROS_B2B_CLIENT_ID' : CLIENT_ID;
   const secretKey = b2b ? 'AKROS_B2B_CLIENT_SECRET' : CLIENT_SECRET;
   const step = { origin: storefront.origin, service: storefront.service, storefrontAppId: storefront.storefrontAppId };
-  remote(modulesScript({ email: owner.email, moduleKeys: ACCESS_MODULES, password: owner.password, tenantId: storefront.tenantId }, true));
-  log(`${storefront.service}: ${ACCESS_MODULES.join(', ')} active`);
+  // B2B catalog imports enqueue discovery notices even before a projection is built. Without an active
+  // search consumer those deliveries cannot be claimed and block the next composition publication.
+  const moduleKeys = b2b ? [...ACCESS_MODULES, 'commerce.search'] : ACCESS_MODULES;
+  remote(modulesScript({ email: owner.email, moduleKeys, password: owner.password, tenantId: storefront.tenantId }, true));
+  log(`${storefront.service}: ${moduleKeys.join(', ')} active`);
   const input = {
     email: owner.email,
     legalEntityId: storefront.legalEntityId,
