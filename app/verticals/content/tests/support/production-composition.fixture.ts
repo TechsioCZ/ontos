@@ -77,13 +77,15 @@ const storefrontRegistryStandIn = Effect.fnUntraced(function* storefrontRegistry
   });
 });
 
-/** One server-only module of the composition, over exactly this deployment contract. */
+/** One module of the composition, over exactly this deployment contract. */
 const servedModule = Effect.fnUntraced(function* servedModule(
   contract: typeof OntosModuleDeploymentContractSchema.Type,
   requiredShellAbi: ApplicationComposition['shell']['contributionAbi'],
 ) {
   const document = yield* Schema.encodeEffect(ContractDocumentSchema)(contract);
   const origin = `https://${contract.deployment.appId}.native-tests.example`;
+  const { components } = contract.manifest.publicSurface;
+  const [component] = components;
   return {
     allowedContributions: Object.values(contract.manifest.publicSurface.shellContributions).flatMap((items) =>
       items.map(({ contributionKey }) => contributionKey),
@@ -93,7 +95,20 @@ const servedModule = Effect.fnUntraced(function* servedModule(
     contractDocument: document,
     dependencies: [],
     deployment: contract.deployment,
-    federation: { execution: 'server' },
+    // A module that publishes browser components ships the staff article editor as a browser remote, so the
+    // composition pins its exposed surface; a module publishing none is server-only.
+    federation:
+      component === undefined
+        ? { execution: 'server' }
+        : {
+            execution: 'browser',
+            exposes: components.map(({ expose }) => expose),
+            manifest: {
+              sha256: digest(`${contract.deployment.buildMarker}-manifest`),
+              url: `${origin}/releases/${contract.deployment.buildMarker}/mf-manifest.json`,
+            },
+            remoteName: component.mfBoundaryId,
+          },
     moduleId: contract.manifest.module.id,
     publicContract: { id: contract.manifest.module.id, sha256: digest(document), version: contract.schemaVersion },
     requiredCoreCapabilities: contract.manifest.requirements?.coreCapabilities ?? [],

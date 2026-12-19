@@ -3,41 +3,10 @@
 // @ontos-module-id commerce.content
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { contentManifest } from './vertical.manifest.ts';
-// <generated-module-registration-imports>
-import { changeExternalDomainAction } from './src/actions/change-external-domain.action.ts';
-import { changeSelectionAction } from './src/actions/change-selection.action.ts';
-import { contentChangesRead } from './src/api/content-changes.read.ts';
-import { contentExternalDomainsRead } from './src/api/content-external-domains.read.ts';
-import { contentHistoryRead } from './src/api/content-history.read.ts';
-import { contentManagementDetailRead } from './src/api/content-management-detail.read.ts';
-import { contentManagementListRead } from './src/api/content-management-list.read.ts';
-import { contentMediaCurrentRead } from './src/api/content-media-current.read.ts';
-import { contentRevisionPreviewRead } from './src/api/content-revision-preview.read.ts';
-import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
-import { createContentAction } from './src/actions/create-content.action.ts';
-import { createVariantAction } from './src/actions/create-variant.action.ts';
-import { publishedContentRead } from './src/api/published-content.read.ts';
-import { publishedContentSetRead } from './src/api/published-content-set.read.ts';
-import { publishedWordingRead } from './src/api/published-wording.read.ts';
-import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
-import { renameContentAction } from './src/actions/rename-content.action.ts';
-import { saveRevisionAction } from './src/actions/save-revision.action.ts';
-import { withdrawPublicationAction } from './src/actions/withdraw-publication.action.ts';
-// </generated-module-registration-imports>
+import { contentRuntimeDeclaration } from './vertical.runtime-declaration.ts';
 
 export const contentRegistration = defineVerticalRuntimeRegistration({
-  actions: [
-    // <generated-module-registration-actions>
-    changeExternalDomainAction,
-    changeSelectionAction,
-    createContentAction,
-    createVariantAction,
-    publishRevisionAction,
-    renameContentAction,
-    saveRevisionAction,
-    withdrawPublicationAction,
-    // </generated-module-registration-actions>
-  ],
+  ...contentRuntimeDeclaration,
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
@@ -60,6 +29,9 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
     },
     pages: {
       // <generated-module-registration-pages>
+      'page-article-editor': () => import('./src/routes/[lang]/obsah/clanky/[id]/page.tsx'),
+      'page-article-new': () => import('./src/routes/[lang]/obsah/clanky/novy/page.tsx'),
+      'page-articles': () => import('./src/routes/[lang]/obsah/clanky/page.tsx'),
       // </generated-module-registration-pages>
     },
     reports: {
@@ -72,25 +44,6 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
     },
   },
   manifest: contentManifest,
-  outboxWorkers: [
-    // <generated-module-registration-workers>
-    // </generated-module-registration-workers>
-  ],
-  reads: [
-    // <generated-module-registration-reads>
-    contentChangesRead,
-    contentExternalDomainsRead,
-    contentHistoryRead,
-    contentManagementDetailRead,
-    contentManagementListRead,
-    contentMediaCurrentRead,
-    contentRevisionPreviewRead,
-    contentSelectionListRead,
-    publishedContentRead,
-    publishedContentSetRead,
-    publishedWordingRead,
-    // </generated-module-registration-reads>
-  ],
 });
 
 // <generated-public-component-registrations>
