@@ -1,4 +1,5 @@
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
+import { shellGatewayBaseUrlConfig } from '@app/shared-contracts/shell-gateway-url';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { Config, Context, Duration, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -92,7 +93,7 @@ export const OwnerAdmissionLive = Layer.effect(
       targetId: PublicationTargetId,
     ) {
       const apiKey = yield* keyOf(run.tenantId);
-      const shellGateway = yield* Config.schema(Schema.URLFromString, 'ONTOS_SHELL_GATEWAY_BASE_URL').pipe(
+      const shellGateway = yield* shellGatewayBaseUrlConfig.pipe(
         Effect.catchTag('ConfigError', () => Effect.fail(refused('ShellGatewayMissing'))),
       );
       const requestCorrelation = yield* crypto.uuidV4().pipe(Effect.orDie);
