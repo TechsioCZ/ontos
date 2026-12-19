@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import nextConfig from "../../next.config";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
+import storefrontConfig from "../../next.config";
+
+const nextConfig = storefrontConfig(PHASE_DEVELOPMENT_SERVER);
 
 describe("public storefront rewrites", () => {
   it("maps public category shortcuts to categories that exist in the feed", async () => {

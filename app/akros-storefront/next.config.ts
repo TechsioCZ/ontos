@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { NextConfig } from "next";
+import { PHASE_PRODUCTION_BUILD } from "next/constants";
 
 // Extra https image hosts an OntOS admin may use (comma-separated). Must match the server env at build AND start;
 // src/ontos/catalog-projection.ts replaces images from any other host with the honest placeholder.
@@ -10,93 +11,101 @@ const extraImageHosts = (process.env.STOREFRONT_IMAGE_HOSTS ?? "")
 
 // The one declared source of the deployed revision is ONTOS_SOURCE_REVISION, which scripts/zerops/build-storefront.sh
 // sets to the release commit for every artifact (the DEV deploy and the STABLE deploy both run it). `next build` has no
-// other source and fails without it; `next dev` and the tests do not produce an artifact, so they carry their mode.
-const sourceRevision = (() => {
-  if (process.env.NODE_ENV !== "production") {
-    return process.env.NODE_ENV ?? "development";
+// other source and fails without it; `next dev`, typegen and the tests do not produce an artifact, so they carry their
+// mode instead.
+// `next typegen` also loads the config with PHASE_PRODUCTION_BUILD; only `next build` produces a production artifact
+// and sets the next-build process title before loading the config.
+const isProductionBuild = (phase: string) =>
+  phase === PHASE_PRODUCTION_BUILD && process.title.startsWith("next-build");
+
+const sourceRevisionFor = (phase: string) => {
+  if (isProductionBuild(phase)) {
+    const revision = process.env.ONTOS_SOURCE_REVISION;
+    if (!revision || !/^[a-f0-9]{40}$/u.test(revision)) {
+      throw new Error(
+        "ONTOS_SOURCE_REVISION must be the 40-character release commit for a production build",
+      );
+    }
+    return revision;
   }
-  const revision = process.env.ONTOS_SOURCE_REVISION;
-  if (!revision || !/^[a-f0-9]{40}$/u.test(revision)) {
-    throw new Error(
-      "ONTOS_SOURCE_REVISION must be the 40-character release commit for a production build",
-    );
-  }
-  return revision;
-})();
+  return process.env.ONTOS_SOURCE_REVISION ?? process.env.NODE_ENV ?? "development";
+};
 
 // Zerops runs the storefront as a plain Node server from the self-contained standalone bundle
 // (.next/standalone/akros-storefront/server.js). The server serves image URLs as is.
-const nextConfig: NextConfig = {
-  agentRules: false,
-  env: {
-    ONTOS_SOURCE_REVISION: sourceRevision,
-  },
-  output: "standalone",
-  // Build-only tooling the workspace hoists next to Next.js; the server never loads it. Native
-  // binaries (@next/swc, sharp) also stay out: the runner builds on glibc, Zerops runs musl.
-  outputFileTracingExcludes: {
-    "*": [
-      "**/node_modules/.pnpm/{webpack,minimizer-webpack-plugin,cssnano*,postcss-*,clean-css,csso,css-tree,html-minifier-terser,terser,svgo,sass,lightningcss*,esbuild,@esbuild+*,@swc+core*,@next+swc-*,sharp,@img+*}@*/**",
-    ],
-  },
-  // Preserve loopback IP origins so the exact-origin request guard matches the browser.
-  images: {
-    remotePatterns: [
-      {
-        hostname: "www.akros.cz",
-        pathname: "/data/**",
-        protocol: "https",
-      },
-      ...extraImageHosts.map((hostname) => ({
-        hostname,
-        pathname: "/**",
-        protocol: "https" as const,
-      })),
-    ],
-    unoptimized: true,
-  },
-  skipProxyUrlNormalize: true,
-  // pnpm resolves dependencies through the workspace virtual store above this app.
-  outputFileTracingRoot: path.resolve(process.cwd(), ".."),
-  reactStrictMode: true,
-  // The owner supplies current catalogue state. Do not retain it across visits in the client router.
-  experimental: { staleTimes: { dynamic: 0, static: 0 } },
-  async headers() {
-    return [
-      {
-        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }],
-        source: "/:path*",
-      },
-    ];
-  },
-  async rewrites() {
-    return [
-      {
-        destination: "/kategorie/nerezovy-spojovaci-material",
-        source: "/nerezovy-spojovaci-material",
-      },
-      { destination: "/kategorie/srouby", source: "/srouby" },
-      { destination: "/kategorie/matice", source: "/matice" },
-      { destination: "/kategorie/podlozky", source: "/podlozky" },
-      { destination: "/kategorie/zavitove-tyce-a-svorniky", source: "/zavitove-tyce" },
-      { destination: "/kategorie/kotevni-technikalepidla", source: "/kotevni-technika" },
-      { destination: "/kategorie/lanaretezypantyjachtdopln", source: "/retezy-a-lana" },
-      { destination: "/kategorie/sady-a-sortimenty", source: "/sady-a-sortimenty" },
-      { destination: "/kategorie/naradi-a-prislusenstvi", source: "/naradi-a-prislusenstvi" },
-      {
-        destination: "/produkt/srouby-se-sestihrannou-hlavou-din-933-a2",
-        source: "/srouby-se-sestihrannou-hlavou-din-933-a2",
-      },
-      {
-        destination: "/produkt/vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2",
-        source: "/produkt/vrut-univerzalni-se-zapustnou-hlavou",
-      },
-      {
-        destination: "/produkt/matice-sestihranne-0-8-d-din-934-a2?variant=10093400080000",
-        source: "/matice-sestihranna-m8-din-934-a2",
-      },
-    ];
-  },
-};
+export default function akrosStorefrontConfig(phase: string): NextConfig {
+  const nextConfig: NextConfig = {
+    agentRules: false,
+    env: {
+      ONTOS_SOURCE_REVISION: sourceRevisionFor(phase),
+    },
+    output: "standalone",
+    // Build-only tooling the workspace hoists next to Next.js; the server never loads it. Native
+    // binaries (@next/swc, sharp) also stay out: the runner builds on glibc, Zerops runs musl.
+    outputFileTracingExcludes: {
+      "*": [
+        "**/node_modules/.pnpm/{webpack,minimizer-webpack-plugin,cssnano*,postcss-*,clean-css,csso,css-tree,html-minifier-terser,terser,svgo,sass,lightningcss*,esbuild,@esbuild+*,@swc+core*,@next+swc-*,sharp,@img+*}@*/**",
+      ],
+    },
+    // Preserve loopback IP origins so the exact-origin request guard matches the browser.
+    images: {
+      remotePatterns: [
+        {
+          hostname: "www.akros.cz",
+          pathname: "/data/**",
+          protocol: "https",
+        },
+        ...extraImageHosts.map((hostname) => ({
+          hostname,
+          pathname: "/**",
+          protocol: "https" as const,
+        })),
+      ],
+      unoptimized: true,
+    },
+    skipProxyUrlNormalize: true,
+    // pnpm resolves dependencies through the workspace virtual store above this app.
+    outputFileTracingRoot: path.resolve(process.cwd(), ".."),
+    reactStrictMode: true,
+    // The owner supplies current catalogue state. Do not retain it across visits in the client router.
+    experimental: { staleTimes: { dynamic: 0, static: 0 } },
+    async headers() {
+      return [
+        {
+          headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }],
+          source: "/:path*",
+        },
+      ];
+    },
+    async rewrites() {
+      return [
+        {
+          destination: "/kategorie/nerezovy-spojovaci-material",
+          source: "/nerezovy-spojovaci-material",
+        },
+        { destination: "/kategorie/srouby", source: "/srouby" },
+        { destination: "/kategorie/matice", source: "/matice" },
+        { destination: "/kategorie/podlozky", source: "/podlozky" },
+        { destination: "/kategorie/zavitove-tyce-a-svorniky", source: "/zavitove-tyce" },
+        { destination: "/kategorie/kotevni-technikalepidla", source: "/kotevni-technika" },
+        { destination: "/kategorie/lanaretezypantyjachtdopln", source: "/retezy-a-lana" },
+        { destination: "/kategorie/sady-a-sortimenty", source: "/sady-a-sortimenty" },
+        { destination: "/kategorie/naradi-a-prislusenstvi", source: "/naradi-a-prislusenstvi" },
+        {
+          destination: "/produkt/srouby-se-sestihrannou-hlavou-din-933-a2",
+          source: "/srouby-se-sestihrannou-hlavou-din-933-a2",
+        },
+        {
+          destination: "/produkt/vruty-se-zapustnou-hlavou-s-krizovou-drazkou-din-7997-a2",
+          source: "/produkt/vrut-univerzalni-se-zapustnou-hlavou",
+        },
+        {
+          destination: "/produkt/matice-sestihranne-0-8-d-din-934-a2?variant=10093400080000",
+          source: "/matice-sestihranna-m8-din-934-a2",
+        },
+      ];
+    },
+  };
 
-export default nextConfig;
+  return nextConfig;
+}
