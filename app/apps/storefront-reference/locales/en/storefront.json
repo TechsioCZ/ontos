@@ -71,5 +71,30 @@
   "market": {
     "title": "Choose where you are shopping",
     "legend": "Market"
+  },
+  "search": {
+    "box": {
+      "label": "Search the shop",
+      "placeholder": "Search products, categories and articles",
+      "submit": "Search",
+      "pending": "Loading suggestions",
+      "unavailable": "Suggestions are not available right now",
+      "noSuggestions": "No suggestions",
+      "trigger": "Show suggestions",
+      "clear": "Clear"
+    },
+    "groups": {
+      "PRODUCTS": "Products",
+      "CATEGORIES": "Categories",
+      "CONTENT": "Content"
+    },
+    "link": {
+      "NO_ROUTE": "This item has no page",
+      "TEMPORARILY_UNAVAILABLE": "This page is not available right now"
+    },
+    "exact": {
+      "variant": "Exact variant",
+      "package": "Exact package"
+    }
   }
 }

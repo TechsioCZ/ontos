@@ -8,6 +8,10 @@ export {
 } from '@app/commerce-storefront-api-contracts/search';
 export type {
   StorefrontProductSearchResponse,
+  StorefrontSearchCategory,
+  StorefrontSearchContent,
+  StorefrontSearchLink,
+  StorefrontSearchProduct,
   StorefrontSearchFacetKey,
   StorefrontSearchFacetValue,
   StorefrontSearchFilters,
