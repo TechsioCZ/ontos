@@ -7,6 +7,7 @@ import { channel } from "node:diagnostics_channel";
 import { ERROR_BYTES, RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GET as namedCarts } from "@/app/api/ontos/carts/route";
 import { GET, POST } from "@/app/api/ontos/account/route";
 import { POST as acceptInvitation } from "@/app/api/ontos/account/invitation/route";
 import { POST as postAddress } from "@/app/api/ontos/account/addresses/route";
@@ -189,6 +190,12 @@ const submitIn = (locale: string | undefined, body: Schema.JsonObject) => {
 };
 
 describe("owner-backed customer account transport", () => {
+  it("asks anonymous named-cart callers to sign in before any owner lookup", async () => {
+    const response = await callRoute(namedCarts, new Request(`${origin}/api/ontos/carts`));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(issuerRequests).toHaveLength(0);
+  });
   it.each(["null", "[]", "true", '"login"', "{"])(
     "rejects malformed or non-object JSON before any owner call (%s)",
     async (body) => {
