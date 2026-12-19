@@ -236,20 +236,24 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
   const saveStorefront = Effect.fn('StorefrontGrantGate.saveStorefront')(function* saveStorefront(
     principalId: string,
     storefrontAppId: string,
+    expectedDraftVersion: number,
   ) {
     return yield* Effect.result(
       actionRuntime.runAction({
-        payload: { expectedDraftVersion: 0, options: [], target: { kind: 'STOREFRONT', storefrontAppId } },
+        payload: { expectedDraftVersion, options: [], target: { kind: 'STOREFRONT', storefrontAppId } },
         principal: yield* scopeOf({ principalId, tenantId }),
         registration: saveStorefrontSearchConfigurationDraftAction,
         transport: { correlationId: yield* randomUuid, idempotencyKey: yield* randomUuid },
       }),
     );
   });
-  const saveTenant = Effect.fn('StorefrontGrantGate.saveTenant')(function* saveTenant(principalId: string) {
+  const saveTenant = Effect.fn('StorefrontGrantGate.saveTenant')(function* saveTenant(
+    principalId: string,
+    expectedDraftVersion: number,
+  ) {
     return yield* Effect.result(
       actionRuntime.runAction({
-        payload: { expectedDraftVersion: 0, options: [], target: { kind: 'TENANT' } },
+        payload: { expectedDraftVersion, options: [], target: { kind: 'TENANT' } },
         principal: yield* scopeOf({ principalId, tenantId }),
         registration: saveTenantSearchConfigurationDraftAction,
         transport: { correlationId: yield* randomUuid, idempotencyKey: yield* randomUuid },
@@ -293,9 +297,9 @@ it.live(
         yield* scenario.reconcile;
 
         const before = (yield* scenario.decisionsOf(restrictedId)).length;
-        const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b');
+        const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b', 0);
         const afterForeign = (yield* scenario.decisionsOf(restrictedId)).length;
-        const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing');
+        const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing', 0);
         const afterMissing = (yield* scenario.decisionsOf(restrictedId)).length;
 
         assert(Result.isFailure(foreign) && Result.isFailure(missing));
@@ -311,12 +315,12 @@ it.live(
         );
         expect(yield* scenario.revisionCount).toBe(0);
 
-        const tenantLayer = yield* scenario.saveTenant(restrictedId);
+        const tenantLayer = yield* scenario.saveTenant(restrictedId, 0);
         assert(Result.isFailure(tenantLayer));
         expect(Schema.is(ActionPermissionDenied)(tenantLayer.failure)).toBe(true);
         expect(yield* scenario.revisionCount).toBe(0);
 
-        const granted = yield* scenario.saveStorefront(restrictedId, 'shop-a');
+        const granted = yield* scenario.saveStorefront(restrictedId, 'shop-a', 0);
         expect(Result.isFailure(granted) && Schema.is(ActionPermissionDenied)(granted.failure)).toBe(false);
         expect(yield* scenario.decisionsOf(restrictedId)).toEqual(
           expect.arrayContaining([
@@ -340,17 +344,17 @@ it.live('a scope-wide Search grant still reaches every Storefront and the Tenant
       });
       yield* scenario.reconcile;
 
-      const tenantLayer = yield* scenario.saveTenant(broadId);
+      const tenantLayer = yield* scenario.saveTenant(broadId, 0);
       expect(Result.isSuccess(tenantLayer)).toBe(true);
-      const shopB = yield* scenario.saveStorefront(broadId, 'shop-b');
+      const shopB = yield* scenario.saveStorefront(broadId, 'shop-b', 1);
       expect(Result.isSuccess(shopB)).toBe(true);
       const stored = yield* scenario.revisionCount;
       expect(stored).toBeGreaterThan(0);
 
       const before = (yield* scenario.decisionsOf(restrictedId)).length;
-      const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b');
+      const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b', 2);
       const afterForeign = (yield* scenario.decisionsOf(restrictedId)).length;
-      const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing');
+      const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing', 2);
       const afterMissing = (yield* scenario.decisionsOf(restrictedId)).length;
       assert(Result.isFailure(foreign) && Result.isFailure(missing));
       expect(Schema.is(ActionPermissionDenied)(foreign.failure)).toBe(true);
@@ -359,8 +363,8 @@ it.live('a scope-wide Search grant still reaches every Storefront and the Tenant
       expect(afterMissing - afterForeign).toBe(afterForeign - before);
       expect(yield* scenario.revisionCount).toBe(stored);
 
-      const shopMissing = yield* scenario.saveStorefront(broadId, 'shop-missing');
-      expect(Result.isFailure(shopMissing) && Schema.is(ActionPermissionDenied)(shopMissing.failure)).toBe(false);
+      const shopMissing = yield* scenario.saveStorefront(broadId, 'shop-missing', 2);
+      expect(Result.isSuccess(shopMissing)).toBe(true);
 
       expect(yield* scenario.decisionsOf(broadId)).toEqual(
         expect.arrayContaining([
