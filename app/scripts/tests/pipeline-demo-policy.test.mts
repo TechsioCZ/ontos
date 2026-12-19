@@ -56,6 +56,7 @@ const catalog = [...keys].map((key) => {
     return Schema.decodeUnknownSync(CatalogSnapshotEntrySchema)({
       ...base,
       fieldClass: 'authority_metadata',
+      fields: ['command.entrustedPrincipalRef', 'command.patch.entrustedPrincipalRef'],
       kind: 'field_write',
       modes: ['run', 'propose', 'approve'],
       parentKey: pipelineWriteCapability,
