@@ -10,13 +10,9 @@ const fileConfig = nodeFileSystem.existsSync(APP_ENV_PATH)
   ? Result.getOrThrow(Result.try(() => nodeUtilities.parseEnv(nodeFileSystem.readFileSync(APP_ENV_PATH, 'utf-8'))))
   : {};
 const configValues = { ...fileConfig, ...nodeProcess.env };
-const databaseUrl = Redacted.value(
-  Result.getOrThrow(
-    Schema.decodeUnknownResult(Schema.RedactedFromValue(Schema.Trim.pipe(Schema.check(Schema.isMinLength(1)))))(
-      configValues['DATABASE_ADMIN_URL'],
-    ),
-  ),
-);
+const databaseUrl = Schema.decodeUnknownResult(
+  Schema.RedactedFromValue(Schema.Trim.pipe(Schema.check(Schema.isMinLength(1)))),
+)(configValues['DATABASE_ADMIN_URL']).pipe(Result.getOrThrow, Redacted.value);
 
 export const defineWorkspaceDrizzleConfig = (options: {
   readonly out: string;

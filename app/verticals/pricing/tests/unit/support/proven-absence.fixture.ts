@@ -22,7 +22,7 @@ export const makeProvenAbsentOutcome = (
 ) => {
   // Observed three seconds and revalidated four seconds after the decision's own operation time.
   const after = (seconds: number) =>
-    DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(decision.operationTime), { seconds }));
+    DateTime.makeUnsafe(decision.operationTime).pipe(DateTime.add({ seconds }), DateTime.formatIso);
   const verified = verifiedAt === undefined ? undefined : DateTime.formatIso(verifiedAt);
   const observedAt = verified ?? after(3);
   const revalidatedAt = verified ?? after(4);

@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import type { SchemaAST } from 'effect';
 
-import { CapabilityKeySchema, CommerceSearchCapabilityStatesSchema } from '../src/capabilities/registry.ts';
+import { CapabilityKeySchema, CommerceSearchCapabilityStatesSchema } from './configuration/capabilities.ts';
 import { ValueOriginSchema } from '../src/configuration/policy/effective.ts';
 import { LANE_RECLAMATION_FAILURES } from '../src/database/lane-reclamation-failures.ts';
 import { ActivateTenantSearchConfigurationPayloadSchema } from './actions/activate-tenant-search-configuration.ts';

@@ -36,14 +36,16 @@ export const ActiveApplicationCompositionSourceLive = Layer.effect(ActiveApplica
     const sourceRequestInit = yield* Effect.serviceOption(FetchHttpClient.RequestInit);
     // FetchHttpClient resolves transport options from each executing fiber. Pin only the
     // authoritative transport keys; request Scope, tracing and cancellation stay local.
-    const client = HttpClient.transformResponse(
-      HttpClient.withScope(yield* HttpClient.HttpClient),
-      Effect.updateContext((context: Context.Context<Scope.Scope>) => {
-        const transport = Context.add(context, FetchHttpClient.Fetch, sourceFetch);
-        return Option.isSome(sourceRequestInit)
-          ? Context.add(transport, FetchHttpClient.RequestInit, sourceRequestInit.value)
-          : Context.omit(FetchHttpClient.RequestInit)(transport);
-      }),
+    const client = (yield* HttpClient.HttpClient).pipe(
+      HttpClient.withScope,
+      HttpClient.transformResponse(
+        Effect.updateContext((context: Context.Context<Scope.Scope>) => {
+          const transport = Context.add(context, FetchHttpClient.Fetch, sourceFetch);
+          return Option.isSome(sourceRequestInit)
+            ? Context.add(transport, FetchHttpClient.RequestInit, sourceRequestInit.value)
+            : Context.omit(FetchHttpClient.RequestInit)(transport);
+        }),
+      ),
     );
     const clock = yield* Clock.Clock;
     const configuration = yield* ConfigProvider.ConfigProvider;

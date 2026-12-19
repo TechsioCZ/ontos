@@ -3377,6 +3377,9 @@ it.effect('fails closed when native snapshot constraints exceed the finite proof
 
 it.effect.each([
   'actual constructor',
+  'foreign sampler pipe',
+  'replaced sampler pipe',
+  'escaped forkScoped',
   'injected codec options',
   'counterfeit error native',
   'overridden error iterator',
@@ -3402,6 +3405,18 @@ it.effect.each([
     let errorSource = yield* Effect.tryPromise(() =>
       readFile(nodePath.join(app, 'packages/core-runtime/src/db/connection-error.ts'), 'utf-8'),
     );
+    if (name === 'foreign sampler pipe') {
+      poolSource = poolSource.replace('sample.pipe(', 'foreign.pipe(');
+    }
+    if (name === 'replaced sampler pipe') {
+      poolSource = poolSource.replace(
+        'return connectionsMax.pipe(',
+        'sample.pipe = foreign; return connectionsMax.pipe(',
+      );
+    }
+    if (name === 'escaped forkScoped') {
+      poolSource += '\nforeign(Effect.forkScoped);';
+    }
     if (name === 'counterfeit error native') {
       errorSource = errorSource.replace("from 'effect'", "from 'counterfeit'");
     }

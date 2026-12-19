@@ -28,9 +28,8 @@ import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { TransactionCapability } from '@app/core-runtime/sdk';
 import type { MorphologyIdentity } from '@app/core-runtime/search/lexical/contracts';
 import {
-  CS_LEXICON_DATA_VERSIONS,
   CzechMorphologyDictionaryLive,
-  loadCsMorphologyLexicons,
+  loadShippedCsMorphologyLexicons,
 } from '@app/core-runtime/search/lexical/morphology/live';
 import {
   coreSearchStableDigest,
@@ -784,7 +783,7 @@ const foundProductIds =
 const isUnavailable = Schema.is(QueryUnavailable);
 
 const csMorphologyIdentity = Effect.gen(function* loadCsMorphologyIdentity() {
-  const lexicons = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
+  const lexicons = yield* loadShippedCsMorphologyLexicons;
   if (lexicons.current.kind !== 'loaded') {
     return yield* Effect.die(new Error('The Czech morphology lexicon did not load'));
   }

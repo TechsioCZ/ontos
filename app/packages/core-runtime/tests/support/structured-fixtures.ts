@@ -15,7 +15,7 @@ import {
   CS_MORPHOLOGY_ANALYZER_VERSION,
   CS_MORPHOLOGY_DICTIONARY_ID,
 } from '../../src/search/lexical/morphology/cs-lexicon.ts';
-import { CzechMorphologyDictionaryLive } from '../../src/search/lexical/morphology/live.ts';
+import { czechMorphologyDictionaryLayer } from '../../src/search/lexical/morphology/live.ts';
 import { CoreSearchProjectionStore } from '../../src/search/projection-store.ts';
 import type {
   makeInMemoryCoreSearchProjectionStore,
@@ -174,7 +174,7 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     writerModuleKey: projection.writerModuleKey,
   };
   const registrations = [registration];
-  const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
+  const morphology = yield* Layer.build(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]));
   const database = Layer.succeed(CoreDatabase, { executor });
   const stores = Layer.merge(
     makeCoreSearchProjectionStoreLive(registrations),

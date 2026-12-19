@@ -31,7 +31,7 @@ export const ChangePrincipalPurchaseLimitOverrideActionForbiddenProblemSchema = 
       'operation_context_invalid',
       'purchase_limit_subject_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ChangePrincipalPurchaseLimitOverrideActionNotFoundProblemSchema = makeProblemDetailsSchema(

@@ -1,0 +1,125 @@
+<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/" xml:lang="cs" version="0.11">
+  <siteinfo>
+    <sitename>Wikislovník</sitename>
+    <dbname>cswiktionary</dbname>
+  </siteinfo>
+  <page>
+    <title>pohovka</title>
+    <ns>0</ns>
+    <id>101</id>
+    <revision>
+      <id>1001</id>
+      <text bytes="1" xml:space="preserve">== čeština ==
+=== podstatné jméno ===
+{{Substantivum (cs)
+| snom = pohovka
+| sgen = pohovky
+| sdat = pohovce&lt;ref&gt;x&lt;/ref&gt;
+| sins = pohovkou
+| pnom = {{Příznak2|zast.}} pohovky
+| pgen = pohovek
+| pdat = pohovkám
+| pins = pohovkami
+}}
+== slovenčina ==
+{{Substantivum (sk)
+| snom = pohovka
+| pnom = gauče
+}}</text>
+    </revision>
+  </page>
+  <page>
+    <title>zelený</title>
+    <ns>0</ns>
+    <id>102</id>
+    <revision>
+      <id>1002</id>
+      <text bytes="1" xml:space="preserve">== čeština ==
+{{Adjektivum (cs)
+| snom-m = [[zelený]]
+| snom-f = [[zelená]]
+| snom-n = [[zelené|zelené]]
+| sgen-m = zeleného
+}}</text>
+    </revision>
+  </page>
+  <page>
+    <title>lampa</title>
+    <ns>0</ns>
+    <id>103</id>
+    <revision>
+      <id>1003</id>
+      <text bytes="1" xml:space="preserve">== čeština ==
+{{Substantivum (cs)
+| snom = lampa
+| pnom = lampy
+| pdat = lampám
+}}</text>
+    </revision>
+  </page>
+  <page>
+    <title>židle</title>
+    <ns>0</ns>
+    <id>104</id>
+    <revision>
+      <id>1004</id>
+      <text bytes="1" xml:space="preserve">== čeština ==
+{{Substantivum (cs)
+| snom = židle
+| pins = židlemi
+}}</text>
+    </revision>
+  </page>
+  <page>
+    <title>hrát</title>
+    <ns>0</ns>
+    <id>105</id>
+    <revision>
+      <id>1005</id>
+      <text bytes="1" xml:space="preserve">== čeština ==
+{{Sloveso (cs)
+| inf = hrát
+| 1s = hraji
+}}</text>
+    </revision>
+  </page>
+  <page>
+    <title>kočka</title>
+    <ns>0</ns>
+    <id>106</id>
+    <revision>
+      <id>1006</id>
+      <text bytes="1" xml:space="preserve">== slovenčina ==
+{{Substantivum (cs)
+| snom = kočka
+| pnom = kočky
+}}</text>
+    </revision>
+  </page>
+  <page>
+    <title>Praha</title>
+    <ns>0</ns>
+    <id>107</id>
+    <revision>
+      <id>1007</id>
+      <text bytes="1" xml:space="preserve">== čeština ==
+{{Substantivum (cs)
+| snom = Praha
+| sgen = Prahy
+}}</text>
+    </revision>
+  </page>
+  <page>
+    <title>pomoc</title>
+    <ns>4</ns>
+    <id>108</id>
+    <revision>
+      <id>1008</id>
+      <text bytes="1" xml:space="preserve">== čeština ==
+{{Substantivum (cs)
+| snom = pomoc
+| pnom = pomoci
+}}</text>
+    </revision>
+  </page>
+</mediawiki>

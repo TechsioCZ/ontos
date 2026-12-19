@@ -262,9 +262,11 @@ export const verifyCurrentPricingDecisionSubject = Effect.fn('CurrentPricingDeci
     const verifiedAuthority = yield* verifySubjectAuthority(authorityInput).pipe(
       Effect.catchTags({
         CurrentPricingDecisionSubjectAuthorityRejected: (cause) =>
-          Effect.fail(currentPricingDecisionScopeDenied(cause)),
-        CurrentPricingDecisionSubjectAuthorityUnavailable: (cause) => Effect.fail(subjectAuthorityUnavailable(cause)),
-        CurrentPricingDecisionSubjectAuthorityUnverifiable: (cause) => Effect.fail(subjectAuthorityUnavailable(cause)),
+          cause.pipe(currentPricingDecisionScopeDenied, Effect.fail),
+        CurrentPricingDecisionSubjectAuthorityUnavailable: (cause) =>
+          cause.pipe(subjectAuthorityUnavailable, Effect.fail),
+        CurrentPricingDecisionSubjectAuthorityUnverifiable: (cause) =>
+          cause.pipe(subjectAuthorityUnavailable, Effect.fail),
       }),
     );
     if (!verifiedAuthorityMatches(verifiedAuthority, authorityInput)) {

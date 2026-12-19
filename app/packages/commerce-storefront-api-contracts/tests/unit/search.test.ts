@@ -7,6 +7,7 @@ import {
   StorefrontProductSearchRequestSchema,
   StorefrontProductSearchResultsSchema,
   StorefrontProductSearchRetailSchema,
+  StorefrontSearchFacetSchema,
   StorefrontSearchResultsSchema,
   StorefrontSearchSuggestionsSchema,
   StorefrontSearchRequestSchema,
@@ -125,6 +126,7 @@ describe('Storefront Product listing selection', () => {
         'commerce.customer-context.api.storefront-purchasing-context',
         'commerce.customer-context.api.customer-purchasing-context',
         'commerce.pricing.api.current-pricing-alternatives',
+        'commerce.availability.api.current-availability-set',
       ],
     });
   });
@@ -141,10 +143,12 @@ describe('Storefront Product listing selection', () => {
     expect(Object.keys(StorefrontSearchRequestSchema.fields)).toStrictEqual([
       'b2b',
       'cursor',
+      'filters',
       'limit',
       'locale',
       'query',
       'retail',
+      'stock',
     ]);
     expect(Object.keys(StorefrontSearchSuggestionsRequestSchema.fields)).toStrictEqual([
       'b2b',
@@ -347,5 +351,183 @@ describe('Product listing display prices', () => {
         !('prices' in item),
       );
     }
+  });
+});
+
+describe('stock in Product search (#1687, #1767)', () => {
+  const header = { locale: 'cs-CZ', query: 'drill' };
+  const marketId = 'market-cz';
+  const variantId = '80000000-0000-4000-8000-000000000004';
+  const unitId = '80000000-0000-4000-8000-000000000003';
+  const b2b = { counterpartyId: '80000000-0000-4000-8000-0000000000b2', marketId };
+  const selectedRetail = { marketId, retailProfileId: retail.retailProfileId };
+  const priced = { ...selectedRetail, pricing: 'one_unit' };
+  const product = {
+    link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
+    matches: [],
+    name: 'Drill',
+    productId: '80000000-0000-4000-8000-000000000002',
+  };
+  const decodeStockListing = Schema.decodeUnknownOption(StorefrontProductSearchRequestSchema, strict);
+  const decodeFullQuestion = Schema.decodeUnknownOption(StorefrontSearchRequestSchema, strict);
+  const decodeResults = Schema.decodeUnknownOption(StorefrontProductSearchResultsSchema, strict);
+  const decodeFullResults = Schema.decodeUnknownOption(StorefrontSearchResultsSchema, strict);
+  const decodeFacet = Schema.decodeUnknownOption(StorefrontSearchFacetSchema, strict);
+
+  it('declares Customer Context and the Availability set read with their refusals on both stocked routes', () => {
+    const { endpoints } = readStorefrontEndpoints(SearchChannelApi);
+    for (const name of ['full', 'list']) {
+      const annotations = endpoints.find((endpoint) => endpoint.name === name)?.annotations;
+      expect(annotations?.ownerOperations).toEqual(
+        expect.arrayContaining([
+          'commerce.customer-context.api.storefront-purchasing-context',
+          'commerce.availability.api.current-availability-set',
+        ]),
+      );
+      expect(annotations?.errorCodes).toEqual(
+        expect.arrayContaining([
+          'PRODUCT_DATA_UNAVAILABLE',
+          'REQUEST_TOO_LARGE',
+          'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+        ]),
+      );
+    }
+    expect(endpoints.find((endpoint) => endpoint.name === 'suggestions')?.annotations.ownerOperations).not.toContain(
+      'commerce.availability.api.current-availability-set',
+    );
+  });
+
+  it('asks a B2C listing or Full Search for stock in one Market, alone or in the selected Retail Market', () => {
+    for (const body of [
+      { ...header, stock: { marketId } },
+      { ...header, retail: selectedRetail, stock: { marketId } },
+    ]) {
+      expect(Option.isSome(decodeStockListing(body)), JSON.stringify(body)).toBe(true);
+    }
+    for (const body of [
+      { ...header, stock: { marketId } },
+      { ...header, retail: selectedRetail, stock: { marketId } },
+    ]) {
+      expect(Option.isSome(decodeFullQuestion(body)), JSON.stringify(body)).toBe(true);
+    }
+  });
+
+  it('refuses stock on every combination it does not serve', () => {
+    for (const invalid of [
+      { ...header, filters: { stock: { inStock: true } } },
+      { ...header, cursor: 'next', filters: { stock: { inStock: true } }, stock: { marketId } },
+      { ...header, retail: priced, stock: { marketId } },
+      { ...header, b2b, stock: { marketId } },
+      { ...header, retail: { ...retail, marketId: 'market-de' }, stock: { marketId } },
+    ]) {
+      expect(Option.isNone(decodeStockListing(invalid)), JSON.stringify(invalid)).toBe(true);
+    }
+    for (const invalid of [
+      { ...header, b2b, stock: { marketId } },
+      { ...header, retail: { ...retail, marketId: 'market-de' }, stock: { marketId } },
+      { ...header, retail: priced, stock: { marketId } },
+      { ...header, filters: { stock: { inStock: true } } },
+      { ...header, cursor: 'next', filters: { stock: { inStock: true } }, stock: { marketId } },
+    ]) {
+      expect(Option.isNone(decodeFullQuestion(invalid)), JSON.stringify(invalid)).toBe(true);
+    }
+  });
+
+  it('accepts only a stated stock filter with a canonical positive minimum', () => {
+    for (const stock of [{ inStock: true }, { minimum: '0.5' }, { inStock: true, minimum: '10' }]) {
+      expect(
+        Option.isSome(decodeStockListing({ ...header, filters: { stock }, stock: { marketId } })),
+        JSON.stringify(stock),
+      ).toBe(true);
+    }
+    for (const stock of [
+      {},
+      { minimum: '0' },
+      { minimum: '0.0' },
+      { minimum: '-1' },
+      { minimum: '1.50' },
+      { inStock: false },
+    ]) {
+      expect(
+        Option.isNone(decodeStockListing({ ...header, filters: { stock }, stock: { marketId } })),
+        JSON.stringify(stock),
+      ).toBe(true);
+    }
+  });
+
+  it('states an item stock only from its Variants and an amount only when proven', () => {
+    const zero = { amount: '0', unitId };
+    const variants = [
+      { available: zero, state: 'OUT_OF_STOCK', variantId },
+      { available: { amount: '4.5', unitId }, state: 'IN_STOCK', variantId: '80000000-0000-4000-8000-000000000005' },
+    ];
+    for (const stock of [
+      { state: 'IN_STOCK', variants },
+      { state: 'OUT_OF_STOCK', variants: [{ available: zero, state: 'OUT_OF_STOCK', variantId }] },
+      { state: 'UNKNOWN', variants: [] },
+      { state: 'UNKNOWN', variants: [{ state: 'UNKNOWN', variantId }] },
+    ]) {
+      expect(Option.isSome(decodeResults(listing({ ...product, stock }))), JSON.stringify(stock)).toBe(true);
+    }
+    for (const stock of [
+      { state: 'IN_STOCK', variants: [{ available: zero, state: 'OUT_OF_STOCK', variantId }] },
+      { state: 'UNKNOWN', variants: [{ available: { amount: '1', unitId }, state: 'UNKNOWN', variantId }] },
+      { state: 'OUT_OF_STOCK', variants: [{ available: { amount: '1', unitId }, state: 'IN_STOCK', variantId }] },
+      { state: 'IN_STOCK', variants: [{ state: 'OUT_OF_STOCK', variantId }] },
+      { state: 'OUT_OF_STOCK', variants: [{ state: 'UNKNOWN', variantId }] },
+      {
+        state: 'IN_STOCK',
+        variants: Array.from({ length: 31 }, () => ({
+          available: { amount: '1', unitId },
+          state: 'IN_STOCK',
+          variantId,
+        })),
+      },
+    ]) {
+      expect(Option.isNone(decodeResults(listing({ ...product, stock }))), JSON.stringify(stock)).toBe(true);
+    }
+  });
+
+  it('accepts the in_stock count facet and states stock unavailable only without item stock', () => {
+    const facet = { count: 1, key: { kind: 'stock' }, kind: 'in_stock' };
+    expect(Option.getOrThrow(decodeFacet(facet))).toStrictEqual(facet);
+    expect(Option.isNone(decodeFacet({ ...facet, state: 'unavailable' }))).toBe(true);
+    const unavailable = { state: 'unavailable' };
+    const empty = { ...listing(product), stock: unavailable };
+    expect(Option.getOrThrow(decodeResults(empty))).toStrictEqual(empty);
+    expect(Option.getOrThrow(decodeResults(listing(product)))).toStrictEqual(listing(product));
+    for (const invalid of [
+      { ...listing({ ...product, stock: { state: 'UNKNOWN', variants: [] } }), stock: unavailable },
+      { ...listing(product), stock: { state: 'ready' } },
+      { ...listing(product), stock: {} },
+    ]) {
+      expect(Option.isNone(decodeResults(invalid))).toBe(true);
+    }
+    const disabled = { state: 'disabled' };
+    const bareFull = {
+      categories: disabled,
+      content: disabled,
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+      products: { items: [product] },
+      state: 'results',
+    };
+    const fullEmpty = { ...bareFull, stock: unavailable };
+    expect(Option.getOrThrow(decodeFullResults(fullEmpty))).toStrictEqual(fullEmpty);
+    const stocked = {
+      ...bareFull,
+      products: {
+        items: [
+          {
+            ...product,
+            stock: {
+              state: 'IN_STOCK',
+              variants: [{ available: { amount: '1', unitId }, state: 'IN_STOCK', variantId }],
+            },
+          },
+        ],
+      },
+    };
+    expect(Option.isSome(decodeFullResults(stocked))).toBe(true);
+    expect(Option.isNone(decodeFullResults({ ...stocked, stock: unavailable }))).toBe(true);
   });
 });

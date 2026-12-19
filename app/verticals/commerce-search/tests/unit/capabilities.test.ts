@@ -4,21 +4,23 @@ import { describe, expect, it } from 'effect-rstest';
 import { ConfigProvider, Context, Effect, Option, Result, Schema } from 'effect';
 
 import {
-  CapabilityKeySchema,
-  CapabilityStateSchema,
   CommerceSearchCapabilities,
   CommerceSearchCapabilitiesLive,
-  CommerceSearchCapabilityStatesSchema,
   capabilitiesRevisionOf,
   catalogSearchSourceAttestation,
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilitiesRevision,
-  commerceSearchCapabilityKeys,
   commerceSearchCapabilityStates,
   commerceSearchRequestContext,
   withGuestPreview,
 } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import {
+  CapabilityKeySchema,
+  CapabilityStateSchema,
+  CommerceSearchCapabilityStatesSchema,
+  commerceSearchCapabilityKeys,
+} from '../../shared/configuration/capabilities.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import { validateCapabilityRequirements } from '../../src/capabilities/validation.ts';
 import type { CapabilityRequirement } from '../../src/capabilities/validation.ts';
 import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
@@ -132,7 +134,7 @@ describe('capability registry', () => {
     }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 
-  it.effect('the live morphology.cs reports the data version and seed coverage of the shipped lexicon', () =>
+  it.effect('the live morphology.cs reports the data version and full coverage of the shipped lexicon', () =>
     Effect.gen(function* reportsMorphologyData() {
       const capabilities = yield* CommerceSearchCapabilities;
       const states = yield* capabilities.read;
@@ -140,12 +142,32 @@ describe('capability registry', () => {
       expect(shipped?.dataVersion).toMatch(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}$/u);
       expect(states['morphology.cs']).toEqual({
         adapterRevision: 'core.cs-inflection-lexicon.format-1',
-        data: { coverage: 'seed', version: shipped?.dataVersion },
+        data: { coverage: 'full', version: shipped?.dataVersion },
         kind: 'installed',
       });
       expect(validateCapabilityRequirements(states, [czechMorphology])).toEqual({ outcome: 'READY' });
-      expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:seed`);
+      expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:full`);
     }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+  );
+
+  it.effect('scope evidence names the Czech analyzer only for a shipped data version that loads', () =>
+    Effect.gen(function* namesShippedMorphologyScopeEvidence() {
+      const scope = { languageTag: 'cs', storefrontAppId: 'any-storefront', tenantId: 'any-tenant' };
+      const shippedEvidence = yield* Effect.gen(function* liveScopeEvidence() {
+        const capabilities = yield* CommerceSearchCapabilities;
+        return Option.getOrUndefined(capabilities.scopeEvidence(scope));
+      }).pipe(Effect.provide(CommerceSearchCapabilitiesLive));
+      expect(shippedEvidence?.analyzer.id).toBe('core.cs-conservative');
+      expect(shippedEvidence?.morphologyIdentity?.dictionaryVersion).toBe(CS_LEXICON_DATA_VERSIONS.at(-1)?.dataVersion);
+
+      const foldOnlyEvidence = yield* Effect.gen(function* seedScopeEvidence() {
+        const capabilities = yield* CommerceSearchCapabilities;
+        return Option.getOrUndefined(capabilities.scopeEvidence(scope));
+      }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withAdapters)));
+      expect(foldOnlyEvidence?.analyzer).toEqual({ id: 'core.fold-only', version: 'v1' });
+      expect(foldOnlyEvidence?.profileAnalyzer).toEqual({ kind: 'none' });
+      expect(foldOnlyEvidence?.morphologyIdentity).toBeUndefined();
+    }),
   );
 
   it.effect('an adapter flips its key in the same layer and the revision follows', () =>

@@ -33,9 +33,9 @@ export const searchConfigurationRevisionsRead = defineRead(
       modes: ['run'],
       placement: { group: 'search-configuration', level: 'basic' },
       risk: 'routine',
-      selectors: [],
+      selectors: ['all'],
     },
-    accessKind: 'detail',
+    accessKind: 'list',
     domainErrorSchema: ReadInputValidationError,
     entrypoint: searchConfigurationRevisionsEntrypoint,
     evidencePolicy: {
@@ -67,5 +67,5 @@ export const searchConfigurationRevisionsRead = defineRead(
         Effect.map((result) => readAnswer(result, { resultCount: result.items.length })),
       ),
   },
-  (transaction, scope, revision) => makeConfigurationReads(transaction, scope, revision),
+  (transaction, scope, revision, listAccess) => makeConfigurationReads(transaction, scope, revision, listAccess),
 );

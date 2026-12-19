@@ -20,9 +20,12 @@ import {
   requestSearchProjectionWorkAction,
   requestSearchProjectionWorkActionKey,
 } from './src/actions/request-search-projection-work.action.ts';
-import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
-import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
-import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
+import { saveStorefrontSearchConfigurationDraftAction } from './src/actions/save-storefront-search-configuration-draft.action.ts';
+import { saveStorefrontSearchLexiconDraftAction } from './src/actions/save-storefront-search-lexicon-draft.action.ts';
+import { saveTenantSearchConfigurationDraftAction } from './src/actions/save-tenant-search-configuration-draft.action.ts';
+import { saveTenantSearchLexiconDraftAction } from './src/actions/save-tenant-search-lexicon-draft.action.ts';
+import { saveStorefrontSearchMerchandisingDraftAction } from './src/actions/save-storefront-search-merchandising-draft.action.ts';
+import { saveTenantSearchMerchandisingDraftAction } from './src/actions/save-tenant-search-merchandising-draft.action.ts';
 import { GuestPreviewApi } from './shared/apis/guest-preview.ts';
 import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { SearchConfigurationActivationStatusApi } from './shared/apis/search-configuration-activation-status.ts';
@@ -45,7 +48,8 @@ import { StorefrontSearchApi } from '@app/commerce-search-contracts/storefront-s
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 import { StorefrontSearchSuggestionsApi } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
-import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
+import { validateStorefrontSearchConfigurationAction } from './src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from './src/actions/validate-tenant-search-configuration.action.ts';
 // </generated-module-manifest-imports>
 
 interface CommerceSearchManifest extends OntosModuleManifestInput {
@@ -98,10 +102,14 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       activateStorefrontSearchConfigurationAction,
       activateTenantSearchConfigurationAction,
       requestSearchProjectionWorkAction,
-      saveSearchConfigurationDraftAction,
-      saveSearchLexiconDraftAction,
-      saveSearchMerchandisingDraftAction,
-      validateSearchConfigurationAction,
+      saveStorefrontSearchConfigurationDraftAction,
+      saveTenantSearchConfigurationDraftAction,
+      saveStorefrontSearchLexiconDraftAction,
+      saveTenantSearchLexiconDraftAction,
+      saveStorefrontSearchMerchandisingDraftAction,
+      saveTenantSearchMerchandisingDraftAction,
+      validateStorefrontSearchConfigurationAction,
+      validateTenantSearchConfigurationAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -129,10 +137,14 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         'activate-storefront-search-configuration': OntosMcpHidden,
         'activate-tenant-search-configuration': OntosMcpHidden,
         'request-search-projection-work': OntosMcpHidden,
-        'save-search-configuration-draft': OntosMcpHidden,
-        'save-search-lexicon-draft': OntosMcpHidden,
-        'save-search-merchandising-draft': OntosMcpHidden,
-        'validate-search-configuration': OntosMcpHidden,
+        'save-storefront-search-configuration-draft': OntosMcpHidden,
+        'save-storefront-search-lexicon-draft': OntosMcpHidden,
+        'save-storefront-search-merchandising-draft': OntosMcpHidden,
+        'save-tenant-search-configuration-draft': OntosMcpHidden,
+        'save-tenant-search-lexicon-draft': OntosMcpHidden,
+        'save-tenant-search-merchandising-draft': OntosMcpHidden,
+        'validate-storefront-search-configuration': OntosMcpHidden,
+        'validate-tenant-search-configuration': OntosMcpHidden,
       },
       approvals: false,
       description: { cs: 'Konfigurace a vyhledávání v obchodě.', en: 'Search configuration and storefront discovery.' },

@@ -34,7 +34,7 @@ export const OrganizationPriceGroupAssignmentResultSchema = Schema.Struct({
   assignment: Schema.Struct({
     assignmentRef: CustomerPriceGroupAssignmentRefSchema,
     effectiveFrom: PriceGroupInstantJsonSchema,
-    effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(PriceGroupInstantJsonSchema)),
+    effectiveTo: PriceGroupInstantJsonSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     priceGroupRef: PriceGroupRefSchema,
     profile: CounterpartyPriceGroupProfileTargetSchema,
     recordedAt: PriceGroupInstantJsonSchema,
@@ -43,5 +43,5 @@ export const OrganizationPriceGroupAssignmentResultSchema = Schema.Struct({
   }),
   changed: Schema.Boolean,
   processingKind: Schema.Literal('ORGANIZATION_BUSINESS'),
-  replacedAssignmentRef: Schema.toEncoded(Schema.OptionFromNullOr(CustomerPriceGroupAssignmentRefSchema)),
+  replacedAssignmentRef: CustomerPriceGroupAssignmentRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });

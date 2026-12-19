@@ -3,7 +3,8 @@ import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint } from
 import type { NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { canRun, readAnswer } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
-import { saveSearchMerchandisingDraftAction } from '../actions/save-search-merchandising-draft.action.ts';
+import { storefrontAccessTarget } from '../configuration/storefront-access.ts';
+import { saveTenantSearchMerchandisingDraftAction } from '../actions/save-tenant-search-merchandising-draft.action.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { issuePreviewAuthorization } from '../query/preview-authorization.ts';
 import type { StaffPreviewAuthorizeRequest } from '../../shared/apis/staff-preview-authorize.ts';
@@ -24,10 +25,12 @@ const staffPreviewAuthorizeEntrypoint = defineTenantModuleEntrypoint({
 });
 
 /**
- * Explain names merchandising rule ids only to a staff member who may also manage those rules: no read discloses the
- * rules, and their ids are staff-written configuration of the live and the proposed revision alike.
+ * Explain names merchandising rule ids only to a staff member who holds the Tenant merchandising key: no read
+ * discloses the rules, and their ids are staff-written configuration of the live and the proposed revision alike.
+ * Rule ids are named only to a holder of the Tenant merchandising key, so a Storefront-only holder's explain omits
+ * them (fail closed).
  */
-const accessQuestions = { merchandisingRules: canRun(saveSearchMerchandisingDraftAction) };
+const accessQuestions = { merchandisingRules: canRun(saveTenantSearchMerchandisingDraftAction) };
 
 export const staffPreviewAuthorizeRead = defineRead(
   {
@@ -38,10 +41,11 @@ export const staffPreviewAuthorizeRead = defineRead(
       modes: ['run'],
       placement: { group: 'staff-preview-authorize', level: 'basic' },
       risk: 'sensitive',
-      selectors: [],
+      selectors: ['all'],
     },
     accessKind: 'detail',
     accessQuestions,
+    accessTarget: (input) => storefrontAccessTarget(input.storefrontAppId),
     entrypoint: staffPreviewAuthorizeEntrypoint,
     evidencePolicy: {
       captureMode: 'none',

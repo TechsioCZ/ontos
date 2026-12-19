@@ -761,11 +761,12 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
         kind: 'range',
         unit: 'cm',
       },
-      // Another unit of the same facet is another target: never converted, never the same bit.
+      // Another unit of the same facet is another target for uniqueness, but the count still lifts
+      // the range filter of its facet in whatever unit it was asked in; units are never converted.
       {
         facet: 'length',
         facetUnit: structuredFacetUnitKey('length', 'mm'),
-        filterIndex: null,
+        filterIndex: 1,
         kind: 'range',
         unit: 'mm',
       },
@@ -806,6 +807,36 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
       compile({ order: { direction: 'asc', kind: 'metric', members: 'all', metric: 'stock' } }),
     );
     expect(Schema.is(CoreSearchProjectionInvalid)(undeclared)).toBe(true);
+  }),
+);
+
+it.effect('lifts the range filter of its facet for a range count in any unit', () =>
+  Effect.gen(function* lift() {
+    const compiled = yield* compile({
+      counts: [{ buckets: ['60', '70'], facet: 'length', kind: 'range', unit: 'mm' }],
+      filters: [{ facet: 'length', kind: 'range', min: { inclusive: true, value: '10.50' }, unit: 'cm' }],
+      order: { kind: 'name' },
+    });
+    expect(compiled.filters).toEqual([
+      {
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'cm'),
+        kind: 'range',
+        min: { inclusive: true, value: '10.5' },
+        unit: 'cm',
+      },
+    ]);
+    // The count in mm lifts the cm range filter of the same facet; units are never converted.
+    expect(compiled.counts).toEqual([
+      {
+        buckets: ['60', '70'],
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'mm'),
+        filterIndex: 0,
+        kind: 'range',
+        unit: 'mm',
+      },
+    ]);
   }),
 );
 
@@ -884,7 +915,10 @@ it.effect('fails instead of matching without the morphology the policy asks for'
 );
 
 const invalidRequest = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
-  Effect.map(failure(effect), (failed) => Schema.is(LexicalInvalid)(failed) && failed.code);
+  effect.pipe(
+    failure,
+    Effect.map((failed) => Schema.is(LexicalInvalid)(failed) && failed.code),
+  );
 
 const englishProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({ ...plainProfileInput, language: 'en' });
 const ruleIn = (ruleScope: LexicalRequestInput['scope']) => ({ ...tvRule, scope: ruleScope });
@@ -1203,11 +1237,9 @@ it.effect('refuses lexical slot tokens PostgreSQL cannot hold', () =>
   Effect.gen(function* invalidSlotText() {
     // URL tokens keep everything up to the next whitespace, including NUL and lone surrogates.
     yield* Effect.forEach(['\u0000', '\uD800', '\uDC00'], (invalidText) =>
-      Effect.map(
-        invalidRequest(
-          compile({ lexical: lexicalOf('shop', { slots: wordSlots(`http://shop.example/a${invalidText}b`) }) }),
-        ),
-        (code) => expect(code).toBe('request'),
+      compile({ lexical: lexicalOf('shop', { slots: wordSlots(`http://shop.example/a${invalidText}b`) }) }).pipe(
+        invalidRequest,
+        Effect.map((code) => expect(code).toBe('request')),
       ),
     );
     const split = yield* compile({

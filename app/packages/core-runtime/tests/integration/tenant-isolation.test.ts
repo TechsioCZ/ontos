@@ -64,10 +64,13 @@ const queryTryEffect = <Row extends object>(
     Effect.mapError(
       (failure) =>
         new DatabaseQueryFailure({
-          code: Option.match(findPostgresFailure(failure), {
-            onNone: () => 'unknown',
-            onSome: ({ code }) => code,
-          }),
+          code: failure.pipe(
+            findPostgresFailure,
+            Option.match({
+              onNone: () => 'unknown',
+              onSome: ({ code }) => code,
+            }),
+          ),
         }),
     ),
   );

@@ -23,7 +23,7 @@ type VisibleQuestion = ProductAvailabilityQuestion & { readonly marketId: string
 type Decision = AvailabilityConsumerResponse['currentDecision'];
 type IssuedView = Extract<StorefrontPurchasingContextView, { outcome: 'ISSUED' }>;
 
-const millis = (instant: string) => {
+export const millis = (instant: string) => {
   const parsed = DateTime.make(instant);
   return Option.isSome(parsed) && DateTime.formatIso(parsed.value) === instant
     ? DateTime.toEpochMillis(parsed.value)
@@ -57,7 +57,7 @@ const currentMaterials = (
 
 const isGuestSession = Schema.is(StorefrontGuestSessionRefSchema);
 
-const sameGuest = (
+export const sameGuest = (
   channel: StorefrontChannelRequestContext,
   { accessDecision, actor, subject }: NonNullable<IssuedView['purchasingContext']>,
 ) =>
@@ -72,7 +72,7 @@ const sameGuest = (
       isGuestSession(actor.guestSessionRef) &&
       actor.guestEvidenceRef === actor.guestSessionRef.replace('ccc:guest-session:', 'ccc:guest-evidence:'));
 
-const sameContext = (
+export const sameContext = (
   channel: StorefrontChannelRequestContext,
   view: IssuedView,
   { contextRef, contextRevision, dimensions, scope }: Decision['purchasingContext'],

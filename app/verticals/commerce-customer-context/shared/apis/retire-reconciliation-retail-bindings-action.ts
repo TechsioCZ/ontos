@@ -32,7 +32,7 @@ export const RetireReconciliationRetailBindingsActionForbiddenProblemSchema = ma
       'operation_context_invalid',
       'CROSS_LEGAL_ENTITY_RECONCILIATION_FORBIDDEN',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const RetireReconciliationRetailBindingsActionNotFoundProblemSchema = makeProblemDetailsSchema(

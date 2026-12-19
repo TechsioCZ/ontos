@@ -5,7 +5,7 @@ import { Effect, Redacted, Schema } from 'effect';
 export class InternalC14PriceInputBootstrapUnavailable extends Schema.TaggedError<InternalC14PriceInputBootstrapUnavailable>()(
   'InternalC14PriceInputBootstrapUnavailable',
   {
-    cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
+    cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey),
     reason: Schema.String,
   },
 ) {}

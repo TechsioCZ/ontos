@@ -81,7 +81,7 @@ export const updateFacetManifest = (
   if (Result.isFailure(encoded)) {
     return { kind: 'invalid' };
   }
-  return Buffer.byteLength(encoded.success) > maxBytes
+  return new TextEncoder().encode(encoded.success).byteLength > maxBytes
     ? { binding, kind: 'overflow' }
     : { binding, kind: 'ready', rows };
 };

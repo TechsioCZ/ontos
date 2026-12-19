@@ -447,7 +447,7 @@ const acknowledgementChannelForScope = (
       };
       return Option.isSome(existing) ? { ...fact, retainedProvision: existing.value } : fact;
     },
-    Effect.catchTag('PrivacyNoticeAcknowledgementError', (cause) => Effect.fail(provisionAuthorityFailure(cause))),
+    Effect.catchTag('PrivacyNoticeAcknowledgementError', (cause) => cause.pipe(provisionAuthorityFailure, Effect.fail)),
   ),
 });
 /** Opt-in channel owner. The default production root remains unavailable without configured dependencies. */

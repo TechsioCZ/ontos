@@ -9,7 +9,9 @@
     "./current-availability": "./src/apis/current-availability.ts",
     "./current-availability/client": "./src/api/current-availability-client.ts",
     "./publication-availability": "./src/apis/publication-availability.ts",
-    "./publication-availability/client": "./src/api/publication-availability-client.ts"
+    "./publication-availability/client": "./src/api/publication-availability-client.ts",
+    "./current-availability-set": "./src/apis/current-availability-set.ts",
+    "./current-availability-set/client": "./src/api/current-availability-set-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -19,7 +21,7 @@
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.1.4"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
@@ -30,7 +32,8 @@
     "appId": "availability",
     "moduleApis": [
       "current-availability",
-      "publication-availability"
+      "publication-availability",
+      "current-availability-set"
     ],
     "moduleId": "commerce.availability",
     "packageName": "@app/availability"

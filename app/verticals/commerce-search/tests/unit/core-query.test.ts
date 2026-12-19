@@ -10,8 +10,9 @@ import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { buildCoreQuery, discoveryRequestBinding } from '../../src/query/core-query.ts';
 import type { BuildCoreQueryInput } from '../../src/query/core-query.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
-import { resolveDiscoveryOrder } from '../../src/query/order.ts';
+import { resolveDiscoveryOrder, unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import {
   QUERY_PARSE_OPTIONS,
   QueryInvalid,
@@ -137,6 +138,79 @@ describe('Commerce structured query', () => {
       expect(Schema.is(QueryInvalid)(unsupported)).toBe(true);
       const outage = yield* resolveDiscoveryOrder({ ...input, explicitSort: 'PRICE_ASC' }).pipe(Effect.flip);
       expect(Schema.is(QueryUnavailable)(outage)).toBe(true);
+    }),
+  );
+
+  it.effect('names the refused sort site on the Guest timing record without changing the public failure', () =>
+    Effect.gen(function* refusedSort() {
+      const options = { ...discoveryDefaultsV1.options, allowedSorts: sorts, defaultSort: 'TITLE_DESC' } as const;
+      const priceRefusal = yield* observeGuestRefusal(
+        resolveDiscoveryOrder({ explicitSort: 'PRICE_ASC', hasTextEvidence: true, metrics: {}, options }),
+      );
+      expect(priceRefusal.refusal).toBe('PriceSortUnbound');
+      expect(priceRefusal.failure).toEqual(unavailableCoreQuery());
+      expect(JSON.stringify(priceRefusal.failure)).toBe(JSON.stringify(unavailableCoreQuery()));
+      const availabilityOptions = { ...options, allowedSorts: [...sorts, 'AVAILABLE_FIRST'] } as const;
+      const availabilityRefusal = yield* observeGuestRefusal(
+        resolveDiscoveryOrder({
+          explicitSort: 'AVAILABLE_FIRST',
+          hasTextEvidence: true,
+          metrics: {},
+          options: availabilityOptions,
+        }),
+      );
+      expect(availabilityRefusal.refusal).toBe('AvailabilitySortUnsupported');
+      expect(availabilityRefusal.failure).toEqual(unavailableCoreQuery());
+      expect(JSON.stringify(availabilityRefusal.failure)).toBe(JSON.stringify(unavailableCoreQuery()));
+    }),
+  );
+
+  it.effect('names each core query refusal on the Guest timing record', () =>
+    Effect.gen(function* coreQueryRefusals() {
+      const availability = 'listing-availability';
+      const availabilityInput = {
+        ...(yield* fixture({ facetSelections: facetOptions('AVAILABILITY', true) })),
+        metrics: { availability, price },
+      } as const;
+      const availabilityFilter = {
+        kind: 'metric-range',
+        metric: availability,
+        min: { inclusive: true, value: '1' },
+      } as const;
+      const pinInput = yield* fixture();
+      const merchandising = yield* pin();
+      const browse = yield* decodeListing({ filters: { brands: [brandRef] }, languageTag });
+      const browseInput = { ...pinInput, intent: browse, lexicalPlan: noTerms };
+      const refusals = [
+        [
+          'AvailabilityFilterUnsupported',
+          buildCoreQuery({ ...availabilityInput, listingTerms: { ...terms, metricFilters: [availabilityFilter] } }),
+        ],
+        [
+          'AvailabilityCountUnsupported',
+          buildCoreQuery({
+            ...availabilityInput,
+            listingTerms: { ...terms, counts: [{ buckets: ['1'], kind: 'metric-range', metric: availability }] },
+          }),
+        ],
+        [
+          'MetricCountUnsupported',
+          buildCoreQuery({
+            ...pinInput,
+            listingTerms: { ...terms, counts: [{ buckets: ['1'], kind: 'metric-range', metric: 'unknown-metric' }] },
+          }),
+        ],
+        [
+          'MerchandisingUnavailable',
+          buildCoreQuery({ ...pinInput, merchandising: { ...merchandising, tenantId: 'other-tenant' } }),
+        ],
+        ['RelevanceBrowseAdjusted', buildCoreQuery({ ...browseInput, merchandising })],
+      ] as const;
+      for (const [tag, effect] of refusals) {
+        const observed = yield* observeGuestRefusal(effect);
+        expect(observed.refusal).toBe(tag);
+        expect(observed.failure).toEqual(unavailableCoreQuery());
+      }
     }),
   );
 

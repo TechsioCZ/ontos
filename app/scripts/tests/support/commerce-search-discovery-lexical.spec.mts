@@ -51,7 +51,7 @@ const questions = [
   cs('sten drzak neexistujici'),
   cs('ten'),
   cs('lampa', description),
-  cs('lampami'),
+  cs('lampicka'),
   cs('dxzaj'),
   cs('televizxr'),
   cs('yellow', description),

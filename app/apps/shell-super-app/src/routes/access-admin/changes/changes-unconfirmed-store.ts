@@ -44,15 +44,11 @@ const StoredDecisionSchema = Schema.fromJsonString(
       legalEntityId: Schema.Null,
       roleChoices: Schema.Array(AccessChangeRoleChoiceSchema),
       // What the preview resolved: a decision without a sent choice still names the Roles it reaches.
-      selections: Schema.optionalKey(
-        Schema.Array(
-          Schema.Struct({
-            acknowledgedRoleIds: Schema.Array(AccessRoleIdSchema),
-            itemId: AccessChangeItemIdSchema,
-            roleIds: Schema.Array(AccessRoleIdSchema),
-          }),
-        ),
-      ),
+      selections: Schema.Struct({
+        acknowledgedRoleIds: Schema.Array(AccessRoleIdSchema),
+        itemId: AccessChangeItemIdSchema,
+        roleIds: Schema.Array(AccessRoleIdSchema),
+      }).pipe(Schema.Array, Schema.optionalKey),
       token: boundedText,
     }),
   }),

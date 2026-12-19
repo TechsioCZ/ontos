@@ -32,7 +32,7 @@ export const RelayPortalAuthCommunicationRequestActionForbiddenProblemSchema = m
       'operation_context_invalid',
       'portal_auth_request_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const RelayPortalAuthCommunicationRequestActionNotFoundProblemSchema = makeProblemDetailsSchema(

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { PricingInstantSchema } from '../../src/domain/currency-support.ts';
 
-const completenessCodec = Schema.toCodecJson(Schema.toType(OwnerVerifiableSetCompletenessEvidenceSchema));
+const completenessCodec = OwnerVerifiableSetCompletenessEvidenceSchema.pipe(Schema.toType, Schema.toCodecJson);
 const encodeCompleteness = Schema.encodeSync(completenessCodec);
 const completenessTextCodec = Schema.fromJsonString(completenessCodec);
 const decodeCompleteness = Schema.decodeUnknownSync(completenessTextCodec);

@@ -21,7 +21,7 @@ const ExplainedPlanNodeSchema: Schema.Codec<ExplainedPlanNode> = Schema.Struct({
   'Actual Loops': Schema.Number,
   'Actual Rows': Schema.Number,
   'Node Type': Schema.String,
-  Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => ExplainedPlanNodeSchema))),
+  Plans: Schema.suspend(() => ExplainedPlanNodeSchema).pipe(Schema.Array, Schema.optionalKey),
   'Relation Name': Schema.optionalKey(Schema.String),
 });
 const ExplainSchema = Schema.Tuple([Schema.Struct({ Plan: ExplainedPlanNodeSchema })]);

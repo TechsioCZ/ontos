@@ -6867,7 +6867,7 @@ const reviewedReadCompanions = new Map<string, ReviewedReadCompanion>([
         "import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';\nimport { HttpEffect, HttpServerResponse } from 'effect/http';\nimport { Redacted } from 'effect';\n",
       serverImportsSha256: '009c7d9d80198ebde19922ce6ba727cc0d1377af72035453c35a4aa63aab1e82',
       serverTailMarker: 'const execute = makeGovernedReadHttpHandler',
-      serverTailSha256: '62d9c2829a517650c1bd178fc0246216bb01993be764e8e8bccb2c158b6b4f96',
+      serverTailSha256: '49f18f5421fa74a5b65c6028d3449ddddcb116dc503579c3926725d29876b6ac',
     },
   ],
 ]);

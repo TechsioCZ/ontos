@@ -377,7 +377,7 @@ export const sitemapOutputBuilder = (services: Context.Context<SitemapBuildRequi
         const items = { findings: findingsOfNotes(notes), listed: outcome.items?.listed ?? [] };
         return { ...outcome, items, report: reportOf(notes) };
       }),
-      Effect.catchTag('SitemapStopped', (stopped) => Effect.succeed(notBuiltOf(stopped))),
+      Effect.catchTag('SitemapStopped', (stopped) => stopped.pipe(notBuiltOf, Effect.succeed)),
       Effect.provideContext(services),
     ),
 });

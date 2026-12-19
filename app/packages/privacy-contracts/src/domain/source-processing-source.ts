@@ -14,4 +14,7 @@ export const SourceProcessingIdentitySchema = Schema.Struct({
   occurrenceId: Ref.pipe(Schema.brand('PrivacySourceOccurrenceId'), Schema.decodeTo(Schema.String)),
 });
 /** Null identifies a native owner operation, never an invented external issuer. */
-export const SourceProcessingSourceSchema = Schema.toEncoded(Schema.OptionFromNullOr(SourceProcessingIdentitySchema));
+export const SourceProcessingSourceSchema = SourceProcessingIdentitySchema.pipe(
+  Schema.OptionFromNullOr,
+  Schema.toEncoded,
+);

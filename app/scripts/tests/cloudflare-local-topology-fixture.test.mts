@@ -623,7 +623,7 @@ it.live('decodes native curl JSON while preserving independent compressed wire e
       { bytes: brotliCompressSync(bytes), coding: 'br' },
     ];
     const advertised = yield* Ref.make('');
-    const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+    const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
       host: '127.0.0.1',
       port: 0,
     });

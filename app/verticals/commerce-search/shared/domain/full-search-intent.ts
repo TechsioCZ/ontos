@@ -18,4 +18,5 @@ export const InitialFullSearchIntentSchema = StorefrontFullSearchRequestSchema.m
 export const FullSearchIntentSchema = Schema.Struct({
   ...InitialFullSearchIntentSchema.fields,
   cursor: StorefrontFullSearchRequestSchema.fields.cursor,
+  stock: StorefrontFullSearchRequestSchema.fields.stock,
 }).check(textPurposeMatches);

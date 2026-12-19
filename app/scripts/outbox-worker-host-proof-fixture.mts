@@ -242,7 +242,7 @@ export const ownerSharedClaims = Effect.fn('OutboxWorkerHostProof.ownerSharedCla
 export const serveHostProofSource = Effect.fn('OutboxWorkerHostProof.serveSource')(function* serveSource(
   documents: Ref.Ref<ReadonlyMap<string, string>>,
 ) {
-  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
     host: '127.0.0.1',
     port: 0,
   });

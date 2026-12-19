@@ -30,7 +30,8 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import type { CommerceSearchCapabilities, CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import { discoveryGroupActive } from '../../configuration/policy/effective.ts';
 import { discoveryStructuredProfile } from '../../configuration/policy/profile.ts';
 import type { SearchOptions } from '../../configuration/policy/schema.ts';
@@ -72,7 +73,7 @@ const groupSources = {
 const optionGroups = { CATEGORIES: 'categories', CONTENT: 'content' } as const;
 /**
  * The owner capability each group is read through; a group whose owner this host does not install has no unit. That
- * is the same host-wide fact the query path reads (`prepareOptionalGroup`). A Tenant on which the owner module is not
+ * is the same host-wide fact the query path reads (`groupOwnerInstalled`). A Tenant on which the owner module is not
  * active needs no exception: the owners' runner reads answer the verified Tenant under the owner's tenant RLS with no
  * module check, never refusing, so its unit builds from what the owner holds for it (nothing, for a Tenant that never
  * used the module) and serves; the group answers that, as the query path's owner reads answer it today.
@@ -136,7 +137,7 @@ export const GroupBuildSchema = Schema.Struct({
   done: Schema.optionalKey(Schema.Boolean),
   page: Schema.optionalKey(Schema.Int),
   /** Owner keys of the rows skipped so far, each once. */
-  skipped: Schema.optionalKey(Schema.Array(Schema.String)),
+  skipped: Schema.String.pipe(Schema.Array, Schema.optionalKey),
 });
 export type GroupBuild = typeof GroupBuildSchema.Type;
 

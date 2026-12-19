@@ -121,9 +121,14 @@ describe('Discovery fixture governed Action receipts', () => {
         ['publish-revision', 'PublishRevisionActionConflictProblem'],
         ['save-revision', 'SaveRevisionActionConflictProblem'],
         ['activate-storefront-search-configuration', 'ActivateStorefrontSearchConfigurationActionConflictProblem'],
-        ['save-search-configuration-draft', 'SaveSearchConfigurationDraftActionConflictProblem'],
-        ['save-search-lexicon-draft', 'SaveSearchLexiconDraftActionConflictProblem'],
-        ['validate-search-configuration', 'ValidateSearchConfigurationActionConflictProblem'],
+        ['save-storefront-search-configuration-draft', 'SaveStorefrontSearchConfigurationDraftActionConflictProblem'],
+        ['save-tenant-search-configuration-draft', 'SaveTenantSearchConfigurationDraftActionConflictProblem'],
+        ['save-storefront-search-lexicon-draft', 'SaveStorefrontSearchLexiconDraftActionConflictProblem'],
+        ['save-storefront-search-merchandising-draft', 'SaveStorefrontSearchMerchandisingDraftActionConflictProblem'],
+        ['save-tenant-search-lexicon-draft', 'SaveTenantSearchLexiconDraftActionConflictProblem'],
+        ['save-tenant-search-merchandising-draft', 'SaveTenantSearchMerchandisingDraftActionConflictProblem'],
+        ['validate-storefront-search-configuration', 'ValidateStorefrontSearchConfigurationActionConflictProblem'],
+        ['validate-tenant-search-configuration', 'ValidateTenantSearchConfigurationActionConflictProblem'],
       ] as const) {
         const refusal = yield* decodeDiscoveryOwnerResponse(
           action,

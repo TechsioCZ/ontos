@@ -206,7 +206,7 @@ const wholeEndCommand = (effectiveEnd: string, reason = 'Party retired this mail
 });
 it.effect('stores future end provenance while keeping the contact current until the boundary', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const effectiveEnd = '2099-01-01T00:00:00.000Z';
     const updated = contactRow({
       endEvidenceRefs: ['evidence:contact-end:1'],
@@ -230,7 +230,7 @@ it.effect('stores future end provenance while keeping the contact current until 
 );
 it.effect('stores end provenance on both a last ADDRESS purpose and its owning address', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const effectiveEnd = '2026-02-01T00:00:00.000Z';
     const address = contactRow({
       addressLine1: 'Na Prikope 1',
@@ -296,7 +296,7 @@ it.effect('stores end provenance on both a last ADDRESS purpose and its owning a
 );
 it.effect('reuses only an exact end request and rejects changed evidence at the same boundary', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const effectiveEnd = '2026-02-01T00:00:00.000Z';
     const ended = contactRow({
       endEvidenceRefs: ['evidence:contact-end:1'],
@@ -325,7 +325,7 @@ it.effect('reuses only an exact end request and rejects changed evidence at the 
 );
 it.effect('stores correction end provenance on the preserved original Contact Point', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const original = contactRow();
     const corrected = contactRow({
       endEvidenceRefs: ['evidence:wrong-mailbox:1'],
@@ -392,7 +392,7 @@ const updateCommand = (change: Parameters<typeof updateContactPointRecord>[2]['c
 });
 it.effect('re-adds a scheduled-ended purpose as a new period without reopening its history', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const stalePurpose = purposeRow({
       endEvidenceRefs: ['evidence:contact-end:1'],
       endProvenanceMethod: 'MANUAL_CONFIRMATION',
@@ -439,7 +439,7 @@ it.effect('re-adds a scheduled-ended purpose as a new period without reopening i
 );
 it.effect('rejects a REGISTERED context collision as a typed domain conflict before mutation', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const address = addressRow();
     const conflicting = purposeRow({
       contactPointId: '30000000-0000-4000-8000-000000000002',
@@ -518,7 +518,7 @@ it.effect('rejects a REGISTERED context collision as a typed domain conflict bef
 );
 it.effect('advances revisions on both the transferred purpose and its owning address', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const address = addressRow();
     const current = purposeRow({ preferred: false });
     const previousPreferred = purposeRow({
@@ -556,7 +556,7 @@ it.effect('advances revisions on both the transferred purpose and its owning add
 );
 it.effect('preserves original provenance evidence and appends deduplicated enrichment', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const row = contactRow({
       additionalEvidenceRefs: ['evidence:second'],
       evidenceReference: 'evidence:first',
@@ -629,7 +629,7 @@ it.effect(
   'rejects an explicit alias Party add but keeps durable ContactPoint updates readable through the full chain',
   () =>
     Effect.gen(function* contactPointScenario() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+      yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const intermediatePartyId = '20000000-0000-4000-8000-000000000002';
       const canonicalPartyId = '20000000-0000-4000-8000-000000000003';
       const aliases = makePartyAliasResolutionService({
@@ -735,7 +735,7 @@ it.effect(
 );
 it.effect('advances the replaced channel preference revision as well as the selected contact', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const row = contactRow({ preferred: false });
     const harness = transactionHarness([[row], [{ partyId }], [row], [contactRow({ revision: 2 })], []]);
     yield* updateContactPointRecord(
@@ -756,7 +756,7 @@ it.effect(
   'persists bounded ARES provenance on the address and purpose without using observation time as effective time',
   () =>
     Effect.gen(function* contactPointScenario() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+      yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const externalEvidence = yield* Schema.decodeEffect(AresAppliedEvidenceSchema)({
         authorityPolicyKey: 'party_registry.ares_enrichment',
         authorityPolicyVersion: '1',
@@ -832,7 +832,7 @@ it.effect(
 );
 it.effect('treats PHONE extensions as distinct endpoints while rejecting an exact duplicate extension', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const existing = contactRow({
       contactPointType: 'PHONE',
       displayValue: '+420777123456',
@@ -881,7 +881,7 @@ it.effect('treats PHONE extensions as distinct endpoints while rejecting an exac
 );
 it.effect('whole ADDRESS end preserves an earlier purpose end and its independent accepted evidence', () =>
   Effect.gen(function* contactPointScenario() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const address = addressRow();
     const earlierEndAudit = {
       endEvidenceRefs: ['evidence:delivery-contract-ended'],
@@ -1027,7 +1027,7 @@ it.effect('projects an open-ended ADDRESS as non-Current at the exact End of its
 
 it.effect('stores a declared REGISTERED address without invented registry context or verification', () =>
   Effect.gen(function* declaredRegisteredAddress() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const address = addressRow();
     const purpose = purposeRow({ purposeKey: 'REGISTERED' });
     const harness = transactionHarness([[{ partyId }], [], [], [purpose]], [[address]]);
@@ -1062,7 +1062,7 @@ it.effect('stores a declared REGISTERED address without invented registry contex
 
 it.effect('ends a declared REGISTERED purpose without inventing a registry context', () =>
   Effect.gen(function* endDeclaredRegisteredPurpose() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T12:00:00.000Z')));
+    yield* DateTime.makeUnsafe('2026-09-03T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
     const effectiveEnd = '2099-01-01T00:00:00.000Z';
     const address = addressRow();
     const purpose = purposeRow({ purposeKey: 'REGISTERED' });

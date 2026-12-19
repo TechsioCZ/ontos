@@ -120,10 +120,11 @@ const isLiveForCount = (
     Number.isFinite(createdAt) &&
     Number.isFinite(expiresAt) &&
     createdAt <= now &&
-    DateTime.toEpochMillis(
-      DateTime.add(DateTime.makeUnsafe(record.createdAt), {
+    DateTime.makeUnsafe(record.createdAt).pipe(
+      DateTime.add({
         seconds: absoluteLifetimeSeconds,
       }),
+      DateTime.toEpochMillis,
     ) > now &&
     expiresAt > now
   );

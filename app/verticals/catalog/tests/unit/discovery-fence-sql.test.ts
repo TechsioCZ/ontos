@@ -880,3 +880,33 @@ it('keys only Category authority per transition image, retaining an unkeyed mark
     }
   }
 });
+
+it('keys Attribute Definition and controlled-value changes while Unit, binding and Product Type changes stay unkeyed', () => {
+  for (const table of [
+    'attribute_definition_revisions',
+    'attribute_definitions',
+    'controlled_attribute_value_revisions',
+    'controlled_attribute_values',
+  ]) {
+    expect(dependencyOf(table)?.parent, table).toMatchObject({ key: { kind: 'ATTRIBUTE' }, kind: 'SHARED_FAMILY' });
+    for (const branch of Object.values(branchesOf(table))) {
+      expect(branch, table).toContain('NULL::uuid AS "product_id"');
+      expect(branch, table).toContain("'SHARED_FAMILY'");
+      expect(branch, table).toContain("'ATTRIBUTE'");
+    }
+  }
+  for (const table of [
+    'configuration_unit_revisions',
+    'discovery_unit_bindings',
+    'product_types',
+    'product_type_revisions',
+    'product_type_revision_attributes',
+  ]) {
+    expect(dependencyOf(table)?.parent, table).toEqual({ kind: 'SHARED_FAMILY' });
+    for (const branch of Object.values(branchesOf(table))) {
+      expect(branch, table).toContain('NULL::uuid AS "product_id"');
+      expect(branch, table).toContain("'SHARED_FAMILY'");
+      expect(branch, table).not.toContain('shared_id');
+    }
+  }
+});

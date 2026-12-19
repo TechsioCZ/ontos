@@ -95,7 +95,7 @@ export const delegationCeilingOf = (input: {
 export const PeopleCommandFailureSchema = Schema.Struct({
   code: Schema.String,
   reason: Schema.String,
-  scopeIds: Schema.optionalKey(Schema.Array(AccessScopeIdSchema)),
+  scopeIds: AccessScopeIdSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type PeopleCommandFailure = typeof PeopleCommandFailureSchema.Type;
 
@@ -463,7 +463,7 @@ const firstAcceptedPlan = (
   if (basis === undefined) {
     return refused === undefined
       ? refuse('people_authority_missing', 'The acting person manages nothing in this scope')
-      : Effect.fail(peopleErrorOf(refused));
+      : refused.pipe(peopleErrorOf, Effect.fail);
   }
   return plan(basis).pipe(
     Effect.catchTag('PeopleCommandError', (refusal) => firstAcceptedPlan(rest, plan, refused ?? refusal)),
@@ -785,8 +785,9 @@ export const makeAccessPeopleCommands = (dependencies: {
     };
     const created = delegation === undefined ? request : { ...request, delegation };
     const planned = yield* firstAcceptedPlan(yield* basesIn(scope, view, assignment.scopeId), (basis) =>
-      planRoleUnassignment(
-        Option.match(basis, { onNone: () => created, onSome: (manager) => ({ ...created, manager }) }),
+      basis.pipe(
+        Option.match({ onNone: () => created, onSome: (manager) => ({ ...created, manager }) }),
+        planRoleUnassignment,
       ),
     );
     yield* applyPlan(scope, planned);

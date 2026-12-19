@@ -209,7 +209,7 @@ export const updatePartyAction = defineAction(
               provenanceMethod: payload.provenanceMethod,
               provenanceSource: payload.provenanceSource,
               subjectEvidence: payload.subjectEvidence,
-              validFrom: DateTime.formatIso(DateTime.makeUnsafe(payload.validFrom)),
+              validFrom: payload.validFrom.pipe(DateTime.makeUnsafe, DateTime.formatIso),
             }),
           ),
           indexingParty(indexParty, payload.partyRef.resourceId),

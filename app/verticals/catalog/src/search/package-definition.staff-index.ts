@@ -201,18 +201,15 @@ const staffIndexCodes = (
  */
 const packageDefinitionStaffIndexUpsert = (entry: PackageDefinitionStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.map(
-    Effect.map(
-      Effect.all(
-        [
-          staffIndexCodes('sku', fields.sku, entry.resourceId, version),
-          staffIndexCodes('gtin', fields.gtin, entry.resourceId, version),
-        ],
-        { concurrency: 1 },
-      ),
-      (kinds) => kinds.flat(),
-    ),
-    (codes): StaffIndexUpsert => {
+  return Effect.all(
+    [
+      staffIndexCodes('sku', fields.sku, entry.resourceId, version),
+      staffIndexCodes('gtin', fields.gtin, entry.resourceId, version),
+    ],
+    { concurrency: 1 },
+  ).pipe(
+    Effect.map((kinds) => kinds.flat()),
+    Effect.map((codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           listAccess: {
@@ -240,7 +237,7 @@ const packageDefinitionStaffIndexUpsert = (entry: PackageDefinitionStaffIndexEnt
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    },
+    }),
   );
 };
 

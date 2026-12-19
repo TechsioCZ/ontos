@@ -364,7 +364,7 @@ const BindingPayloadSchema = Schema.Struct({
   bindingId: Schema.String,
   createdAt: Schema.String,
   enrollmentEvidenceRef: Schema.String,
-  grantedPermissions: Schema.optionalKey(Schema.Array(RetailPortalPermissionCodeSchema)),
+  grantedPermissions: RetailPortalPermissionCodeSchema.pipe(Schema.Array, Schema.optionalKey),
   principalId: Schema.String,
   profileId: Schema.String,
   reason: Schema.String,
@@ -375,7 +375,7 @@ const BindingPayloadSchema = Schema.Struct({
 });
 const PrincipalPayloadSchema = Schema.Struct({
   bindingId: Schema.optionalKey(Schema.String),
-  caseId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  caseId: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
   observedAt: Schema.String,
   profileId: Schema.String,
   revision: IntegerSchema,

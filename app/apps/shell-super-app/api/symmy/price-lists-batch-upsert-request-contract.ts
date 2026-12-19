@@ -35,7 +35,7 @@ const SymmyPriceListSchema = Schema.Struct({
   description: PriceGroupDescriptionSchema,
   effectiveFrom: PriceGroupInstantSchema,
   name: PriceGroupNameSchema,
-  prices: Schema.optionalKey(Schema.Array(SymmyNewPriceSchema)),
+  prices: SymmyNewPriceSchema.pipe(Schema.Array, Schema.optionalKey),
   purpose: PriceGroupPurposeSchema,
 });
 

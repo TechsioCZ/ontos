@@ -7,7 +7,7 @@ import type { TransactionCapability } from '@app/core-runtime/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { normalizeMerchandisingConditionText } from '../../shared/configuration/merchandising.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import { validateLexiconRules } from '../configuration/lexicon/validate.ts';
 import { effectivePolicyProblems } from '../configuration/lifecycle/assessment.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../configuration/policy/profile.ts';
@@ -215,7 +215,7 @@ const coversDraftSchedule = (
     return true;
   }
   const from = DateTime.toEpochMillis(now);
-  const until = DateTime.toEpochMillis(DateTime.min(lane.validUntil, lane.releaseDeadline ?? lane.validUntil));
+  const until = lane.validUntil.pipe(DateTime.min(lane.releaseDeadline ?? lane.validUntil), DateTime.toEpochMillis);
   const normalizedQuery = normalizeMerchandisingConditionText(query);
   return !configuration.merchandising.rules.some(
     ({ condition, endsAt, startsAt }) =>

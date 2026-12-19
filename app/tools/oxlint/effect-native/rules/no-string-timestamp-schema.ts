@@ -628,7 +628,7 @@ export const rule = defineRule({
       return bags;
     };
 
-    const propertyKey = (property: ESTree.ObjectProperty): string | null =>
+    const propertyKey = (property: ESTree.ObjectMethodProperty | ESTree.ObjectProperty): string | null =>
       keyName(property.key, property.computed, { templates: false });
 
     const signatureKey = (signature: ESTree.TSPropertySignature): string | null =>

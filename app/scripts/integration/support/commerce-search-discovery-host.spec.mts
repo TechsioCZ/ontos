@@ -47,6 +47,7 @@ import {
   activateDiscoveryContentField,
   activateDiscoveryLexicon,
   activateDiscoveryProductsOnly,
+  discoveryLexiconAddChanges,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
 import { runDiscoveryCategoryMove } from './commerce-search-discovery-category-move.mts';
@@ -107,6 +108,7 @@ import {
   activateDiscoveryOptions,
   readDiscoveryActivations,
   rollbackDiscoveryStorefront,
+  saveDiscoveryLexiconDraft,
   saveDiscoveryMerchandisingDraft,
 } from './commerce-search-discovery-governance.mts';
 import type { DiscoveryActivation } from './commerce-search-discovery-governance.mts';
@@ -167,7 +169,7 @@ const discoveryPreviewKeys = Effect.acquireRelease(
 );
 
 export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
-  options: { readonly companies?: boolean } = {},
+  options: { readonly companies?: boolean; readonly links?: boolean } = {},
 ) {
   const hostOwners: readonly Owner[] = options.companies === true ? [...owners, parties] : owners;
   // Native children inherit the parent environment, including workers and unrelated owners.
@@ -182,6 +184,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     snapshot,
     new URL(ownerBaseUrl(customerContext)).origin,
     options.companies === true ? [parties] : [],
+    { links: options.links === true },
   );
   const storefront = localStorefrontValues([]);
   const contextSettings = yield* Schema.decodeUnknownEffect(
@@ -223,13 +226,17 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
         : configured;
+    const ownerEnvironment: Record<string, string> =
+      owner === search
+        ? { ...environment, COMMERCE_SEARCH_PREVIEW_KEYS: Redacted.value(yield* discoveryPreviewKeys) }
+        : environment;
+    if (owner === search && authority.searchAddressReader !== undefined) {
+      ownerEnvironment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'] = JSON.stringify([authority.searchAddressReader]);
+    }
     const { diagnostic, transcript } = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,
-      environment:
-        owner === search
-          ? { ...environment, COMMERCE_SEARCH_PREVIEW_KEYS: Redacted.value(yield* discoveryPreviewKeys) }
-          : environment,
+      environment: ownerEnvironment,
       port,
       portalAuthRealm: owner === customerContext,
       prefix: `/${owner}-api`,
@@ -520,7 +527,10 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
     { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId, tenantId },
     {
       activate: (rules) => activateDiscoveryMerchandising(first, rules),
-      discardDraft: saveDiscoveryMerchandisingDraft(first, []),
+      discardDraft: Effect.andThen(
+        saveDiscoveryMerchandisingDraft(first, []),
+        saveDiscoveryLexiconDraft(first, discoveryLexiconAddChanges),
+      ),
       history: readDiscoveryActivations(governance),
       previous,
       rollback: (source) => rollbackDiscoveryStorefront(first, source),

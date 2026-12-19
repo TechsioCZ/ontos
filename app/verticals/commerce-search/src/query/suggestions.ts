@@ -3,7 +3,7 @@ import { Effect } from 'effect';
 import { commerceSearchIdentityKey } from '@app/commerce-search-contracts/domain/discovery-result';
 import type { CommerceSearchResultIdentity } from '@app/commerce-search-contracts/domain/identity';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import type { DiscoveryGroupKind } from '../projection/groups/units.ts';
 import {
   readVerifiedDiscoveryPage,
@@ -23,7 +23,7 @@ import type {
   GroupResponse,
   ProductQueryOptions,
 } from './listing.ts';
-import { unavailableCoreQuery } from './order.ts';
+import { refuseCoreQuery, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { SUGGESTION_LIMIT_MAXIMA } from '../configuration/policy/effective.ts';
 import { decodeSuggestions } from './request.ts';
@@ -92,7 +92,7 @@ export const runSuggestions: <E, R>(
       const registry = yield* CommerceSearchCapabilities;
       const states = yield* registry.read;
       if (!groupOwnersInstalled(states, categoryLimit, contentLimit)) {
-        return yield* unavailableCoreQuery();
+        return yield* refuseCoreQuery('GroupReaderMissing');
       }
       const ask: Partial<Record<DiscoveryGroupKind, number>> = {};
       if (categoryLimit > 0) {

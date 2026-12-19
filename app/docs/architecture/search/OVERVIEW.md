@@ -281,7 +281,7 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
   - the Core revisions the seal covers (`core_active_revision`, `core_invalidation_revision`);
   - a separate `release_deadline`: the earliest other time edge, e.g. a merchandising schedule or the end of the
     material basis.
-- One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**.
+- One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**. This is the D26/G #1675 implementation: the single worker `commerce.search.run-search-projection-work` builds every lane; the `commerce.search.observe-*` workers only record a notice or wake and never build (test: `d26-g-link.test.ts`).
   - Publication order is always: Core commit first, then `seal_lane`. Never the reverse. Before the Core commit the
     runner stages the exact seal it will write as the lane's `successor` (same lease, run and seal-revision fence as
     `seal_lane`). A storefront read that finds Core already at the successor's generation and revisions serves the
@@ -314,6 +314,12 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
 
 Configuration (merchandising, lexicon, facets) has revisions with explicit draft, active and pin states, changed by
 compare-and-set. A preview of a proposed revision runs through the same pipeline as live search (see below).
+
+Search settings are granted per shop. Each settings change has a Tenant key and a Storefront key, and a Storefront
+key is granted for named Storefronts. The Tenant layer, Tenant validation and Tenant activation need Tenant keys.
+History and activation status show a Storefront-only holder only their Storefronts' rows; Tenant rows need the
+read's scope-wide grant. Preview is granted per Storefront in company roles. Existing roles carry their grants into
+both halves when the split is adopted in Novinky.
 
 ### Deployment notes
 
@@ -473,11 +479,12 @@ presents it in the Guest read `guest-preview`. Without `explain` the read compar
 (Product refs, totals and each side's own group order, so a draft order is visible). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
 `in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
 match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what Core
-probes codes with). Merchandising rules are named only to a staff member who may also manage them: the staff read asks
-the access gate whether its caller may run `commerce.search.search-merchandising-draft.save` (no read discloses the
-rules, so that right is the one that covers their ids) and seals the answer into the receipt; only `allowed` names
-them, while a denial or a right to propose only leaves the answer exactly as without the feature, and a gate that
-cannot answer issues no receipt. For such a staff member `in_answer` also carries `merchandising`: the ids of that
+probes codes with). Merchandising rules are named only to a staff member who holds the Tenant key
+`commerce.search.tenant-search-merchandising-draft.save` (no read discloses the rules, so that right is the one that
+covers their ids; a holder of only the Storefront key does not see them): the staff read asks the access gate whether
+its caller holds it and seals the answer into the receipt; only `allowed` names them, while a denial or a right to
+propose only leaves the answer exactly as without the feature, and a gate that cannot answer issues no receipt. For
+such a staff member `in_answer` also carries `merchandising`: the ids of that
 side's boost and bury rules that applied to the hit (`boosts`, `buries`: their selector matched it and Core summed
 their amounts into its rank) and `clamped`, true when those amounts summed beyond plus or minus 1,000,000, the limit
 Core ranks with, so some named rule did not change the rank. Applied is not moved: a pinned hit is ordered by its pin
@@ -596,7 +603,7 @@ Three rules hold for every row:
 | `nextCursor`                                            | An encrypted token bound to the lane, the audience (Tenant, seller, storefront, Market, channel, customer claims), the request digest and the owner stamps; at most 5 minutes old. None when page Products were dropped                                          | Search                                                                               | `query/cursor.ts`: malformed, foreign, stale and expired tokens all answer the same `SEARCH_RESTART_REQUIRED`                               |
 | `groupOrder`, `disabled`, `empty_query`                 | The configured group order, never derived from what a group holds. `disabled` only from an explicit Tenant or Storefront setting, never from readiness                                                                                                           | Search configuration                                                                 | `query/full-search.ts`, `query/outcome.ts`                                                                                                  |
 | Refusals                                                | A status and problem code only, never a reason: `SEARCH_UNAVAILABLE` (503), `SEARCH_RESTART_REQUIRED` (409), `PROFILE_ACCESS_DENIED` (a company selection refused or revoked; never a fallback to Guest), `REQUEST_TOO_LARGE` (a priced listing beyond one page) | Search, Customer Context                                                             | Edge `search-outcome-mapping.ts`                                                                                                            |
-| Preview and explain (staff only)                        | The live and proposed first pages; for one named Product `in_answer` with position, pin and public reasons, otherwise `not_in_answer` with the same statements for hidden, foreign, unknown and lower-ranked Products                                            | Search (`commerce.search.preview.authorize`)                                         | `query/preview.ts`: reads nothing beyond the two released pages                                                                             |
+| Preview and explain (staff only)                        | The live and proposed first pages; for one named Product `in_answer` with position, pin and public reasons, otherwise `not_in_answer` with the same statements for hidden, foreign, unknown and lower-ranked Products                                            | Search (`commerce.search.preview.authorize`, granted per Storefront)                 | `query/preview.ts`: reads nothing beyond the two released pages                                                                             |
 | Images, media, snippets                                 | None. The public answer has no such field                                                                                                                                                                                                                        | Catalog Media Assignment and Core Media, or a published Content revision, when added | Not built                                                                                                                                   |
 
 **Evidence.** Unit tests in `verticals/commerce-search/tests/unit/`: `discovery-hidden-pair.test.ts` (hidden matches

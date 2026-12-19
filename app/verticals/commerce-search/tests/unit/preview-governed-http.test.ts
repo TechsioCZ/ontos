@@ -359,7 +359,7 @@ it.live('binds a single staff grant to one exact storefront execution before adm
       expect((yield* withoutRules.post(26, body)).status).toBe(200);
       const unanswered = yield* mount(staff, {
         ...previewOnly,
-        'commerce.search.search-merchandising-draft.save': 'unavailable',
+        'commerce.search.tenant-search-merchandising-draft.save': 'unavailable',
       });
       expect((yield* unanswered.post(27, body)).status).toBe(503);
       const authorizer = yield* mount(staff, 'allowed');

@@ -145,13 +145,13 @@ const persistenceChange = (change: UpdateContactPointPayload['change']): UpdateC
               reason,
               replacement: {
                 ...replacement,
-                validFrom: DateTime.formatIso(DateTime.makeUnsafe(replacement.validFrom)),
+                validFrom: replacement.validFrom.pipe(DateTime.makeUnsafe, DateTime.formatIso),
               },
               type,
             },
       END_ADDRESS_PURPOSE: (value) => ({
         ...value,
-        effectiveEnd: DateTime.formatIso(DateTime.makeUnsafe(value.effectiveEnd)),
+        effectiveEnd: value.effectiveEnd.pipe(DateTime.makeUnsafe, DateTime.formatIso),
       }),
       SET_ADDRESS_PURPOSE: (value) => value,
       SET_CHANNEL_PREFERRED: (value) => value,

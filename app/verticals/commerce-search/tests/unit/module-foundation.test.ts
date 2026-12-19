@@ -38,7 +38,8 @@ import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/st
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
 import { SecureRandom } from 'effect/crypto';
-import { validateSearchConfigurationAction } from '../../src/actions/validate-search-configuration.action.ts';
+import { validateStorefrontSearchConfigurationAction } from '../../src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from '../../src/actions/validate-tenant-search-configuration.action.ts';
 import {
   CommerceSearchCapabilities,
   CommerceSearchCapabilitiesLive,
@@ -46,7 +47,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import { ConfigurationPersistenceUnavailable } from '../../src/configuration/lifecycle/errors.ts';
 import { configurationCommandsForContext } from '../../src/configuration/lifecycle/operations.ts';
 import type { ConfigurationCommandContext } from '../../src/configuration/lifecycle/operations.ts';
@@ -146,18 +147,25 @@ import { commerceSearchManifest } from '../../vertical.manifest.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
 
 const draftRisks = new Map([
-  ['commerce.search.save-search-configuration-draft', 'routine'],
-  ['commerce.search.save-search-lexicon-draft', 'sensitive'],
-  ['commerce.search.save-search-merchandising-draft', 'sensitive'],
+  ['commerce.search.save-storefront-search-configuration-draft', 'routine'],
+  ['commerce.search.save-tenant-search-configuration-draft', 'routine'],
+  ['commerce.search.save-storefront-search-lexicon-draft', 'sensitive'],
+  ['commerce.search.save-tenant-search-lexicon-draft', 'sensitive'],
+  ['commerce.search.save-storefront-search-merchandising-draft', 'sensitive'],
+  ['commerce.search.save-tenant-search-merchandising-draft', 'sensitive'],
 ]);
 const actionKeys = [
   'commerce.search.activate-storefront-search-configuration',
   'commerce.search.activate-tenant-search-configuration',
   'commerce.search.request-search-projection-work',
-  'commerce.search.save-search-configuration-draft',
-  'commerce.search.save-search-lexicon-draft',
-  'commerce.search.save-search-merchandising-draft',
-  'commerce.search.validate-search-configuration',
+  'commerce.search.save-storefront-search-configuration-draft',
+  'commerce.search.save-tenant-search-configuration-draft',
+  'commerce.search.save-storefront-search-lexicon-draft',
+  'commerce.search.save-tenant-search-lexicon-draft',
+  'commerce.search.save-storefront-search-merchandising-draft',
+  'commerce.search.save-tenant-search-merchandising-draft',
+  'commerce.search.validate-storefront-search-configuration',
+  'commerce.search.validate-tenant-search-configuration',
 ];
 
 const storefrontApiKeys = ['storefront-product-search', 'storefront-search', 'storefront-search-suggestions'];
@@ -256,7 +264,14 @@ describe('native Commerce Search consumer module', () => {
         'commerce.search.activate-tenant-search-configuration',
         ['commerce.search.tenant-search-configuration.activate', 'critical'],
       ],
-      ['commerce.search.validate-search-configuration', ['commerce.search.search-configuration.validate', 'routine']],
+      [
+        'commerce.search.validate-storefront-search-configuration',
+        ['commerce.search.storefront-search-configuration.validate', 'routine'],
+      ],
+      [
+        'commerce.search.validate-tenant-search-configuration',
+        ['commerce.search.tenant-search-configuration.validate', 'routine'],
+      ],
     ]);
     expect(
       getVerticalRuntimeActions(commerceSearchRegistration)
@@ -284,9 +299,12 @@ describe('native Commerce Search consumer module', () => {
       'activateTenantSearchConfigurationAction',
       'guestPreview',
       'requestSearchProjectionWorkAction',
-      'saveSearchConfigurationDraftAction',
-      'saveSearchLexiconDraftAction',
-      'saveSearchMerchandisingDraftAction',
+      'saveStorefrontSearchConfigurationDraftAction',
+      'saveTenantSearchConfigurationDraftAction',
+      'saveStorefrontSearchLexiconDraftAction',
+      'saveTenantSearchLexiconDraftAction',
+      'saveStorefrontSearchMerchandisingDraftAction',
+      'saveTenantSearchMerchandisingDraftAction',
       'searchConfigurationActivationStatus',
       'searchConfigurationCapabilities',
       'searchConfigurationCurrent',
@@ -297,7 +315,8 @@ describe('native Commerce Search consumer module', () => {
       'storefrontProductSearch',
       'storefrontSearch',
       'storefrontSearchSuggestions',
-      'validateSearchConfigurationAction',
+      'validateStorefrontSearchConfigurationAction',
+      'validateTenantSearchConfigurationAction',
     ]);
     expect(Object.keys(commerceSearchApi.groups.foundation.endpoints)).toEqual(['readiness']);
     const readKeys = [
@@ -377,7 +396,7 @@ describe('native Commerce Search consumer module', () => {
       modes: ['run'],
       placement: { group: 'staff-preview-authorize', level: 'basic' },
       risk: 'sensitive',
-      selectors: [],
+      selectors: ['all'],
     });
     expect(descriptor.accessActor).toBeUndefined();
     expect(Object.hasOwn(descriptor, 'accessWorkload')).toBe(false);
@@ -763,12 +782,22 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
 
 const storefrontAction = activateStorefrontSearchConfigurationAction;
 const tenantAction = activateTenantSearchConfigurationAction;
-const validateAction = validateSearchConfigurationAction;
+const validateStorefrontAction = validateStorefrontSearchConfigurationAction;
+const validateTenantAction = validateTenantSearchConfigurationAction;
 const operation = (validationId: string) => ({ kind: 'ACTIVATE' as const, revisionId, validationId });
-const validatePayload = (
-  expectedGeneration: number,
-  target: Schema.Codec.Encoded<typeof validateAction.descriptor.payloadSchema>['target'],
-) => Schema.decodeUnknownSync(validateAction.descriptor.payloadSchema)({ expectedGeneration, revisionId, target });
+type StorefrontTarget = Schema.Codec.Encoded<typeof validateStorefrontAction.descriptor.payloadSchema>['target'];
+const validateStorefrontPayload = (expectedGeneration: number, target: StorefrontTarget) =>
+  Schema.decodeUnknownSync(validateStorefrontAction.descriptor.payloadSchema)({
+    expectedGeneration,
+    revisionId,
+    target,
+  });
+const validateTenantPayload = (expectedGeneration: number) =>
+  Schema.decodeUnknownSync(validateTenantAction.descriptor.payloadSchema)({
+    expectedGeneration,
+    revisionId,
+    target: tenantTarget,
+  });
 
 it.effect('activates only the authorized lane scopes and replays without current facts', () =>
   Effect.gen(function* verifyBindings() {
@@ -778,8 +807,8 @@ it.effect('activates only the authorized lane scopes and replays without current
     const validateAllId = identifier(2);
     const tenantActivationId = identifier(3);
     const target = { kind: 'STOREFRONT', storefrontAppId } as const;
-    const scoped = yield* getActionHandler(validateAction)(
-      validatePayload(0, target),
+    const scoped = yield* getActionHandler(validateStorefrontAction)(
+      validateStorefrontPayload(0, target),
       harness.context(validateId),
     ).pipe(Effect.provide(harness.registry));
     expect(scoped).toMatchObject({ outcome: 'READY', validationId: validateId });
@@ -791,8 +820,8 @@ it.effect('activates only the authorized lane scopes and replays without current
     const activated = yield* runStorefront;
     expect(activated).toEqual({ activationId: storefrontId, generation: 1, revisionId });
     expect(harness.calls).toEqual([storefrontAppId]);
-    const all = yield* getActionHandler(validateAction)(
-      validatePayload(1, tenantTarget),
+    const all = yield* getActionHandler(validateTenantAction)(
+      validateTenantPayload(1),
       harness.context(validateAllId),
     ).pipe(Effect.provide(harness.registry));
     expect(all).toMatchObject({ outcome: 'READY', validationId: validateAllId });
@@ -819,8 +848,8 @@ it.effect('activates only the authorized lane scopes and replays without current
 it.effect('distinguishes missing non-target scope facts from missing Catalog attestation', () =>
   Effect.gen(function* verifyUnavailableEvidence() {
     const harness = yield* bindingsHarness();
-    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
-    const validate = (id: string) => getActionHandler(validateAction)(payload, harness.context(id));
+    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const validate = (id: string) => getActionHandler(validateStorefrontAction)(payload, harness.context(id));
     const blocked = yield* validate(identifier(4)).pipe(Effect.provide(harness.registryWithoutCatalog));
     expect(blocked).toMatchObject({
       outcome: 'BLOCKED',
@@ -853,9 +882,9 @@ it.effect('distinguishes missing non-target scope facts from missing Catalog att
 it.effect('rejects malformed persisted layout on a non-target slice before recording validation', () =>
   Effect.gen(function* verifyInvalidLayout() {
     const harness = yield* bindingsHarness();
-    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
     const validate = (id: string) =>
-      getActionHandler(validateAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
+      getActionHandler(validateStorefrontAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
     yield* validate(identifier(4));
     const before = harness.validation();
     const lanes = harness.lanes();
@@ -881,7 +910,8 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
     access: 'allowed',
     ownerRegistration: commerceSearchRegistration,
     services: [
-      bindActionTestServices(validateAction, services),
+      bindActionTestServices(validateStorefrontAction, services),
+      bindActionTestServices(validateTenantAction, services),
       bindActionTestServices(storefrontAction, services),
       bindActionTestServices(tenantAction, services),
     ],
@@ -1004,20 +1034,21 @@ it.live('says once from the assembled host that no storefront address lookup is 
       Logger.layer([Logger.make(({ message }) => warnings.push(message))]),
     );
     const candidate = { expectedGeneration: 0, revisionId, target: { kind: 'STOREFRONT', storefrontAppId } } as const;
-    yield* send('validate-search-configuration', 11, candidate);
-    yield* send('validate-search-configuration', 12, candidate);
+    yield* send('validate-storefront-search-configuration', 11, candidate);
+    yield* send('validate-storefront-search-configuration', 12, candidate);
     expect(warnings.flat().filter((message) => message === STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED)).toHaveLength(1);
   }),
 );
 
 it.live('supplies assessment evidence on the assembled HTTP router for all configuration commands', () =>
   Effect.gen(function* verifyConfigurationHttp() {
-    const validateSlug = 'validate-search-configuration';
+    const validateSlug = 'validate-storefront-search-configuration';
+    const validateTenantSlug = 'validate-tenant-search-configuration';
     const target = { kind: 'STOREFRONT', storefrontAppId } as const;
     const candidate = { expectedGeneration: 0, revisionId, target };
     const production = yield* bindingsHarness();
     const sendProduction = yield* mountConfigurationHttp(production, false);
-    const decodeValidation = Schema.decodeUnknownEffect(validateAction.descriptor.resultSchema);
+    const decodeValidation = Schema.decodeUnknownEffect(validateStorefrontAction.descriptor.resultSchema);
     // The shipped capability registry validates the shipped defaults, listing prices included (I1, #1696).
     const shipped = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
     expect(shipped.outcome).toBe('READY');
@@ -1038,7 +1069,7 @@ it.live('supplies assessment evidence on the assembled HTTP router for all confi
     expect(storefront).toMatchObject({ generation: 1, revisionId });
     expect(attested.lanes()).toEqual([identifier(2), null]);
     const all = yield* decodeValidation(
-      yield* send(validateSlug, 14, {
+      yield* send(validateTenantSlug, 14, {
         expectedGeneration: 1,
         revisionId,
         target: tenantTarget,
@@ -2011,19 +2042,11 @@ describe('storefront reads on the discovery pipeline', () => {
       );
       // The converted Unit adds no bucket and no second range: each length is listed once, in its own Unit.
       expect(JSON.stringify(groups)).not.toContain(millimetreUnit.resourceId);
-      const key = { definitionRef: lengthAxis, kind: 'attribute' };
-      expect(lengthGroups).toEqual([
-        {
-          key,
-          kind: 'values',
-          values: [{ count: 1, value: { amount: '20', kind: 'measurement', unitRef: lengthUnit } }],
-        },
-        { key, kind: 'range', max: '20', min: '20', unitRef: lengthUnit },
-      ]);
       const inCentimetres = yield* pipeline.provide(
         runStorefrontProductSearch(
           {
             ...tableQuery,
+            facets: 'include',
             filters: {
               attributes: [{ definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } }],
             },
@@ -2032,6 +2055,73 @@ describe('storefront reads on the discovery pipeline', () => {
         ),
       );
       expect(inCentimetres.result).toMatchObject({ products: { total: { value: 1 } } });
+      const centimetreGroups =
+        inCentimetres.result.state === 'results' && inCentimetres.result.facets?.state === 'ready'
+          ? inCentimetres.result.facets.groups
+          : [];
+      const lengthKey = { definitionRef: lengthAxis, kind: 'attribute' };
+      // The stored-Unit range count lifts the range asked in the equivalent Unit: both answers match.
+      expect(lengthGroups).toEqual([
+        {
+          key: lengthKey,
+          kind: 'values',
+          values: [{ count: 1, value: { amount: '20', kind: 'measurement', unitRef: lengthUnit } }],
+        },
+        { key: lengthKey, kind: 'range', max: '30', min: '10', unitRef: lengthUnit },
+      ]);
+      expect(lengthGroups).toEqual(
+        centimetreGroups.filter(
+          ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === lengthAxis.resourceId,
+        ),
+      );
+    }),
+  );
+
+  it.effect('refuses two range selections for one definition as an invalid request', () =>
+    Effect.gen(function* duplicateRange() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: 'all' });
+      const failure = yield* Effect.flip(
+        pipeline.provide(
+          runStorefrontProductSearch(
+            {
+              ...tableQuery,
+              filters: {
+                attributes: [
+                  { definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } },
+                  { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: millimetreUnit } },
+                ],
+              },
+            },
+            pipeline.context,
+          ),
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadInputValidationError);
+    }),
+  );
+
+  it.effect('refuses a second range on one definition in an unindexed Unit before any data lookup', () =>
+    Effect.gen(function* duplicateRangeUnindexedUnit() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true });
+      const unindexedUnit = catalogRef('unit', '9');
+      const failure = yield* Effect.flip(
+        pipeline.provide(
+          runStorefrontProductSearch(
+            {
+              ...tableQuery,
+              filters: {
+                attributes: [
+                  { definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } },
+                  { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: unindexedUnit } },
+                ],
+              },
+            },
+            pipeline.context,
+          ),
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadInputValidationError);
+      expect(failure).not.toBeInstanceOf(ReadHandlerUnavailable);
     }),
   );
 

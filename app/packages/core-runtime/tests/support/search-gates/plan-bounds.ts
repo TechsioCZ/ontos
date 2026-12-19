@@ -52,7 +52,7 @@ const SearchPlanNodeSchema: Schema.Codec<SearchPlanNode> = Schema.Struct({
   'Node Type': Schema.String,
   'Original Hash Batches': count,
   'Parent Relationship': Schema.optionalKey(Schema.String),
-  Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => SearchPlanNodeSchema))),
+  Plans: Schema.suspend(() => SearchPlanNodeSchema).pipe(Schema.Array, Schema.optionalKey),
   'Relation Name': Schema.optionalKey(Schema.String),
   'Rows Removed by Filter': count,
   'Rows Removed by Index Recheck': count,

@@ -26,7 +26,7 @@ export type AudienceBoundOperationPrincipalVerifier<Requirements> = (
 ) => Effect.Effect<TrustedPrincipalContext, OperationPrincipalVerificationError, Requirements>;
 
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer')),
+  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'Bearer'), Effect.succeed),
 );
 
 /**

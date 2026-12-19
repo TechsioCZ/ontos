@@ -15,7 +15,7 @@
     "@app/core-runtime": "workspace:*",
     "@app/party-registry-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.1.4"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.6"

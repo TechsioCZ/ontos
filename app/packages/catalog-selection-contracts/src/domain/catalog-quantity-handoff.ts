@@ -132,7 +132,7 @@ export const matchesExactPurchaseIncrement = (
     Option.isSome(amount) &&
     Option.isSome(step) &&
     (divisible || BigDecimal.isInteger(amount.value)) &&
-    Option.exists(BigDecimal.remainder(amount.value, step.value), BigDecimal.isZero)
+    amount.value.pipe(BigDecimal.remainder(step.value), Option.exists(BigDecimal.isZero))
   );
 };
 
@@ -151,6 +151,6 @@ export const matchesConvertedAmount = (
       Option.exists(positiveDecimal(revision.lower.count), (lower) => lower.scale === 0)) &&
     Option.isSome(perPackage) &&
     Option.isSome(total) &&
-    BigDecimal.equals(BigDecimal.multiply(count.value, perPackage.value), total.value)
+    count.value.pipe(BigDecimal.multiply(perPackage.value), BigDecimal.equals(total.value))
   );
 };

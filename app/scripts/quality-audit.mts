@@ -559,16 +559,8 @@ const collectSourceFiles = Effect.fn('qualityAudit.collectSourceFiles')(function
       'Choose an output directory outside configured source roots, such as .codex/reports/quality-audit',
     );
   }
-  const groups = yield* Effect.forEach(
-    scope.patterns,
-    (pattern) =>
-      fs.glob(pattern, {
-        exclude: scope.exclude,
-        root,
-      }),
-    { concurrency: 'unbounded' },
-  );
-  const files = EffectArray.sort([...new Set(groups.flat())], Order.String);
+  const selection = [...scope.patterns, ...scope.exclude.map((pattern) => `!${pattern}`)];
+  const files = EffectArray.sort(yield* fs.glob(selection, { root }), Order.String);
   yield* nonempty(files.length, 'Source inventory');
   return files;
 });
@@ -713,8 +705,7 @@ const reconcileCoverage = Effect.fn('qualityAudit.reconcileCoverage')(function* 
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const canonicalRoot = yield* fs.realPath(root);
-  const expectedManifests = yield* fs.glob('{apps,verticals,packages,vendor}/*/package.json', {
-    exclude: ['**/node_modules/**'],
+  const expectedManifests = yield* fs.glob(['{apps,verticals,packages,vendor}/*/package.json', '!**/node_modules/**'], {
     root,
   });
   const expectedWorkspaces = ['.', ...expectedManifests.map((file) => path.dirname(file))];

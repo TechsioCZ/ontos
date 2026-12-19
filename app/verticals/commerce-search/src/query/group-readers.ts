@@ -36,7 +36,8 @@ import {
 import { groupRegistration } from '../projection/groups/units.ts';
 import type { DiscoveryGroupKind } from '../projection/groups/units.ts';
 import type { LexicalPlan } from './lexical-plan.ts';
-import { unavailableCoreQuery } from './order.ts';
+import { noteGuestRefusal } from './guest-timing.ts';
+import { refuseCoreQuery, unavailableCoreQuery } from './order.ts';
 import type { QueryUnavailable } from './outcome.ts';
 import type { DiscoveryGroupPointer, DiscoveryGroupPointers, DiscoveryGuest } from './slice-directory.ts';
 
@@ -78,7 +79,7 @@ export const planGroupPages = Effect.fn('CommerceSearch.planGroupPages')(functio
   const { ask, binding, groupUnits, guest, lexicalPlan, options } = input;
   const missing = groupAskOrder.find((group) => ask[group] !== undefined && groupUnits?.[group] === undefined);
   if (missing !== undefined) {
-    return yield* unavailableCoreQuery();
+    return yield* refuseCoreQuery('GroupReaderMissing');
   }
   const asked = groupAskOrder.flatMap((group) => {
     const limit = ask[group];
@@ -470,6 +471,8 @@ export interface GroupRelease {
   readonly released: () => Option.Option<ReleasedGroups>;
 }
 
+const noteReadFailure = () => noteGuestRefusal('GroupReadFailed');
+
 export const groupRelease = (
   presented: PresentedGroups,
   guest: Pick<DiscoveryGuest, 'languageTag' | 'tenantId'>,
@@ -484,7 +487,9 @@ export const groupRelease = (
         : Effect.gen(function* readGroupRelease() {
             const verdict = yield* Effect.option(
               Effect.gen(function* observeGroupHits() {
-                const observed = yield* groupHits.observe(groupHitQuestion(presented, guest.languageTag));
+                const observed = yield* groupHits
+                  .observe(groupHitQuestion(presented, guest.languageTag))
+                  .pipe(Effect.tapError(noteReadFailure));
                 const now = yield* DateTime.now;
                 return releaseGroupHits(presented, observed, {
                   languageTag: guest.languageTag,

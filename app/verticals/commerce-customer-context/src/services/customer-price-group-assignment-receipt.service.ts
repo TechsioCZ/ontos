@@ -77,7 +77,7 @@ export const fingerprintAssignmentCommand = Effect.fn('CustomerPriceGroupAssignm
     const intentVersion =
       payload.processingKind === undefined ? earlierVersion : 'commerce.customer-context.assignment-intent.v3';
     const encoded = yield* Schema.encodeEffect(
-      Schema.fromJsonString(Schema.Array(Schema.Union([Schema.String, Schema.Number, Schema.Null]))),
+      Schema.Union([Schema.String, Schema.Number, Schema.Null]).pipe(Schema.Array, Schema.fromJsonString),
     )([
       intentVersion,
       command._tag,

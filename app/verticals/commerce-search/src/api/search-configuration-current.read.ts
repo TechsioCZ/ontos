@@ -14,6 +14,7 @@ import {
 } from '../../shared/apis/search-configuration-current.ts';
 
 import type { SearchConfigurationCurrentRequest } from '../../shared/apis/search-configuration-current.ts';
+import { storefrontAccessTarget } from '../configuration/storefront-access.ts';
 import { makeConfigurationReads } from '../configuration/lifecycle/reads.ts';
 import type { ConfigurationReads } from '../configuration/lifecycle/reads.ts';
 
@@ -33,9 +34,10 @@ export const searchConfigurationCurrentRead = defineRead(
       modes: ['run'],
       placement: { group: 'search-configuration', level: 'basic' },
       risk: 'routine',
-      selectors: [],
+      selectors: ['all'],
     },
     accessKind: 'detail',
+    accessTarget: (input) => storefrontAccessTarget(input.target.storefrontAppId),
     domainErrorSchema: ReadInputValidationError,
     entrypoint: searchConfigurationCurrentEntrypoint,
     evidencePolicy: {

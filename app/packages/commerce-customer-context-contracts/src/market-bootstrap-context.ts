@@ -61,7 +61,7 @@ export type MarketBootstrapMarket = typeof MarketBootstrapMarketSchema.Type;
 
 const eligibleMarketResponse = Schema.Union([
   Schema.Struct({
-    markets: Schema.optionalKey(Schema.Array(MarketBootstrapMarketSchema)),
+    markets: MarketBootstrapMarketSchema.pipe(Schema.Array, Schema.optionalKey),
     outcome: Schema.Literal('ELIGIBLE_MARKET_TUPLES'),
     tuples: Schema.Array(MarketBootstrapTupleSchema),
   }),

@@ -272,7 +272,7 @@ it.live(
         const now = yield* DateTime.now;
         const testServices = yield* Layer.build(TestClock.layer());
         const operationClock = Context.make(Clock.Clock, Context.get(testServices, Clock.Clock));
-        yield* TestClock.setTime(DateTime.toEpochMillis(now)).pipe(Effect.provideContext(operationClock));
+        yield* now.pipe(DateTime.toEpochMillis, TestClock.setTime, Effect.provideContext(operationClock));
         const issuedAt = DateTime.toEpochSeconds(now);
         const sign = (jti: string, identity = principal) =>
           Effect.promise(() =>
@@ -342,7 +342,7 @@ it.live(
           );
           return Promise.resolve(Response.json(response));
         };
-        const boundary = DateTime.formatIso(DateTime.addDuration(now, '1 hour'));
+        const boundary = now.pipe(DateTime.addDuration('1 hour'), DateTime.formatIso);
         const attempts = yield* Effect.forEach(['A', 'B'], (occurrenceId) =>
           unitPriceCalculationAttempt({ occurrenceId, priceAmount: '100', quantity: '1', tiers: [] }),
         );

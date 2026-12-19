@@ -55,7 +55,7 @@ export type SymmyRegionsProjectionConfiguration = typeof SymmyRegionsProjectionC
 export class SymmyRegionsProjectionError extends Schema.TaggedError<SymmyRegionsProjectionError>()(
   'SymmyRegionsProjectionError',
   {
-    cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
+    cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey),
     reason: Schema.Literals([
       'configuration_invalid',
       'source_scope_mismatch',

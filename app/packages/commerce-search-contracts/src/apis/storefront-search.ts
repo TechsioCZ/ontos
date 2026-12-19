@@ -17,7 +17,12 @@ export const StorefrontSearchRequestSchema = Schema.Struct({
   ...StorefrontFullSearchRequestSchema.fields,
   b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
   retail: Schema.optionalKey(StorefrontRetailSelectionSchema),
-}).check(oneSignedInAudience);
+}).check(
+  oneSignedInAudience,
+  Schema.makeFilter(
+    ({ b2b, stock }) => stock === undefined || b2b === undefined || 'Stock is answered for B2C storefronts only',
+  ),
+);
 export type StorefrontSearchRequest = typeof StorefrontSearchRequestSchema.Type;
 export const StorefrontSearchResponseSchema = StorefrontFullSearchResponseSchema;
 

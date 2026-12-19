@@ -35,7 +35,7 @@ export const ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema = ma
       'SOURCE_AUTHORITY_DENIED',
       'SOURCE_SCOPE_MISMATCH',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ApplyCustomerGroupMembershipSourceActionNotFoundProblemSchema = makeProblemDetailsSchema(

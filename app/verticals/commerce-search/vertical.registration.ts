@@ -31,9 +31,12 @@ import { activateStorefrontSearchConfigurationAction } from './src/actions/activ
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
 import { requestSearchProjectionWorkAction } from './src/actions/request-search-projection-work.action.ts';
 import { runSearchProjectionWorkWorker } from './src/workers/run-search-projection-work.worker.ts';
-import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
-import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
-import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
+import { saveStorefrontSearchConfigurationDraftAction } from './src/actions/save-storefront-search-configuration-draft.action.ts';
+import { saveStorefrontSearchLexiconDraftAction } from './src/actions/save-storefront-search-lexicon-draft.action.ts';
+import { saveTenantSearchConfigurationDraftAction } from './src/actions/save-tenant-search-configuration-draft.action.ts';
+import { saveTenantSearchLexiconDraftAction } from './src/actions/save-tenant-search-lexicon-draft.action.ts';
+import { saveStorefrontSearchMerchandisingDraftAction } from './src/actions/save-storefront-search-merchandising-draft.action.ts';
+import { saveTenantSearchMerchandisingDraftAction } from './src/actions/save-tenant-search-merchandising-draft.action.ts';
 import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
 import { searchConfigurationCapabilitiesRead } from './src/api/search-configuration-capabilities.read.ts';
@@ -45,7 +48,8 @@ import { staffPreviewAuthorizeRead } from './src/api/staff-preview-authorize.rea
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
-import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
+import { validateStorefrontSearchConfigurationAction } from './src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from './src/actions/validate-tenant-search-configuration.action.ts';
 // </generated-module-registration-imports>
 
 export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
@@ -54,10 +58,14 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     activateStorefrontSearchConfigurationAction,
     activateTenantSearchConfigurationAction,
     requestSearchProjectionWorkAction,
-    saveSearchConfigurationDraftAction,
-    saveSearchLexiconDraftAction,
-    saveSearchMerchandisingDraftAction,
-    validateSearchConfigurationAction,
+    saveStorefrontSearchConfigurationDraftAction,
+    saveTenantSearchConfigurationDraftAction,
+    saveStorefrontSearchLexiconDraftAction,
+    saveTenantSearchLexiconDraftAction,
+    saveStorefrontSearchMerchandisingDraftAction,
+    saveTenantSearchMerchandisingDraftAction,
+    validateStorefrontSearchConfigurationAction,
+    validateTenantSearchConfigurationAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {

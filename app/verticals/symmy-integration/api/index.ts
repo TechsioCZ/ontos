@@ -274,8 +274,9 @@ const customerIntakeActionRuntime = Layer.effect(
     const runPrepared: ActionRuntimeService['runAction'] = (input) =>
       Effect.scoped(
         Effect.gen(function* preparedRun() {
-          const state = yield* Ref.make<Result.Result<SymmyCustomerIntakePreparation, SymmyJobStoreError>>(
-            Result.fail(intakeUnavailable()),
+          const state = yield* intakeUnavailable().pipe(
+            Result.fail,
+            Ref.make<Result.Result<SymmyCustomerIntakePreparation, SymmyJobStoreError>>,
           );
           const preflight = yield* customerIntakePreflight(state).pipe(Effect.provideContext(preparationDependencies));
           const context = yield* Layer.build(

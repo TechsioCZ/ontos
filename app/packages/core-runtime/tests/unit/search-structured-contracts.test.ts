@@ -753,9 +753,16 @@ it('a page request is browse, text or code, and relevance needs text or codes', 
       },
     },
     { ...browse, lexical: { ...lexical, query: 'x'.repeat(201) }, order: relevance },
-    // One filter and one count request per facet, per (facet, unit) and per metric.
+    // One filter per facet and per metric; one count request per facet, per (facet, unit) and per metric.
     { ...browse, filters: [browse.filters[0], browse.filters[0]] },
     { ...browse, counts: [browse.counts[0], browse.counts[0]] },
+    {
+      ...browse,
+      filters: [
+        { facet: 'length', kind: 'range', max: { inclusive: false, value: '70' }, unit: 'cm' },
+        { facet: 'length', kind: 'range', max: { inclusive: false, value: '30' }, unit: 'in' },
+      ],
+    },
     { ...browse, filters: [{ facet: 'color', kind: 'terms', values: [] }] },
     { ...browse, filters: [{ facet: 'length', kind: 'range', min: { inclusive: true, value: '6e1' }, unit: 'cm' }] },
     { ...browse, counts: [{ facet: 'color', kind: 'terms', limit: 501 }] },
@@ -783,14 +790,14 @@ it('a page request is browse, text or code, and relevance needs text or codes', 
       }),
     ),
   ).toBe(true);
-  // The same facet in two units is two independent ranges.
+  // A count reads one stored unit, so two counts on one facet in different units are independent.
   expect(
     Result.isSuccess(
       decodeRequest({
         ...browse,
-        filters: [
-          { facet: 'length', kind: 'range', max: { inclusive: false, value: '70' }, unit: 'cm' },
-          { facet: 'length', kind: 'range', max: { inclusive: false, value: '30' }, unit: 'in' },
+        counts: [
+          { buckets: ['60', '70'], facet: 'length', kind: 'range', unit: 'cm' },
+          { facet: 'length', kind: 'range', unit: 'mm' },
         ],
       }),
     ),

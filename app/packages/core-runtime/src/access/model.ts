@@ -308,7 +308,7 @@ const catalogSchema = (entry: typeof CatalogSnapshotEntrySchema) =>
     entries: Schema.Array(entry),
     id: CatalogSnapshotIdSchema,
     publishedAt: Schema.Date,
-    retired: Schema.optionalKey(Schema.Array(CatalogRetirementSchema)),
+    retired: CatalogRetirementSchema.pipe(Schema.Array, Schema.optionalKey),
   }).check(
     Schema.makeFilter(
       (snapshot: { readonly entries: readonly CatalogSnapshotEntry[] }) =>

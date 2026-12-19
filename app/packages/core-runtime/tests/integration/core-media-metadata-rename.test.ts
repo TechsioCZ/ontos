@@ -211,7 +211,7 @@ const withoutNameAndStamp = ({ display_filename: _name, updated_at: _stamp, ...r
 const textOf = (value: AssetMetadataResponse | Error | undefined): string => JSON.stringify(value);
 
 const failureOf = <Failure>(exit: Exit.Exit<unknown, Failure>) =>
-  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
 const failureTagOf = <Failure>(exit: Exit.Exit<unknown, Failure>): string | undefined => {
   const failure = failureOf(exit);
   return Predicate.hasProperty(failure, '_tag') && Predicate.isString(failure._tag) ? failure._tag : undefined;

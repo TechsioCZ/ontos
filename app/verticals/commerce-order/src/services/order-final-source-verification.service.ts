@@ -393,7 +393,7 @@ export const OrderFinalSourceVerificationLive = Layer.effect(
       const encodedTaxCandidate = yield* Schema.encodeEffect(Schema.fromJsonString(OrderTaxCandidateSchema))(
         input.taxCandidate,
       ).pipe(Effect.mapError(unavailable));
-      const encodedIntent = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
+      const encodedIntent = yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
         trusted.tenantId,
         trusted.legalEntityId,
         trusted.buyerPrincipalId,

@@ -10,8 +10,8 @@ export { ProjectSchema as CreateProjectResultSchema } from '../domain/project.ts
 export const CreateProjectPayloadSchema = Schema.Struct({
   name: ProjectNameSchema,
   ownerPrincipalId: ProjectUuidSchema,
-  parentProjectId: Schema.optionalKey(Schema.OptionFromNullOr(ProjectUuidSchema)),
+  parentProjectId: ProjectUuidSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   prefix: ProjectPrefixInputSchema,
-  shortText: Schema.optionalKey(Schema.OptionFromNullOr(ProjectShortTextSchema)),
+  shortText: ProjectShortTextSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
 });
 export type CreateProjectPayload = typeof CreateProjectPayloadSchema.Type;

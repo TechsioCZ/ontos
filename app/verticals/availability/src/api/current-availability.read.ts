@@ -15,29 +15,19 @@ import { currentStockEvidenceForAvailabilityOperation } from '@app/inventory/api
 import { inventoryBackendConfigurationCurrentOperation } from '@app/inventory/api/inventory-backend-configuration-current';
 import { stockSharingEligibilityResolutionOperation } from '@app/inventory/api/stock-sharing-eligibility-resolution';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Context, Effect } from 'effect';
+import { Effect } from 'effect';
 
 import {
   CurrentAvailabilityRequestSchema,
   CurrentAvailabilityResponseSchema,
 } from '@app/availability-contracts/current-availability';
 import type { CurrentAvailabilityRequest } from '@app/availability-contracts/current-availability';
-import { AvailabilityConsumerOwner } from '../../shared/domain/availability-consumer-owner-port.ts';
-import { AvailabilityCurrentnessEvaluator } from '../../shared/domain/availability-currentness-evaluator-port.ts';
-import { AvailabilityCurrentnessEvidence } from '../../shared/domain/availability-currentness-evidence-port.ts';
-import { AvailabilityOwnerValidityVerifier } from '../../shared/domain/availability-currentness-owner-port.ts';
-import { AvailabilityCurrentnessPolicy } from '../../shared/domain/availability-currentness-policy-port.ts';
-import { availabilityAssortmentOwnerService, isAnswerable } from '../services/availability-assortment-owner.service.ts';
-import { availabilityCatalogOwnerService } from '../services/availability-catalog-owner.service.ts';
-import { availabilityCustomerConfigurationFor } from '../services/availability-customer-configuration.service.ts';
-import { availabilityConsumerOwnerService } from '../services/availability-consumer-owner.service.ts';
+import { availabilityOwnerPorts, availabilitySelectionOwnerPorts } from './availability-owner-ports.ts';
+import { isAnswerable } from '../services/availability-assortment-owner.service.ts';
 import { availabilityConsumerContractService } from '../services/availability-consumer-contract.service.ts';
-import { availabilityEvaluationService } from '../services/availability-evaluation.service.ts';
-import { availabilityPromisePolicyService } from '../services/availability-promise-policy.service.ts';
 import { availabilityPublicEvidenceOwners } from '../services/availability-public-evidence-owners.service.ts';
 import type { AvailabilitySelectionOwners } from '../services/availability-public-evidence-owners.service.ts';
 import { availabilityEvidenceUnverifiable } from '../services/availability-public-evidence.service.ts';
-import { availabilityPurchasingContextOwnerService } from '../services/availability-purchasing-context-owner.service.ts';
 
 const availabilityModuleKey = 'commerce.availability';
 const currentAvailabilityReadKey = 'commerce.availability.api.current-availability';
@@ -110,15 +100,8 @@ type CurrentAvailabilityServices = Readonly<Record<string, never>>;
  * stock meaning nor the storefront eligibility states one; it is asked only where the eligibility would be (ADR-0036).
  */
 const ownersFor = (
-  { selection }: CurrentAvailabilityRequest,
   context: ReadRunContext<CurrentAvailabilityServices, CurrentAvailabilityCalls, NoAccessQuestions>,
 ): AvailabilitySelectionOwners => {
-  if (selection.packageOption === undefined) {
-    return {
-      assortment: availabilityAssortmentOwnerService((request) => context.call('assortment', request)),
-      catalog: availabilityCatalogOwnerService((request) => context.call('selectionMeaning', request)),
-    };
-  }
   const { assortment, catalog } = availabilityPublicEvidenceOwners({
     assortment: (request) => context.call('publicPurchase', request),
     catalog: (request) => context.call('publicationSource', request),
@@ -145,29 +128,10 @@ export const runCurrentAvailability = Effect.fn('CurrentAvailabilityRead.run')(f
   input: CurrentAvailabilityRequest,
   context: ReadRunContext<CurrentAvailabilityServices, CurrentAvailabilityCalls, NoAccessQuestions>,
 ) {
-  const owner = availabilityConsumerOwnerService({
-    ...ownersFor(input, context),
-    customerConfigurationId: yield* availabilityCustomerConfigurationFor(context.scope),
-    inventory: {
-      backendConfiguration: (request) => context.call('backendConfiguration', request),
-      binding: (request) => context.call('binding', request),
-      positionSet: (request) => context.call('positionSet', request),
-      sharing: (request) => context.call('sharing', request),
-      stockEvidence: (request) => context.call('stockEvidence', request),
-    },
-    purchasingContext: availabilityPurchasingContextOwnerService(
-      (request) => context.call('purchasingContext', request),
-      context.scope,
-    ),
-    scope: context.scope,
-  });
-  // The owner and its currentness ports exist per execution: they close over this request's scope and calls.
-  const ports = Context.make(AvailabilityConsumerOwner, owner).pipe(
-    Context.add(AvailabilityCurrentnessEvidence, { readCurrent: owner.readCurrent }),
-    Context.add(AvailabilityOwnerValidityVerifier, { verify: owner.verify }),
-    Context.add(AvailabilityCurrentnessEvaluator, { evaluate: availabilityEvaluationService }),
-    Context.add(AvailabilityCurrentnessPolicy, availabilityPromisePolicyService),
-  );
+  const { ports } =
+    input.selection.packageOption === undefined
+      ? yield* availabilityOwnerPorts(context)
+      : yield* availabilitySelectionOwnerPorts(context, ownersFor(context));
   const result = yield* availabilityConsumerContractService(input, context.scope).pipe(Effect.provideContext(ports));
   return readAnswer(result, { resultCount: 1 });
 });

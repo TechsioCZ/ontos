@@ -25,7 +25,7 @@ export const DecisionReceiptSchema = Schema.Struct({
   catalogSnapshotId: CatalogSnapshotIdSchema,
   decisionIds: Schema.Array(AccessChangeDecisionIdSchema),
   /** An adoption's selected Roles, apart from the revisions its decisions name. */
-  selections: Schema.optionalKey(Schema.Array(DecisionSelectionSchema)),
+  selections: DecisionSelectionSchema.pipe(Schema.Array, Schema.optionalKey),
   skipped: Schema.Array(UndoSkipSchema),
 });
 export type DecisionReceipt = typeof DecisionReceiptSchema.Type;

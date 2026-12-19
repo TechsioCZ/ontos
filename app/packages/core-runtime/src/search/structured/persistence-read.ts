@@ -215,7 +215,7 @@ const PageRowSchema = Schema.Struct({
 const CountColumnsSchema = Schema.Record(Schema.String, Schema.Unknown);
 const TermsCountRowSchema = Schema.Array(Schema.Tuple([Schema.String, Schema.Number]));
 const RangeCountRowSchema = Schema.Struct({
-  buckets: Schema.OptionFromNullOr(Schema.Array(Schema.Number)),
+  buckets: Schema.Number.pipe(Schema.Array, Schema.OptionFromNullOr),
   max: Schema.OptionFromNullOr(Schema.String),
   min: Schema.OptionFromNullOr(Schema.String),
 });
@@ -242,7 +242,7 @@ const OccurrenceRowSchema = Schema.Struct({
 });
 const DetailsRowSchema = Schema.Struct({
   /** Present exactly when the request includes adjustments (`structuredPageDetailsStatement`). */
-  adjustments: Schema.optionalKey(Schema.Array(Schema.Number)),
+  adjustments: Schema.Number.pipe(Schema.Array, Schema.optionalKey),
   codeOccurrences: Schema.Boolean,
   codePrefix: Schema.Boolean,
   codes: Schema.Array(
@@ -362,10 +362,9 @@ const visibleSpansOf = (
   roles: readonly string[],
   visible: ReadonlySet<string>,
 ): readonly StructuredRoleSpan[] | undefined =>
-  Option.getOrUndefined(
-    Option.map(Option.fromNullishOr(structuredRoleSpansOf(triples, roles)), (spans) =>
-      spans.filter(({ role }) => visible.has(role)),
-    ),
+  Option.fromNullishOr(structuredRoleSpansOf(triples, roles)).pipe(
+    Option.map((spans) => spans.filter(({ role }) => visible.has(role))),
+    Option.getOrUndefined,
   );
 
 /** The vector restricted to the positions of one span; positionless lexemes belong to no span. */
@@ -653,8 +652,9 @@ const exactTitleHolds = (context: HitContext, row: HitRow, document: CoreSearchP
 
 /** The tier the order ranked the hit at, and the exact title the page statement left undecided. */
 const setTierOf = (context: HitContext, row: HitRow, document: CoreSearchProjectionHit, hit: MutableHit): void => {
-  const tier = Option.getOrUndefined(
-    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(context.compiled)[position]),
+  const tier = row.tierPosition.pipe(
+    Option.flatMapNullishOr((position) => structuredTierPriorities(context.compiled)[position]),
+    Option.getOrUndefined,
   );
   if (tier !== undefined) {
     hit.tier = tier;

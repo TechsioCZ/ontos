@@ -2,7 +2,7 @@ import type { StorefrontFullSearchRequestSchema } from '@app/commerce-search-con
 import { Effect } from 'effect';
 
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import type { DiscoveryGroupKind } from '../projection/groups/units.ts';
 import {
   readVerifiedDiscoveryPage,
@@ -13,7 +13,13 @@ import {
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
-import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
+import {
+  assembleProducts,
+  ensureGroupRelease,
+  pageStockRoster,
+  productQueryInput,
+  publicProductPage,
+} from './listing.ts';
 import type {
   BindingError,
   GroupQueryContext,
@@ -22,7 +28,8 @@ import type {
   GroupResponse,
   PagedProductOptions,
 } from './listing.ts';
-import { unavailableCoreQuery } from './order.ts';
+import { refuseCoreQuery } from './order.ts';
+import type { unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { decodeFullSearch } from './request.ts';
 
@@ -54,7 +61,34 @@ const fullGroup = Effect.fnUntraced(function* fullGroup(
     return 'read';
   }
   const setting = explicitSetting(binding, `fullSearch.${groupOption[group]}`);
-  return setting === undefined ? yield* unavailableCoreQuery() : { setting, state: 'disabled' };
+  return setting === undefined ? yield* refuseCoreQuery('GroupDisabledImplicitly') : { setting, state: 'disabled' };
+});
+
+const fullSearchGroups = Effect.fnUntraced(function* fullSearchGroups(
+  binding: DiscoveryQueryBinding,
+  pageSize: number,
+) {
+  // A group refused without its owner answers before the Product query, Categories first.
+  const [categoryState, contentState] = yield* Effect.all(
+    [fullGroup('CATEGORIES', binding), fullGroup('CONTENT', binding)],
+    { concurrency: 1 },
+  );
+  const registry = yield* CommerceSearchCapabilities;
+  const states = yield* registry.read;
+  if (categoryState === 'read' && !groupOwnerInstalled(states, 'CATEGORIES')) {
+    return yield* refuseCoreQuery('GroupReaderMissing');
+  }
+  if (contentState === 'read' && !groupOwnerInstalled(states, 'CONTENT')) {
+    return yield* refuseCoreQuery('GroupReaderMissing');
+  }
+  const ask: Partial<Record<DiscoveryGroupKind, number>> = {};
+  if (categoryState === 'read') {
+    ask.CATEGORIES = pageSize;
+  }
+  if (contentState === 'read') {
+    ask.CONTENT = pageSize;
+  }
+  return { ask, categoryState, contentState };
 });
 
 export const runFullSearch: <E, R>(
@@ -79,28 +113,9 @@ export const runFullSearch: <E, R>(
         return yield* mapDiscoveryOutcome(intent, binding);
       }
       if (!binding.configuration.options.fullSearch.products) {
-        return yield* unavailableCoreQuery();
+        return yield* refuseCoreQuery('ProductsDisabled');
       }
-      // A group refused without its owner answers before the Product query, Categories first.
-      const [categoryState, contentState] = yield* Effect.all(
-        [fullGroup('CATEGORIES', binding), fullGroup('CONTENT', binding)],
-        { concurrency: 1 },
-      );
-      const registry = yield* CommerceSearchCapabilities;
-      const states = yield* registry.read;
-      if (categoryState === 'read' && !groupOwnerInstalled(states, 'CATEGORIES')) {
-        return yield* unavailableCoreQuery();
-      }
-      if (contentState === 'read' && !groupOwnerInstalled(states, 'CONTENT')) {
-        return yield* unavailableCoreQuery();
-      }
-      const ask: Partial<Record<DiscoveryGroupKind, number>> = {};
-      if (categoryState === 'read') {
-        ask.CATEGORIES = intent.pageSize ?? 24;
-      }
-      if (contentState === 'read') {
-        ask.CONTENT = intent.pageSize ?? 24;
-      }
+      const { ask, categoryState, contentState } = yield* fullSearchGroups(binding, intent.pageSize ?? 24);
       const released = yield* runBoundDiscoveryQuery(
         ask.CATEGORIES === undefined && ask.CONTENT === undefined ? input : { ...input, groups: ask },
         binding,
@@ -121,6 +136,16 @@ export const runFullSearch: <E, R>(
         products: publicProductPage(released.page, hits),
       });
       yield* ensureGroupRelease(observation);
+      if (intent.stock === 'current' && response.state === 'results' && 'categories' in response) {
+        const stock = yield* pageStockRoster(
+          options.stockRoster,
+          binding.configuration.options,
+          observation.page.hits,
+          hits,
+          observation.identity.catalogBasis,
+        );
+        return { ...response, products: { ...response.products, stock } };
+      }
       return response;
     });
     if (context.retail !== undefined) {

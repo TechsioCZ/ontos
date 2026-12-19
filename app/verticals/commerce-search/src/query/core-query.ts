@@ -38,7 +38,7 @@ import { lexicalTokensFitCore } from './lexical-plan.ts';
 import type { LexicalPlan } from './lexical-plan.ts';
 import { rankAdjustments } from './merchandising.ts';
 import type { MerchandisingSelectorTerms } from './merchandising.ts';
-import { RELEVANCE, invalidCoreQuery, resolveDiscoveryOrder, unavailableCoreQuery } from './order.ts';
+import { RELEVANCE, invalidCoreQuery, refuseCoreQuery, resolveDiscoveryOrder, unavailableCoreQuery } from './order.ts';
 import type { DiscoveryMetricBindings } from './order.ts';
 import { QUERY_PARSE_OPTIONS } from './request.ts';
 import type { DiscoveryIntent, ListingIntent } from './request.ts';
@@ -292,7 +292,9 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
 ) {
   const enabled = (key: FacetSelectionKey) => facetEnabled(policy.options.facetSelections, key);
   if (terms.metricFilters.some(({ metric }) => metric === metrics.availability)) {
-    return yield* enabled({ kind: availabilityFacet }) ? unavailableCoreQuery() : invalidCoreQuery();
+    return yield* enabled({ kind: availabilityFacet })
+      ? refuseCoreQuery('AvailabilityFilterUnsupported')
+      : invalidCoreQuery();
   }
   // The public listing has no metric-range selection; owner evidence may not introduce one.
   if (terms.metricFilters.length > 0) {
@@ -315,12 +317,14 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
         return Effect.succeed(key !== undefined && enabled(selectionKey(key)) ? [count] : []);
       }
       if (count.metric === metrics.availability) {
-        return enabled({ kind: availabilityFacet }) ? Effect.fail(unavailableCoreQuery()) : Effect.succeed([]);
+        return enabled({ kind: availabilityFacet })
+          ? refuseCoreQuery('AvailabilityCountUnsupported')
+          : Effect.succeed([]);
       }
       if (count.metric === metrics.price) {
         return Effect.succeed(enabled({ kind: priceFacet }) ? [{ ...count, members }] : []);
       }
-      return Effect.fail(unavailableCoreQuery());
+      return refuseCoreQuery('MetricCountUnsupported');
     },
     { concurrency: 1 },
   );
@@ -344,7 +348,9 @@ const rankedMerchandising = Effect.fnUntraced(function* rankedMerchandising(
     if (query !== undefined) {
       rankInput.query = query;
     }
-    const ranked = yield* rankAdjustments(rankInput).pipe(Effect.mapError(unavailableCoreQuery));
+    const ranked = yield* rankAdjustments(rankInput).pipe(
+      Effect.catchTag('MerchandisingRejected', () => refuseCoreQuery('MerchandisingUnavailable')),
+    );
     if (ranked !== undefined) {
       return ranked;
     }
@@ -460,7 +466,7 @@ const queryOrder = Effect.fn('CommerceSearch.queryOrder')(function* queryOrder(
     resolvedOrder?.sort === RELEVANCE &&
     (yield* relevanceOrder(input, query)).adjustments.length > 0
   ) {
-    return yield* unavailableCoreQuery();
+    return yield* refuseCoreQuery('RelevanceBrowseAdjusted');
   }
   return resolvedOrder !== undefined && 'order' in resolvedOrder
     ? resolvedOrder.order

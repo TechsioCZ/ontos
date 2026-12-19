@@ -1,15 +1,24 @@
 import { Schema } from 'effect';
 
 import { MerchandisingRulesSchema } from '../configuration/merchandising.ts';
-import { ConfigurationTargetSchema } from '../configuration/policy.ts';
+import { StorefrontConfigurationTargetSchema, TenantConfigurationTargetSchema } from '../configuration/policy.ts';
 import { ConfigurationCounterSchema } from './save-search-configuration-draft.ts';
 
-export const SaveSearchMerchandisingDraftPayloadSchema = Schema.Struct({
+export const SaveTenantSearchMerchandisingDraftPayloadSchema = Schema.Struct({
   expectedDraftVersion: ConfigurationCounterSchema,
   rules: MerchandisingRulesSchema,
-  target: ConfigurationTargetSchema,
+  target: TenantConfigurationTargetSchema,
 });
 
-export type SaveSearchMerchandisingDraftPayload = typeof SaveSearchMerchandisingDraftPayloadSchema.Type;
+export type SaveTenantSearchMerchandisingDraftPayload = typeof SaveTenantSearchMerchandisingDraftPayloadSchema.Type;
+
+export const SaveStorefrontSearchMerchandisingDraftPayloadSchema = Schema.Struct({
+  expectedDraftVersion: ConfigurationCounterSchema,
+  rules: MerchandisingRulesSchema,
+  target: StorefrontConfigurationTargetSchema,
+});
+
+export type SaveStorefrontSearchMerchandisingDraftPayload =
+  typeof SaveStorefrontSearchMerchandisingDraftPayloadSchema.Type;
 
 export { SaveSearchConfigurationDraftResultSchema as SaveSearchMerchandisingDraftResultSchema } from './save-search-configuration-draft.ts';

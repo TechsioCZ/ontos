@@ -62,7 +62,7 @@ const ClientLimitsEntrySchema = Schema.Struct({
  * Every other client keeps the defaults. Absent means none; a stated unusable value is an error.
  */
 export const clientLimitEntries = Config.schema(
-  Schema.fromJsonString(Schema.Array(ClientLimitsEntrySchema)),
+  ClientLimitsEntrySchema.pipe(Schema.Array, Schema.fromJsonString),
   'ONTOS_STOREFRONT_CLIENT_LIMITS',
 ).pipe(Config.withDefault([]));
 
@@ -126,7 +126,7 @@ const withinRate =
         Ref.modify(buckets, (held) => {
           const key = keyOf(client);
           const { bucket, retryAfterSeconds } = takeFromBucket(
-            Option.getOrUndefined(HashMap.get(held, key)),
+            held.pipe(HashMap.get(key), Option.getOrUndefined),
             rate,
             now,
           );
@@ -146,12 +146,18 @@ const makeClientSlots = Effect.gen(function* clientSlots() {
   const buckets = yield* Ref.make(HashMap.empty<string, RateBucket>());
   const take = (key: string, limit: number) =>
     Ref.modify(inFlight, (held) => {
-      const count = Option.getOrElse(HashMap.get(held, key), () => 0);
+      const count = held.pipe(
+        HashMap.get(key),
+        Option.getOrElse(() => 0),
+      );
       return count < limit ? [true, HashMap.set(held, key, count + 1)] : [false, held];
     });
   const giveBack = (key: string) =>
     Ref.update(inFlight, (held) => {
-      const count = Option.getOrElse(HashMap.get(held, key), () => 0);
+      const count = held.pipe(
+        HashMap.get(key),
+        Option.getOrElse(() => 0),
+      );
       return count > 1 ? HashMap.set(held, key, count - 1) : HashMap.remove(held, key);
     });
   return {

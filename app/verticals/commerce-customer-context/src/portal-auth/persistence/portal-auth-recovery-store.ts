@@ -394,10 +394,11 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
       );
       const identifier = emailVerificationReservationIdentifier(emailDigest);
       const reservationId = yield* crypto.uuidV4();
-      const expiresAt = DateTime.toDate(
-        DateTime.add(DateTime.makeUnsafe(now), {
+      const expiresAt = DateTime.makeUnsafe(now).pipe(
+        DateTime.add({
           seconds: COMMERCE_PORTAL_AUTH_POLICY.emailVerification.expiresInSeconds,
         }),
+        DateTime.toDate,
       );
       return yield* database
         .transaction(
@@ -681,8 +682,9 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
      */
     const sweepExpiredResetLedgerRows = (now: Date) =>
       Effect.gen(function* sweepExpiredResetLedgerRowsEffect() {
-        const dispatchedBefore = DateTime.toDate(
-          DateTime.add(DateTime.makeUnsafe(now), { seconds: -RESET_LEDGER_DISPATCH_WINDOW_SECONDS }),
+        const dispatchedBefore = DateTime.makeUnsafe(now).pipe(
+          DateTime.add({ seconds: -RESET_LEDGER_DISPATCH_WINDOW_SECONDS }),
+          DateTime.toDate,
         );
         const stalePending = database
           .select({ tokenDigest: recoveryResetLedger.tokenDigest })
