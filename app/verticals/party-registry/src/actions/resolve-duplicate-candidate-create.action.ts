@@ -39,7 +39,7 @@ const domainEvents = {
     partyRef: PartyRefSchema,
   }),
 } as const;
-interface Services {
+export interface Services {
   readonly resolve: (
     payload: ResolveDuplicateCandidateCreatePayload,
     invocationId: string,
