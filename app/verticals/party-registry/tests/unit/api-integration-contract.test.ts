@@ -64,6 +64,7 @@ const apiNames = [
   'sourcePersonAdmission',
   'sourceProfileExport',
   'updateRetailCustomerProfileAction',
+  'viesLookup',
 ] as const;
 
 type Equal<Left, Right> =
