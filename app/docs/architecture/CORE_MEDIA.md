@@ -171,7 +171,7 @@ A byte `PUT` that was on its way when the request was accepted never seals: afte
 A recorded `succeeded` can still be wrong while content exists when:
 
 - the process dies between the provider's commit and the erasure, or before the confirm records;
-- the provider commits a write after the edge had given up on it (a timeout or a dropped client) and erased;
+- the provider commits a write after the edge had given up on it (a timeout or a dropped client), after the edge had erased or found no disposal yet;
 - the confirm that would lower the record is refused (a revoked permission) or fails: it is only logged (`core.media.upload.late-write-unrecorded`);
 - the late failure is recorded just before the route records its own `succeeded`: the latest write wins;
 - the edge can neither read the row again nor read the marker, so it erases nothing.
