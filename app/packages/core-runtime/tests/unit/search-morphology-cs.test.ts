@@ -4,14 +4,14 @@ import { Command } from 'effect/cli';
 import { expect, it } from 'effect-rstest';
 
 import {
+  CS_LEXICON_PAYLOAD_PART_LENGTH,
   CS_SEED_SOURCE,
   CS_SEED_SOURCE_DATE,
   CsMorphologyBuildFailed,
   buildCsMorphologyCommand,
   packCsLexicon,
   renderCsLexiconDataModule,
-  renderCsLexiconMetadataModule,
-  renderCsLexiconPack,
+  renderCsLexiconPackModules,
 } from '../../scripts/build-cs-morphology.mts';
 
 import { LexicalAnalyzerUnavailable } from '../../src/search/lexical/analyzer-unavailable.ts';
@@ -822,7 +822,6 @@ it.layer(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]))('Czech morphology
 
 const isBuildFailure = Schema.is(CsMorphologyBuildFailed);
 const runBuild = Command.runWith(buildCsMorphologyCommand, { renderErrors: false, version: '1.0.0' });
-const parseBuilderJson = Schema.decodeSync(Schema.fromJsonString(Schema.Json));
 const buildFailure = (argv: readonly string[]) =>
   runBuild(argv).pipe(
     Effect.flip,
@@ -905,18 +904,19 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
     }),
   );
 
-  suite.effect('packs a dropped-in lexicon into a data file and its metadata module', () =>
+  suite.effect('packs a dropped-in lexicon into generated pack modules', () =>
     Effect.gen(function* buildPackedDataDrop() {
       const fileSystem = yield* FileSystem.FileSystem;
       const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-morphology-' });
       const source = `${directory}/lexicon.tsv`;
       const notice = `${directory}/notice.txt`;
-      const out = `${directory}/cs-data-v2.json`;
+      const out = `${directory}/cs-data-v2.ts`;
       yield* fileSystem.writeFileString(
         source,
         `# synthetic, not a real dictionary\n${syntheticSource(syntheticRows)}\n`,
       );
       yield* fileSystem.writeFileString(notice, 'Line one\n\nLine three\n');
+      yield* fileSystem.writeFileString(`${directory}/cs-data-v2-part-7.ts`, 'stale');
       yield* runBuild([
         '--source',
         source,
@@ -927,6 +927,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
         '--without-seed',
         '--slot',
         '2',
+        '--packed',
         '--out',
         out,
         '--notice',
@@ -938,16 +939,67 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
         '',
         'Line three',
       ]);
-      const json = yield* fileSystem.readFileString(out);
-      expect(json).toBe(renderCsLexiconPack(pack));
-      expect(yield* fileSystem.readFileString(`${directory}/cs-data-v2-meta.ts`)).toBe(
-        renderCsLexiconMetadataModule(metadata, '2', 'cs-data-v2.json'),
+      const expected = renderCsLexiconPackModules(
+        { metadata, pack },
+        { partLength: CS_LEXICON_PAYLOAD_PART_LENGTH, slot: '2', stem: 'cs-data-v2' },
       );
-      const read = yield* unpackCsLexicon(parseBuilderJson(json), metadata);
+      expect(expected.map((module) => module.file)).toEqual([
+        'cs-data-v2-part-1.ts',
+        'cs-data-v2.ts',
+        'cs-data-v2-meta.ts',
+      ]);
+      for (const module of expected) {
+        expect(yield* fileSystem.readFileString(`${directory}/${module.file}`)).toBe(module.text);
+      }
+      expect(yield* fileSystem.exists(`${directory}/cs-data-v2-part-7.ts`)).toBe(false);
+      const read = yield* unpackCsLexicon(pack, metadata);
       expect(read.kind).toBe('loaded');
       if (read.kind === 'loaded') {
         expect(read.lexicon.identity.dictionaryVersion).toBe(data.dataVersion);
       }
+    }),
+  );
+
+  suite.effect('splits the payload across part modules that join back losslessly', () =>
+    Effect.gen(function* splitPayload() {
+      const data = yield* syntheticData();
+      const packed = packCsLexicon(data, (yield* loadCsLexicon(data)).coverage, []);
+      const modules = renderCsLexiconPackModules(packed, {
+        partLength: 64,
+        slot: '9',
+        stem: 'cs-data-v9',
+      });
+      const parts = modules.filter((module) => /^cs-data-v9-part-\d+\.ts$/u.test(module.file));
+      expect(parts.length).toBe(Math.ceil(packed.pack.payload.length / 64));
+      const shared = modules.find((module) => module.file === 'cs-data-v9.ts');
+      expect(shared).toBeDefined();
+      const joined = parts
+        .map((module) => [...module.text.matchAll(/'(?<payload>[A-Za-z0-9+/=]*)'/gu)].at(-1)?.groups?.['payload'] ?? '')
+        .join('');
+      expect(joined).toBe(packed.pack.payload);
+      for (let part = 1; part <= parts.length; part += 1) {
+        expect(shared?.text).toContain(
+          `import { CS_LEXICON_PACK_V9_PART_${part} } from './cs-data-v9-part-${part}.ts';`,
+        );
+      }
+    }),
+  );
+
+  suite.effect('refuses an output that is not a .ts module', () =>
+    Effect.gen(function* refuseJsonOutput() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-morphology-' });
+      expect(
+        yield* buildFailure([
+          '--source-date',
+          '2026-01-01',
+          '--coverage',
+          'seed',
+          '--packed',
+          '--out',
+          `${directory}/cs-data-v2.json`,
+        ]),
+      ).toBe('out must name a .ts module');
     }),
   );
 
