@@ -2,11 +2,12 @@ import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { MorphologyDictionary } from '../../src/search/lexical/contracts.ts';
+import { CS_LEXICON_DATA_V1 } from '../../src/search/lexical/morphology/cs-data-v1.ts';
 import { CS_LEXICON_DATA_V2 } from '../../src/search/lexical/morphology/cs-data-v2.ts';
 import {
   CS_LEXICON_DATA_VERSIONS,
   CzechMorphologyDictionaryLive,
-  loadCsMorphologyLexicons,
+  loadShippedCsMorphologyLexicons,
 } from '../../src/search/lexical/morphology/live.ts';
 import { normalizeLexicalText } from '../../src/search/lexical/text.ts';
 
@@ -41,11 +42,31 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology on the shipped diction
       if (readiness.kind === 'ready') {
         expect(readiness.identity.dictionaryVersion).toBe(CS_LEXICON_DATA_V2.dataVersion);
       }
-      const set = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
+      const set = yield* loadShippedCsMorphologyLexicons;
       expect(set.current.kind).toBe('loaded');
       if (set.current.kind === 'loaded') {
         expect(set.current.lexicon.coverage.kind).toBe('full');
       }
+    }),
+  );
+
+  suite.effect('loads each shipped data version once and still resolves the superseded version', () =>
+    Effect.gen(function* loadShippedOnce() {
+      const first = yield* loadShippedCsMorphologyLexicons;
+      const second = yield* loadShippedCsMorphologyLexicons;
+      expect(first.current.kind).toBe('loaded');
+      expect(second.current.kind).toBe('loaded');
+      if (first.current.kind === 'loaded' && second.current.kind === 'loaded') {
+        expect(first.current.lexicon).toBe(second.current.lexicon);
+        expect(first.current.lexicon.identity.dictionaryVersion).toBe(CS_LEXICON_DATA_V2.dataVersion);
+      }
+      expect(first.lexiconOf(CS_LEXICON_DATA_V1.dataVersion)?.identity.dictionaryVersion).toBe(
+        CS_LEXICON_DATA_V1.dataVersion,
+      );
+      expect(CS_LEXICON_DATA_VERSIONS.map((version) => version.dataVersion).slice(-2)).toEqual([
+        CS_LEXICON_DATA_V1.dataVersion,
+        CS_LEXICON_DATA_V2.dataVersion,
+      ]);
     }),
   );
 

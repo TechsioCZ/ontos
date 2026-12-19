@@ -1,9 +1,9 @@
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 
 import type { MorphologyLexicon } from '../../structured/model.ts';
 import { StructuredMorphologyLexicons } from '../../structured/model.ts';
 import { LexicalAnalyzerUnavailable } from '../analyzer-unavailable.ts';
-import { MorphologyDictionary, MorphologyIdentitySchema } from '../contracts.ts';
+import { MorphologyDictionary } from '../contracts.ts';
 import type { MorphologyDictionaryPort, MorphologyIdentity } from '../contracts.ts';
 import { CS_LEXICON_DATA_V1 } from './cs-data-v1.ts';
 import { CS_LEXICON_DATA_V2 } from './cs-data-v2.ts';
@@ -13,45 +13,29 @@ import {
   CS_MORPHOLOGY_DICTIONARY_ID,
   readCsLexicon,
 } from './cs-lexicon.ts';
-import type { CsLexicon, CsLexiconData } from './cs-lexicon.ts';
+import type { CsLexicon, CsLexiconData, CsLexiconRead, CsLexiconVersion } from './cs-lexicon.ts';
 
 /**
  * Every data version this build can load, oldest first; the last one is current. A superseded
  * version stays here until no active generation was built with it, so a dictionary upgrade does
  * not close reads while the new generation rebuilds.
  */
-export const CS_LEXICON_DATA_VERSIONS: readonly [CsLexiconData, ...CsLexiconData[]] = [
+export const CS_LEXICON_DATA_VERSIONS: readonly [CsLexiconVersion, ...CsLexiconVersion[]] = [
   CS_LEXICON_DATA_V1,
   CS_LEXICON_DATA_V2,
 ];
-
-/**
- * The identity of a data version this build ships, named from its module header without decoding
- * the lookup tables, so reporting a scope's analyzer never reads a dictionary. `undefined` for a
- * version this build does not ship.
- */
-export const shippedCsMorphologyIdentity = (dataVersion: string): MorphologyIdentity | undefined => {
-  const data = CS_LEXICON_DATA_VERSIONS.findLast((candidate) => candidate.dataVersion === dataVersion);
-  if (data === undefined) {
-    return undefined;
-  }
-  const identity = {
-    analyzerId: CS_MORPHOLOGY_ANALYZER_ID,
-    analyzerVersion: CS_MORPHOLOGY_ANALYZER_VERSION,
-    dictionaryId: CS_MORPHOLOGY_DICTIONARY_ID,
-    dictionaryVersion: data.dataVersion,
-  };
-  return Schema.is(MorphologyIdentitySchema)(identity) ? identity : undefined;
-};
 
 type LoadedCsLexicon =
   | { readonly kind: 'loaded'; readonly lexicon: CsLexicon }
   | { readonly kind: 'invalid'; readonly reason: string };
 
-const loadVersion = (data: CsLexiconData): LoadedCsLexicon => {
-  const read = readCsLexicon(data);
-  return read.kind === 'loaded' ? read : { kind: 'invalid', reason: `cs-lexicon-${read.code}` };
-};
+const toLoaded = (read: CsLexiconRead): LoadedCsLexicon =>
+  read.kind === 'loaded' ? read : { kind: 'invalid', reason: `cs-lexicon-${read.code}` };
+
+const dataVersionsOf = ([first, ...rest]: readonly [CsLexiconVersion, ...CsLexiconVersion[]]): readonly [
+  string,
+  ...string[],
+] => [first.dataVersion, ...rest.map(({ dataVersion }) => dataVersion)];
 
 /** The port over one loaded lexicon: a listed form reports its lexemes, any other form is unknown. */
 const attestedDictionary = (lexicon: CsLexicon): MorphologyDictionaryPort => ({
@@ -79,35 +63,64 @@ export interface CsMorphologyLexiconSet {
   readonly lexiconOf: (dataVersion: string) => CsLexicon | undefined;
 }
 
+const lexiconSet = (
+  dataVersions: readonly [string, ...string[]],
+  memo: Map<string, LoadedCsLexicon>,
+  load: (dataVersion: string) => LoadedCsLexicon,
+): CsMorphologyLexiconSet => {
+  const readVersion = (dataVersion: string): LoadedCsLexicon => {
+    const known = memo.get(dataVersion);
+    if (known !== undefined) {
+      return known;
+    }
+    const loaded = load(dataVersion);
+    memo.set(dataVersion, loaded);
+    return loaded;
+  };
+  return {
+    current: readVersion(dataVersions.at(-1) ?? dataVersions[0]),
+    initialized: () => [...memo.keys()],
+    lexiconOf: (dataVersion) => {
+      const loaded = dataVersions.includes(dataVersion) ? readVersion(dataVersion) : undefined;
+      return loaded?.kind === 'loaded' ? loaded.lexicon : undefined;
+    },
+  };
+};
+
 /**
  * Reads only the current version. A superseded version is read when a profile with its identity
  * is first resolved, so a version nobody uses costs nothing.
  */
 export const loadCsMorphologyLexicons = Effect.fn('CoreSearch.morphology.loadCsMorphologyLexicons')(
   function* loadCsMorphologyLexicons(versions: readonly [CsLexiconData, ...CsLexiconData[]]) {
-    const [first, ...rest] = versions;
-    const read = new Map<string, LoadedCsLexicon>();
-    const readVersion = (data: CsLexiconData): LoadedCsLexicon => {
-      const known = read.get(data.dataVersion);
-      if (known !== undefined) {
-        return known;
-      }
-      const loaded = loadVersion(data);
-      read.set(data.dataVersion, loaded);
-      return loaded;
-    };
-    const set: CsMorphologyLexiconSet = {
-      current: yield* Effect.sync(() => readVersion(rest.at(-1) ?? first)),
-      initialized: () => [...read.keys()],
-      lexiconOf: (dataVersion) => {
+    return yield* Effect.sync(() =>
+      lexiconSet(dataVersionsOf(versions), new Map(), (dataVersion) => {
         const data = versions.findLast((candidate) => candidate.dataVersion === dataVersion);
-        const loaded = data === undefined ? undefined : readVersion(data);
-        return loaded?.kind === 'loaded' ? loaded.lexicon : undefined;
-      },
-    };
-    return set;
+        return data === undefined ? { kind: 'invalid', reason: 'cs-lexicon-data' } : toLoaded(readCsLexicon(data));
+      }),
+    );
   },
 );
+
+const shippedReaders: ReadonlyMap<string, () => CsLexiconRead> = new Map([
+  [CS_LEXICON_DATA_V1.dataVersion, () => readCsLexicon(CS_LEXICON_DATA_V1)],
+  [CS_LEXICON_DATA_V2.dataVersion, () => readCsLexicon(CS_LEXICON_DATA_V2)],
+]);
+
+/**
+ * Shipped data cannot change while the process runs, so each version is decoded and validated at
+ * most once per process, and nothing request-specific is kept. A data version without a reader
+ * loads as `{ kind: 'invalid', reason: 'cs-lexicon-data' }`.
+ */
+const shippedLoads = new Map<string, LoadedCsLexicon>();
+const shippedDataVersions = dataVersionsOf(CS_LEXICON_DATA_VERSIONS);
+
+export const loadShippedCsMorphologyLexicons: Effect.Effect<CsMorphologyLexiconSet> = Effect.sync(() =>
+  lexiconSet(shippedDataVersions, shippedLoads, (dataVersion) => {
+    const read = shippedReaders.get(dataVersion);
+    return toLoaded(read === undefined ? { code: 'data', kind: 'invalid' } : read());
+  }),
+).pipe(Effect.withSpan('CoreSearch.morphology.loadShippedCsMorphologyLexicons'));
 
 export const csMorphologyDictionary = ({ current }: CsMorphologyLexiconSet): MorphologyDictionaryPort =>
   current.kind === 'loaded' ? attestedDictionary(current.lexicon) : unavailableDictionary(current.reason);
@@ -123,12 +136,11 @@ export const resolveCsMorphologyLexicon = (
     ? lexiconOf(identity.dictionaryVersion)
     : undefined;
 
-/** Both search paths share one loaded Czech lexicon set, built once by a single layer. */
-export const czechMorphologyDictionaryLayer = (
-  versions: readonly [CsLexiconData, ...CsLexiconData[]],
+const layerOf = (
+  load: Effect.Effect<CsMorphologyLexiconSet>,
 ): Layer.Layer<MorphologyDictionary | StructuredMorphologyLexicons> =>
   Layer.effectContext(
-    loadCsMorphologyLexicons(versions).pipe(
+    load.pipe(
       Effect.map((set) =>
         Context.make(MorphologyDictionary, csMorphologyDictionary(set)).pipe(
           Context.add(StructuredMorphologyLexicons, {
@@ -139,4 +151,9 @@ export const czechMorphologyDictionaryLayer = (
     ),
   );
 
-export const CzechMorphologyDictionaryLive = czechMorphologyDictionaryLayer(CS_LEXICON_DATA_VERSIONS);
+/** Both search paths share one loaded Czech lexicon set, built once by a single layer. */
+export const czechMorphologyDictionaryLayer = (
+  versions: readonly [CsLexiconData, ...CsLexiconData[]],
+): Layer.Layer<MorphologyDictionary | StructuredMorphologyLexicons> => layerOf(loadCsMorphologyLexicons(versions));
+
+export const CzechMorphologyDictionaryLive = layerOf(loadShippedCsMorphologyLexicons);
