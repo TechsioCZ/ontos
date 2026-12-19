@@ -1,7 +1,7 @@
 import { Effect, Schema } from 'effect';
 
 import { MediaAssetRefSchema } from '../resources/media-asset.ts';
-import { MediaDisposalStatusSchema } from './disposal-contract.ts';
+import { MediaDisposalOutcomeSchema } from './disposal-contract.ts';
 import { mediaUnavailable } from './errors.ts';
 import type { MediaUnavailable } from './errors.ts';
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, CORE_MEDIA_MODULE_ID } from './identity.ts';
@@ -57,7 +57,7 @@ export const mediaStatusesThatMayEnter = (to: MediaProcessingStatus): readonly M
  */
 export const MediaAssetMetadataSchema = Schema.Struct({
   byteSize: Schema.optionalKey(MediaByteSizeSchema),
-  contentDisposal: Schema.optionalKey(Schema.Struct({ status: MediaDisposalStatusSchema })),
+  contentDisposal: Schema.optionalKey(MediaDisposalOutcomeSchema),
   contentSha256: Schema.optionalKey(MediaContentSha256Schema),
   contentVerified: Schema.Boolean,
   displayFilename: Schema.String,
@@ -119,7 +119,7 @@ export const toMediaAssetMetadata = (
   };
   const content = verified ? { ...base, byteSize: Number(source.byteSize), contentSha256: source.contentSha256 } : base;
   const named = source.originalFilename === null ? content : { ...content, originalFilename: source.originalFilename };
-  const candidate = disposed ? { ...named, contentDisposal: { status: disposalStatus } } : named;
+  const candidate = disposed ? { ...named, contentDisposal: { copies: 'not_covered', status: disposalStatus } } : named;
   return Schema.decodeUnknownEffect(MediaAssetMetadataSchema)(candidate).pipe(
     Effect.mapError((cause) => mediaUnavailable('Media asset metadata is not publishable', cause)),
   );

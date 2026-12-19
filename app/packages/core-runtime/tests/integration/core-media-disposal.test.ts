@@ -163,19 +163,81 @@ const openWorld = Effect.fn('CoreMediaDisposalTest.world')(function* openWorld()
     });
   });
 
-  const runtime = (access: Readonly<Record<string, TestAccessOutcome>>) =>
-    makeActionRuntime(database, makeActionRepository(crypto), allowedPermission, testOperationalScopeResolver, {
+  const repository = makeActionRepository(crypto);
+  const runtime = (access: Readonly<Record<string, TestAccessOutcome>>, actions: typeof repository = repository) =>
+    makeActionRuntime(database, actions, allowedPermission, testOperationalScopeResolver, {
       ...openActionRuntimeOptions,
       accessDecision: makeScriptedBoundAccessGate(access).bound,
     });
-  const allowed = runtime({
+  const everything = {
     [CONFIRM]: 'allowed',
     [DISPOSE]: 'allowed',
     [GRANT]: 'allowed',
     [INTEGRITY]: 'allowed',
     [RECORD]: 'allowed',
     [RENAME]: 'allowed',
-  });
+  } as const;
+  const allowed = runtime(everything);
+  /**
+   * A runtime whose confirm has run its handler and stays uncommitted: `reached` opens once it is there, and it commits
+   * when `release` opens.
+   */
+  const pausedConfirm = (reached: Deferred.Deferred<true>, release: Deferred.Deferred<true>) =>
+    runtime(everything, {
+      ...repository,
+      flushSuccess: (transaction, input) =>
+        Deferred.succeed(reached, true).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(repository.flushSuccess(transaction, input)),
+        ),
+    });
+  /** The confirm of an asset with what the byte edge reports when it could not erase its own late write. */
+  const reportLateWrite = (
+    mediaAssetRef: ReturnType<typeof mediaAssetRefFor>,
+    key: string,
+    status: MediaDisposalStatus,
+    options: { readonly provenFor?: string } = {},
+  ) =>
+    outcomeOf(
+      Schema.decodeUnknownEffect(MediaStoredObjectVerificationSchema)({
+        outcome: 'late_write_left',
+        providerId: 'in-memory-test-double',
+        status,
+        storageKey: deriveMediaStorageKey({ mediaAssetId: options.provenFor ?? mediaAssetRef.resourceId, tenantId }),
+      }).pipe(
+        Effect.flatMap((verification) =>
+          allowed
+            .runAction({
+              payload: { mediaAssetRef },
+              principal,
+              registration: confirmAssetAction,
+              transport: { correlationId: key, idempotencyKey: key },
+            })
+            .pipe(Effect.provideService(StoredMediaObjectVerification, verification)),
+        ),
+      ),
+    );
+  /** A confirm of the seeded content, the answer of a committed key included. */
+  const confirm = (mediaAssetRef: ReturnType<typeof mediaAssetRefFor>, key: string, runner: typeof allowed = allowed) =>
+    Schema.decodeUnknownEffect(MediaStoredObjectVerificationSchema)({
+      byteSize: 10,
+      contentSha256: 'b'.repeat(64),
+      outcome: 'verified',
+      providerId: 'in-memory-test-double',
+      storageKey: deriveMediaStorageKey({ mediaAssetId: mediaAssetRef.resourceId, tenantId }),
+    }).pipe(
+      Effect.flatMap((verification) =>
+        runner
+          .runAction({
+            payload: { mediaAssetRef },
+            principal,
+            registration: confirmAssetAction,
+            savedReply: 'answer',
+            transport: { correlationId: key, idempotencyKey: key },
+          })
+          .pipe(Effect.provideService(StoredMediaObjectVerification, verification)),
+      ),
+    );
   /** The outcome Action with the finding a host would prove, of the asset's own key unless another asset is named. */
   const record = (
     mediaAssetRef: ReturnType<typeof mediaAssetRefFor>,
@@ -325,18 +387,31 @@ const openWorld = Effect.fn('CoreMediaDisposalTest.world')(function* openWorld()
       [tenantId],
     )
     .pipe(Effect.map((rows) => rows.map((row) => row.text).join('\n')));
+  /** The audit evidence the confirm Action wrote, apart from every other Action's and from the disposal row. */
+  const lateWriteAudit = admin
+    .unsafe<{ text: string }>(
+      `select a.evidence_json::text as text from core.audit_events a
+         join core.action_invocations i on i.tenant_id = a.tenant_id and i.action_invocation_id = a.action_invocation_id
+        where a.tenant_id = $1 and i.action_key = 'core.media.confirm-asset'`,
+      [tenantId],
+    )
+    .pipe(Effect.map((rows) => rows.map((row) => row.text).join('\n')));
   return {
     admin,
     areBlocked,
     assetOf,
+    confirm,
     currentGrants,
     disposalsOf,
     dispose,
     evidence,
+    lateWriteAudit,
     otherWrites,
+    pausedConfirm,
     principalId,
     publish,
     record,
+    reportLateWrite,
     runtime,
     seed,
     tenantId,
@@ -421,6 +496,17 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media disposal r
       for (const outcome of ['denied', 'needs_approval', 'unavailable'] as const) {
         const gated = world.dispose(asset, `gate-${outcome}`, { runtime: world.runtime({ [DISPOSE]: outcome }) });
         expect(Exit.isFailure(yield* Effect.exit(gated))).toBe(true);
+      }
+      // A caller who may request but not record the outcome: what a request does cannot be undone, so it does nothing.
+      for (const [outcome, tag] of [
+        ['denied', 'MediaForbidden'],
+        ['needs_approval', 'MediaForbidden'],
+        ['unavailable', 'MediaUnavailable'],
+      ] as const) {
+        const unrecordable = world.dispose(asset, `record-gate-${outcome}`, {
+          runtime: world.runtime({ [DISPOSE]: 'allowed', [RECORD]: outcome }),
+        });
+        expect(failureTagOf(yield* Effect.exit(unrecordable)), outcome).toBe(tag);
       }
 
       expect(yield* world.assetOf(asset)).toEqual(before);
@@ -657,6 +743,66 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media disposal r
       const written = yield* world.evidence;
       expect(written).toContain('not_covered');
       expect(written).not.toContain(SENTINEL);
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('lowers the record when the byte edge could not erase its own late write, and only then', () =>
+    Effect.gen(function* lateWrites() {
+      const world = yield* openWorld();
+      const asset = yield* world.seed('uploaded');
+      // Without an accepted disposal the finding decides nothing and changes nothing.
+      expect(yield* world.reportLateWrite(asset, 'late-early', 'blocked')).toBe('MediaIngestUncertain');
+      expect((yield* world.assetOf(asset))?.processing_status).toBe('uploaded');
+      yield* world.dispose(asset, 'dispose-1');
+
+      // From `requested`, and from a `succeeded` that a later commit of the provider made untrue.
+      expect(yield* world.reportLateWrite(asset, 'late-requested', 'technical_failed')).toBe('MediaContentErased');
+      expect((yield* world.disposalsOf(asset))[0]?.status).toBe('technical_failed');
+      for (const status of ['partial', 'blocked', 'technical_failed', 'indeterminate'] as const) {
+        yield* world.record(asset, `succeeded-before-${status}`, 'succeeded');
+        expect(yield* world.reportLateWrite(asset, `late-${status}`, status)).toBe('MediaContentErased');
+        expect((yield* world.disposalsOf(asset))[0]).toMatchObject({ status });
+      }
+      // The lowering confirm leaves its own audit event: the disposal row alone would not say who lowered it.
+      expect(yield* world.lateWriteAudit).toContain('indeterminate');
+
+      // A finding of another asset's object, and one that claims the content gone, record nothing.
+      yield* world.record(asset, 'succeeded-again', 'succeeded');
+      const [recorded] = yield* world.disposalsOf(asset);
+      const other = yield* world.seed('uploaded');
+      expect(yield* world.reportLateWrite(asset, 'late-foreign', 'blocked', { provenFor: other.resourceId })).toBe(
+        'MediaContentConflict',
+      );
+      for (const status of ['succeeded', 'requested'] as const) {
+        expect(yield* world.reportLateWrite(asset, `late-${status}`, status)).toBe('SchemaError');
+      }
+      expect(yield* world.disposalsOf(asset)).toEqual([recorded]);
+      expect(yield* world.assetOf(asset)).toMatchObject({ processing_status: 'uploaded' });
+      expect(yield* world.evidence).not.toContain(SENTINEL);
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('leaves no saved confirm reply behind when a disposal races the confirm', () =>
+    Effect.gen(function* confirmRace() {
+      const world = yield* openWorld();
+      const asset = yield* world.seed('ready');
+      const reached = yield* Deferred.make<true>();
+      const release = yield* Deferred.make<true>();
+      // The confirm has read the sealed row and has its answer, and has not committed.
+      const confirm = yield* world
+        .confirm(asset, 'racing-confirm', world.pausedConfirm(reached, release))
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(reached);
+      const disposal = yield* world.dispose(asset, 'dispose-racing').pipe(Effect.forkScoped);
+      // The disposal waits for the confirm's row, so its clearing of saved replies comes after the confirm's commit.
+      const waited = yield* world.areBlocked(1);
+      yield* Deferred.succeed(release, true);
+      expect(yield* Fiber.join(confirm)).toMatchObject({ byteSize: 10, contentSha256: 'b'.repeat(64) });
+      yield* Fiber.join(disposal);
+
+      // A replay is the 409 of a committed request without a reply, never the size and digest.
+      expect(yield* outcomeOf(world.confirm(asset, 'racing-confirm'))).toBe('ActionAlreadyCommitted');
+      expect(waited).toBe(true);
     }).pipe(Effect.scoped),
   );
 

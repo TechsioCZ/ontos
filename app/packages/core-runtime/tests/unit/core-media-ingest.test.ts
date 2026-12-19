@@ -8,14 +8,16 @@ import {
   MediaForbidden,
   MediaIngestUncertain,
   MediaIntegrityFailed,
+  mediaContentErased,
   mediaUnavailable,
 } from '../../src/media/errors.ts';
-import type { MediaUnavailable } from '../../src/media/errors.ts';
+import type { MediaContentErased, MediaUnavailable } from '../../src/media/errors.ts';
 import { confirmAssetRequest, ingestMediaBytes, parseContentLength } from '../../src/media/ingest.ts';
 import { TenantMediaAssetKeySchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import { MediaByteSizeSchema, MediaContentSha256Schema } from '../../src/media/public-contract.ts';
 import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import type { EraseResult } from '../../src/media/object-storage.ts';
 import type { ConfirmAssetResultSchema } from '../../src/media/upload-contract.ts';
 import type { MediaStoredObjectVerification } from '../../src/media/verification.ts';
 import { makeInMemoryObjectStorage, withObjectStorageFaults } from '../../src/testing/media-object-storage.ts';
@@ -60,7 +62,11 @@ type ConfirmResult = typeof ConfirmAssetResultSchema.Type;
 /** What the confirm Action does with evidence, without the database: verified seals, mismatch fails, else uncertain. */
 const confirmOutcome = (
   verification: MediaStoredObjectVerification,
-): Effect.Effect<ConfirmResult, MediaIngestUncertain | MediaIntegrityFailed> => {
+): Effect.Effect<ConfirmResult, MediaContentErased | MediaIngestUncertain | MediaIntegrityFailed> => {
+  // What the real Action answers once it recorded the finding.
+  if (verification.outcome === 'late_write_left') {
+    return Effect.fail(mediaContentErased());
+  }
   if (verification.outcome === 'verified') {
     return Effect.succeed({
       byteSize: verification.byteSize,
@@ -102,10 +108,12 @@ const followRow = (processingStatus: string): Effect.Effect<ConfirmResult, Media
 const setup = Effect.fn('IngestTest.setup')(function* setup() {
   const storage = yield* makeInMemoryObjectStorage();
   const confirms = yield* Ref.make<readonly MediaStoredObjectVerification['outcome'][]>([]);
+  const lateFindings = yield* Ref.make<readonly MediaStoredObjectVerification[]>([]);
   const confirm = (
     verification: MediaStoredObjectVerification,
-  ): Effect.Effect<ConfirmResult, MediaIngestUncertain | MediaIntegrityFailed> =>
-    Ref.update(confirms, (all) => [...all, verification.outcome]).pipe(
+  ): Effect.Effect<ConfirmResult, MediaContentErased | MediaIngestUncertain | MediaIntegrityFailed> =>
+    Ref.update(lateFindings, (all) => (verification.outcome === 'late_write_left' ? [...all, verification] : all)).pipe(
+      Effect.andThen(Ref.update(confirms, (all) => [...all, verification.outcome])),
       Effect.andThen(() => confirmOutcome(verification)),
     );
   const ingest = (
@@ -115,6 +123,8 @@ const setup = Effect.fn('IngestTest.setup')(function* setup() {
       /** What the row says after the bytes were sent. */
       readonly contentDisposed?: Effect.Effect<boolean, MediaUnavailable>;
       readonly contentLength?: number | 'absent';
+      /** The confirm Action refuses to record what the edge could not erase. */
+      readonly lateWriteRefused?: boolean;
       readonly principalId?: string;
       /** The decision for a row past `uploaded`; a refusal stands for a caller without the confirm capability. */
       readonly sealedDecision?: Effect.Effect<ConfirmResult, MediaForbidden>;
@@ -131,11 +141,15 @@ const setup = Effect.fn('IngestTest.setup')(function* setup() {
         verification,
       ): Effect.Effect<
         ConfirmResult,
-        MediaForbidden | MediaIngestUncertain | MediaIntegrityFailed | MediaUnavailable
-      > =>
-        (options.asset?.processingStatus ?? 'uploaded') === 'uploaded'
+        MediaContentErased | MediaForbidden | MediaIngestUncertain | MediaIntegrityFailed | MediaUnavailable
+      > => {
+        if (options.lateWriteRefused === true && verification.outcome === 'late_write_left') {
+          return Effect.fail(new MediaForbidden({ code: 'media_forbidden', reason: 'revoked' }));
+        }
+        return (options.asset?.processingStatus ?? 'uploaded') === 'uploaded'
           ? confirm(verification)
-          : Ref.update(confirms, (all) => [...all, verification.outcome]).pipe(Effect.andThen(sealedAnswer)),
+          : Ref.update(confirms, (all) => [...all, verification.outcome]).pipe(Effect.andThen(sealedAnswer));
+      },
       contentDisposed: options.contentDisposed ?? Effect.succeed(false),
       contentLength: lengthOf(options.contentLength),
       mediaAssetRef,
@@ -144,7 +158,7 @@ const setup = Effect.fn('IngestTest.setup')(function* setup() {
     }).pipe(Effect.provideService(ObjectStorage, options.storageOverride ?? storage.service));
   };
   const callsOf = storage.calls.pipe(Effect.map((calls) => calls.map(({ operation }) => operation)));
-  return { callsOf, confirms: Ref.get(confirms), ingest, storage };
+  return { callsOf, confirms: Ref.get(confirms), ingest, lateFindings: Ref.get(lateFindings), storage };
 });
 
 const failureTag = <A, E>(exit: Exit.Exit<A, E>): string | undefined => {
@@ -491,10 +505,12 @@ it.effect('takes no byte for a disposed asset, whatever its status', () =>
 
 it.effect('erases what it wrote when the disposal was accepted while the bytes were on their way', () =>
   Effect.gen(function* lateWrite() {
-    const { callsOf, ingest, storage } = yield* setup();
+    const { callsOf, ingest, lateFindings, storage } = yield* setup();
     const exit = yield* Effect.exit(ingest({ contentDisposed: Effect.succeed(true) }));
     expect(failureTag(exit)).toBe('MediaContentErased');
     expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
+    // Proven gone, so there is nothing to tell the disposal record.
+    expect(yield* lateFindings).toEqual([]);
     expect((yield* callsOf).at(-1)).toBe('erase');
     // The marker is there although no executor ran: a database restore cannot forget this disposal silently.
     const markerKey = deriveMediaDisposalMarkerKey({ mediaAssetId: assetId, tenantId });
@@ -560,17 +576,35 @@ it.effect('erases its write when the request is interrupted after the provider t
   }),
 );
 
-it.effect('still answers that the content was disposed of when its own write cannot be erased', () =>
+it.effect('hands the confirm Action what it could not erase of its own late write, and still answers erased', () =>
   Effect.gen(function* unerasedLateWrite() {
-    const { ingest, storage } = yield* setup();
-    const faulty = yield* withObjectStorageFaults([
+    const { ingest, lateFindings, storage } = yield* setup();
+    const failing = yield* withObjectStorageFaults([
       {
         failure: new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason: 'injected' }),
         operation: 'erase',
       },
     ]).pipe(Effect.provideService(ObjectStorage, storage.service));
-    const exit = yield* Effect.exit(ingest({ contentDisposed: Effect.succeed(true), storageOverride: faulty }));
+    const exit = yield* Effect.exit(ingest({ contentDisposed: Effect.succeed(true), storageOverride: failing }));
     expect(failureTag(exit)).toBe('MediaContentErased');
+    for (const kind of ['partial', 'blocked', 'indeterminate'] as const) {
+      const unproven: typeof storage.service = {
+        ...storage.service,
+        erase: () => Effect.succeed<EraseResult>({ kind }),
+      };
+      const again = yield* Effect.exit(ingest({ contentDisposed: Effect.succeed(true), storageOverride: unproven }));
+      expect(failureTag(again), kind).toBe('MediaContentErased');
+    }
+    const evidence = { outcome: 'late_write_left', providerId: 'in-memory-test-double', storageKey };
+    expect(yield* lateFindings).toEqual(
+      ['technical_failed', 'partial', 'blocked', 'indeterminate'].map((status) => ({ ...evidence, status })),
+    );
+    // A caller who may not confirm records nothing, and is still told the content was disposed of.
+    const refused = yield* Effect.exit(
+      ingest({ contentDisposed: Effect.succeed(true), lateWriteRefused: true, storageOverride: failing }),
+    );
+    expect(failureTag(refused)).toBe('MediaContentErased');
+    expect(yield* lateFindings).toHaveLength(4);
   }),
 );
 

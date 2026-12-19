@@ -286,9 +286,11 @@ it('publishes the Media Asset metadata answer without verified content values fo
     expect.arrayContaining(['storageKey', 'storageProvider', 'storageObjectVersionRef']),
   );
   // The disposal of a tombstone reaches the client: the Shell schema does not strip it.
-  expect(
-    Schema.decodeUnknownSync(AssetMetadataResponseSchema)({ ...unfinished, contentDisposal: { status: 'requested' } }),
-  ).toHaveProperty('contentDisposal', { status: 'requested' });
+  const contentDisposal = { copies: 'not_covered', status: 'requested' };
+  expect(Schema.decodeUnknownSync(AssetMetadataResponseSchema)({ ...unfinished, contentDisposal })).toHaveProperty(
+    'contentDisposal',
+    contentDisposal,
+  );
 });
 
 it('preserves migrated Shell Problem Details wire shapes and ordered membership', () => {

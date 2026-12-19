@@ -19,6 +19,7 @@ export const AssetMetadataResponseSchema = Schema.Struct({
   byteSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 }))),
   contentDisposal: Schema.optionalKey(
     Schema.Struct({
+      copies: Schema.Literal('not_covered'),
       status: Schema.Literals(['requested', 'succeeded', 'partial', 'blocked', 'technical_failed', 'indeterminate']),
     }),
   ),

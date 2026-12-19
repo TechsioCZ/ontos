@@ -103,8 +103,8 @@ export const isMediaDisposalMarked = (identity: { readonly mediaAssetId: string;
 /**
  * For a byte writer whose write outlived an accepted disposal: writes the marker, as before every erase, and removes
  * what is under the key it wrote to. A marker that cannot be written does not keep the content: it is erased anyway.
- * It records nothing and never fails; content it cannot remove is logged, found by the restore verification through the
- * marker or the row, and removed when the disposal is executed again.
+ * It records nothing and never fails, and answers what the erasure proved; content it cannot remove is logged, found by
+ * the restore verification through the marker or the row, and removed when the disposal is executed again.
  */
 export const eraseLateMediaWrite = Effect.fn('MediaDisposal.eraseLateWrite')(function* eraseLateMediaWrite(identity: {
   readonly mediaAssetId: string;
@@ -112,7 +112,7 @@ export const eraseLateMediaWrite = Effect.fn('MediaDisposal.eraseLateWrite')(fun
 }) {
   yield* writeMarker(deriveMediaDisposalMarkerKey(identity));
   const storageKey = deriveMediaStorageKey(identity);
-  yield* reported(yield* eraseOfKey(storageKey), storageKey);
+  return yield* reported(yield* eraseOfKey(storageKey), storageKey);
 });
 
 export interface ExecuteMediaDisposalInput {

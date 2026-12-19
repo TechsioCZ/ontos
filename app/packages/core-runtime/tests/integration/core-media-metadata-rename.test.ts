@@ -48,6 +48,7 @@ const contextAccess = {
 const METADATA = 'core.media.asset-metadata.read';
 const RENAME = 'core.media.display-filename.rename';
 const DISPOSE = 'core.media.asset.dispose';
+const RECORD_DISPOSAL = 'core.media.asset.disposal.record';
 const PUBLISH = 'core.media.public-use.grant';
 const CONFIRM = 'core.media.asset.confirm';
 const DIGEST = 'b'.repeat(64);
@@ -287,8 +288,12 @@ const openHarness = Effect.fn('CoreMediaMetadataTest.harness')(function* openHar
   const contentRuntime = () =>
     makeActionRuntime(database, makeActionRepository(crypto), allowedPermission, testOperationalScopeResolver, {
       ...openActionRuntimeOptions,
-      accessDecision: makeScriptedBoundAccessGate({ [CONFIRM]: 'allowed', [DISPOSE]: 'allowed', [PUBLISH]: 'allowed' })
-        .bound,
+      accessDecision: makeScriptedBoundAccessGate({
+        [CONFIRM]: 'allowed',
+        [DISPOSE]: 'allowed',
+        [PUBLISH]: 'allowed',
+        [RECORD_DISPOSAL]: 'allowed',
+      }).bound,
     });
   const publish = (world: World, mediaAssetRef: ReturnType<typeof refOf>, idempotencyKey: string) =>
     contentRuntime().runAction({
