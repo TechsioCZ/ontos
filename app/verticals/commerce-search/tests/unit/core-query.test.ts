@@ -165,6 +165,55 @@ describe('Commerce structured query', () => {
     }),
   );
 
+  it.effect('names each core query refusal on the Guest timing record', () =>
+    Effect.gen(function* coreQueryRefusals() {
+      const availability = 'listing-availability';
+      const availabilityInput = {
+        ...(yield* fixture({ facetSelections: facetOptions('AVAILABILITY', true) })),
+        metrics: { availability, price },
+      } as const;
+      const availabilityFilter = {
+        kind: 'metric-range',
+        metric: availability,
+        min: { inclusive: true, value: '1' },
+      } as const;
+      const pinInput = yield* fixture();
+      const merchandising = yield* pin();
+      const browse = yield* decodeListing({ filters: { brands: [brandRef] }, languageTag });
+      const browseInput = { ...pinInput, intent: browse, lexicalPlan: noTerms };
+      const refusals = [
+        [
+          'AvailabilityFilterUnsupported',
+          buildCoreQuery({ ...availabilityInput, listingTerms: { ...terms, metricFilters: [availabilityFilter] } }),
+        ],
+        [
+          'AvailabilityCountUnsupported',
+          buildCoreQuery({
+            ...availabilityInput,
+            listingTerms: { ...terms, counts: [{ buckets: ['1'], kind: 'metric-range', metric: availability }] },
+          }),
+        ],
+        [
+          'MetricCountUnsupported',
+          buildCoreQuery({
+            ...pinInput,
+            listingTerms: { ...terms, counts: [{ buckets: ['1'], kind: 'metric-range', metric: 'unknown-metric' }] },
+          }),
+        ],
+        [
+          'MerchandisingUnavailable',
+          buildCoreQuery({ ...pinInput, merchandising: { ...merchandising, tenantId: 'other-tenant' } }),
+        ],
+        ['RelevanceBrowseAdjusted', buildCoreQuery({ ...browseInput, merchandising })],
+      ] as const;
+      for (const [tag, effect] of refusals) {
+        const observed = yield* observeGuestRefusal(effect);
+        expect(observed.refusal).toBe(tag);
+        expect(observed.failure).toEqual(unavailableCoreQuery());
+      }
+    }),
+  );
+
   it.effect(
     'orders by price only a priced Retail answer that the storefront allows, never through a shared metric',
     () =>
