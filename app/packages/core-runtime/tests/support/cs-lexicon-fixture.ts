@@ -15,6 +15,7 @@ const MAJKA_GTL = 3;
 const MAJKA_FINAL = 1;
 const MAJKA_LAST = 2;
 const MAJKA_NEXT = 4;
+const MAJKA_COMPOUND_LABEL = 0x2d;
 const MAJKA_HEADER = [0x5c, 0x66, 0x73, 0x61, 5, 0x5f, 0x2b, MAJKA_GTL, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 interface MajkaTrieArc {
@@ -74,16 +75,22 @@ const patchMajkaArc = (dict: number[], arcOffset: number, childOffset: number, f
   dict[arcOffset + 3] = Math.floor(value / 65_536) % 256;
 };
 
-const emitMajkaNode = (node: MajkaTrieNode, dict: number[]): void => {
+const emitMajkaNode = (node: MajkaTrieNode, dict: number[], emitted: Map<MajkaTrieNode, number>): void => {
   const arcs = [...node.arcs.entries()].toSorted(([left], [right]) => left - right);
   const last = arcs.at(-1);
   const pending: { readonly arcOffset: number; readonly child: MajkaTrieNode; readonly flags: number }[] = [];
+  emitted.set(node, dict.length);
   for (const [label, arc] of arcs.slice(0, -1)) {
     const flags = arc.final ? MAJKA_FINAL : 0;
     const arcOffset = dict.length;
     dict.push(label, flags, 0, 0);
     if (arc.child !== undefined) {
-      pending.push({ arcOffset, child: arc.child, flags });
+      const existing = emitted.get(arc.child);
+      if (existing === undefined) {
+        pending.push({ arcOffset, child: arc.child, flags });
+      } else {
+        patchMajkaArc(dict, arcOffset, existing, flags);
+      }
     }
   }
   if (last !== undefined) {
@@ -92,24 +99,79 @@ const emitMajkaNode = (node: MajkaTrieNode, dict: number[]): void => {
     if (arc.child === undefined) {
       dict.push(label, flags, 0, 0);
     } else {
-      dict.push(label, flags + MAJKA_NEXT);
-      emitMajkaNode(arc.child, dict);
+      const existing = emitted.get(arc.child);
+      if (existing === undefined) {
+        dict.push(label, flags + MAJKA_NEXT);
+        emitMajkaNode(arc.child, dict, emitted);
+      } else {
+        const arcOffset = dict.length;
+        dict.push(label, flags, 0, 0);
+        patchMajkaArc(dict, arcOffset, existing, flags);
+      }
     }
   }
   for (const { arcOffset, child, flags } of pending) {
-    const childOffset = dict.length;
-    emitMajkaNode(child, dict);
-    patchMajkaArc(dict, arcOffset, childOffset, flags);
+    const existing = emitted.get(child);
+    if (existing === undefined) {
+      const childOffset = dict.length;
+      emitMajkaNode(child, dict, emitted);
+      patchMajkaArc(dict, arcOffset, childOffset, flags);
+    } else {
+      patchMajkaArc(dict, arcOffset, existing, flags);
+    }
   }
 };
 
-export const encodeMajkaAutomaton = (entries: readonly string[], type: 1 | 129): Uint8Array => {
+const attachMajkaCompound = (
+  root: MajkaTrieNode,
+  compounds: { readonly heads: readonly string[]; readonly tails: readonly string[] },
+): void => {
+  const tailRoot = buildMajkaTrie(compounds.tails);
+  for (const head of compounds.heads) {
+    const labels = [...Array.from(head, byteOfChar), MAJKA_COMPOUND_LABEL];
+    let node = root;
+    for (const [index, label] of labels.entries()) {
+      let arc = node.arcs.get(label);
+      if (arc === undefined) {
+        arc = { final: false };
+        node.arcs.set(label, arc);
+      }
+      if (index === labels.length - 1) {
+        arc.child = tailRoot;
+        for (const [tailLabel, tailArc] of tailRoot.arcs) {
+          node.arcs.set(
+            tailLabel,
+            tailArc.child === undefined ? { final: tailArc.final } : { child: tailArc.child, final: tailArc.final },
+          );
+        }
+      } else {
+        const child = arc.child ?? { arcs: new Map() };
+        arc.child = child;
+        node = child;
+      }
+    }
+  }
+};
+
+export const encodeMajkaAutomaton = (
+  entries: readonly string[],
+  type: 1 | 129,
+  compounds?: { readonly heads: readonly string[]; readonly tails: readonly string[] },
+): Uint8Array => {
   const root = buildMajkaTrie(entries);
+  if (compounds !== undefined) {
+    attachMajkaCompound(root, compounds);
+  }
   const dict = [0, 0, 0, 0, 0x5e, 6];
-  emitMajkaNode(root, dict);
+  emitMajkaNode(root, dict, new Map());
   const header = [...MAJKA_HEADER];
   header[8] = type;
   return Uint8Array.from([...header, ...dict]);
+};
+
+export const MAJKA_FIXTURE_COMPOUNDS = {
+  heads: ['černo'],
+  tails: ['bílý:A:k2eAgMnSc1d1', 'bílá:Bý:k2eAgFnSc1d1'],
 };
 
 export const MAJKA_FIXTURE_ENTRIES: readonly string[] = [

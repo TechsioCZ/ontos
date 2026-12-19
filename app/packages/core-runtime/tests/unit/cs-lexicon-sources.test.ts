@@ -19,7 +19,12 @@ import {
 } from '../../scripts/convert-cs-lexicon-sources.mts';
 import { buildCsLexiconData, loadCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import { normalizeLexicalText } from '../../src/search/lexical/text.ts';
-import { csLexiconFixtureData, encodeMajkaAutomaton, MAJKA_FIXTURE_ENTRIES } from '../support/cs-lexicon-fixture.ts';
+import {
+  csLexiconFixtureData,
+  encodeMajkaAutomaton,
+  MAJKA_FIXTURE_COMPOUNDS,
+  MAJKA_FIXTURE_ENTRIES,
+} from '../support/cs-lexicon-fixture.ts';
 
 interface MajkaEntry {
   readonly form: string;
@@ -127,6 +132,30 @@ describe('Czech lexicon source converter', () => {
           { form: 'stolní', lemma: 'stolní', tag: 'k2eAgFnSc1d1' },
         ]),
       );
+    }),
+  );
+
+  it.effect('skips generated Majka compound words that continue into the shared second-part automaton', () =>
+    Effect.gen(function* skipCompoundWords() {
+      const plain = yield* readMajkaEntries(encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1));
+      const compound = yield* readMajkaEntries(encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1, MAJKA_FIXTURE_COMPOUNDS));
+      expect(sortedEntries(compound)).toEqual(sortedEntries(plain));
+      expect(compound.filter(({ form }) => form.startsWith('černo'))).toEqual([]);
+    }),
+  );
+
+  it.effect('rejects a Majka automaton whose compound arcs point to different second-part automata', () =>
+    Effect.gen(function* rejectSplitCompoundAutomata() {
+      const bytes = encodeMajkaAutomaton([...MAJKA_FIXTURE_ENTRIES, 'sci-fi:A:k1gNnSc1'], 1, MAJKA_FIXTURE_COMPOUNDS);
+      expect((yield* Effect.flip(readMajkaEntries(bytes))).reason).toBe('majka-layout');
+    }),
+  );
+
+  it.effect('converts the Majka compound automaton to the same rows as the plain automaton', () =>
+    Effect.gen(function* convertCompoundFixture() {
+      const plain = yield* convertMajka(encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1));
+      const compound = yield* convertMajka(encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1, MAJKA_FIXTURE_COMPOUNDS));
+      expect(compound).toEqual(plain);
     }),
   );
 

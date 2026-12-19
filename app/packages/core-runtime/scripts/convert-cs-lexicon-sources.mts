@@ -123,6 +123,7 @@ const MAJKA_HEADER_SIZE = 20;
 const MAJKA_VERSION = 5;
 const MAJKA_MARKER = 1;
 const MAJKA_SEPARATOR = 0x3a;
+const MAJKA_COMPOUND = 0x2d;
 const MAJKA_WORD_START = 0x5e;
 const MAJKA_PATH_LENGTH = 512;
 const MAJKA_ASCII_A = 65;
@@ -140,7 +141,9 @@ interface MajkaHeader {
 
 interface MajkaWalkFrame {
   depth: number;
+  inForm: boolean;
   nextArc: number;
+  readonly trackers: readonly number[];
 }
 
 interface MajkaArc {
@@ -306,10 +309,122 @@ const readMajkaRootChild = (dict: Uint8Array, header: MajkaHeader): Result.Resul
     return arc.child;
   });
 
+const readMajkaArcCached = (
+  dict: Uint8Array,
+  cache: Map<number, Result.Result<MajkaArc, CsLexiconSourceInvalid>>,
+  offset: number,
+  gtl: number,
+): Result.Result<MajkaArc, CsLexiconSourceInvalid> => {
+  const cached = cache.get(offset);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const arc = readMajkaArc(dict, offset, gtl);
+  cache.set(offset, arc);
+  return arc;
+};
+
+/**
+ * Finds the single shared second-part automaton that the generated compound words continue into:
+ * every arc labelled '-' must point to the same node. Returns undefined when no '-' arc exists.
+ */
+const readMajkaCompoundChild = (
+  dict: Uint8Array,
+  rootChild: number,
+  gtl: number,
+  cache: Map<number, Result.Result<MajkaArc, CsLexiconSourceInvalid>>,
+): Result.Result<number | undefined, CsLexiconSourceInvalid> =>
+  Result.gen(function* scanMajkaCompounds() {
+    const seen = new Set<number>([rootChild]);
+    const pending = [rootChild];
+    let compound = 0;
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === undefined) {
+        break;
+      }
+      let nextArc = node;
+      let last = false;
+      while (!last) {
+        const arc = yield* readMajkaArcCached(dict, cache, nextArc, gtl);
+        const { child, label, size } = arc;
+        ({ last } = arc);
+        nextArc += size;
+        if (label === MAJKA_COMPOUND && child !== 0) {
+          if (compound !== 0 && compound !== child) {
+            return yield* failMajka(MAJKA_LAYOUT_REASON);
+          }
+          compound = child;
+        }
+        if (child !== 0 && !seen.has(child)) {
+          seen.add(child);
+          pending.push(child);
+        }
+        if (!last && nextArc >= dict.length) {
+          return yield* failMajka(MAJKA_LAYOUT_REASON);
+        }
+      }
+    }
+    return compound === 0 ? undefined : compound;
+  });
+
+interface MajkaCompoundMatch {
+  readonly pruned: boolean;
+  readonly trackers: readonly number[];
+}
+
+/**
+ * Advances every second-part tracker by arc label a.label: a tracker without that arc is dropped,
+ * a node that reaches the same child as the arc prunes the arc, and the others carry their child
+ * forward.
+ */
+const matchMajkaCompounds = (
+  dict: Uint8Array,
+  cache: Map<number, Result.Result<MajkaArc, CsLexiconSourceInvalid>>,
+  gtl: number,
+  trackers: readonly number[],
+  arc: MajkaArc,
+): Result.Result<MajkaCompoundMatch, CsLexiconSourceInvalid> =>
+  Result.gen(function* matchCompounds() {
+    let pruned = false;
+    const matched: number[] = [];
+    const matchedSeen = new Set<number>();
+    const seenTrackers = new Set<number>();
+    for (const h of trackers) {
+      if (seenTrackers.has(h)) {
+        continue;
+      }
+      seenTrackers.add(h);
+      let nextArc = h;
+      let last = false;
+      while (!last) {
+        const match = yield* readMajkaArcCached(dict, cache, nextArc, gtl);
+        const { child, label, size } = match;
+        ({ last } = match);
+        nextArc += size;
+        if (label === arc.label) {
+          if (arc.child !== 0 && child === arc.child) {
+            pruned = true;
+          } else if (child !== 0 && !matchedSeen.has(child)) {
+            matchedSeen.add(child);
+            matched.push(child);
+          }
+          break;
+        }
+        if (!last && nextArc >= dict.length) {
+          return yield* failMajka(MAJKA_LAYOUT_REASON);
+        }
+      }
+    }
+    return { pruned, trackers: matched };
+  });
+
 /**
  * Visits every final arc reachable from the word-start child, passing a view of the shared path
- * buffer from depth 0 through the arc's depth. Fails 'majka-layout' when a path would exceed
- * MAJKA_PATH_LENGTH bytes.
+ * buffer from depth 0 through the arc's depth. Generated compound words continue into one shared
+ * second-part automaton after any '-' arc; when a form position of depth 1 or more runs alongside
+ * that automaton into the identical node, the arc belongs to generated compound words and is
+ * skipped. Fails 'majka-layout' when a path would exceed MAJKA_PATH_LENGTH bytes.
  */
 export const walkMajkaAutomaton = (
   bytes: Uint8Array,
@@ -319,22 +434,34 @@ export const walkMajkaAutomaton = (
     const header = yield* readMajkaHeader(bytes);
     const dict = bytes.subarray(MAJKA_HEADER_SIZE);
     const rootChild = yield* readMajkaRootChild(dict, header);
+    const cache = new Map<number, Result.Result<MajkaArc, CsLexiconSourceInvalid>>();
+    const compound = yield* readMajkaCompoundChild(dict, rootChild, header.gtl, cache);
     const decoder = new TextDecoder('iso-8859-2');
     const path = new Uint8Array(MAJKA_PATH_LENGTH);
-    const stack: MajkaWalkFrame[] = [{ depth: -1, nextArc: rootChild }];
+    const stack: MajkaWalkFrame[] = [{ depth: -1, inForm: true, nextArc: rootChild, trackers: [] }];
     let count = 0;
     let frame = stack.at(-1);
     while (frame !== undefined) {
       if (frame.nextArc === 0) {
         stack.pop();
       } else {
-        const arc = yield* readMajkaArc(dict, frame.nextArc, header.gtl);
+        const arc = yield* readMajkaArcCached(dict, cache, frame.nextArc, header.gtl);
         frame.nextArc = arc.last ? 0 : frame.nextArc + arc.size;
         const depth = frame.depth + 1;
         if (depth >= MAJKA_PATH_LENGTH) {
           return yield* failMajka(MAJKA_LAYOUT_REASON);
         }
         path[depth] = arc.label;
+        let pruned = false;
+        let trackers: readonly number[] = [];
+        if (compound !== undefined) {
+          const starts =
+            frame.inForm && arc.label !== MAJKA_SEPARATOR && depth >= 1
+              ? [...frame.trackers, compound]
+              : frame.trackers;
+          const matched = yield* matchMajkaCompounds(dict, cache, header.gtl, starts, arc);
+          ({ pruned, trackers } = matched);
+        }
         if (arc.final) {
           const { formBytes, lemmaBytes, tagBytes } = yield* readMajkaRawEntry(path.subarray(0, depth + 1), header);
           count += 1;
@@ -344,8 +471,13 @@ export const walkMajkaAutomaton = (
             tag: decoder.decode(tagBytes),
           });
         }
-        if (arc.child !== 0) {
-          stack.push({ depth, nextArc: arc.child });
+        if (arc.child !== 0 && !pruned) {
+          stack.push({
+            depth,
+            inForm: frame.inForm && arc.label !== MAJKA_SEPARATOR,
+            nextArc: arc.child,
+            trackers,
+          });
         }
       }
       frame = stack.at(-1);
@@ -830,7 +962,7 @@ const convertCsLexiconSources = Effect.fn('CsLexiconSources.convertCsLexiconSour
       `- Majka "Czech Limited" 2.0, Natural Language Processing Centre, Faculty of Informatics, Masaryk University, Brno (https://nlp.fi.muni.cz/ma/), CC BY-SA 4.0; file ${nodePath.basename(input.majka)}, SHA-256 ${majkaHex}.`,
       `- Czech Wiktionary contributors (https://cs.wiktionary.org), dump ${nodePath.basename(input.wiktionary)}, SHA-256 ${wiktionary.hex}, CC BY-SA 4.0.`,
       `Downloaded ${downloaded}.`,
-      'Changes: kept Majka nouns, adjectives and verbs and Wiktionary noun and adjective tables; dropped compound-word parts, proper names and capitalised words, and lexemes the reviewed seed already has; negated forms moved to a separate column; Wiktionary only adds lemmas Majka does not have.',
+      'Changes: kept Majka nouns, adjectives and verbs and Wiktionary noun and adjective tables; dropped generated compound words (forms that continue into the shared second-part automaton), proper names and capitalised words, and lexemes the reviewed seed already has; negated forms moved to a separate column; Wiktionary only adds lemmas Majka does not have.',
       'This data file is licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); share-alike applies to this data file.',
     ].join('\n');
     yield* writeText(input.noticeOut, `${notice}\n`);
