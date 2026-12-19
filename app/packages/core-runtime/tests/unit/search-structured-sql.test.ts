@@ -533,6 +533,9 @@ const rangeFilter = (facet: string, unitKey: string): ResolvedFilter => ({
   min: { inclusive: true, value: '5' },
   unit: unitKey,
 });
+/** The scalar expression of a grouped unbucketed range count read from relation `relation`. */
+const groupedExpression = (relation: string, column: number) =>
+  `(select jsonb_build_object('buckets', null::jsonb, 'max', trim_scale(max(e.hi${column}))::text, 'min', trim_scale(min(e.lo${column}))::text) from ${relation} e join agg a on a.entry_id = e.entry_id where (true and true))`;
 const pathScans = (statement: string): number => statement.split('from paths p ').length - 1;
 /** Value lookups of one key: every incidence read names the key id as a parameter. */
 const lookupsOf = (query: { readonly params: readonly unknown[]; readonly sql: string }, keyId: number): number =>
@@ -772,30 +775,31 @@ describe('prospective counts', () => {
       });
     });
 
-    it('keeps the own pass of each filtered facet and shares the unfiltered units when both are filtered', () => {
+    it('keeps the own pass of a filtered facet while counts lifting the same filter share one pass', () => {
       const filters = [rangeFilter('length', 'cm'), rangeFilter('weight', 'kg')];
       const single = [rangeCount('length', 'cm', 0), rangeCount('weight', 'kg', 1)];
       expect(relationNames(single, filters)).toEqual([]);
       expect(expressions(single, filters)).toEqual(single.map((count) => aloneExpression(count, filters)));
       expect(compare(single, filters).scans).toEqual([2, 2]);
-      // In two units each, a facet's unfiltered unit shares an own bit: only the filtered cm and kg
-      // counts lift their bits (the mm and g counts sit on the unfiltered bits).
+      // Both units of each filtered facet lift that facet's filter, so cm and mm share one pass
+      // and kg and g share another, each key read once.
       const both = [
         rangeCount('length', 'cm', 0),
-        rangeCount('length', 'mm', null),
+        rangeCount('length', 'mm', 0),
         rangeCount('weight', 'kg', 1),
-        rangeCount('weight', 'g', null),
+        rangeCount('weight', 'g', 1),
       ];
-      expect(relationNames(both, filters)).toEqual(['rv0']);
-      const [lengthCm, lengthMm, weightKg, weightG] = expressions(both, filters);
-      expect(lengthCm).toBe(aloneExpression(rangeCount('length', 'cm', 0), filters));
-      expect(weightKg).toBe(aloneExpression(rangeCount('weight', 'kg', 1), filters));
-      expect(lengthMm).toContain("trim_scale(max(e.hi0))::text, 'min', trim_scale(min(e.lo0))::text) from rv0 e");
-      expect(weightG).toContain("trim_scale(max(e.hi1))::text, 'min', trim_scale(min(e.lo1))::text) from rv0 e");
-      expect(compare(both, filters)).toEqual({ lookups: [...keyIds.values()].map(() => [5, 5]), scans: [3, 4] });
+      expect(relationNames(both, filters)).toEqual(['rv0', 'rv1']);
+      expect(expressions(both, filters)).toEqual([
+        groupedExpression('rv0', 0),
+        groupedExpression('rv0', 1),
+        groupedExpression('rv1', 0),
+        groupedExpression('rv1', 1),
+      ]);
+      expect(compare(both, filters)).toEqual({ lookups: [...keyIds.values()].map(() => [5, 5]), scans: [2, 4] });
     });
 
-    it('shares one pass between two units of one facet unless a filter in one unit lifts only its own', () => {
+    it('shares one pass between two units of one facet, filtered or not', () => {
       const units = [rangeCount('length', 'cm', null), rangeCount('length', 'mm', null)];
       expect(relationNames(units, [])).toEqual(['rv0']);
       expect(compare(units, [])).toEqual({
@@ -807,14 +811,7 @@ describe('prospective counts', () => {
         ],
         scans: [1, 2],
       });
-      // The filter in cm is lifted by the cm count alone here: the mm count was compiled without
-      // its facet filter, so the two counts select different paths and each keeps its own pass.
-      // A compiled mm count lifts the cm filter of its facet too and shares the cm count's pass.
       const filters = [rangeFilter('length', 'cm')];
-      const oneFiltered = [rangeCount('length', 'cm', 0), rangeCount('length', 'mm', null)];
-      expect(relationNames(oneFiltered, filters)).toEqual([]);
-      expect(expressions(oneFiltered, filters)).toEqual(oneFiltered.map((count) => aloneExpression(count, filters)));
-      expect(compare(oneFiltered, filters).scans).toEqual([2, 2]);
       // Both counts lifting filter 0 share one pass, one lateral per distinct unit.
       const bothLift = [rangeCount('length', 'cm', 0), rangeCount('length', 'mm', 0)];
       expect(relationNames(bothLift, filters)).toEqual(['rv0']);
