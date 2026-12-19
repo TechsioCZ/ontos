@@ -2,7 +2,7 @@ import { Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
-import { SearchBox, SearchBoxFallback, SuggestionCombobox } from '../../src/search/search-box.tsx';
+import { SearchBox, SearchBoxFallback, SuggestionCombobox, searchOnEnter } from '../../src/search/search-box.tsx';
 import { labelsOf } from '../../src/storefront/labels.ts';
 
 const language = 'cs-CZ';
@@ -31,4 +31,30 @@ it('connects the labelled combobox to its listbox and submits the query', () => 
   // Zag exposes aria-controls only while open; the browser spec must check that relationship after typing.
   expect(html).toMatch(/<div[^>]*role="listbox"[^>]*id="[^"]+-listbox"/u);
   expect(html).toContain('role="listbox"');
+});
+
+const pressed = (key: string, activeDescendant: string | null, isComposing = false) => {
+  const calls: string[] = [];
+  searchOnEnter({
+    currentTarget: {
+      form: {
+        requestSubmit: () => {
+          calls.push('submit');
+        },
+      },
+      getAttribute: (name) => (name === 'aria-activedescendant' ? activeDescendant : null),
+    },
+    key,
+    nativeEvent: { isComposing },
+    preventDefault: () => {
+      calls.push('prevent');
+    },
+  });
+  return calls;
+};
+it('searches the typed text on Enter only when no suggestion is highlighted', () => {
+  expect(pressed('Enter', null)).toEqual(['prevent', 'submit']);
+  expect(pressed('Enter', 'combobox:r:option:product:1')).toEqual([]);
+  expect(pressed('Enter', null, true)).toEqual([]);
+  expect(pressed('ArrowDown', null)).toEqual([]);
 });
