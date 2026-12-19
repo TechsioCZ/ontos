@@ -69,10 +69,21 @@ const admission = async (request: NextRequest) => {
     : "denied";
 };
 
+const publicAccountRequest = (method: string, path: string) =>
+  (method === "GET" && path.startsWith("/_next/static/")) ||
+  (method === "POST" && ["/api/ontos/account/invitation", "/api/ontos/account"].includes(path));
+
 export const b2bGate = async (request: NextRequest) => {
   const { pathname } = request.nextUrl;
-  // The account handler admits only login/logout on this host. No other public API, assets or callbacks.
-  if (pathname === "/api/ontos/account" && request.method === "POST") {
+  // The recipient does not yet have a grant. Only the claim page, its static bundles and
+  // the proof-bearing POST are available before admission, never a product or media route.
+  if (
+    request.method === "GET" &&
+    /^\/cs\/pozvanka\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(pathname)
+  ) {
+    return null;
+  }
+  if (publicAccountRequest(request.method, pathname)) {
     return NextResponse.next();
   }
   if (pathname === "/akros/logo-akros.svg") {

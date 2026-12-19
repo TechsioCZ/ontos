@@ -15,7 +15,7 @@ import { SessionCartProvider } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
 import { NavigationProgress } from "@/components/navigation-progress";
 import { dictionaryFor, dictionaryLanguage } from "@/i18n";
-import { getMarketResolution, toClientMarket } from "@/ontos/active-market";
+import { getMarketResolution, getStorePath, toClientMarket } from "@/ontos/active-market";
 import { MarketProvider } from "@/ontos/market-context";
 import { MarketGatePage } from "@/ontos/market-pages";
 
@@ -48,6 +48,14 @@ export { generateMetadata } from "./storefront-metadata";
 
 export const dynamic = "force-dynamic";
 const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
+  const path = await getStorePath();
+  if (path.startsWith("/pozvanka/")) {
+    return (
+      <html className={`${inter.variable} light bg-base`} lang="cs">
+        <body>{children}</body>
+      </html>
+    );
+  }
   const previewTheme = await getRequestTheme();
   const themeSelector =
     previewTheme === undefined ? null : (

@@ -176,3 +176,86 @@ it("resolves simultaneous Czech requests with separate applications, tokens and 
     await network.close();
   }
 });
+
+it("allows only the invitation page and its static assets before approval", async () => {
+  const id = crypto.randomUUID();
+  const page = await run(`/cs/pozvanka/${id}`);
+  expect(page.headers.get("x-middleware-rewrite")).toContain(`/pozvanka/${id}`);
+  const nested = await run(`/cs/pozvanka/${id}/produkt`);
+  expect(nested.status).toBe(303);
+  const asset = await run("/_next/static/chunks/app.js");
+  expect(asset.headers.get("x-middleware-next")).toBe("1");
+});
+
+it("reads only the current company’s active colleagues, never a selector in the account URL", async () => {
+  const company = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const colleague = crypto.randomUUID();
+  const paths: string[] = [];
+  const network = await serveHttp((request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === TOKEN_PATH) {
+      return tokenAnswer();
+    }
+    paths.push(pathname);
+    if (request.headers.get("ontos-customer-session") !== cookie) {
+      return new Response(null, { status: 401 });
+    }
+    if (pathname.endsWith("/me")) {
+      return Response.json({
+        counterparties: [
+          {
+            counterpartyId: company,
+            permissions: ["counterparty.profile.read", "counterparty.access.read"],
+            profileId: crypto.randomUUID(),
+            state: "ACTIVE",
+          },
+        ],
+      });
+    }
+    if (pathname.endsWith(`/counterparties/${company}/access-grants`)) {
+      return Response.json({
+        grants: [
+          {
+            grantId: crypto.randomUUID(),
+            permission: "counterparty.profile.read",
+            principalId: colleague,
+            scope: "COUNTERPARTY",
+            state: "ACTIVE",
+          },
+          {
+            grantId: crypto.randomUUID(),
+            permission: "counterparty.access.read",
+            principalId: colleague,
+            scope: "COUNTERPARTY",
+            state: "ACTIVE",
+          },
+          {
+            grantId: crypto.randomUUID(),
+            permission: "counterparty.profile.read",
+            principalId: crypto.randomUUID(),
+            scope: "COUNTERPARTY",
+            state: "REVOKED",
+          },
+        ],
+      });
+    }
+    return new Response(null, { status: 403 });
+  });
+  const context = nextRequest(`https://${host}/cs/muj-ucet?counterpartyId=${other}`, {
+    headers: { cookie, host },
+  });
+  try {
+    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    vi.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    vi.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    const { readCompanies } = await import("@/ontos/company-account");
+    expect(await context.run(readCompanies)).toEqual([
+      { counterpartyId: company, users: [colleague] },
+    ]);
+    expect(paths.some((path) => path.includes(other))).toBe(false);
+  } finally {
+    await context.close();
+    await network.close();
+  }
+});

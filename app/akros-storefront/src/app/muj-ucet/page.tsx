@@ -3,6 +3,8 @@ import { AccountShell } from "@/components/account-shell";
 import StoreLink from "@/components/store-link";
 import { AccountProfilePage } from "@/features/account/account-profile-page";
 import { requireCustomerAccount } from "@/ontos/account";
+import { requestChannel } from "@/ontos/channel";
+import { readCompanies } from "@/ontos/company-account";
 import { readCustomerProfile } from "@/ontos/customer-profile";
 import { getDictionary } from "@/ontos/active-market";
 
@@ -12,6 +14,32 @@ export const generateMetadata = async (): Promise<Metadata> => {
 };
 
 const AccountPage = async () => {
+  const channel = await requestChannel();
+  if (channel === "B2B") {
+    const companies = await readCompanies().catch(() => null);
+    return (
+      <AccountShell active="profile">
+        <h1>Firemní účet</h1>
+        {companies === null && <p role="alert">Firemní přístupy se nepodařilo načíst.</p>}
+        {companies?.length === 0 && <p>Nemáte aktivní přístup k firemnímu profilu.</p>}
+        {companies?.map(({ counterpartyId, users }) => (
+          <section key={counterpartyId}>
+            <h2>Firma · {counterpartyId}</h2>
+            {users !== null && (
+              <>
+                <h3>Uživatelé firmy</h3>
+                <ul>
+                  {users.map((id) => (
+                    <li key={id}>{id}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </section>
+        ))}
+      </AccountShell>
+    );
+  }
   const account = await requireCustomerAccount();
   const result = await readCustomerProfile()
     .then(({ profile }) => ({ profile, state: "ready" }) as const)
