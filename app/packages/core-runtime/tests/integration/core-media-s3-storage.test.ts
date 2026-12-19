@@ -415,6 +415,7 @@ for (const provider of s3Providers) {
           expect(Object.keys(storage).toSorted()).toStrictEqual([
             'erase',
             'get',
+            'holds',
             'maximumObjectBytes',
             'providerId',
             'put',

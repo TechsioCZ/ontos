@@ -194,8 +194,12 @@ for (const provider of emulator) {
             false,
             false,
           ]);
+          // The marker hides the versions from a stat, not from the probe the restore verification uses.
+          expect(Option.isNone(yield* storage.stat(key).pipe(Effect.option))).toBe(true);
+          expect(yield* storage.holds(key)).toBe(true);
 
           expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
+          expect(yield* storage.holds(key)).toBe(false);
 
           const after = yield* versionsOf(settings, key);
           expect(after.map((version) => version.key)).toStrictEqual([longer, longer]);

@@ -6,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import { verifyRestoredMediaAsset, verifyRestoredMediaAssets } from '../../src/media/restore-verification.ts';
 import type { RestoredMediaAssetRow } from '../../src/media/restore-verification.ts';
-import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { makeInMemoryObjectStorage, withObjectStorageFaults } from '../../src/testing/media-object-storage.ts';
 import type { InMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
 
@@ -59,10 +59,11 @@ it.effect(
       const storage = yield* stored(content);
       const report = yield* verify(storage);
       expect(report).toMatchObject({ mediaAssetId: assetId, pin: 'not_recorded', status: 'verified', tenantId });
-      // Nothing but a stat, then a read (whose own consistency check stats again): no put beyond the fixture, no delete.
-      expect(yield* callsAfterSetup(storage)).toEqual(['stat', 'get', 'stat']);
+      // The marker is looked for, then a stat and a read (whose own consistency check stats again): no put beyond the
+      // fixture, no delete.
+      expect(yield* callsAfterSetup(storage)).toEqual(['stat', 'stat', 'get', 'stat']);
       expect(Object.keys(storage.service).toSorted()).toEqual(
-        ['erase', 'get', 'maximumObjectBytes', 'providerId', 'put', 'stat']
+        ['erase', 'get', 'holds', 'maximumObjectBytes', 'providerId', 'put', 'stat']
           .filter((name) => name in storage.service)
           .toSorted(),
       );
@@ -139,27 +140,136 @@ it.effect('verifies nothing for a row that is not a sealed ready identity or who
     ] as const) {
       expect(yield* verify(storage, row)).toMatchObject({ reason, status: 'not_verifiable' });
     }
-    // A row naming another key reads nothing; a not-ready row stats nothing it would refuse.
+    // A row naming another key reads nothing; a not-ready row is only looked up for a disposal marker.
     const calls = (yield* storage.calls).slice(before).map(({ operation }) => operation);
     expect(calls).not.toContain('get');
   }),
 );
 
-it.effect('summarises a whole tenant and says everyAssetVerified only when every row verified', () =>
+const markerKey = deriveMediaDisposalMarkerKey({ mediaAssetId: assetId, tenantId });
+const disposedRow = (overrides: Partial<RestoredMediaAssetRow> = {}) =>
+  rowOf({ contentDisposalRequestedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)), ...overrides });
+
+/** A store holding any of the content and the disposal marker, and the calls made after that. */
+const holding = Effect.fn('RestoreVerificationTest.holding')(function* holding(present: {
+  readonly content?: boolean;
+  readonly marker?: boolean;
+}) {
+  const storage = yield* makeInMemoryObjectStorage();
+  for (const object of [...(present.content === true ? [key] : []), ...(present.marker === true ? [markerKey] : [])]) {
+    yield* storage.service.put({ body: Stream.make(content), contentType: 'application/octet-stream', key: object });
+  }
+  const before = (yield* storage.calls).length;
+  const operations = storage.calls.pipe(Effect.map((calls) => calls.slice(before).map(({ operation }) => operation)));
+  return { operations, storage };
+});
+
+it.effect('reports a disposed or marked asset by what is there, reading no byte and changing nothing', () =>
+  Effect.gen(function* disposals() {
+    for (const [present, row, expected] of [
+      [{ marker: true }, disposedRow(), { status: 'erased' }],
+      // Never uploaded, or the store lost the marker: nothing is there either way.
+      [{}, disposedRow({ processingStatus: 'uploaded', sealedAt: null }), { status: 'erased' }],
+      // The object store was rolled back: the content is back, with or without its marker.
+      [{ content: true }, disposedRow(), { status: 'erased_content_present' }],
+      [{ content: true, marker: true }, disposedRow(), { status: 'erased_content_present' }],
+      // The database was rolled back: only the marker knows.
+      [{ marker: true }, rowOf(), { status: 'marker_without_disposal' }],
+      [
+        { marker: true },
+        rowOf({ processingStatus: 'uploaded', sealedAt: null }),
+        { status: 'marker_without_disposal' },
+      ],
+      [{ content: true, marker: true }, rowOf(), { reason: 'disposal_not_recorded', status: 'erased_content_present' }],
+      // Another provider holds the asset: an empty key here proves nothing about it.
+      [
+        {},
+        disposedRow({ storageProvider: 's3:another-bucket' }),
+        { reason: 'provider_mismatch', status: 'unavailable' },
+      ],
+    ] as const) {
+      const { operations, storage } = yield* holding(present);
+      const report = yield* verify(storage, row);
+      expect(report).toMatchObject({ pin: 'unchecked', ...expected });
+      expect((yield* operations).filter((operation) => operation !== 'stat' && operation !== 'holds')).toEqual([]);
+    }
+  }),
+);
+
+it.effect('never answers erased while an earlier version or unfinished upload is left behind the key', () =>
+  Effect.gen(function* residue() {
+    const { storage } = yield* holding({ marker: true });
+    // What a versioned bucket answers: a stat finds no current object, and something is still held under the key.
+    const versioned = { ...storage.service, holds: () => Effect.succeed(true) };
+    for (const [row, reason] of [
+      [disposedRow(), undefined],
+      [rowOf(), 'disposal_not_recorded'],
+    ] as const) {
+      const report = yield* verifyRestoredMediaAsset(row).pipe(Effect.provideService(ObjectStorage, versioned));
+      expect(report).toMatchObject({ reason, status: 'erased_content_present' });
+    }
+  }),
+);
+
+it.effect('never answers verified or erased while the provider cannot say what is there', () =>
+  Effect.gen(function* outage() {
+    for (const [row, operation] of [
+      [rowOf(), 'stat'],
+      [disposedRow(), 'holds'],
+    ] as const) {
+      const { storage } = yield* holding({ content: true });
+      const faulty = yield* withObjectStorageFaults([
+        {
+          failure: new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason: 'injected outage' }),
+          operation,
+        },
+      ]).pipe(Effect.provideService(ObjectStorage, storage.service));
+      const report = yield* verifyRestoredMediaAsset(row).pipe(Effect.provideService(ObjectStorage, faulty));
+      expect(report).toMatchObject({ reason: 'provider_failure', status: 'unavailable' });
+    }
+  }),
+);
+
+it.effect('counts an erased asset as accounted for, and content that came back or a lost disposal as not', () =>
+  Effect.gen(function* disposedSummary() {
+    for (const [present, row, everyAssetAccountedFor] of [
+      [{ marker: true }, disposedRow(), true],
+      [{ content: true, marker: true }, disposedRow(), false],
+      [{ marker: true }, rowOf(), false],
+    ] as const) {
+      const { storage } = yield* holding(present);
+      const { summary } = yield* verifyRestoredMediaAssets([row]).pipe(
+        Effect.provideService(ObjectStorage, storage.service),
+      );
+      expect(summary).toMatchObject({ everyAssetAccountedFor, total: 1 });
+    }
+  }),
+);
+
+it.effect('summarises a whole tenant and says everyAssetAccountedFor only when every row is', () =>
   Effect.gen(function* summary() {
     const storage = yield* stored(content);
     const good = yield* verifyRestoredMediaAssets([rowOf(), rowOf()]).pipe(
       Effect.provideService(ObjectStorage, storage.service),
     );
     expect(good.summary).toEqual({
-      counts: { integrity_failed: 0, missing_object: 0, not_verifiable: 0, unavailable: 0, verified: 2 },
-      everyAssetVerified: true,
+      counts: {
+        erased: 0,
+        erased_content_present: 0,
+        integrity_failed: 0,
+        marker_without_disposal: 0,
+        missing_object: 0,
+        not_verifiable: 0,
+        unavailable: 0,
+        verified: 2,
+      },
+      everyAssetAccountedFor: true,
       total: 2,
     });
     const mixed = yield* verifyRestoredMediaAssets([rowOf(), rowOf({ contentSha256: 'a'.repeat(64) })]).pipe(
       Effect.provideService(ObjectStorage, storage.service),
     );
-    expect(mixed.summary.everyAssetVerified).toBe(false);
+    expect(mixed.summary.everyAssetAccountedFor).toBe(false);
     expect(mixed.summary.counts.integrity_failed).toBe(1);
     expect(Schema.is(Schema.Array(Schema.Unknown))(mixed.reports)).toBe(true);
   }),

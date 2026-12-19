@@ -137,10 +137,8 @@ export const ingestMediaBytes = Effect.fn('MediaIngest.ingest')(function* ingest
   const { asset } = input;
   // The row must be the very asset the caller named, in the caller's tenant: its storage key is a pure function of
   // that identity, so a row offered for another tenant or another asset id never gets a byte written to its key.
-  const namedKey = deriveMediaStorageKey({
-    mediaAssetId: input.mediaAssetRef.resourceId,
-    tenantId: input.mediaAssetRef.tenantId,
-  });
+  const identity = { mediaAssetId: input.mediaAssetRef.resourceId, tenantId: input.mediaAssetRef.tenantId };
+  const namedKey = deriveMediaStorageKey(identity);
   // As at confirm: another caller gets the unknown-id answer, so this edge cannot be used to probe asset ids.
   if (asset.storageKey !== namedKey || !isCallersReservation(asset, input)) {
     return yield* mediaAssetNotFound();
@@ -186,12 +184,7 @@ export const ingestMediaBytes = Effect.fn('MediaIngest.ingest')(function* ingest
     onFailure: (error) =>
       Effect.logWarning('core.media.upload.disposal-unread').pipe(
         Effect.annotateLogs({ failure: error._tag }),
-        Effect.andThen(
-          isMediaDisposalMarked({
-            mediaAssetId: input.mediaAssetRef.resourceId,
-            tenantId: input.mediaAssetRef.tenantId,
-          }),
-        ),
+        Effect.andThen(isMediaDisposalMarked(identity)),
       ),
     onSuccess: Effect.succeed,
   });
@@ -204,7 +197,7 @@ export const ingestMediaBytes = Effect.fn('MediaIngest.ingest')(function* ingest
             disposedMeanwhile.pipe(
               Effect.flatMap((disposed) =>
                 disposed
-                  ? eraseLateMediaWrite(namedKey).pipe(Effect.andThen(Effect.fail(mediaContentErased())))
+                  ? eraseLateMediaWrite(identity).pipe(Effect.andThen(Effect.fail(mediaContentErased())))
                   : transferred,
               ),
             ),

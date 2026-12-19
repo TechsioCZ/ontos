@@ -518,6 +518,7 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
       expect(Object.keys(service).toSorted()).toStrictEqual([
         'erase',
         'get',
+        'holds',
         'maximumObjectBytes',
         'providerId',
         'put',
