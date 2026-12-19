@@ -44,10 +44,15 @@ export {
 } from '../src/api/save-tenant-search-lexicon-draft-action-client.ts';
 export type { SaveTenantSearchLexiconDraftActionClientOptions } from '../src/api/save-tenant-search-lexicon-draft-action-client.ts';
 export {
-  executeSaveSearchMerchandisingDraft,
-  executeSaveSearchMerchandisingDraftWithAuthorization,
-} from '../src/api/save-search-merchandising-draft-action-client.ts';
-export type { SaveSearchMerchandisingDraftActionClientOptions } from '../src/api/save-search-merchandising-draft-action-client.ts';
+  executeSaveStorefrontSearchMerchandisingDraft,
+  executeSaveStorefrontSearchMerchandisingDraftWithAuthorization,
+} from '../src/api/save-storefront-search-merchandising-draft-action-client.ts';
+export type { SaveStorefrontSearchMerchandisingDraftActionClientOptions } from '../src/api/save-storefront-search-merchandising-draft-action-client.ts';
+export {
+  executeSaveTenantSearchMerchandisingDraft,
+  executeSaveTenantSearchMerchandisingDraftWithAuthorization,
+} from '../src/api/save-tenant-search-merchandising-draft-action-client.ts';
+export type { SaveTenantSearchMerchandisingDraftActionClientOptions } from '../src/api/save-tenant-search-merchandising-draft-action-client.ts';
 export {
   executeValidateSearchConfiguration,
   executeValidateSearchConfigurationWithAuthorization,

@@ -139,7 +139,8 @@ const draftRisks = new Map([
   ['commerce.search.save-tenant-search-configuration-draft', 'routine'],
   ['commerce.search.save-storefront-search-lexicon-draft', 'sensitive'],
   ['commerce.search.save-tenant-search-lexicon-draft', 'sensitive'],
-  ['commerce.search.save-search-merchandising-draft', 'sensitive'],
+  ['commerce.search.save-storefront-search-merchandising-draft', 'sensitive'],
+  ['commerce.search.save-tenant-search-merchandising-draft', 'sensitive'],
 ]);
 const actionKeys = [
   'commerce.search.activate-storefront-search-configuration',
@@ -149,7 +150,8 @@ const actionKeys = [
   'commerce.search.save-tenant-search-configuration-draft',
   'commerce.search.save-storefront-search-lexicon-draft',
   'commerce.search.save-tenant-search-lexicon-draft',
-  'commerce.search.save-search-merchandising-draft',
+  'commerce.search.save-storefront-search-merchandising-draft',
+  'commerce.search.save-tenant-search-merchandising-draft',
   'commerce.search.validate-search-configuration',
 ];
 
@@ -281,7 +283,8 @@ describe('native Commerce Search consumer module', () => {
       'saveTenantSearchConfigurationDraftAction',
       'saveStorefrontSearchLexiconDraftAction',
       'saveTenantSearchLexiconDraftAction',
-      'saveSearchMerchandisingDraftAction',
+      'saveStorefrontSearchMerchandisingDraftAction',
+      'saveTenantSearchMerchandisingDraftAction',
       'searchConfigurationActivationStatus',
       'searchConfigurationCapabilities',
       'searchConfigurationCurrent',

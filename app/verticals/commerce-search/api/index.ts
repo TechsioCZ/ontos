@@ -76,7 +76,8 @@ import { saveStorefrontSearchConfigurationDraftActionApiLive } from './save-stor
 import { saveTenantSearchConfigurationDraftActionApiLive } from './save-tenant-search-configuration-draft-action-server.ts';
 import { saveStorefrontSearchLexiconDraftActionApiLive } from './save-storefront-search-lexicon-draft-action-server.ts';
 import { saveTenantSearchLexiconDraftActionApiLive } from './save-tenant-search-lexicon-draft-action-server.ts';
-import { saveSearchMerchandisingDraftActionApiLive } from './save-search-merchandising-draft-action-server.ts';
+import { saveStorefrontSearchMerchandisingDraftActionApiLive } from './save-storefront-search-merchandising-draft-action-server.ts';
+import { saveTenantSearchMerchandisingDraftActionApiLive } from './save-tenant-search-merchandising-draft-action-server.ts';
 import { searchConfigurationActivationStatusReadApiLive } from './search-configuration-activation-status-read-server.ts';
 import { searchConfigurationCapabilitiesReadApiLive } from './search-configuration-capabilities-read-server.ts';
 import { searchConfigurationCurrentReadApiLive } from './search-configuration-current-read-server.ts';
@@ -279,7 +280,8 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     saveTenantSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveStorefrontSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     saveTenantSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    saveSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveStorefrontSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveTenantSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     searchConfigurationActivationStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCapabilitiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

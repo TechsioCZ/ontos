@@ -4,7 +4,7 @@ import type { NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { canRun, readAnswer } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
 import { storefrontAccessTarget } from '../configuration/storefront-access.ts';
-import { saveSearchMerchandisingDraftAction } from '../actions/save-search-merchandising-draft.action.ts';
+import { saveTenantSearchMerchandisingDraftAction } from '../actions/save-tenant-search-merchandising-draft.action.ts';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { issuePreviewAuthorization } from '../query/preview-authorization.ts';
 import type { StaffPreviewAuthorizeRequest } from '../../shared/apis/staff-preview-authorize.ts';
@@ -25,10 +25,12 @@ const staffPreviewAuthorizeEntrypoint = defineTenantModuleEntrypoint({
 });
 
 /**
- * Explain names merchandising rule ids only to a staff member who may also manage those rules: no read discloses the
- * rules, and their ids are staff-written configuration of the live and the proposed revision alike.
+ * Explain names merchandising rule ids only to a staff member who holds the Tenant merchandising key: no read
+ * discloses the rules, and their ids are staff-written configuration of the live and the proposed revision alike.
+ * Rule ids are named only to a holder of the Tenant merchandising key, so a Storefront-only holder's explain omits
+ * them (fail closed).
  */
-const accessQuestions = { merchandisingRules: canRun(saveSearchMerchandisingDraftAction) };
+const accessQuestions = { merchandisingRules: canRun(saveTenantSearchMerchandisingDraftAction) };
 
 export const staffPreviewAuthorizeRead = defineRead(
   {

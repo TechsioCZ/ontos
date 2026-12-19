@@ -10,7 +10,8 @@ import { SaveStorefrontSearchConfigurationDraftActionApi } from './apis/save-sto
 import { SaveTenantSearchConfigurationDraftActionApi } from './apis/save-tenant-search-configuration-draft-action.ts';
 import { SaveStorefrontSearchLexiconDraftActionApi } from './apis/save-storefront-search-lexicon-draft-action.ts';
 import { SaveTenantSearchLexiconDraftActionApi } from './apis/save-tenant-search-lexicon-draft-action.ts';
-import { SaveSearchMerchandisingDraftActionApi } from './apis/save-search-merchandising-draft-action.ts';
+import { SaveStorefrontSearchMerchandisingDraftActionApi } from './apis/save-storefront-search-merchandising-draft-action.ts';
+import { SaveTenantSearchMerchandisingDraftActionApi } from './apis/save-tenant-search-merchandising-draft-action.ts';
 import { SearchConfigurationActivationStatusApi } from './apis/search-configuration-activation-status.ts';
 import { SearchConfigurationCapabilitiesApi } from './apis/search-configuration-capabilities.ts';
 import { SearchConfigurationCurrentApi } from './apis/search-configuration-current.ts';
@@ -47,7 +48,8 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(SaveTenantSearchConfigurationDraftActionApi)
   .addHttpApi(SaveStorefrontSearchLexiconDraftActionApi)
   .addHttpApi(SaveTenantSearchLexiconDraftActionApi)
-  .addHttpApi(SaveSearchMerchandisingDraftActionApi)
+  .addHttpApi(SaveStorefrontSearchMerchandisingDraftActionApi)
+  .addHttpApi(SaveTenantSearchMerchandisingDraftActionApi)
   .addHttpApi(SearchConfigurationActivationStatusApi)
   .addHttpApi(SearchConfigurationCapabilitiesApi)
   .addHttpApi(SearchConfigurationCurrentApi)

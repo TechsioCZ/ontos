@@ -57,7 +57,8 @@ import {
 import { ActivateTenantSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/activate-tenant-search-configuration-action.ts';
 import { SaveStorefrontSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-configuration-draft-action.ts';
 import { SaveTenantSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-configuration-draft-action.ts';
-import { SaveSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-merchandising-draft-action.ts';
+import { SaveStorefrontSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-merchandising-draft-action.ts';
+import { SaveTenantSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-merchandising-draft-action.ts';
 import { SaveStorefrontSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-lexicon-draft-action.ts';
 import { SaveTenantSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-lexicon-draft-action.ts';
 import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
@@ -128,11 +129,12 @@ const actionApis = {
   'replace-applicability-binding': actionContract(ReplaceApplicabilityBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
   'save-revision': actionContract(SaveRevisionActionApi),
-  'save-search-merchandising-draft': actionContract(SaveSearchMerchandisingDraftActionApi),
   'save-storefront-search-configuration-draft': actionContract(SaveStorefrontSearchConfigurationDraftActionApi),
   'save-storefront-search-lexicon-draft': actionContract(SaveStorefrontSearchLexiconDraftActionApi),
+  'save-storefront-search-merchandising-draft': actionContract(SaveStorefrontSearchMerchandisingDraftActionApi),
   'save-tenant-search-configuration-draft': actionContract(SaveTenantSearchConfigurationDraftActionApi),
   'save-tenant-search-lexicon-draft': actionContract(SaveTenantSearchLexiconDraftActionApi),
+  'save-tenant-search-merchandising-draft': actionContract(SaveTenantSearchMerchandisingDraftActionApi),
   'set-product-attribute-values': actionContract(SetProductAttributeValuesActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'set-product-type': actionContract(SetProductTypeActionApi),

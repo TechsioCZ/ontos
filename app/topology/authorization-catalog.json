@@ -17883,34 +17883,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.search.search-merchandising-draft.save",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-merchandising-draft",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.save-search-merchandising-draft",
-            "moduleKey": "commerce.search",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.search.search-projection-status.read",
             "kind": "read",
             "modes": [
@@ -18063,6 +18035,40 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.search.save-storefront-search-lexicon-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-merchandising-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-merchandising-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-merchandising-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-storefront-search-merchandising-draft",
             "moduleKey": "commerce.search",
             "role": "action",
             "scope": "tenant"
@@ -18225,6 +18231,38 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.search.save-tenant-search-lexicon-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-merchandising-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-merchandising-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-merchandising-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-tenant-search-merchandising-draft",
             "moduleKey": "commerce.search",
             "role": "action",
             "scope": "tenant"

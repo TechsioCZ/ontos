@@ -474,7 +474,7 @@ presents it in the Guest read `guest-preview`. Without `explain` the read compar
 `in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
 match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what Core
 probes codes with). Merchandising rules are named only to a staff member who may also manage them: the staff read asks
-the access gate whether its caller may run `commerce.search.search-merchandising-draft.save` (no read discloses the
+the access gate whether its caller may run `commerce.search.tenant-search-merchandising-draft.save` (no read discloses the
 rules, so that right is the one that covers their ids) and seals the answer into the receipt; only `allowed` names
 them, while a denial or a right to propose only leaves the answer exactly as without the feature, and a gate that
 cannot answer issues no receipt. For such a staff member `in_answer` also carries `merchandising`: the ids of that

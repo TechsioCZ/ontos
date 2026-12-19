@@ -25,8 +25,14 @@ import type {
   SaveStorefrontSearchLexiconDraftPayload,
   SaveTenantSearchLexiconDraftPayload,
 } from '../../shared/actions/save-search-lexicon-draft.ts';
-import { SaveSearchMerchandisingDraftPayloadSchema } from '../../shared/actions/save-search-merchandising-draft.ts';
-import type { SaveSearchMerchandisingDraftPayload } from '../../shared/actions/save-search-merchandising-draft.ts';
+import {
+  SaveStorefrontSearchMerchandisingDraftPayloadSchema,
+  SaveTenantSearchMerchandisingDraftPayloadSchema,
+} from '../../shared/actions/save-search-merchandising-draft.ts';
+import type {
+  SaveStorefrontSearchMerchandisingDraftPayload,
+  SaveTenantSearchMerchandisingDraftPayload,
+} from '../../shared/actions/save-search-merchandising-draft.ts';
 import {
   ValidateSearchConfigurationPayloadSchema,
   ValidateSearchConfigurationResultSchema,
@@ -102,7 +108,11 @@ const saveTenantOptions = Schema.decodeUnknownResult(SaveTenantSearchConfigurati
 const saveStorefrontOptions = Schema.decodeUnknownResult(SaveStorefrontSearchConfigurationDraftPayloadSchema, strict);
 const saveTenantLexicon = Schema.decodeUnknownResult(SaveTenantSearchLexiconDraftPayloadSchema, strict);
 const saveStorefrontLexicon = Schema.decodeUnknownResult(SaveStorefrontSearchLexiconDraftPayloadSchema, strict);
-const saveMerchandising = Schema.decodeUnknownResult(SaveSearchMerchandisingDraftPayloadSchema, strict);
+const saveTenantMerchandising = Schema.decodeUnknownResult(SaveTenantSearchMerchandisingDraftPayloadSchema, strict);
+const saveStorefrontMerchandising = Schema.decodeUnknownResult(
+  SaveStorefrontSearchMerchandisingDraftPayloadSchema,
+  strict,
+);
 const validate = Schema.decodeUnknownResult(ValidateSearchConfigurationPayloadSchema, strict);
 const activateTenant = Schema.decodeUnknownResult(ActivateTenantSearchConfigurationPayloadSchema, strict);
 const activateStorefront = Schema.decodeUnknownResult(ActivateStorefrontSearchConfigurationPayloadSchema, strict);
@@ -191,15 +201,20 @@ describe('configuration action contracts', () => {
       >,
       Equal<SaveTenantSearchLexiconDraftPayload, typeof SaveTenantSearchLexiconDraftPayloadSchema.Type>,
       Equal<SaveStorefrontSearchLexiconDraftPayload, typeof SaveStorefrontSearchLexiconDraftPayloadSchema.Type>,
-      Equal<SaveSearchMerchandisingDraftPayload, typeof SaveSearchMerchandisingDraftPayloadSchema.Type>,
+      Equal<SaveTenantSearchMerchandisingDraftPayload, typeof SaveTenantSearchMerchandisingDraftPayloadSchema.Type>,
+      Equal<
+        SaveStorefrontSearchMerchandisingDraftPayload,
+        typeof SaveStorefrontSearchMerchandisingDraftPayloadSchema.Type
+      >,
       Equal<ValidateSearchConfigurationPayload, typeof ValidateSearchConfigurationPayloadSchema.Type>,
-    ] = [true, true, true, true, true, true, true, true];
+    ] = [true, true, true, true, true, true, true, true, true];
     expect(matching.every(Boolean)).toBe(true);
   });
 
   it('accepts only the matching Tenant or named Storefront target on each save draft', () => {
     const draft = { expectedDraftVersion: 0, options: [{ kind: 'TENANT', options: {} }] };
     const lexiconDraft = { changes: [], expectedDraftVersion: 0 };
+    const merchandisingDraft = { expectedDraftVersion: 0, rules: [] };
     expect(Result.isSuccess(saveTenantOptions({ ...draft, target: tenant }))).toBe(true);
     expect(Result.isFailure(saveTenantOptions({ ...draft, target: storefront }))).toBe(true);
     expect(
@@ -243,6 +258,10 @@ describe('configuration action contracts', () => {
     expect(Result.isFailure(saveTenantLexicon({ ...lexiconDraft, target: storefront }))).toBe(true);
     expect(Result.isSuccess(saveStorefrontLexicon({ ...lexiconDraft, target: storefront }))).toBe(true);
     expect(Result.isFailure(saveStorefrontLexicon({ ...lexiconDraft, target: tenant }))).toBe(true);
+    expect(Result.isSuccess(saveTenantMerchandising({ ...merchandisingDraft, target: tenant }))).toBe(true);
+    expect(Result.isFailure(saveTenantMerchandising({ ...merchandisingDraft, target: storefront }))).toBe(true);
+    expect(Result.isSuccess(saveStorefrontMerchandising({ ...merchandisingDraft, target: storefront }))).toBe(true);
+    expect(Result.isFailure(saveStorefrontMerchandising({ ...merchandisingDraft, target: tenant }))).toBe(true);
   });
 
   it('requires optimistic concurrency counters on every write', () => {
@@ -250,7 +269,8 @@ describe('configuration action contracts', () => {
     expect(Result.isFailure(saveStorefrontOptions({ options: [], target: storefront }))).toBe(true);
     expect(Result.isFailure(saveTenantLexicon({ changes: [], target: tenant }))).toBe(true);
     expect(Result.isFailure(saveStorefrontLexicon({ changes: [], target: storefront }))).toBe(true);
-    expect(Result.isFailure(saveMerchandising({ rules: [], target: tenant }))).toBe(true);
+    expect(Result.isFailure(saveTenantMerchandising({ rules: [], target: tenant }))).toBe(true);
+    expect(Result.isFailure(saveStorefrontMerchandising({ rules: [], target: storefront }))).toBe(true);
     expect(Result.isFailure(validate({ revisionId, target: tenant }))).toBe(true);
     expect(Result.isFailure(activateTenant({ operation: reset }))).toBe(true);
     expect(Result.isFailure(activateStorefront({ operation: reset, storefrontAppId: 'web-cz' }))).toBe(true);
@@ -268,14 +288,16 @@ describe('configuration action contracts', () => {
     const changes = Array.from(atLimit, (_, index) => change(index));
     const rules = Array.from(atLimit, (_, index) => rule(index));
     expect(Result.isSuccess(saveStorefrontLexicon({ ...draft, changes }))).toBe(true);
-    expect(Result.isSuccess(saveMerchandising({ ...draft, rules }))).toBe(true);
+    expect(Result.isSuccess(saveStorefrontMerchandising({ ...draft, rules }))).toBe(true);
     expect(
       Result.isFailure(
         saveStorefrontLexicon({ ...draft, changes: Array.from(overLimit, (_, index) => change(index)) }),
       ),
     ).toBe(true);
     expect(
-      Result.isFailure(saveMerchandising({ ...draft, rules: Array.from(overLimit, (_, index) => rule(index)) })),
+      Result.isFailure(
+        saveStorefrontMerchandising({ ...draft, rules: Array.from(overLimit, (_, index) => rule(index)) }),
+      ),
     ).toBe(true);
   });
 
@@ -290,7 +312,9 @@ describe('configuration action contracts', () => {
     expect(Result.isSuccess(saveStorefrontLexicon({ ...draft, changes: [add, retire] }))).toBe(true);
     expect(Result.isSuccess(saveStorefrontLexicon({ ...draft, changes: [retire, add] }))).toBe(true);
     const boost = rule(0);
-    expect(Result.isFailure(saveMerchandising({ ...draft, rules: [boost, { ...boost, priority: 1 }] }))).toBe(true);
+    expect(Result.isFailure(saveStorefrontMerchandising({ ...draft, rules: [boost, { ...boost, priority: 1 }] }))).toBe(
+      true,
+    );
   });
 
   it('rejects authored IDs that JSONB cannot store', () => {
@@ -301,7 +325,7 @@ describe('configuration action contracts', () => {
       expect(
         Result.isFailure(saveStorefrontLexicon({ ...draft, changes: [{ ...add, rule: { ...add.rule, ruleId: id } }] })),
       ).toBe(true);
-      expect(Result.isFailure(saveMerchandising({ ...draft, rules: [{ ...boost, id }] }))).toBe(true);
+      expect(Result.isFailure(saveStorefrontMerchandising({ ...draft, rules: [{ ...boost, id }] }))).toBe(true);
     }
   });
 
