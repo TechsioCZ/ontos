@@ -59,7 +59,7 @@ interface Scenario {
   /** How demo-owner's Full access role came to hold the split keys, or that no release brought them. */
   readonly follow: 'adopted' | 'automatic' | 'unreleased';
   /** What demo-owner's explanation of demo-sales answers for every split key. */
-  readonly sales: 'ALLOWED' | 'DENIED';
+  readonly sales: 'ALLOWED' | 'DENIED' | 'UNDECLARED';
   /** Whether Search wrongly admits demo-sales' draft and writes it. */
   readonly saveAdmitted: boolean;
 }
@@ -84,8 +84,10 @@ const explanation = (outcome: Scenario['sales'], capabilityKey: string) => ({
       : [],
   authorityMetadata: 'included',
   grantableBy: [],
-  outcome,
-  reasonCodes: [outcome === 'ALLOWED' ? 'allow.granted' : 'deny.insufficient_grant'],
+  outcome: outcome === 'UNDECLARED' ? 'DENIED' : outcome,
+  reasonCodes: [
+    { ALLOWED: 'allow.granted', DENIED: 'deny.insufficient_grant', UNDECLARED: 'deny.declaration_missing' }[outcome],
+  ],
 });
 
 const releaseItem = (capabilityKey: string, index: number, follow: Scenario['follow']) => ({
@@ -174,7 +176,7 @@ const noroleShell = HttpClient.make((request, url) =>
     : Effect.die(`Unexpected request to ${url.pathname}`),
 );
 
-const exercise = (scenario: Scenario) =>
+const exercise = (scenario: Scenario, noroleClient: HttpClient.HttpClient = noroleShell) =>
   Effect.gen(function* access() {
     const calls: string[] = [];
     const state = { draftVersion: 3 };
@@ -215,7 +217,7 @@ const exercise = (scenario: Scenario) =>
     };
     yield* runConfigurationAccess({
       configuration,
-      norole: Option.some(session('norole', noroleShell)),
+      norole: Option.some(session('norole', noroleClient)),
       owner: session('owner', ownerShell(scenario)),
       ownerRevision: revision,
       sales: Option.some({ browser: session('sales', noHttp), writer }),
@@ -261,6 +263,19 @@ it.effect('blocks without a release item for the keys, and writes nothing while 
   Effect.gen(function* unreleased() {
     const result = yield* exercise({ follow: 'unreleased', sales: 'ALLOWED', saveAdmitted: false });
     expect(result.steps).toEqual([...followSteps('BLOCKED'), [SALES_ACCESS, 'BLOCKED'], [NOROLE_STEP, 'PASS']]);
+    expect(result.calls).toEqual([]);
+  }),
+);
+
+/** A Shell that wrongly issues demo-norole a gateway context. */
+const issuingShell = HttpClient.make((request) =>
+  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ token: 'issued' }))),
+);
+
+it.effect('fails an undeclared key of demo-sales and a gateway context issued to demo-norole', () =>
+  Effect.gen(function* undeclared() {
+    const result = yield* exercise({ follow: 'automatic', sales: 'UNDECLARED', saveAdmitted: false }, issuingShell);
+    expect(result.steps).toEqual([...followSteps('PASS'), [SALES_ACCESS, 'FAIL'], [NOROLE_STEP, 'FAIL']]);
     expect(result.calls).toEqual([]);
   }),
 );
