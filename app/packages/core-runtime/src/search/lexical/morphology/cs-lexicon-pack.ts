@@ -1,13 +1,12 @@
 import { Buffer } from 'node:buffer';
-import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib';
+import { brotliDecompressSync } from 'node:zlib';
 
 import { sha256 } from '@noble/hashes/sha2.js';
-import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Effect, Option, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import { CsLexiconDataSchema, readCsLexicon } from './cs-lexicon.ts';
-import type { CsLexiconCoverage, CsLexiconData, CsLexiconRead, CsLexiconVersion } from './cs-lexicon.ts';
+import type { CsLexiconRead, CsLexiconVersion } from './cs-lexicon.ts';
 
 export interface CsLexiconMetadata extends CsLexiconVersion {
   readonly contentSha256: string;
@@ -23,45 +22,7 @@ const CsLexiconPackSchema = Schema.Struct({
 });
 export type CsLexiconPack = typeof CsLexiconPackSchema.Type;
 
-interface PackedCsLexicon {
-  readonly metadata: CsLexiconMetadata;
-  readonly pack: CsLexiconPack;
-}
-
-const encodeCsLexiconData = Schema.encodeResult(Schema.fromJsonString(CsLexiconDataSchema));
 const decodeCsLexiconData = Schema.decodeUnknownOption(Schema.fromJsonString(CsLexiconDataSchema));
-
-export const packCsLexicon = (
-  data: CsLexiconData,
-  coverage: CsLexiconCoverage,
-  notice: readonly string[],
-): PackedCsLexicon => {
-  const text = Result.getOrThrow(encodeCsLexiconData(data));
-  const bytes = utf8ToBytes(text);
-  const payload = Buffer.from(
-    brotliCompressSync(bytes, {
-      params: {
-        [constants.BROTLI_PARAM_QUALITY]: 11,
-        [constants.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength,
-      },
-    }),
-  ).toString('base64');
-  const pack: CsLexiconPack = {
-    codec: 'brotli-base64',
-    dataVersion: data.dataVersion,
-    notice,
-    payload,
-  };
-  const metadata: CsLexiconMetadata = {
-    contentSha256: Hex.encode(sha256(bytes)),
-    coverage: data.coverage,
-    dataVersion: data.dataVersion,
-    foldedForms: coverage.foldedForms,
-    formatVersion: data.formatVersion,
-    lexemes: coverage.lexemes,
-  };
-  return { metadata, pack };
-};
 
 type UnparsedCsLexiconPack = typeof Schema.Unknown.Type;
 

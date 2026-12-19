@@ -1,17 +1,22 @@
 #!/usr/bin/env node
+import { Buffer } from 'node:buffer';
 import { pathToFileURL } from 'node:url';
+import { brotliCompressSync, constants } from 'node:zlib';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Console, Effect, FileSystem, Layer, Option, Path, Result, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
+import { Hex } from 'effect/encoding';
 
 import {
   CsLexiconCoverageKindSchema,
+  CsLexiconDataSchema,
   buildCsLexiconData,
   readCsLexicon,
 } from '../src/search/lexical/morphology/cs-lexicon.ts';
-import type { CsLexiconData } from '../src/search/lexical/morphology/cs-lexicon.ts';
-import { packCsLexicon } from '../src/search/lexical/morphology/cs-lexicon-pack.ts';
+import type { CsLexiconCoverage, CsLexiconData } from '../src/search/lexical/morphology/cs-lexicon.ts';
 import type { CsLexiconMetadata, CsLexiconPack } from '../src/search/lexical/morphology/cs-lexicon-pack.ts';
 
 /**
@@ -53,6 +58,45 @@ export const CS_SEED_SOURCE = [
   'dětský\tadjective\tdětský dětského dětskému dětským dětském dětská dětské dětskou dětští dětských dětskými dětskýma',
   'dřevěný\tadjective\tdřevěný dřevěného dřevěnému dřevěným dřevěném dřevěná dřevěné dřevěnou dřevění dřevěných dřevěnými dřevěnýma',
 ].join('\n');
+
+interface PackedCsLexicon {
+  readonly metadata: CsLexiconMetadata;
+  readonly pack: CsLexiconPack;
+}
+
+const encodeCsLexiconData = Schema.encodeResult(Schema.fromJsonString(CsLexiconDataSchema));
+
+export const packCsLexicon = (
+  data: CsLexiconData,
+  coverage: CsLexiconCoverage,
+  notice: readonly string[],
+): PackedCsLexicon => {
+  const text = Result.getOrThrow(encodeCsLexiconData(data));
+  const bytes = utf8ToBytes(text);
+  const payload = Buffer.from(
+    brotliCompressSync(bytes, {
+      params: {
+        [constants.BROTLI_PARAM_QUALITY]: 11,
+        [constants.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength,
+      },
+    }),
+  ).toString('base64');
+  const pack: CsLexiconPack = {
+    codec: 'brotli-base64',
+    dataVersion: data.dataVersion,
+    notice,
+    payload,
+  };
+  const metadata: CsLexiconMetadata = {
+    contentSha256: Hex.encode(sha256(bytes)),
+    coverage: data.coverage,
+    dataVersion: data.dataVersion,
+    foldedForms: coverage.foldedForms,
+    formatVersion: data.formatVersion,
+    lexemes: coverage.lexemes,
+  };
+  return { metadata, pack };
+};
 
 export class CsMorphologyBuildFailed extends Schema.TaggedError<CsMorphologyBuildFailed>()('CsMorphologyBuildFailed', {
   cause: Schema.optionalKey(Schema.Unknown),

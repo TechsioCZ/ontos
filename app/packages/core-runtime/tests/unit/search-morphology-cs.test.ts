@@ -8,6 +8,7 @@ import {
   CS_SEED_SOURCE_DATE,
   CsMorphologyBuildFailed,
   buildCsMorphologyCommand,
+  packCsLexicon,
   renderCsLexiconDataModule,
   renderCsLexiconMetadataModule,
   renderCsLexiconPack,
@@ -39,7 +40,7 @@ import {
   readCsLexicon,
 } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import type { CsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
-import { packCsLexicon, unpackCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon-pack.ts';
+import { unpackCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon-pack.ts';
 import {
   czechMorphologyDictionaryLayer,
   csMorphologyDictionary,

@@ -6,7 +6,8 @@ import { expect, it } from 'effect-rstest';
 import { CS_LEXICON_DATA_V1 } from '../../src/search/lexical/morphology/cs-data-v1.ts';
 import { loadCsLexicon, readCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import type { CsLexicon, CsLexiconRead } from '../../src/search/lexical/morphology/cs-lexicon.ts';
-import { packCsLexicon, unpackCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon-pack.ts';
+import { packCsLexicon } from '../../scripts/build-cs-morphology.mts';
+import { unpackCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon-pack.ts';
 
 const NOTICE = ['Czech lexicon data reviewed for Commerce Search.', 'CC BY-SA 4.0.'];
 
