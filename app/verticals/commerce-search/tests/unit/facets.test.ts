@@ -352,17 +352,25 @@ describe('owner-authorized facet mapping', () => {
       expect(measured).toHaveLength(4);
       expect(new Set(measured.map(({ unit: key }) => key)).size).toBe(4);
       expect(measured.every(({ value }) => value === '12.5')).toBe(true);
-      const ranges = yield* compileDiscoveryFilters(
-        variants.map((value) => ({
-          key: colorKey,
-          kind: 'range',
-          max: '15',
-          min: '10.00000',
-          unit: { dimension: value.dimension, ...value.unit },
-        })),
+      const ranges = yield* Effect.forEach(
+        variants,
+        (value) =>
+          compileDiscoveryFilters([
+            {
+              key: colorKey,
+              kind: 'range',
+              max: '15',
+              min: '10.00000',
+              unit: { dimension: value.dimension, ...value.unit },
+            },
+          ]),
+        { concurrency: 1 },
       );
-      expect(ranges.map((range) => range.kind === 'range' && range.unit)).toEqual(measured.map(({ unit: key }) => key));
-      expect(ranges[0]?.kind === 'range' && ranges[0].min?.value).toBe('10');
+      const compiled = ranges.map(([range]) => range);
+      expect(compiled.map((range) => range?.kind === 'range' && range.unit)).toEqual(
+        measured.map(({ unit: key }) => key),
+      );
+      expect(compiled[0]?.kind === 'range' && compiled[0].min?.value).toBe('10');
       yield* invalidFilters([
         { key: colorKey, kind: 'terms', values: [{ amount: '12.5', kind: 'measurement', unitRef }] },
       ]);
@@ -427,6 +435,7 @@ describe('typed filter compilation and exact decimals', () => {
         [
           [{ ...range, max: '9.999999999999' }],
           [range, range],
+          [range, { ...range, unit: { ...unit, unitRef: otherUnitRef } }],
           [{ ...range, mode: 'DIRECT' }],
           [{ key: colorKey, kind: 'terms', values: [{ categoryRef, kind: 'category' }] }],
           [{ key: colorKey, kind: 'range', unit }],

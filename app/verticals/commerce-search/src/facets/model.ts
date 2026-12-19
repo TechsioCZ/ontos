@@ -186,7 +186,6 @@ const compileFilter = Effect.fn('CommerceSearch.compileFacetFilter')(function* c
 type CompiledFilter = Effect.Success<ReturnType<typeof compileFilter>>;
 const mergeFilters = (filters: readonly CompiledFilter[]): readonly CompiledFilter[] | undefined => {
   const terms = new Map<string, Set<string>>();
-  const rangeFacets = new Set<string>();
   const ranges = new Map<string, Range>();
   for (const filter of filters) {
     if (filter.kind === termsKind) {
@@ -195,15 +194,13 @@ const mergeFilters = (filters: readonly CompiledFilter[]): readonly CompiledFilt
       }
       terms.set(filter.facet, new Set([...(terms.get(filter.facet) ?? []), ...filter.values]));
     } else {
-      const target = `${filter.facet}/${filter.unit}`;
-      if (ranges.has(target)) {
+      if (ranges.has(filter.facet)) {
         return undefined;
       }
-      ranges.set(target, filter);
-      rangeFacets.add(filter.facet);
+      ranges.set(filter.facet, filter);
     }
   }
-  return [...terms.keys()].some((facet) => rangeFacets.has(facet))
+  return [...ranges.keys()].some((facet) => terms.has(facet))
     ? undefined
     : [
         ...ranges.values(),
