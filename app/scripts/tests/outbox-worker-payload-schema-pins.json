@@ -131,6 +131,14 @@
     "payloadSchemaSha256": "36d724be50b0d2beeaf9cf91ce613dda1cdc84a7a19f222ed47f32391cd4e8ef",
     "topic": "commerce.catalog.variant-axes-changed.v1"
   },
+  "commerce.search.observe-content-publication-changed": {
+    "payloadSchemaSha256": "52729bca1502e2ac57bb5384a2f955cfea11daffcd0e1e0bac8ea200efba5514",
+    "topic": "commerce.content.publication-changed.v1"
+  },
+  "commerce.search.observe-content-selection-changed": {
+    "payloadSchemaSha256": "531870903e2f11b37b098f693b40fad123b76a67441a09b60746d9489a11896f",
+    "topic": "commerce.content.selection-changed.v1"
+  },
   "commerce.search.observe-customer-context-market-bootstrap-policy-changed": {
     "payloadSchemaSha256": "3b68b26c91f1fe26a1124113863f76931461b8f582b8472f26c5cc7bbd141499",
     "topic": "commerce.customer-context.market-bootstrap-policy.changed"
