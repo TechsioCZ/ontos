@@ -13,13 +13,6 @@ export { VariantAttributeChangeConflict } from './variant-attribute-change-confl
 // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null is the explicit optimistic-create marker, distinct from an omitted revision. expires: 2027-03-31.
 const revision = Schema.NullOr(CatalogRevisionNumberSchema);
 const evidenceRefs = Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed())));
-const conversion = Schema.Struct({
-  denominator: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)),
-  from: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
-  numerator: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)),
-  quantity: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
-  to: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
-});
 
 /** A changed Product attribute may correct the record, but cannot silently replace an atomic realization. */
 export const ProductAttributeChangeClassificationSchema = Schema.Union([
@@ -118,7 +111,7 @@ const base = {
 };
 const values = Schema.Array(AttributeValueSchema).check(Schema.isNonEmpty());
 const productFields = { ...base, classification: ProductAttributeChangeClassificationSchema };
-const setFields = { ...base, conversions: Schema.optionalKey(Schema.Array(conversion)), values };
+const setFields = { ...base, values };
 const variantFields = { ...base, variantRef: VariantRefSchema };
 
 export const SetProductAttributeValuesPayloadSchema = Schema.Struct({

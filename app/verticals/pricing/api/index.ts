@@ -60,6 +60,7 @@ import { commercialFeeScheduleReadApiLive } from './commercial-fee-schedule-read
 import { commitmentConfirmationVerificationReadApiLive } from './commitment-confirmation-verification-read-server.ts';
 import { contractualDiscountResultLookupReadApiLive } from './contractual-discount-result-lookup-read-server.ts';
 import { currencySupportResultLookupReadApiLive } from './currency-support-result-lookup-read-server.ts';
+import { currentPricingAlternativesReadApiLive } from './current-pricing-alternatives-read-server.ts';
 import { currentPricingDecisionReadApiLive } from './current-pricing-decision-read-server.ts';
 import { currentSupportedCurrenciesReadApiLive } from './current-supported-currencies-read-server.ts';
 import { defineCommercialFeeActionApiLive } from './define-commercial-fee-action-server.ts';
@@ -210,6 +211,13 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   commitmentConfirmationVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   contractualDiscountResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   currencySupportResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  currentPricingAlternativesReadApiLive.pipe(
+    GovernedReadLayer.provide(governedReadRuntimeLive),
+    Layer.provide(currentPricingDecisionEvaluationFactoryLive),
+    Layer.provide(pricingOrdinaryCurrentPublicationLive),
+    Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
+    Layer.provide(currentPricingDecisionCustomerContextIssuerLive),
+  ),
   currentPricingDecisionReadApiLive.pipe(
     GovernedReadLayer.provide(governedReadRuntimeLive),
     Layer.provide(currentPricingDecisionEvaluationFactoryLive),

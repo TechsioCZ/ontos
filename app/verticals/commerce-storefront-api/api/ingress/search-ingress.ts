@@ -1,15 +1,25 @@
 /**
- * The three Guest discovery questions of Commerce Search behind the edge (`search.list`, `search.full`,
- * `search.suggestions`; ADR-0037, decision 8, proposed). The boundary has already checked the body size, verified the storefront token and asked
- * Storefront Registry for the Current application before the body was decoded; each read is then one call of Commerce
- * Search through its published client, under a fresh single-use credential of the storefront workload. The question
+ * The three public discovery questions of Commerce Search behind the edge (`search.list`, `search.full`,
+ * `search.suggestions`; ADR-0037, decision 8, proposed). On the B2C Channel every question can select a Retail profile
+ * of the signed-in customer, and only a Product listing can ask for its prices; on the B2B Channel every question
+ * selects one company. The boundary verifies that customer's session, then Customer Context proves the selection under
+ * the customer credential.
+ * Search always receives the storefront workload, never a customer credential. The question
  * travels only as the JSON body of that call: never in a URL, a header, the correlation id, a span or a log.
  *
  * The public question is mapped member by member to Search's request, and Search's answer is projected field by field
  * to the edge's own schemas: nothing of the owner's contract is passed through.
  */
-import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { issueStorefrontDiscoveryProofOperation } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import type { IssueStorefrontDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { executeIssueStorefrontDiscoveryProofWithAuthorization } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client';
+import type {
+  StorefrontChannelRequestContext,
+  StorefrontCustomerChannelContext,
+  StorefrontOwnerDelegation,
+} from '@app/commerce-storefront-api-contracts/channel-request';
 import {
+  StorefrontProductSearchRequestSchema,
   StorefrontProductSearchResponseSchema,
   StorefrontSearchResponseSchema,
   StorefrontSearchSuggestionsResponseSchema,
@@ -17,11 +27,15 @@ import {
 import type {
   StorefrontProductSearchRequest,
   StorefrontProductSearchResponse,
+  StorefrontProductSearchResults,
   StorefrontSearchAttributeFilter,
+  StorefrontSearchCompany,
   StorefrontSearchAttributeValue,
   StorefrontSearchCategory,
   StorefrontSearchContent,
+  StorefrontSearchExactTarget,
   StorefrontSearchFacet,
+  StorefrontSearchFacetKey,
   StorefrontSearchFacetValue,
   StorefrontSearchFacets,
   StorefrontSearchLink,
@@ -29,10 +43,10 @@ import type {
   StorefrontSearchProduct,
   StorefrontSearchRequest,
   StorefrontSearchResponse,
+  StorefrontSearchRetail,
   StorefrontSearchSort,
   StorefrontSearchSuggestionsRequest,
   StorefrontSearchSuggestionsResponse,
-  StorefrontSearchTarget,
 } from '@app/commerce-storefront-api-contracts/search';
 import type { DiscoveryProductHit } from '@app/commerce-search-contracts/domain/discovery-result';
 import type { FacetGroup, FacetKey, FacetValue } from '@app/commerce-search-contracts/domain/facets';
@@ -41,7 +55,11 @@ import type {
   CommerceSearchContentHit,
 } from '@app/commerce-search-contracts/domain/identity';
 import type { MatchReason } from '@app/commerce-search-contracts/domain/match-reasons';
-import { STOREFRONT_SEARCH_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
+import {
+  STOREFRONT_SEARCH_PARSE_OPTIONS,
+  StorefrontListingRequestSchema,
+  asksForPrice,
+} from '@app/commerce-search-contracts/domain/storefront-search';
 import type { StorefrontSearchLink as StorefrontSearchLinkOfSearch } from '@app/commerce-search-contracts/domain/storefront-link';
 import type {
   StorefrontFullSearchRequest,
@@ -53,29 +71,36 @@ import type {
   StorefrontSuggestionsRequest,
   StorefrontSuggestionsResponse,
 } from '@app/commerce-search-contracts/domain/storefront-search';
-import type { TargetHint } from '@app/commerce-search-contracts/domain/target-hint';
+import type { ExactTarget } from '@app/commerce-search-contracts/domain/target-hint';
 import { StorefrontProductSearchRequestSchema as SearchListingRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import { executeStorefrontProductSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-product-search/client';
 import { StorefrontSearchRequestSchema as SearchFullRequestSchema } from '@app/commerce-search-contracts/storefront-search';
 import { StorefrontSearchSuggestionsRequestSchema as SearchSuggestionsRequestSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { executeStorefrontSearchSuggestionsWithAuthorization } from '@app/commerce-search-contracts/storefront-search-suggestions/client';
 import { executeStorefrontSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-search/client';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { outboundExchangeBound, REQUEST_DEADLINE_HEADER } from '@app/core-runtime/execution/request-deadline';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Cause, Clock, Context, Duration, Effect, Match, MutableRef, Record, Schema } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { Clock, DateTime, Effect, Match, MutableRef, Option, Record, Schema } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import {
+  callCustomerOwner,
   callStorefrontOwner,
+  notePartialReason,
   publicRead,
   refuseOwnerFailure,
   storefrontChannelBoundaryLive,
+  timeGuestSearch,
 } from './channel-gateway.ts';
-import { channelRouteLimits } from './channel-routes.ts';
-import type { ChannelRouteKey } from './channel-routes.ts';
+import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from './channel-routes.ts';
+import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
+import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
+import { attachRetailPrices, orderRetailPrices, retailPriceDomains } from './retail-display-prices.ts';
+import { sameRetailListing } from './retail-listing-identity.ts';
+import { readRetailPricingAlternatives, retailHop } from './retail-pricing-alternatives.ts';
 import { ownerCall } from './visible-product.ts';
 
 export const searchChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -98,12 +123,16 @@ const catalogRef = <const ResourceType extends string>(
 ) => ({ moduleId: 'commerce.catalog', resourceId, resourceType, tenantId }) as const;
 
 const ownerSorts = {
+  PRICE_ASC: 'PRICE_ASC',
+  PRICE_DESC: 'PRICE_DESC',
   RELEVANCE: 'RELEVANCE',
   TITLE_ASC: 'TITLE_ASC',
   TITLE_DESC: 'TITLE_DESC',
 } as const satisfies Record<StorefrontSearchSort, StorefrontSortKey>;
 
 const publicSorts = {
+  PRICE_ASC: 'PRICE_ASC',
+  PRICE_DESC: 'PRICE_DESC',
   RELEVANCE: 'RELEVANCE',
   TITLE_ASC: 'TITLE_ASC',
   TITLE_DESC: 'TITLE_DESC',
@@ -169,6 +198,15 @@ export const productSearchQuestion = (
               catalogRef('commerce.catalog.product-category', categoryId, tenantId),
             ),
           ),
+          ...stated(
+            'price',
+            filters.price === undefined
+              ? undefined
+              : {
+                  ...stated('max', filters.price.max),
+                  ...stated('min', filters.price.min),
+                },
+          ),
         },
   ),
   languageTag: locale,
@@ -211,47 +249,49 @@ const textMechanisms = {
 const codeKinds = { gtin: 'GTIN', sku: 'SKU' } as const;
 const filterKinds = { attribute: 'ATTRIBUTE', brand: 'BRAND', category: 'CATEGORY' } as const;
 
-/** Why a Product matched, without the Variant or code target it names: `target` states the one unambiguous target. */
-const projectMatch = (reason: MatchReason): StorefrontSearchMatch =>
-  Match.value(reason).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      applied_filter: ({ filter }) => ({ filter: filterKinds[filter], kind: 'filter' as const }),
-      current_code: ({ codeKind }) => ({ code: codeKinds[codeKind], historical: false, kind: 'code' as const }),
-      historical_code: ({ codeKind }) => ({ code: codeKinds[codeKind], historical: true, kind: 'code' as const }),
-      text: ({ field, mechanism }) => ({ field, kind: 'text' as const, mechanism: textMechanisms[mechanism] }),
-    }),
-  );
+/** Reasons explain the match, but only the separately released exactTarget can request a preselection. */
+type ProjectedMatch = readonly [key: string, match: StorefrontSearchMatch];
 
-const matchKey = (match: StorefrontSearchMatch): string =>
-  Match.value(match).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      code: ({ code, historical, kind }) => `${kind}:${code}:${String(historical)}`,
-      filter: ({ filter, kind }) => `${kind}:${filter}`,
-      text: ({ field, kind, mechanism }) => `${kind}:${field}:${mechanism}`,
-    }),
-  );
+/** The public match and its deduplication key, in one dispatch of the owner's reason. */
+const projectMatch: (reason: MatchReason) => ProjectedMatch = Match.type<MatchReason>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    applied_filter: ({ filter }): ProjectedMatch => {
+      const projected = filterKinds[filter];
+      return [`filter:${projected}`, { filter: projected, kind: 'filter' }];
+    },
+    current_code: ({ codeKind }): ProjectedMatch => {
+      const code = codeKinds[codeKind];
+      return [`code:${code}:false`, { code, historical: false, kind: 'code' }];
+    },
+    historical_code: ({ codeKind }): ProjectedMatch => {
+      const code = codeKinds[codeKind];
+      return [`code:${code}:true`, { code, historical: true, kind: 'code' }];
+    },
+    text: ({ field, mechanism }): ProjectedMatch => {
+      const projected = textMechanisms[mechanism];
+      return [`text:${field}:${projected}`, { field, kind: 'text', mechanism: projected }];
+    },
+  }),
+);
 
 /** Reasons that differ only in the Variant they name are one public match. */
-const projectMatches = (reasons: readonly MatchReason[]): readonly StorefrontSearchMatch[] => [
-  ...new Map(
-    reasons.map((reason) => {
-      const match = projectMatch(reason);
-      return [matchKey(match), match] as const;
-    }),
-  ).values(),
-];
+const projectMatches = (reasons: readonly MatchReason[]): readonly StorefrontSearchMatch[] => {
+  if (reasons.length <= 1) {
+    return reasons.map((reason) => projectMatch(reason)[1]);
+  }
+  return [...new Map(reasons.map(projectMatch)).values()];
+};
 
-const projectTarget = (hint: TargetHint): StorefrontSearchTarget =>
-  Match.value(hint).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      package_option: ({ packageDefinitionRef, variantRef }) => ({
-        kind: 'package' as const,
-        packageId: packageDefinitionRef.resourceId,
-        variantId: variantRef.resourceId,
-      }),
-      variant: ({ kind, variantRef }) => ({ kind, variantId: variantRef.resourceId }),
+const projectExactTarget: (target: ExactTarget) => StorefrontSearchExactTarget = Match.type<ExactTarget>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    package_option: ({ packageDefinitionRef, variantRef }) => ({
+      kind: 'package' as const,
+      packageId: packageDefinitionRef.resourceId,
+      variantId: variantRef.resourceId,
     }),
-  );
+    variant: ({ kind, variantRef }) => ({ kind, variantId: variantRef.resourceId }),
+  }),
+);
 
 const projectLink = (link: StorefrontSearchLinkOfSearch | undefined): StorefrontSearchLink =>
   link?.state === 'available'
@@ -263,17 +303,17 @@ const projectLink = (link: StorefrontSearchLinkOfSearch | undefined): Storefront
     : { reason: link?.reason ?? 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' };
 
 const projectProduct = ({
+  exactTarget,
   identity,
   link,
   matchReasons,
-  targetHint,
   title,
 }: DiscoveryProductHit): StorefrontSearchProduct => ({
+  ...stated('exactTarget', exactTarget === undefined ? undefined : projectExactTarget(exactTarget)),
   link: projectLink(link),
   matches: projectMatches(matchReasons),
   name: title,
   productId: identity.productRef.resourceId,
-  ...stated('target', targetHint === undefined ? undefined : projectTarget(targetHint)),
 });
 
 const projectCategory = ({ identity, link, title }: CommerceSearchCategoryHit): StorefrontSearchCategory => ({
@@ -291,54 +331,70 @@ const projectContent = ({ identity, link, title }: CommerceSearchContentHit): St
 });
 
 type ProductPage = Extract<StorefrontListingResponse, { readonly state: 'results' }>['products'];
+type SearchProjectionContext = Pick<StorefrontChannelRequestContext, 'refuse' | 'tenantId'>;
 
-const projectProductPage = ({ hits, next, total }: ProductPage) => ({
-  items: hits.map(projectProduct),
-  ...stated('nextCursor', next),
-  ...stated('total', total?.value),
-});
+/** Search binds each target to its Product's Tenant. Bind that Tenant to the token before dropping the references. */
+const projectProducts = (
+  hits: readonly DiscoveryProductHit[],
+  channel: SearchProjectionContext,
+): Effect.Effect<readonly StorefrontSearchProduct[], Effect.Error<ReturnType<typeof channel.refuse>>> => {
+  const items: StorefrontSearchProduct[] = [];
+  for (const hit of hits) {
+    if (hit.identity.productRef.tenantId !== channel.tenantId) {
+      return refuseOwnerFailure(channel, searchUnavailable);
+    }
+    items.push(projectProduct(hit));
+  }
+  return Effect.succeed(items);
+};
 
-const projectFacetKey = (key: FacetKey) =>
-  Match.value(key).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      attribute: ({ definitionRef, kind }) => ({ attributeId: definitionRef.resourceId, kind }),
-      brand: ({ kind }) => ({ kind }),
-      category: ({ kind }) => ({ kind }),
-    }),
+const projectProductPage = ({ hits, next, total }: ProductPage, channel: SearchProjectionContext) =>
+  projectProducts(hits, channel).pipe(
+    Effect.map((items) => ({
+      items,
+      ...stated('nextCursor', next),
+      ...stated('total', total?.value),
+    })),
   );
 
-const projectFacetValue = (value: FacetValue): StorefrontSearchFacetValue =>
-  Match.value(value).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      brand: ({ brandRef, kind }) => ({ brandId: brandRef.resourceId, kind }),
-      category: ({ categoryRef, kind }) => ({ categoryId: categoryRef.resourceId, kind }),
-      controlled: ({ kind, valueRef }) => ({ kind, valueId: valueRef.resourceId }),
-      measurement: ({ amount, kind, unitRef }) => ({ amount, kind, unitId: unitRef.resourceId }),
-      special: ({ kind, state }) => ({ kind, state }),
-      text: ({ kind, text }) => ({ kind, text }),
-    }),
-  );
+const projectFacetKey: (key: FacetKey) => StorefrontSearchFacetKey = Match.type<FacetKey>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    attribute: ({ definitionRef, kind }) => ({ attributeId: definitionRef.resourceId, kind }),
+    brand: ({ kind }) => ({ kind }),
+    category: ({ kind }) => ({ kind }),
+  }),
+);
 
-const projectFacet = (group: FacetGroup): StorefrontSearchFacet =>
-  Match.value(group).pipe(
-    Match.discriminatorsExhaustive('kind')({
-      range: ({ key, kind, max, min, unitRef }) => ({
-        key: projectFacetKey(key),
-        kind,
-        max,
-        min,
-        unitId: unitRef.resourceId,
-      }),
-      values: ({ key, kind, values }) => ({
-        key: projectFacetKey(key),
-        kind,
-        values: values.map(({ count, value }) => ({ count, value: projectFacetValue(value) })),
-      }),
-    }),
-  );
+const projectFacetValue: (value: FacetValue) => StorefrontSearchFacetValue = Match.type<FacetValue>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    brand: ({ brandRef, kind }) => ({ brandId: brandRef.resourceId, kind }),
+    category: ({ categoryRef, kind }) => ({ categoryId: categoryRef.resourceId, kind }),
+    controlled: ({ kind, valueRef }) => ({ kind, valueId: valueRef.resourceId }),
+    measurement: ({ amount, kind, unitRef }) => ({ amount, kind, unitId: unitRef.resourceId }),
+    special: ({ kind, state }) => ({ kind, state }),
+    text: ({ kind, text }) => ({ kind, text }),
+  }),
+);
 
-const projectFacets = (facets: StorefrontListingFacets): StorefrontSearchFacets =>
-  Match.value(facets).pipe(
+const projectFacet: (group: FacetGroup) => StorefrontSearchFacet = Match.type<FacetGroup>().pipe(
+  Match.discriminatorsExhaustive('kind')({
+    range: ({ key, kind, max, min, unitRef }) => ({
+      key: projectFacetKey(key),
+      kind,
+      max,
+      min,
+      unitId: unitRef.resourceId,
+    }),
+    values: ({ key, kind, values }) => ({
+      key: projectFacetKey(key),
+      kind,
+      values: values.map(({ count, value }) => ({ count, value: projectFacetValue(value) })),
+    }),
+  }),
+);
+
+const projectFacets: (facets: StorefrontListingFacets) => StorefrontSearchFacets =
+  Match.type<StorefrontListingFacets>().pipe(
     Match.discriminatorsExhaustive('state')({
       ready: ({ groups, state }) => ({ items: groups.map(projectFacet), state }),
       unavailable: ({ state }) => ({ state }),
@@ -351,19 +407,21 @@ const disabled = { state: 'disabled' } as const;
 /** Search's Product search answer, field by field; a stale continuation is the declared restart refusal. */
 export const projectProductSearchAnswer = (
   answer: StorefrontListingResponse,
-  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  channel: SearchProjectionContext,
 ): Effect.Effect<StorefrontProductSearchResponse, Effect.Error<ReturnType<typeof channel.refuse>>> =>
   Match.value(answer).pipe(
     Match.discriminatorsExhaustive('state')({
       empty_query: () => Effect.succeed(emptyQuery),
       restart_required: ({ state }) => channel.refuse(searchStateRefusals[state]),
       results: ({ appliedSort, facets, products, state }) =>
-        Effect.succeed({
-          ...projectProductPage(products),
-          ...stated('facets', facets === undefined ? undefined : projectFacets(facets)),
-          sort: publicSorts[appliedSort],
-          state,
-        }),
+        projectProductPage(products, channel).pipe(
+          Effect.map((page) => ({
+            ...page,
+            ...stated('facets', facets === undefined ? undefined : projectFacets(facets)),
+            sort: publicSorts[appliedSort],
+            state,
+          })),
+        ),
     }),
   );
 
@@ -380,51 +438,64 @@ const projectGroup =
 /** Search's Full Search answer, field by field; a group turned off stays a typed `disabled` state. */
 export const projectSearchAnswer = (
   answer: StorefrontFullSearchResponse,
-  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  channel: SearchProjectionContext,
 ): Effect.Effect<StorefrontSearchResponse, Effect.Error<ReturnType<typeof channel.refuse>>> =>
   Match.value(answer).pipe(
     Match.discriminatorsExhaustive('state')({
       empty_query: () => Effect.succeed(emptyQuery),
       restart_required: ({ state }) => channel.refuse(searchStateRefusals[state]),
-      results: ({ categories, content, products, state }) =>
-        Effect.succeed({
-          categories: projectGroup(projectCategory)(categories),
-          content: projectGroup(projectContent)(content),
-          products: projectProductPage(products),
-          state,
-        }),
+      results: ({ categories, content, groupOrder, products, state }) =>
+        projectProductPage(products, channel).pipe(
+          Effect.map((page) => ({
+            categories: projectGroup(projectCategory)(categories),
+            content: projectGroup(projectContent)(content),
+            groupOrder,
+            products: page,
+            state,
+          })),
+        ),
+    }),
+  );
+
+type SuggestionGroup = Extract<StorefrontSuggestionsResponse, { state: 'suggestions' }>['groups'][number];
+
+type ProjectedGroup = Extract<StorefrontSearchSuggestionsResponse, { state: 'suggestions' }>['groups'][number];
+
+const projectSuggestionGroup = (
+  group: SuggestionGroup,
+  channel: SearchProjectionContext,
+): Effect.Effect<ProjectedGroup, Effect.Error<ReturnType<typeof channel.refuse>>> =>
+  Match.value(group).pipe(
+    Match.discriminatorsExhaustive('group')({
+      CATEGORIES: ({ group: name, hits }) => Effect.succeed({ group: name, items: hits.map(projectCategory) }),
+      CONTENT: ({ group: name, hits }) => Effect.succeed({ group: name, items: hits.map(projectContent) }),
+      PRODUCTS: ({ group: name, hits }) =>
+        projectProducts(hits, channel).pipe(Effect.map((items) => ({ group: name, items }))),
     }),
   );
 
 /** Search's suggestions, field by field, each group once. */
-export const projectSuggestionsAnswer = (answer: StorefrontSuggestionsResponse): StorefrontSearchSuggestionsResponse =>
+export const projectSuggestionsAnswer = (
+  answer: StorefrontSuggestionsResponse,
+  channel: SearchProjectionContext,
+): Effect.Effect<StorefrontSearchSuggestionsResponse, Effect.Error<ReturnType<typeof channel.refuse>>> =>
   Match.value(answer).pipe(
     Match.discriminatorsExhaustive('state')({
-      disabled: () => disabled,
-      empty_query: () => emptyQuery,
-      suggestions: ({ groups, state }) => ({
-        groups: groups.map((group) =>
-          Match.value(group).pipe(
-            Match.discriminatorsExhaustive('group')({
-              CATEGORIES: ({ group: name, hits }) => ({ group: name, items: hits.map(projectCategory) }),
-              CONTENT: ({ group: name, hits }) => ({ group: name, items: hits.map(projectContent) }),
-              PRODUCTS: ({ group: name, hits }) => ({ group: name, items: hits.map(projectProduct) }),
-            }),
-          ),
+      disabled: () => Effect.succeed(disabled),
+      empty_query: () => Effect.succeed(emptyQuery),
+      suggestions: ({ groups, state }) =>
+        Effect.forEach(groups, (group) => projectSuggestionGroup(group, channel), { concurrency: 1 }).pipe(
+          Effect.map((projected) => ({ groups: projected, state })),
         ),
-        state,
-      }),
     }),
   );
 
-type SearchRouteKey = Extract<ChannelRouteKey, `search.${string}`>;
-
 /** Commerce Search decides for the storefront and selling company of the token. */
-const searchCredential = (channel: StorefrontChannelRequestContext) => channel.delegate('commerce-search');
+const searchCredential = (channel: StorefrontChannelRequestContext) =>
+  timeGuestSearch('searchDelegationMillis', channel.delegate('commerce-search'));
 
 /**
- * The mapped question, strictly as Search's published request codec reads it, before any Search credential is taken: a
- * question Search's contract refuses is the storefront's invalid request, never a Search outage.
+ * Check each mapped question against its owner's published codec before taking that owner's credential.
  */
 const ownerQuestion = <Question>(
   schema: Schema.Codec<Question, unknown>,
@@ -436,38 +507,6 @@ const ownerQuestion = <Question>(
   );
 
 /**
- * The transport of one Search read: `fetch` run in the read's own context and bounded by what is left of the route's
- * deadline, which Search is told as well, so its own work and every owner it asks stop when the request does. It
- * keeps the `Retry-After` of each answer and answers what `run` answers.
- */
-const retryAfterKeepingTransport =
-  <Answer>(
-    run: (send: Effect.Effect<Response, Cause.TimeoutError | Cause.UnknownError>) => Answer,
-    transport: { readonly deadlineMillis: number; readonly fetch: typeof globalThis.fetch },
-    retryAfter: MutableRef.MutableRef<string | null>,
-  ) =>
-  (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Answer =>
-    run(
-      Effect.gen(function* sendSearchRead() {
-        const boundMillis = yield* outboundExchangeBound(Duration.millis(transport.deadlineMillis));
-        const headers = new globalThis.Headers(init?.headers);
-        headers.set(REQUEST_DEADLINE_HEADER, String(boundMillis));
-        return yield* Effect.tryPromise({
-          catch: (cause) => new Cause.UnknownError(cause),
-          try: (signal): PromiseLike<Response> =>
-            transport.fetch(input, {
-              ...init,
-              headers,
-              signal:
-                init?.signal === undefined || init.signal === null ? signal : AbortSignal.any([init.signal, signal]),
-            }),
-        }).pipe(Effect.timeout(Duration.millis(boundMillis)));
-      }).pipe(
-        Effect.tap((response) => Effect.sync(() => MutableRef.set(retryAfter, response.headers.get('retry-after')))),
-      ),
-    );
-
-/**
  * One Search read through its published client. The client keeps no response header, so the read observes the
  * `Retry-After` of Search's HTTP answer on the request's own transport: an actual limit and a declared outage state the
  * delay Search gave, and nothing else states one.
@@ -476,25 +515,30 @@ const callSearch = Effect.fnUntraced(function* callSearch<Value, Failure, Requir
   channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
   routeKey: SearchRouteKey,
   call: Effect.Effect<Value, Failure, Requirements>,
+  window?: RetailReadWindow,
+  audience: 'storefront' | 'buyer' = 'storefront',
 ) {
-  const fetch = yield* FetchHttpClient.Fetch;
-  const { deadlineMillis } = yield* channelRouteLimits(routeKey).pipe(Effect.orDie);
-  const run = Effect.runPromiseWith(yield* Effect.context());
   const retryAfter = MutableRef.make<string | null>(null);
-  const observed = retryAfterKeepingTransport(run, { deadlineMillis, fetch }, retryAfter);
   const read = call.pipe(
-    Effect.provideContext(Context.make(FetchHttpClient.Fetch, observed)),
+    Effect.provideContext(yield* discoveryTransport(routeKey, retryAfter, window)),
     Effect.matchEffect({
       onFailure: (failure) =>
         Clock.currentTimeMillis.pipe(
           Effect.flatMap((nowMillis) =>
-            Effect.fail(mapSearchReadFailure(failure, { nowMillis, retryAfter: MutableRef.get(retryAfter) })),
+            Effect.fail(
+              window !== undefined && !window.accepts(nowMillis)
+                ? { code: 'CUSTOMER_DATA_UNAVAILABLE' as const }
+                : mapSearchReadFailure(failure, { nowMillis, retryAfter: MutableRef.get(retryAfter) }, audience),
+            ),
           ),
         ),
       onSuccess: Effect.succeed,
     }),
   );
-  return yield* callStorefrontOwner(channel, read, (cause) => cause);
+  return yield* timeGuestSearch(
+    'searchOwnerMillis',
+    callStorefrontOwner(channel, read, (cause) => cause),
+  );
 });
 
 /**
@@ -507,21 +551,410 @@ const answerable =
   (answer: Answer) =>
     Schema.is(schema)(answer) ? Effect.succeed(answer) : refuseOwnerFailure(channel, searchUnavailable);
 
+const fullSearchRoute = 'search.full';
+const suggestionsRoute = 'search.suggestions';
+
+/** The owner a customer's discovery proof is asked from. */
+const CUSTOMER_CONTEXT_AUDIENCE = 'commerce-customer-context';
+
+const canonicalLocale = Option.liftThrowable((locale: string) => Intl.getCanonicalLocales(locale)[0]);
+
+/** The customer selects a profile, not a subject or a visibility. Only the owner's opaque proof reaches Search. */
+const retailQuestion = Effect.fnUntraced(function* retailQuestion(
+  locale: string,
+  { marketId, retailProfileId }: StorefrontSearchRetail,
+  channel: StorefrontChannelRequestContext,
+) {
+  if (channel.channel !== 'B2C') {
+    return yield* channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+  }
+  if (channel.customer === undefined) {
+    return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
+  }
+  const languageTag = Option.getOrUndefined(canonicalLocale(locale));
+  if (languageTag === undefined) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  const request = yield* ownerQuestion(
+    issueStorefrontDiscoveryProofOperation.request,
+    {
+      channel: channel.channel,
+      languageTag,
+      marketId,
+      retailProfileId,
+      storefrontAppId: channel.storefrontAppId,
+      tenantId: channel.tenantId,
+    },
+    channel,
+  );
+  return { customer: channel.customer, languageTag, request };
+});
+
+const issueDiscoveryProof = Effect.fnUntraced(function* issueDiscoveryProof(
+  channel: StorefrontChannelRequestContext,
+  request: IssueStorefrontDiscoveryProofRequest,
+  delegation: StorefrontOwnerDelegation,
+  window?: RetailReadWindow,
+  previousProof?: string,
+  routeKey: SearchRouteKey = listingRoute,
+) {
+  const [credential, options] = ownerCall(delegation);
+  const capability = issueStorefrontDiscoveryProofOperation.provider.entrypointKey;
+  const proof = yield* callCustomerOwner(
+    channel,
+    executeIssueStorefrontDiscoveryProofWithAuthorization(request, credential, channel.correlationId, options).pipe(
+      Effect.provideContext(yield* discoveryTransport(routeKey, undefined, window)),
+    ),
+    capability,
+  );
+  if (proof.outcome === 'DENIED') {
+    return yield* refuseOwnerFailure(channel, { code: 'PROFILE_ACCESS_DENIED' }, capability);
+  }
+  const now = yield* Clock.currentTimeMillis;
+  if (
+    proof.outcome !== 'ISSUED' ||
+    proof.discoveryProof === previousProof ||
+    DateTime.toEpochMillis(proof.expiresAt) <= now ||
+    (window !== undefined && !window.accepts(now))
+  ) {
+    return yield* refuseOwnerFailure(channel, { code: 'CUSTOMER_DATA_UNAVAILABLE' }, capability);
+  }
+  return proof;
+});
+
+/**
+ * The Retail profile a signed-in B2C customer searches with, on any question. Customer Context proves, under the
+ * customer's own session, that the profile is the customer's on this storefront, Channel and Market, and only its
+ * opaque proof reaches Search, which admits it again. A profile the session does not hold is refused there.
+ */
+const retailSelection = Effect.fnUntraced(function* retailSelection(
+  routeKey: SearchRouteKey,
+  locale: string,
+  retail: StorefrontSearchRetail,
+  channel: StorefrontChannelRequestContext,
+) {
+  const { customer, languageTag, request } = yield* retailQuestion(locale, retail, channel);
+  const proof = yield* issueDiscoveryProof(
+    channel,
+    request,
+    yield* customer.delegate(CUSTOMER_CONTEXT_AUDIENCE),
+    undefined,
+    undefined,
+    routeKey,
+  );
+  return { languageTag, retail: { discoveryProof: proof.discoveryProof, marketId: request.marketId } };
+});
+
+/**
+ * The company a business buyer searches for. The storefront names it, but only as a selection: Customer Context proves,
+ * under the buyer's own session, that this representative acts for exactly that company on this storefront, Channel
+ * and Market, and only its opaque proof reaches Search. A company the session does not hold is refused there.
+ */
+const companyQuestion = Effect.fnUntraced(function* companyQuestion(
+  routeKey: SearchRouteKey,
+  locale: string,
+  { counterpartyId, marketId }: StorefrontSearchCompany,
+  channel: StorefrontChannelRequestContext,
+) {
+  if (channel.channel !== 'B2B') {
+    return yield* channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+  }
+  if (channel.customer === undefined) {
+    return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
+  }
+  const languageTag = Option.getOrUndefined(canonicalLocale(locale));
+  if (languageTag === undefined) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  const request = yield* ownerQuestion(
+    issueStorefrontDiscoveryProofOperation.request,
+    {
+      channel: channel.channel,
+      counterpartyId,
+      languageTag,
+      marketId,
+      storefrontAppId: channel.storefrontAppId,
+      tenantId: channel.tenantId,
+    },
+    channel,
+  );
+  const proof = yield* issueDiscoveryProof(
+    channel,
+    request,
+    yield* channel.customer.delegate(CUSTOMER_CONTEXT_AUDIENCE),
+    undefined,
+    undefined,
+    routeKey,
+  );
+  return { b2b: { counterpartyId, discoveryProof: proof.discoveryProof, marketId }, languageTag };
+});
+
+/**
+ * The audience of one question: on the B2C Channel the Guest or a signed-in customer's Retail profile, on the B2B
+ * Channel the company a signed-in buyer selects. The B2B Channel has no Guest question, a company is never searched for
+ * on B2C and a Retail profile never on B2B.
+ */
+const audienceSelection = (
+  routeKey: SearchRouteKey,
+  locale: string,
+  { b2b, retail }: { readonly b2b?: StorefrontSearchCompany; readonly retail?: StorefrontSearchRetail },
+  channel: StorefrontChannelRequestContext,
+) => {
+  if (b2b !== undefined) {
+    return companyQuestion(routeKey, locale, b2b, channel);
+  }
+  if (retail !== undefined) {
+    return retailSelection(routeKey, locale, retail, channel);
+  }
+  return channel.channel === 'B2B' ? channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' }) : Effect.undefined;
+};
+
+/**
+ * Search's 403 for a business buyer is that buyer's, never the storefront's. A Retail shopper's own refusal is typed by
+ * Search; its 403 stays the storefront's.
+ */
+const audienceOf = (selected: Effect.Success<ReturnType<typeof audienceSelection>>) =>
+  selected !== undefined && 'b2b' in selected ? ('buyer' as const) : ('storefront' as const);
+
+type SearchListing = Effect.Success<ReturnType<typeof executeStorefrontProductSearchWithAuthorization>>;
+
+/** Private first-page read. Pricing is consumed once, between two independently authorized observations. */
+export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRetailListing')(
+  function* readVerifiedRetailListing(
+    payload: StorefrontProductSearchRequest,
+    channel: StorefrontCustomerChannelContext,
+    finishBy: number,
+  ) {
+    const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+    if (
+      !Schema.is(StorefrontProductSearchRequestSchema)(payload) ||
+      payload.retail === undefined ||
+      payload.cursor !== undefined
+    ) {
+      return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+    }
+    const retail = { ...payload.retail };
+    const mapped = productSearchQuestion(payload, channel.tenantId);
+    if (
+      channel.guestSessionRef !== undefined ||
+      !Number.isSafeInteger(finishBy) ||
+      Option.isNone(DateTime.make(finishBy))
+    ) {
+      return yield* unavailable();
+    }
+    const { customer, languageTag, request } = yield* retailQuestion(mapped.languageTag, retail, channel);
+    const intent = yield* ownerQuestion(StorefrontListingRequestSchema, { ...mapped, languageTag }, channel);
+    const inherited = yield* RequestDeadline;
+    const until = Math.min(
+      finishBy,
+      Option.getOrElse(inherited, () => finishBy),
+    );
+    const window = new RetailReadWindow(channel.startedAtMillis, until);
+    if (!window.accepts(yield* Clock.currentTimeMillis)) {
+      return yield* unavailable();
+    }
+    const hop = <A, E, R>(effect: Effect.Effect<A, E, R>) => retailHop(channel, window, effect);
+    const grantTransport = yield* discoveryTransport(listingRoute, undefined, window);
+    const grant = (issue: () => ReturnType<typeof searchCredential>) =>
+      hop(Effect.suspend(issue).pipe(Effect.provideContext(grantTransport)));
+    /**
+     * Search prices only a complete answer of 1 to 24 Products whose selections fit one Catalog batch. A verified answer
+     * without Products is no results and needs no price; more matches, or more selections, than one priced answer holds
+     * can never be priced, so it is no outage to retry.
+     */
+    const unpricedAnswer = Effect.fnUntraced(function* unpricedAnswer(
+      listing: Extract<SearchListing, { readonly state: 'results' }>,
+      first: boolean,
+      discoveryProof: string,
+    ) {
+      const { hits, next, total } = listing.products;
+      if (
+        first &&
+        hits.length === 0 &&
+        next === undefined &&
+        total?.value === 0 &&
+        (intent.sort === undefined || listing.appliedSort === intent.sort) &&
+        (intent.facets === 'include') === (listing.facets !== undefined) &&
+        window.accepts(yield* Clock.currentTimeMillis)
+      ) {
+        return { empty: true, listing, proof: discoveryProof } as const;
+      }
+      if (
+        listing.retailPricingDeclined !== undefined ||
+        next !== undefined ||
+        (total !== undefined && total.value > hits.length)
+      ) {
+        return yield* channel.refuse({ code: 'REQUEST_TOO_LARGE' });
+      }
+      return yield* unavailable();
+    });
+    const observe = Effect.fnUntraced(function* observe(renewal?: {
+      readonly proof: string;
+      readonly validUntil: DateTime.Utc;
+    }) {
+      if (renewal !== undefined && !window.shorten(renewal.validUntil)) {
+        return yield* unavailable();
+      }
+      const delegation = yield* grant(() => customer.delegate(CUSTOMER_CONTEXT_AUDIENCE));
+      const proof = yield* hop(issueDiscoveryProof(channel, request, delegation, window, renewal?.proof));
+      if (!window.shorten(proof.expiresAt)) {
+        return yield* unavailable();
+      }
+      const question = yield* ownerQuestion(
+        SearchListingRequestSchema,
+        {
+          ...intent,
+          retail: { discoveryProof: proof.discoveryProof, marketId: retail.marketId, pricing: 'one_unit' as const },
+        },
+        channel,
+      );
+      const [credential, options] = ownerCall(yield* grant(() => searchCredential(channel)));
+      const listing = yield* hop(
+        callSearch(
+          channel,
+          listingRoute,
+          executeStorefrontProductSearchWithAuthorization(question, credential, channel.correlationId, options),
+          window,
+        ),
+      );
+      if (listing.state !== 'results') {
+        return yield* unavailable();
+      }
+      if (listing.retailPricing === undefined) {
+        return yield* unpricedAnswer(listing, renewal === undefined, proof.discoveryProof);
+      }
+      const { catalog, context, validUntil } = listing.retailPricing;
+      if (
+        (intent.sort !== undefined && listing.appliedSort !== intent.sort) ||
+        listing.products.hits.length > (intent.pageSize ?? 24) ||
+        (intent.facets === 'include') !== (listing.facets !== undefined) ||
+        !window.observed(context.evaluatedAt) ||
+        DateTime.isGreaterThan(context.nextApplicabilityBoundary, proof.expiresAt) ||
+        !catalog.pricing.handoffs.every(({ evidence }) => {
+          const assessedAt = DateTime.makeUnsafe(evidence.assessedAt);
+          return DateTime.isLessThanOrEqualTo(context.evaluatedAt, assessedAt) && window.observed(assessedAt);
+        }) ||
+        !window.shorten(validUntil) ||
+        !window.accepts(yield* Clock.currentTimeMillis)
+      ) {
+        return yield* unavailable();
+      }
+      return { empty: false, listing, proof: proof.discoveryProof } as const;
+    });
+    const original = yield* observe();
+    if (original.empty) {
+      return { kind: 'empty' as const, listing: original.listing, pairs: [], window, withoutPrice: [] };
+    }
+    const priced = yield* readRetailPricingAlternatives(
+      channel,
+      original.listing,
+      retail,
+      languageTag,
+      window.until,
+      window,
+    ).pipe(
+      Effect.catchTag('RetailPricesUnavailable', ({ reason }) =>
+        notePartialReason(reason).pipe(Effect.andThen(Effect.undefined)),
+      ),
+    );
+    if (priced === undefined) {
+      // Pricing decides no Product of the verified page, so the page stands without prices; a price order, a range or
+      // the Price facet range depends on them and has no honest answer, never one from a partial set of prices. Either
+      // answer is the same whatever Pricing's failure was.
+      if (
+        asksForPrice(intent) ||
+        original.listing.retailPricing?.priceFacet !== undefined ||
+        !window.accepts(yield* Clock.currentTimeMillis)
+      ) {
+        return yield* unavailable();
+      }
+      return { kind: 'unpriced' as const, listing: original.listing, pairs: [], window, withoutPrice: [] };
+    }
+    const renewed = yield* observe({ proof: original.proof, validUntil: priced.validUntil });
+    if (!sameRetailListing(original.listing, renewed.listing) || !window.accepts(yield* Clock.currentTimeMillis)) {
+      return yield* unavailable();
+    }
+    return { ...priced, kind: 'priced' as const, validUntil: DateTime.makeUnsafe(window.until), window };
+  },
+);
+
+/**
+ * The verified page with each Product's released prices of its one price domain, in their order and range, and
+ * `prices: []` where it has none for this customer; or, when Pricing alone could not answer, the same page without any
+ * price, stating that prices are unavailable. A verified answer without Products has nothing to price.
+ */
+const retailAnswer = (
+  projected: StorefrontProductSearchResults,
+  {
+    kind,
+    pairs,
+    withoutPrice,
+  }: Pick<Effect.Success<ReturnType<typeof readVerifiedRetailListing>>, 'kind' | 'pairs' | 'withoutPrice'>,
+  pricing: Pick<RetailListingPricing, 'priceCohorts' | 'priceFacet'> | undefined,
+  payload: StorefrontProductSearchRequest,
+): StorefrontProductSearchResults | undefined => {
+  if (kind === 'unpriced') {
+    return { ...projected, pricing: { state: 'unavailable' } };
+  }
+  if (kind === 'empty') {
+    return projected;
+  }
+  const domains = retailPriceDomains(projected.items, pricing?.priceCohorts);
+  const attached = domains === undefined ? undefined : attachRetailPrices(projected, domains, pairs, withoutPrice);
+  return attached === undefined || domains === undefined
+    ? undefined
+    : orderRetailPrices(attached, { domains, priceFacet: pricing?.priceFacet }, pairs, withoutPrice, payload);
+};
+
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
 export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* answerSearchList(
   { payload }: { readonly payload: StorefrontProductSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
+  if (payload.retail?.pricing === 'one_unit') {
+    if (channel.customer === undefined) {
+      return yield* channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' });
+    }
+    const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+    const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
+    if (Option.isNone(admitted) || admitted.value.routeKey !== listingRoute) {
+      return yield* unavailable();
+    }
+    if (admitted.value.maxOwnerAttempts < channelRouteOwnerAttempts(listingRoute)) {
+      return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
+    }
+    const verified = yield* readVerifiedRetailListing(
+      payload,
+      { ...channel, customer: channel.customer },
+      channel.startedAtMillis + admitted.value.deadlineMillis,
+    );
+    const { listing, window } = verified;
+    const projected = yield* projectProductSearchAnswer(listing, channel);
+    const pricing = listing.state === 'results' ? listing.retailPricing : undefined;
+    const released = projected.state === 'results' ? retailAnswer(projected, verified, pricing, payload) : undefined;
+    if (released === undefined) {
+      return yield* unavailable();
+    }
+    const response = yield* answerable(StorefrontProductSearchResponseSchema, channel)(released);
+    if (!window.accepts(yield* Clock.currentTimeMillis)) {
+      return yield* unavailable();
+    }
+    return response;
+  }
+  const intent = productSearchQuestion(payload, channel.tenantId);
+  const selected = yield* audienceSelection(listingRoute, intent.languageTag, payload, channel);
   const question = yield* ownerQuestion(
     SearchListingRequestSchema,
-    productSearchQuestion(payload, channel.tenantId),
+    selected === undefined ? intent : { ...intent, ...selected },
     channel,
   );
   const [credential, options] = ownerCall(yield* searchCredential(channel));
   const answer = yield* callSearch(
     channel,
-    'search.list',
+    listingRoute,
     executeStorefrontProductSearchWithAuthorization(question, credential, channel.correlationId, options),
+    undefined,
+    audienceOf(selected),
   );
   return yield* projectProductSearchAnswer(answer, channel).pipe(
     Effect.flatMap(answerable(StorefrontProductSearchResponseSchema, channel)),
@@ -533,12 +966,20 @@ export const answerSearchFull = Effect.fn('StorefrontSearch.full')(function* ans
   { payload }: { readonly payload: StorefrontSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const question = yield* ownerQuestion(SearchFullRequestSchema, searchQuestion(payload), channel);
+  const selected = yield* audienceSelection(fullSearchRoute, payload.locale, payload, channel);
+  const mapped = searchQuestion(payload);
+  const question = yield* ownerQuestion(
+    SearchFullRequestSchema,
+    selected === undefined ? mapped : { ...mapped, ...selected },
+    channel,
+  );
   const [credential, options] = ownerCall(yield* searchCredential(channel));
   const answer = yield* callSearch(
     channel,
-    'search.full',
+    fullSearchRoute,
     executeStorefrontSearchWithAuthorization(question, credential, channel.correlationId, options),
+    undefined,
+    audienceOf(selected),
   );
   return yield* projectSearchAnswer(answer, channel).pipe(
     Effect.flatMap(answerable(StorefrontSearchResponseSchema, channel)),
@@ -550,19 +991,32 @@ export const answerSearchSuggestions = Effect.fn('StorefrontSearch.suggestions')
   { payload }: { readonly payload: StorefrontSearchSuggestionsRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const question = yield* ownerQuestion(SearchSuggestionsRequestSchema, suggestionsQuestion(payload), channel);
+  const selected = yield* audienceSelection(suggestionsRoute, payload.locale, payload, channel);
+  const mapped = suggestionsQuestion(payload);
+  const question = yield* ownerQuestion(
+    SearchSuggestionsRequestSchema,
+    selected === undefined ? mapped : { ...mapped, ...selected },
+    channel,
+  );
   const [credential, options] = ownerCall(yield* searchCredential(channel));
   const answer = yield* callSearch(
     channel,
-    'search.suggestions',
+    suggestionsRoute,
     executeStorefrontSearchSuggestionsWithAuthorization(question, credential, channel.correlationId, options),
+    undefined,
+    audienceOf(selected),
   );
-  return yield* answerable(StorefrontSearchSuggestionsResponseSchema, channel)(projectSuggestionsAnswer(answer));
+  return yield* projectSuggestionsAnswer(answer, channel).pipe(
+    Effect.flatMap(answerable(StorefrontSearchSuggestionsResponseSchema, channel)),
+  );
 });
 
 export const searchChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'search', (handlers) =>
   handlers
-    .handle('list', publicRead({ channels: ['B2C'], routeKey: 'search.list' }, answerSearchList))
-    .handle('full', publicRead({ channels: ['B2C'], routeKey: 'search.full' }, answerSearchFull))
-    .handle('suggestions', publicRead({ channels: ['B2C'], routeKey: 'search.suggestions' }, answerSearchSuggestions)),
+    .handle('list', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, answerSearchList))
+    .handle('full', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.full' }, answerSearchFull))
+    .handle(
+      'suggestions',
+      publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.suggestions' }, answerSearchSuggestions),
+    ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(searchChannelEntrypoint)));

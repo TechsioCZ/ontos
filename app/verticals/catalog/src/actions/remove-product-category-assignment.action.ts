@@ -16,18 +16,18 @@ import {
   CategoryActionErrorSchema,
   CategoryAuditEvidenceSchema,
   assignmentFailure,
-  categoryEventPayload,
+  categoryChangeNotice,
+  categoryDomainEvents,
   categoryPersistenceServiceFactory,
   crossTenantFailure,
   recordCategoryAccess,
-  recordCategoryEvent,
+  recordCategoryChange,
 } from './product-category-action-support.ts';
+import { createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 
 export type { RemoveProductCategoryAssignmentPayload } from '../../shared/actions/remove-product-category-assignment.ts';
 
-const domainEvents = {
-  'commerce.catalog.product-category-assignment-removed.v1': RemoveProductCategoryAssignmentResultSchema,
-} as const;
+const domainEvents = categoryDomainEvents;
 
 export const handleRemoveProductCategoryAssignment = Effect.fn('RemoveProductCategoryAssignmentAction.handle')(
   function* handleRemoveProductCategoryAssignment(
@@ -64,11 +64,10 @@ export const handleRemoveProductCategoryAssignment = Effect.fn('RemoveProductCat
     yield* recordCategoryAccess(context, outcome.categoryRef.resourceId);
     yield* recordCategoryAccess(context, outcome.productRef.resourceId, 'commerce.catalog.product');
     if (result.changed) {
-      yield* recordCategoryEvent(
+      yield* recordCategoryChange(
         context,
-        'commerce.catalog.product-category-assignment-removed.v1',
-        outcome.categoryRef.resourceId,
-        categoryEventPayload(result),
+        categoryChangeNotice(context.scope.tenantId, 'ASSIGNMENT_REMOVED', result),
+        createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage,
       );
     }
     return result;
@@ -159,4 +158,9 @@ export const removeProductCategoryAssignmentAction = defineAction(
 );
 
 // <generated-outbox-message-exports>
+export { createRemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxMessage } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxPayloadSchema } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxProducerModuleKey } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxTopic } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
+export type { RemoveProductCategoryAssignmentCommerceCatalogProductCategoryChangedV1OutboxPayload } from './remove-product-category-assignment-commerce-catalog-product-category-changed-v1.outbox-message.ts';
 // </generated-outbox-message-exports>

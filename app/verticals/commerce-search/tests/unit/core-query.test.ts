@@ -10,8 +10,9 @@ import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { buildCoreQuery, discoveryRequestBinding } from '../../src/query/core-query.ts';
 import type { BuildCoreQueryInput } from '../../src/query/core-query.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
-import { resolveDiscoveryOrder } from '../../src/query/order.ts';
+import { resolveDiscoveryOrder, unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import {
   QUERY_PARSE_OPTIONS,
   QueryInvalid,
@@ -140,6 +141,135 @@ describe('Commerce structured query', () => {
     }),
   );
 
+  it.effect('names the refused sort site on the Guest timing record without changing the public failure', () =>
+    Effect.gen(function* refusedSort() {
+      const options = { ...discoveryDefaultsV1.options, allowedSorts: sorts, defaultSort: 'TITLE_DESC' } as const;
+      const priceRefusal = yield* observeGuestRefusal(
+        resolveDiscoveryOrder({ explicitSort: 'PRICE_ASC', hasTextEvidence: true, metrics: {}, options }),
+      );
+      expect(priceRefusal.refusal).toBe('PriceSortUnbound');
+      expect(priceRefusal.failure).toEqual(unavailableCoreQuery());
+      expect(JSON.stringify(priceRefusal.failure)).toBe(JSON.stringify(unavailableCoreQuery()));
+      const availabilityOptions = { ...options, allowedSorts: [...sorts, 'AVAILABLE_FIRST'] } as const;
+      const availabilityRefusal = yield* observeGuestRefusal(
+        resolveDiscoveryOrder({
+          explicitSort: 'AVAILABLE_FIRST',
+          hasTextEvidence: true,
+          metrics: {},
+          options: availabilityOptions,
+        }),
+      );
+      expect(availabilityRefusal.refusal).toBe('AvailabilitySortUnsupported');
+      expect(availabilityRefusal.failure).toEqual(unavailableCoreQuery());
+      expect(JSON.stringify(availabilityRefusal.failure)).toBe(JSON.stringify(unavailableCoreQuery()));
+    }),
+  );
+
+  it.effect('names each core query refusal on the Guest timing record', () =>
+    Effect.gen(function* coreQueryRefusals() {
+      const availability = 'listing-availability';
+      const availabilityInput = {
+        ...(yield* fixture({ facetSelections: facetOptions('AVAILABILITY', true) })),
+        metrics: { availability, price },
+      } as const;
+      const availabilityFilter = {
+        kind: 'metric-range',
+        metric: availability,
+        min: { inclusive: true, value: '1' },
+      } as const;
+      const pinInput = yield* fixture();
+      const merchandising = yield* pin();
+      const browse = yield* decodeListing({ filters: { brands: [brandRef] }, languageTag });
+      const browseInput = { ...pinInput, intent: browse, lexicalPlan: noTerms };
+      const refusals = [
+        [
+          'AvailabilityFilterUnsupported',
+          buildCoreQuery({ ...availabilityInput, listingTerms: { ...terms, metricFilters: [availabilityFilter] } }),
+        ],
+        [
+          'AvailabilityCountUnsupported',
+          buildCoreQuery({
+            ...availabilityInput,
+            listingTerms: { ...terms, counts: [{ buckets: ['1'], kind: 'metric-range', metric: availability }] },
+          }),
+        ],
+        [
+          'MetricCountUnsupported',
+          buildCoreQuery({
+            ...pinInput,
+            listingTerms: { ...terms, counts: [{ buckets: ['1'], kind: 'metric-range', metric: 'unknown-metric' }] },
+          }),
+        ],
+        [
+          'MerchandisingUnavailable',
+          buildCoreQuery({ ...pinInput, merchandising: { ...merchandising, tenantId: 'other-tenant' } }),
+        ],
+        ['RelevanceBrowseAdjusted', buildCoreQuery({ ...browseInput, merchandising })],
+      ] as const;
+      for (const [tag, effect] of refusals) {
+        const observed = yield* observeGuestRefusal(effect);
+        expect(observed.refusal).toBe(tag);
+        expect(observed.failure).toEqual(unavailableCoreQuery());
+      }
+    }),
+  );
+
+  it.effect(
+    'orders by price only a priced Retail answer that the storefront allows, never through a shared metric',
+    () =>
+      Effect.gen(function* scenario() {
+        const priceSorts = { allowedSorts: ['RELEVANCE', 'PRICE_ASC', 'PRICE_DESC'] } as const;
+        const textual = yield* decodeListing({ facets: 'include', languageTag, query: sku, sort: 'PRICE_DESC' });
+        const allowed = yield* fixture(priceSorts, 'include', 'unfiltered');
+        // The Guest and the unpriced Retail question have no price of their own, even where a price lane exists.
+        for (const unpriced of [allowed, { ...allowed, retailPriced: false }]) {
+          const guest = yield* buildCoreQuery({ ...unpriced, intent: textual }).pipe(Effect.flip);
+          expect(Schema.is(QueryInvalid)(guest)).toBe(true);
+        }
+        const disallowed = yield* fixture({}, 'include', 'unfiltered');
+        const refused = yield* buildCoreQuery({ ...disallowed, intent: textual, retailPriced: true }).pipe(Effect.flip);
+        expect(Schema.is(QueryInvalid)(refused)).toBe(true);
+        // Core only finds the complete answer: by relevance for a query, by name for a browse; Pricing orders it.
+        const text = yield* buildCoreQuery({ ...allowed, intent: textual, retailPriced: true });
+        expect(text.order).toMatchObject({ kind: 'relevance' });
+        const browse = yield* decodeListing({
+          facets: 'include',
+          filters: { brands: [brandRef] },
+          languageTag,
+          sort: 'PRICE_ASC',
+        });
+        const browsing = yield* fixture(priceSorts);
+        const browsed = yield* buildCoreQuery({
+          ...browsing,
+          intent: browse,
+          lexicalPlan: noTerms,
+          retailPriced: true,
+        });
+        expect(browsed.order).toEqual({ direction: 'asc', kind: 'name' });
+      }),
+  );
+
+  it.effect('narrows by price only a priced Retail answer whose storefront offers the Price facet', () =>
+    Effect.gen(function* scenario() {
+      const intent = yield* decodeListing({
+        filters: { brands: [brandRef], price: { max: '500', min: '150' } },
+        languageTag,
+        query: sku,
+      });
+      const offered = yield* fixture({ facetSelections: facetOptions('PRICE', true) });
+      const page = yield* buildCoreQuery({ ...offered, intent, retailPriced: true });
+      // Core never receives a customer's price range; the brand filter still applies.
+      expect(page.filters).toHaveLength(1);
+      for (const input of [
+        { ...offered, intent },
+        { ...(yield* fixture({ facetSelections: facetOptions('PRICE', false) })), intent, retailPriced: true },
+      ]) {
+        const refused = yield* buildCoreQuery(input).pipe(Effect.flip);
+        expect(Schema.is(QueryInvalid)(refused)).toBe(true);
+      }
+    }),
+  );
+
   it.effect.each(cases)(
     'passes %s / %s independently to Core',
     ([variantPolicy, priceAvailabilityPolicy, compatibility, members]) =>
@@ -158,7 +288,7 @@ describe('Commerce structured query', () => {
             counts: [...terms.counts, { buckets: ['200'], kind: 'metric-range', metric: price }],
           },
         });
-        expect(page.codes).toEqual({ compatibility, probes: [sku] });
+        expect(page.codes).toEqual({ compatibility, prefix: true, probes: [sku] });
         expect(page.order).toMatchObject({ kind: 'metric', members, metric: price });
         expect(page.counts).toContainEqual({ buckets: ['200'], kind: 'metric-range', members, metric: price });
       }),
@@ -295,6 +425,23 @@ describe('Commerce structured query', () => {
           yield* buildCoreQuery({ ...input, intent: foreignIntent, listingTerms: foreignTerms }).pipe(Effect.flip),
         ),
       ).toBe(true);
+    }),
+  );
+
+  it.effect('requires empty predicates on both sides of a query-only listing', () =>
+    Effect.gen(function* scenario() {
+      const input = yield* fixture({}, 'omit', 'unfiltered');
+      const page = yield* buildCoreQuery({ ...input, listingTerms: emptyTerms });
+      expect(page.binding).toBe(discoveryRequestBinding(binding));
+      expect(page.counts).toEqual([]);
+      expect(page.filters).toEqual([]);
+      const filtered = yield* fixture({}, 'omit');
+      for (const mismatch of [
+        { ...input, listingTerms: terms },
+        { ...filtered, listingTerms: emptyTerms },
+      ]) {
+        expect(Schema.is(QueryInvalid)(yield* buildCoreQuery(mismatch).pipe(Effect.flip))).toBe(true);
+      }
     }),
   );
 

@@ -15,7 +15,7 @@ import {
   CS_MORPHOLOGY_ANALYZER_VERSION,
   CS_MORPHOLOGY_DICTIONARY_ID,
 } from '../../src/search/lexical/morphology/cs-lexicon.ts';
-import { CzechMorphologyDictionaryLive } from '../../src/search/lexical/morphology/live.ts';
+import { czechMorphologyDictionaryLayer } from '../../src/search/lexical/morphology/live.ts';
 import { CoreSearchProjectionStore } from '../../src/search/projection-store.ts';
 import type {
   makeInMemoryCoreSearchProjectionStore,
@@ -49,6 +49,8 @@ const identityInput = {
   dictionaryVersion: CS_LEXICON_DATA_V1.dataVersion,
 };
 export const price = 'price';
+const titleRole = 'title';
+const variantRole = 'variant-label';
 const profileInput = {
   analyzer: { identity: identityInput, kind: 'morphology' },
   exactTitle: true,
@@ -56,12 +58,10 @@ const profileInput = {
   language: 'cs',
   metrics: [price],
   roles: [
-    { key: 'title', typo: true, weightClass: 'A' },
-    { key: 'variant-label', typo: false, weightClass: 'C' },
+    { key: titleRole, typo: true, weightClass: 'A' },
+    { key: variantRole, typo: false, weightClass: 'C' },
   ],
 } as const;
-const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)(profileInput);
-const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
 
 const sofa = 'sofa';
 const couch = 'couch';
@@ -71,6 +71,11 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
   id: `slot-${index}`,
 });
 interface FixtureConstructors {
+  /** Index each word of a connector-joined title token too (`connectorWords` on the title role). */
+  readonly connectorWords?: boolean | undefined;
+  readonly facetDictionaryBinding?: string | undefined;
+  /** Rank a title that begins with the query first inside its tier (`leadingTitle`). */
+  readonly leadingTitle?: boolean | undefined;
   readonly makeCoreSearchProjectionStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
   ) => Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase>;
@@ -83,6 +88,9 @@ interface FixtureConstructors {
 }
 
 export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(function* makeStructuredFixture({
+  connectorWords,
+  facetDictionaryBinding,
+  leadingTitle,
   makeCoreSearchProjectionStoreLive,
   makeCoreSearchStructuredStoreLive,
   makeInMemoryCoreSearchProjectionStore,
@@ -148,16 +156,25 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     const storefrontId = switched ? 'store-two' : lexicalScopeInput.storefrontId;
     lexicalScope = Schema.decodeSync(LexicalScopeSchema)({ ...lexicalScopeInput, storefrontId });
   };
+  const leadingInput = { ...profileInput, leadingTitle: true } as const;
+  const fixtureProfile = yield* Schema.decodeEffect(CoreSearchStructuredProfileSchema)({
+    ...(leadingTitle === true ? leadingInput : profileInput),
+    roles: [
+      connectorWords === true ? { ...profileInput.roles[0], connectorWords } : profileInput.roles[0],
+      profileInput.roles[1],
+    ],
+  });
+  const slice = { lexicalScope: () => lexicalScope, profile: () => fixtureProfile };
   const registration: CoreSearchProjectionRegistration = {
     projectionKey: projection.projectionKey,
     sources: [{ moduleId, resourceType }],
-    structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+    structured: facetDictionaryBinding === undefined ? slice : { ...slice, facetDictionaryBinding },
     validateCoverage: () => Effect.void,
     workers: [{ producerModuleKey: moduleId, topic, workerKey }],
     writerModuleKey: projection.writerModuleKey,
   };
   const registrations = [registration];
-  const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
+  const morphology = yield* Layer.build(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]));
   const database = Layer.succeed(CoreDatabase, { executor });
   const stores = Layer.merge(
     makeCoreSearchProjectionStoreLive(registrations),
@@ -191,7 +208,7 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     structured: {
       codes: [],
       facets: [],
-      fields: [{ role: 'title', text: title }],
+      fields: [{ role: titleRole, text: title }],
       members: [],
       metrics: [],
       ...structured,
@@ -260,7 +277,7 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     include: { matchedMembers: 5, total: true },
     order: { kind: 'name' },
     pageSize: 20,
-    profileFingerprint,
+    profileFingerprint: coreSearchStructuredProfileFingerprint(fixtureProfile),
     unit,
     ...overrides,
   });
@@ -358,7 +375,7 @@ const member = (key: string, hue: string, fit: string, amount: string | null, wi
       term(stock, available ? inStock : 'sold-out'),
       { facet: length, values: [{ kind: 'number', unit: cm, value: String(width) }] },
     ],
-    fields: [{ role: 'variant-label', text: `${hue} ${fit}` }],
+    fields: [{ role: variantRole, text: `${hue} ${fit}` }],
     key,
     metrics: [priceMetric(amount)],
   }) as const;
@@ -414,6 +431,42 @@ export const seededCorpus = ({ product }: StructuredFixture, seed: number): Docu
   });
 };
 
+/** Words of the segmented product: query words among filler, so a long vector holds them in several segments. */
+const LONG_WORDS = ['polička', 'deska', 'rám', 'noha', 'šroub', 'lak', 'hrana', 'kout', 'lišta', 'police', 'skříň'];
+const LONG_VALUE_WORDS = 1500;
+const LONG_VALUES = 7;
+/** One value of long text: filler, with `inserted` placed at `at` positions. */
+const longValue = (seed: number, inserted: string): string =>
+  Array.from({ length: LONG_VALUE_WORDS }, (_, index) =>
+    index % 400 === 399 ? inserted : (LONG_WORDS[(seed + index * 7) % LONG_WORDS.length] ?? 'deska'),
+  ).join(' ');
+
+/**
+ * A product and a member whose texts exceed one vector: their full, short and member vectors are
+ * stored as segments, and the query words of `seededRequests` occur in several of them.
+ */
+export const segmentedCorpus = ({ product }: StructuredFixture): Documents => [
+  product('seed-long', `${holder} dlouhý`, {
+    fields: [
+      { role: titleRole, text: `${holder} dlouhý` },
+      ...Array.from({ length: LONG_VALUES }, (_, value) => ({
+        role: titleRole,
+        text: longValue(value, value % 2 === 0 ? 'Držák na stěnu' : `${phone} stěna`),
+      })),
+    ],
+    members: [
+      {
+        ...member('seed-long-0', red, medium, '120', 7),
+        fields: Array.from({ length: LONG_VALUES }, (_, value) => ({
+          role: variantRole,
+          text: longValue(value + 3, value % 3 === 0 ? `${red} stěny` : phone),
+        })),
+      },
+      member('seed-long-1', blue, large, '80', 9),
+    ],
+  }),
+];
+
 type Request = CoreSearchStructuredPageRequestInput;
 export const filterTerm = (facet: string, value: string) => ({ facet, kind: 'terms', values: [value] }) as const;
 export const priceOrder = (direction: 'asc' | 'desc', members: 'all' | 'matching') =>
@@ -425,7 +478,7 @@ export const behaviorRequests = ({ lexicalOf, relevance, requestOf }: Structured
   }),
   crossMember: requestOf({ filters: [filterTerm(color, blue), filterTerm(size, large)] }),
   pin: requestOf({
-    codes: { compatibility: 'strict', probes: [probe] },
+    codes: { compatibility: 'strict', prefix: false, probes: [probe] },
     lexical: lexicalOf(sofa, { synonym: true }),
     order: { ...relevance, adjustments: [{ kind: 'pin', order: 0, resourceId: pinId }] },
   }),
@@ -446,7 +499,9 @@ export const seededRequests = (
     const members = index % 2 === 0 ? 'all' : 'matching';
     const direction = draw(2) === 0 ? 'asc' : 'desc';
     const codes =
-      index % 3 === 0 ? ({ compatibility: 'strict', probes: [`NEW-${index}`, `OLD-${index}`] } as const) : undefined;
+      index % 3 === 0
+        ? ({ compatibility: 'strict', prefix: false, probes: [`NEW-${index}`, `OLD-${index}`] } as const)
+        : undefined;
     const filters: Request['filters'] = [
       ...(index % 3 === 1 ? [filterTerm(color, draw(2) === 0 ? red : blue)] : []),
       ...(index % 4 === 1

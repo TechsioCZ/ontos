@@ -75,6 +75,15 @@ export const selectVariant = (
     ? { state }
     : askFor({ ...state, selectedVariantId: variantId }, variants);
 
+/**
+ * The visitor left the choice of a Variant open again, as when an option of it is unchosen: nothing is asked, nothing of
+ * the Variant left is kept, and an answer for it that is still on the way is dropped.
+ */
+export const openChoice = (state: SelectionState, variants: readonly RenderVariant[]): Transition => {
+  const { selectedVariantId, ...open } = state;
+  return selectedVariantId === undefined ? { state } : askFor(open, variants);
+};
+
 /** The visitor changed the quantity; it is kept as the text it was typed as. */
 export const changeQuantity = (
   state: SelectionState,

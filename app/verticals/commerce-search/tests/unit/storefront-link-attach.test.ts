@@ -21,8 +21,8 @@ const ref = (resourceType: string, n: number, tenant = tenantId) => ({
   tenantId: tenant,
 });
 interface HitExtras {
+  readonly exactTarget?: object;
   readonly matchReasons?: readonly object[];
-  readonly targetHint?: object;
 }
 const productHit = (n: number, extra: HitExtras = {}) => ({
   identity: { kind: 'product' as const, productRef: ref('commerce.catalog.product', n) },
@@ -39,17 +39,19 @@ const contentHit = (n: number) => ({
     contentRef: { moduleId: 'commerce.content', resourceId: id(n), resourceType: 'commerce.content.content', tenantId },
     kind: 'content' as const,
     language: 'cs-CZ',
-    pageUse: 'page.main',
+    pageUse: 'about-us',
     publicationRevision: 'r1',
     representationId: 'v1',
   },
   title: `Obsah ${n}`,
 });
+const tenantContent = (language = 'cs-CZ') => ({
+  ...contentHit(50),
+  identity: { ...contentHit(50).identity, language, publicationScope: 'TENANT' },
+});
+const contentReference = `content:${id(50)}/about-us/tenant`;
 const url = (n: number) => `https://shop.example.test/p-${n}`;
-const available = (n: number, navigationHint?: 'applied' | 'not_applied'): StorefrontSearchLink =>
-  navigationHint === undefined
-    ? { state: 'available', url: url(n) }
-    : { navigationHint, state: 'available', url: url(n) };
+const available = (n: number): StorefrontSearchLink => ({ state: 'available', url: url(n) });
 const unavailable: StorefrontSearchLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' };
 
 const page = {
@@ -83,12 +85,13 @@ const suggestionsOf = Schema.decodeUnknownSync(StorefrontSuggestionsResponseSche
 const results = (): DiscoveryResponse =>
   fullOf({
     categories: { hits: [categoryHit(40)], state: 'ready' },
-    content: { hits: [contentHit(50)], state: 'ready' },
+    content: { hits: [tenantContent(), contentHit(50), tenantContent('en')], state: 'ready' },
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
     products: { hits: [productHit(10), productHit(11)], state: 'ready' },
     state: 'results',
   });
 
-it.effect('puts the confirmed link on every Product and Category hit in one call, and never asks for Content', () =>
+it.effect('confirms eligible hits together without sharing a Content link across languages or unverified scopes', () =>
   Effect.gen(function* attach() {
     const service = scripted(
       () =>
@@ -96,6 +99,7 @@ it.effect('puts the confirmed link on every Product and Category hit in one call
           [`product:${id(10)}`, available(10)],
           [`product:${id(11)}`, { reason: 'NO_ROUTE', state: 'unavailable' }],
           [`category:${id(40)}`, available(40)],
+          [contentReference, available(50)],
         ]),
     );
     const response = yield* run(results(), service);
@@ -105,6 +109,7 @@ it.effect('puts the confirmed link on every Product and Category hit in one call
       `product:${id(10)}`,
       `product:${id(11)}`,
       `category:${id(40)}`,
+      contentReference,
     ]);
     if (
       response.state !== 'results' ||
@@ -119,8 +124,7 @@ it.effect('puts the confirmed link on every Product and Category hit in one call
       { reason: 'NO_ROUTE', state: 'unavailable' },
     ]);
     expect(response.categories.hits[0]?.link).toStrictEqual(available(40));
-    // Content has no scoped read yet: a Tenant text never stands in, so its address is not asked and is not a "no route"
-    expect(response.content.hits[0]?.link).toStrictEqual(unavailable);
+    expect(response.content.hits.map(({ link }) => link)).toStrictEqual([available(50), unavailable, unavailable]);
   }),
 );
 
@@ -139,16 +143,16 @@ it.effect('is unavailable for a hit the service did not answer, and for every hi
 );
 
 const variantHit = (n: number, variant: number) => {
-  const targetHint = { kind: 'variant' as const, variantRef: ref('commerce.catalog.variant', variant) };
+  const exactTarget = { kind: 'variant' as const, variantRef: ref('commerce.catalog.variant', variant) };
   return productHit(n, {
+    exactTarget,
     matchReasons: [
       {
         codeKind: 'sku',
         kind: 'current_code',
-        target: { kind: 'variant', variantRef: targetHint.variantRef },
+        target: { kind: 'variant', variantRef: exactTarget.variantRef },
       },
     ],
-    targetHint,
   });
 };
 const listingWith = (...hits: readonly object[]) =>
@@ -160,52 +164,43 @@ const productLinksOf = (response: DiscoveryResponse) => {
   return response.products.hits.map(({ link }) => link);
 };
 
-it.effect(
-  'asks a hinted Product as a hint and as its exact Variant, and prefers the exact link that kept the Variant',
-  () =>
-    Effect.gen(function* hinted() {
-      const exactUrl = `${url(10)}?varianta=${id(99)}`;
-      const service = scripted(
-        () =>
-          new Map<string, StorefrontSearchLink>([
-            [`product:${id(10)}`, available(10, 'not_applied')],
-            [`variant:${id(10)}:${id(99)}`, { state: 'available', url: exactUrl }],
-          ]),
-      );
+it.effect('keeps the exact Variant answer or refusal even when the Product has a link', () =>
+  Effect.gen(function* exactVariant() {
+    const reference = `variant:${id(10)}:${id(99)}`;
+    for (const answer of [
+      available(99),
+      unavailable,
+      { reason: 'NO_ROUTE', state: 'unavailable' } as const,
+      undefined,
+    ]) {
+      const answers = new Map<string, StorefrontSearchLink>([[`product:${id(10)}`, available(10)]]);
+      if (answer !== undefined) {
+        answers.set(reference, answer);
+      }
+      const service = scripted(() => answers);
       const response = yield* run(listingWith(variantHit(10, 99)), service);
-      expect(service.asked[0]?.targets).toMatchObject([
-        { hint: `variant:${id(99)}`, reference: `product:${id(10)}` },
-        { reference: `variant:${id(10)}:${id(99)}` },
-      ]);
-      expect(service.asked[0]?.targets[1]).not.toHaveProperty('hint');
-      // the exact link carries no hint: it is not one, and the Product's hint outcome is not blurred into it
-      expect(productLinksOf(response)).toStrictEqual([{ state: 'available', url: exactUrl }]);
-      // the hit's own hint is untouched by the confirmation
-      expect(
-        response.state === 'results' && 'products' in response && response.products.hits[0]?.targetHint,
-      ).toMatchObject({ kind: 'variant' });
-    }),
+      expect(service.asked[0]?.targets.map((ask) => ask.reference)).toStrictEqual([reference]);
+      expect(productLinksOf(response)).toStrictEqual([answer ?? unavailable]);
+    }
+  }),
 );
 
-it.effect('falls back to the hinted Product link when the application did not keep the exact Variant', () =>
-  Effect.gen(function* fallback() {
-    for (const exactAnswer of [unavailable, { reason: 'NO_ROUTE', state: 'unavailable' } as const, undefined]) {
-      const answers = new Map<string, StorefrontSearchLink>([[`product:${id(10)}`, available(10, 'not_applied')]]);
-      if (exactAnswer !== undefined) {
-        answers.set(`variant:${id(10)}:${id(99)}`, exactAnswer);
-      }
-      const response = yield* run(
-        listingWith(variantHit(10, 99)),
-        scripted(() => answers),
-      );
-      expect(productLinksOf(response)).toStrictEqual([available(10, 'not_applied')]);
-    }
-    // and nothing is ever made of an exact answer when the Product itself is not answered
-    const response = yield* run(
-      listingWith(variantHit(10, 99)),
-      scripted(() => new Map([[`variant:${id(10)}:${id(99)}`, available(10)]])),
-    );
-    expect(productLinksOf(response)[0]).toStrictEqual(available(10));
+it.effect('never weakens an exact Package Option to a Variant or Product', () =>
+  Effect.gen(function* exactPackage() {
+    const exactTarget = {
+      kind: 'package_option',
+      packageDefinitionRef: ref('commerce.catalog.package-definition', 88),
+      variantRef: ref('commerce.catalog.variant', 99),
+    };
+    const hit = productHit(10, {
+      exactTarget,
+      matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: exactTarget }],
+    });
+    const service = scripted(() => new Map());
+    const response = yield* run(listingWith(hit), service);
+    expect(service.asked).toHaveLength(0);
+    expect(productLinksOf(response)).toStrictEqual([unavailable]);
+    expect(response).toMatchObject({ products: { hits: [{ exactTarget }] } });
   }),
 );
 
@@ -239,13 +234,19 @@ it.effect('sends the Market the page was verified for, and the correlation id, w
 
 it.effect('links the suggestion groups and leaves a disabled group, an empty query and a restart as they are', () =>
   Effect.gen(function* suggestions() {
-    const service = scripted(() => new Map([[`product:${id(10)}`, available(10)]]));
+    const service = scripted(
+      () =>
+        new Map([
+          [`product:${id(10)}`, available(10)],
+          [contentReference, available(50)],
+        ]),
+    );
     const response = yield* run(
       suggestionsOf({
         groups: [
           { group: 'PRODUCTS', hits: [productHit(10)] },
           { group: 'CATEGORIES', hits: [] },
-          { group: 'CONTENT', hits: [contentHit(50)] },
+          { group: 'CONTENT', hits: [tenantContent(), contentHit(50), tenantContent('en')] },
         ],
         state: 'suggestions',
       }),
@@ -256,7 +257,11 @@ it.effect('links the suggestion groups and leaves a disabled group, an empty que
     }
     const [products, , content] = response.groups;
     expect(products?.hits[0]).toMatchObject({ link: available(10) });
-    expect(content?.hits[0]).toMatchObject({ link: unavailable });
+    expect(service.asked[0]?.targets.map(({ reference }) => reference)).toStrictEqual([
+      `product:${id(10)}`,
+      contentReference,
+    ]);
+    expect(content?.hits.map(({ link }) => link)).toStrictEqual([available(50), unavailable, unavailable]);
     for (const same of [{ state: 'empty_query' }, { state: 'restart_required' }, { state: 'disabled' }] as const) {
       const quiet = scripted(() => new Map());
       expect(yield* run(same, quiet)).toStrictEqual(same);

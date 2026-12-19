@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { NodeServices } from '@effect/platform-node';
+import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import {
+  Cause,
   Config,
   Console,
   DateTime,
@@ -9,19 +10,31 @@ import {
   Exit,
   FileSystem,
   Layer,
-  ManagedRuntime,
   Option,
   Schema,
+  Scope,
 } from 'effect';
+import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { runToken } from '../search-local/seed-data.mts';
+import { runBusinessProof } from './business.mts';
+import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
+import { loadLogTarget, openZcliLogRead } from './dev-logs.mts';
+import type { LogTarget } from './dev-logs.mts';
+import { runIndexDrills } from './index-drills.mts';
+import { readProjectionKey } from './projection.mts';
+import { runOutageProof } from './outage.mts';
 import type { DevProofConfig } from './config.mts';
-import type { ProofRunId } from './report.mts';
-import { shellPost } from './http.mts';
+import { loadCustomers } from './customers.mts';
+import type { StorefrontCustomers } from './customers.mts';
+import { runFilterChecks } from './filters.mts';
+import type { GuestRead, GuestRoute } from './outcomes.mts';
+import { LOG_SOURCES, runQueryRetentionProof } from './query-retention.mts';
+import type { ProofPhase, ProofRunId } from './report.mts';
 import {
   ProofRecorder,
   ProofRecorderLive,
@@ -32,9 +45,13 @@ import {
   exitCodeOf,
   record,
 } from './report.mts';
-import { runStaffProof, signInAll } from './staff.mts';
-import type { StaffBrowser } from './staff.mts';
-import { runStorefrontProof } from './storefront.mts';
+import { runSettingsProof } from './settings-proof.mts';
+import { runStaffProof, signInAll, staffSearchRequest } from './staff.mts';
+import type { StaffProofResult, StaffSearchMode } from './staff.mts';
+import { runRetailProof } from './retail.mts';
+import { openGuestReader, questionOf, runStorefrontProof } from './storefront.mts';
+import { runSuggestionGroupsProof } from './suggestion-groups.mts';
+import { openTextProducts, runSynonymLifecycle, runTextChecks } from './text-proof.mts';
 import { runTimings } from './timing.mts';
 
 /*
@@ -46,15 +63,23 @@ import { runTimings } from './timing.mts';
 
 interface ProofOptions {
   readonly accounts: string;
+  readonly articleQueries: readonly string[];
+  readonly companyTimeoutSeconds: number;
+  readonly customers: string;
   readonly devConfig: string;
+  readonly drillTimeoutSeconds: number;
   readonly dryRun: boolean;
   readonly existingQueries: readonly string[];
   readonly freshnessTimeoutSeconds: number;
   readonly out: string;
+  readonly projectionKey: string;
   readonly samples: number;
   readonly sealAgeSeconds: number;
   readonly storefrontApi: Option.Option<string>;
   readonly storefrontClient: string;
+  readonly synonymQueries: readonly string[];
+  readonly wideQuery: Option.Option<string>;
+  readonly zcli: string;
 }
 
 class SearchDevProofFailed extends Schema.TaggedError<SearchDevProofFailed>()('SearchDevProofFailed', {
@@ -68,20 +93,40 @@ const home = (relative: string) => Config.String('HOME').pipe(Effect.map((direct
 const orHome = (flag: Option.Option<string>, relative: string) =>
   Option.match(flag, { onNone: () => home(relative), onSome: Effect.succeed });
 
-/** Ends every session the run opened; a sign-out that fails changes no verdict. */
-const signOutAll = (signedIn: Readonly<Partial<Record<string, StaffBrowser>>>) =>
-  Effect.gen(function* signOut() {
-    for (const staff of Object.values(signedIn)) {
-      if (staff !== undefined) {
-        yield* shellPost(staff.browser, '/auth/sign-out', {});
-      }
-    }
-  });
+/** demo-owner's staff search, asking one question in one mode. */
+const staffAsk = (staff: Option.Option<StaffProofResult>, mode: StaffSearchMode) =>
+  staff.pipe(
+    Option.map(
+      (result) => (question: string) => staffSearchRequest(result.owner, result.ownerRevision, question, mode),
+    ),
+  );
 
-const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRunId, token: string) =>
+/** The Storefront Client's Guest search, asking one question on one route. */
+const guestAsk = (guest: Option.Option<GuestRead>, route: GuestRoute) =>
+  guest.pipe(Option.map((read) => (question: string) => read(route, questionOf(route, question))));
+
+const runProof = (
+  options: ProofOptions,
+  config: DevProofConfig,
+  customers: Option.Option<StorefrontCustomers>,
+  logTarget: Option.Option<LogTarget>,
+  projectionKey: Option.Option<Redacted.Redacted>,
+  runId: ProofRunId,
+  token: string,
+  enter: (phase: ProofPhase) => void,
+) =>
   Effect.gen(function* proof() {
     const signedIn = yield* signInAll(config);
-    const staff = yield* runStaffProof({ config, existingQueries: options.existingQueries, runId, signedIn, token });
+    enter('staff-search');
+    const staff = yield* runStaffProof({
+      config,
+      enter,
+      existingQueries: options.existingQueries,
+      runId,
+      signedIn,
+      token,
+    });
+    enter('storefront');
     const storefront = yield* runStorefrontProof({
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
@@ -92,16 +137,17 @@ const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRun
       sealAge: Duration.seconds(options.sealAgeSeconds),
       token,
     });
+    enter('timing');
     const owner = staff.pipe(
       Option.flatMap((result) =>
         result.timedRecord.pipe(
-          Option.map(({ marker }) => ({ browser: result.owner, query: marker, revision: result.ownerRevision })),
+          Option.map((target) => ({ browser: result.owner, revision: result.ownerRevision, target })),
         ),
       ),
     );
     if (Option.isNone(owner)) {
       yield* record(
-        check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'a run record to search for' }),
+        check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'the seeded run Product to search for' }),
       );
     }
     if (Option.isNone(storefront)) {
@@ -112,7 +158,116 @@ const runProof = (options: ProofOptions, config: DevProofConfig, runId: ProofRun
       );
     }
     yield* runTimings({ config, owner, samples: options.samples, storefront });
-    yield* signOutAll(signedIn);
+    // After the timings, so a configuration change never runs under a timed read.
+    enter('configuration');
+    yield* runConfigurationProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // Filters, paging and disclosure change Catalog and Assortment, so they too run after the timings.
+    enter('storefront');
+    yield* runFilterChecks({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // Signed-in customers: their seeds and sessions never run under a timed read or a configuration change.
+    enter('storefront');
+    yield* runRetailProof({ config, customers });
+    yield* runBusinessProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      customers,
+      timeout: Duration.seconds(options.companyTimeoutSeconds),
+      token,
+    });
+    // After the configuration lifecycle restored the storefront, so the groups are judged on its own configuration.
+    enter('storefront');
+    yield* runSuggestionGroupsProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+      wideQuery: options.wideQuery,
+    });
+    // Typo, word form and order on the run's own text Products, which live until the synonym lifecycle (#1639, #1640).
+    enter('storefront');
+    const textProducts = yield* Scope.fork(yield* Effect.scope);
+    const text = yield* openTextProducts({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    }).pipe(Scope.provide(textProducts));
+    yield* runTextChecks(text);
+    // A sentinel question on every route, then DEV's logs must hold none of them (#1709). It changes nothing, so it
+    // runs after the measuring stages and before the first settings change.
+    enter('query-retention');
+    const guest = Option.isSome(config.storefrontClient)
+      ? yield* openGuestReader(config, config.storefrontClient.value)
+      : Option.none<GuestRead>();
+    yield* runQueryRetentionProof({
+      asks: {
+        'staff.full': staffAsk(staff, 'full'),
+        'staff.suggestions': staffAsk(staff, 'suggestions'),
+        'storefront.full': guestAsk(guest, 'full'),
+        'storefront.listing': guestAsk(guest, 'listing'),
+        'storefront.suggestions': guestAsk(guest, 'suggestions'),
+      },
+      read: Option.isSome(logTarget)
+        ? Option.some(yield* openZcliLogRead(options.zcli, logTarget.value))
+        : Option.none(),
+      sources: LOG_SOURCES,
+      token,
+    });
+    // Settings changes (sort, Brand facet, Pin) after every stage that measures or compares live answers; each is
+    // rolled back and its rollback verified before the next reads its own baseline.
+    enter('configuration');
+    yield* runSettingsProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      queries: options.existingQueries,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // The synonym lifecycle changes and restores the configuration, so it follows the settings checks; then the text
+    // Products are retired, before the drills (#1766).
+    enter('configuration');
+    yield* runSynonymLifecycle(text);
+    yield* Scope.close(textProducts, Exit.void);
+    // Each drill changes the index state of the Demo storefront and ends only once it serves again, so the drills
+    // follow every check that compares live answers and finish before the outage stage brings about its own rebuild.
+    enter('storefront');
+    yield* runIndexDrills({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      articleQueries: options.articleQueries,
+      config,
+      projectionKey,
+      renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
+      runId,
+      storefront,
+      synonymQueries: options.synonymQueries,
+      timeout: Duration.seconds(options.drillTimeoutSeconds),
+      token,
+    });
+    // Last, so the rebuild it brings about runs under no timed read, configuration change or other check.
+    enter('storefront');
+    yield* runOutageProof({
+      product: storefront.pipe(Option.map(({ productId, query }) => ({ productId, query }))),
+      read: Option.isSome(storefront) ? yield* openGuestReader(config, storefront.value.client) : Option.none(),
+      renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    enter('cleanup');
   });
 
 const prove = (options: ProofOptions) =>
@@ -121,7 +276,7 @@ const prove = (options: ProofOptions) =>
     const runId = ProofRunIdSchema.make(yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()));
     const token = runToken(runId);
     yield* Console.log(
-      `search DEV proof ${options.dryRun ? '(dry run: validates the inputs, sends nothing)' : ''} run ${runId} token ${token}`,
+      `search DEV proof ${options.dryRun ? '(dry run: validates the inputs, sends nothing)' : ''} started`,
     );
     const config = yield* loadConfig({
       accounts: options.accounts,
@@ -130,8 +285,27 @@ const prove = (options: ProofOptions) =>
       storefrontApi: options.storefrontApi,
       storefrontClient: options.storefrontClient,
     });
+    const customers = Option.isSome(config)
+      ? yield* loadCustomers(options.customers)
+      : Option.none<StorefrontCustomers>();
+    const projectionKey = Option.isSome(config) ? yield* readProjectionKey(options.projectionKey) : Option.none();
+    const logTarget = Option.isSome(config) ? yield* loadLogTarget(options.devConfig, options.zcli) : Option.none();
     if (Option.isSome(config) && !options.dryRun) {
-      yield* runProof(options, config.value, runId, token);
+      let phase: ProofPhase = 'sign-in';
+      // Close the proof scope before recording a defect so cleanup evidence is included too.
+      const result = yield* Effect.exit(
+        Effect.scoped(
+          runProof(options, config.value, customers, logTarget, projectionKey, runId, token, (next) => {
+            phase = next;
+          }),
+        ),
+      );
+      if (Exit.isFailure(result)) {
+        if (!Cause.hasDies(result.cause) || Cause.hasFails(result.cause) || Cause.hasInterrupts(result.cause)) {
+          return yield* Effect.failCause(result.cause);
+        }
+        yield* record(check(phase, 'DEV proof inconclusive: unexpected failure', 'BLOCKED'));
+      }
     }
     const recorder = yield* ProofRecorder;
     const checks = yield* recorder.checks;
@@ -159,14 +333,17 @@ const prove = (options: ProofOptions) =>
       timings,
     });
     const fileSystem = yield* FileSystem.FileSystem;
-    const written = yield* fileSystem.writeFileString(options.out, `${report}\n`).pipe(
-      Effect.as(options.out),
-      Effect.orElseSucceed(() => `not written (${options.out})`),
-    );
+    yield* fileSystem
+      .writeFileString(options.out, `${report}\n`)
+      .pipe(
+        Effect.mapError(
+          () => new SearchDevProofFailed({ message: 'FAIL    DEV search proof report could not be written.' }),
+        ),
+      );
     const summary = Object.entries(counts)
       .flatMap(([verdict, count]) => (count > 0 ? [`${verdict} ${String(count)}`] : []))
       .join(', ');
-    yield* Console.log(`${exitCode === 0 ? 'PASS' : 'FAIL'}    summary      ${summary} | report ${written}`);
+    yield* Console.log(`${exitCode === 0 ? 'PASS' : 'FAIL'}    summary      ${summary} | report ${options.out}`);
     if (exitCode !== 0) {
       return yield* new SearchDevProofFailed({ message: 'Some DEV search checks did not pass; see the table above.' });
     }
@@ -180,9 +357,27 @@ const cli = Command.make(
       Flag.withDescription('DEV service accounts (default ~/.config/ontos-dev/accounts.json); read, never printed'),
       Flag.optional,
     ),
+    articleQueries: Flag.String('article-query').pipe(
+      Flag.withDescription('A word that finds a published Demo article in storefront full search; repeat for each'),
+      Flag.atLeast(0),
+    ),
+    companyTimeoutSeconds: Flag.Int('company-timeout-seconds').pipe(
+      Flag.withDescription("How long company A's Search index may take to serve the run's company Products"),
+      Flag.withDefault(960),
+    ),
+    customers: Flag.String('customers').pipe(
+      Flag.withDescription(
+        'DEV storefront customers (default ~/.config/ontos-dev/storefront-customers.json); read, never printed',
+      ),
+      Flag.optional,
+    ),
     devConfig: Flag.String('dev-config').pipe(
       Flag.withDescription('DEV ids and origins (default ~/.config/ontos-zerops/dev-config.json)'),
       Flag.optional,
+    ),
+    drillTimeoutSeconds: Flag.Int('drill-timeout-seconds').pipe(
+      Flag.withDescription('How long each index drill may take to serve the storefront again'),
+      Flag.withDefault(600),
     ),
     dryRun: Flag.Boolean('dry-run').pipe(
       Flag.withDescription('Read and validate the inputs only; send nothing to DEV'),
@@ -197,6 +392,12 @@ const cli = Command.make(
       Flag.withDefault(120),
     ),
     out: Flag.String('out').pipe(Flag.withDescription('Where the JSON report is written')),
+    projectionKey: Flag.String('projection-key').pipe(
+      Flag.withDescription(
+        'The DEV Search projection integration key (default ~/.config/ontos-dev/search-projection-key.json); never printed',
+      ),
+      Flag.optional,
+    ),
     samples: Flag.Int('samples').pipe(Flag.withDescription('Sequential requests per timed kind'), Flag.withDefault(20)),
     sealAgeSeconds: Flag.Int('seal-age-seconds').pipe(
       Flag.withDescription('Seconds the served lane is left alone before the rename (330: older than catch-up)'),
@@ -214,20 +415,40 @@ const cli = Command.make(
       ),
       Flag.optional,
     ),
+    synonymQueries: Flag.String('synonym-query').pipe(
+      Flag.withDescription('A word that only a Demo Lexicon synonym makes find Products; repeat for each'),
+      Flag.atLeast(0),
+    ),
+    wideQuery: Flag.String('wide-query').pipe(
+      Flag.withDescription('A word that finds more published Demo Products than the Product suggestion limit'),
+      Flag.optional,
+    ),
+    zcli: Flag.String('zcli').pipe(
+      Flag.withDescription('The zcli wrapper with its own Zerops session (default ~/.config/ontos-zerops/zcli)'),
+      Flag.optional,
+    ),
   },
   (flags) =>
     Effect.gen(function* command() {
       return yield* prove({
         accounts: yield* orHome(flags.accounts, '.config/ontos-dev/accounts.json'),
+        articleQueries: flags.articleQueries,
+        companyTimeoutSeconds: Math.max(1, flags.companyTimeoutSeconds),
+        customers: yield* orHome(flags.customers, '.config/ontos-dev/storefront-customers.json'),
         devConfig: yield* orHome(flags.devConfig, '.config/ontos-zerops/dev-config.json'),
+        drillTimeoutSeconds: Math.max(1, flags.drillTimeoutSeconds),
         dryRun: flags.dryRun,
         existingQueries: flags.existingQueries,
         freshnessTimeoutSeconds: Math.max(1, flags.freshnessTimeoutSeconds),
         out: flags.out,
+        projectionKey: yield* orHome(flags.projectionKey, '.config/ontos-dev/search-projection-key.json'),
         samples: Math.max(1, flags.samples),
         sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
         storefrontApi: flags.storefrontApi,
         storefrontClient: yield* orHome(flags.storefrontClient, '.config/ontos-dev/storefront-search-client.json'),
+        synonymQueries: flags.synonymQueries,
+        wideQuery: flags.wideQuery,
+        zcli: yield* orHome(flags.zcli, '.config/ontos-zerops/zcli'),
       });
     }),
 );
@@ -241,11 +462,20 @@ if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
     // A redirect is reported with its status, never followed: it could carry a session or a secret off the origin.
     Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'manual' }),
   );
-  // Set the exit code instead of exiting, so Node exits only after the table on stdout has drained.
-  const exit = await ManagedRuntime.make(services).runPromiseExit(
+  // SIGINT and SIGTERM interrupt the proof fiber, leaving its key and session finalizers time to finish.
+  NodeRuntime.runMain(
     Effect.scoped(Command.run(cli, { version: '1.0.0' })).pipe(
-      Effect.tapError((issue) => Console.error(String(issue))),
+      Effect.tapError((issue) =>
+        Console.error(Schema.is(SearchDevProofFailed)(issue) ? issue.message : 'DEV search proof failed.'),
+      ),
+      Effect.provide(services),
     ),
+    {
+      disableErrorReporting: true,
+      teardown: (exit, onExit) => {
+        // Let stdout drain rather than calling process.exit with a partially written table.
+        process.stdout.write('', () => onExit(Exit.isSuccess(exit) ? 0 : 1));
+      },
+    },
   );
-  process.exitCode = Exit.isSuccess(exit) ? 0 : 1;
 }

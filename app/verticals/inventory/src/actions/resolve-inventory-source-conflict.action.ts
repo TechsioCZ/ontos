@@ -16,6 +16,7 @@ import { inventoryBackendConfigurationPersistenceForScope } from '../persistence
 import { externalStockCorrelationPersistenceForScope } from '../persistence/external-stock-correlation-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
 import { inventorySourceConflictPersistenceForScope } from '../persistence/inventory-source-conflict-repository.ts';
+import { inventorySourceConflictStaffSearchedPersistence } from '../services/inventory-staff-index.service.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
 import type { InventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 import { makeInventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
@@ -87,16 +88,22 @@ export const resolveInventorySourceConflictAction = defineAction(
   },
   handleResolveInventorySourceConflict,
   (transaction, scope) =>
-    Effect.succeed(
-      makeInventorySourceConflictService({
-        assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
-        backendConfigurations: inventoryBackendConfigurationPersistenceForScope(transaction, scope),
-        conflicts: inventorySourceConflictPersistenceForScope(transaction, scope),
-        correlations: makeExternalStockCorrelationResolver(
-          externalStockCorrelationPersistenceForScope(transaction, scope),
-        ),
-        positions: stockPositionPersistenceForScope(transaction, scope),
-      }),
+    inventorySourceConflictStaffSearchedPersistence(
+      transaction,
+      scope,
+      inventorySourceConflictPersistenceForScope(transaction, scope),
+    ).pipe(
+      Effect.map((conflicts) =>
+        makeInventorySourceConflictService({
+          assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
+          backendConfigurations: inventoryBackendConfigurationPersistenceForScope(transaction, scope),
+          conflicts,
+          correlations: makeExternalStockCorrelationResolver(
+            externalStockCorrelationPersistenceForScope(transaction, scope),
+          ),
+          positions: stockPositionPersistenceForScope(transaction, scope),
+        }),
+      ),
     ),
 );
 

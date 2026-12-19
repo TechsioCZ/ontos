@@ -32,6 +32,7 @@ import { assetMetadataRead } from '../../src/generated-reads/asset-metadata.ts';
 import type { AssetMetadataResponse } from '../../src/generated-reads/asset-metadata.ts';
 import { streamMediaObject } from '../../src/media/byte-stream.ts';
 import type { MediaByteHopAsset } from '../../src/media/byte-stream.ts';
+import { MediaContentConflict } from '../../src/media/errors.ts';
 import { MediaByteSource } from '../../src/media/byte-source-contract.ts';
 import { MediaDownloadSource } from '../../src/media/download-contract.ts';
 import { MediaAssetIdSchema, MediaTenantIdSchema, mediaAssetRefFor } from '../../src/media/identity.ts';
@@ -245,7 +246,7 @@ const openHarness = Effect.fn('CoreMediaAcceptance.harness')(function* openHarne
   const workloadBindings = makeDrizzleAccessWorkloadBindings({ executor: database.executor });
   const privacyDispatchLiveness = { read: () => Effect.succeed(false) };
   const enforcementPorts: AccessEnforcementPorts = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: { checkBulk: () => Effect.fail(accessDecisionUnavailable('no engine in this suite')) },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => unavailableAuthority },
@@ -593,17 +594,36 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
         Effect.gen(function* newUploadBesideReference() {
           const harness = yield* openHarness();
           const world = yield* makeWorld(harness.admin, harness.database.executor);
-          const first = yield* uploadFlow(harness, world, world.human, bytesOf('the first brochure'), { key: 'ref-a' });
+          const original = bytesOf('brochure A');
+          const changed = bytesOf('brochure B');
+          const first = yield* uploadFlow(harness, world, world.human, original, { key: 'ref-a' });
           yield* insertLink(world, first.mediaAssetId, 'product-1');
           const rowBefore = yield* harness.rowOf(world.tenantId, first.mediaAssetId);
           const linksBefore = yield* harness.linksOf(world.tenantId);
           expect(linksBefore).toHaveLength(1);
 
+          const sealed = yield* hopAssetOf(harness, world.tenantId, first.mediaAssetId);
+          const replay = (bytes: Uint8Array) =>
+            streamMediaObject({ asset: sealed, body: Stream.make(bytes), principalId: world.human.principalId }).pipe(
+              Effect.provideService(ObjectStorage, harness.storage.service),
+            );
+          expect((yield* replay(original)).kind).toBe('already_stored');
+          expect(Schema.is(MediaContentConflict)(yield* Effect.flip(replay(changed)))).toBe(true);
+
           // New bytes under the very same display name: a new asset, never a replacement of the referenced one.
-          const second = yield* uploadFlow(harness, world, world.human, bytesOf('the second brochure'), {
-            key: 'ref-b',
-          });
+          const second = yield* uploadFlow(harness, world, world.human, changed, { key: 'ref-b' });
           expect(second.mediaAssetId).not.toBe(first.mediaAssetId);
+          for (const [asset, bytes] of [
+            [first, original],
+            [second, changed],
+          ] as const) {
+            const key = deriveMediaStorageKey({ mediaAssetId: asset.mediaAssetId, tenantId: world.tenantId });
+            expect(yield* harness.requiredRowOf(world.tenantId, asset.mediaAssetId)).toMatchObject({
+              processing_status: 'ready',
+              storage_key: key,
+            });
+            expect(yield* harness.storage.peek(key)).toEqual(Option.some(bytes));
+          }
           expect(yield* harness.rowOf(world.tenantId, first.mediaAssetId)).toEqual(rowBefore);
           // The reference is the same row, still pointing at the first asset; the new asset has none.
           expect(yield* harness.linksOf(world.tenantId)).toEqual(linksBefore);

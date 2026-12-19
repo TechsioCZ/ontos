@@ -9,6 +9,7 @@ import { Effect, Layer } from 'effect';
 export const recordingStaffWriters = (writes: CoreSearchStaffEntryWriteInput[]): CoreSearchStaffWritersService => ({
   forTransaction: () =>
     Effect.succeed({
+      alias: () => Effect.succeed({ complete: true }),
       changeEpoch: () => Effect.die('a business transaction changes no staff epoch'),
       write: (write) => {
         writes.push(write);

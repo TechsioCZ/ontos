@@ -9,7 +9,6 @@ import type { DatabaseRoleGrants } from '@app/core-runtime';
 const decisionReadTables = [
   'assortment_admission_set_entries',
   'assortment_admission_sets',
-  'assortment_applicability_binding_end_facts',
   'assortment_closed_boundaries',
   'assortment_closed_boundary_end_facts',
   'assortment_collection_revisions',
@@ -18,7 +17,7 @@ const decisionReadTables = [
 ] as const;
 
 const ordinaryWriteTables = [
-  'assortment_applicability_bindings',
+  'assortment_applicability_binding_end_facts',
   'assortment_decision_evidence',
   'assortment_rule_revisions',
 ] as const;
@@ -91,6 +90,12 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
       reason,
       table: `assortment.${table}`,
     })),
+    {
+      columns: { update: ['applicability_binding_id'] },
+      privileges: ['select', 'insert', 'update'],
+      reason: 'Replacing or ending a binding locks it with SELECT FOR UPDATE; the immutable trigger forbids mutation.',
+      table: 'assortment.assortment_applicability_bindings',
+    },
     {
       columns: { update: ['stable_rule_id'] },
       privileges: ['select', 'insert', 'update'],
@@ -177,4 +182,24 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
       table: 'core.outbox_messages',
     },
   ],
+};
+
+/**
+ * The Assortment worker login (`assortment_worker`): the migrator's release step builds Assortment's OntOS Search staff
+ * units with it, under a session-set Tenant scope. It holds no table: it reads the Tenant's Assortment records only
+ * through the paged staff search build routines and writes only Assortment's staff units through Core's staff routines,
+ * which bind this login to `commerce.assortment`.
+ */
+export const ASSORTMENT_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
+  acceptedFindings: [],
+  routines: [
+    ...STRUCTURED_SEARCH_STAFF_ROUTINES,
+    'assortment.staff_search_stable_rules(uuid,uuid,integer)',
+    'assortment.staff_search_rule_revisions(uuid,uuid,integer)',
+    'assortment.staff_search_applicability_bindings(uuid,uuid,integer)',
+    'assortment.staff_search_closed_boundaries(uuid,uuid,integer)',
+  ],
+  schemas: ['assortment', 'core'],
+  sequences: [],
+  tables: [],
 };

@@ -101,6 +101,11 @@ const catalogOwner = ({ catalog }: AvailabilityEvidenceExecution) => {
         return { _tag: 'NOT_CURRENT' as const, reason: `CATALOG_${offer.kind.toUpperCase()}` };
       }
       const { basis, exactSelectionMeaning, observedAt, validUntil } = offer;
+      const decodedMeaning = yield* Schema.decodeUnknownEffect(
+        CatalogToStockBindingResolutionRequestSchema.fields.demand.fields.exactSelectionMeaning,
+      )({ id: exactSelectionMeaning.id, kind: exactSelectionMeaning.kind }).pipe(
+        Effect.mapError((cause) => availabilityEvidenceUnverifiable('CATALOG', cause)),
+      );
       const evidence: AvailabilityMaterialEvidence = {
         businessAt: useBoundary.requiredAt,
         contractRef: 'commerce.catalog.api.catalog-publication-source@1',
@@ -113,6 +118,7 @@ const catalogOwner = ({ catalog }: AvailabilityEvidenceExecution) => {
       };
       return {
         _tag: 'CURRENT' as const,
+        exactSelectionMeaning: decodedMeaning,
         materialEvidence: boundedBy(evidence, validUntil === undefined ? undefined : DateTime.makeUnsafe(validUntil)),
       };
     }),

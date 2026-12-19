@@ -97,6 +97,7 @@ const serve = Effect.scoped(
     const prefix = yield* Config.schema(
       Schema.Literals([
         '/catalog-api',
+        '/commerce-cart-api',
         '/commerce-search-api',
         '/symmy-integration-api',
         '/pricing-api',

@@ -1,0 +1,147 @@
+name: Search Launch Benchmark
+
+# The launch-size Core Search benchmark on a CI runner (#1708 H5, #1701 G5, #1623 A3):
+# app/scripts/bench/search-foundation/launch.mts. It stages the H-PERFORMANCE B corpus (100,000 Products, 500,000
+# Variants, 1,000,000 codes) into a disposable PostgreSQL on this runner, rebuilds it as a second generation and checks
+# every count, then restarts PostgreSQL, drops the page cache and reads it at 50 in flight: suggestions, full search
+# and filtered listing, a cold window first, then warm ones. The job summary gives p50/p95/p99, error rate,
+# throughput, cold and warm figures and the rebuild count check.
+#
+# It never runs on a push, a pull request or a schedule: it holds a runner for hours (the timeout allows five) and
+# proves nothing a push changes, so it only starts by hand (Actions → Search Launch Benchmark → Run workflow, or
+# `gh workflow run search-launch-benchmark.yml --ref <branch>`). A shared runner is not the production environment and
+# Core alone is not the D24 boundary: the summary says so, and #1708 acceptance stays with search-capacity.yml on DEV.
+# It reads no secret; every value below is the throwaway development database of this runner.
+on:
+  workflow_dispatch:
+    inputs:
+      products:
+        description: Products of the corpus (H-PERFORMANCE B is 100000)
+        type: number
+        default: 100000
+      variants_per_product:
+        description: Variants of each Product (H-PERFORMANCE B is 5, 500000 in all)
+        type: number
+        default: 5
+      attempts:
+        description: Attempts of each operation per window
+        type: number
+        default: 1000
+      windows:
+        description: Load windows; the first is the cold one
+        type: number
+        default: 3
+      in_flight:
+        description: Reads in flight
+        type: number
+        default: 50
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: app
+
+# Two runs on one ref would only queue for runners; neither measures the other, but one is enough.
+concurrency:
+  group: search-launch-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: Search launch benchmark (${{ inputs.products }} Products)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      APP_ENV_PATH: /dev/null
+      DATABASE_ADMIN_URL: postgresql://ontos_ci_admin:ontos_ci_admin@localhost:5433/ontos_ci
+      DATABASE_URL: postgresql://ontos_runtime:ontos_runtime@localhost:5433/ontos_ci
+      ONTOS_RUNTIME_DB_PASSWORD: ontos_runtime
+      ASSORTMENT_DATABASE_URL: postgresql://assortment_runtime:assortment_runtime@localhost:5433/ontos_ci
+      ASSORTMENT_WORKER_DATABASE_URL: postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci
+      PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:party_registry_runtime@localhost:5433/ontos_ci
+      PARTY_REGISTRY_WORKER_DATABASE_URL: postgresql://party_registry_worker:party_registry_worker@localhost:5433/ontos_ci
+      SHELL_GATEWAY_ISSUER_DATABASE_URL: postgresql://shell_gateway_issuer:shell_gateway_issuer@localhost:5433/ontos_ci
+      POSTGRES_DB: ontos_ci
+      POSTGRES_PASSWORD: ontos_ci_admin
+      POSTGRES_PORT: '5433'
+      POSTGRES_USER: ontos_ci_admin
+      SPICEDB_DATABASE_PASSWORD: spicedb
+      SPICEDB_ENDPOINT: localhost:50051
+      SPICEDB_GRPC_PORT: '50051'
+      SPICEDB_HTTP_PORT: '8443'
+      SPICEDB_PRESHARED_KEY: ontos-ci-spicedb-key
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Isolate public Compose pulls from runner credentials
+        run: |
+          config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
+
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+
+      - name: Create the local SpiceDB TLS certificate
+        run: |
+          mise exec -- pnpm spicedb:tls:local
+          {
+            echo 'SPICEDB_CA_CERT<<SPICEDB_CA_CERT_EOF'
+            cat .spicedb-tls/cert.pem
+            echo 'SPICEDB_CA_CERT_EOF'
+          } >> "$GITHUB_ENV"
+
+      # On the runner's disk, not tmpfs: the corpus outgrows a RAM disk, and a cold read must come from disk.
+      - name: Start PostgreSQL and SpiceDB and apply every migration
+        run: |
+          docker compose up --detach --wait --wait-timeout 120
+          mise exec -- pnpm db:migrate
+
+      - name: Stage, activate, rebuild and count the launch corpus
+        env:
+          PRODUCTS: ${{ inputs.products }}
+          VARIANTS_PER_PRODUCT: ${{ inputs.variants_per_product }}
+        run: |
+          mise exec -- node ./scripts/bench/search-foundation/launch.mts --phase build \
+            --products "$PRODUCTS" --variants-per-product "$VARIANTS_PER_PRODUCT" \
+            --state "$RUNNER_TEMP/search-launch-state.json"
+
+      # Cold means cold: PostgreSQL's buffers, the kernel's page cache and the read pool all start empty.
+      - name: Restart PostgreSQL and drop the page cache
+        run: |
+          docker compose restart ontos-db
+          docker compose up --detach --wait --wait-timeout 120 ontos-db
+          sync
+          echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+
+      - name: Measure at ${{ inputs.in_flight }} in flight
+        env:
+          ATTEMPTS: ${{ inputs.attempts }}
+          WINDOWS: ${{ inputs.windows }}
+          IN_FLIGHT: ${{ inputs.in_flight }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/search-launch"
+          mise exec -- node ./scripts/bench/search-foundation/launch.mts --phase measure \
+            --attempts "$ATTEMPTS" --windows "$WINDOWS" --in-flight "$IN_FLIGHT" --sha "$GITHUB_SHA" \
+            --state "$RUNNER_TEMP/search-launch-state.json" \
+            --report "$RUNNER_TEMP/search-launch/report.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the benchmark report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-launch-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/search-launch/
+          if-no-files-found: warn
+          retention-days: 30

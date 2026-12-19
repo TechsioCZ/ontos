@@ -8,11 +8,7 @@ import { Hex } from 'effect/encoding';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import type { VariantRef } from '@app/catalog-selection-contracts/resources/variant';
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
-import {
-  AttributeDefinitionSchema,
-  AttributeValueSchema,
-  validateAttributeValues,
-} from '../../shared/domain/attribute-values.ts';
+import { AttributeValueSchema, validateAttributeValues } from '../../shared/domain/attribute-values.ts';
 import type { AttributeDefinition, AttributeValue } from '../../shared/domain/attribute-values.ts';
 import type { ProductTypeAttributeRule } from '../../shared/domain/product-type-rules.ts';
 import type {
@@ -45,7 +41,10 @@ import {
 import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
 import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
-import { effectiveAttributeValueReadsForScope } from './effective-attribute-value-reads.ts';
+import {
+  decodeStoredAttributeDefinition,
+  effectiveAttributeValueReadsForScope,
+} from './effective-attribute-value-reads.ts';
 import { VariantAxisWriteConflict } from './variant-axis-write-conflict.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
 
@@ -316,32 +315,7 @@ const basisUnavailable = () =>
 const definitionFromRevision = (
   row: typeof attributeDefinitionRevisions.$inferSelect,
   definitionRef: AttributeDefinition['ref'],
-): AttributeDefinition | undefined => {
-  const definition = {
-    label: row.name,
-    levels: row.applicableLevels,
-    meaning: row.meaning,
-    multiplicity: row.multiplicity,
-    ref: definitionRef,
-    specialStates: [
-      ...(row.allowsUnknown === 1 ? (['UNKNOWN'] as const) : []),
-      ...(row.allowsNone === 1 ? (['NONE'] as const) : []),
-      ...(row.allowsNotApplicable === 1 ? (['NOT_APPLICABLE'] as const) : []),
-    ],
-    valueKind: row.valueKind,
-  };
-  const measurement = {
-    canonicalUnit: row.canonicalUnit ?? '',
-    decimalPlaces: row.decimalPlaces ?? 0,
-    quantity: row.measuredQuantity ?? '',
-  };
-  const withMaximum = row.maximumValue === null ? measurement : { ...measurement, maximum: Number(row.maximumValue) };
-  const completeMeasurement =
-    row.minimumValue === null ? withMaximum : { ...withMaximum, minimum: Number(row.minimumValue) };
-  const candidate = row.valueKind === 'MEASUREMENT' ? { ...definition, measurement: completeMeasurement } : definition;
-  const decoded = Schema.decodeUnknownOption(AttributeDefinitionSchema)(candidate);
-  return Option.isSome(decoded) ? decoded.value : undefined;
-};
+): AttributeDefinition | undefined => Option.getOrUndefined(decodeStoredAttributeDefinition(row, definitionRef));
 
 const writeConflict = (kind: VariantAxisWriteConflict['conflict'], reason: string) =>
   new VariantAxisWriteConflict({ code: 'variant_axis_write_conflict', conflict: kind, reason });

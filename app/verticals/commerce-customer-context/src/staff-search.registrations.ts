@@ -3,6 +3,8 @@
 import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modules/manifest';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
+import { customerGroupDetailRead } from './api/customer-group-detail.read.ts';
+import { savedAddressDetailRead } from './api/saved-address-detail.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'commerce.customer-context';
@@ -26,7 +28,18 @@ export const commerceCustomerContextStaffSearchRegistrations: readonly OntosStaf
       legalEntityScope: 'required',
       searchable: true,
     },
-    fields: { body: [], identifiers: [], secondary: ['postal-address'], title: 'label' },
+    fields: { body: [], identifiers: [], secondary: ['address.origin.postalAddress'], title: 'address.label' },
+    listRead: {
+      fieldGates: [
+        { field: 'address.label', gates: ['commerce.customer-context.saved-address-detail.personal.read'] },
+        {
+          field: 'address.origin.postalAddress',
+          gates: ['commerce.customer-context.saved-address-detail.personal.read'],
+        },
+      ],
+      read: savedAddressDetailRead,
+    },
+    ownerVisibility: { sqlFunction: 'commerce_customer_context.staff_search_visible_saved_addresses' },
     unit: { moduleId, resourceType: 'commerce.customer-context.saved-address', writerModuleKey: moduleId },
   },
   {
@@ -68,6 +81,16 @@ export const commerceCustomerContextStaffSearchRegistrations: readonly OntosStaf
       identifiers: ['business-code'],
       secondary: ['description'],
       title: 'name',
+    },
+    listRead: {
+      fieldGates: [
+        { field: 'name', gates: [] },
+        { field: 'description', gates: [] },
+        { field: 'membership-criteria', gates: [] },
+        { field: 'purpose', gates: [] },
+        { field: 'business-code', gates: [] },
+      ],
+      read: customerGroupDetailRead,
     },
     unit: { moduleId, resourceType: 'commerce.customer-context.customer-group', writerModuleKey: moduleId },
   },

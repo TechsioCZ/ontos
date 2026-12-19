@@ -156,6 +156,7 @@ const resolved = Schema.Struct({
   completenessEvidence: OwnerVerifiableSetCompletenessEvidenceSchema,
   effectiveAt: Schema.DateTimeUtcFromString,
   evaluatedAt: Schema.DateTimeUtcFromString,
+  /** The same coverage as on the eligible tuple set, for the same seller-restricted, subject-free question. */
   guestPredicateCoveredToObservation: Schema.optionalKey(Schema.Boolean),
   marketDefinitionRevisionRef: MarketDefinitionRevisionRefSchema,
   nextApplicabilityBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),

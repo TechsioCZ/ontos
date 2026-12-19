@@ -351,7 +351,7 @@ const scopeOnlyIntent = Layer.succeed(AccessIntent, {
 const accessPorts = Layer.mergeAll(
   scopeOnlyIntent,
   Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
-  Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed([]) }),
+  Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) }),
   Layer.succeed(DecisionCheck, {
     checkBulk: () => Effect.die('The grant engine is not part of any decision in this suite'),
   }),

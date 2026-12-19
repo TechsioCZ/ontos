@@ -19,7 +19,8 @@ import type {
   CoreSearchStaffEntryWriteInput,
 } from '../../src/search/foundation/contracts.ts';
 import { ontosSearchCorpusDeployment, ONTOS_SEARCH_ROLES } from '../../src/search/foundation/staff-corpus.ts';
-import { CzechMorphologyDictionaryLive } from '../../src/search/lexical/morphology/live.ts';
+import { CS_LEXICON_DATA_V1 } from '../../src/search/lexical/morphology/cs-data-v1.ts';
+import { czechMorphologyDictionaryLayer } from '../../src/search/lexical/morphology/live.ts';
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
 import { CoreSearchProjectionStore } from '../../src/search/projection-store.ts';
 import { CoreSearchStructuredScopeIdSchema, CoreSearchStructuredStore } from '../../src/search/structured/contracts.ts';
@@ -34,7 +35,12 @@ import {
 import { makeCoreSearchStaffWriter } from '../../src/search/structured/persistence-write.ts';
 import { registerTestGatewayScopeGrant } from '../../src/testing/gateway-scope-grant.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
-import { SearchExplainRowsSchema, searchPlanViolations, searchPlanWork } from '../support/search-gates/plan-bounds.ts';
+import {
+  SearchExplainRowsSchema,
+  searchPlanSubPlans,
+  searchPlanViolations,
+  searchPlanWork,
+} from '../support/search-gates/plan-bounds.ts';
 import type { SearchPlanBudget, SearchPlanNode } from '../support/search-gates/plan-bounds.ts';
 import {
   SEARCH_GATE_TENANT_ID,
@@ -289,7 +295,7 @@ const stagePages: readonly (readonly SearchWorstCaseProduct[])[] = [
 const seedSlice = Effect.gen(function* seedPublicSlice() {
   const { runtime } = yield* PlanStorage;
   const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-  const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
+  const morphology = yield* Layer.build(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]));
   const store = Context.get(
     yield* Layer.build(
       makeCoreSearchProjectionStoreLive([searchGateSliceRegistration]).pipe(
@@ -789,7 +795,7 @@ const staffAuthorization: CoreSearchStaffAuthorization =
   salesRep === undefined ? { units: [] } : searchWorstCaseStaffVisibility(corpus.staff, salesRep).authorization;
 
 /** Runs the request through the real store once and captures every statement it sent. */
-const runCase = (planCase: PlanCase, deployments: Deployments) =>
+const runCase = (planCase: PlanCase, deployments: Deployments, authorization = staffAuthorization) =>
   Effect.gen(function* runPlanCase() {
     const { runtime } = yield* PlanStorage;
     const captured: CapturedStatement[] = [];
@@ -800,10 +806,10 @@ const runCase = (planCase: PlanCase, deployments: Deployments) =>
       const page: CoreSearchStructuredPage = yield* makePostgresCoreSearchStaffCorpus(
         { executor },
         staffDeployment,
-      ).queryPage(request, staffAuthorization, searchGateScope);
+      ).queryPage(request, authorization, searchGateScope);
       return { captured, page, request, scopeId: deployments.staff.scopeId };
     }
-    const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
+    const morphology = yield* Layer.build(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]));
     const store = Context.get(
       yield* Layer.build(
         makeCoreSearchStructuredStoreLive([searchGateSliceRegistration]).pipe(
@@ -872,6 +878,47 @@ const sliceScope = Effect.gen(function* sliceScopeId() {
   return { scopeId: row.scopeId };
 });
 
+/* The plan shape of the staff page --------------------------------------------------------------- */
+
+const administrator = corpus.staff.callers.find(({ key }) => key === 'administrator');
+/**
+ * Every indexed unit, every other one hiding its title and the weight classes B and C: the caller view of
+ * the stored vectors and the scoring of the visible text of hidden fields are part of the statement.
+ */
+const wideAuthorization: CoreSearchStaffAuthorization = {
+  units: (administrator === undefined
+    ? []
+    : searchWorstCaseStaffVisibility(corpus.staff, administrator).authorization.units
+  ).map((unit, index) => (index % 2 === 0 ? unit : { ...unit, hiddenTitle: true, hiddenWeightClasses: ['B', 'C'] })),
+};
+const narrowAuthorization: CoreSearchStaffAuthorization = { units: wideAuthorization.units.slice(0, 1) };
+/** A whole staff title, as OntOS callers search one. */
+const longTitle = indexedUnits[1]?.entries[7]?.title ?? '';
+
+/** The correlated subqueries PostgreSQL plans for the page statement of one staff read. */
+const staffPageSubPlans = (query: string, authorization: CoreSearchStaffAuthorization, deployments: Deployments) =>
+  Effect.gen(function* pageSubPlans() {
+    const { runtime } = yield* PlanStorage;
+    const planCase: PlanCase = {
+      corpus: 'staff',
+      keys: [],
+      memberDecided: [],
+      name: query,
+      request: (fingerprint) => staffFullSearch(query, fingerprint),
+    };
+    const { captured } = yield* runCase(planCase, deployments, authorization);
+    const page = captured.find(({ sql }) => kindOf(sql) === PAGE);
+    if (page === undefined) {
+      return yield* Effect.die('The staff read sent its page statement');
+    }
+    const rows = yield* runtime.unsafe(`explain (format json) ${page.sql}`, page.params);
+    const [row] = yield* decodeExplainRows(rows);
+    if (row === undefined) {
+      return yield* Effect.die('EXPLAIN answered no plan');
+    }
+    return searchPlanSubPlans(row['QUERY PLAN'][0].Plan);
+  });
+
 it.layer(planStorageLayer, { excludeTestServices: true, timeout: '900 seconds' })(
   'Core Search plan gates on the worst-case fixture',
   (suite) => {
@@ -907,6 +954,23 @@ it.layer(planStorageLayer, { excludeTestServices: true, timeout: '900 seconds' }
           expect(results.map(({ name, violations }) => ({ name, violations }))).toEqual(
             results.map(({ name }) => ({ name, violations: [] })),
           );
+          // The staff page statement plans as many correlated subqueries for a long title under every
+          // unit as for one word under one unit. Each is planned on every call; one per query part,
+          // slot, level or caller variant made planning and memory dominate every staff search.
+          const subPlans = yield* Effect.forEach(
+            [
+              ['one word, one unit', 'záznam', narrowAuthorization],
+              ['one word, every unit', 'záznam', wideAuthorization],
+              ['a long title, one unit', longTitle, narrowAuthorization],
+              ['a long title, every unit', longTitle, wideAuthorization],
+            ] as const,
+            ([name, query, authorization]) =>
+              staffPageSubPlans(query, authorization, deployments).pipe(Effect.map((count) => [name, count] as const)),
+            { concurrency: 1 },
+          );
+          const oneWord = subPlans[0]?.[1];
+          expect(longTitle.split(' ').length).toBeGreaterThan(5);
+          expect(subPlans).toEqual(subPlans.map(([name]) => [name, oneWord]));
         }),
       // Seeding the worst-case fixture, analyzing it and explaining every read is the whole gate.
       600_000,

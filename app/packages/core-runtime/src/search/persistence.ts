@@ -1,11 +1,17 @@
-import { and, asc, count, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, getColumns, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Clock, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { PrincipalIdSchema } from '../access/ids.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { searchIndexEntries, searchProjectionRebuilds, searchProjectionInvalidations } from '../db/schema.ts';
+import {
+  searchIndexEntries,
+  searchStructuredEntries,
+  searchStructuredScopes,
+  searchProjectionRebuilds,
+  searchProjectionInvalidations,
+} from '../db/schema.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
@@ -37,6 +43,8 @@ import {
   CoreSearchGenerationCommandSchema,
   CoreSearchGenerationKeySchema,
   decodeProjectionUnit,
+  decodeRebuildPageRequest,
+  rebuildPageDocumentCount,
   CoreSearchInvalidationSchema,
   CoreSearchCheckpointSchema,
   coreSearchGenerationPageFingerprint,
@@ -68,9 +76,15 @@ import {
 
 import { encodeExactLexicalSurface } from './lexical/exact.ts';
 import type { ExactLexicalSlots } from './lexical/exact.ts';
+import { normalizeLexicalText } from './lexical/text.ts';
 import { CORE_SEARCH_MAX_COVERED_CHANGE_KEYS } from './projection-coverage.ts';
 import { coreSearchQueryMatchesScope } from './projection-store.ts';
-import { coreSearchStableDigest } from './structured/contracts.ts';
+import {
+  CoreSearchDigestSchema,
+  CoreSearchFacetDictionarySchema,
+  coreSearchStableDigest,
+} from './structured/contracts.ts';
+import { FacetManifestSchema, emptyFacetManifest, updateFacetManifest } from './structured/facet-manifest.ts';
 
 import {
   applyStructuredEntry,
@@ -113,6 +127,7 @@ const PersistedDocumentPayloadSchema = Schema.Struct({
   aliases: Schema.optionalKey(Schema.Array(CoreSearchAliasSchema).check(Schema.isMaxLength(100))),
   archived: Schema.Boolean,
   assignedPrincipalId: Schema.optionalKey(PrincipalIdSchema),
+  facetDictionary: Schema.optionalKey(CoreSearchFacetDictionarySchema),
   facets: Schema.Array(CoreSearchFacetSchema),
   lexicalTextV1: Schema.optionalKey(NormalizedSearchSurfacesSchema),
   matchedRef: Schema.optionalKey(CoreSearchResourceRefSchema),
@@ -278,7 +293,7 @@ const payload = (
       value: value.value,
       ...normalizedPeriod(value),
     })),
-    normalizedText: encodeSearchSurfaces(document, normalize),
+    normalizedText: encodeSearchSurfaces(document, normalizeLexicalText),
     schemaVersion: '1',
     sourceSearchableText: document.searchableText,
   };
@@ -287,6 +302,9 @@ const payload = (
   }
   if (structuredFingerprint !== undefined) {
     persisted.structuredFingerprint = structuredFingerprint;
+    if (document.structured?.facetDictionary !== undefined) {
+      persisted.facetDictionary = document.structured.facetDictionary;
+    }
   }
   if (document.sourceRevision !== undefined) {
     persisted.sourceRevision = document.sourceRevision;
@@ -385,6 +403,9 @@ const storedCount = Schema.Number.check(
 const StoredGenerationKeySchema = Schema.String.pipe(Schema.brand('CoreSearchStoredGenerationKey'));
 const stageFingerprint = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const StageStateSchema = Schema.Struct({
+  /** Same hand-off as the lexical pin. A replacement must never serve its vocabulary before activation. */
+  activeFacetManifest: Schema.optionalKey(FacetManifestSchema),
+  facetManifest: Schema.optionalKey(FacetManifestSchema),
   /**
    * `lexicalScope` of the active generation while another generation is staged: a begin replaces
    * the stage of the active generation, and its pin is carried here.
@@ -446,15 +467,17 @@ type StageState = typeof StageStateSchema.Type;
 type MutableStageState = { -readonly [Key in keyof StageState]: StageState[Key] };
 /** What a new stage keeps of the unit beyond the generation it replaces. */
 interface CarriedStageState {
+  readonly activeFacetManifest: StageState['activeFacetManifest'];
   readonly activeLexicalScope: StageState['activeLexicalScope'] | undefined;
   readonly coveredActivation: StageState['coveredActivation'] | undefined;
+  readonly facetDictionaryBinding: string | undefined;
   readonly lexicalScope: StageState['lexicalScope'] | undefined;
   readonly retiringGenerationKey: StageState['retiringGenerationKey'] | undefined;
 }
 const decodeStage = (input: CoreSearchPersistenceCause) =>
   Schema.decodeUnknownEffect(StageStateSchema)(input).pipe(Effect.mapError(unavailable));
 
-const unitPredicate = (unit: ProjectionUnit) => {
+export const unitPredicate = (unit: ProjectionUnit) => {
   const location = projectionLocation(unit.projection);
   return and(
     eq(searchProjectionRebuilds.tenantId, unit.tenantId),
@@ -503,7 +526,8 @@ const searchMatchSql = (
   }
   const hidden = new Set(authorization?.hiddenTextFields);
   const surfaces = searchSurfaces(slots);
-  const required = slots ?? [[normalize(input.query)]];
+  // The folded query against the folded surface: letter case and accents never decide a match.
+  const required = slots ?? [[normalizeLexicalText(input.query)]];
   // One hit must cover all slots in the document or in ONE alias, never across aliases.
   const matches = (surface: SQL, hasTitle: boolean) =>
     and(
@@ -702,6 +726,11 @@ const persistedStructuredFingerprint = (row: SearchIndexEntry) =>
     Effect.mapError(unavailable),
   );
 
+const activePins = (stage: StageState | undefined, generationKey: string) =>
+  stage?.generationKey === generationKey
+    ? { activeFacetManifest: stage.facetManifest, activeLexicalScope: stage.lexicalScope }
+    : { activeFacetManifest: stage?.activeFacetManifest, activeLexicalScope: stage?.activeLexicalScope };
+
 const initialGenerationStage = (
   command: Extract<
     CoreSearchGenerationCommand,
@@ -725,6 +754,12 @@ const initialGenerationStage = (
   }
   if (carried.coveredActivation !== undefined) {
     stage.coveredActivation = carried.coveredActivation;
+  }
+  if (carried.activeFacetManifest !== undefined) {
+    stage.activeFacetManifest = carried.activeFacetManifest;
+  }
+  if (carried.facetDictionaryBinding !== undefined) {
+    stage.facetManifest = emptyFacetManifest(carried.facetDictionaryBinding);
   }
   if (carried.activeLexicalScope !== undefined) {
     stage.activeLexicalScope = carried.activeLexicalScope;
@@ -761,21 +796,20 @@ const UNBUILT_GENERATION_STATE: CoreSearchGenerationState = {
   rebuildVersion: '0',
 };
 
+const stateIncludingStage = (active: ProjectionRebuild, stage: StageState): CoreSearchGenerationState => ({
+  ...generationState(active),
+  stage: generationProgress(
+    stage,
+    active.activeRevision,
+    stage.generationKey === active.activeGenerationKey ? 'active' : 'staging',
+  ),
+});
 const generationStateWithStage = Effect.fn('CoreSearchPersistence.generationStateWithStage')(
   function* generationStateWithStage(active: ProjectionRebuild) {
-    const state = generationState(active);
     if (active.stagingJson === null) {
-      return state;
+      return generationState(active);
     }
-    const stage = yield* decodeStage(active.stagingJson);
-    return {
-      ...state,
-      stage: generationProgress(
-        stage,
-        active.activeRevision,
-        stage.generationKey === active.activeGenerationKey ? 'active' : 'staging',
-      ),
-    };
+    return stateIncludingStage(active, yield* decodeStage(active.stagingJson));
   },
 );
 
@@ -920,6 +954,83 @@ export const lockCoreSearchProjectionUnit = lockProjectionUnit;
 export const readCoreSearchProjectionRebuild = currentRebuild;
 
 type ProjectionRebuild = typeof searchProjectionRebuilds.$inferSelect;
+
+/** Capture the old evidence before an upsert or tombstone replaces the index row. */
+type ReplacedEntry = Pick<SearchIndexEntry, 'deleted' | 'facetsJson'>;
+const removedDictionaries = (removed: readonly ReplacedEntry[]) =>
+  removed.flatMap(({ deleted, facetsJson }) =>
+    deleted ? [] : [Result.getOrUndefined(decodePersistedPayload(facetsJson))?.facetDictionary],
+  );
+
+export const stagedFacetUpdate = (
+  stage: StageState,
+  removed: readonly ReplacedEntry[],
+  added: readonly CoreSearchProjectionDocument[],
+) =>
+  stage.facetManifest === undefined
+    ? {}
+    : {
+        facetManifest: updateFacetManifest(
+          stage.facetManifest,
+          removedDictionaries(removed),
+          added.map((document) => document.structured?.facetDictionary),
+        ),
+      };
+
+/** A covered change, or a registered mutation before checkpoint, moves the active side only. */
+export const activeFacetUpdate = Effect.fnUntraced(function* activeFacetUpdate(
+  active: Pick<ProjectionRebuild, 'activeGenerationKey' | 'stagingJson'>,
+  removed: readonly ReplacedEntry[],
+  added: readonly CoreSearchProjectionDocument[],
+) {
+  if (active.stagingJson === null) {
+    return {};
+  }
+  const stage = yield* decodeStage(active.stagingJson);
+  const field = stage.generationKey === active.activeGenerationKey ? 'facetManifest' : 'activeFacetManifest';
+  const prior = stage[field];
+  if (prior === undefined) {
+    return {};
+  }
+  const next = updateFacetManifest(
+    prior,
+    removedDictionaries(removed),
+    added.map((document) => document.structured?.facetDictionary),
+  );
+  return { stagingJson: { ...stage, [field]: next } };
+});
+
+const table = searchProjectionRebuilds;
+const currentStage = sql`${table.stagingJson}->>'generationKey' = ${table.activeGenerationKey}`;
+const activeManifest =
+  sql`case when ${currentStage} then ${table.stagingJson}->'facetManifest' else ${table.stagingJson}->'activeFacetManifest' end`.mapWith(
+    table.stagingJson,
+  );
+/** A release or progress recheck never needs either vocabulary, even inside a scoped owner transaction. */
+const generationColumns = {
+  ...getColumns(table),
+  stagingJson: sql`${table.stagingJson} - array['facetManifest', 'activeFacetManifest']::text[]`.mapWith(
+    table.stagingJson,
+  ),
+};
+
+/** A constrained dictionary needs the active layout pin but must never read the full vocabulary. */
+export const readCoreSearchPublicFence = Effect.fnUntraced(function* readCoreSearchPublicFence(
+  transaction: CoreTransaction,
+  unit: CoreSearchProjectionUnit,
+  facets: 'manifest' | 'binding' | 'none',
+) {
+  const [row] = yield* transaction
+    .select({
+      ...generationColumns,
+      layout: facets === 'binding' ? sql<string | null>`(${activeManifest})->>'binding'` : sql<null>`null`,
+      manifest: facets === 'manifest' ? activeManifest : sql<null>`null`,
+    })
+    .from(table)
+    .where(unitPredicate(unit))
+    .pipe(Effect.mapError(unavailable));
+  return row;
+});
 
 /** The read fence of a registered unit: verified coverage that no later invalidation has outrun. */
 export const coreSearchReadFenceOpen = (rebuild: ProjectionRebuild): boolean =>
@@ -1547,17 +1658,21 @@ const makeTransactionOperations = (
         return yield* Effect.void;
       }
       const pinned = yield* structuredChangeOf(transaction, mutation, rebuild, location.generationKey);
-      if (mutation.projection !== undefined) {
-        const prior = yield* currentRow(transaction, ref, location);
-        if (Option.isSome(prior) && prior.value.projectionVersion > version) {
-          return yield* invalid('Core Search registered change is older than its persisted technical version');
-        }
+      const prior = mutation.projection === undefined ? Option.none() : yield* currentRow(transaction, ref, location);
+      if (Option.isSome(prior) && prior.value.projectionVersion > version) {
+        return yield* invalid('Core Search registered change is older than its persisted technical version');
       }
       const applied = yield* persistMutation(transaction, mutation, updatedAt, location, pinned);
       if (applied && Option.isSome(rebuild)) {
+        const facets = yield* activeFacetUpdate(
+          rebuild.value,
+          Option.toArray(prior),
+          mutation.kind === 'upsert' ? [mutation.document] : [],
+        );
         const query = transaction
           .update(searchProjectionRebuilds)
           .set({
+            ...facets,
             activeRevision: sql`${searchProjectionRebuilds.activeRevision} + 1`,
             latestProjectionVersion: sql`greatest(${searchProjectionRebuilds.latestProjectionVersion}, ${version})`,
             updatedAt,
@@ -1580,6 +1695,7 @@ const makeTransactionOperations = (
       >,
       active: typeof searchProjectionRebuilds.$inferSelect,
       lexicalScope: string | undefined,
+      facetDictionaryBinding: string | undefined,
     ) {
       if (
         command.generationKey === active.activeGenerationKey ||
@@ -1614,9 +1730,9 @@ const makeTransactionOperations = (
       }
       // A fresh generation at current fences supersedes incomplete staging, never active rows.
       const stage = initialGenerationStage(command, {
-        activeLexicalScope:
-          previous?.generationKey === active.activeGenerationKey ? previous.lexicalScope : previous?.activeLexicalScope,
+        ...activePins(previous, active.activeGenerationKey),
         coveredActivation: previous?.coveredActivation,
+        facetDictionaryBinding,
         lexicalScope,
         retiringGenerationKey: previous?.retiringGenerationKey,
       });
@@ -1706,6 +1822,7 @@ const makeTransactionOperations = (
       }
       const next: StageState = {
         ...stage,
+        ...stagedFacetUpdate(stage, [], command.documents),
         digest: coreSearchGenerationDigest(stage.digest, fingerprint),
         documentCount: stage.documentCount + command.documents.length,
         lastPageFingerprint: fingerprint,
@@ -1783,6 +1900,7 @@ const makeTransactionOperations = (
         }),
         context,
       );
+      const { activeFacetManifest: _retired, ...activated } = stage;
       yield* transaction
         .update(searchProjectionRebuilds)
         .set({
@@ -1793,7 +1911,7 @@ const makeTransactionOperations = (
           fingerprint: stage.digest,
           latestProjectionVersion: BigInt(stage.rebuildVersion),
           rebuildVersion: BigInt(stage.rebuildVersion),
-          stagingJson: stage,
+          stagingJson: activated,
           updatedAt: DateTime.toDateUtc(yield* DateTime.now),
         })
         .where(unitPredicate(command))
@@ -1826,7 +1944,13 @@ const makeTransactionOperations = (
         // Before the stage is written: a structured generation is never begun for a slice the
         // deployment cannot resolve, so it never replaces a readable generation with an unreadable one.
         const lexicalScope = binding?.slicePin;
-        const begun = yield* beginGenerationTransaction(transaction, command, active, lexicalScope);
+        const begun = yield* beginGenerationTransaction(
+          transaction,
+          command,
+          active,
+          lexicalScope,
+          binding?.facetDictionaryBinding,
+        );
         const columns = coreSearchStructuredUnitColumns(command);
         if (begun.fresh) {
           // The scope row pins the profile to the generation. A key that holds a scope is refused
@@ -2046,8 +2170,24 @@ const makeTransactionOperations = (
     },
   );
   const readGenerationState = Effect.fn('CoreSearchPersistence.readGenerationState')(
-    function* readGenerationStateEffect(transaction: CoreTransaction, input: CoreSearchProjectionUnit) {
-      return yield* generationStateOf(yield* currentRebuild(transaction, input));
+    function* readGenerationStateEffect(
+      transaction: CoreTransaction,
+      input: CoreSearchProjectionUnit,
+      worker: boolean,
+    ) {
+      // A release recheck needs progress but neither vocabulary. Workers additionally check the active layout pin.
+      const [row] = yield* transaction
+        .select({
+          ...generationColumns,
+          layout: worker ? sql<string | null>`(${activeManifest})->>'binding'` : sql<null>`null`,
+        })
+        .from(table)
+        .where(unitPredicate(input))
+        .pipe(Effect.mapError(unavailable));
+      const state = yield* generationStateOf(Option.fromUndefinedOr(row));
+      return worker && Schema.is(CoreSearchDigestSchema)(row?.layout)
+        ? { ...state, facetDictionaryBinding: row.layout }
+        : state;
     },
   );
   const readGenerationTransaction = Effect.fn('CoreSearchPersistence.readGenerationTransaction')(
@@ -2066,13 +2206,13 @@ const makeTransactionOperations = (
       yield* installOperationalScope(transaction, scope).pipe(
         Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
       );
-      return yield* readGenerationState(transaction, input);
+      return yield* readGenerationState(transaction, input, false);
     },
   );
   const readWorkerGenerationTransaction = Effect.fn('CoreSearchPersistence.readWorkerGenerationTransaction')(
     function* readWorkerGenerationTransactionEffect(transaction: CoreTransaction, input: CoreSearchProjectionUnit) {
       yield* installTenantScope(transaction, input.tenantId);
-      return yield* readGenerationState(transaction, input);
+      return yield* readGenerationState(transaction, input, true);
     },
   );
 
@@ -2530,6 +2670,100 @@ export const makePostgresCoreSearchDeploymentStore = (
       }),
     );
   });
+  const readRebuildPageForWorker: CoreSearchProjectionStoreService['readRebuildPageForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readRebuildPageForWorkerPostgres',
+  )(function* readWorkerRebuildPage(input, context) {
+    const request = yield* decodeRebuildPageRequest(input);
+    const { limit, offset, unit } = request;
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedWorkerRebuildPage')(function* fencedPage(transaction: CoreTransaction) {
+        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
+          Effect.mapError(unavailable),
+        );
+        yield* installTenantScope(transaction, unit.tenantId);
+        const [row] = yield* transaction
+          .select(generationColumns)
+          .from(table)
+          .where(unitPredicate(unit))
+          .for('share')
+          .pipe(Effect.mapError(unavailable));
+        if (row === undefined || row.stagingJson === null) {
+          return yield* unavailable();
+        }
+        const stage = yield* decodeStage(row.stagingJson);
+        const state = stateIncludingStage(row, stage);
+        const documentCount = yield* rebuildPageDocumentCount(
+          request,
+          state,
+          stage.coveredActivation?.activeRevision === state.activeRevision,
+        );
+        const scopes = searchStructuredScopes;
+        const [scope] = yield* transaction
+          .select({ nextEntryOrdinal: scopes.nextEntryOrdinal, scopeId: scopes.scopeId })
+          .from(scopes)
+          .where(
+            and(
+              eq(scopes.tenantId, unit.tenantId),
+              eq(scopes.sourceModuleKey, unit.moduleId),
+              eq(scopes.sourceResourceType, unit.resourceType),
+              eq(scopes.writerModuleKey, unit.projection.writerModuleKey),
+              eq(scopes.projectionKey, unit.projection.projectionKey),
+              eq(scopes.sliceKey, unit.projection.sliceKey),
+              eq(scopes.generationKey, state.activeGenerationKey),
+              eq(scopes.corpusKind, 'public'),
+            ),
+          )
+          .limit(1)
+          .pipe(Effect.mapError(unavailable));
+        if (scope?.nextEntryOrdinal !== documentCount) {
+          return 'drift' as const;
+        }
+        const entries = searchStructuredEntries;
+        const inScope = and(eq(entries.tenantId, unit.tenantId), eq(entries.scopeId, scope.scopeId));
+        // A terminal page must also prove no extra entry sits past the sealed ordinal range.
+        if (offset + limit >= documentCount) {
+          const overflow = yield* transaction
+            .select({ entryOrdinal: entries.entryOrdinal })
+            .from(entries)
+            .where(and(inScope, gte(entries.entryOrdinal, documentCount)))
+            .limit(1)
+            .pipe(Effect.mapError(unavailable));
+          if (overflow.length !== 0) {
+            return 'drift' as const;
+          }
+        }
+        const index = searchIndexEntries;
+        const rows = yield* transaction
+          .select({
+            resourceId: entries.resourceId,
+            sourceRevision: sql<string | null>`${index.facetsJson}->>'sourceRevision'`,
+          })
+          .from(entries)
+          .innerJoin(
+            index,
+            and(
+              eq(index.tenantId, entries.tenantId),
+              eq(index.structuredScopeId, entries.scopeId),
+              eq(index.searchIndexEntryId, entries.entryId),
+              eq(index.sourceResourceId, entries.resourceId),
+              eq(index.deleted, false),
+            ),
+          )
+          .where(
+            and(
+              inScope,
+              gte(entries.entryOrdinal, offset),
+              lt(entries.entryOrdinal, Math.min(documentCount, offset + limit)),
+            ),
+          )
+          .orderBy(asc(entries.entryOrdinal))
+          .limit(limit)
+          .pipe(Effect.mapError(unavailable));
+        return rows.length === Math.min(limit, Math.max(0, documentCount - offset)) ? rows : ('drift' as const);
+      }),
+    );
+  });
   return Object.freeze({
     apply,
     applyChange,
@@ -2539,6 +2773,7 @@ export const makePostgresCoreSearchDeploymentStore = (
     queryPage,
     readGeneration,
     readGenerationForWorker,
+    readRebuildPageForWorker,
     rebuildGeneration,
     replace,
   });
@@ -2599,20 +2834,10 @@ export const makeCoreSearchScopedGenerationReader =
       ) {
         return yield* unavailable();
       }
-      const location = projectionLocation(unit.projection);
       const rows = yield* transaction
-        .select()
+        .select(generationColumns)
         .from(searchProjectionRebuilds)
-        .where(
-          and(
-            eq(searchProjectionRebuilds.tenantId, unit.tenantId),
-            eq(searchProjectionRebuilds.sourceModuleKey, unit.moduleId),
-            eq(searchProjectionRebuilds.sourceResourceType, unit.resourceType),
-            eq(searchProjectionRebuilds.writerModuleKey, location.writerModuleKey),
-            eq(searchProjectionRebuilds.projectionKey, location.projectionKey),
-            eq(searchProjectionRebuilds.sliceKey, location.sliceKey),
-          ),
-        )
+        .where(unitPredicate(unit))
         .limit(1)
         .pipe(Effect.mapError(privateQueryUnavailable));
       return yield* generationStateOf(Option.fromNullishOr(rows[0]));

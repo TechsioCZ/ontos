@@ -47,7 +47,13 @@ const fingerprint = 'f'.repeat(64);
 const relations = defineRelations({});
 const compositionRevision = 'search-reads-composition';
 const schemaName = 'commerce_search';
-const projectionTables = ['discovery_slices', 'projection_runners', 'slice_lanes', 'slice_runs'];
+const projectionTables = [
+  'discovery_group_units',
+  'discovery_slices',
+  'projection_runners',
+  'slice_lanes',
+  'slice_runs',
+];
 
 interface Statement {
   readonly params: readonly unknown[];
@@ -824,7 +830,11 @@ const runTwo = '53000000-0000-4000-8000-000000000002';
 const verifiedAt = '2026-12-04T08:00:00.123456Z';
 const heartbeat = '2026-12-04T09:59:30.000000Z';
 const nextReconcile = '2026-12-04T10:15:00.000000Z';
+const categoryUnit = '55000000-0000-4000-8000-000000000001';
+const contentUnit = '55000000-0000-4000-8000-000000000002';
 const sliceRow = (sliceId: string, state: string, servingLaneId: string | null) => ({
+  categoryUnitId: null,
+  contentUnitId: null,
   languageTag,
   marketId: 'cz-retail',
   servingLaneId,
@@ -833,8 +843,12 @@ const sliceRow = (sliceId: string, state: string, servingLaneId: string | null) 
   storefrontAppId: summer,
 });
 const laneRow = (laneId: string, sliceId: string, state: string, validUntil: string | null) => ({
+  failedAttempts: 0,
+  failure: null,
   laneId,
   profileFingerprint: `profile-${laneId.slice(-1)}`,
+  reclaimed: false,
+  retryAt: null,
   sliceId,
   state,
   validFrom: validUntil === null ? null : verifiedAt,
@@ -850,15 +864,40 @@ const runRow = (runId: string, status: string, startedAt: string, updatedAt: str
 });
 const projectionRows: Respond = ({ sql }) => {
   expect(sql).toContain('statement_timestamp()');
-  expect(sql).toContain(
-    `${table('slice_lanes')}."valid_until" is null or ${table('slice_lanes')}."valid_until" > read_instant.read_at`,
+  const lane = table('slice_lanes');
+  expect(sql.replaceAll(/[()]/gu, '')).toContain(
+    `${lane}."valid_from" <= read_instant.read_at and ${lane}."valid_until" > read_instant.read_at and ${lane}."release_deadline" is null or ${lane}."release_deadline" > read_instant.read_at`,
   );
   return [
     {
+      groupUnits: [
+        {
+          coveredAt: verifiedAt,
+          groupKind: 'CATEGORIES',
+          languageTag,
+          profileFingerprint: 'group-profile',
+          rebuilding: false,
+          skippedCount: 2,
+          state: 'SERVING',
+          storefrontAppId: summer,
+          unitId: categoryUnit,
+        },
+        {
+          coveredAt: null,
+          groupKind: 'CONTENT',
+          languageTag,
+          profileFingerprint: 'group-profile',
+          rebuilding: true,
+          skippedCount: 0,
+          state: 'REQUESTED',
+          storefrontAppId: summer,
+          unitId: contentUnit,
+        },
+      ],
       lanes: [
         { ...laneRow(laneOne, sliceOne, 'SERVING', '2026-12-04T10:00:00.000500Z'), current: true },
         { ...laneRow(laneTwo, sliceTwo, 'SERVING', '2026-12-04T10:00:00.000000Z'), current: false },
-        { ...laneRow(laneThree, sliceThree, 'REQUESTED', null), current: true },
+        { ...laneRow(laneThree, sliceThree, 'REQUESTED', null), current: null },
       ],
       runners: [{ heartbeatAt: heartbeat, nextReconcileAt: nextReconcile }],
       runs: [
@@ -866,7 +905,7 @@ const projectionRows: Respond = ({ sql }) => {
         runRow(runOne, 'ACTIVATED', '2026-12-04T07:00:00.000000Z', verifiedAt),
       ],
       slices: [
-        sliceRow(sliceOne, 'ACTIVE', laneOne),
+        { ...sliceRow(sliceOne, 'ACTIVE', laneOne), categoryUnitId: categoryUnit },
         sliceRow(sliceTwo, 'ACTIVE', laneTwo),
         sliceRow(sliceThree, 'PLANNED', null),
       ],
@@ -886,11 +925,35 @@ describe('projection status', () => {
         const status = yield* projection;
         expect(PROJECTION_RECONCILIATION_INTERVAL_MS).toBe(900_000);
         expect(status).toEqual({
+          groupUnits: [
+            {
+              coveredAt: instant(verifiedAt),
+              groupKind: 'CATEGORIES',
+              languageTag,
+              profileFingerprint: 'group-profile',
+              rebuilding: false,
+              skippedCount: 2,
+              state: 'SERVING',
+              storefrontAppId: summer,
+              unitId: categoryUnit,
+            },
+            {
+              groupKind: 'CONTENT',
+              languageTag,
+              profileFingerprint: 'group-profile',
+              rebuilding: true,
+              skippedCount: 0,
+              state: 'REQUESTED',
+              storefrontAppId: summer,
+              unitId: contentUnit,
+            },
+          ],
           nextReconciliationAt: instant(nextReconcile),
           reconciliationIntervalMs: 900_000,
           runnerHeartbeatAt: instant(heartbeat),
           slices: [
             {
+              categoryUnitId: categoryUnit,
               freshness: 'READY',
               lanes: [{ laneId: laneOne, profileFingerprint: 'profile-1', state: 'SERVING' }],
               languageTag,
@@ -946,12 +1009,43 @@ describe('projection status', () => {
         );
         expect(statements.filter(({ sql }) => sql.includes(table('slice_runs')))).toHaveLength(1);
         expect(ranked?.params).toContain(10);
+        // Retired group units drop out of the status; the live ones report whether a build of them is staged.
+        const units = statements.find(({ sql }) => sql.includes(table('discovery_group_units')));
+        expect(units?.sql).toContain(`${table('discovery_group_units')}."state" <> $`);
+        expect(units?.sql).toContain(`${table('discovery_group_units')}."build" is not null`);
+        expect(units?.params).toContain('RETIRED');
         expect(
           statements
             .filter(({ sql }) => sql.includes(table('discovery_slices')) || sql.includes(table('projection_runners')))
             .every(({ params }) => params.includes(sellerId) && params.includes(tenantId)),
         ).toBe(true);
       }),
+  );
+
+  it.effect('never reports a serving pointer with missing or non-serving evidence as ready', () =>
+    Effect.gen(function* missingServingEvidence() {
+      const { projection } = yield* harness(
+        () => [
+          {
+            groupUnits: [],
+            lanes: [
+              { ...laneRow(laneOne, sliceOne, 'VERIFIED', nextReconcile), current: true },
+              { ...laneRow(laneTwo, sliceTwo, 'REQUESTED', null), current: null },
+            ],
+            runners: [],
+            runs: [],
+            slices: [
+              sliceRow(sliceOne, 'ACTIVE', laneOne),
+              sliceRow(sliceTwo, 'ACTIVE', laneTwo),
+              sliceRow(sliceThree, 'ACTIVE', laneThree),
+            ],
+          },
+        ],
+        sellerId,
+      );
+      const { slices } = yield* projection;
+      expect(slices.map(({ freshness }) => freshness)).toEqual(['UNVERIFIED', 'UNVERIFIED', 'UNVERIFIED']);
+    }),
   );
 
   it.effect('cuts runs per slice before reporting and never mixes retirement with the previous serving lanes', () =>
@@ -982,9 +1076,10 @@ describe('projection status', () => {
         const retired = calls > 1;
         return [
           {
+            groupUnits: [],
             lanes: [
-              { ...laneRow(laneOne, sliceOne, retired ? 'RETIRED' : 'SERVING', null), current: true },
-              { ...laneRow(laneTwo, sliceTwo, 'SERVING', null), current: true },
+              { ...laneRow(laneOne, sliceOne, retired ? 'RETIRED' : 'SERVING', nextReconcile), current: true },
+              { ...laneRow(laneTwo, sliceTwo, 'SERVING', nextReconcile), current: true },
             ],
             runners: [],
             runs: ranked,
@@ -1018,6 +1113,58 @@ describe('projection status', () => {
     }),
   );
 
+  it.effect('reports the reclamation of every retired lane of a retired slice, with its failure and retry', () =>
+    Effect.gen(function* reclamationStatus() {
+      const retryAt = '2026-12-04T11:00:00.000000Z';
+      const { projection, statements } = yield* harness(
+        () => [
+          {
+            groupUnits: [],
+            lanes: [
+              {
+                ...laneRow(laneOne, sliceOne, 'RETIRED', null),
+                current: null,
+                failedAttempts: 3,
+                failure: 'CORE_REFUSED',
+                retryAt,
+              },
+              { ...laneRow(laneTwo, sliceOne, 'RETIRED', null), current: null, reclaimed: true },
+              // A lane superseded on a live slice is not reclaimed: it reports no reclamation.
+              { ...laneRow(laneThree, sliceTwo, 'RETIRED', null), current: null },
+            ],
+            runners: [],
+            runs: [],
+            slices: [sliceRow(sliceOne, 'RETIRED', null), sliceRow(sliceTwo, 'PLANNED', null)],
+          },
+        ],
+        sellerId,
+      );
+      const { slices } = yield* projection;
+      expect(slices.map(({ lanes }) => lanes)).toEqual([
+        [
+          {
+            laneId: laneOne,
+            profileFingerprint: 'profile-1',
+            reclamation: { failedAttempts: 3, failure: 'CORE_REFUSED', retryAt: instant(retryAt), state: 'PENDING' },
+            state: 'RETIRED',
+          },
+          {
+            laneId: laneTwo,
+            profileFingerprint: 'profile-2',
+            reclamation: { failedAttempts: 0, state: 'RECLAIMED' },
+            state: 'RETIRED',
+          },
+        ],
+        [{ laneId: laneThree, profileFingerprint: 'profile-3', state: 'RETIRED' }],
+      ]);
+      const lanes = statements.find(({ sql }) => sql.includes(`${table('slice_lanes')}."reclaim_failure"`));
+      expect(lanes?.sql).toContain(`${table('slice_lanes')}."reclaim_failed_attempts"`);
+      expect(lanes?.sql).toContain(
+        `coalesce((${table('slice_lanes')}."reclamation" ->> 'state') = 'RECLAIMED', false)`,
+      );
+    }),
+  );
+
   it.effect('refuses a Tenant-wide projection status and seller-scoped configuration reads before any statement', () =>
     Effect.gen(function* scopeRefusals() {
       const tenantWide = yield* harness(projectionRows);
@@ -1029,8 +1176,14 @@ describe('projection status', () => {
           Effect.flip(reads.readConfigurationView({ languageTag, target: summerTarget })),
           Effect.flip(reads.readConfigurationRevisions({ limit: 10 })),
           Effect.flip(reads.readActivationStatus({ actionInvocationId: invocation(1) })),
+          Effect.flip(
+            reads
+              .readRevisionReadiness({ revisionId: activeRevision, target: summerTarget })
+              .pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+          ),
         ]),
       );
+      expect(refused).toHaveLength(4);
       expect(refused.every(Schema.is(ConfigurationPersistenceUnavailable))).toBe(true);
       expect(touchesOwner(seller.statements)).toBe(false);
     }),

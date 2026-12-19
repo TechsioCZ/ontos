@@ -1491,6 +1491,18 @@ describe('D26 capacity fixture and workload', () => {
     });
   });
 
+  it('rejects collapsed common/rare filters and a two-size selection that repeats one value', () => {
+    const binding = makeBinding(seed);
+    const collapsedCategory = { ...categories, rare: { ...categories.common } };
+    const repeatedSize = { ...sizeValues, S: { ...sizeValues.XS } };
+    expect(benchmarkWorkload(seed, { ...binding, categories: collapsedCategory })).toEqual(
+      Result.fail({ fact: 'filter binding' }),
+    );
+    expect(benchmarkWorkload(seed, { ...binding, sizeValues: repeatedSize })).toEqual(
+      Result.fail({ fact: 'filter binding' }),
+    );
+  });
+
   it('pins rare facet prospective Product counts and selected Variant witnesses', () => {
     const values = [sizeValues.XS, sizeValues.S, sizeValues.M, sizeValues.L, sizeValues.XL].map((valueRef) => ({
       kind: 'controlled',

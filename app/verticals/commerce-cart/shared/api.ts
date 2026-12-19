@@ -13,6 +13,7 @@ import { CreateCartDraftActionApi } from './apis/create-cart-draft-action.ts';
 import { FinalCartCandidateApi } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
 import { FinalizeCartCandidateActionApi } from './apis/finalize-cart-candidate-action.ts';
 import { InitializePopulationAuthorityActionApi } from './apis/initialize-population-authority-action.ts';
+import { MarketAffectedUseApi } from '@app/commerce-cart-finalization-contracts/market-affected-use';
 import { OpenSelectionPopulationApi } from '@app/commerce-cart-contracts/open-selection-population';
 import { PreapprovalCartObservationApi } from '@app/commerce-cart-contracts/preapproval-cart-observation';
 import { ReviseCartDraftActionApi } from './apis/revise-cart-draft-action.ts';
@@ -46,6 +47,7 @@ export const commerceCartApi = HttpApi.make('CommerceCartApi')
   .addHttpApi(FinalCartCandidateApi)
   .addHttpApi(FinalizeCartCandidateActionApi)
   .addHttpApi(InitializePopulationAuthorityActionApi)
+  .addHttpApi(MarketAffectedUseApi)
   .addHttpApi(OpenSelectionPopulationApi)
   .addHttpApi(PreapprovalCartObservationApi)
   .addHttpApi(ReviseCartDraftActionApi)

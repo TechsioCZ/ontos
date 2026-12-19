@@ -1,6 +1,7 @@
+import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CS_LEXICON_DATA_VERSIONS } from '@app/core-runtime/search/lexical/morphology/live';
 import { describe, expect, it } from 'effect-rstest';
-import { ConfigProvider, Effect, Option, Result, Schema } from 'effect';
+import { ConfigProvider, Context, Effect, Option, Result, Schema } from 'effect';
 
 import {
   CapabilityKeySchema,
@@ -14,11 +15,13 @@ import {
   commerceSearchCapabilitiesRevision,
   commerceSearchCapabilityKeys,
   commerceSearchCapabilityStates,
+  commerceSearchRequestContext,
+  withGuestPreview,
 } from '../../src/capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { validateCapabilityRequirements } from '../../src/capabilities/validation.ts';
 import type { CapabilityRequirement } from '../../src/capabilities/validation.ts';
-import { moduleCursorKeyring } from '../../src/query/cursor-keyring.ts';
+import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
 const seedLexicon = { coverage: 'seed', version: '2026-11-20.0a1b2c3d' } as const;
@@ -44,6 +47,7 @@ const withAdapters: CommerceSearchCapabilityStates = {
   'catalog.search-source': { adapterRevision: 'catalog-search-source.v1', kind: 'installed' },
   'content.publication': { kind: 'not_installed' },
   'morphology.cs': { adapterRevision: 'cs-inflection-lexicon.v1', data: seedLexicon, kind: 'installed' },
+  'pricing.listing-price': { kind: 'not_installed' },
 };
 
 const contentGroup: CapabilityRequirement = {
@@ -128,7 +132,7 @@ describe('capability registry', () => {
     }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 
-  it.effect('the live morphology.cs reports the data version and seed coverage of the shipped lexicon', () =>
+  it.effect('the live morphology.cs reports the data version and full coverage of the shipped lexicon', () =>
     Effect.gen(function* reportsMorphologyData() {
       const capabilities = yield* CommerceSearchCapabilities;
       const states = yield* capabilities.read;
@@ -136,11 +140,11 @@ describe('capability registry', () => {
       expect(shipped?.dataVersion).toMatch(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}$/u);
       expect(states['morphology.cs']).toEqual({
         adapterRevision: 'core.cs-inflection-lexicon.format-1',
-        data: { coverage: 'seed', version: shipped?.dataVersion },
+        data: { coverage: 'full', version: shipped?.dataVersion },
         kind: 'installed',
       });
       expect(validateCapabilityRequirements(states, [czechMorphology])).toEqual({ outcome: 'READY' });
-      expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:seed`);
+      expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:full`);
     }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 
@@ -153,6 +157,35 @@ describe('capability registry', () => {
       );
       expect(capabilities.revision).not.toBe(commerceSearchCapabilitiesRevision);
     }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withAdapters))),
+  );
+
+  it.effect(
+    'the live host reports signed-in Retail and business-buyer discovery installed, named by their owner reads',
+    () =>
+      Effect.gen(function* reportsCustomerDiscovery() {
+        const states = yield* (yield* CommerceSearchCapabilities).read;
+        expect(states['customer.retail-discovery']).toEqual({
+          adapterRevision: 'commerce.customer-context.api.signed-in-storefront-discovery-context.v1',
+          kind: 'installed',
+        });
+        expect(states['customer.b2b-discovery']).toEqual({
+          adapterRevision: 'commerce.customer-context.api.b2b-discovery-slice-basis.v1',
+          kind: 'installed',
+        });
+      }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+  );
+
+  it.effect('reports a distinct registry revision on a keyed HTTP host without changing worker capabilities', () =>
+    Effect.gen(function* previewIdentity() {
+      const worker = yield* CommerceSearchCapabilities;
+      const http = yield* withGuestPreview;
+      const states = yield* http.read;
+      expect(states['preview.guest-test-scope'].kind).toBe('installed');
+      expect((yield* worker.read)['preview.guest-test-scope'].kind).toBe('not_installed');
+      expect(capabilitiesRevisionOf(states)).toBe(http.revision);
+      expect(http.revision).not.toBe(worker.revision);
+      expect(http.scopeEvidence).toBe(worker.scopeEvidence);
+    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 
   it('changes the revision when the lexicon data changes', () => {
@@ -234,10 +267,16 @@ const withCredential = (credential?: string) =>
 
 const installation = (credential?: string) =>
   Effect.gen(function* readInstallation() {
-    const keyring = yield* moduleCursorKeyring;
-    const states = yield* (yield* CommerceSearchCapabilities).read;
+    const context = yield* commerceSearchRequestContext;
+    const keyring = Context.getOption(context, CursorKeyring);
+    const registry = Context.get(context, CommerceSearchCapabilities);
+    const states = yield* registry.read;
+    expect(registry.revision).toBe(capabilitiesRevisionOf(states));
     return { keyring: Option.isSome(keyring), state: states['cursor.keyring'].kind };
-  }).pipe(Effect.provide(CommerceSearchCapabilitiesLive), Effect.provide(withCredential(credential)));
+  }).pipe(
+    Effect.provide([CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive]),
+    Effect.provide(withCredential(credential)),
+  );
 
 describe('module cursor keyring', () => {
   it.effect('installs the keyring of the provisioned module credential and reports it installed', () =>

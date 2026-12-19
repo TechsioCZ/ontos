@@ -8,7 +8,6 @@ import {
   marketEligibilityPredicateRef,
   marketEligibilityRevisionPrefix,
 } from '../../shared/apis/eligible-market-tuples.ts';
-import type { GuestProjectionMarketTupleRequest } from '../../shared/apis/guest-projection-market-tuple.ts';
 import type { EligibleMarketTuplesRequest } from '../../shared/apis/eligible-market-tuples.ts';
 import {
   EligibleMarketSchema,
@@ -19,8 +18,9 @@ import {
 import type { MarketEligibilityFact, MarketEligibilitySnapshot } from '../domain/market-resolution.ts';
 import type { MarketSubjectRestrictionSnapshot } from '../integrations/market-subject-restrictions.ts';
 
-import type { GuestProjectionMarketSnapshot } from '../services/guest-projection-market-tuple.ts';
+import { b2bProjectionMarketSnapshotRequest } from '../services/b2b-projection-market-tuple.ts';
 import { guestProjectionMarketSnapshotRequest } from '../services/guest-projection-market-tuple.ts';
+import type { ProjectionMarketSnapshot, ProjectionMarketTupleRequest } from '../services/projection-market-tuple.ts';
 
 const marketCatalogModuleKey = 'commerce.market-catalog' as const;
 const nonEmpty = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
@@ -80,6 +80,19 @@ const readGuestProjectionSnapshotRoutine = defineScopedRoutine({
   ],
   resultSchema: SnapshotRowSchema,
   routineKey: 'market-resolution.read-guest-projection-market-snapshot',
+  schema: 'commerce_market_catalog',
+});
+
+const readB2bProjectionSnapshotRoutine = defineScopedRoutine({
+  name: 'read_b2b_projection_market_snapshot',
+  ownerModuleKey: marketCatalogModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'text' },
+  ],
+  resultSchema: SnapshotRowSchema,
+  routineKey: 'market-resolution.read-b2b-projection-market-snapshot',
   schema: 'commerce_market_catalog',
 });
 
@@ -281,39 +294,63 @@ export const marketResolutionPersistenceForScope: ReadServiceFactory<MarketResol
   scope,
 ) => Effect.succeed(marketResolutionPersistenceForTransaction(transaction, scope));
 
-export interface GuestProjectionMarketPersistence {
+export interface ProjectionMarketPersistence {
   readonly load: (
-    request: GuestProjectionMarketTupleRequest,
-  ) => Effect.Effect<GuestProjectionMarketSnapshot, MarketResolutionPersistenceUnavailable>;
+    request: ProjectionMarketTupleRequest,
+  ) => Effect.Effect<ProjectionMarketSnapshot, MarketResolutionPersistenceUnavailable>;
 }
 
-export const guestProjectionMarketPersistenceForScope: ReadServiceFactory<GuestProjectionMarketPersistence> = (
+/**
+ * Loads one Channel's projection snapshot through that Channel's own seller-scoped routine, which pins the Channel and
+ * the statement instant in the database, and decodes it against the same predicate replayed at that instant.
+ */
+const projectionMarketPersistence = (
+  transaction: Parameters<ReadServiceFactory<ProjectionMarketPersistence>>[0],
+  scope: OperationalScope,
+  routine: typeof readGuestProjectionSnapshotRoutine,
+  snapshotRequest: (request: ProjectionMarketTupleRequest, ownerInstant: DateTime.Utc) => EligibleMarketTuplesRequest,
+): ProjectionMarketPersistence => ({
+  load: Effect.fn('ProjectionMarketPersistence.load')(function* load(request) {
+    if (
+      request.storefrontRef.tenantId !== scope.tenantId ||
+      request.marketRef.tenantId !== scope.tenantId ||
+      request.sellingLegalEntityRef.tenantId !== scope.tenantId ||
+      request.sellingLegalEntityRef.resourceId !== scope.legalEntityId
+    ) {
+      return yield* unavailable('The projection predicate is outside the operational scope');
+    }
+    const [row] = yield* transaction.invoke(routine, [request.storefrontRef.appId]).pipe(Effect.mapError(unavailable));
+    if (row === undefined) {
+      return yield* unavailable('The owner projection routine returned no snapshot');
+    }
+    const ownerInstant = yield* decodeInstant(row.payload.observedAt);
+    const snapshot = yield* decodeSnapshotRow(snapshotRequest(request, ownerInstant), undefined, scope.tenantId, row);
+    return { ...snapshot, timeBasis: 'DATABASE_STATEMENT' as const };
+  }),
+});
+
+export const guestProjectionMarketPersistenceForScope: ReadServiceFactory<ProjectionMarketPersistence> = (
   transaction,
   scope,
 ) =>
-  Effect.succeed({
-    load: Effect.fn('GuestProjectionMarketPersistence.load')(function* load(request) {
-      if (
-        request.storefrontRef.tenantId !== scope.tenantId ||
-        request.marketRef.tenantId !== scope.tenantId ||
-        request.sellingLegalEntityRef.tenantId !== scope.tenantId ||
-        request.sellingLegalEntityRef.resourceId !== scope.legalEntityId
-      ) {
-        return yield* unavailable('The projection predicate is outside the operational scope');
-      }
-      const [row] = yield* transaction
-        .invoke(readGuestProjectionSnapshotRoutine, [request.storefrontRef.appId])
-        .pipe(Effect.mapError(unavailable));
-      if (row === undefined) {
-        return yield* unavailable('The owner projection routine returned no snapshot');
-      }
-      const ownerInstant = yield* decodeInstant(row.payload.observedAt);
-      const snapshot = yield* decodeSnapshotRow(
-        guestProjectionMarketSnapshotRequest(request, ownerInstant),
-        undefined,
-        scope.tenantId,
-        row,
-      );
-      return { ...snapshot, timeBasis: 'DATABASE_STATEMENT' as const };
-    }),
-  });
+  Effect.succeed(
+    projectionMarketPersistence(
+      transaction,
+      scope,
+      readGuestProjectionSnapshotRoutine,
+      guestProjectionMarketSnapshotRequest,
+    ),
+  );
+
+export const b2bProjectionMarketPersistenceForScope: ReadServiceFactory<ProjectionMarketPersistence> = (
+  transaction,
+  scope,
+) =>
+  Effect.succeed(
+    projectionMarketPersistence(
+      transaction,
+      scope,
+      readB2bProjectionSnapshotRoutine,
+      b2bProjectionMarketSnapshotRequest,
+    ),
+  );

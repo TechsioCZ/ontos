@@ -46,14 +46,17 @@ const unavailable = (reason: Extract<OwnerReadOutcome, { kind: 'unavailable' }>[
   kind: 'unavailable',
   reason,
 });
-const contextFingerprint = (context: OwnerReadContext, scopeRevision: string) => {
+const contextFingerprint = (context: OwnerReadContext, scopeRevision: string, declaration: OwnerReadCalls[string]) => {
   const { correlationId: _correlationId, traceId: _traceId, ...identity } = context.scope;
   return fingerprint({
     configurationRevision: context.configurationRevision,
     consumer: context.consumer,
     consumerScope: context.consumerScope,
     identity,
+    provider: declaration.operation.provider,
     purpose: context.purpose,
+    requirementKey: declaration.requirementKey,
+    route: declaration.operation.route,
     scopeRevision,
   });
 };
@@ -79,15 +82,10 @@ const currentScope = Effect.fn('OwnerCoverage.currentScope')(function* currentSc
 });
 const continuationFor = Effect.fn('OwnerCoverage.continuationFor')(function* continuationFor(
   token: OwnerReadPageInput['continuation'],
-  session: ReadSession,
+  retained: Option.Option<RetainedPage>,
   callName: string,
   binding: OwnerReadBinding,
 ) {
-  const retained = yield* Ref.modify(session, (current): readonly [Option.Option<RetainedPage>, SessionState] =>
-    current.kind === 'Closed'
-      ? [Option.none(), current]
-      : [current.retained, { kind: 'Open', retained: Option.none() }],
-  );
   if (Option.isNone(retained)) {
     return Option.none<ContinuationState>();
   }
@@ -161,23 +159,16 @@ const verifyRows = Effect.fn('OwnerCoverage.verifyRows')(function* verifyRows(
     }),
   );
 });
-const compatibleCoverage = (
+const matchesRead = (
   coverage: OwnerSetCoverage,
   binding: OwnerReadBinding,
   declaration: OwnerReadCalls[string],
-  previous: ContinuationState | undefined,
-): boolean => {
-  if (coverage.consistency.kind === 'unsupported') {
-    return false;
-  }
-  return (
-    coverage.ownerModuleId === declaration.operation.provider.moduleId &&
-    coverage.operationKey === declaration.operation.provider.entrypointKey &&
-    same(coverage.binding, binding) &&
-    (binding.time.kind !== 'at' || same(binding.time.instant, coverage.consistency.asOf)) &&
-    (previous === undefined || same(previous.consistency, coverage.consistency))
-  );
-};
+): boolean =>
+  coverage.ownerModuleId === declaration.operation.provider.moduleId &&
+  coverage.operationKey === declaration.operation.provider.entrypointKey &&
+  same(coverage.binding, binding) &&
+  (binding.time.kind !== 'at' ||
+    (coverage.consistency.kind !== 'unsupported' && same(binding.time.instant, coverage.consistency.asOf)));
 const continuePage = Effect.fn('OwnerCoverage.continuePage')(function* continuePage(
   page: Extract<OwnerReadPage, { kind: 'page' }>,
   coverage: OwnerSetCoverage,
@@ -230,42 +221,44 @@ const releasePage = Effect.fn('OwnerCoverage.releasePage')(function* releasePage
   session: ReadSession,
 ): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid | CoverageStopped, OwnerReadAccess> {
   const { context, policy } = yield* OwnerReadAccess;
+  const { coverage } = page;
+  if (coverage.kind === 'owner-set' && !matchesRead(coverage, binding, declaration)) {
+    return restart();
+  }
   const rows = [...(previous?.rows ?? []), ...page.rows];
   if (rows.length > 10_000) {
     return restart();
   }
-  const verified = yield* verifyRows(
-    rows,
-    input,
-    page.coverage.kind === 'owner-set' ? page.coverage.consistency : undefined,
-  );
+  const verified = yield* verifyRows(rows, input, coverage.kind === 'owner-set' ? coverage.consistency : undefined);
   if (verified.stopped !== null) {
     return verified.stopped;
   }
   if ((yield* currentScope(input)) !== scopeRevision) {
     return restart();
   }
-  if (verified.changed || page.coverage.kind !== 'owner-set') {
-    return restart(Chunk.toReadonlyArray(verified.rows));
-  }
-  const { coverage } = page;
-  if (!compatibleCoverage(coverage, binding, declaration, previous)) {
-    return restart(Chunk.toReadonlyArray(verified.rows));
+  const permitted = Chunk.toReadonlyArray(verified.rows);
+  if (
+    verified.changed ||
+    coverage.kind !== 'owner-set' ||
+    coverage.consistency.kind === 'unsupported' ||
+    (previous !== undefined && !same(previous.consistency, coverage.consistency))
+  ) {
+    return restart(permitted);
   }
   const proof = yield* policy.verifyCoverage(coverage, context, {
     endOfSet: page.position.kind === 'end',
-    rows: Chunk.toReadonlyArray(verified.rows),
+    rows: permitted,
   });
   if (proof === 'unavailable') {
     return unavailable(OWNER_UNAVAILABLE);
   }
-  if (proof !== 'valid') {
-    return restart(Chunk.toReadonlyArray(verified.rows));
-  }
   if ((yield* currentScope(input)) !== scopeRevision) {
     return restart();
   }
-  return yield* continuePage(page, coverage, Chunk.toReadonlyArray(verified.rows), input, previous, session);
+  if (proof !== 'valid') {
+    return restart(permitted);
+  }
+  return yield* continuePage(page, coverage, permitted, input, previous, session);
 });
 const answeredPage = (answer: CallOutcome<OwnerReadPage>) =>
   Match.value(answer).pipe(
@@ -291,7 +284,11 @@ export const makeOwnerCoverageReader = Effect.fn('OwnerCoverage.makeReader')(fun
   const readPage = Effect.fn('OwnerCoverage.readPage')(function* readPage(
     untrusted: OwnerReadPageInput,
   ): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid | CoverageStopped, OwnerReadAccess> {
-    if ((yield* Ref.get(session)).kind === 'Closed') {
+    // A denied or incompatible attempt must not leave the old receipt usable after access returns.
+    const current = yield* Ref.getAndUpdate(session, (state): SessionState =>
+      state.kind === 'Closed' ? state : { kind: 'Open', retained: Option.none() },
+    );
+    if (current.kind === 'Closed') {
       return restart();
     }
     const { calls, context, policy } = yield* OwnerReadAccess;
@@ -311,16 +308,16 @@ export const makeOwnerCoverageReader = Effect.fn('OwnerCoverage.makeReader')(fun
       return restart();
     }
     const binding: OwnerReadBinding = {
-      contextFingerprint: yield* contextFingerprint(context, scopeRevision),
+      contextFingerprint: yield* contextFingerprint(context, scopeRevision, declaration),
       mode: 'complete',
       predicateFingerprint: yield* fingerprint(input.predicate),
       sortFingerprint: yield* fingerprint(input.sort),
       time: input.time,
     };
     const previous = Option.getOrUndefined(
-      yield* continuationFor(input.continuation, session, input.callName, binding),
+      yield* continuationFor(input.continuation, current.retained, input.callName, binding),
     );
-    if (input.continuation !== undefined && previous === undefined) {
+    if ((input.continuation !== undefined && previous === undefined) || (yield* Ref.get(session)).kind === 'Closed') {
       return restart();
     }
     const request: OwnerReadRequest =

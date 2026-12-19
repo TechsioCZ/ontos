@@ -21,6 +21,7 @@ import {
   productVariants,
   products,
 } from '../database/schema.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 
 const active = 'ACTIVE';
 const confirmed = 'CONFIRMED';
@@ -82,6 +83,15 @@ export const catalogSearchCodeStatements = ({ productIds, tenantId }: CodePage) 
     ) facts`,
   };
 };
+
+/**
+ * The one page statement of the code facts: both family queries of
+ * {@link catalogSearchCodeStatements} run inside it unchanged, and each family's rows travel whole
+ * under the family name they were read by. A page therefore reads its GTIN and SKU facts in one
+ * round trip instead of two, and each family is still read exactly as its own statement read it.
+ */
+export const catalogSearchCodePageStatement = (page: CodePage) =>
+  catalogSearchFamilyStatement(catalogSearchCodeStatements(page));
 
 export interface CatalogSearchCodeRow {
   readonly code: string;

@@ -2,6 +2,8 @@ import { Equal, Schema } from 'effect';
 
 import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 
+import { parseUnitRatio } from './unit-conversion.ts';
+
 const AttributeDefinitionRefSchema = CatalogResourceRefSchema.check(
   Schema.makeFilter((ref) =>
     ref.resourceType === 'commerce.catalog.attribute-definition' ? undefined : 'Expected an Attribute Definition',
@@ -115,20 +117,17 @@ export const AttributeValueSchema = Schema.Union([
 ]);
 export type AttributeValue = typeof AttributeValueSchema.Type;
 
-/** A proposed conversion; only owner-known exact relationships can authorize it. */
+/**
+ * An exact conversion from a stored symbol to the definition's canonical symbol. Catalog resolves
+ * it from Catalog's standard symbol rows or the Tenant's own Units; a request never supplies one.
+ */
 export interface UnitConversion {
-  readonly denominator: number;
+  readonly denominator: string;
   readonly from: string;
-  readonly numerator: number;
+  readonly numerator: string;
   readonly quantity: string;
   readonly to: string;
 }
-
-// Catalog-owned exact relationships. Request payloads cannot establish unit semantics.
-export const trustedUnitConversions: readonly UnitConversion[] = [
-  { denominator: 1, from: 'cm', numerator: 10, quantity: 'length', to: 'mm' },
-  { denominator: 10, from: 'mm', numerator: 1, quantity: 'length', to: 'cm' },
-];
 
 interface Rational {
   readonly denominator: bigint;
@@ -179,33 +178,8 @@ const validatedConversion = (
   const conversion = conversions.find(
     (item) => item.from === unit && item.to === rule.canonicalUnit && item.quantity === rule.quantity,
   );
-  if (conversion === undefined) {
-    return { reason: 'No evidenced compatible unit conversion' };
-  }
-  if (
-    !Number.isFinite(conversion.numerator) ||
-    !Number.isFinite(conversion.denominator) ||
-    conversion.numerator <= 0 ||
-    conversion.denominator <= 0
-  ) {
-    return { reason: 'Invalid unit conversion' };
-  }
-  const numerator = decimalRatio(conversion.numerator);
-  const denominator = decimalRatio(conversion.denominator);
-  const factor = {
-    denominator: numerator.denominator * denominator.numerator,
-    numerator: numerator.numerator * denominator.denominator,
-  };
-  const trusted = trustedUnitConversions.find(
-    (item) => item.from === conversion.from && item.to === conversion.to && item.quantity === conversion.quantity,
-  );
-  if (
-    trusted === undefined ||
-    compareRatios(factor, { denominator: BigInt(trusted.denominator), numerator: BigInt(trusted.numerator) }) !== 0
-  ) {
-    return { reason: 'No evidenced compatible unit conversion' };
-  }
-  return { factor };
+  const factor = conversion === undefined ? null : parseUnitRatio(conversion.numerator, conversion.denominator);
+  return factor === null ? { reason: 'No evidenced compatible unit conversion' } : { factor };
 };
 
 const validateMeasurement = (

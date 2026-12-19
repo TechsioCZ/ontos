@@ -126,6 +126,7 @@ export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availabil
 export const PUBLICATION_AVAILABILITY = 'commerce.availability.api.publication-availability';
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
+export const PRICING_ALTERNATIVES = 'commerce.pricing.api.current-pricing-alternatives';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
 export const CATALOG_TAX_CATEGORY = 'commerce.catalog.api.catalog-tax-category';
 export const PUBLIC_OFFER_PRICE = 'commerce.pricing.api.public-offer-price';
@@ -207,11 +208,12 @@ interface CustomerEndpoint {
   readonly purpose: string;
 }
 
-/** One public read of the storefront's own credential, without a customer session. */
+/** A public read uses the storefront workload. A signed-in selection also needs its owner's permission. */
 export const publicRead = (entry: {
   readonly audience: StorefrontAudienceFacts;
   readonly errorCodes: readonly StorefrontProblemCode[];
   readonly ownerOperations: readonly string[];
+  readonly permission?: string;
   readonly positive: readonly StorefrontAcceptanceTest[];
   readonly purpose: string;
   readonly waitingComponents?: readonly StorefrontWaitingComponent[];
@@ -221,7 +223,7 @@ export const publicRead = (entry: {
   errorCodes: entry.errorCodes,
   ownerIssues: [],
   ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
-  permission: STOREFRONT_WORKLOAD_PERMISSION,
+  permission: entry.permission ?? STOREFRONT_WORKLOAD_PERMISSION,
   purpose: entry.purpose,
   waitingComponents: entry.waitingComponents ?? [],
 });

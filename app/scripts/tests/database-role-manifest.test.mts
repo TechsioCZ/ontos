@@ -12,6 +12,8 @@ import {
 } from '../postgres/database-role-manifest.mts';
 import { SHARED_RUNTIME_REVOKED_SEQUENCES } from '../postgres/runtime-role-grants.mts';
 
+const nodeFs = process.getBuiltinModule('node:fs');
+
 const explicitEntries = DATABASE_ROLE_GRANT_MANIFEST.flatMap((entry) => (entry.kind === 'explicit' ? [entry] : []));
 const schemaOf = (qualifiedName: string): string => qualifiedName.slice(0, qualifiedName.indexOf('.'));
 const openSourceExecutionFenceSignature = 'trust.open_source_execution_fence(uuid,uuid)';
@@ -39,6 +41,45 @@ const sharedRuntimeTrustRoutines = [
 
 it('reserves the Catalog source impact sequence for the owner fence', () => {
   expect(SHARED_RUNTIME_REVOKED_SEQUENCES).toEqual(['catalog.search_source_impacts_impact_seq_seq']);
+});
+
+it('records every owner-published read function the owner migrations grant to the shared runtime', () => {
+  const entry = manifestEntryForRole('ontos_runtime');
+  const schemaOwner = new Map([
+    ['assortment', 'assortment'],
+    ['catalog', 'catalog'],
+    ['commerce_customer_context', 'commerce-customer-context'],
+    ['commerce_market_catalog', 'commerce-market-catalog'],
+    ['content', 'content'],
+    ['storefront_registry', 'storefront-registry'],
+  ]);
+  const functions = entry?.kind === 'legacy_shared' ? (entry.ownerReadFunctions ?? []) : [];
+  expect(functions.map(({ signature }) => signature.split('(')[0])).toEqual([
+    'catalog.guest_search_fence',
+    'catalog.guest_search_fence_v2',
+    'catalog.public_category_hits',
+    'content.published_page_hits',
+    'assortment.decision_set_generation',
+    'storefront_registry.registry_generation',
+    'commerce_market_catalog.completeness_generation',
+    'commerce_customer_context.guest_admission_generation',
+  ]);
+  for (const { security, signature } of functions) {
+    const [schema = '', rest = ''] = signature.split('.');
+    const [name = '', args = ''] = rest.split('(');
+    const drizzle = new URL(`../../verticals/${schemaOwner.get(schema) ?? ''}/drizzle/`, import.meta.url);
+    const sql = nodeFs
+      .readdirSync(drizzle)
+      .map((directory) => nodeFs.readFileSync(new URL(`${directory}/migration.sql`, drizzle), 'utf-8'))
+      .join('\n');
+    const definition = sql.split(`CREATE FUNCTION "${schema}"."${name}"(`)[1]?.split('$function$;')[0] ?? '';
+    expect(definition, signature).toContain('STABLE');
+    expect(definition, signature).toContain(security === 'definer' ? 'SECURITY DEFINER' : 'SECURITY INVOKER');
+    expect(definition, signature).toMatch(/SET search_path = pg_catalog, (?:\w+, )?pg_temp\n/u);
+    expect(sql, signature).toContain(
+      `GRANT EXECUTE ON FUNCTION "${schema}"."${name}"(${args.replace(')', '').replaceAll(',', ', ')}) TO ontos_runtime;`,
+    );
+  }
 });
 
 it('keeps every shared runtime exception within its exact owner privileges', () => {
@@ -130,6 +171,8 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select'], table: 'catalog.search_source_epochs' },
     { privileges: ['select'], table: 'catalog.search_source_impacts' },
     { privileges: ['select'], table: 'catalog.publication_source_epochs' },
+    // Catalog's standard symbol facts change only by migration; the runtime reads them.
+    { privileges: ['select'], table: 'catalog.standard_symbol_conversions' },
     { privileges: ['select', 'insert'], table: 'commerce_search.configuration_activations' },
     { privileges: ['select', 'insert', 'update'], table: 'commerce_search.configuration_heads' },
     { privileges: ['select', 'insert'], table: 'commerce_search.configuration_revisions' },
@@ -305,10 +348,10 @@ it('never accepts findings for all objects on an explicit identity', () => {
   }
 });
 
-it('pins the bearer-assertion logging settings exactly on the roles that handle bearer assertions', () => {
+it('pins no JIT on every login and the bearer-assertion logging settings exactly where bearer assertions are handled', () => {
   for (const entry of DATABASE_ROLE_GRANT_MANIFEST) {
     expect(entry.roleSettings, entry.identity.role).toEqual(
-      entry.identity.handlesBearerAssertions ? [...BEARER_ASSERTION_ROLE_SETTINGS] : [],
+      entry.identity.handlesBearerAssertions ? ['jit=off', ...BEARER_ASSERTION_ROLE_SETTINGS] : ['jit=off'],
     );
     expect(entry.databaseTemporary, entry.identity.role).toBe(entry.kind === 'legacy_shared');
   }
@@ -328,6 +371,7 @@ it('enrolls Assortment without giving the shared login owner data or giving the 
       Order.String,
     ),
   ).toEqual([
+    'assortment.assortment_applicability_binding_end_facts',
     'assortment.assortment_applicability_bindings',
     'assortment.assortment_decision_evidence',
     'assortment.assortment_rule_revisions',
@@ -338,7 +382,10 @@ it('enrolls Assortment without giving the shared login owner data or giving the 
     ownerTables
       .filter(({ privileges }) => privileges.includes('update'))
       .map(({ columns, table }) => ({ columns, table })),
-  ).toEqual([{ columns: { update: ['stable_rule_id'] }, table: 'assortment.assortment_stable_rules' }]);
+  ).toEqual([
+    { columns: { update: ['applicability_binding_id'] }, table: 'assortment.assortment_applicability_bindings' },
+    { columns: { update: ['stable_rule_id'] }, table: 'assortment.assortment_stable_rules' },
+  ]);
   expect(
     EffectArray.sort(
       request.grants.tables

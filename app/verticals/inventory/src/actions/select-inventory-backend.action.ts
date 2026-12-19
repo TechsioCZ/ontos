@@ -16,6 +16,7 @@ import { makeInventoryBackendConfigurationService } from '../services/inventory-
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import { inventorySourceAssertionPersistenceForScope } from '../persistence/inventory-source-assertion-repository.ts';
 import { inventorySourceConflictPersistenceForScope } from '../persistence/inventory-source-conflict-repository.ts';
+import { inventorySourceConflictStaffSearchedPersistence } from '../services/inventory-staff-index.service.ts';
 import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
 import { makeInventorySourceConflictService } from '../services/inventory-source-conflict.service.ts';
 
@@ -76,18 +77,24 @@ export const selectInventoryBackendAction = defineAction(
   },
   handleSelectInventoryBackend,
   (transaction, scope) =>
-    Effect.sync(() => {
-      const backendConfigurations = inventoryBackendConfigurationPersistenceForScope(transaction, scope);
-      return makeInventoryBackendConfigurationService(
-        backendConfigurations,
-        makeInventorySourceConflictService({
-          assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
+    inventorySourceConflictStaffSearchedPersistence(
+      transaction,
+      scope,
+      inventorySourceConflictPersistenceForScope(transaction, scope),
+    ).pipe(
+      Effect.map((conflicts) => {
+        const backendConfigurations = inventoryBackendConfigurationPersistenceForScope(transaction, scope);
+        return makeInventoryBackendConfigurationService(
           backendConfigurations,
-          conflicts: inventorySourceConflictPersistenceForScope(transaction, scope),
-          positions: stockPositionPersistenceForScope(transaction, scope),
-        }),
-      );
-    }),
+          makeInventorySourceConflictService({
+            assertions: inventorySourceAssertionPersistenceForScope(transaction, scope),
+            backendConfigurations,
+            conflicts,
+            positions: stockPositionPersistenceForScope(transaction, scope),
+          }),
+        );
+      }),
+    ),
 );
 
 // <generated-outbox-message-exports>

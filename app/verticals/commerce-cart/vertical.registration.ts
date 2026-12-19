@@ -8,6 +8,7 @@ import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
 import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts';
 import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candidate.action.ts';
 import { initializePopulationAuthorityAction } from './src/actions/initialize-population-authority.action.ts';
+import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
 // </generated-module-registration-imports>
 
@@ -25,6 +26,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
     api: {
       // <generated-module-registration-apis>
       'final-cart-candidate': () => import('@app/commerce-cart-finalization-contracts/final-cart-candidate/client'),
+      'market-affected-use': () => import('@app/commerce-cart-finalization-contracts/market-affected-use/client'),
       'open-selection-population': () => import('@app/commerce-cart-contracts/open-selection-population/client'),
       'preapproval-cart-observation': () => import('@app/commerce-cart-contracts/preapproval-cart-observation/client'),
       // </generated-module-registration-apis>
@@ -50,6 +52,11 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
   outboxWorkers: [
     // <generated-module-registration-workers>
     // </generated-module-registration-workers>
+  ],
+  reads: [
+    // <generated-module-registration-reads>
+    marketAffectedUseRead,
+    // </generated-module-registration-reads>
   ],
 });
 

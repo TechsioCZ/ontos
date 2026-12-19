@@ -19,6 +19,8 @@ import {
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
+import { LANE_RECLAMATION_FAILURES } from './lane-reclamation-failures.ts';
+
 export const COMMERCE_SEARCH_SCHEMA_NAME = 'commerce_search';
 
 export const commerceSearchSchema = pgSchema(COMMERCE_SEARCH_SCHEMA_NAME);
@@ -402,6 +404,81 @@ const MARKET_EDGE_WHITESPACE = sql.raw(
 // PostgreSQL counts code points; the wire limit counts UTF-16 code units.
 const SUPPLEMENTARY_CODE_POINT = sql.raw(String.raw`U&'[\+010000-\+10ffff]'`);
 
+const REQUESTED = 'REQUESTED';
+/** The owner groups a storefront's discovery answers beside its Products, each indexed in its own group units. */
+export const DISCOVERY_GROUP_KINDS = ['CATEGORIES', 'CONTENT'] as const;
+
+/**
+ * One Core projection unit of a Category or Content group (D26): per Tenant, seller, storefront, language tag, group
+ * and group profile. Markets and company slices of one storefront and language share it. Only the seller's lease-fenced
+ * runner routines write it. `build` is the checkpoint of the rebuild in progress (`{}` before its first page); the
+ * covered owner position (Catalog source epoch or Content change position), the time it was covered at and the next
+ * Catalog effective edge are what catch-up continues from and what the storefront's staleness bound reads.
+ */
+export const discoveryGroupUnits = commerceSearchSchema.table.withRLS(
+  'discovery_group_units',
+  {
+    analyzerIdentity: text('analyzer_identity').notNull(),
+    build: jsonb('build'),
+    coreActiveRevision: bigint('core_active_revision', { mode: 'bigint' }),
+    coreInvalidationRevision: bigint('core_invalidation_revision', { mode: 'bigint' }),
+    coveredAt: instant('covered_at'),
+    coveredPosition: bigint('covered_position', { mode: 'bigint' }),
+    groupKind: text('group_kind').notNull(),
+    /**
+     * Until when a validated or activated configuration holds the unit: the runner retires a unit the active
+     * configuration does not ask for only once no slice points at it and this has passed (D26 section 4).
+     */
+    heldUntil: instant('held_until'),
+    /** The Catalog source incarnation the unit was built from; a different one means a rebuild. */
+    incarnation: text('incarnation'),
+    languageTag: text('language_tag').notNull(),
+    nextEdge: instant('next_edge'),
+    profile: jsonb('profile').notNull(),
+    profileFingerprint: text('profile_fingerprint').notNull(),
+    sellingLegalEntityId: sellerId(),
+    skippedCount: integer('skipped_count').default(0).notNull(),
+    state: text('state').notNull(),
+    storefrontAppId: text('storefront_app_id').notNull(),
+    tenantId: tenantId(),
+    unitId: uuid('unit_id').notNull(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.unitId], name: 'commerce_search_discovery_group_units_pk' }),
+    uniqueIndex('commerce_search_discovery_group_units_non_retired_uk')
+      .on(
+        table.tenantId,
+        table.sellingLegalEntityId,
+        table.storefrontAppId,
+        table.languageTag,
+        table.groupKind,
+        table.profileFingerprint,
+      )
+      .where(nonRetiredLane(table.state)),
+    check('commerce_search_discovery_group_units_group_ck', isOneOf(table.groupKind, DISCOVERY_GROUP_KINDS)),
+    check('commerce_search_discovery_group_units_state_ck', isOneOf(table.state, [REQUESTED, SERVING, RETIRED])),
+    check('commerce_search_discovery_group_units_skipped_ck', sql`${table.skippedCount} >= 0`),
+    check(
+      'commerce_search_discovery_group_units_serving_ck',
+      sql`${table.state} <> '${sql.raw(SERVING)}' or (
+        ${table.coreActiveRevision} is not null and ${table.coreActiveRevision} >= 0
+        and ${table.coreInvalidationRevision} is not null and ${table.coreInvalidationRevision} >= 0
+        and ${table.coveredPosition} is not null and ${table.coveredPosition} >= 0 and ${table.coveredAt} is not null
+      )`,
+    ),
+    check(
+      'commerce_search_discovery_group_units_storefront_ck',
+      sql`${table.storefrontAppId} ~ '${sql.raw(STOREFRONT_APP_ID_SQL_PATTERN)}' and length(${table.storefrontAppId}) <= ${sql.raw(String(STOREFRONT_APP_ID_MAX_LENGTH))}`,
+    ),
+    check(
+      'commerce_search_discovery_group_units_language_ck',
+      sql`length(${table.languageTag}) between 2 and 35 and ${table.languageTag} = btrim(${table.languageTag}, ${MARKET_EDGE_WHITESPACE})`,
+    ),
+    projectionRead('discovery_group_units', sellerScope(table.tenantId, table.sellingLegalEntityId)),
+  ],
+);
+
 // Drizzle resolves the two foreign keys lazily, after both table definitions exist.
 class DiscoverySliceTables {
   servingLaneKey(): [AnyPgColumn, AnyPgColumn, AnyPgColumn] {
@@ -411,7 +488,13 @@ class DiscoverySliceTables {
   readonly discoverySlices = commerceSearchSchema.table.withRLS(
     'discovery_slices',
     {
+      /** The Category group unit a serving slice reads beside its lane (D26); set only once that unit serves. */
+      categoryUnitId: uuid('category_unit_id'),
       channel: text('channel').notNull(),
+      /** The Content group unit a serving slice reads beside its lane (D26); set only once that unit serves. */
+      contentUnitId: uuid('content_unit_id'),
+      /** The one company (Party Registry Counterparty) a B2B slice is sealed for; none for the Guest slice. */
+      counterpartyId: uuid('counterparty_id'),
       languageTag: text('language_tag').notNull(),
       marketId: text('market_id').notNull(),
       plannedFrom: jsonb('planned_from').notNull(),
@@ -428,22 +511,41 @@ class DiscoverySliceTables {
     },
     (table) => [
       primaryKey({ columns: [table.tenantId, table.sliceId], name: 'commerce_search_discovery_slices_pk' }),
-      unique('commerce_search_discovery_slices_natural_uk').on(
-        table.tenantId,
-        table.storefrontAppId,
-        table.marketId,
-        table.channel,
-        table.sellingLegalEntityId,
-        table.languageTag,
-        table.subjectClass,
-      ),
+      unique('commerce_search_discovery_slices_natural_uk')
+        .on(
+          table.tenantId,
+          table.storefrontAppId,
+          table.marketId,
+          table.channel,
+          table.sellingLegalEntityId,
+          table.languageTag,
+          table.subjectClass,
+          table.counterpartyId,
+        )
+        .nullsNotDistinct(),
       foreignKey({
         columns: [table.tenantId, table.sliceId, table.servingLaneId],
         foreignColumns: this.servingLaneKey(),
         name: 'commerce_search_discovery_slices_serving_fk',
       }).onDelete('restrict'),
-      check('commerce_search_discovery_slices_channel_ck', isOneOf(table.channel, ['B2C'])),
-      check('commerce_search_discovery_slices_subject_ck', isOneOf(table.subjectClass, ['GUEST'])),
+      foreignKey({
+        columns: [table.tenantId, table.categoryUnitId],
+        foreignColumns: [discoveryGroupUnits.tenantId, discoveryGroupUnits.unitId],
+        name: 'commerce_search_discovery_slices_category_unit_fk',
+      }).onDelete('restrict'),
+      foreignKey({
+        columns: [table.tenantId, table.contentUnitId],
+        foreignColumns: [discoveryGroupUnits.tenantId, discoveryGroupUnits.unitId],
+        name: 'commerce_search_discovery_slices_content_unit_fk',
+      }).onDelete('restrict'),
+      check('commerce_search_discovery_slices_channel_ck', isOneOf(table.channel, ['B2C', 'B2B'])),
+      check('commerce_search_discovery_slices_subject_ck', isOneOf(table.subjectClass, ['GUEST', 'COUNTERPARTY'])),
+      // The Guest slice is B2C and names no company; a company slice is B2B and names exactly one.
+      check(
+        'commerce_search_discovery_slices_audience_ck',
+        sql`(${table.channel} = 'B2C' and ${table.subjectClass} = 'GUEST' and ${table.counterpartyId} is null)
+        or (${table.channel} = 'B2B' and ${table.subjectClass} = 'COUNTERPARTY' and ${table.counterpartyId} is not null)`,
+      ),
       check(
         'commerce_search_discovery_slices_state_ck',
         isOneOf(table.state, ['PLANNED', 'BUILDING', ACTIVE, RETIRED]),
@@ -491,6 +593,18 @@ class DiscoverySliceTables {
       laneId: laneId(),
       policyEpoch: text('policy_epoch'),
       profileFingerprint: text('profile_fingerprint').notNull(),
+      /** Failed reclamation steps of the retired lane in a row; any step that works clears them. */
+      reclaimFailedAttempts: integer('reclaim_failed_attempts').default(0).notNull(),
+      /** The last failed reclamation step, one of `LANE_RECLAMATION_FAILURES`; set while attempts are counted. */
+      reclaimFailure: text('reclaim_failure'),
+      /** Before this instant the runner does not read the failing lane again: its backoff. */
+      reclaimRetryAt: instant('reclaim_retry_at'),
+      /**
+       * The physical removal of a retired lane's Core unit: the reserved empty generation that replaces every row of
+       * the unit, then `EMPTY_ACTIVE` while the old generations are deleted in batches, then `RECLAIMED`, which also
+       * deletes the lane's runs and run pages (their cursors name the Products the company could see).
+       */
+      reclamation: jsonb('reclamation'),
       releaseDeadline: instant('release_deadline'),
       sealRevision: counter('seal_revision'),
       sliceBasisKey: text('slice_basis_key'),
@@ -516,7 +630,24 @@ class DiscoverySliceTables {
         foreignColumns: [this.discoverySlices.tenantId, this.discoverySlices.sliceId],
         name: 'commerce_search_slice_lanes_slice_fk',
       }).onDelete('restrict'),
+      // Every retired lane not reclaimed yet. The runner reclaims only those of retired slices; the superseded lanes of
+      // live slices and the lanes a seller recovery retired stay in the index for good, so it grows with them.
+      index('commerce_search_slice_lanes_reclaim_idx')
+        .on(table.tenantId, table.sliceId)
+        .where(
+          sql`${table.state} = '${sql.raw(RETIRED)}' and (${table.reclamation} ->> 'state') is distinct from 'RECLAIMED'`,
+        ),
       check('commerce_search_slice_lanes_state_ck', isOneOf(table.state, ['REQUESTED', VERIFIED, SERVING, RETIRED])),
+      check(
+        'commerce_search_slice_lanes_reclamation_ck',
+        sql`${table.reclamation} is null or (${table.state} = '${sql.raw(RETIRED)}' and jsonb_typeof(${table.reclamation}) = 'object')`,
+      ),
+      check(
+        'commerce_search_slice_lanes_reclaim_attempts_ck',
+        sql`(${table.reclaimFailedAttempts} = 0 and ${table.reclaimFailure} is null and ${table.reclaimRetryAt} is null) or (
+        ${table.reclaimFailedAttempts} > 0 and ${isOneOf(table.reclaimFailure, LANE_RECLAMATION_FAILURES)}
+        and ${table.reclaimRetryAt} is not null and ${table.state} = '${sql.raw(RETIRED)}')`,
+      ),
       check('commerce_search_slice_lanes_revision_ck', sql`${table.sealRevision} >= 0`),
       check(
         'commerce_search_slice_lanes_serving_stamps_ck',
@@ -623,6 +754,14 @@ export const sliceRunPages = commerceSearchSchema.table.withRLS(
 export const projectionRunners = commerceSearchSchema.table.withRLS(
   'projection_runners',
   {
+    /**
+     * Every tuple (storefront, Market, language) an ENROLL of the seller was acknowledged for, whether or not a slice
+     * exists for it: the reconciliation pass re-decides the companies of each one, so a company of a B2B-only
+     * storefront, or one enrolled after the ENROLL, still gets its slice.
+     */
+    discoveryTuples: jsonb('discovery_tuples')
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
     heartbeatAt: instant('heartbeat_at').notNull(),
     leaseExpiresAt: leaseExpiresAt(),
     leaseOwner: leaseOwner(),
@@ -653,6 +792,7 @@ export const COMMERCE_SEARCH_TENANT_TABLES = [
   configurationRevisions,
   configurationSections,
   configurationValidations,
+  discoveryGroupUnits,
   discoverySlices,
   lexiconRuleRetirements,
   projectionRunners,
@@ -672,6 +812,7 @@ export const COMMERCE_SEARCH_RUNTIME_TABLE_PRIVILEGES = [
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_revisions' },
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_sections' },
   { privileges: ['SELECT', 'INSERT'], table: 'configuration_validations' },
+  { privileges: ['SELECT'], table: 'discovery_group_units' },
   { privileges: ['SELECT'], table: 'discovery_slices' },
   { privileges: ['SELECT', 'INSERT', 'DELETE'], table: 'gateway_assertion_redemptions' },
   { privileges: ['SELECT', 'INSERT'], table: 'lexicon_rule_retirements' },

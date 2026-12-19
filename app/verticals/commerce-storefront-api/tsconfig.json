@@ -42,6 +42,9 @@
       "path": "../../packages/catalog-customer-product-contracts"
     },
     {
+      "path": "../../packages/catalog-selection-contracts"
+    },
+    {
       "path": "../../packages/commerce-customer-context-contracts"
     },
     {

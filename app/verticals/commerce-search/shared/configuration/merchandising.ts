@@ -4,7 +4,7 @@ import { Schema } from 'effect';
 
 import { FacetBrandRefSchema } from '@app/commerce-search-contracts/domain/facets';
 import { canonicalCatalogRefCheck } from '@app/commerce-search-contracts/domain/target-hint';
-import { SearchLanguageTagSchema } from './policy.ts';
+import { ConfigurationTargetSchema, SearchLanguageTagSchema, optionsLayerKey } from './policy.ts';
 
 export const MAX_MERCHANDISING_PINS = 20;
 const representable = Schema.makeFilter((text: string) => !text.includes('\u0000') && text.isWellFormed());
@@ -21,12 +21,13 @@ const TermSelectorSchema = Schema.Union([
 ]);
 export type MerchandisingTermSelector = typeof TermSelectorSchema.Type;
 const SelectorSchema = Schema.Union([ProductSelectorSchema, TermSelectorSchema]);
+export const MerchandisingRuleIdSchema = text.pipe(Schema.brand('MerchandisingRuleId'));
 const fields = {
   condition: Schema.optionalKey(
     Schema.Struct({ languageTag: SearchLanguageTagSchema, manuallyAuthoredText: conditionText }),
   ),
   endsAt: Schema.optionalKey(epochMillis),
-  id: text.pipe(Schema.brand('MerchandisingRuleId')),
+  id: MerchandisingRuleIdSchema,
   priority: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 })),
   revision: text,
   startsAt: Schema.optionalKey(epochMillis),
@@ -52,3 +53,16 @@ export const MerchandisingRulesSchema = Schema.Array(MerchandisingRuleSchema).ch
   Schema.isMaxLength(200),
   Schema.makeFilter((rules) => new Set(rules.map(({ id }) => id)).size === rules.length),
 );
+
+const [tenantTarget, storefrontTarget] = ConfigurationTargetSchema.members;
+const MerchandisingLayerSchema = Schema.Union([
+  tenantTarget.mapFields((ruleFields) => ({ ...ruleFields, rules: MerchandisingRulesSchema })),
+  storefrontTarget.mapFields((ruleFields) => ({ ...ruleFields, rules: MerchandisingRulesSchema })),
+]);
+/** The MERCHANDISING section of a configuration revision: at most one layer per target address. */
+export const MerchandisingSectionSchema = Schema.Struct({
+  layers: Schema.Array(MerchandisingLayerSchema).check(
+    Schema.makeFilter((layers) => new Set(layers.map(optionsLayerKey)).size === layers.length),
+  ),
+  schemaVersion: Schema.Literal(1),
+});

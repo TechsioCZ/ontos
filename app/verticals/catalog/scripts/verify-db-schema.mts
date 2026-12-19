@@ -211,6 +211,58 @@ export const verifyDiscoverySourceFence = Effect.fn('verifyDiscoverySourceFence'
   }
 });
 
+/**
+ * The owner-published reads of Search's Category projection: keyed or paged, invoker rights, STABLE, a pinned
+ * search path, executable by the shared runtime and by no one else.
+ */
+export const verifyPublicCategoryDocumentReads = Effect.fn('verifyPublicCategoryDocumentReads')(
+  function* verifyPublicCategoryDocumentReads(client: PgClient.PgClient) {
+    const [reads] = yield* client
+      .unsafe<{ index_valid: boolean; valid: boolean }>(
+        `select coalesce(array_agg(p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+            || case when p.prosecdef then ' definer' else ' invoker' end
+            || case when p.provolatile = 's' then ' stable' else '' end
+            || case when p.proconfig = array['search_path=pg_catalog, pg_temp'] then ' pinned' else '' end
+            || case when has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') then ' runtime' else '' end
+            || case when exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+              where a.grantee = 0) then ' public' else '' end
+            order by p.proname), '{}')
+            = array[
+              'public_category_changes(p_tenant_id uuid, p_after_epoch bigint, p_edges_after timestamp with time zone, p_limit integer) invoker stable pinned runtime',
+              'public_category_documents(p_tenant_id uuid, p_locale text, p_after uuid, p_ids uuid[], p_limit integer) invoker stable pinned runtime',
+              'public_category_hits(p_locale text, p_ids uuid[], p_label_revisions integer[], p_covered_epoch bigint) invoker stable pinned runtime'
+            ] as valid,
+          exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
+            join pg_am am on am.oid = c.relam
+            where i.indrelid = 'catalog.search_source_impacts'::regclass
+              and c.relname = 'catalog_search_source_impacts_category_epoch_idx'
+              and am.amname = 'btree' and i.indnkeyatts = 3 and i.indnatts = 3
+              and i.indisvalid and not i.indisunique and i.indexprs is null
+              and pg_get_expr(i.indpred, i.indrelid) = '(shared_kind = ''CATEGORY''::text)'
+              and (select array_agg(a.attname::text order by key.ordinality)
+                from unnest(i.indkey::int2[]) with ordinality as key(attnum, ordinality)
+                join pg_attribute a on a.attrelid = i.indrelid and a.attnum = key.attnum)
+                = array['tenant_id', 'epoch', 'impact_seq']::text[]) as index_valid
+          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname = 'catalog'
+            and p.proname in ('public_category_changes', 'public_category_documents', 'public_category_hits')`,
+      )
+      .pipe(
+        Effect.mapError(
+          () => new CatalogSchemaVerificationError({ reason: 'Unable to inspect Catalog public Category reads' }),
+        ),
+      );
+    if (reads?.valid !== true) {
+      yield* new CatalogSchemaVerificationError({
+        reason: 'Catalog public Category reads differ in signature, rights, volatility, search path or grants',
+      });
+    }
+    if (reads?.index_valid !== true) {
+      yield* new CatalogSchemaVerificationError({ reason: 'Catalog Category impact epoch index mismatch' });
+    }
+  },
+);
+
 const verification = Effect.gen(function* verifyCatalogDatabase() {
   const configuration = yield* loadDatabaseConnectionPair();
   const client = yield* PgClient.makeClient({ url: Redacted.make(configuration.admin.connectionString) }).pipe(
@@ -307,12 +359,14 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     (count, table) => count + getTableConfig(table).foreignKeys.length,
     0,
   );
-  // Existing guards, two commit-coupled Product population/lifecycle inventory triggers and, for
-  // each of the three discovery authority families: append-only and ordered decisions, immutable
-  // head identity and the two commit-time head-names-latest-decision guards.
-  const expectedTriggerCount = 101 + sourceTriggers.length + publicationFenceTriggerCount;
+  // Existing guards, the Product creation classification fence, the two Package Option ledger append-only
+  // guards (name and tax category), two commit-coupled inventory triggers and, for each of the three
+  // discovery authority families: append-only and ordered decisions, immutable head identity and the
+  // two commit-time head-names-latest-decision guards.
+  const expectedTriggerCount = 102 + sourceTriggers.length + publicationFenceTriggerCount;
+  const tenantFreeTables = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
   const expectedInfrastructure = [
-    CATALOG_TABLES.filter((table) => getTableConfig(table).name !== 'gateway_assertion_redemptions').length,
+    CATALOG_TABLES.filter((table) => !tenantFreeTables.has(getTableConfig(table).name)).length,
     1,
     expectedPolicyCount,
     1,
@@ -346,13 +400,51 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       and not has_table_privilege('ontos_runtime','catalog.products','TRUNCATE')
       and exists(select 1 from pg_trigger t where t.tgrelid='catalog.products'::regclass
         and t.tgname='catalog_products_identity_immutable' and t.tgenabled='O')
+      and exists(select 1 from pg_trigger t where t.tgrelid='catalog.product_revisions'::regclass
+        and t.tgname='catalog_product_creation_classification_fence' and t.tgenabled='O'
+        and t.tgtype=5 and t.tgfoid='catalog.initialize_classification_fence()'::regprocedure)
       as valid`,
   );
   yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(inventoryFence).pipe(
     Effect.mapError(
       () =>
         new CatalogSchemaVerificationError({
-          reason: 'Catalog Product identity/lifecycle inventory fence or immutable identity guard differs',
+          reason: 'Catalog Product inventory fence, classification fence or immutable identity guard differs',
+        }),
+    ),
+  );
+  // Catalog's standard symbol facts: tenant-free reference rows without RLS, exactly the two length
+  // facts the migration records, readable by the runtime and writable by no one but a migration.
+  const [standardSymbolConversions] = yield* inspect<{ valid: boolean }>(
+    'Unable to inspect Catalog standard symbol conversions',
+    `select
+      (select count(*) = 1 from pg_catalog.pg_class relation join pg_catalog.pg_namespace ns on ns.oid=relation.relnamespace
+        where ns.nspname='catalog' and relation.relname='standard_symbol_conversions' and relation.relkind='r'
+          and not relation.relrowsecurity and not relation.relforcerowsecurity)
+      and not exists(select 1 from pg_catalog.pg_policy p where p.polrelid='catalog.standard_symbol_conversions'::regclass)
+      and (select count(*) = 1 from pg_catalog.pg_constraint c where c.conrelid='catalog.standard_symbol_conversions'::regclass
+        and c.contype='p' and c.conname='catalog_standard_symbol_conversions_pk'
+        and pg_catalog.pg_get_constraintdef(c.oid)='PRIMARY KEY (measured_quantity, from_symbol, to_symbol)')
+      and (select count(*) = 2 from pg_catalog.pg_constraint c where c.conrelid='catalog.standard_symbol_conversions'::regclass
+        and c.contype='c' and c.convalidated
+        and c.conname in ('catalog_standard_symbol_conversions_text_ck','catalog_standard_symbol_conversions_ratio_ck'))
+      and (select count(*) = 2 and bool_and(
+          (s.measured_quantity, s.from_symbol, s.to_symbol, s.numerator, s.denominator)
+            in (('length','cm','mm','10','1'), ('length','mm','cm','1','10')))
+        from catalog.standard_symbol_conversions s)
+      and has_table_privilege('ontos_runtime','catalog.standard_symbol_conversions','SELECT')
+      and not has_table_privilege('ontos_runtime','catalog.standard_symbol_conversions','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      and not has_any_column_privilege('ontos_runtime','catalog.standard_symbol_conversions','INSERT,UPDATE,REFERENCES')
+      and not exists(select 1 from pg_catalog.pg_class t,
+        lateral pg_catalog.aclexplode(coalesce(t.relacl,pg_catalog.acldefault('r',t.relowner))) acl
+        where t.oid='catalog.standard_symbol_conversions'::regclass and acl.grantee=0)
+      as valid`,
+  );
+  yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(standardSymbolConversions).pipe(
+    Effect.mapError(
+      () =>
+        new CatalogSchemaVerificationError({
+          reason: 'Catalog standard symbol conversions differ in shape, rows, row security or exact privileges',
         }),
     ),
   );
@@ -376,6 +468,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     Effect.mapError(() => new CatalogSchemaVerificationError({ reason: 'Catalog publication source fence differs' })),
   );
   yield* verifyDiscoverySourceFence(client);
+  yield* verifyPublicCategoryDocumentReads(client);
   const [discoveryAuthority] = yield* inspect<{ valid: boolean }>(
     'Unable to inspect Catalog discovery authority storage',
     `select
@@ -432,8 +525,8 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
       and (select array_agg(c.relname::text order by c.relname)
         from pg_index i join pg_class c on c.oid=i.indexrelid
         where i.indrelid='catalog.search_source_impacts'::regclass and i.indisvalid and not i.indisprimary)
-        = array['catalog_search_source_impacts_epoch_idx','catalog_search_source_impacts_pending_idx',
-          'catalog_search_source_impacts_statement_idx']::text[]
+        = array['catalog_search_source_impacts_category_epoch_idx','catalog_search_source_impacts_epoch_idx',
+          'catalog_search_source_impacts_pending_idx','catalog_search_source_impacts_statement_idx']::text[]
       and (select a.attidentity='a' and a.atttypid='bigint'::regtype from pg_attribute a
         where a.attrelid='catalog.search_source_impacts'::regclass and a.attname='impact_seq')
       and (select a.attnotnull and not a.atthasdef and a.atttypid='bigint'::regtype from pg_attribute a

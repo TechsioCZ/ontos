@@ -1,8 +1,12 @@
-import { Effect } from 'effect';
+import { DateTime, Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { committedEvidenceVerifier } from '../../src/api/committed-order-approval-evidence.read.ts';
-import { preparedApprovalVerifier } from '../../src/api/prepared-order-approval-binding.read.ts';
+import {
+  preparedApprovalVerifier,
+  preparedApprovalWindow,
+} from '../../src/api/prepared-order-approval-binding.read.ts';
 import { preparedPricingVerifier } from '../../src/api/prepared-order-pricing-binding.read.ts';
 import {
   buyerPrincipalId,
@@ -77,3 +81,25 @@ for (const { admitted, denied, name, verify } of verifiers) {
     );
   });
 }
+
+describe('Prepared Order identity at final approval', () => {
+  it.effect('covers a multi-owner confirmation but never outlives the 30-second approval limit', () =>
+    Effect.gen(function* confirmAfterPricing() {
+      const at = yield* DateTime.now;
+      const issued = yield* preparedApprovalWindow(DateTime.add(at, { minutes: 10 }));
+      yield* TestClock.adjust('16 seconds');
+      expect(DateTime.isLessThan(yield* DateTime.now, issued.validUntil)).toBe(true);
+      expect(DateTime.toEpochMillis(issued.validUntil) - DateTime.toEpochMillis(issued.observedAt)).toBe(30_000);
+    }),
+  );
+  it.effect('caps the window at proposal expiry and refuses to issue again at that instant', () =>
+    Effect.gen(function* expireAtProposalBoundary() {
+      const expiresAt = DateTime.add(yield* DateTime.now, { seconds: 3 });
+      const issued = yield* preparedApprovalWindow(expiresAt);
+      expect(DateTime.Order(issued.validUntil, expiresAt)).toBe(0);
+      yield* TestClock.adjust('3 seconds');
+      const refused = yield* preparedApprovalWindow(expiresAt).pipe(Effect.flip);
+      expect(refused.policyReasonCode).toBe('prepared_order_approval_expired');
+    }),
+  );
+});

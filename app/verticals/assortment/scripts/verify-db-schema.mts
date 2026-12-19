@@ -42,8 +42,11 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly table_count: number;
 }
 
+const assortmentRoutines = (signatures: readonly string[]) =>
+  signatures.map((signature) => `${ASSORTMENT_SCHEMA_NAME}.${signature}`);
+
 /** The owner routines the runtime role reaches policy, browse contexts and Decision Evidence through. */
-const runtimeRoutines = [
+const runtimeRoutines = assortmentRoutines([
   'lock_decision_set_fence(uuid)',
   'read_guest_coverage_verification(uuid,uuid,jsonb)',
   'read_guest_purchase_candidates(uuid,uuid,jsonb)',
@@ -52,15 +55,29 @@ const runtimeRoutines = [
   'record_guest_browse_context(uuid,uuid,jsonb)',
   'record_guest_purchase_decision_evidence(uuid,uuid,jsonb)',
   'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
-].map((signature) => `${ASSORTMENT_SCHEMA_NAME}.${signature}`);
+]);
+
+/** The owner-published staff search visibility functions Core's staff page statement calls as the shared runtime. */
+const staffSearchVisibilityFunctions = assortmentRoutines([
+  'staff_search_visible_applicability_bindings(uuid)',
+  'staff_search_visible_closed_boundaries(uuid)',
+]);
+
+/** The paged Tenant-wide reads the Assortment worker builds the staff search units from. */
+const staffSearchBuildRoutines = assortmentRoutines([
+  'staff_search_stable_rules(uuid,uuid,integer)',
+  'staff_search_rule_revisions(uuid,uuid,integer)',
+  'staff_search_applicability_bindings(uuid,uuid,integer)',
+  'staff_search_closed_boundaries(uuid,uuid,integer)',
+]);
 
 /**
  * Every policy table has four shared-runtime policies; the fence routine and the three fixture writers add one each.
  * Every table also has a select and an insert policy for the Assortment request identity, except the fence and the
- * Guest browse contexts, which are reached only through owner routines; the stable Rules add one lock policy.
+ * Guest browse contexts, which are reached only through owner routines; stable Rules and applicability Bindings each add a lock policy.
  */
 const routineOnlyTables = 2;
-const expectedPolicyCount = ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - routineOnlyTables) * 2 + 1;
+const expectedPolicyCount = ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - routineOnlyTables) * 2 + 2;
 
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;
@@ -126,6 +143,10 @@ const verificationTables = sql.join(
   GUEST_COVERAGE_VERIFICATION_TABLES.map((name) => sql`${name}`),
   sql`, `,
 );
+/** The exact definition PostgreSQL stores for the audience check of a coverage build. */
+const guestCoverageAudienceCheck =
+  "CHECK ((((channel = 'B2C'::text) AND (counterparty_id IS NULL)) OR ((channel = 'B2B'::text) AND (counterparty_id IS NOT NULL))))";
+
 const coverageChecks = [
   'table_count',
   'forced_rls',
@@ -140,6 +161,7 @@ const coverageChecks = [
   'page_key',
   'one_seal_per_build',
   'previous_seal_scope',
+  'coverage_audience',
   'storefront_application_id',
 ] as const;
 
@@ -199,6 +221,19 @@ const verifyGuestCoverage = Effect.gen(function* verifyAssortmentGuestCoverage()
         exists(select from pg_catalog.pg_constraint as key
           where key.conrelid = 'assortment.guest_coverage_builds'::regclass and key.contype = 'f'
             and pg_catalog.pg_get_constraintdef(key.oid) = 'FOREIGN KEY (tenant_id, legal_entity_id, previous_set_id, previous_digest) REFERENCES assortment.guest_coverage_seals(tenant_id, legal_entity_id, set_id, digest) ON DELETE RESTRICT') as previous_seal_scope,
+        -- A B2C build is the public Guest and names no company; a B2B build names exactly one company.
+        (exists(select from pg_catalog.pg_constraint as audience
+            where audience.conrelid = 'assortment.guest_coverage_builds'::regclass and audience.contype = 'c'
+              and audience.conname = 'guest_coverage_builds_audience_ck' and audience.convalidated
+              and pg_catalog.pg_get_constraintdef(audience.oid) = ${guestCoverageAudienceCheck})
+          and not exists(select from pg_catalog.pg_constraint as channel
+            where channel.conrelid = 'assortment.guest_coverage_builds'::regclass
+              and channel.conname = 'guest_coverage_builds_channel_ck')
+          and exists(select from pg_catalog.pg_attribute as attribute
+            where attribute.attrelid = 'assortment.guest_coverage_builds'::regclass
+              and attribute.attname = 'counterparty_id' and not attribute.attisdropped
+              and attribute.atttypid = 'uuid'::regtype and not attribute.attnotnull
+              and not attribute.atthasdef)) as coverage_audience,
         exists(select from pg_catalog.pg_attribute as attribute
           where attribute.attrelid = 'assortment.guest_coverage_builds'::regclass
             and attribute.attname = 'storefront_application_id' and not attribute.attisdropped
@@ -363,32 +398,41 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
  * Each is SECURITY DEFINER under the table owner, pins its search path and is executable by exactly the owner and the
  * Assortment request identity, each once, without grant option, and never by PUBLIC or the shared runtime role.
  */
-const verifyRuntimeRoutines = Effect.gen(function* verifyAssortmentRuntimeRoutines() {
+/**
+ * Each routine is a SECURITY DEFINER routine under the table owner with a pinned search path (and STABLE when
+ * `stable`), executable by exactly the owner and `grantee`, each once, without grant option, and never by PUBLIC.
+ */
+const verifyRoutinesExecutableBy = Effect.fn('AssortmentVerification.routines')(function* verifyRoutinesExecutableBy(
+  signatures: readonly string[],
+  grantee: string,
+  options: { readonly reason: string; readonly stable: boolean },
+) {
   const database = yield* AssortmentDatabase;
   const [routines] = yield* database.executor.execute<
     Readonly<Record<string, number>> & { readonly valid_count: number }
   >(
     sql`select count(*)::integer as valid_count
     from (values ${sql.join(
-      runtimeRoutines.map((signature) => sql`(${signature})`),
+      signatures.map((signature) => sql`(${signature})`),
       sql`, `,
     )}) as expected(signature)
     join pg_catalog.pg_proc as routine on routine.oid = to_regprocedure(expected.signature)
     join pg_catalog.pg_class as governed on governed.oid = 'assortment.assortment_stable_rules'::regclass
     where routine.prosecdef
+      and (not ${options.stable} or routine.provolatile = 's')
       and routine.proowner = governed.relowner
       and 'search_path=pg_catalog, assortment, pg_temp' = any(routine.proconfig)
       and (select count(*) = 2
         and count(*) filter (where acl.grantee = routine.proowner) = 1
-        and count(*) filter (where acl.grantee = 'assortment_runtime'::regrole) = 1
+        and count(*) filter (where acl.grantee = ${grantee}::regrole) = 1
         and bool_and(acl.grantor = routine.proowner and acl.privilege_type = 'EXECUTE' and not acl.is_grantable)
         from pg_catalog.aclexplode(
           coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))
         ) as acl)`,
     'objects',
   );
-  if (routines?.valid_count !== runtimeRoutines.length) {
-    return yield* new AssortmentVerificationError({ reason: 'Assortment runtime routine privileges mismatch' });
+  if (routines?.valid_count !== signatures.length) {
+    return yield* new AssortmentVerificationError({ reason: options.reason });
   }
   return yield* Effect.void;
 });
@@ -430,7 +474,18 @@ const verification = Effect.gen(function* verifyAssortmentDatabase() {
   }
 
   yield* verifyFixtureInfrastructure;
-  yield* verifyRuntimeRoutines;
+  yield* verifyRoutinesExecutableBy(runtimeRoutines, 'assortment_runtime', {
+    reason: 'Assortment runtime routine privileges mismatch',
+    stable: false,
+  });
+  yield* verifyRoutinesExecutableBy(staffSearchVisibilityFunctions, 'ontos_runtime', {
+    reason: 'Assortment staff search visibility function privileges mismatch',
+    stable: true,
+  });
+  yield* verifyRoutinesExecutableBy(staffSearchBuildRoutines, 'assortment_worker', {
+    reason: 'Assortment staff search build routine privileges mismatch',
+    stable: true,
+  });
   yield* verifyGuestCoverage;
 
   const [infrastructure] = yield* database.executor

@@ -1,3 +1,4 @@
+import { CommerceSearchContentHitSchema } from '@app/commerce-search-contracts/domain/identity';
 import { Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ConsumerLookupResultSchema } from '@app/storefront-url-contracts/consumer';
@@ -6,6 +7,7 @@ import {
   checkedLink,
   linkOfLookup,
   linkTargetOfCategory,
+  linkTargetOfContent,
   linkTargetOfProduct,
   linkTargetOfVariant,
 } from '../../src/integrations/storefront-addresses/link-mapping.ts';
@@ -24,14 +26,8 @@ const ref = <const Type extends string>(resourceType: Type, resourceId: string) 
   resourceType,
   tenantId,
 });
-const productTargetOf = (id: string, hint?: string) =>
-  Option.getOrThrow(
-    linkTargetOfProduct(
-      tenantId,
-      ref('commerce.catalog.product', id),
-      hint === undefined ? undefined : { kind: 'variant', variantRef: ref('commerce.catalog.variant', hint) },
-    ),
-  );
+const productTargetOf = (id: string) =>
+  Option.getOrThrow(linkTargetOfProduct(tenantId, ref('commerce.catalog.product', id)));
 const variantTargetOf = (id: string, variant: string) =>
   Option.getOrThrow(
     linkTargetOfVariant(tenantId, ref('commerce.catalog.product', id), ref('commerce.catalog.variant', variant)),
@@ -62,7 +58,7 @@ const resolved = (extra: Variation = {}) =>
 const notResolved = (reason: string, extra: Variation = {}) =>
   decode({ ...answered, outcome: 'NOT_RESOLVED', reason, ...extra });
 
-it('answers the address the application confirmed, and the hint outcome only when a hint was asked', () => {
+it('answers the confirmed Product address without unsolicited hints', () => {
   const plain = productTargetOf(productId);
   expect(linkOfLookup(plain, resolved())).toStrictEqual({
     state: 'available',
@@ -72,15 +68,6 @@ it('answers the address the application confirmed, and the hint outcome only whe
   expect(linkOfLookup(plain, resolved({ navigationHint: 'APPLIED' }))).toStrictEqual({
     state: 'available',
     url: 'https://shop.example.test/cs/produkty/zidle',
-  });
-  const hinted = productTargetOf(productId, variantId);
-  expect(linkOfLookup(hinted, resolved({ navigationHint: 'APPLIED' }))).toStrictEqual({
-    navigationHint: 'applied',
-    state: 'available',
-    url: 'https://shop.example.test/cs/produkty/zidle',
-  });
-  expect(linkOfLookup(hinted, resolved({ navigationHint: 'NOT_APPLIED' }))).toMatchObject({
-    navigationHint: 'not_applied',
   });
 });
 
@@ -207,35 +194,11 @@ it('keeps a target with no route apart from a target whose proof could not be ha
   ).toMatchObject({ reason: 'TEMPORARILY_UNAVAILABLE' });
 });
 
-it('builds the targets of a Product and a Category and asks the Product hint as a hint only', () => {
+it('builds the targets of a Product and a Category', () => {
   const productRef = ref('commerce.catalog.product', productId);
   expect(Option.getOrUndefined(linkTargetOfProduct(tenantId, productRef))).toStrictEqual({
     reference: `product:${productId}`,
     target: { kind: 'PRODUCT', productId },
-  });
-  expect(
-    Option.getOrUndefined(
-      linkTargetOfProduct(tenantId, productRef, {
-        kind: 'variant',
-        variantRef: ref('commerce.catalog.variant', variantId),
-      }),
-    ),
-  ).toStrictEqual({
-    hint: `variant:${variantId}`,
-    reference: `product:${productId}`,
-    target: { kind: 'PRODUCT', productId },
-  });
-  const packageDefinitionRef = ref('commerce.catalog.package-definition', '0198c000-0000-7000-8000-0000000000aa');
-  expect(
-    Option.getOrUndefined(
-      linkTargetOfProduct(tenantId, productRef, {
-        kind: 'package_option',
-        packageDefinitionRef,
-        variantRef: ref('commerce.catalog.variant', variantId),
-      }),
-    ),
-  ).toMatchObject({
-    hint: `package-option:commerce.catalog.package-definition:0198c000-0000-7000-8000-0000000000aa:${variantId}`,
   });
   // a Product of another Tenant is never asked of this application
   expect(Option.isNone(linkTargetOfProduct('0198c000-0000-7000-8000-0000000000ff', productRef))).toBe(true);
@@ -247,4 +210,62 @@ it('builds the targets of a Product and a Category and asks the Product hint as 
     reference: 'category:0198c000-0000-7000-8000-0000000000cc',
     target: { categoryId: '0198c000-0000-7000-8000-0000000000cc', kind: 'PRODUCT_CATEGORY' },
   });
+});
+
+it('only identifies a verified subjectless Tenant page for the exact owner and canonical language', () => {
+  const decodeHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema);
+  const hit = decodeHit({
+    identity: {
+      contentRef: {
+        moduleId: 'commerce.content',
+        resourceId: productId,
+        resourceType: 'commerce.content.content',
+        tenantId,
+      },
+      kind: 'content',
+      language: 'cs-CZ',
+      pageUse: 'about-us',
+      publicationRevision: 'r1',
+      publicationScope: 'TENANT',
+      representationId: 'v1',
+    },
+    title: 'O nás',
+  });
+  const { identity } = hit;
+  expect(Option.getOrThrow(linkTargetOfContent(tenantId, 'cs-CZ', hit))).toStrictEqual({
+    reference: `content:${productId}/about-us/tenant`,
+    target: { contentId: productId, kind: 'CONTENT', scope: { kind: 'TENANT' }, useKey: 'about-us' },
+  });
+  for (const change of [
+    { tenantId: variantId },
+    { moduleId: 'commerce.catalog' },
+    { resourceType: 'commerce.content.other' },
+    { resourceId: 'bad' },
+  ]) {
+    expect(
+      Option.isNone(
+        linkTargetOfContent(
+          tenantId,
+          'cs-CZ',
+          decodeHit({
+            ...hit,
+            identity: { ...identity, contentRef: { ...identity.contentRef, ...change } },
+          }),
+        ),
+      ),
+    ).toBe(true);
+  }
+  for (const other of [
+    { ...identity, pageUse: 'bad/key' },
+    { ...identity, subject: { id: productId, kind: 'PRODUCT' } },
+    { ...identity, language: 'en' },
+  ]) {
+    expect(Option.isNone(linkTargetOfContent(tenantId, 'cs-CZ', { ...hit, identity: other }))).toBe(true);
+  }
+  expect(
+    Option.isNone(linkTargetOfContent(tenantId, 'cs-cz', { ...hit, identity: { ...identity, language: 'cs-cz' } })),
+  ).toBe(true);
+  expect(
+    Schema.is(CommerceSearchContentHitSchema)({ ...hit, identity: { ...identity, publicationScope: 'CHANNEL' } }),
+  ).toBe(false);
 });

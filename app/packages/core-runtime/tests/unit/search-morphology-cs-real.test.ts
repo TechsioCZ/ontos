@@ -1,0 +1,87 @@
+import { Effect } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { MorphologyDictionary } from '../../src/search/lexical/contracts.ts';
+import { CS_LEXICON_DATA_V2 } from '../../src/search/lexical/morphology/cs-data-v2.ts';
+import {
+  CS_LEXICON_DATA_VERSIONS,
+  CzechMorphologyDictionaryLive,
+  loadCsMorphologyLexicons,
+} from '../../src/search/lexical/morphology/live.ts';
+import { normalizeLexicalText } from '../../src/search/lexical/text.ts';
+
+const analyzeReal = Effect.fn('MorphologyCsRealTest.analyze')(function* analyze(surface: string) {
+  const dictionary = yield* MorphologyDictionary;
+  return yield* dictionary.analyze({
+    actualLanguage: 'cs',
+    normalizedSurface: normalizeLexicalText(surface),
+    surface,
+  });
+});
+
+const lexemesOf = Effect.fn('MorphologyCsRealTest.lexemesOf')(function* lexemesOf(word: string) {
+  const analysis = yield* analyzeReal(word);
+  return analysis.kind === 'unknown' ? [] : analysis.lexemeIds;
+});
+
+const shopNouns: readonly { readonly base: string; readonly forms: readonly string[] }[] = [
+  { base: 'lampa', forms: ['lampy', 'lampě', 'lampu', 'lampou', 'lampami', 'lampách'] },
+  { base: 'pohovka', forms: ['pohovky', 'pohovce', 'pohovkou', 'pohovkami'] },
+  { base: 'šroub', forms: ['šroubu', 'šrouby', 'šroubů', 'šroubem'] },
+  { base: 'kabel', forms: ['kabelu', 'kabely', 'kabelů', 'kabelem'] },
+  { base: 'židle', forms: ['židli', 'židlí', 'židlemi'] },
+  { base: 'stůl', forms: ['stolu', 'stolem', 'stoly', 'stolech'] },
+];
+
+it.layer(CzechMorphologyDictionaryLive)('Czech morphology on the shipped dictionary', (suite) => {
+  suite.effect('is ready for the shipped data version with full coverage', () =>
+    Effect.gen(function* reportReadiness() {
+      const { readiness } = yield* MorphologyDictionary;
+      expect(readiness.kind).toBe('ready');
+      if (readiness.kind === 'ready') {
+        expect(readiness.identity.dictionaryVersion).toBe(CS_LEXICON_DATA_V2.dataVersion);
+      }
+      const set = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
+      expect(set.current.kind).toBe('loaded');
+      if (set.current.kind === 'loaded') {
+        expect(set.current.lexicon.coverage.kind).toBe('full');
+      }
+    }),
+  );
+
+  suite.effect('an inflected shop word resolves to the lexeme of its base form', () =>
+    Effect.gen(function* resolveShopNouns() {
+      for (const { base, forms } of shopNouns) {
+        expect(yield* lexemesOf(base)).toContain(`${base}:noun:1`);
+        for (const form of forms) {
+          expect(yield* lexemesOf(form)).toContain(`${base}:noun:1`);
+        }
+      }
+    }),
+  );
+
+  suite.effect('a shop adjective and verb resolve their inflected forms to the base lexeme', () =>
+    Effect.gen(function* resolveAdjectiveAndVerb() {
+      expect(yield* lexemesOf('kovový')).toContain('kovový:adjective:1');
+      expect(yield* lexemesOf('kovová')).toContain('kovový:adjective:1');
+      expect(yield* lexemesOf('kovových')).toContain('kovový:adjective:1');
+      expect(yield* lexemesOf('svítit')).toContain('svítit:verb:1');
+      expect(yield* lexemesOf('svítí')).toContain('svítit:verb:1');
+    }),
+  );
+
+  suite.effect('reports a word absent from the dictionary as unknown', () =>
+    Effect.gen(function* rejectUnknown() {
+      expect(yield* analyzeReal('qwzxtrb')).toEqual({ kind: 'unknown' });
+      expect(yield* lexemesOf('qwzxtrb')).toEqual([]);
+    }),
+  );
+
+  suite.effect('keeps dřevo and dřevěný as separate lexemes', () =>
+    Effect.gen(function* separateDerivation() {
+      const wooden = yield* lexemesOf('dřevěné');
+      expect(wooden).toContain('dřevěný:adjective:1');
+      expect(wooden).not.toContain('dřevo:noun:1');
+    }),
+  );
+});

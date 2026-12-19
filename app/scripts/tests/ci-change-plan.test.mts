@@ -372,6 +372,23 @@ it('omits the native preproposal proof for an unrelated owner and widens unknown
   ).toBe(false);
 });
 
+it('runs native Commerce Search on a Storefront or Content release even without a root workspace dependency', () => {
+  const storefrontPackages = workspacePackages.map((owner) =>
+    owner.directory === 'verticals/commerce-storefront-api'
+      ? { ...owner, dependencies: ['@app/commerce-storefront-api-contracts'] }
+      : owner,
+  );
+  const selected = (changedPath: string) =>
+    planCiChecks({ changedPaths: [changedPath], packages: storefrontPackages, templates })
+      .integration.flatMap((entry) => entry.tasks ?? [])
+      .filter((task) => task === 'root:scripts/integration/commerce-search-discovery.test.mts');
+  expect(selected('app/verticals/content/src/actions/publish-revision.action.ts')).toHaveLength(1);
+  expect(selected('app/verticals/commerce-storefront-api/api/ingress/search-ingress.ts')).toHaveLength(1);
+  expect(selected('app/packages/commerce-storefront-api-contracts/src/search.ts')).toHaveLength(1);
+  expect(selected('app/scripts/integration/commerce-search-discovery.test.mts')).toHaveLength(1);
+  expect(selected('app/verticals/promotion/src/unrelated.ts')).toHaveLength(0);
+});
+
 const selectsCoreMediaProof = (changedPath: string) =>
   planCiChecks({ changedPaths: [changedPath], packages: workspacePackages, templates })
     .integration.flatMap((entry) => entry.tasks ?? [])

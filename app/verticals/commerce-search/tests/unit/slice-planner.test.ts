@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'effect-rstest';
 import { Result, Schema } from 'effect';
 
-import { DiscoverySliceKeySchema, discoverySliceIdentity } from '../../src/projection/slice/identity.ts';
-import type { DiscoverySliceKey } from '../../src/projection/slice/identity.ts';
-import { planEnrolledSlices } from '../../src/projection/slice/planner.ts';
-import type { SliceBasisObservation, SliceEnrollment, StoredSlice } from '../../src/projection/slice/planner.ts';
+import {
+  DiscoverySliceCounterpartyIdSchema,
+  DiscoverySliceKeySchema,
+  discoverySliceIdentity,
+} from '../../src/projection/slice/identity.ts';
+import type { CounterpartyDiscoverySliceKey, GuestDiscoverySliceKey } from '../../src/projection/slice/identity.ts';
+import { planCounterpartySlices, planEnrolledSlices } from '../../src/projection/slice/planner.ts';
+import type {
+  CounterpartyBasisObservation,
+  CounterpartySlicePlanInput,
+  SliceBasisObservation,
+  SliceEnrollment,
+  StoredSlice,
+} from '../../src/projection/slice/planner.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellingLegalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -18,7 +28,7 @@ const czech: SliceEnrollment = { languageTag: 'cs-CZ', marketId: 'cz-retail', st
 const mixed: SliceEnrollment = { languageTag: 'cs-CZ', marketId: 'cz-retail', storefrontAppId: 'eshop-cz' };
 const slovak: SliceEnrollment = { languageTag: 'sk-SK', marketId: 'sk-retail', storefrontAppId: 'eshop-cz' };
 
-const keyOf = (enrollment: SliceEnrollment): DiscoverySliceKey => ({
+const keyOf = (enrollment: SliceEnrollment): GuestDiscoverySliceKey => ({
   ...enrollment,
   channel: 'B2C',
   sellingLegalEntityId,
@@ -29,7 +39,7 @@ const basisKey = (digit: string) => `v1:${digit.repeat(64)}`;
 const eligible = (
   enrollment: SliceEnrollment,
   key = basisKey('a'),
-  owner: Partial<DiscoverySliceKey> = {},
+  owner: Partial<GuestDiscoverySliceKey> = {},
 ): SliceBasisObservation => ({
   basis: { basisKey: key, tuple: { ...enrollment, channel: 'B2C', sellingLegalEntityId, tenantId, ...owner } },
   outcome: 'ELIGIBLE_PROJECTION_BASIS',
@@ -44,19 +54,50 @@ const stored = (enrollment: SliceEnrollment, sliceId: string, overrides: Partial
   ...overrides,
 });
 const czechSlice = stored(czech, 'slice-cz');
+const companyA = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const companyB = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const companyC = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+const companyKey = (enrollment: SliceEnrollment, counterpartyId: string): CounterpartyDiscoverySliceKey => ({
+  ...enrollment,
+  channel: 'B2B',
+  counterpartyId: Schema.decodeUnknownSync(DiscoverySliceCounterpartyIdSchema)(counterpartyId),
+  sellingLegalEntityId,
+  subjectClass: 'COUNTERPARTY',
+  tenantId,
+});
 const plan = (observation: SliceBasisObservation, slices: readonly StoredSlice[] = [czechSlice]) =>
   planEnrolledSlices({ candidates: [{ enrollment: czech, observation }], scope, slices });
 
 describe('slice natural key', () => {
   const decode = Schema.decodeUnknownResult(DiscoverySliceKeySchema);
 
-  it('accepts only the exact B2C Guest tuple with a canonical language tag', () => {
+  it('accepts the exact B2C Guest tuple with a canonical language tag', () => {
     expect(Result.isSuccess(decode(keyOf(czech)))).toBe(true);
     expect(Result.isFailure(decode({ ...keyOf(czech), channel: 'B2B' }))).toBe(true);
+    expect(Result.isFailure(decode({ ...keyOf(czech), counterpartyId: companyA }))).toBe(true);
     expect(Result.isFailure(decode({ ...keyOf(czech), subjectClass: 'RETAIL' }))).toBe(true);
     expect(Result.isFailure(decode({ ...keyOf(czech), languageTag: 'cs-cz' }))).toBe(true);
     expect(Result.isFailure(decode({ ...keyOf(czech), marketId: '' }))).toBe(true);
     expect(Result.isFailure(decode({ ...keyOf(czech), customerGroup: 'vip' }))).toBe(true);
+  });
+
+  it('accepts a B2B company slice only with exactly one canonical Counterparty', () => {
+    const company = companyKey(czech, companyA);
+    expect(Result.isSuccess(decode(company))).toBe(true);
+    const { counterpartyId: _omitted, ...withoutCompany } = company;
+    expect(Result.isFailure(decode(withoutCompany))).toBe(true);
+    expect(Result.isFailure(decode({ ...company, channel: 'B2C' }))).toBe(true);
+    expect(Result.isFailure(decode({ ...company, subjectClass: 'GUEST' }))).toBe(true);
+    expect(Result.isFailure(decode({ ...company, counterpartyId: companyA.toUpperCase() }))).toBe(true);
+    expect(Result.isFailure(decode({ ...company, counterpartyId: 'not-a-company' }))).toBe(true);
+  });
+
+  it('gives every company of a tuple its own identity, apart from the Guest slice', () => {
+    const identities = [keyOf(czech), companyKey(czech, companyA), companyKey(czech, companyB)].map(
+      discoverySliceIdentity,
+    );
+    expect(new Set(identities).size).toBe(3);
+    expect(discoverySliceIdentity(companyKey(czech, companyA))).toBe(identities[1]);
   });
 
   it('limits canonical language tags to 35 characters', () => {
@@ -250,6 +291,143 @@ describe('enrollment planner', () => {
     });
     expect(decisions).toStrictEqual([
       { basisKey: basisKey('c'), key: keyOf(slovak), kind: 'PLAN', retiredSliceId: null },
+    ]);
+  });
+});
+
+const b2bBasis = (
+  key = basisKey('b'),
+  owner: Partial<Omit<GuestDiscoverySliceKey, 'channel' | 'subjectClass'>> = {},
+): CounterpartyBasisObservation => ({
+  basis: { basisKey: key, tuple: { ...czech, channel: 'B2B', sellingLegalEntityId, tenantId, ...owner } },
+  outcome: 'ELIGIBLE_PROJECTION_BASIS',
+});
+const enrolled = (...counterpartyIds: string[]) =>
+  ({ counterpartyIds, generation: 'v1:g', outcome: 'ENROLLED' }) as const;
+const companySlice = (counterpartyId: string, sliceId: string, overrides: Partial<StoredSlice> = {}): StoredSlice => ({
+  basisKey: basisKey('b'),
+  key: companyKey(czech, counterpartyId),
+  retired: false,
+  sliceId,
+  ...overrides,
+});
+const planCompanies = (input: Partial<CounterpartySlicePlanInput>) =>
+  planCounterpartySlices({
+    basis: b2bBasis(),
+    enrolled: enrolled(companyA),
+    enrollment: czech,
+    scope,
+    slices: [],
+    ...input,
+  });
+
+describe('company slice planner', () => {
+  it('plans one slice per enrolled company, never a shared one and never the Guest slice', () => {
+    expect(planCompanies({ enrolled: enrolled(companyA, companyB), slices: [czechSlice] })).toStrictEqual({
+      decisions: [
+        { basisKey: basisKey('b'), key: companyKey(czech, companyA), kind: 'PLAN', retiredSliceId: null },
+        { basisKey: basisKey('b'), key: companyKey(czech, companyB), kind: 'PLAN', retiredSliceId: null },
+      ],
+      kind: 'DECIDED',
+    });
+  });
+
+  it('keeps a live company slice, reports a revised basis and brings a retired one back under its identity', () => {
+    const slices = [companySlice(companyA, 'slice-a'), companySlice(companyB, 'slice-b', { retired: true })];
+    expect(
+      planCompanies({ basis: b2bBasis(basisKey('c')), enrolled: enrolled(companyA, companyB), slices }),
+    ).toStrictEqual({
+      decisions: [
+        {
+          basisChanged: true,
+          basisKey: basisKey('c'),
+          key: companyKey(czech, companyA),
+          kind: 'KEEP',
+          sliceId: 'slice-a',
+        },
+        { basisKey: basisKey('c'), key: companyKey(czech, companyB), kind: 'PLAN', retiredSliceId: 'slice-b' },
+      ],
+      kind: 'DECIDED',
+    });
+  });
+
+  it('retires the slice of a company the complete enrolment no longer lists and leaves the Guest slice alone', () => {
+    const slices = [czechSlice, companySlice(companyA, 'slice-a'), companySlice(companyB, 'slice-b')];
+    expect(planCompanies({ enrolled: enrolled(companyB), slices })).toStrictEqual({
+      decisions: [
+        {
+          basisChanged: false,
+          basisKey: basisKey('b'),
+          key: companyKey(czech, companyB),
+          kind: 'KEEP',
+          sliceId: 'slice-b',
+        },
+        { key: companyKey(czech, companyA), kind: 'RETIRE', sliceId: 'slice-a' },
+      ],
+      kind: 'DECIDED',
+    });
+  });
+
+  it('retires the last company slice when the complete enrolment lists no company at all', () => {
+    // A Privacy DELETE of the only enrolled company leaves an empty list: a complete owner answer, never an outage.
+    const other = { ...companySlice(companyC, 'slice-sk'), key: companyKey(slovak, companyC) };
+    const slices = [czechSlice, companySlice(companyA, 'slice-a'), other];
+    expect(planCompanies({ enrolled: enrolled(), slices })).toStrictEqual({
+      decisions: [{ key: companyKey(czech, companyA), kind: 'RETIRE', sliceId: 'slice-a' }],
+      kind: 'DECIDED',
+    });
+    expect(planCompanies({ enrolled: { outcome: 'UNAVAILABLE' }, slices })).toStrictEqual({
+      kind: 'UNRESOLVED',
+      reason: 'ENROLMENT_UNAVAILABLE',
+    });
+  });
+
+  it('retires every company slice of a tuple that is no B2B slice, and only those of that tuple', () => {
+    const other = { ...companySlice(companyC, 'slice-sk'), key: companyKey(slovak, companyC) };
+    const slices = [czechSlice, companySlice(companyA, 'slice-a'), other];
+    expect(planCompanies({ basis: { outcome: 'NOT_APPLICABLE' }, enrolled: null, slices })).toStrictEqual({
+      decisions: [{ key: companyKey(czech, companyA), kind: 'RETIRE', sliceId: 'slice-a' }],
+      kind: 'DECIDED',
+    });
+  });
+
+  it('changes no company when the basis or the enrolment cannot be read or is outside its contract', () => {
+    const slices = [companySlice(companyA, 'slice-a')];
+    expect(planCompanies({ basis: { outcome: 'UNAVAILABLE' }, enrolled: null, slices })).toStrictEqual({
+      kind: 'UNRESOLVED',
+      reason: 'BASIS_UNAVAILABLE',
+    });
+    for (const unread of [
+      null,
+      { outcome: 'UNAVAILABLE' } as const,
+      enrolled('not-a-company'),
+      enrolled(companyA.toUpperCase()),
+    ]) {
+      expect(planCompanies({ enrolled: unread, slices })).toStrictEqual({
+        kind: 'UNRESOLVED',
+        reason: 'ENROLMENT_UNAVAILABLE',
+      });
+    }
+  });
+
+  it('refuses a B2B basis of another seller, Market or tuple', () => {
+    expect(planCompanies({ basis: b2bBasis(basisKey('b'), { sellingLegalEntityId: anotherSeller }) })).toStrictEqual({
+      kind: 'REFUSED',
+      reason: 'ANOTHER_SELLER',
+    });
+    expect(planCompanies({ basis: b2bBasis(basisKey('b'), { marketId: 'cz-b2b' }) })).toStrictEqual({
+      kind: 'REFUSED',
+      reason: 'AMBIGUOUS_MARKET',
+    });
+    expect(planCompanies({ basis: b2bBasis(basisKey('b'), { languageTag: 'cs' }) })).toStrictEqual({
+      kind: 'REFUSED',
+      reason: 'ANOTHER_TUPLE',
+    });
+  });
+
+  it('never lets the Guest planner touch a company slice of the same tuple', () => {
+    expect(plan(notApplicable, [czechSlice, companySlice(companyA, 'slice-a')])).toStrictEqual([
+      { key: keyOf(czech), kind: 'RETIRE', sliceId: 'slice-cz' },
     ]);
   });
 });

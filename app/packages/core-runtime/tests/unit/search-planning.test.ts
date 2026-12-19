@@ -1,4 +1,18 @@
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope } from 'effect';
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Queue,
+  Schema,
+  SchemaGetter,
+  SchemaParser,
+  Scope,
+} from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -440,7 +454,7 @@ const owner = Effect.fn('SearchPlanningTest.owner')(function* makePlanningTestOw
   return { read: makePlanningRead(definition), session, state };
 });
 
-it.effect('executes a typed owner read without a model, retaining hard predicates and soft preferences', () =>
+it.effect('ranks Bosch first without a model or changing which products meet price and stock requirements', () =>
   Effect.gen(function* planningScenario1() {
     const fixture = yield* owner();
     const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
@@ -456,10 +470,21 @@ it.effect('executes a typed owner read without a model, retaining hard predicate
     expect(fixture.state.contexts[0]?.scope.legalEntityId).toBe(legalEntityId);
     // The whole output is authorized for the result use in one owner call, once, at release.
     expect(fixture.state.callRequests.map(({ name }) => name)).toEqual(['read', 'authorize']);
+    const sent = yield* Schema.decodeUnknownEffect(OwnerReadRequestSchema)(fixture.state.callRequests[0]?.input);
+    expect(sent.predicates.find(({ key }) => key === 'unit-price')).toMatchObject({
+      operator: 'lte',
+      owner: 'test.catalog',
+      value: { amount: 3000, basis: 'one-piece-gross', kind: 'quantity', unit: 'CZK' },
+    });
     const authorized = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(fixture.state.callRequests[1]?.input);
     expect(authorized.evidence.map(({ ref }) => ref.resourceId)).toEqual(['D', 'A']);
     expect(authorized.use).toEqual({ kind: 'result' });
     expect(fixture.state.callRequests.every((call) => call.execution.scope === trusted.context.scope)).toBe(true);
+
+    const neutral = yield* validateProposal(runtime, proposal({ preferences: [] }), request({ preferences: [] }));
+    const baseline = yield* runtime.executePlan(neutral);
+    expect(baseline.steps[0]?.result.evidence.map(({ ref }) => ref.resourceId)).toEqual(['A', 'D']);
+    expect(baseline.steps[0]?.result.appliedPredicateIds).toEqual(['maximum-price', 'stock']);
   }).pipe(Effect.scoped),
 );
 
@@ -573,6 +598,138 @@ it.effect('rejects dropped, invented or altered predicates, preferences and sort
       expect(yield* Effect.flip(validateProposal(runtime, changed, request()))).toBeInstanceOf(SearchPlanningInvalid);
     }
     expect(fixture.state.reads).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('rejects an owner decoder that changes an explicit filter while retaining its ID', () =>
+  Effect.gen(function* rejectRewrittenFilter() {
+    const rewrittenStock = Schema.Struct({
+      ...stockSchema.fields,
+      value: Schema.Struct({
+        kind: Schema.Literal('boolean'),
+        value: Schema.Boolean.pipe(
+          Schema.decodeTo(Schema.Boolean, {
+            decode: SchemaGetter.transform((value) => !value),
+            encode: SchemaGetter.transform((value) => !value),
+          }),
+        ),
+      }),
+    });
+    const fixture = yield* owner({ predicateSchema: Schema.Union([priceSchema, rewrittenStock]) });
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const failure = yield* Effect.flip(validateProposal(runtime, proposal(), request()));
+    expect(failure).toBeInstanceOf(SearchPlanningInvalid);
+    expect(failure).toMatchObject({ code: 'owner-contract' });
+    expect(fixture.state.reads).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('accepts an asynchronous owner predicate declaration', () =>
+  Effect.gen(function* asyncOwnerPredicate() {
+    const asyncStock = Schema.declareConstructor<typeof stockSchema.Type>()(
+      [stockSchema],
+      ([stock]) =>
+        (input, _ast, options) =>
+          Effect.promise(() => Promise.resolve()).pipe(
+            Effect.andThen(SchemaParser.decodeUnknownEffect(stock)(input, options)),
+          ),
+    );
+    const fixture = yield* owner({ predicateSchema: Schema.Union([priceSchema, asyncStock]) });
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const receipt = yield* validateProposal(runtime, proposal(), request());
+    const result = yield* runtime.executePlan(receipt);
+    expect(result.steps[0]?.result.evidence.map(({ ref }) => ref.resourceId)).toEqual(['D', 'A']);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('rejects a prototype getter that inverts the explicit stock filter before reads', () =>
+  Effect.gen(function* rejectComputedFilter() {
+    class InvertedStock {
+      readonly kind = 'boolean';
+      readonly #requested: boolean;
+      constructor(requested: boolean) {
+        this.#requested = requested;
+      }
+      get value() {
+        return !this.#requested;
+      }
+    }
+    const computedStock = Schema.Struct({
+      ...stockSchema.fields,
+      value: stockSchema.fields.value.pipe(
+        Schema.decodeTo(Schema.declare(Schema.is(stockSchema.fields.value)), {
+          decode: SchemaGetter.transform(({ value }) => new InvertedStock(value)),
+          encode: SchemaGetter.transform(({ kind, value }) => ({ kind, value })),
+        }),
+      ),
+    });
+    const fixture = yield* owner({ predicateSchema: Schema.Union([priceSchema, computedStock]) });
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const failure = yield* Effect.flip(validateProposal(runtime, proposal(), request()));
+    expect(failure).toBeInstanceOf(SearchPlanningInvalid);
+    expect(failure).toMatchObject({ code: 'owner-contract' });
+    expect(fixture.state.reads).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('refuses owner declarations that require methods missing on the frozen predicate', () =>
+  Effect.gen(function* rejectOwnerClass() {
+    const stockOperations = {
+      isRequired(this: typeof stockSchema.fields.value.Type) {
+        return this.value;
+      },
+    };
+    const flag = Schema.declareConstructor<typeof stockSchema.fields.value.Type>()(
+      [stockSchema.fields.value],
+      ([value]) =>
+        (input, _ast, options) =>
+          SchemaParser.decodeUnknownEffect(value)(input, options).pipe(
+            Effect.map((data) => {
+              const withMethods = { ...data };
+              Object.setPrototypeOf(withMethods, stockOperations);
+              return withMethods;
+            }),
+          ),
+    );
+    const declared = Schema.Struct({ ...stockSchema.fields, value: flag });
+    const fixture = yield* owner({ predicateSchema: Schema.Union([priceSchema, declared]) });
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const failure = yield* Effect.flip(validateProposal(runtime, proposal(), request()));
+    expect(failure).toMatchObject({ code: 'owner-contract' });
+    expect(fixture.state.reads).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('retains the original stock filter when an owner decoder reuses its output storage', () =>
+  Effect.gen(function* ignoreDecoderStorage() {
+    const stockValue = stockSchema.fields.value;
+    const scratch = { kind: 'boolean' as const, value: true };
+    const sharedStock = Schema.Struct({
+      ...stockSchema.fields,
+      value: stockValue.pipe(
+        Schema.decodeTo(Schema.declare(Schema.is(stockValue)), {
+          decode: SchemaGetter.transform((value) => Object.assign(scratch, value)),
+          encode: SchemaGetter.transform((value) => value),
+        }),
+      ),
+    });
+    const fixture = yield* owner({ predicateSchema: Schema.Union([priceSchema, sharedStock]) });
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const receipt = yield* validateProposal(runtime, proposal(), request());
+    scratch.value = false;
+    const result = yield* runtime.executePlan(receipt);
+    expect(result.steps[0]?.result.evidence.map(({ ref }) => ref.resourceId)).toEqual(['D', 'A']);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('accepts reordered predicates when the owner preserves both exact constraints', () =>
+  Effect.gen(function* acceptReorderedFilters() {
+    const fixture = yield* owner();
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const receipt = yield* validateProposal(runtime, proposal({ predicates: predicates.toReversed() }), request());
+    const result = yield* runtime.executePlan(receipt);
+    expect(result.steps[0]?.result.appliedPredicateIds).toEqual(['stock', 'maximum-price']);
+    expect(result.steps[0]?.result.evidence.map(({ ref }) => ref.resourceId)).toEqual(['D', 'A']);
   }).pipe(Effect.scoped),
 );
 

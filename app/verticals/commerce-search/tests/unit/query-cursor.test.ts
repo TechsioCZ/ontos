@@ -1,14 +1,21 @@
+import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CoreSearchStructuredCursorSchema, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { DateTime, Effect, Redacted, Result, Schema } from 'effect';
+import { ConfigProvider, Context, DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it, rs } from 'effect-rstest';
 
 import {
+  CommerceSearchCapabilities,
+  CommerceSearchCapabilitiesLive,
+  commerceSearchRequestContext,
+} from '../../src/capabilities/registry.ts';
+import {
   CURSOR_KEY_DERIVATION_INFO,
   CursorKeyring,
   CursorKeyringUnavailable,
   cursorKeyringLayer,
+  moduleCursorKeyring,
 } from '../../src/query/cursor-keyring.ts';
 import {
   CursorBindingSchema,
@@ -16,6 +23,7 @@ import {
   CursorSealUnavailable,
   MAX_DISCOVERY_CURSOR_AGE_MS,
   RestartRequired,
+  authenticateDiscoveryCursor,
   openDiscoveryCursor,
   sealDiscoveryCursor,
 } from '../../src/query/cursor.ts';
@@ -97,6 +105,19 @@ it.effect('round trips the Core keyset with canonical object ordering and a fres
     expect(reorderedFilters.map(Object.keys).join(',') === filters.map(Object.keys).join(',')).toBe(false);
     const opened = yield* openDiscoveryCursor({ binding: sameMeaning, token: first });
     expect(coreSearchStableJson(opened) === coreSearchStableJson(cursor)).toBe(true);
+  }).pipe(Effect.provide(keyring)),
+);
+
+it.effect('requires the authenticated compiled plan and rechecks expiry after filter lookup', () =>
+  Effect.gen(function* compiledPlan() {
+    const requestDigest = 'b'.repeat(64);
+    const token = yield* sealDiscoveryCursor({ binding, cursor: cursorInput, requestDigest });
+    yield* expectRestart(token);
+    const open = yield* authenticateDiscoveryCursor({ binding, token });
+    yield* expectTagOnlyFailure(open(cursorInput.fingerprint), Schema.is(RestartRequired));
+    expect(yield* open(requestDigest)).toEqual(cursorInput);
+    yield* TestClock.adjust(MAX_DISCOVERY_CURSOR_AGE_MS);
+    yield* expectTagOnlyFailure(open(requestDigest), Schema.is(RestartRequired));
   }).pipe(Effect.provide(keyring)),
 );
 
@@ -266,6 +287,76 @@ it.effect('caps expiry at the owner horizon and refuses to seal an already expir
       Schema.is(CursorSealUnavailable),
     );
   }).pipe(Effect.provide(keyring)),
+);
+
+it.effect('concurrent first pages share one prepared keyring only within the host scope', () =>
+  Effect.gen(function* hostScopes() {
+    const host = Effect.all([moduleCursorKeyring, moduleCursorKeyring], { concurrency: 2 }).pipe(
+      Effect.provide(GatewaySearchCursorKeysLive),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ ONTOS_GATEWAY_MODULE_API_KEY: 'synthetic-host-scope' }),
+      ),
+    );
+    const [first, concurrent] = yield* host;
+    const keys = yield* Effect.fromOption(first);
+    expect(yield* Effect.fromOption(concurrent)).toBe(keys);
+    const [other] = yield* host;
+    expect(yield* Effect.fromOption(other)).not.toBe(keys);
+  }),
+);
+
+it.effect('uses one gateway snapshot per request through late delivery, continuation, rotation and removal', () =>
+  Effect.gen(function* hostedRotation() {
+    const empty = ConfigProvider.fromUnknown({});
+    let source = empty;
+    let reads = 0;
+    const provider = ConfigProvider.make((path) => {
+      reads += 1;
+      return source.load(path);
+    });
+    const request = commerceSearchRequestContext.pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
+    const snapshot = Effect.fnUntraced(function* snapshot(installed: boolean) {
+      const before = reads;
+      const context = yield* request;
+      const states = yield* Context.get(context, CommerceSearchCapabilities).read;
+      expect(states['cursor.keyring'].kind).toBe(installed ? 'installed' : 'not_installed');
+      const keys = Context.getOption(context, CursorKeyring);
+      expect(Option.isSome(keys)).toBe(installed);
+      expect(reads - before).toBe(1);
+      return keys;
+    });
+    const installed = snapshot(true).pipe(Effect.flatMap((keys) => Effect.fromOption(keys)));
+    yield* snapshot(false);
+    source = ConfigProvider.fromUnknown({ ONTOS_GATEWAY_MODULE_API_KEY: 'synthetic-host-first' });
+    const first = yield* installed;
+    expect(Redacted.value(first.active.binding).extractable).toBe(false);
+    expect(Redacted.value(first.active.encryption).extractable).toBe(false);
+    const token = yield* seal().pipe(Effect.provideService(CursorKeyring, first));
+    const second = yield* installed;
+    expect(second).toBe(first);
+    const opened = yield* openDiscoveryCursor({ binding, token }).pipe(Effect.provideService(CursorKeyring, second));
+    expect(opened).toEqual(cursorInput);
+    source = ConfigProvider.fromUnknown({ ONTOS_GATEWAY_MODULE_API_KEY: 'synthetic-host-rotated' });
+    const replacement = yield* installed;
+    expect(replacement).not.toBe(first);
+    yield* expectRestart(token).pipe(Effect.provideService(CursorKeyring, replacement));
+    const next = yield* seal().pipe(Effect.provideService(CursorKeyring, replacement));
+    yield* expectRestart(next).pipe(Effect.provideService(CursorKeyring, first));
+    yield* openDiscoveryCursor({ binding, token: next }).pipe(Effect.provideService(CursorKeyring, yield* installed));
+    source = ConfigProvider.make(() =>
+      Effect.fail(new ConfigProvider.SourceError({ message: 'synthetic-private-detail' })),
+    );
+    yield* expectTagOnlyFailure(request, Schema.is(CursorKeyringUnavailable));
+    const renewed = ConfigProvider.fromUnknown({ ONTOS_GATEWAY_MODULE_API_KEY: 'synthetic-host-rotated' });
+    source = renewed;
+    const restored = yield* installed;
+    expect(restored).not.toBe(replacement);
+    source = empty;
+    yield* snapshot(false);
+    source = renewed;
+    expect(yield* installed).not.toBe(restored);
+  }).pipe(Effect.provide([CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive])),
 );
 
 it.effect('requires a restart on rotation even when the previous credential is configured', () =>

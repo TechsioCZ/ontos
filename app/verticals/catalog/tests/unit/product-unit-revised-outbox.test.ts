@@ -1,4 +1,5 @@
 import type { ActionHandlerContext } from '@app/core-runtime';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Schema } from 'effect';
@@ -88,7 +89,7 @@ describe('Product Unit committed revision event', () => {
         payloadJson: { revision: 3, tenantId, unit },
         topic: 'commerce.catalog.product-unit-revised.v1',
       });
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it.effect('emits no committed fact for a rejected or inconsistent revision', () =>
@@ -104,7 +105,7 @@ describe('Product Unit committed revision event', () => {
       yield* handleReviseProductUnit(payload, inconsistent.context).pipe(Effect.flip);
       expect(inconsistent.events).toHaveLength(0);
       expect(inconsistent.outbox).toHaveLength(0);
-    }),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );
 
   it('rejects a payload for the wrong Tenant or an invalid revision', () => {

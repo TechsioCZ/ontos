@@ -441,6 +441,8 @@ it.effect(
       const migrator = readFileSync(MIGRATOR_SCRIPT, 'utf-8');
       expect(migrator).not.toContain("--application-live'])");
       expect(migrator).toContain("'scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded']");
+      expect(migrator).toContain("runAppScript('scripts/release-staff-search.mts')");
+      expect(migrator).not.toContain('release-full-access.mts');
       // A passing check also covers a kept release and a still-approved predecessor, so it promises neither.
       expect(migrator).not.toContain('no publication step is owed');
       expect(migrator).toContain('passed for the approved Composition revision named above');

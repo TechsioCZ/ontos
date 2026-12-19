@@ -1,0 +1,178 @@
+import { Duration, Effect, Option, Redacted } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { HttpClient } from 'effect/http';
+import { expect, it } from 'effect-rstest';
+
+import {
+  businessQuestion,
+  judgeExactListing,
+  judgeFinds,
+  judgeHidden,
+  judgeLikeUnknown,
+  judgeRefused,
+  runBusinessProof,
+} from './business.mts';
+import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts';
+import { BUSINESS_CUSTOMERS_NEED } from './customers.mts';
+import type { Exchange, JsonValue } from './http.mts';
+import { ProofRecorder, ProofRecorderLive } from './report.mts';
+
+/*
+ * The business-buyer check's judgements on fixture answers of the storefront contract: what a company's buyer, another
+ * company and a Guest are each allowed to learn of company A's private Product.
+ */
+
+const tenantId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
+const account = (key: ProofAccountKey): ProofAccount => ({
+  email: `${key}@example.invalid`,
+  expectedState: 'authenticated',
+  key,
+  password: Redacted.make('unused'),
+  principalId: key,
+  tenantId,
+});
+const config: DevProofConfig = {
+  accounts: {
+    finance: account('finance'),
+    norole: account('norole'),
+    otherTenant: account('otherTenant'),
+    owner: account('owner'),
+    sales: account('sales'),
+    warehouse: account('warehouse'),
+  },
+  demoTenant: { legalEntityId: 'unused', tenantId },
+  otherTenant: { legalEntityId: 'unused', tenantId: '2324e814-2274-41bc-92bf-10803cb30c8a' },
+  shellOrigin: 'https://shell.invalid',
+  storefrontApi: 'https://storefront.invalid',
+  storefrontClient: Option.none(),
+};
+const shared = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
+const hidden = 'd1e24f34-fd68-45fa-b21e-d54eedbfe5ea';
+const hiddenWord = 'alfazkghijvb';
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const item = (productId: string, name = 'Šroubovák nerezový alfazkghijua') => ({
+  link: unavailableLink,
+  matches: [],
+  name,
+  productId,
+});
+const answer = (status: number, json: JsonValue): Exchange => ({ body: JSON.stringify(json), elapsedMs: 1, status });
+const listing = (ids: readonly string[], extra: Readonly<Record<string, JsonValue>> = {}) =>
+  answer(200, { items: ids.map((id) => item(id)), sort: 'RELEVANCE', state: 'results', total: ids.length, ...extra });
+const suggestions = (ids: readonly string[]) =>
+  answer(200, {
+    groups: ids.length === 0 ? [] : [{ group: 'PRODUCTS', items: ids.map((id) => item(id)) }],
+    state: 'suggestions',
+  });
+const refused = (code: string, correlationId: string, status = 403) =>
+  answer(status, { code, correlationId, status, title: code.toLowerCase().replaceAll('_', ' ') });
+const categoryFacet = (count: number) => ({
+  facets: {
+    items: [
+      {
+        key: { kind: 'category' },
+        kind: 'values',
+        values: [{ count, value: { categoryId: 'e29a7891-69c0-47e3-a14a-fab9c5e1b4e1', kind: 'category' } }],
+      },
+    ],
+    state: 'ready',
+  },
+});
+
+it('finds the private Product only when the route names it', () => {
+  expect(judgeFinds('listing', listing([shared, hidden]), hidden).verdict).toBe('PASS');
+  expect(judgeFinds('suggestions', suggestions([hidden]), hidden).verdict).toBe('PASS');
+  expect(judgeFinds('listing', listing([shared]), hidden).verdict).toBe('FAIL');
+  expect(judgeFinds('listing', refused('SEARCH_UNAVAILABLE', 'x', 503), hidden).verdict).toBe('FAIL');
+});
+
+it('passes a hidden Product only when no answer names it and a listing is complete without a facet count above it', () => {
+  const values = [hidden, hiddenWord];
+  expect(judgeHidden('listing', listing([]), values, false).verdict).toBe('PASS');
+  expect(judgeHidden('suggestions', suggestions([]), values, false).verdict).toBe('PASS');
+  // Named by its ID, by its word, or counted by a facet: B would learn it exists.
+  expect(judgeHidden('listing', listing([hidden]), values, false).verdict).toBe('FAIL');
+  const byWord = answer(200, {
+    items: [item(shared, `Šroubovák ${hiddenWord}`)],
+    sort: 'RELEVANCE',
+    state: 'results',
+    total: 1,
+  });
+  expect(judgeHidden('listing', byWord, values, false).verdict).toBe('FAIL');
+  expect(judgeHidden('listing', listing([], categoryFacet(1)), values, false).verdict).toBe('FAIL');
+  // An incomplete listing cannot prove absence.
+  expect(judgeHidden('listing', listing([], { total: 3 }), values, false).verdict).toBe('FAIL');
+  // Only a Guest may be refused the Channel instead; a company's buyer may not.
+  const channel = refused('STOREFRONT_CHANNEL_FORBIDDEN', 'x');
+  expect(judgeHidden('listing', channel, values, true).verdict).toBe('PASS');
+  expect(judgeHidden('listing', channel, values, false).verdict).toBe('FAIL');
+  // Internal metadata disclosed beside an otherwise clean answer is a leak too.
+  expect(judgeHidden('listing', listing([], { meta: { partial: true } }), values, false).verdict).toBe('FAIL');
+});
+
+it('lists exactly the expected Products, completely', () => {
+  expect(judgeExactListing(listing([shared]), [shared]).verdict).toBe('PASS');
+  expect(judgeExactListing(listing([shared, hidden]), [shared]).verdict).toBe('FAIL');
+  expect(judgeExactListing(listing([shared], { nextCursor: 'more', total: 2 }), [shared]).verdict).toBe('FAIL');
+  expect(judgeExactListing(listing([shared], categoryFacet(2)), [shared]).verdict).toBe('FAIL');
+});
+
+it('accepts only PROFILE_ACCESS_DENIED after a revocation, never a Guest answer', () => {
+  const denied = refused('PROFILE_ACCESS_DENIED', 'a');
+  expect(judgeRefused([denied, denied], [hidden]).verdict).toBe('PASS');
+  expect(judgeRefused([denied, listing([shared])], [hidden]).verdict).toBe('FAIL');
+  expect(judgeRefused([refused('CUSTOMER_SESSION_INVALID', 'a', 401)], [hidden]).verdict).toBe('FAIL');
+  // A refusal carrying internal metadata or a hidden value is no clean refusal.
+  expect(judgeRefused([answer(403, { code: 'PROFILE_ACCESS_DENIED', partial: true })], [hidden]).verdict).toBe('FAIL');
+  expect(judgeRefused([answer(403, { code: 'PROFILE_ACCESS_DENIED', detail: hidden })], [hidden]).verdict).toBe('FAIL');
+});
+
+it('refuses another company exactly like an unknown one, apart from the correlation', () => {
+  const other = [refused('PROFILE_ACCESS_DENIED', 'one'), refused('PROFILE_ACCESS_DENIED', 'two')];
+  const unknown = [refused('PROFILE_ACCESS_DENIED', 'three'), refused('PROFILE_ACCESS_DENIED', 'four')];
+  expect(judgeLikeUnknown(other, unknown, [hidden]).verdict).toBe('PASS');
+  const distinguishable = [refused('PROFILE_ACCESS_DENIED', 'three'), refused('ACTION_PERMISSION_DENIED', 'four')];
+  expect(judgeLikeUnknown(other, distinguishable, [hidden]).verdict).toBe('FAIL');
+  const detailed = [
+    answer(403, { code: 'PROFILE_ACCESS_DENIED', correlationId: 'one', detail: 'company exists' }),
+    refused('PROFILE_ACCESS_DENIED', 'two'),
+  ];
+  expect(judgeLikeUnknown(detailed, unknown, [hidden]).verdict).toBe('FAIL');
+});
+
+it('asks a company question with the company and its Market, a Guest question without, suggestions by prefix', () => {
+  const company = { counterpartyId: 'f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b', marketId: 'market' };
+  expect(businessQuestion('listing', hiddenWord, 'cs-CZ', company)).toEqual({
+    b2b: company,
+    facets: true,
+    limit: 24,
+    locale: 'cs-CZ',
+    query: hiddenWord,
+  });
+  expect(businessQuestion('full', hiddenWord, 'cs-CZ')).toEqual({ limit: 24, locale: 'cs-CZ', query: hiddenWord });
+  expect(businessQuestion('suggestions', hiddenWord, 'cs-CZ')).toEqual({
+    locale: 'cs-CZ',
+    query: hiddenWord.slice(0, -1),
+  });
+});
+
+it.effect('reports MISSING with what DEV lacks when no business buyers are provisioned, sending nothing', () =>
+  Effect.gen(function* missing() {
+    yield* runBusinessProof({
+      actor: Option.none(),
+      config,
+      customers: Option.none(),
+      timeout: Duration.seconds(1),
+      token: 'zkghij',
+    }).pipe(
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((_request, url) => Effect.die(`Unexpected request to ${url.href}`)),
+      ),
+      Effect.provide(SecureRandom.layerWebCrypto),
+    );
+    const recorder = yield* ProofRecorder;
+    expect(yield* recorder.checks).toMatchObject([{ step: 'business: company search', verdict: 'MISSING' }]);
+    expect(yield* recorder.needsOnDev).toEqual([BUSINESS_CUSTOMERS_NEED]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);

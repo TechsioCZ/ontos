@@ -21,6 +21,7 @@ import type { ActorContextInput } from '../decision/authority.ts';
 import type { AccessDecision, AccessDecisionRequest, DecisionCapabilityPolicy } from '../decision/contract.ts';
 import {
   DecisionCheck,
+  checkAsOf,
   decideAccess,
   decideAccessMany,
   resolveListAccess,
@@ -1249,12 +1250,13 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
       if (Option.isNone(candidates)) {
         return yield* accessDecisionUnavailable('The companies of this tenant could not be read');
       }
-      if (candidates.value.length === 0 || actorResolution.workload === true) {
-        return candidates.value;
+      const { legalEntityIds } = candidates.value;
+      if (legalEntityIds.length === 0 || actorResolution.workload === true) {
+        return legalEntityIds;
       }
       const answers = yield* Effect.option(
-        ports.check.checkBulk(
-          candidates.value.map((legalEntityId) => ({
+        checkAsOf(ports.check, candidates.value.projectionToken).checkBulk(
+          legalEntityIds.map((legalEntityId) => ({
             permission: SELECT_PERMISSION,
             resource: {
               id: legalEntityObjectId(input.scope.tenantId, legalEntityId),
@@ -1264,11 +1266,11 @@ export const makeAccessDecisionService = (ports: AccessDecisionPorts): AccessDec
           })),
         ),
       );
-      if (Option.isNone(answers) || answers.value.length !== candidates.value.length) {
+      if (Option.isNone(answers) || answers.value.length !== legalEntityIds.length) {
         return yield* accessDecisionUnavailable('The authorization engine did not answer for every company');
       }
       const selectable: LegalEntityId[] = [];
-      for (const [index, candidate] of candidates.value.entries()) {
+      for (const [index, candidate] of legalEntityIds.entries()) {
         const answer = answers.value[index];
         if (answer === undefined || answer.permissionship === 'error') {
           return yield* accessDecisionUnavailable('The authorization engine could not answer for a company');

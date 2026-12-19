@@ -125,7 +125,7 @@ const logWriter = (fail = false) => {
 };
 
 const legalEntityCandidates = (ids: readonly LegalEntityId[]): AccessLegalEntityCandidates => ({
-  listCandidateIds: () => Effect.succeed(ids),
+  listCandidateIds: () => Effect.succeed({ legalEntityIds: ids }),
 });
 
 /** The one workload key the gate suites register; a binding for it is the only way in (O73). */

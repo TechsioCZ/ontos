@@ -257,11 +257,13 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
       const services = yield* Effect.context<
         Effect.Services<ReturnType<typeof resolvePurchasePricingContextObservation>> | SecureRandom.SecureRandom
       >();
-      // The Pricing issuer is the only module that completes a basis; it acts for the basis buyer (DESIGN D6).
+      // The basis buyer completes its own basis in its proposal flow, with no module acting for it (D6 as amended by
+      // the orchestrator ruling of 13 Dec 2026, "Order chain triggers"). `load` admits only the basis buyer, and the
+      // completion still verifies the Quotation and its issuance with Pricing before anything is written.
       const issuerAdmission =
-        readVerifiedGatewayActor(scope)?.appId === 'pricing' && scope.impersonatedByPrincipalId === undefined
+        readVerifiedGatewayActor(scope) === undefined && scope.impersonatedByPrincipalId === undefined
           ? Effect.void
-          : Effect.fail(rejection('PERMISSION_DENIED', 'The Pricing issuer must act for the basis buyer'));
+          : Effect.fail(rejection('PERMISSION_DENIED', 'The basis buyer completes its own basis'));
       const credential = Effect.fn('PurchaseProposalBasis.credential')(
         (audience: 'commerce-cart' | 'catalog' | 'pricing') =>
           Effect.gen(function* ownerCredential() {

@@ -26,10 +26,21 @@ export class DiscoveryReadStores extends Context.Service<
 >()('@app/commerce-search/query/lane-store/DiscoveryReadStores') {}
 
 /*
- * A storefront read calls Core's search stores from inside its Search read transaction, so each lane page and
- * generation read leaves that transaction (Core's stores own their transactions); the pipeline then checks the
- * page's basis against the lane it bound.
+ * Core owns its read transactions. Carry all arguments, including any population constraint, out of Search's
+ * transaction for both the facet vocabulary and the matching page.
  */
+export const laneReadsOutsideTransaction = (
+  built: Context.Context<CoreSearchStructuredStore>,
+  outside: Effect.Success<typeof coreSearchReadOutsideTransaction>,
+): CoreSearchStructuredStoreService => {
+  const store = Context.get(built, CoreSearchStructuredStore);
+  return {
+    ...store,
+    queryPage: (...args) => outside(store.queryPage(...args)),
+    readFacetDictionary: (...args) => outside(store.readFacetDictionary(...args)),
+  };
+};
+
 export const DiscoveryReadStoresLive = Layer.effect(
   DiscoveryReadStores,
   Effect.gen(function* makeDiscoveryReadStores() {
@@ -38,14 +49,7 @@ export const DiscoveryReadStoresLive = Layer.effect(
     return {
       forLane: (structured) =>
         Effect.scoped(Layer.build(makeCoreSearchStructuredStoreLive([discoveryReadRegistration(structured)]))).pipe(
-          Effect.map((built) => {
-            const store = Context.get(built, CoreSearchStructuredStore);
-            const leaving: CoreSearchStructuredStoreService = {
-              ...store,
-              queryPage: (input, scope) => outside(store.queryPage(input, scope)),
-            };
-            return leaving;
-          }),
+          Effect.map((built) => laneReadsOutsideTransaction(built, outside)),
           Effect.provideContext(services),
         ),
     };

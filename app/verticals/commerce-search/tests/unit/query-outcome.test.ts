@@ -4,6 +4,11 @@ import { describe, expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 
 import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
+import {
+  StorefrontFullSearchResponseSchema,
+  StorefrontListingResponseSchema,
+  StorefrontSuggestionsResponseSchema,
+} from '@app/commerce-search-contracts/domain/storefront-search';
 import { QueryUnavailable, RestartRequired, mapDiscoveryOutcome } from '../../src/query/outcome.ts';
 import {
   DiscoveryIntentSchema,
@@ -32,9 +37,11 @@ const hitFixture = {
 };
 const request = { languageTag: 'cs-CZ', query: 'vrták' };
 const disabled = { setting: 'TENANT', state: 'disabled' };
+const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'];
 const fullZero = {
   categories: { hits: [], state: 'ready' },
   content: { hits: [], state: 'ready' },
+  groupOrder,
   kind: 'full_search',
   products: { hits: [] },
 };
@@ -128,6 +135,7 @@ describe('operation-specific strict intent decoding', () => {
           ).toEqual({
             categories: fullZero.categories,
             content: fullZero.content,
+            groupOrder,
             products: { hits: index === 0 ? [] : [hit], state: 'ready' },
             state: 'results',
           });
@@ -209,9 +217,21 @@ describe('public outcome mapping', () => {
       expect(response).toEqual({
         categories: { state: 'disabled' },
         content: { state: 'disabled' },
+        groupOrder,
         products: { hits: [hit], state: 'ready' },
         state: 'results',
       });
+      // Disabled groups keep their configured place: the order states configuration, never contents.
+      const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'];
+      expect(
+        yield* mapDiscoveryOutcome(intent, {
+          ...fullZero,
+          categories: disabled,
+          content: disabled,
+          groupOrder: reordered,
+          products: { hits: [hit] },
+        }),
+      ).toEqual({ ...response, groupOrder: reordered });
       expect(yield* mapDiscoveryOutcome(suggestionIntent, { kind: 'disabled', setting: 'STOREFRONT' })).toEqual({
         state: 'disabled',
       });
@@ -246,11 +266,15 @@ describe('public outcome mapping', () => {
   it.effect('an enabled group missing its capability fails the operation, never disabled or []', () =>
     Effect.gen(function* scenario() {
       const intent = yield* decodeFullSearch(request);
+      const { groupOrder: _order, ...unordered } = fullZero;
       const cases = [
         { ...fullZero, categories: { state: 'unavailable' } },
         { ...fullZero, content: { state: 'unavailable' } },
         { ...fullZero, products: { state: 'unavailable' } },
         { ...fullZero, categories: { state: 'disabled' } },
+        unordered,
+        { ...fullZero, groupOrder: ['PRODUCTS', 'CATEGORIES'] },
+        { ...fullZero, groupOrder: ['PRODUCTS', 'PRODUCTS', 'CONTENT'] },
         { kind: 'disabled' },
       ];
       yield* Effect.forEach(cases, (outcome) => expectUnavailable(intent, outcome), { concurrency: 'unbounded' });
@@ -386,6 +410,75 @@ describe('public outcome mapping', () => {
       const unavailable = { state: 'unavailable' };
       const response = yield* mapDiscoveryOutcome(include, { ...page, facets: unavailable, kind: 'listing' });
       expect(response).toEqual({ ...page, facets: unavailable, state: 'results' });
+    }),
+  );
+
+  it.effect('each operation answers only members its published response admits under a strict decode', () =>
+    Effect.gen(function* scenario() {
+      // The mapping is the only gate between internal outcomes and the wire: it must drop every internal member (the
+      // outcome `kind`, a disabled group's `setting`, a suppression's `limit`, an unready result) itself.
+      const strict = { onExcessProperty: 'error' } as const;
+      const hit = yield* Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS)(hitFixture);
+      const categoryHit = { identity: { categoryRef: category, kind: 'category' }, title: 'Vrtáky' };
+      const products = { hits: [hit], next: cursor, total: { kind: 'exact', value: 2 } };
+      const full = yield* decodeFullSearch(request);
+      const fullAnswers = yield* Effect.all([
+        mapDiscoveryOutcome(full, { ...fullZero, categories: disabled, content: disabled, products }),
+        mapDiscoveryOutcome(full, {
+          ...fullZero,
+          categories: { hits: [categoryHit], state: 'ready' },
+          content: { setting: 'STOREFRONT', state: 'disabled' },
+          products,
+        }),
+        mapDiscoveryOutcome(yield* decodeFullSearch({ ...request, cursor }), { kind: 'restart_required' }),
+        mapDiscoveryOutcome(yield* decodeFullSearch({ ...request, query: ' ' }), { kind: 'empty_query' }),
+      ]);
+      const listingOutcome = { appliedSort: 'TITLE_ASC', kind: 'listing', products };
+      const listingAnswers = yield* Effect.all([
+        mapDiscoveryOutcome(yield* decodeListing({ ...request, facets: 'include' }), { ...listingOutcome, facets }),
+        mapDiscoveryOutcome(yield* decodeListing(request), listingOutcome),
+        mapDiscoveryOutcome(yield* decodeListing({ ...request, cursor }), new RestartRequired({})),
+      ]);
+      const suggestionIntent = yield* decodeSuggestions(request);
+      const suggestionAnswers = yield* Effect.all([
+        mapDiscoveryOutcome(suggestionIntent, {
+          ...suggestions,
+          groups: [
+            { group: 'CATEGORIES', result: { hits: [categoryHit], state: 'ready' } },
+            { group: 'CONTENT', result: disabled },
+            { group: 'PRODUCTS', result: { limit: 0, state: 'disabled' } },
+          ],
+        }),
+        mapDiscoveryOutcome(suggestionIntent, {
+          ...suggestions,
+          groups: [{ ...readyProducts, result: { hits: [hit], state: 'ready' } }, categoriesOff, contentOff],
+        }),
+        mapDiscoveryOutcome(suggestionIntent, { kind: 'disabled', setting: 'STOREFRONT' }),
+      ]);
+      const fullSearchResponse = Schema.decodeUnknownEffect(StorefrontFullSearchResponseSchema, strict);
+      const listingResponse = Schema.decodeUnknownEffect(StorefrontListingResponseSchema, strict);
+      const suggestionsResponse = Schema.decodeUnknownEffect(StorefrontSuggestionsResponseSchema, strict);
+      const concurrency = { concurrency: 'unbounded' } as const;
+      expect(yield* Effect.forEach(fullAnswers, (answer) => fullSearchResponse(answer), concurrency)).toEqual(
+        fullAnswers,
+      );
+      expect(yield* Effect.forEach(listingAnswers, (answer) => listingResponse(answer), concurrency)).toEqual(
+        listingAnswers,
+      );
+      expect(yield* Effect.forEach(suggestionAnswers, (answer) => suggestionsResponse(answer), concurrency)).toEqual(
+        suggestionAnswers,
+      );
+    }),
+  );
+
+  it.effect('refuses a results answer of another operation', () =>
+    Effect.gen(function* scenario() {
+      const listing = yield* decodeListing({ ...request, facets: 'include' });
+      const full = yield* decodeFullSearch(request);
+      const listingResults = { appliedSort: 'TITLE_ASC', kind: 'listing', products: fullZero.products };
+      // Neither operation answers the other's results, whatever state the answer carries.
+      yield* expectUnavailable(listing, fullZero);
+      yield* expectUnavailable(full, listingResults);
     }),
   );
 

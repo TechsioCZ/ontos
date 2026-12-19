@@ -49,6 +49,20 @@ const isAttributeKey = Schema.is(DiscoveryAttributeFacetKeySchema);
 export const facetKeyOf = (key: DiscoveryFacetKey): string =>
   isAttributeKey(key) ? `${key.kind}.${key.definitionRef.tenantId}.${key.definitionRef.resourceId}` : key.kind;
 
+/**
+ * Each facet's entries in dictionary order, or an empty list for a facet with no entry. The
+ * dictionary is walked once, on the first lookup; the groups live only as long as the lookup.
+ */
+export const groupFacetDictionary = <Entry extends { readonly key: DiscoveryFacetKey }>(
+  dictionary: readonly Entry[],
+): ((facet: string) => readonly Entry[]) => {
+  let groups: Map<string, Entry[]> | undefined;
+  return (facet) => {
+    groups ??= Map.groupBy(dictionary, ({ key }) => facetKeyOf(key));
+    return groups.get(facet) ?? [];
+  };
+};
+
 const ExactUnitSchema = Schema.Struct({
   dimension: Schema.String.check(
     Schema.isMinLength(1),
@@ -58,9 +72,12 @@ const ExactUnitSchema = Schema.Struct({
   ),
   ...CatalogSearchUnitRevisionSchema.fields,
 });
+/** The same quantity in another Unit, as Catalog converted it. Search never converts an amount. */
+const MeasuredEquivalentSchema = Schema.Struct({ amount: FacetDecimalSchema, ...ExactUnitSchema.fields });
 const MeasuredFacetValueSchema = Schema.Struct({
   amount: FacetDecimalSchema,
   ...ExactUnitSchema.fields,
+  equivalents: Schema.optionalKey(Schema.Array(MeasuredEquivalentSchema).check(Schema.isMaxLength(32))),
   kind: Schema.Literal(measurementKind),
 });
 
@@ -76,8 +93,17 @@ export const DiscoveryFacetValueSchema = Schema.Union([
 export type DiscoveryFacetValue = typeof DiscoveryFacetValueSchema.Type;
 type ExactUnit = typeof ExactUnitSchema.Type;
 
-/** Values reaching this encoder have already had their amounts canonicalized by toCoreDecimal. */
-export const facetTermOf = (value: DiscoveryFacetValue): string => coreSearchStableDigest(value);
+/**
+ * Values reaching this encoder have already had their amounts canonicalized by toCoreDecimal. A
+ * measured value is one term in its own unit: its equivalents never make it a second bucket.
+ */
+export const facetTermOf = (value: DiscoveryFacetValue): string => {
+  if (value.kind !== measurementKind) {
+    return coreSearchStableDigest(value);
+  }
+  const { equivalents: _equivalents, ...term } = value;
+  return coreSearchStableDigest(term);
+};
 
 export const facetUnitOf = ({ dimension, revision, unitRef }: ExactUnit): string =>
   coreSearchStableDigest({ dimension, revision, unitRef });
@@ -94,7 +120,7 @@ const valueTenant = (value: DiscoveryFacetValue): string | undefined => {
   }
   return value.kind === 'brand' ? value.brandRef.tenantId : undefined;
 };
-const valuesFitKey = (key: DiscoveryFacetKey, values: readonly DiscoveryFacetValue[]): boolean =>
+export const valuesFitKey = (key: DiscoveryFacetKey, values: readonly DiscoveryFacetValue[]): boolean =>
   values.every((value) =>
     isAttributeKey(key) ? value.kind !== 'category' && value.kind !== 'brand' : value.kind === key.kind,
   );
@@ -160,7 +186,6 @@ const compileFilter = Effect.fn('CommerceSearch.compileFacetFilter')(function* c
 type CompiledFilter = Effect.Success<ReturnType<typeof compileFilter>>;
 const mergeFilters = (filters: readonly CompiledFilter[]): readonly CompiledFilter[] | undefined => {
   const terms = new Map<string, Set<string>>();
-  const rangeFacets = new Set<string>();
   const ranges = new Map<string, Range>();
   for (const filter of filters) {
     if (filter.kind === termsKind) {
@@ -169,15 +194,13 @@ const mergeFilters = (filters: readonly CompiledFilter[]): readonly CompiledFilt
       }
       terms.set(filter.facet, new Set([...(terms.get(filter.facet) ?? []), ...filter.values]));
     } else {
-      const target = `${filter.facet}/${filter.unit}`;
-      if (ranges.has(target)) {
+      if (ranges.has(filter.facet)) {
         return undefined;
       }
-      ranges.set(target, filter);
-      rangeFacets.add(filter.facet);
+      ranges.set(filter.facet, filter);
     }
   }
-  return [...terms.keys()].some((facet) => rangeFacets.has(facet))
+  return [...ranges.keys()].some((facet) => terms.has(facet))
     ? undefined
     : [
         ...ranges.values(),
@@ -186,15 +209,19 @@ const mergeFilters = (filters: readonly CompiledFilter[]): readonly CompiledFilt
 };
 
 /** Empty selections impose no restriction; repeated term selections merge as OR, never AND. */
+/** Built once: a schema made per request is compiled again for every request. */
+const decodeFilterInput = Schema.decodeUnknownEffect(Schema.Array(DiscoveryFilterSchema), FACET_PARSE_OPTIONS);
+const decodeCompiledFilters = Schema.decodeUnknownEffect(
+  Schema.Array(CoreSearchStructuredFilterSchema).check(Schema.isMaxLength(20)),
+  FACET_PARSE_OPTIONS,
+);
+
 export const compileDiscoveryFilters = Effect.fn('CommerceSearch.compileDiscoveryFilters')(
   function* compileDiscoveryFilters(input: UnparsedDiscoveryFilters) {
     if (!Array.isArray(input) || input.length > 22) {
       return yield* invalid();
     }
-    const filters = yield* Schema.decodeUnknownEffect(
-      Schema.Array(DiscoveryFilterSchema),
-      FACET_PARSE_OPTIONS,
-    )(input).pipe(Effect.catchTag('SchemaError', invalid));
+    const filters = yield* decodeFilterInput(input).pipe(Effect.catchTag('SchemaError', invalid));
     const tenants = filters.flatMap((filter) => [
       ...(isAttributeKey(filter.key) ? [filter.key.definitionRef.tenantId] : []),
       ...(filter.kind === termsKind
@@ -209,9 +236,6 @@ export const compileDiscoveryFilters = Effect.fn('CommerceSearch.compileDiscover
     if (merged === undefined) {
       return yield* invalid();
     }
-    return yield* Schema.decodeUnknownEffect(
-      Schema.Array(CoreSearchStructuredFilterSchema).check(Schema.isMaxLength(20)),
-      FACET_PARSE_OPTIONS,
-    )(merged).pipe(Effect.catchTag('SchemaError', invalid));
+    return yield* decodeCompiledFilters(merged).pipe(Effect.catchTag('SchemaError', invalid));
   },
 );

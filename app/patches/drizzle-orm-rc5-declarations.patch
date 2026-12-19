@@ -1396,3 +1396,65 @@ diff --git a/cockroach-core/query-builders/delete.d.cts b/cockroach-core/query-b
    $dynamic(): CockroachDeleteDynamic<this>;
  }
  //#endregion
+diff --git a/entity.cjs b/entity.cjs
+index 43842d5540c7534b17c620d445669846a62ca9fc..1f7da2c1eb77acc47e489a7ba7609ac83cec40dd 100644
+--- a/entity.cjs
++++ b/entity.cjs
+@@ -3,15 +3,20 @@ Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+ //#region src/entity.ts
+ const entityKind = Symbol.for("drizzle:entityKind");
+ const hasOwnEntityKind = Symbol.for("drizzle:hasOwnEntityKind");
++const entityKinds = Symbol.for("drizzle:entityKinds");
++function kindsOf(cls) {
++	if (Object.hasOwn(cls, entityKinds)) return cls[entityKinds];
++	const kinds = new Set();
++	for (let current = cls; current; current = Object.getPrototypeOf(current)) if (entityKind in current) kinds.add(current[entityKind]);
++	Object.defineProperty(cls, entityKinds, { value: kinds });
++	return kinds;
++}
+ function is(value, type) {
+ 	if (!value || typeof value !== "object") return false;
+ 	if (value instanceof type) return true;
+-	let cls = Object.getPrototypeOf(value)?.constructor;
+-	while (cls) {
+-		if (entityKind in cls && cls[entityKind] === type[entityKind]) return true;
+-		cls = Object.getPrototypeOf(cls);
+-	}
+-	return false;
++	const cls = Object.getPrototypeOf(value)?.constructor;
++	if (!cls || !(entityKind in cls)) return false;
++	return kindsOf(cls).has(type[entityKind]);
+ }
+ 
+ //#endregion
+diff --git a/entity.js b/entity.js
+index 43685c6e57c7779ad2bcb7368d7d84b13843e70e..10db4b72198db27584b66faa7ad2964ee34a4945 100644
+--- a/entity.js
++++ b/entity.js
+@@ -1,15 +1,20 @@
+ //#region src/entity.ts
+ const entityKind = Symbol.for("drizzle:entityKind");
+ const hasOwnEntityKind = Symbol.for("drizzle:hasOwnEntityKind");
++const entityKinds = Symbol.for("drizzle:entityKinds");
++function kindsOf(cls) {
++	if (Object.hasOwn(cls, entityKinds)) return cls[entityKinds];
++	const kinds = new Set();
++	for (let current = cls; current; current = Object.getPrototypeOf(current)) if (entityKind in current) kinds.add(current[entityKind]);
++	Object.defineProperty(cls, entityKinds, { value: kinds });
++	return kinds;
++}
+ function is(value, type) {
+ 	if (!value || typeof value !== "object") return false;
+ 	if (value instanceof type) return true;
+-	let cls = Object.getPrototypeOf(value)?.constructor;
+-	while (cls) {
+-		if (entityKind in cls && cls[entityKind] === type[entityKind]) return true;
+-		cls = Object.getPrototypeOf(cls);
+-	}
+-	return false;
++	const cls = Object.getPrototypeOf(value)?.constructor;
++	if (!cls || !(entityKind in cls)) return false;
++	return kindsOf(cls).has(type[entityKind]);
+ }
+ 
+ //#endregion

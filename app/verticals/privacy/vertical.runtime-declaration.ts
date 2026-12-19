@@ -2,9 +2,10 @@
 // @ontos-deployment-app-id privacy
 // @ontos-module-id privacy.core
 import {
-  ShellPublicComponentContributionSchema,
-  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   defineVerticalRuntimeRegistration,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
+  ShellPublicComponentContributionSchema,
+  shellRecordViewContribution,
 } from '@app/core-runtime';
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
@@ -93,6 +94,8 @@ import { withdrawPreVerificationBindingAction } from './src/actions/withdraw-pre
 // <generated-module-registration-imports>
 import { privacyMeasureDispatchWorker } from './src/workers/privacy-measure-dispatch.worker.ts';
 import { retentionEvaluationWorker } from './src/workers/retention-evaluation.worker.ts';
+import { dsrCasesRead } from './src/api/dsr-cases.read.ts';
+import { processingPurposesRead } from './src/api/processing-purposes.read.ts';
 // </generated-module-registration-imports>
 
 type PublicComponentContributionInput = typeof ShellPublicComponentContributionSchema.Encoded;
@@ -295,7 +298,17 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(dsrCasesRead, 'privacy.core.dsr-case', {
+          record: 'items.0.caseRecord',
+          request: { caseRefs: 'ids' },
+        }),
+        shellRecordViewContribution(processingPurposesRead, 'privacy.core.processing-purpose', {
+          record: 'items.0.purpose',
+          request: { at: 'now', includeRetired: { value: true }, purposeRefs: 'refs' },
+          title: 'businessCode',
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

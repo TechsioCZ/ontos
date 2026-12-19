@@ -550,7 +550,7 @@ export const makeCurrentPricingDecisionAttemptSource = (
       },
     );
     const lines = yield* Effect.forEach(request.decision.lines, buildSourceLine, { concurrency: 16 });
-    const candidateRef = currentPricingDecisionCandidateRef(request);
+    const candidateRef = trusted.candidateRef ?? currentPricingDecisionCandidateRef(request);
     const runId = `${candidateRef}:run:${request.decision.operationTime}`;
     const attemptId = `${runId}:attempt:${ordinal}`;
     const completedAt = DateTime.formatIso(yield* DateTime.now);

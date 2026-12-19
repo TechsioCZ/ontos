@@ -1,10 +1,8 @@
 import { MAX_GUEST_COVERAGE_PAGE_PRODUCTS } from '@app/assortment-contracts/guest-discovery-coverage';
-import type { GuestCoverageBuildRequest, GuestCoverageSlice } from '@app/assortment-contracts/guest-discovery-coverage';
 import type {
   CatalogSearchInterval,
   CatalogSearchPosition,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
-import type { GuestMaterialBasis } from '@app/commerce-customer-context-contracts/guest-projection-basis';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -12,6 +10,7 @@ import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 
 import {
+  applicabilityCounterpartyRef,
   coverageRefKey as ownerRefKey,
   encodeCoverageParts,
   GuestCoverageMemberSchema,
@@ -28,6 +27,8 @@ import {
   sealGuestCoverageSet,
 } from './guest-coverage-basis.ts';
 import type { GuestCoverageBuildBasis } from './guest-coverage-basis.ts';
+import { coverageSliceColumns, sameCoverageSlice } from './coverage-audience.ts';
+import type { CoverageBuildStep } from './coverage-audience.ts';
 import { GuestCoverageRepository } from './guest-coverage-set.repository.ts';
 import type {
   CoverageBuildRow,
@@ -59,7 +60,7 @@ export class GuestCoverageStageRejected extends Schema.TaggedError<GuestCoverage
 
 const reject = (reason: GuestCoverageStageRejected['reason']) => new GuestCoverageStageRejected({ reason });
 const digest = (parts: readonly string[]) => `v1-${Hex.encode(sha256(utf8ToBytes(encodeCoverageParts(parts))))}`;
-type Request<Step extends GuestCoverageBuildRequest['step']> = Extract<GuestCoverageBuildRequest, { step: Step }>;
+type Request<Step extends 'BEGIN' | 'PAGE' | 'PATCH' | 'SEAL' | 'STATUS'> = CoverageBuildStep<Step>;
 type Products = Request<'PAGE'>['productRefs'];
 type ProofBasis = Pick<CoveragePageRow, 'catalogBasis' | 'classificationBasis' | 'policyEpoch' | 'sliceBasisKey'>;
 
@@ -73,14 +74,7 @@ const sameBasis = (left: ProofBasis, right: ProofBasis) =>
   left.classificationBasis === right.classificationBasis &&
   left.policyEpoch === right.policyEpoch &&
   left.sliceBasisKey === right.sliceBasisKey;
-const sameSlice = (
-  left: Pick<CoverageBuildRow, keyof GuestCoverageSlice>,
-  right: Pick<CoverageBuildRow, keyof GuestCoverageSlice>,
-) =>
-  left.channel === right.channel &&
-  left.languageTag === right.languageTag &&
-  left.marketId === right.marketId &&
-  left.storefrontAppId === right.storefrontAppId;
+const sameSlice = sameCoverageSlice;
 const times = (row: Pick<CoveragePageRow, 'validFrom' | 'validUntil'>) => ({
   validFrom: DateTime.fromDateUnsafe(row.validFrom),
   validUntil: DateTime.fromDateUnsafe(row.validUntil),
@@ -95,13 +89,16 @@ const proofFields = (basis: Omit<ProofBasis, 'catalogBasis'>) => ({
   sliceBasisKey: basis.sliceBasisKey,
 });
 const coverFields = (basis: ProofBasis) => ({ catalogBasis: basis.catalogBasis, ...proofFields(basis) });
-/** The storefront ref names the attested Registry application UUID; the slug is checked separately by `sameSlice`. */
+/**
+ * The storefront ref names the attested Registry application UUID; the slug is checked separately by `sameSlice`.
+ * A Guest build is proven for the Guest only, a Counterparty build for exactly its own Counterparty.
+ */
 const ownerMatches = (
   scope: Pick<CoverageBuildRow, 'tenantId' | 'legalEntityId'>,
   basis: GuestCoverageBuildBasis,
   build: Pick<
     CoverageBuildRow,
-    'buildId' | 'catalogBasis' | 'channel' | 'marketId' | 'sliceBasisKey' | 'storefrontApplicationId'
+    'buildId' | 'catalogBasis' | 'channel' | 'counterpartyId' | 'marketId' | 'sliceBasisKey' | 'storefrontApplicationId'
   >,
 ) => {
   const { applicability } = basis;
@@ -110,9 +107,16 @@ const ownerMatches = (
     ref.moduleId === moduleId &&
     ref.resourceType === resourceType &&
     ref.resourceId === resourceId;
+  const counterpartyRef = applicabilityCounterpartyRef(applicability);
+  const sameAudience =
+    build.counterpartyId === null
+      ? applicability.subjectClass === 'GUEST' && counterpartyRef === undefined
+      : applicability.subjectClass === 'COUNTERPARTY' &&
+        counterpartyRef !== undefined &&
+        matches(counterpartyRef, 'party.registry', 'party.registry.counterparty', build.counterpartyId);
   return (
     applicability.tenantId === scope.tenantId &&
-    applicability.subjectClass === 'GUEST' &&
+    sameAudience &&
     applicability.decisionPurpose === 'VISIBILITY' &&
     matches(applicability.sellingLegalEntityRef, 'core.identity', 'core.identity.legal-entity', scope.legalEntityId) &&
     matches(
@@ -157,10 +161,10 @@ const start = Effect.fn('GuestCoverageStage.start')(function* start(input: Persi
 /** The application UUID comes only from the owner-attested material basis, never from the request slice. */
 export const beginGuestCoverage = (
   request: Request<'BEGIN'>,
-  basis: Pick<GuestMaterialBasis, 'basisKey' | 'storefrontApplicationId'>,
+  basis: { readonly basisKey: string; readonly storefrontApplicationId: string },
 ) =>
   start({
-    ...request.slice,
+    ...coverageSliceColumns(request.slice),
     buildId: request.buildId,
     buildKind: 'COVER',
     buildVersion: request.buildVersion,
@@ -645,7 +649,7 @@ export const patchGuestCoverage = Effect.fn('GuestCoverageStage.patch')(function
   const { basis } = evaluation;
   const repo = yield* GuestCoverageRepository;
   const [previous] = yield* repo.read(request.previous, []);
-  if (previous === undefined || !sameSlice(previous.build, request.slice)) {
+  if (previous === undefined || !sameSlice(previous.build, coverageSliceColumns(request.slice))) {
     return yield* reject(BUILD_UNKNOWN);
   }
   const storefrontApplicationId = basis.applicability.storefrontRef.resourceId;
@@ -664,7 +668,7 @@ export const patchGuestCoverage = Effect.fn('GuestCoverageStage.patch')(function
     return yield* reject(BUILD_INCONSISTENT);
   }
   const buildInput: PersistedBuildInput = {
-    ...request.slice,
+    ...coverageSliceColumns(request.slice),
     buildId: request.patchId,
     buildKind: 'PATCH',
     buildVersion: request.buildVersion,

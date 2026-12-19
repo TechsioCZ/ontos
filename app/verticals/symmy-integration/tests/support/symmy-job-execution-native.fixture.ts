@@ -54,9 +54,11 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { symmyJobPrivacyExecutionRead } from '../../src/api/symmy-job-privacy-execution.read.ts';
+import { symmyJobDetailRead } from '../../src/api/symmy-job-detail.read.ts';
 import { symmyJobStatusRead } from '../../src/api/symmy-job-status.read.ts';
 import { symmyRouteContextRead } from '../../src/api/symmy-route-context.read.ts';
 import { symmySourceOrganizationFactsRead } from '../../src/api/symmy-source-organization-facts.read.ts';
+import { symmySyncAdmissionDetailRead } from '../../src/api/symmy-sync-admission-detail.read.ts';
 import { symmySyncAdmissionRead } from '../../src/api/symmy-sync-admission.read.ts';
 import { symmyIntegrationManifest } from '../../vertical.manifest.ts';
 
@@ -231,10 +233,12 @@ export const makeNativeExecutionRegistration = (
     manifest,
     outboxWorkers: [...workers],
     reads: [
+      symmyJobDetailRead,
       symmyJobPrivacyExecutionRead,
       symmyJobStatusRead,
       symmyRouteContextRead,
       symmySourceOrganizationFactsRead,
+      symmySyncAdmissionDetailRead,
       symmySyncAdmissionRead,
       fixtureRecoveryRead,
     ],
@@ -290,6 +294,9 @@ export const makeNativeExecutionSnapshot = Effect.fn('SymmyNativeFixture.composi
     ...snapshot.composition,
     modules: snapshot.composition.modules.map((module) => ({
       ...module,
+      allowedContributions: Object.values(owner.shellContributions).flatMap((items) =>
+        items.map(({ contributionKey }) => contributionKey),
+      ),
       contract: { ...module.contract, sha256 },
       contractDocument,
       moduleId: owner.moduleId,

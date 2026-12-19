@@ -9,12 +9,16 @@ import type {
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
 import {
+  copyConfiguration,
   readVerifiedDiscoveryPage,
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
   withPublicationRestart,
+  withGroupReads,
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
+import { withStorefrontFastPath } from './fast-path.ts';
+import { noteGuestRefusal } from './guest-timing.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
 import type {
@@ -25,7 +29,7 @@ import type {
   GroupResponse,
   PagedProductOptions,
 } from './listing.ts';
-import { unavailableCoreQuery } from './order.ts';
+import { refuseCoreQuery, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { decodeFullSearch } from './request.ts';
 
@@ -41,7 +45,7 @@ interface ReadyGroup<Hit> {
   readonly state: 'ready';
 }
 type OptionalGroup = typeof categories | typeof content;
-interface OptionalHit {
+export interface OptionalHit {
   readonly categories: CommerceSearchCategoryHit;
   readonly content: CommerceSearchContentHit;
 }
@@ -68,12 +72,16 @@ const copyAdapterValue = <A>(value: A): A => {
     : value;
 };
 
-export const copyAdapterBinding = ({
-  configuration: { provenance, ...configuration },
-  ...binding
-}: DiscoveryQueryBinding): DiscoveryQueryBinding => ({
+/**
+ * The binding one adapter receives: its own copy of the admitted lane and the question, so a mutating adapter cannot
+ * reach another adapter's objects, and the operation's own configuration. A served binding's configuration is copied
+ * once when it is bound (per request, or per lane on the fast path) and is read-only all the way down, its provenance
+ * included (`copyConfiguration`), so it is handed out as it is: no adapter can change what another adapter or a later
+ * request reads, and copying it again per adapter would repeat that work for a value that cannot differ.
+ */
+export const copyAdapterBinding = ({ configuration, ...binding }: DiscoveryQueryBinding): DiscoveryQueryBinding => ({
   ...copyAdapterValue(binding),
-  configuration: { ...copyAdapterValue(configuration), provenance: new Map(copyAdapterValue([...provenance])) },
+  configuration: copyConfiguration(configuration),
 });
 
 const capability = { categories: 'catalog.category-public', content: 'content.publication' } as const;
@@ -93,9 +101,10 @@ export const prepareOptionalGroup = <Group extends OptionalGroup, E, R>(
   const { languageTag, tenantId } = binding.discovery.guest;
   const reader: GroupRead<OptionalHit[Group], E, R> | undefined = readers[group];
   return reader === undefined || states[capability[group]].kind !== 'installed'
-    ? Effect.fail(unavailableCoreQuery())
+    ? refuseCoreQuery('GroupReaderMissing')
     : Effect.succeed(
         Effect.suspend(() => reader(copyAdapterValue(intent), copyAdapterBinding(binding), limit)).pipe(
+          Effect.tapError(() => noteGuestRefusal('GroupReadFailed')),
           Effect.mapError(unavailableCoreQuery),
           Effect.flatMap((returned) => {
             const hits = copyAdapterValue(returned);
@@ -105,7 +114,7 @@ export const prepareOptionalGroup = <Group extends OptionalGroup, E, R>(
                 : group === content && identity.contentRef.tenantId === tenantId && identity.language === languageTag,
             )
               ? Effect.succeed(hits)
-              : Effect.fail(unavailableCoreQuery());
+              : refuseCoreQuery('GroupHitOutsideScope');
           }),
         ),
       );
@@ -127,13 +136,26 @@ const prepareFullGroup = <Group extends OptionalGroup, E, R>(
   if (!binding.configuration.options.fullSearch[group]) {
     const setting = explicitSetting(binding, `fullSearch.${group}`);
     return setting === undefined
-      ? Effect.fail(unavailableCoreQuery())
+      ? refuseCoreQuery('GroupDisabledImplicitly')
       : Effect.succeed(Effect.succeed({ setting, state: 'disabled' } as const));
   }
   return prepareOptionalGroup(group, intent, binding, intent.pageSize ?? 24, states, readers).pipe(
     Effect.map(Effect.map((hits) => ({ hits, state: 'ready' }) as const)),
   );
 };
+
+export const readOptionalGroups = Effect.fnUntraced(function* readOptionalGroups<A, B, E, R>(
+  categoryRead: Effect.Effect<A, E, R>,
+  contentRead: Effect.Effect<B, E, R>,
+) {
+  const [categoryResult, contentResult] = yield* Effect.all([Effect.result(categoryRead), Effect.result(contentRead)], {
+    concurrency: 1,
+  });
+  return {
+    categoryResult: yield* Effect.fromResult(categoryResult),
+    contentResult: yield* Effect.fromResult(contentResult),
+  };
+});
 
 export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
   request: typeof StorefrontFullSearchRequestSchema.Encoded,
@@ -159,12 +181,12 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
         return yield* mapDiscoveryOutcome(intent, binding);
       }
       if (!binding.configuration.options.fullSearch.products) {
-        return yield* unavailableCoreQuery();
+        return yield* refuseCoreQuery('ProductsDisabled');
       }
       const registry = yield* CommerceSearchCapabilities;
       const states = yield* registry.read;
-      // A group refused without its owner answers before the Product query, Categories first. The owner reads are
-      // sent beside Assortment's coverage call: neither answer decides the other or the coverage. They are read once,
+      // A group refused without its owner answers before the Product query, Categories first. The owners' routine reads
+      // run in the release's Search transaction: neither answer decides the other or the coverage. They are read once,
       // and a refusal of either still answers the request ahead of the Product query's own outcome, Categories first.
       const [categoryRead, contentRead] = yield* Effect.all(
         [
@@ -173,41 +195,43 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
         ],
         { concurrency: 1 },
       );
-      const groups = yield* Effect.cached(
-        Effect.gen(function* readGroups() {
-          const [categoryResult, contentResult] = yield* Effect.all(
-            [Effect.result(categoryRead), Effect.result(contentRead)],
-            { concurrency: 2 },
-          );
-          return {
-            categoryResult: yield* Effect.fromResult(categoryResult),
-            contentResult: yield* Effect.fromResult(contentResult),
-          };
-        }),
-      );
-      const besideCoverage = Effect.exit(groups).pipe(
-        Effect.provideContext(yield* Effect.context<Effect.Services<typeof groups>>()),
-      );
-      const result = yield* runBoundDiscoveryQuery({ ...input, besideCoverage }, binding, runContext).pipe(
-        Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)),
-        Effect.tapError(() => groups),
-      );
-      const { categoryResult, contentResult } = yield* groups;
-      if (!('kind' in result)) {
-        return yield* mapDiscoveryOutcome(intent, result);
+      const groups = readOptionalGroups(categoryRead, contentRead);
+      const released = yield* withGroupReads(
+        groups,
+        (groupReads) => runBoundDiscoveryQuery({ ...input, groupReads }, binding, runContext),
+        runContext,
+      ).pipe(Effect.catchTag('RestartRequired', (error) => Effect.succeed(error)));
+      if (!('result' in released)) {
+        return yield* mapDiscoveryOutcome(intent, released);
       }
+      const {
+        result,
+        value: { categoryResult, contentResult },
+      } = released;
       const observation = readVerifiedDiscoveryPage(result.verifiedPage);
       const hits = yield* assembleProducts(observation);
       const response = yield* mapDiscoveryOutcome(intent, {
         categories: categoryResult,
         content: contentResult,
+        // The order of the configuration this answer was computed under, never of the groups' contents.
+        groupOrder: binding.configuration.options.groupOrder,
         kind: intent.kind,
         products: publicProductPage(result.page, hits),
       });
       yield* ensureGroupRelease(observation);
       return response;
     });
-    return yield* withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
-      withPublicationRestart(runContext, search),
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* search(context);
+    }
+    return yield* withStorefrontFastPath(
+      intent.languageTag,
+      context,
+      options.requestedMarketId,
+      search,
+      withDeferredAdmission(intent.languageTag, context, options.requestedMarketId, (runContext) =>
+        withPublicationRestart(runContext, search),
+      ),
     );
   });

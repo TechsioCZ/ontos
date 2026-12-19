@@ -362,6 +362,32 @@ const configuredMaterialInput = (observedAt = '2026-10-01T12:00:00.000Z', attest
   };
 };
 
+it('leases plain Pricing quantities without extending purchase acceptance', () => {
+  const material = configuredMaterialInput();
+  const plain = Schema.decodeUnknownSync(CatalogSelectionSchema)({ productRef, variantRef });
+  const { validUntil: _end, ...facts } = material.current;
+  const prepare = (purpose: string) =>
+    assembleCatalogQuantityHandoff({
+      ...material,
+      current: {
+        ...facts,
+        basis: facts.basis.filter(({ role }) => role !== 'CONFIGURATION_DEFINITION'),
+        purpose,
+        selection: plain,
+      },
+      selection: plain,
+    });
+  const end = '2026-10-01T12:10:00.000Z';
+  expect(prepare('PRICING')).toMatchObject({
+    completeness: { nextApplicabilityBoundary: end },
+    evidence: { validUntil: end },
+    status: 'READY',
+  });
+  const purchase = prepare('PURCHASE_ACCEPTANCE');
+  expect(purchase.status).toBe('READY');
+  expect(purchase).not.toHaveProperty('evidence.validUntil');
+});
+
 it('retains every membership material field and all source, hierarchy, quantity and Unit inputs', () => {
   const original = configuredMaterialInput();
   const stable = assembleCatalogQuantityHandoff(original);

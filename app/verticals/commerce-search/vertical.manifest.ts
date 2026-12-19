@@ -12,7 +12,7 @@ import {
   discoveryBuildWorkloadCalls,
 } from './src/projection/owner-sources/requirements.ts';
 import { discoveryProjectionSystemWorkload } from './src/projection/run/registration.ts';
-import { discoveryGroupRequirements, discoveryQueryRequirements } from './src/requirements/query-calls.ts';
+import { discoveryQueryRequirements } from './src/requirements/query-calls.ts';
 // <generated-module-manifest-imports>
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
@@ -23,16 +23,22 @@ import {
 import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
 import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
+import { GuestPreviewApi } from './shared/apis/guest-preview.ts';
+import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { SearchConfigurationActivationStatusApi } from './shared/apis/search-configuration-activation-status.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
 import { SearchConfigurationCapabilitiesApi } from './shared/apis/search-configuration-capabilities.ts';
 import { searchConfigurationCapabilitiesRead } from './src/api/search-configuration-capabilities.read.ts';
 import { SearchConfigurationCurrentApi } from './shared/apis/search-configuration-current.ts';
 import { searchConfigurationCurrentRead } from './src/api/search-configuration-current.read.ts';
+import { SearchConfigurationReadinessApi } from './shared/apis/search-configuration-readiness.ts';
+import { searchConfigurationReadinessRead } from './src/api/search-configuration-readiness.read.ts';
 import { SearchConfigurationRevisionsApi } from './shared/apis/search-configuration-revisions.ts';
 import { searchConfigurationRevisionsRead } from './src/api/search-configuration-revisions.read.ts';
 import { SearchProjectionStatusApi } from './shared/apis/search-projection-status.ts';
 import { searchProjectionStatusRead } from './src/api/search-projection-status.read.ts';
+import { StaffPreviewAuthorizeApi } from './shared/apis/staff-preview-authorize.ts';
+import { staffPreviewAuthorizeRead } from './src/api/staff-preview-authorize.read.ts';
 import { StorefrontProductSearchApi } from '@app/commerce-search-contracts/storefront-product-search';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { StorefrontSearchApi } from '@app/commerce-search-contracts/storefront-search';
@@ -56,11 +62,14 @@ interface CommerceSearchManifest extends OntosModuleManifestInput {
   readonly originatorActions: readonly string[];
   readonly publicSurface: OntosModuleManifestInput['publicSurface'] & {
     readonly api: {
+      readonly 'guest-preview': typeof GuestPreviewApi;
       readonly 'search-configuration-activation-status': typeof SearchConfigurationActivationStatusApi;
       readonly 'search-configuration-capabilities': typeof SearchConfigurationCapabilitiesApi;
       readonly 'search-configuration-current': typeof SearchConfigurationCurrentApi;
+      readonly 'search-configuration-readiness': typeof SearchConfigurationReadinessApi;
       readonly 'search-configuration-revisions': typeof SearchConfigurationRevisionsApi;
       readonly 'search-projection-status': typeof SearchProjectionStatusApi;
+      readonly 'staff-preview-authorize': typeof StaffPreviewAuthorizeApi;
       readonly 'storefront-product-search': typeof StorefrontProductSearchApi;
       readonly 'storefront-search': typeof StorefrontSearchApi;
       readonly 'storefront-search-suggestions': typeof StorefrontSearchSuggestionsApi;
@@ -97,11 +106,14 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     ],
     api: {
       // <generated-module-manifest-apis>
+      'guest-preview': GuestPreviewApi,
       'search-configuration-activation-status': SearchConfigurationActivationStatusApi,
       'search-configuration-capabilities': SearchConfigurationCapabilitiesApi,
       'search-configuration-current': SearchConfigurationCurrentApi,
+      'search-configuration-readiness': SearchConfigurationReadinessApi,
       'search-configuration-revisions': SearchConfigurationRevisionsApi,
       'search-projection-status': SearchProjectionStatusApi,
+      'staff-preview-authorize': StaffPreviewAuthorizeApi,
       'storefront-product-search': StorefrontProductSearchApi,
       'storefront-search': StorefrontSearchApi,
       'storefront-search-suggestions': StorefrontSearchSuggestionsApi,
@@ -127,11 +139,14 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       keywords: 'commerce search configuration',
       label: { cs: 'Vyhledávání v obchodě', en: 'Commerce Search' },
       reads: {
+        'guest-preview': OntosMcpHidden,
         'search-configuration-activation-status': OntosMcpHidden,
         'search-configuration-capabilities': OntosMcpHidden,
         'search-configuration-current': OntosMcpHidden,
+        'search-configuration-readiness': OntosMcpHidden,
         'search-configuration-revisions': OntosMcpHidden,
         'search-projection-status': OntosMcpHidden,
+        'staff-preview-authorize': OntosMcpHidden,
         'storefront-product-search': OntosMcpHidden,
         'storefront-search': OntosMcpHidden,
         'storefront-search-suggestions': OntosMcpHidden,
@@ -139,6 +154,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      { apiKey: 'guest-preview', operationKey: 'guestPreview.execute', registration: guestPreviewRead },
       {
         apiKey: 'search-configuration-activation-status',
         operationKey: 'searchConfigurationActivationStatus.execute',
@@ -155,6 +171,11 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         registration: searchConfigurationCurrentRead,
       },
       {
+        apiKey: 'search-configuration-readiness',
+        operationKey: 'searchConfigurationReadiness.execute',
+        registration: searchConfigurationReadinessRead,
+      },
+      {
         apiKey: 'search-configuration-revisions',
         operationKey: 'searchConfigurationRevisions.execute',
         registration: searchConfigurationRevisionsRead,
@@ -163,6 +184,11 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         apiKey: 'search-projection-status',
         operationKey: 'searchProjectionStatus.execute',
         registration: searchProjectionStatusRead,
+      },
+      {
+        apiKey: 'staff-preview-authorize',
+        operationKey: 'staffPreviewAuthorize.execute',
+        registration: staffPreviewAuthorizeRead,
       },
       {
         apiKey: 'storefront-product-search',
@@ -224,9 +250,10 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     intrinsic: [],
     operations: [
       ...discoveryBuildOperationRequirements,
+      ...discoveryQueryRequirements('commerce.search.api.guest-preview'),
       ...discoveryQueryRequirements('commerce.search.api.storefront-product-search'),
-      ...discoveryGroupRequirements('commerce.search.api.storefront-search'),
-      ...discoveryGroupRequirements('commerce.search.api.storefront-search-suggestions'),
+      ...discoveryQueryRequirements('commerce.search.api.storefront-search'),
+      ...discoveryQueryRequirements('commerce.search.api.storefront-search-suggestions'),
     ],
     schemaVersion: '1',
   },

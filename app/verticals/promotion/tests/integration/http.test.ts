@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import {
   ActionRuntime,
   ActiveApplicationCompositionService,
@@ -145,13 +146,14 @@ describe('generated Promotion receiving HTTP boundary', () => {
         disableVoucherActionApiLive,
         readPromotionsReadApiLive,
         readVouchersReadApiLive,
-      ).pipe(Layer.provide(services));
+      ).pipe(Layer.provide(services), Layer.provide(UnrecordedStaffWritersLive));
       const app = yield* Effect.acquireRelease(
         Effect.sync(() =>
           HttpRouter.toWebHandler(
             HttpApiBuilder.layer(api).pipe(
               Layer.provide(handlers),
               Layer.provideMerge(services),
+              Layer.provideMerge(UnrecordedStaffWritersLive),
               Layer.provide(HttpServer.layerServices),
               Layer.provide(NodeCrypto.layer),
             ),

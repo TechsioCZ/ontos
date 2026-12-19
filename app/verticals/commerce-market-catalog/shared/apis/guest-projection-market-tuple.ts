@@ -6,7 +6,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import type { OwnerVerifiableSetCompletenessEvidence } from '@app/shared-contracts';
 import { DateTime, Schema } from 'effect';
-import { guestMarketChannel, matchesGuestMarketPredicate } from './eligible-market-tuples.ts';
+import { guestMarketChannel, matchesMarketPredicate } from './eligible-market-tuples.ts';
 import {
   MarketLifecycleSchema,
   MarketStoredLocaleSchema,
@@ -132,7 +132,8 @@ const sameEnd = (left: DateTime.Utc | undefined, right: DateTime.Utc | undefined
 
 /** The stamp's evidence is the exact seller-restricted, no-subject B2C predicate at the stamp's own instant. */
 const stampAnswersPredicate = (stamp: SnapshotStamp, selection: GuestPredicateSelection): boolean =>
-  matchesGuestMarketPredicate(stamp.completenessEvidence, {
+  matchesMarketPredicate(stamp.completenessEvidence, {
+    channel: guestMarketChannel,
     effectiveAt: stamp.effectiveAt,
     sellingLegalEntityRef: selection.sellingLegalEntityRef,
     storefrontRef: selection.storefrontRef,

@@ -1,10 +1,14 @@
+import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import type { CatalogQuantityHandoff } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { CatalogQuantityHandoffBasisFacts } from '../../shared/domain/catalog-quantity-handoff.ts';
-import { assembleCatalogQuantityHandoff } from '../../shared/domain/catalog-quantity-handoff.ts';
+import {
+  assembleCatalogQuantityHandoff,
+  isPlainPackageSelection,
+} from '../../shared/domain/catalog-quantity-handoff.ts';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
 import { assessCatalogSelection } from '../../shared/domain/catalog-selection-assessment.ts';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
@@ -12,6 +16,7 @@ import type { QuantityNormalization } from '../../shared/domain/purchase-quantit
 import type { CatalogQuantityPreparation } from './catalog-quantity-preparation.ts';
 import { catalogQuantityPreparationForScope } from './catalog-quantity-preparation.ts';
 import { catalogSelectionCurrentBasisForScope } from './catalog-selection-current-basis.ts';
+import type { PackagePricingSchedule } from './catalog-selection-package-unit-basis.ts';
 import { catalogSelectionPackageUnitBasisForScope } from './catalog-selection-package-unit-basis.ts';
 import type { CatalogPersistenceUnavailable } from './errors.ts';
 
@@ -30,7 +35,10 @@ interface PackageUnitBasisFailure {
 }
 
 type PackageUnitBasisResult =
-  | (CatalogQuantityHandoffBasisFacts & { readonly status: 'CURRENT' })
+  | (CatalogQuantityHandoffBasisFacts & {
+      readonly pricingSchedule?: PackagePricingSchedule;
+      readonly status: 'CURRENT';
+    })
   | PackageUnitBasisFailure;
 
 /**
@@ -106,6 +114,19 @@ export const catalogQuantityHandoffWith = (readers: CatalogQuantityHandoffReader
       return basis.status === 'INVALID'
         ? { reason: basis.reason, status: 'INVALID' }
         : { reason: basis.reason, status: 'UNVERIFIABLE' };
+    }
+    const { selection } = input;
+    if (input.purpose === 'PRICING' && isPlainPackageSelection(selection)) {
+      const { validUntil } = evidence;
+      const { pricingSchedule } = basis;
+      if (
+        validUntil === undefined ||
+        validUntil > pricingLeaseEnd(current.assessedAt) ||
+        pricingSchedule === undefined ||
+        (pricingSchedule.nextBoundary !== undefined && DateTime.formatIso(pricingSchedule.nextBoundary) < validUntil)
+      ) {
+        return { reason: 'Package schedule does not prove the Current Pricing lease', status: 'UNVERIFIABLE' };
+      }
     }
     const preparation = yield* readers.prepareQuantity({ amount: input.amount, selection: input.selection });
     if (preparation.status === 'PREPARED' && !matchesPreparedSources(basis, preparation)) {

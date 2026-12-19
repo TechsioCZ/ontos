@@ -1,4 +1,5 @@
 import { privacyRegistration } from '../../vertical.registration.ts';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
@@ -227,7 +228,7 @@ it.live(
         })).items,
       ).toEqual([defaultNotice]);
       expect(yield* owner.raw(started.noticeRef.resourceId)).toEqual(original);
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
 );
 
 it.live(
@@ -319,7 +320,7 @@ it.live(
       const after = yield* owner.fixture.evidence(owner.coreEvidenceExecutor);
       expect(after.invocations).toHaveLength(before.invocations.length);
       expect(after.audits).toHaveLength(before.audits.length);
-    }).pipe(Effect.provide(nativeServices)),
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
 );
 
 it.live('retains Notice scope, explicit execution and read permission boundaries with native persistence', () =>
@@ -386,5 +387,5 @@ it.live('retains Notice scope, explicit execution and read permission boundaries
     );
     expect(after.events).toHaveLength(before.events.length);
     expect(after.outbox).toHaveLength(before.outbox.length);
-  }).pipe(Effect.provide(nativeServices)),
+  }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
 );

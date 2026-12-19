@@ -204,7 +204,7 @@ describe('a question is a POST read that answers 200 (ADR-0037, decision 8, prop
       expect(route.endpoint.method, route.id).toBe('POST');
       expect(route.endpoint.schemas.payload.length, route.id).toBeGreaterThan(0);
       expect(route.endpoint.schemas.query, route.id).toBeUndefined();
-      expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(['guest']);
+      expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(['guest', 'retail', 'b2b']);
       expect(statusesOf(route), route.id).toStrictEqual([200]);
       expect(declaresHeader(route, 'location'), route.id).toBe(false);
       expect(route.headers.has(storefrontHeaderNames.idempotencyKey), route.id).toBe(false);
@@ -577,10 +577,10 @@ describe('the document states the request headers and the Bearer security (T2-4,
     expect(idsOf(requiring(storefrontHeaderNames.customerSession))).toStrictEqual(
       idsOf(routes.filter((route) => !publicRoutes.includes(route))),
     );
-    // A visitor's change states it optional: the enrollment of an existing account hands it to the realm.
+    // Optional on enrollment, and on a Product listing where only a Retail selection requires it.
     expect(
       idsOf(declaring(storefrontHeaderNames.customerSession).filter((route) => publicRoutes.includes(route))),
-    ).toStrictEqual(['customer-enrollments.start']);
+    ).toStrictEqual(['customer-enrollments.start', 'search.full', 'search.list', 'search.suggestions']);
     expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([
       'customer-enrollments.start',
     ]);
@@ -592,7 +592,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
         parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
       ),
     );
-    expect(headerSchemas).toHaveLength(254);
+    expect(headerSchemas).toHaveLength(257);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

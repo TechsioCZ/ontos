@@ -24,6 +24,7 @@ interface RegistryCall {
 export class SearchConsumerCredential extends Context.Service<
   SearchConsumerCredential,
   {
+    readonly hasUniqueKey: (tenantId: string) => boolean;
     readonly read: (
       call: RegistryCall,
     ) => Effect.Effect<typeof StorefrontAddressesResponseSchema.Type, SearchConsumerCredentialUnavailableError>;
@@ -50,16 +51,21 @@ export const searchConsumerCredentialLayer = ({
 }: {
   readonly keys: readonly SearchConsumerKey[];
   readonly shellUrl: string;
-}) =>
-  Layer.succeed(SearchConsumerCredential, {
+}) => {
+  const byTenant = Map.groupBy(keys, (key) => key.tenantId);
+  const keyFor = (tenantId: string) => {
+    const matches = byTenant.get(tenantId);
+    return matches?.length === 1 ? matches[0] : undefined;
+  };
+  return Layer.succeed(SearchConsumerCredential, {
+    hasUniqueKey: (tenantId) => keyFor(tenantId) !== undefined,
     read: Effect.fn('SearchRegistry.read')(function* read({
       compositionRevision,
       payload,
       requestCorrelation,
     }: RegistryCall) {
-      const matches = keys.filter((key) => key.tenantId === payload.application.tenantId);
-      const [key] = matches;
-      if (key === undefined || matches.length !== 1 || !Predicate.isTagged(payload.query, 'LINKS')) {
+      const key = keyFor(payload.application.tenantId);
+      if (key === undefined || !Predicate.isTagged(payload.query, 'LINKS')) {
         return yield* unavailable();
       }
       const issued = yield* issueApiKeyGatewayContext(
@@ -91,3 +97,4 @@ export const searchConsumerCredentialLayer = ({
       }).pipe(Effect.updateService(FetchHttpClient.Fetch, strictly), Effect.mapError(unavailable));
     }),
   });
+};

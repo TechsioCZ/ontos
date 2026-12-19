@@ -33,6 +33,7 @@ import { ReservationAuthorityEffectIdSchema } from '../../shared/domain/reservat
 import { ReservationConfirmationRefSchema } from '../../shared/resources/reservation-confirmation.ts';
 import { reservationCreateEffectPersistenceForWorkerScope } from '../persistence/reservation-create-effect-repository.ts';
 import type { InventoryReservationCreateExecutionService } from '../services/inventory-reservation-create.service.ts';
+import { writeReservationStaffEntryForWorker } from '../services/inventory-staff-index.service.ts';
 
 export class InventoryReservationCreateExecution extends Context.Service<
   InventoryReservationCreateExecution,
@@ -176,6 +177,10 @@ export const handleExecuteInventoryReservationCreate = Effect.fn('ExecuteInvento
                   return yield* Effect.void;
                 }
                 if (Schema.is(EstablishedReservationCreateEffectSchema)(terminal)) {
+                  // The established reservation is searchable from the commit that establishes it.
+                  yield* writeReservationStaffEntryForWorker(scope, terminal.reservation).pipe(
+                    Effect.mapError((cause) => unavailable(request, cause)),
+                  );
                   const identity = yield* confirmationIdentityFor(request);
                   yield* scope.completionPublisher.publish(reservationConfirmationIssuanceRequested, {
                     completionId: identity.confirmationRef.resourceId,

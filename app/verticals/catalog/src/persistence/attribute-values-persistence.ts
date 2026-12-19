@@ -4,7 +4,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
-import type { AttributeValue, UnitConversion } from '../../shared/domain/attribute-values.ts';
+import type { AttributeValue } from '../../shared/domain/attribute-values.ts';
 import type { VariantAttributeChangeClassification } from '../../shared/actions/attribute-value-mutations.ts';
 import { AttributeDefinitionSchema, validateAttributeValues } from '../../shared/domain/attribute-values.ts';
 import type { AttributeDefinitionRef } from '../../shared/resources/attribute-definition.ts';
@@ -24,6 +24,7 @@ import {
   productVariants,
   products,
 } from '../database/schema.ts';
+import { readAttributeUnitConversions } from './attribute-unit-conversions.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -82,7 +83,6 @@ export interface ChangeInput {
   readonly reason: string;
 }
 export interface SetInput extends ChangeInput {
-  readonly conversions?: readonly UnitConversion[];
   readonly values: readonly AttributeValue[];
 }
 export interface VariantChangeInput extends ChangeInput {
@@ -227,7 +227,6 @@ export const attributeValuesPersistenceForScope = (
   const change = Effect.fn('AttributeValuesPersistence.change')(function* change(
     input: ChangeInput & {
       readonly classification?: VariantAttributeChangeClassification;
-      readonly conversions?: readonly UnitConversion[];
       readonly expectedProductValueRevision?: number | null;
       readonly values?: readonly AttributeValue[];
       readonly variantRef?: VariantRef;
@@ -516,7 +515,17 @@ export const attributeValuesPersistenceForScope = (
         if (Option.isNone(decoded)) {
           return yield* conflict('INVALID_VALUE', 'Current Attribute Definition is invalid');
         }
-        const checked = validateAttributeValues(decoded.value, input.values ?? [], input.conversions ?? []);
+        const conversions = yield* readAttributeUnitConversions(
+          transaction,
+          tenantId,
+          {
+            attributeDefinitionId: definitionId,
+            canonicalUnit: definition.canonicalUnit,
+            measuredQuantity: definition.measuredQuantity,
+          },
+          (input.values ?? []).flatMap((value) => (value.kind === 'MEASUREMENT' ? [value.unit] : [])),
+        ).pipe(Effect.mapError(unavailable));
+        const checked = validateAttributeValues(decoded.value, input.values ?? [], conversions);
         if (!checked.valid) {
           return yield* conflict('INVALID_VALUE', checked.reasons.join('; '));
         }

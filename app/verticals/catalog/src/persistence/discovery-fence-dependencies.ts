@@ -31,9 +31,17 @@ export type CatalogDiscoveryFenceParent =
  * BRAND the Products assigned to the Brand, ATTRIBUTE the Products with values of the Attribute Definition.
  * CLASSIFICATION (no column) marks the tenant-wide classification counters: they move only in the same
  * transaction as a keyed Category change or a Product's own assignment change, so the marker drops nothing.
+ *
+ * Search's projection catch-up (IMPACT_SINCE) and Assortment's check of a Search patch (IMPACTED) receive a CATEGORY
+ * marker as the Products of its subtree. The CLASSIFICATION marker stays unbounded in both: Search documents carry
+ * the digest of their own Product's classification, but Assortment's Guest coverage set and seal (and the Search
+ * lane seal that copies them) are still stamped with these counters, so any Category create, rename, move,
+ * retirement or assignment still rebuilds the whole lane until Assortment stamps each covered Product instead.
  */
 export type CatalogDiscoveryFenceSharedKey =
   | { readonly column: string; readonly kind: 'ATTRIBUTE' | 'BRAND' | 'CATEGORY' }
+  /** Only a Category target names a subtree. All other authority rows retain an unkeyed marker. */
+  | { readonly kind: 'CATEGORY_AUTHORITY'; readonly source: 'GRANT' | 'GRANT_REVISION' | 'LABEL' }
   | { readonly kind: 'CLASSIFICATION' };
 
 export interface CatalogDiscoveryFenceDependency {
@@ -182,9 +190,24 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
   }),
   keyed(FAMILY.controlledValue, 'controlled_attribute_values', ATTRIBUTE_KEY, { auditColumns: REFRESHED }),
   // A time-limited grant ends by the clock: the immutable revision carries the validity interval.
-  shared(FAMILY.fieldGrant, 'discovery_field_grant_revisions', { boundaryColumns: VALIDITY }),
-  sharedHead(FAMILY.fieldGrant, 'discovery_field_grants'),
-  sharedHead(FAMILY.localizedLabel, 'discovery_localized_labels'),
+  keyed(
+    FAMILY.fieldGrant,
+    'discovery_field_grant_revisions',
+    { kind: 'CATEGORY_AUTHORITY', source: 'GRANT_REVISION' },
+    { boundaryColumns: VALIDITY },
+  ),
+  keyed(
+    FAMILY.fieldGrant,
+    'discovery_field_grants',
+    { kind: 'CATEGORY_AUTHORITY', source: 'GRANT' },
+    { auditColumns: REFRESHED },
+  ),
+  keyed(
+    FAMILY.localizedLabel,
+    'discovery_localized_labels',
+    { kind: 'CATEGORY_AUTHORITY', source: 'LABEL' },
+    { auditColumns: REFRESHED },
+  ),
   sharedHead(FAMILY.unitBinding, 'discovery_unit_bindings'),
   byProduct(FAMILY.packageDefinition, 'package_content_revisions', [EFFECTIVE_AT]),
   headByProduct(FAMILY.packageDefinition, 'package_definitions'),
@@ -208,8 +231,8 @@ export const CATALOG_DISCOVERY_FENCE_DEPENDENCIES: readonly CatalogDiscoveryFenc
       guardColumns: ['product_id', CATEGORY_ID],
     },
   ),
-  // Every Product's classification stamp carries both tenant-wide counters, so either one moving is
-  // a shared change; the assignment table additionally names the assigned Product.
+  // Assortment's Guest coverage seal and the Search lane seal carry both tenant-wide counters, so either one
+  // moving is a shared change; the assignment table additionally names the assigned Product.
   keyed(
     FAMILY.categoryHierarchy,
     'product_category_hierarchy_revisions',

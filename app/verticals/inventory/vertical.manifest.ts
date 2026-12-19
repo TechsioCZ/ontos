@@ -5,6 +5,7 @@ import {
   defineOntosModuleManifest,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
+  shellRecordViewContribution,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
@@ -81,6 +82,8 @@ import { SourceStockPositionResolutionApi } from './shared/apis/source-stock-pos
 import { sourceStockPositionResolutionRead } from './src/api/source-stock-position-resolution.read.ts';
 import { stockIssueAction } from './src/actions/stock-issue.action.ts';
 import { stockItemResourceDescriptor } from './shared/resources/stock-item.ts';
+import { StockLocationDetailApi } from './shared/apis/stock-location-detail.ts';
+import { stockLocationDetailRead } from './src/api/stock-location-detail.read.ts';
 import { stockLocationResourceDescriptor } from './shared/resources/stock-location.ts';
 import { stockPositionResourceDescriptor } from './shared/resources/stock-position.ts';
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
@@ -89,6 +92,8 @@ import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-e
 import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
 // </generated-module-manifest-imports>
 import { inventoryMcpContribution } from './shared/mcp/contribution.ts';
+import { inventoryReservationDetailRead } from './src/api/inventory-reservation-detail.read.ts';
+import { inventorySourceConflictDetailRead } from './src/api/inventory-source-conflict-detail.read.ts';
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
 type PageContributionInput = typeof ShellPageContributionSchema.Encoded;
@@ -198,6 +203,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       'reservation-confirmation-verification': ReservationConfirmationVerificationApi,
       'source-stock-item-provisioning-receipt': SourceStockItemProvisioningReceiptApi,
       'source-stock-position-resolution': SourceStockPositionResolutionApi,
+      'stock-location-detail': StockLocationDetailApi,
       'stock-sharing-eligibility-resolution': StockSharingEligibilityResolutionApi,
       // </generated-module-manifest-apis>
     },
@@ -227,31 +233,6 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
-        apiKey: 'provision-source-stock-item-action',
-        operationKey: 'provisionSourceStockItemAction.execute',
-        registration: provisionSourceStockItemAction,
-      },
-      {
-        apiKey: 'import-source-assertion-action',
-        operationKey: 'importSourceAssertionAction.execute',
-        registration: importSourceAssertionAction,
-      },
-      {
-        apiKey: 'inventory-source-import-receipt',
-        operationKey: 'inventorySourceImportReceipt.execute',
-        registration: inventorySourceImportReceiptRead,
-      },
-      {
-        apiKey: 'source-stock-item-provisioning-receipt',
-        operationKey: 'sourceStockItemProvisioningReceipt.execute',
-        registration: sourceStockItemProvisioningReceiptRead,
-      },
-      {
-        apiKey: 'source-stock-position-resolution',
-        operationKey: 'sourceStockPositionResolution.execute',
-        registration: sourceStockPositionResolutionRead,
-      },
-      {
         apiKey: 'catalog-to-stock-binding-resolution',
         operationKey: 'catalogToStockBindingResolution.execute',
         registration: catalogToStockBindingResolutionRead,
@@ -267,9 +248,39 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
         registration: currentStockEvidenceForAvailabilityRead,
       },
       {
+        apiKey: 'import-source-assertion-action',
+        operationKey: 'importSourceAssertionAction.execute',
+        registration: importSourceAssertionAction,
+      },
+      {
         apiKey: 'inventory-backend-configuration-current',
         operationKey: 'inventoryBackendConfigurationCurrent.execute',
         registration: inventoryBackendConfigurationCurrentRead,
+      },
+      {
+        apiKey: 'inventory-source-import-receipt',
+        operationKey: 'inventorySourceImportReceipt.execute',
+        registration: inventorySourceImportReceiptRead,
+      },
+      {
+        apiKey: 'provision-source-stock-item-action',
+        operationKey: 'provisionSourceStockItemAction.execute',
+        registration: provisionSourceStockItemAction,
+      },
+      {
+        apiKey: 'source-stock-item-provisioning-receipt',
+        operationKey: 'sourceStockItemProvisioningReceipt.execute',
+        registration: sourceStockItemProvisioningReceiptRead,
+      },
+      {
+        apiKey: 'source-stock-position-resolution',
+        operationKey: 'sourceStockPositionResolution.execute',
+        registration: sourceStockPositionResolutionRead,
+      },
+      {
+        apiKey: 'stock-location-detail',
+        operationKey: 'stockLocationDetail.execute',
+        registration: stockLocationDetailRead,
       },
       {
         apiKey: 'stock-sharing-eligibility-resolution',
@@ -321,7 +332,21 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
         // <generated-module-shell-reports>
         // </generated-module-shell-reports>
       ],
-      resourceDetails: [],
+      resourceDetails: [
+        shellRecordViewContribution(inventoryReservationDetailRead, 'commerce.inventory.inventory-reservation', {
+          record: 'reservation',
+          request: { reservationRef: 'ref' },
+        }),
+        shellRecordViewContribution(stockLocationDetailRead, 'commerce.inventory.stock-location', {
+          record: 'stockLocation',
+          request: { stockLocationRef: 'ref' },
+          title: 'displayName',
+        }),
+        shellRecordViewContribution(inventorySourceConflictDetailRead, 'commerce.inventory.inventory-source-conflict', {
+          record: 'conflict',
+          request: { conflictRef: 'ref' },
+        }),
+      ],
       search: [
         // <generated-module-shell-search>
         // </generated-module-shell-search>

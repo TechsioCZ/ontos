@@ -110,6 +110,9 @@
       "path": "packages/party-registry-contracts"
     },
     {
+      "path": "packages/party-registry-currentness-contracts"
+    },
+    {
       "path": "packages/commerce-cart-contracts"
     },
     {

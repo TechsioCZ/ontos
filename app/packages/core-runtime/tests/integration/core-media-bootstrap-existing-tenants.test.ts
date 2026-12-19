@@ -889,6 +889,10 @@ const spawnPublishCommand = Effect.fnUntraced(function* spawnPublishCommandEffec
     path.join(root, 'topology', 'authorization-catalog.json'),
     jsonOf({ modules: build, schemaVersion: 1 }),
   );
+  yield* fileSystem.writeFileString(
+    path.join(root, 'topology', 'access-catalog-retirements.json'),
+    jsonOf({ retired: [], schemaVersion: 1 }),
+  );
   const approved = yield* approveBuild(stage, root, build, control);
   if (retained !== undefined) {
     const archive = path.join(root, 'topology', 'authorization-catalog');
@@ -935,7 +939,11 @@ const spawnPublishCommand = Effect.fnUntraced(function* spawnPublishCommandEffec
   }
   return yield* spawner.spawn(
     ChildProcess.make(process.execPath, [PUBLISH_COMMAND, ...args, '--root', root, '--approved-snapshot', approved], {
-      env: { DATABASE_ADMIN_URL: control === 'runtime' ? stage.runtimeUrl : stage.adminUrl },
+      env: {
+        DATABASE_ADMIN_URL: control === 'runtime' ? stage.runtimeUrl : stage.adminUrl,
+        DATABASE_URL: stage.runtimeUrl,
+      },
+      extendEnv: true,
       stdin: 'ignore',
     }),
   );
@@ -3087,10 +3095,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           const rerun = yield* runPublishCommand(stage, nextBuild, ['--application-live']);
           expect([rerun.status, printedBy(rerun)]).toEqual([0, expect.stringContaining('unchanged')]);
           expect(printedBy(rerun)).toContain('newItems=1');
+          expect(printedBy(rerun)).toContain('[release-full-access] 2 Tenant(s) follow release');
           expect(yield* store.loadReleaseHistory()).toHaveLength(2);
           expect(yield* items(first.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
           expect(yield* items(second.tenantId)).toEqual([{ capability_key: NOTE_ADD }]);
-          expect(yield* gateOutcome(stage, second, NOTE_ADD)).toBe('DENIED');
+          expect(yield* gateOutcome(stage, second, NOTE_ADD)).toBe('ALLOWED');
         }),
       ),
     { timeout: 120_000 },

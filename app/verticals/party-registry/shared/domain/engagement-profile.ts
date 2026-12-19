@@ -11,7 +11,6 @@ export { EngagementProfileConflict } from './engagement-profile-errors/conflict.
 export { EngagementProfilePersistenceUnavailable } from './engagement-profile-errors/persistence-unavailable.ts';
 export { PartyRegistryReferenceUnavailable } from './engagement-profile-errors/party-registry-reference-unavailable.ts';
 
-export const EngagementIsoTimestampSchema = Schema.DateTimeUtcFromString;
 const commonFields = {
   archivedAt: Schema.toEncoded(Schema.OptionFromNullOr(CanonicalUtcTimestampJsonSchema)),
   counterpartyRef: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyRefSchema)),

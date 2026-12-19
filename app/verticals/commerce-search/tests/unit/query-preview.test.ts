@@ -1,3 +1,6 @@
+import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
+import { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import { NodeCrypto } from '@effect/platform-node';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import {
   GuestStorefrontDiscoveryContextSchema,
@@ -18,29 +21,36 @@ import {
   CoreSearchStructuredStore,
   coreSearchStructuredCursorAfter,
 } from '@app/core-runtime/search/structured/contracts';
-import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
+import type {
+  CoreSearchStructuredHit,
+  CoreSearchStructuredPageRequestInput,
+} from '@app/core-runtime/search/structured/contracts';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 import {
   CommerceSearchCapabilitiesLive,
+  catalogSearchSourceAttestation,
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { ConfigurationNotFound } from '../../src/configuration/lifecycle/errors.ts';
+import { LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import { MerchandisingRuleSchema } from '../../shared/configuration/merchandising.ts';
+import { AttributeDefinitionRefSchema } from '../../shared/configuration/policy.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../../src/configuration/policy/profile.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
-import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { previewKeysLayer } from '../../api/preview-keys.ts';
+import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { previewDiscovery } from '../../src/query/preview.ts';
-import type { GuestPreviewServices } from '../../src/query/preview.ts';
+import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
+import type { GuestPreviewServices, PreviewReads } from '../../src/query/preview.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
-import type { SliceDirectory } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
@@ -59,31 +69,36 @@ const wrongTenant = id('9');
 const untilMs = 60_000;
 const clockStart = 1_800_000_000_000;
 const principalFields = (authMethod: 'api_key' | 'session', tenant: string, storefront: string) => ({
-  authBindingId: id('e'),
+  authBindingId: authMethod === 'session' ? id('8') : id('e'),
   authContextRef: 'unit:kitchen-shop',
   authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
   authMethod,
   correlationId: id('f'),
   legalEntityId: sellerId,
-  principalId,
+  principalId: authMethod === 'session' ? id('6') : principalId,
   tenantId: tenant,
   trustedStorefrontId: storefront,
 });
+const verified = (fields: ReturnType<typeof principalFields>) =>
+  trustVerifiedGatewayPrincipalContext(
+    fields,
+    'a'.repeat(64),
+    undefined,
+    fields.authMethod === 'session'
+      ? undefined
+      : {
+          appId: 'commerce-storefront-api',
+          buildMarker: 'preview-test',
+          principalId,
+        },
+  );
 const principal = (authMethod: 'api_key' | 'session', tenant = tenantId, storefront = storefrontAppId) =>
-  trustVerifiedGatewayPrincipalContext(principalFields(authMethod, tenant, storefront), 'a'.repeat(64), undefined, {
-    appId: 'commerce-storefront-api',
-    buildMarker: 'preview-test',
-    principalId,
-  });
+  verified(principalFields(authMethod, tenant, storefront));
 const staffScope = principal('session');
 const guestScope = principal('api_key');
 /** The same storefront API key fields without the Shell-verified gateway provenance. */
 const unverifiedApiKeyScope = principalFields('api_key', tenantId, storefrontAppId);
-const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
-const previewLayer = commerceSearchCapabilitiesLayer({
-  ...commerceSearchCapabilityStates,
-  'preview.guest-test-scope': { adapterRevision: 'test-v1', kind: 'installed' },
-});
+const calls = discoveryQueryCalls('commerce.search.api.guest-preview');
 const keyLayer = cursorKeyringLayer({
   activeKeyId: 'unit-key',
   credentials: [{ credential: Redacted.make('synthetic-preview-module-credential-0123456789'), id: 'unit-key' }],
@@ -108,12 +123,12 @@ const field = (resourceId: string) =>
   ({
     enabled: true,
     key: {
-      definitionRef: {
+      definitionRef: Schema.decodeUnknownSync(AttributeDefinitionRefSchema)({
         moduleId: 'commerce.catalog',
         resourceId,
         resourceType: 'commerce.catalog.attribute-definition',
         tenantId,
-      },
+      }),
       kind: 'ATTRIBUTE',
     },
     typo: false,
@@ -121,6 +136,45 @@ const field = (resourceId: string) =>
   }) as const;
 const firstDefinition = id('4');
 const draftDefinition = firstDefinition.replace(/4$/u, '5');
+const protectedIdentityTerms = ['reserved'];
+const protectedAlias = Schema.decodeUnknownSync(LexiconSectionSchema)({
+  layers: [
+    {
+      changes: [
+        {
+          kind: 'ADD',
+          rule: { from: 'table', kind: 'ONE_WAY', languageTag, revision: '1', ruleId: 'table', to: ['reserved'] },
+        },
+      ],
+      kind: 'TENANT',
+    },
+  ],
+  schemaVersion: 1,
+});
+const previewLayer = (revoked?: string) =>
+  commerceSearchCapabilitiesLayer(
+    {
+      ...commerceSearchCapabilityStates,
+      'preview.guest-test-scope': { adapterRevision: 'test-v1', kind: 'installed' },
+    },
+    [
+      {
+        catalog: {
+          ...catalogSearchSourceAttestation,
+          grants: [
+            ...catalogSearchSourceAttestation.grants,
+            ...[firstDefinition, draftDefinition, id('3')]
+              .filter((definition) => definition !== revoked)
+              .map((definition) => ({ key: field(definition).key, use: 'MATCH' as const })),
+          ],
+          protectedIdentityTerms,
+        },
+        languageTag,
+        storefrontAppId,
+        tenantId,
+      },
+    ],
+  );
 const fieldsFor = (definition: string) => [field(definition), field(id('3'))];
 const bindingsFor = (definition: string, reverse = false) =>
   Object.fromEntries(
@@ -131,20 +185,44 @@ const bindingsFor = (definition: string, reverse = false) =>
   );
 const emptySection = { layers: [], schemaVersion: 1 } as const;
 const ownerUnavailable = { _tag: 'Unavailable', reason: 'Owner unavailable', retryable: true } as const;
+const productRef = (resourceId: string, tenant = tenantId) =>
+  ({ moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId: tenant }) as const;
 
 interface Settings {
   readonly authorizedScope?: typeof guestScope;
+  readonly caller?: typeof staffScope;
   readonly candidate?: 'absent' | 'expired' | 'foreign-slice' | 'foreign-tenant' | 'future';
   readonly cursor?: boolean;
-  readonly draft?: 'missing' | 'scheduled';
+  readonly draft?: 'missing' | 'protected-alias' | 'scheduled' | 'semantic' | 'unsupported-sort';
   readonly draftCondition?: { readonly languageTag: string; readonly manuallyAuthoredText: string };
-  readonly fail?: 'catalog' | 'core' | 'coverage' | 'lexical';
+  /** A group order only the draft sets; the active revision keeps the default. */
+  readonly draftOrder?: readonly ('CATEGORIES' | 'CONTENT' | 'PRODUCTS')[];
+  readonly expireReceipt?: boolean;
+  /** The Product the staff read authorizes Explain for. */
+  readonly explain?: ReturnType<typeof productRef>;
+  readonly fail?: 'catalog' | 'core' | 'coverage' | 'lexical' | 'partial' | 'rejected';
   readonly failSide?: number;
   readonly guest?: 'denied' | 'outage' | 'past' | 'boundary';
   readonly live?: 'expired' | 'retired' | 'deadline';
-  readonly reread?: 'promoted' | 'retired' | 'revision';
+  /** The access gate allows the staff caller to manage merchandising rules, so Explain may name them. */
+  readonly merchandisingRules?: boolean;
+  readonly noMatch?: boolean;
+  readonly ownerChange?: 'catalog' | 'classification' | 'policy' | 'slice';
+  /** The Explain target the Guest read presents instead of the authorized one; `none` presents a comparison. */
+  readonly presentedExplain?: ReturnType<typeof productRef> | 'none';
+  /** A configuration activation now refuses, on the active revision (activated before the rule) or on the draft. */
+  readonly refused?: { readonly rule: 'UNSUPPORTED_LIMIT' | 'UNMATCHABLE_GROUP'; readonly side: 'live' | 'draft' };
+  readonly reread?: 'live-retired' | 'promoted' | 'retired' | 'revision';
   readonly reuse?: boolean;
+  readonly revoked?: string;
 }
+
+const presentedTarget = ({ explain, presentedExplain }: Settings) => {
+  if (presentedExplain === undefined) {
+    return explain;
+  }
+  return presentedExplain === 'none' ? undefined : presentedExplain;
+};
 
 const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   yield* TestClock.setTime(clockStart);
@@ -201,6 +279,10 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     laneId: liveId,
     policyEpoch: '1',
     profileFingerprint: fingerprint,
+    reclaimFailedAttempts: 0,
+    reclaimFailure: null,
+    reclaimRetryAt: null,
+    reclamation: null,
     releaseDeadline: settings.live === 'deadline' ? DateTime.toDateUtc(DateTime.add(now, { milliseconds: 1 })) : null,
     sealRevision: 1n,
     sliceBasisKey: digest,
@@ -214,8 +296,14 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const candidate = {
     ...live,
     attributeRoleBindings: bindingsFor(draftDefinition),
+    catalogBasis: settings.ownerChange === 'catalog' ? { ...catalogBasis, sourceEpoch: '3' } : catalogBasis,
+    classificationBasis: settings.ownerChange === 'classification' ? 'classifications-2' : live.classificationBasis,
+    coverageDigest: `v1-${'b'.repeat(64)}`,
+    coverageSetId: id('9'),
     laneId: candidateId,
+    policyEpoch: settings.ownerChange === 'policy' ? '2' : live.policyEpoch,
     releaseDeadline: null,
+    sliceBasisKey: settings.ownerChange === 'slice' ? `v1:${'b'.repeat(64)}` : live.sliceBasisKey,
     sliceId: settings.candidate === 'foreign-slice' ? id('8') : live.sliceId,
     state: 'VERIFIED',
     tenantId: settings.candidate === 'foreign-tenant' ? wrongTenant : tenantId,
@@ -258,19 +346,31 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.draftCondition === undefined ? pin : { ...pin, condition: settings.draftCondition },
   );
   const draftSort = settings.draft === 'scheduled' ? 'RELEVANCE' : 'TITLE_DESC';
-  const standIn = makeExecutionStandIn<
-    { readonly configuration: QueryConfigurationReads; readonly directory: SliceDirectory },
-    typeof calls
-  >(calls, {
+  const refusedRule = (selected: string) =>
+    settings.refused !== undefined && (settings.refused.side === 'draft') === (selected === revisionId)
+      ? settings.refused.rule
+      : undefined;
+  const standIn = makeExecutionStandIn<PreviewReads, typeof calls>(calls, {
     answers: {
       // The combined verifier: Assortment's admission, then Catalog's nested fence observation.
-      coverage: () =>
+      coverage: ({ productRefs }) =>
         Effect.sync(() => {
           steps.push('coverage');
           if (failNow('coverage')) {
             return ownerUnavailable;
           }
           steps.push('catalog');
+          if (failNow('partial') || failNow('rejected')) {
+            return {
+              _tag: 'Ok',
+              value: {
+                rejectedProductRefs: failNow('rejected') ? productRefs : [],
+                status: 'CATCHING_UP',
+                validFrom: now,
+                validUntil: until,
+              },
+            } as const;
+          }
           return failNow('catalog')
             ? ownerUnavailable
             : ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom: now, validUntil: until } } as const);
@@ -296,14 +396,14 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             return Option.some({ generation: 1, revisionId: liveRevisionId });
           }),
         loadHead: () => Effect.succeed({ activeGeneration: 1 }),
-        loadRetirements: () => Effect.die('Unexpected retirements'),
+        loadRetirements: () => Effect.succeed([]),
         loadRevision: (selected) =>
           selected === revisionId && settings.draft === 'missing'
             ? Effect.fail(new ConfigurationNotFound({ id: selected }))
             : Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadSections: (selected) =>
           Effect.succeed({
-            lexicon: emptySection,
+            lexicon: selected === revisionId && settings.draft === 'protected-alias' ? protectedAlias : emptySection,
             merchandising:
               selected === revisionId && settings.draft === 'scheduled'
                 ? { layers: [{ kind: 'TENANT', rules: [scheduledDraft] }] }
@@ -313,13 +413,29 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
                 {
                   kind: 'TENANT',
                   options: {
+                    allowedSorts:
+                      settings.draft === 'unsupported-sort' && selected === revisionId
+                        ? (['TITLE_DESC', 'RATING'] as const)
+                        : discoveryDefaultsV1.options.allowedSorts,
+                    autocompleteLimits: { products: refusedRule(selected) === 'UNSUPPORTED_LIMIT' ? 25 : 5 },
                     defaultSort:
                       selected === revisionId && !(requests.length === 2 && settings.reread === 'revision')
                         ? draftSort
                         : 'TITLE_ASC',
-                    fields: fieldsFor(
-                      selected === revisionId && settings.reuse !== true ? draftDefinition : firstDefinition,
-                    ),
+                    fields: [
+                      ...fieldsFor(
+                        selected === revisionId && settings.reuse !== true ? draftDefinition : firstDefinition,
+                      ),
+                      ...(refusedRule(selected) === 'UNMATCHABLE_GROUP'
+                        ? [{ enabled: false, key: { kind: 'CONTENT_TITLE' } } as const]
+                        : []),
+                    ],
+                    groupOrder:
+                      selected === revisionId && settings.draftOrder !== undefined
+                        ? settings.draftOrder
+                        : discoveryDefaultsV1.options.groupOrder,
+                    priceAvailabilityPolicy: 'PRODUCT_LEVEL',
+                    semanticEnabled: selected === revisionId && settings.draft === 'semantic',
                   },
                 },
               ],
@@ -333,12 +449,11 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             steps.push('lane');
             const lane = selection?.laneId === candidateId ? candidate : live;
             const changedState = settings.reread === 'promoted' ? 'SERVING' : 'RETIRED';
-            const state =
-              lane === candidate &&
-              requests.length === 2 &&
-              (settings.reread === 'promoted' || settings.reread === 'retired')
-                ? changedState
-                : lane.state;
+            const changed =
+              lane === candidate
+                ? settings.reread === 'promoted' || settings.reread === 'retired'
+                : settings.reread === 'live-retired';
+            const state = requests.length === 2 && changed ? changedState : lane.state;
             return Option.some({
               configurationGeneration: 1,
               lane: { ...lane, state },
@@ -347,6 +462,17 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             });
           }),
       },
+      readPreviewProfile: () =>
+        Effect.sync(() => {
+          steps.push('profile');
+          return {
+            candidates: [
+              asPreviewLane({ ...candidate, attributeRoleBindings: bindingsFor(firstDefinition), laneId: id('0') }),
+              ...(settings.candidate === 'absent' ? [] : [asPreviewLane(candidate)]),
+            ],
+            metrics: [],
+          };
+        }),
     }),
   });
   const core = CoreSearchStructuredStore.of({
@@ -364,6 +490,9 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             reason: 'Core unavailable',
           });
         }
+        if (settings.expireReceipt === true && requests.length === 2) {
+          yield* TestClock.setTime(clockStart + 30_000);
+        }
         if (settings.live === 'deadline' && requests.length === 2) {
           yield* TestClock.setTime(clockStart + 1);
         }
@@ -371,32 +500,37 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           yield* TestClock.setTime(clockStart + 4);
         }
         const basis = { activeRevision: '1', fingerprint, invalidationRevision: '0', scopeId: '1' };
+        if (settings.noMatch === true) {
+          return { basis, counts: [], hits: [], total: 0 };
+        }
         const resourceId = requests.length === 1 ? id('4') : id('5');
         const ref = { moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId };
         const key = { rowId: resourceId };
+        const hit = {
+          codeMatches: [],
+          document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
+            archived: false,
+            facets: [],
+            // Consecutive pages of both classification stamps, as a generation can hold them until rebuilt.
+            metadata: mixedClassificationMetadata(requests.length),
+            ref,
+            title: 'Table',
+          }),
+          key,
+          matchedMembers: [],
+          pinned: false,
+          protected: false,
+        } satisfies CoreSearchStructuredHit;
         return {
           basis,
           counts: [],
-          hits: [
-            {
-              codeMatches: [],
-              document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
-                archived: false,
-                facets: [],
-                metadata: [],
-                ref,
-                title: 'Table',
-              }),
-              key,
-              matchedMembers: [],
-              pinned: false,
-              protected: false,
-            },
-          ],
+          // As Core: the boosts and buries of the hit only when the read asks for them.
+          hits: [input.include.adjustments === true ? { ...hit, adjustments: [] } : hit],
           next: coreSearchStructuredCursorAfter(basis, key),
           total: requests.length + 24,
         };
       }),
+    readFacetDictionary: () => Effect.die('Unexpected facet dictionary read'),
     retireGenerations: () => Effect.die('Unexpected retirement'),
   });
   const projection = CoreSearchProjectionStore.of({
@@ -411,59 +545,79 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     },
   };
   const services: GuestPreviewServices<never, never> = {
-    authorizeGuestTest: (tenant, storefront) =>
-      Effect.sync(() => {
-        expect([tenant, storefront]).toEqual([tenantId, storefrontAppId]);
-        steps.push('authorize');
-        return Option.some({
-          call: standIn.call,
-          scope: settings.authorizedScope ?? guestScope,
-          transaction: standIn.transaction,
-        });
-      }),
-    readSliceProfile: () =>
-      Effect.sync(() => {
-        steps.push('profile');
-        return {
-          candidates: [
-            asPreviewLane({ ...candidate, attributeRoleBindings: bindingsFor(firstDefinition), laneId: id('0') }),
-            ...(settings.candidate === 'absent' ? [] : [asPreviewLane(candidate)]),
-          ],
-          metrics: [],
-        };
-      }),
+    context: { call: standIn.call, scope: settings.authorizedScope ?? guestScope, transaction: standIn.transaction },
     resolveTerms: (_discovery, configuration) =>
       Effect.sync(() => {
         plans.push(configuration.revisionId);
         return {
           analyzer: { capability: { kind: 'not_installed' } },
           metrics: {},
-          protectedIdentityTerms: [],
+          protectedIdentityTerms,
         } as const;
       }),
   };
   const intent = yield* decodeFullSearch({ languageTag, query: 'table' });
-  const request = {
-    intent: settings.cursor === true ? { ...intent, cursor: 'client-cursor' } : intent,
-    revisionId,
-    storefrontAppId,
-  };
+  const decodeRequest = Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema);
+  const fields = { executionNonce: id('3'), intent, revisionId, storefrontAppId };
+  const explained = (explain: Settings['explain']) =>
+    decodeRequest(explain === undefined ? fields : { ...fields, explain });
+  const request = yield* explained(settings.explain);
+  const presented = yield* explained(presentedTarget(settings));
+  const target =
+    settings.cursor === true ? { ...request, intent: { ...request.intent, cursor: 'client-cursor' } } : presented;
   const run = (installed = true) =>
-    previewDiscovery(request, staffScope, services).pipe(
-      Effect.provide([installed ? previewLayer : CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive]),
+    issuePreviewAuthorization(request, settings.caller ?? staffScope, settings.merchandisingRules === true).pipe(
+      Effect.flatMap((receipt) => previewDiscovery(target, receipt, services)),
+      Effect.provide([
+        installed ? previewLayer(settings.revoked) : CommerceSearchCapabilitiesLive,
+        EffectiveConfigurationCacheLive,
+      ]),
       Effect.provideService(CoreSearchProjectionStore, projection),
       Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(core) })),
+      Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+      Effect.provide([NodeCrypto.layer, previewKeysLayer]),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnvRecord({
+            COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+          }),
+        ),
+      ),
       Effect.provideService(CursorKeyring, keys),
     );
   return { configurationReads, plans, requests, run, steps };
 });
 
 describe('Guest configuration preview', () => {
-  it.effect('checks the capability before authorization', () =>
+  it.effect('withholds both pages when the receipt expires during comparison', () =>
+    Effect.gen(function* expired() {
+      const test = yield* fixture({ expireReceipt: true });
+      expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
+      expect(test.requests).toHaveLength(2);
+    }),
+  );
+
+  it.effect('checks the capability before Guest admission', () =>
     Effect.gen(function* disabled() {
       const test = yield* fixture();
       expect(yield* Effect.flip(test.run(false))).toBeInstanceOf(QueryUnavailable);
       expect(test.steps).toEqual([]);
+    }),
+  );
+
+  it.effect('requires a verified staff caller and a separate Guest principal', () =>
+    Effect.gen(function* independentPrincipals() {
+      const unsigned = yield* fixture({ caller: principalFields('session', tenantId, storefrontAppId) });
+      expect(yield* Effect.flip(unsigned.run())).toBeInstanceOf(ReadPermissionDenied);
+      expect(unsigned.steps).toEqual([]);
+      const storefrontCaller = yield* fixture({ caller: guestScope });
+      expect(yield* Effect.flip(storefrontCaller.run())).toBeInstanceOf(ReadPermissionDenied);
+      expect(storefrontCaller.steps).toEqual([]);
+      const reused = yield* fixture({
+        caller: verified({ ...principalFields('session', tenantId, storefrontAppId), principalId }),
+      });
+      expect(yield* Effect.flip(reused.run())).toBeInstanceOf(ReadPermissionDenied);
+      expect(reused.steps).toEqual([]);
     }),
   );
 
@@ -474,7 +628,7 @@ describe('Guest configuration preview', () => {
           Effect.gen(function* check() {
             const test = yield* fixture({ authorizedScope });
             expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
-            expect(test.steps).toEqual(['authorize']);
+            expect(test.steps).toEqual([]);
           }),
         ),
         { concurrency: 1 },
@@ -488,7 +642,7 @@ describe('Guest configuration preview', () => {
       expect(yield* Effect.flip(denied.run())).toBeInstanceOf(ReadPermissionDenied);
       const unavailable = yield* fixture({ guest: 'outage' });
       expect(yield* Effect.flip(unavailable.run())).toBeInstanceOf(QueryUnavailable);
-      expect(denied.steps).toEqual(['authorize', 'guest']);
+      expect(denied.steps).toEqual(['guest']);
       expect(unavailable.steps).toEqual(denied.steps);
     }),
   );
@@ -505,10 +659,12 @@ describe('Guest configuration preview', () => {
       });
       expect(test.plans).toEqual([liveRevisionId, revisionId]);
       expect(test.requests.map(({ unit }) => unit.projection.sliceKey)).toEqual([liveId, candidateId]);
+      expect(test.requests.map(({ counts }) => counts)).toEqual([[], []]);
+      expect(result).not.toHaveProperty('live.facets');
+      expect(result).not.toHaveProperty('proposed.facets');
       expect(test.requests[0]?.order).not.toEqual(test.requests[1]?.order);
       expect(test.requests.every(({ after }) => after === undefined)).toBe(true);
       expect(test.steps.filter((step) => step !== 'lane')).toEqual([
-        'authorize',
         'guest',
         'profile',
         'core',
@@ -519,6 +675,83 @@ describe('Guest configuration preview', () => {
         'catalog',
       ]);
       expect(result.kind === 'comparison' && ('next' in result.live || 'next' in result.proposed)).toBe(false);
+    }),
+  );
+
+  it.effect('explains a Product from the two released pages with the reads of the comparison', () =>
+    Effect.gen(function* explain() {
+      const compared = yield* fixture();
+      yield* compared.run();
+      // A comparison never asks Core for the boosts and buries of its hits, whoever asked for it.
+      expect(compared.requests.some(({ include }) => 'adjustments' in include)).toBe(false);
+      const merchandiser = yield* fixture({ merchandisingRules: true });
+      yield* merchandiser.run();
+      expect(merchandiser.requests).toEqual(compared.requests);
+      const attributed = compared.requests.map((request) => ({
+        ...request,
+        include: { ...request.include, adjustments: true },
+      }));
+      const absent = { kind: 'not_in_answer' } as const;
+      const first = { kind: 'in_answer', matches: [], pinned: false, position: 1 } as const;
+      const merchandised = { ...first, merchandising: { boosts: [], buries: [], clamped: false } } as const;
+      for (const merchandisingRules of [false, true]) {
+        // Only a staff member who may manage the merchandising rules learns which applied, and only then does Core
+        // attribute them; anyone else gets the answer and the Core reads of an Explain without rules.
+        const shown = merchandisingRules ? merchandised : first;
+        const cases = [
+          [productRef(id('4')), { live: shown, proposed: absent }],
+          [productRef(id('5')), { live: absent, proposed: shown }],
+          // Unknown, and the live hit's identity under another tenant: the same answer as any Product not shown.
+          [productRef(id('0')), { live: absent, proposed: absent }],
+          [productRef(id('4'), wrongTenant), { live: absent, proposed: absent }],
+        ] as const;
+        for (const [target, sides] of cases) {
+          const test = yield* fixture({ explain: target, merchandisingRules });
+          expect(yield* test.run()).toStrictEqual({ kind: 'explanation', ...sides });
+          expect(test.steps).toEqual(compared.steps);
+          expect(test.configurationReads).toEqual(compared.configurationReads);
+          expect(test.requests).toEqual(merchandisingRules ? attributed : compared.requests);
+        }
+      }
+    }),
+  );
+
+  it.effect('binds the staff grant to the explained Product before Guest admission', () =>
+    Effect.gen(function* boundExplain() {
+      const cases: readonly Settings[] = [
+        { explain: productRef(id('4')), presentedExplain: productRef(id('5')) },
+        { presentedExplain: productRef(id('4')) },
+        { explain: productRef(id('4')), presentedExplain: 'none' },
+      ];
+      for (const settings of cases) {
+        const test = yield* fixture(settings);
+        expect(yield* Effect.flip(test.run())).toBeInstanceOf(ReadPermissionDenied);
+        expect(test.steps).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect('shows each side in the group order of its own configuration, with the reads of the default order', () =>
+    Effect.gen(function* draftOrder() {
+      const control = yield* fixture();
+      const controlled = yield* control.run();
+      const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'] as const;
+      const test = yield* fixture({ draftOrder: reordered });
+      const result = yield* test.run();
+      expect(result).toMatchObject({
+        kind: 'comparison',
+        live: { groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'] },
+        proposed: { groupOrder: reordered },
+      });
+      // Only the proposed order differs; the pages, the reads and the Core requests are the default order's.
+      expect(controlled).toMatchObject({ proposed: { groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'] } });
+      const sides = (answer: typeof result) => (answer.kind === 'comparison' ? [answer.live, answer.proposed] : []);
+      const [live, proposed] = sides(result);
+      const [controlLive, controlProposed] = sides(controlled);
+      expect(live).toEqual(controlLive);
+      expect(proposed).toEqual({ ...controlProposed, groupOrder: reordered });
+      expect(test.steps).toEqual(control.steps);
+      expect(test.requests).toEqual(control.requests);
     }),
   );
 
@@ -549,6 +782,15 @@ describe('Guest configuration preview', () => {
     }),
   );
 
+  it.effect('distinguishes a verified no-match from incomplete owner evidence', () =>
+    Effect.gen(function* confirmedEmpty() {
+      const test = yield* fixture({ noMatch: true });
+      const empty = { groupOrder: discoveryDefaultsV1.options.groupOrder, productRefs: [], total: 0 };
+      expect(yield* test.run()).toEqual({ kind: 'comparison', live: empty, proposed: empty });
+      expect(test.steps.filter((step) => step === 'coverage')).toHaveLength(2);
+    }),
+  );
+
   it.effect('rejects unbound or stale comparisons before any query plan runs', () =>
     Effect.gen(function* failClosed() {
       const cases: readonly Settings[] = [
@@ -561,6 +803,11 @@ describe('Guest configuration preview', () => {
         { candidate: 'foreign-slice' },
         { cursor: true },
         { draft: 'missing' },
+        { draft: 'protected-alias' },
+        { draft: 'semantic' },
+        { draft: 'unsupported-sort' },
+        { revoked: firstDefinition },
+        { revoked: draftDefinition },
         { draft: 'scheduled', draftCondition: { languageTag, manuallyAuthoredText: 'TABLE' } },
         { draft: 'scheduled', reuse: true },
         { guest: 'boundary' },
@@ -572,18 +819,20 @@ describe('Guest configuration preview', () => {
         cases.map((settings) =>
           Effect.gen(function* check() {
             const test = yield* fixture(settings);
-            expect(yield* Effect.flip(test.run())).toBeInstanceOf(QueryUnavailable);
+            expect(yield* Effect.flip(test.run())).toBeInstanceOf(
+              settings.authorizedScope === undefined ? QueryUnavailable : ReadPermissionDenied,
+            );
             expect(test.plans).toEqual([]);
             expect(test.requests).toEqual([]);
             if (settings.authorizedScope !== undefined) {
-              expect(test.steps).toEqual(['authorize']);
+              expect(test.steps).toEqual([]);
             }
             if (settings.guest !== undefined) {
-              expect(test.steps).toEqual(['authorize', 'guest']);
+              expect(test.steps).toEqual(['guest']);
               expect(test.configurationReads).toEqual([]);
             }
             if (settings.live !== undefined) {
-              expect(test.steps).toEqual(['authorize', 'guest', 'lane']);
+              expect(test.steps).toEqual(['guest', 'lane']);
               expect(test.configurationReads).toEqual([]);
             }
             if (settings.cursor === true) {
@@ -680,7 +929,7 @@ describe('Guest configuration preview', () => {
       yield* Effect.gen(function* check() {
         expect(yield* Effect.flip(test.run())).toBeInstanceOf(QueryUnavailable);
         expect(spy).toHaveBeenCalledTimes(2);
-        expect(test.steps).toEqual(['authorize', 'guest', 'lane']);
+        expect(test.steps).toEqual(['guest', 'lane']);
         expect(test.plans).toEqual([]);
         expect(test.requests).toEqual([]);
       }).pipe(
@@ -690,6 +939,53 @@ describe('Guest configuration preview', () => {
           }),
         ),
       );
+    }),
+  );
+
+  it.effect('previews the fix of an active revision activation now refuses, and withholds the refused draft', () =>
+    Effect.gen(function* refusedRules() {
+      yield* Effect.forEach(
+        ['UNSUPPORTED_LIMIT', 'UNMATCHABLE_GROUP'] as const,
+        (rule) =>
+          Effect.gen(function* check() {
+            const live = yield* fixture({ refused: { rule, side: 'live' } });
+            expect(yield* live.run()).toMatchObject({ kind: 'comparison' });
+            expect(live.plans).toEqual([liveRevisionId, revisionId]);
+            const draft = yield* fixture({ refused: { rule, side: 'draft' } });
+            expect(yield* Effect.flip(draft.run())).toBeInstanceOf(QueryUnavailable);
+            expect(draft.requests).toEqual([]);
+          }),
+        { concurrency: 1, discard: true },
+      );
+    }),
+  );
+
+  it.effect('never reports a change of owner evidence as a configuration effect', () =>
+    Effect.gen(function* changedOwnerEvidence() {
+      yield* Effect.forEach(
+        ['catalog', 'classification', 'policy', 'slice'] as const,
+        (ownerChange) =>
+          Effect.gen(function* check() {
+            const test = yield* fixture({ ownerChange });
+            expect(yield* Effect.flip(test.run())).toBeInstanceOf(QueryUnavailable);
+          }),
+        { concurrency: 1, discard: true },
+      );
+    }),
+  );
+
+  it.effect('withholds a comparison while either owner proof is catching up, even without rejected page hits', () =>
+    Effect.gen(function* partialComparison() {
+      const cases: readonly Settings[] = [
+        { fail: 'partial', failSide: 1 },
+        { fail: 'partial', failSide: 2 },
+        { fail: 'rejected', failSide: 1 },
+        { fail: 'rejected', failSide: 2 },
+      ];
+      for (const settings of cases) {
+        const test = yield* fixture(settings);
+        expect(yield* Effect.flip(test.run())).toBeInstanceOf(QueryUnavailable);
+      }
     }),
   );
 
@@ -703,6 +999,7 @@ describe('Guest configuration preview', () => {
         { fail: 'coverage', failSide: 2 },
         { fail: 'catalog', failSide: 1 },
         { fail: 'catalog', failSide: 2 },
+        { reread: 'live-retired' },
         { reread: 'promoted' },
         { reread: 'retired' },
         { reread: 'revision' },

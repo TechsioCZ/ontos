@@ -2,6 +2,7 @@ import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   decisionSetProofResourceId,
+  prepareDecisionSetProof,
   readDecisionSetFenceTokenFromQuery,
 } from '../../src/services/decision-set-proof.ts';
 import { DecisionSetProofRefSchema } from '../../shared/resources/decision-set-proof.ts';
@@ -11,6 +12,20 @@ const reorderedQuery = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Jso
   '{"purpose":"PURCHASE","kind":"applicable-boundaries"}',
 );
 const reorderedRows = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Json)))('[{"b":2,"a":1}]');
+
+it.effect('preserves the original v1 digest across row and key order', () =>
+  Effect.gen(function* preservesV1() {
+    // SHA-256 of the UTF-8 bytes below, without a trailing newline:
+    // {"fenceToken":"fence-1","query":{"kind":"applicable-boundaries","purpose":"PURCHASE","tenantId":"tenant-1"},"rows":[{"a":1,"b":2},{"a":3}]}
+    const expected = 'v1-7c629b376974af836a4207f9c82c25d56e2ea6fdaf0fd1cf8ab91e658d36fb05';
+    const prove = yield* prepareDecisionSetProof('fence-1', [{ a: 3 }, ...reorderedRows]);
+    expect(yield* prove(query)).toBe(expected);
+    expect(yield* prove(reorderedQuery)).not.toBe(expected);
+    expect(yield* decisionSetProofResourceId({ fenceToken: 'fence-1', query, rows: [{ a: 1, b: 2 }, { a: 3 }] })).toBe(
+      expected,
+    );
+  }),
+);
 
 it.effect('creates a valid resource ID for an empty complete result', () =>
   Effect.gen(function* createsResourceId() {

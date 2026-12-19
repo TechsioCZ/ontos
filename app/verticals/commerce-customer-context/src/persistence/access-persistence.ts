@@ -50,7 +50,10 @@ import type {
 } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 import { counterpartyInvitationClaimServicesForTransaction } from './invitation-claim-authority-persistence.ts';
-import { PRICING_CUSTOMER_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
+import {
+  PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
+  PRICING_CUSTOMER_PORTAL_ROLE,
+} from '@app/pricing-contracts/portal-roles';
 import { COUNTERPARTY_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_INVITEE_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
 import { grantOwnerRole } from '../portal-access/retail-binding-portal-access.ts';
 import {
@@ -558,6 +561,13 @@ const readOwnerGrantRows = (
     ])
     .pipe(Effect.result);
 
+/** One Principal's own grant rows for one Counterparty, unlocked, exactly as the owner rule reads them. */
+export const listPrincipalCounterpartyGrants = (
+  transaction: CounterpartyAccessScopedRoutineInvoker,
+  counterpartyId: string,
+  principalId: string,
+) => transaction.invoke(listAccessGrantsRoutine, [counterpartyId, principalId]);
+
 /**
  * Decide a Counterparty-scoped capability from the owner-local grant rows alone. Only an ACTIVE
  * grant allows; historical revoked rows never restore authority.
@@ -801,34 +811,34 @@ const counterpartyGrantAccess = (
 });
 
 /**
- * The grantee holds the Counterparty portal role, and Pricing's customer role where a release carries it (ADR-0036),
+ * The grantee holds the Counterparty portal role, and Pricing's customer roles where released (ADR-0036),
  * while this grant row is ACTIVE (one source per row).
  */
-const followActiveGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
-  dependencies.portalAccess
-    .grant(counterpartyGrantAccess(dependencies, row, COUNTERPARTY_CUSTOMER_PORTAL_ROLE))
-    .pipe(
-      Effect.andThen(
-        grantOwnerRole(
-          dependencies.portalAccess,
-          counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE),
-        ),
-      ),
-      Effect.mapError(portalAccessUnavailable),
-      Effect.asVoid,
-    );
+const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(function* followActiveGrant(
+  dependencies: CounterpartyAccessPersistenceContext,
+  row: AccessGrantRow,
+) {
+  const access = (role: AccessPortalGrantInput['role']) => counterpartyGrantAccess(dependencies, row, role);
+  const { portalAccess } = dependencies;
+  yield* portalAccess.grant(access(COUNTERPARTY_CUSTOMER_PORTAL_ROLE));
+  yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_PORTAL_ROLE));
+  if (row.operation_outcome === 'APPLIED' && row.permission_code === 'counterparty.profile.read') {
+    yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE));
+  }
+}, Effect.mapError(portalAccessUnavailable));
 
 /** A REVOKED grant row ends exactly the portal assignments it stood for. */
-const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) =>
-  dependencies.portalAccess
-    .revoke(counterpartyGrantAccess(dependencies, row, PRICING_CUSTOMER_PORTAL_ROLE))
-    .pipe(
-      Effect.andThen(
-        dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, COUNTERPARTY_CUSTOMER_PORTAL_ROLE)),
-      ),
-      Effect.mapError(portalAccessUnavailable),
-      Effect.asVoid,
-    );
+const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) => {
+  const roles: AccessPortalGrantInput['role'][] = [PRICING_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_CUSTOMER_PORTAL_ROLE];
+  if (row.permission_code === 'counterparty.profile.read') {
+    roles.unshift(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE);
+  }
+  return Effect.forEach(
+    roles,
+    (role) => dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, role)),
+    { concurrency: 1, discard: true },
+  ).pipe(Effect.mapError(portalAccessUnavailable));
+};
 
 const grantAccess = (
   dependencies: CounterpartyAccessPersistenceContext,

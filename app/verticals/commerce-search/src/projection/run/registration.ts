@@ -33,6 +33,8 @@ import type {
   OutboxWorkerHandlerContext,
 } from '@app/core-runtime';
 import { CoreSearchCoveredChangeSchema } from '@app/core-runtime/search/catch-up/contracts';
+import { statusRequest } from '../slice/coverage.ts';
+import type { DiscoveryCoverageSlice, DiscoveryCoverageStatusRequest } from '../slice/coverage.ts';
 import type {
   CoreSearchCatchUpStoreService,
   CoreSearchCoveredChange,
@@ -137,6 +139,7 @@ const CurrentCoveredChange = Context.Reference<Option.Option<CoveredChangeInvoca
   { defaultValue: () => Option.none() },
 );
 
+const invalidLaneIdentity = 'Invalid discovery lane identity';
 const invalid = (reason: string, cause?: unknown) =>
   new CoreSearchProjectionInvalid({ cause, code: 'core_search_projection_invalid', reason });
 
@@ -311,7 +314,8 @@ export interface DiscoveryActivationRunEvidence {
   readonly catalogTraversal: DiscoveryCatalogTraversal;
   readonly covered?: DiscoveryCoveredRunEvidence;
   readonly scope: BuildScope;
-  readonly slice: GuestCoverageSlice;
+  /** The Guest slice or the one company the run's seal was built for. */
+  readonly slice: DiscoveryCoverageSlice;
   readonly stage: {
     /** Commitments to ordered nonempty page fingerprints, recorded independently of one another. */
     readonly acknowledgedFingerprint: string;
@@ -328,7 +332,7 @@ export interface DiscoveryActivationEvidence {
   /** Invoke protected Assortment STATUS using the same authenticated build scope. */
   readonly readBuildStatus: (
     scope: BuildScope,
-    request: Extract<GuestCoverageBuildRequest, { step: 'STATUS' }>,
+    request: DiscoveryCoverageStatusRequest,
     context: OutboxWorkerHandlerContext,
   ) => Effect.Effect<GuestCoverageBuildResponse, EvidenceUnavailable>;
   /** Protected Catalog read under build authority; do not use the storefront release verifier. */
@@ -413,22 +417,14 @@ const matchesAcknowledgedProgress = (
   progress.digest === input.expectedDigest;
 
 const verifyOwnerEvidence = Effect.fn('CommerceSearch.verifyDiscoveryOwnerEvidence')(function* verify(
-  { scope, slice }: { readonly scope: BuildScope; readonly slice: GuestCoverageSlice },
+  { scope, slice }: { readonly scope: BuildScope; readonly slice: DiscoveryCoverageSlice },
   basis: Basis,
   seal: GuestCoverageSeal,
   context: OutboxWorkerHandlerContext,
   evidence: DiscoveryActivationEvidence,
 ) {
   const status = yield* evidence
-    .readBuildStatus(
-      scope,
-      {
-        seal: { digest: seal.digest, setId: seal.setId },
-        slice,
-        step: 'STATUS',
-      },
-      context,
-    )
+    .readBuildStatus(scope, statusRequest(slice, { digest: seal.digest, setId: seal.setId }), context)
     .pipe(Effect.mapError((cause) => invalid('Discovery build status is unavailable', cause)));
   if (status.step !== 'STATUS' || status.outcome !== 'CURRENT' || !sameSeal(status.seal, seal)) {
     return yield* invalid('Discovery build seal is not current');
@@ -478,7 +474,7 @@ const samePlainData = (left: CallerData, right: CallerData): boolean => {
   );
 };
 
-const matchesPatch = (patch: DiscoveryPatchEvidence, slice: GuestCoverageSlice): boolean => {
+const matchesPatch = (patch: DiscoveryPatchEvidence, slice: DiscoveryCoverageSlice): boolean => {
   const { fromBasis, previousSeal, request, response, toBasis } = patch;
   const requestedById = Map.groupBy(request.productRefs, (ref) => ref.resourceId);
   return (
@@ -505,7 +501,7 @@ const matchesPatch = (patch: DiscoveryPatchEvidence, slice: GuestCoverageSlice):
 const matchesPatchChain = (
   interval: DiscoveryCoveredRunEvidence['interval'],
   initial: { readonly basis: Basis; readonly seal: GuestCoverageSeal },
-  slice: GuestCoverageSlice,
+  slice: DiscoveryCoverageSlice,
   start: bigint,
   proof: DiscoveryCoveredLaneCoverage,
 ): boolean => {
@@ -632,7 +628,7 @@ const validateCheckpoint = Effect.fn('CommerceSearch.validateDiscoveryCheckpoint
     discoveryCoverageParseOptions,
   )(input.coverage).pipe(Effect.mapError((cause) => invalid('Invalid discovery change coverage', cause)));
   const unit = yield* discoveryProjectionUnit({ laneId: proof.laneId, tenantId: context.tenantId }).pipe(
-    Effect.mapError((cause) => invalid('Invalid discovery lane identity', cause)),
+    Effect.mapError((cause) => invalid(invalidLaneIdentity, cause)),
   );
   const targets = command.mutations.map((mutation) => {
     const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
@@ -697,7 +693,7 @@ const verifyActivationRun = Effect.fn('CommerceSearch.verifyDiscoveryActivationR
 const readActivationSlice = Effect.fn('CommerceSearch.readDiscoveryActivationSlice')(function* read(
   unit: CoreSearchProjectionUnit,
   context: OutboxWorkerHandlerContext,
-  evidence: DiscoveryActivationEvidence,
+  evidence: Pick<DiscoveryActivationEvidence, 'readLaneSlice'>,
 ) {
   const row = yield* evidence
     .readLaneSlice(unit, context)
@@ -745,7 +741,7 @@ export const validateDiscoveryCoverage = Effect.fn('CommerceSearch.validateDisco
     discoveryCoverageParseOptions,
   )(input.coverage).pipe(Effect.mapError((cause) => invalid('Invalid discovery lane coverage', cause)));
   const unit = yield* discoveryProjectionUnit({ laneId: proof.laneId, tenantId: context.tenantId }).pipe(
-    Effect.mapError((cause) => invalid('Invalid discovery lane identity', cause)),
+    Effect.mapError((cause) => invalid(invalidLaneIdentity, cause)),
   );
   if (
     !matchesUnit(input, unit) ||
@@ -799,6 +795,44 @@ export const discoveryProjectionRegistration = (
   evidence: DiscoveryActivationEvidence,
 ): CoreSearchProjectionRegistration =>
   laneRegistration(structured, (input, context) => validateDiscoveryCoverage(input, context, structured, evidence));
+
+/**
+ * The registration of a retired lane's reclamation (#1703): it activates only the empty generation of a retirement
+ * proof for the lane's retired owning slice, never a build, and binds no structured profile, so the empty generation
+ * needs no configuration and pins none. The same unit's generations are retired through it afterwards.
+ */
+export const discoveryRetirementRegistration = (
+  evidence: Pick<DiscoveryActivationEvidence, 'readLaneSlice'>,
+): CoreSearchProjectionRegistration => ({
+  projectionKey,
+  sources: [source],
+  validateCoverage: Effect.fn('CommerceSearch.validateDiscoveryRetirement')(function* validate(
+    input: CoreSearchCoverageValidation,
+    context: OutboxWorkerHandlerContext,
+  ) {
+    if (!isDiscoveryRunner(context, input.tenantId) || input.kind !== 'activate') {
+      return yield* invalid('Discovery retirement requires a verified runner activation');
+    }
+    const covered = input.coveredChangeKeys !== undefined || input.coveredInvalidationRevision !== undefined;
+    const proof = yield* Schema.decodeUnknownEffect(
+      DiscoveryRetirementCoverageSchema,
+      discoveryCoverageParseOptions,
+    )(input.coverage).pipe(Effect.mapError((cause) => invalid('Invalid discovery retirement coverage', cause)));
+    const unit = yield* discoveryProjectionUnit({ laneId: proof.laneId, tenantId: context.tenantId }).pipe(
+      Effect.mapError((cause) => invalid(invalidLaneIdentity, cause)),
+    );
+    if (
+      !matchesUnit(input, unit) ||
+      input.generationKey !== proof.generationKey ||
+      input.rebuildVersion !== proof.rebuildVersion
+    ) {
+      return yield* invalid(stageMismatch);
+    }
+    return yield* validateRetirement(input, proof, yield* readActivationSlice(unit, context, evidence), covered);
+  }),
+  workers: [discoveryProjectionWorker],
+  writerModuleKey,
+});
 
 /** The storefront read host's registration of one lane: it reads the lane's pages and never activates a lane. */
 export const discoveryReadRegistration = (structured: LaneBinding): CoreSearchProjectionRegistration =>

@@ -9,6 +9,8 @@ const revision = text.pipe(Schema.brand('SearchSourceRevision'));
 export type UnparsedRetrievalInput = typeof Schema.Unknown.Type;
 export const CURRENT_EXACT_CODE = 'current-exact-code';
 export const HISTORICAL_CODE = 'historical-code';
+/** A code the query starts, found as it is typed; never an exact code, so never protected. */
+export const CODE_PREFIX = 'code-prefix';
 export const OWNER_SOURCE = 'owner-source';
 export const EXACT_PUBLIC_TITLE = 'exact-public-title';
 const comparison = Schema.Literals(['eq', 'lte', 'gte']);
@@ -86,19 +88,22 @@ export const OrdinaryMatchReasonSchema = Schema.Literals([
   'synonym',
   'typo',
   HISTORICAL_CODE,
+  CODE_PREFIX,
   'semantic',
   'visual',
 ]);
 export type OrdinaryMatchReason = typeof OrdinaryMatchReasonSchema.Type;
 
 const evidenceFields = { locator: RetrievalLocatorSchema };
+/** The owner code kinds a code evidence names. */
+const RetrievalCodeKindSchema = Schema.Literals(['sku', 'gtin']);
 
 export const RetrievalEvidenceSchema = Schema.Union([
   Schema.Struct({
     ...evidenceFields,
     attributedRef: CoreSearchResourceRefSchema,
     basis: Schema.Struct({ ...sourceFields, origin: ownerSource }),
-    codeKind: Schema.Literals(['sku', 'gtin']),
+    codeKind: RetrievalCodeKindSchema,
     kind: Schema.Literal(CURRENT_EXACT_CODE),
   }),
   Schema.Struct({
@@ -113,6 +118,13 @@ export const RetrievalEvidenceSchema = Schema.Union([
     attributedRef: CoreSearchResourceRefSchema,
     basis: Schema.Struct({ ...sourceFields, origin: ownerSource }),
     kind: Schema.Literal(HISTORICAL_CODE),
+  }),
+  Schema.Struct({
+    ...evidenceFields,
+    attributedRef: CoreSearchResourceRefSchema,
+    basis: Schema.Struct({ ...sourceFields, origin: ownerSource }),
+    codeKind: RetrievalCodeKindSchema,
+    kind: Schema.Literal(CODE_PREFIX),
   }),
   Schema.Struct({
     ...evidenceFields,
@@ -303,6 +315,7 @@ export const RetrievalMembershipSchema = Schema.Literals([
   CURRENT_EXACT_CODE,
   'lexical',
   HISTORICAL_CODE,
+  CODE_PREFIX,
   'semantic',
   'visual',
 ]);
@@ -333,6 +346,7 @@ export const defaultOrdinaryPriority: RetrievalGroupPolicy['ordinaryPriority'] =
   'synonym',
   'typo',
   HISTORICAL_CODE,
+  CODE_PREFIX,
   'semantic',
   'visual',
 ];

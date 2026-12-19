@@ -13,7 +13,11 @@ import type {
   CatalogSearchBasis,
   CatalogSearchProductRef,
 } from '@app/catalog-selection-contracts/catalog-search-basis';
-import { CatalogSearchSourceResponseSchema } from '@app/catalog-selection-contracts/catalog-search-source-contract';
+import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import {
+  CatalogSearchSourceResponseSchema,
+  catalogSearchDocumentDigestInput,
+} from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import {
   GuestStorefrontDiscoveryContextSchema,
   guestDiscoveryEvidenceType,
@@ -32,11 +36,13 @@ import {
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
+import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -165,6 +171,79 @@ describe('discovery impact traversal', () => {
         }),
       );
       expect(isDiscoveryRebuild(set)).toBe(true);
+    }),
+  );
+  it.effect('patches the Products a keyed shared entry names, joined with the Products named on their own', () =>
+    Effect.gen(function* keyedShared() {
+      const moved = basisAt(2);
+      const set = yield* readDiscoveryImpactSet(basis, () =>
+        Effect.succeed({
+          _tag: 'IMPACTS',
+          afterImpactSeq: '0',
+          basis: moved,
+          impacts: [
+            { _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [product(1), product(3)], sourceEpoch: '1' },
+            impact('4', '2', 2),
+            { _tag: 'SHARED_KEYED', impactSeq: '5', productRefs: [product(3)], sourceEpoch: '2' },
+          ],
+          position: { _tag: 'WATERMARK_REACHED' },
+          throughImpactSeq: '5',
+        }),
+      );
+      expect(set).toEqual({ fromBasis: basis, productRefs: [product(1), product(2), product(3)], toBasis: moved });
+    }),
+  );
+  it.effect('accepts a moved basis that only keyed entries naming no Product explain', () =>
+    Effect.gen(function* emptyKeyed() {
+      const moved = basisAt(1);
+      const set = yield* readDiscoveryImpactSet(basis, () =>
+        Effect.succeed({
+          _tag: 'IMPACTS',
+          afterImpactSeq: '0',
+          basis: moved,
+          impacts: [{ _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [], sourceEpoch: '1' }],
+          position: { _tag: 'WATERMARK_REACHED' },
+          throughImpactSeq: '3',
+        }),
+      );
+      expect(set).toEqual({ fromBasis: basis, productRefs: [], toBasis: moved });
+    }),
+  );
+  it.effect('requires a rebuild when a keyed entry arrives beside an unbounded shared family', () =>
+    Effect.gen(function* keyedWithShared() {
+      const set = yield* readDiscoveryImpactSet(basis, () =>
+        Effect.succeed({
+          _tag: 'IMPACTS',
+          afterImpactSeq: '0',
+          basis: basisAt(1),
+          impacts: [
+            { _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [product(1)], sourceEpoch: '1' },
+            { _tag: 'SHARED_FAMILY', impactSeq: '4', sourceEpoch: '1' },
+          ],
+          position: { _tag: 'WATERMARK_REACHED' },
+          throughImpactSeq: '4',
+        }),
+      );
+      expect(isDiscoveryRebuild(set)).toBe(true);
+    }),
+  );
+  it.effect('rejects a keyed entry that names a Product twice or out of order as an uncorrelated receipt', () =>
+    Effect.gen(function* unorderedKeyed() {
+      const failure = yield* Effect.flip(
+        readDiscoveryImpactSet(basis, () =>
+          Effect.succeed({
+            _tag: 'IMPACTS',
+            afterImpactSeq: '0',
+            basis: basisAt(1),
+            impacts: [
+              { _tag: 'SHARED_KEYED', impactSeq: '3', productRefs: [product(2), product(1)], sourceEpoch: '1' },
+            ],
+            position: { _tag: 'WATERMARK_REACHED' },
+            throughImpactSeq: '3',
+          }),
+        ),
+      );
+      expect(failure).toMatchObject({ reason: 'Uncorrelated Catalog impact receipt' });
     }),
   );
   it.effect('dispatches RESTART only after its shape and request correlation are proven', () =>
@@ -315,7 +394,7 @@ const candidate = (productRef: CatalogSearchProductRef, title = 'Lamp') =>
   ({
     _tag: 'CANDIDATE',
     brand: { kind: 'UNKNOWN' },
-    categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+    categories: { ancestors: [], direct: [] },
     docDigest: 'b'.repeat(64),
     lifecycle: 'ACTIVE',
     locale: basis.locale,
@@ -327,7 +406,7 @@ const candidate = (productRef: CatalogSearchProductRef, title = 'Lamp') =>
     vector: {
       attributes: emptyFamily,
       brand: emptyFamily,
-      classification: { assignments: 0, hierarchy: 0 },
+      classification: emptyFamily,
       codes: emptyFamily,
       localized: { revision: 1, state: 'PRESENT' },
       measurementUnits: emptyFamily,
@@ -682,6 +761,10 @@ const makeServing = (world: World) => {
       laneId,
       policyEpoch: world.baseSeal.policyEpoch,
       profileFingerprint: world.profileFingerprint,
+      reclaimFailedAttempts: 0,
+      reclaimFailure: null,
+      reclaimRetryAt: null,
+      reclamation: null,
       releaseDeadline: null,
       sealRevision: 0n,
       sliceBasisKey,
@@ -1413,6 +1496,58 @@ const refsAt =
     return Effect.succeed({ _tag: 'REFS', basis: snapshot, rows: request.productRefs.map((ref) => notFound(ref)) });
   };
 
+it.effect('patches a BY_REFS candidate only when its assembled content matches the advertised digest', () =>
+  Effect.gen(function* verifyCandidateParts() {
+    const world = yield* makeWorld;
+    const productRef = product(1);
+    const decoded = yield* Schema.decodeUnknownEffect(CatalogSearchCandidateSchema)(candidate(productRef));
+    const digestInput = Result.getOrThrow(catalogSearchDocumentDigestInput(decoded));
+    const bytes = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(digestInput), '1 second');
+    const docDigest = Hex.encode(bytes);
+    const part = { _tag: 'CANDIDATE_PART', docDigest, parts: 2, productRef } as const;
+    const text = JSON.stringify({ ...candidate(productRef), docDigest });
+    const split = text.indexOf('Lamp');
+    const requests: CatalogRequest[] = [];
+    const prepare = (tail: string, coverage: Coverage) => {
+      const catalog: Catalog = (request) => {
+        requests.push(request);
+        if (Predicate.isTagged(request, 'PARTS_FROM')) {
+          return decodeResponse({ _tag: 'PARTS', basis: toBasis, parts: [{ ...part, part: 1, text: tail }] });
+        }
+        if (!Predicate.isTagged(request, 'BY_REFS')) {
+          return Effect.die('Expected exact reference read');
+        }
+        return decodeResponse({
+          _tag: 'REFS',
+          basis: toBasis,
+          rows: [{ ...part, part: 0, text: text.slice(0, split) }],
+        });
+      };
+      return prepareDiscoveryPatch(
+        firstChange(world),
+        { catalog, coverage },
+        { fromBasis: basis, productRefs: [productRef], toBasis },
+        { patchId: GuestCoverageBuildIdSchema.make(uuid(servingPatches, 2)), version: '2' },
+        new Map(),
+      );
+    };
+    const tail = text.slice(split);
+    yield* Effect.flip(prepare(tail.replace('Lamp', 'Desk'), coverageNever));
+    expect(world.patches).toHaveLength(0);
+    const patch = yield* prepare(
+      tail,
+      world.assortment(servingSeals, () => true),
+    );
+    expect(patch).toMatchObject({ affected: [{ live: true }], sourceParts: [{ rows: [{ ...decoded, docDigest }] }] });
+    expect(world.patches).toHaveLength(1);
+    const reads = [
+      { _tag: 'BY_REFS', productRefs: [productRef] },
+      { _tag: 'PARTS_FROM', basis: toBasis, fromPart: 1, productRef },
+    ];
+    expect(requests).toMatchObject([...reads, ...reads]);
+  }),
+);
+
 it.effect('rejects changed BY_REFS snapshots, stale observations and unrelated PATCH receipts', () =>
   Effect.gen(function* rejectBadEvidence() {
     const world = yield* makeWorld;
@@ -1834,6 +1969,21 @@ it.effect('resumes the newer acknowledgment over a stale promotion intent and re
     });
     expect(replayed).toEqual(promoted);
     expect(record.promotions).toBe(promotions + 1);
+  }),
+);
+
+it.effect('requires a new build when a later invalidation overtakes a lost covered activation reply', () =>
+  Effect.gen(function* supersededPromotion() {
+    const world = yield* makeWorld;
+    const { commitKey, input, ports, record } = yield* makeStaging(world);
+    yield* commitKey;
+    record.loseActivationReplies = 2;
+    expect(yield* Effect.flip(catchUpDiscoveryLane(input, ports))).toMatchObject({ reason: 'Lost promotion reply' });
+    expect(yield* world.generation).toMatchObject({ activeGenerationKey: stagedKey, coveredInvalidationRevision: '1' });
+    yield* commitKey;
+    expect(isDiscoveryRebuild(yield* catchUpDiscoveryLane(input, ports))).toBe(true);
+    expect(record.promotions).toBe(2);
+    expect(yield* world.generation).toMatchObject({ coveredInvalidationRevision: '1', invalidationRevision: '2' });
   }),
 );
 

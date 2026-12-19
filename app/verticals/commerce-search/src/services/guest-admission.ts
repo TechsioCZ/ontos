@@ -56,6 +56,14 @@ const SearchFailureStageSchema = Schema.Literals([
   'CatalogStale',
   'CoreUnavailable',
   'CursorRestart',
+  // The storefront fast path (query/fast-path.ts): its memoized lane or admission moved (the read runs again), or its
+  // fence statement could not decide (the read takes the full path); a governed transaction that did not run; a
+  // verified page whose release window closed before it was released.
+  'FastLaneMoved',
+  'FastAdmissionMoved',
+  'FastUndecided',
+  'TransactionUnavailable',
+  'ReleaseWindowClosed',
 ]);
 type SearchFailureStage = typeof SearchFailureStageSchema.Type;
 const SearchCallNameSchema = Schema.Literals(['Guest', 'Inventory', 'Disclosure', 'Title', 'InventoryFence']);
@@ -114,8 +122,7 @@ const matchesGuestScope = (
   admitted.sellingLegalEntityId === scope.legalEntityId &&
   admitted.storefrontAppId === scope.trustedStorefrontId &&
   (scope.trustedStorefrontResourceId === undefined ||
-    admitted.materialBasis === undefined ||
-    admitted.materialBasis.storefrontApplicationId === scope.trustedStorefrontResourceId) &&
+    admitted.materialBasis?.storefrontApplicationId === scope.trustedStorefrontResourceId) &&
   admitted.channel === 'B2C' &&
   admitted.languageTag === Intl.getCanonicalLocales(languageTag)[0] &&
   (requestedMarketId === undefined || admitted.marketId === requestedMarketId);

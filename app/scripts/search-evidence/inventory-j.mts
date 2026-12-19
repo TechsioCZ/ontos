@@ -5,6 +5,7 @@ import {
   commerceAcceptanceScenariosH,
   commerceConsumer,
   coreConsumer,
+  coreSqlSuite,
   coreUnitSuite,
   dryRunReason,
   missingEvidence,
@@ -14,6 +15,7 @@ import {
   nativeBoundary,
   notSelected,
   processFailure,
+  sqlBoundary,
   unitBoundary,
 } from './inventory-h.mts';
 import type { AcceptanceBlocker } from './inventory-h.mts';
@@ -79,9 +81,18 @@ type IssueCases = readonly [issue: number, cases: readonly Case[]];
 const clarificationScenario = 'J1-04';
 const unsupportedScenario = 'J1-05';
 const annCompletenessScenario = 'J2-07';
+const matchingPriceScenario = 'J3-03';
+const automaticDerivativeScenario = 'J4-02';
+const immutableAssetScenario = 'J4-04';
+const rebuildScenario = 'J5-06';
+const replayScenario = 'J5-03';
+const settlementScenario = 'J6-04';
+const inferenceScenario = 'J8-02';
 const lateExtractionScenario = 'J5-05';
 const representationsProofFile = 'search-representations.test.ts';
 const consistencyScenario = 'J7-03';
+const ownerSetScenario = 'J9-OWNER-SET';
+const recoveryScenario = 'J9-RECOVERY';
 const traversalLimitScenario = 'J8-08';
 const completeReadOperation = 'complete-read';
 const documentOperation = 'document';
@@ -159,7 +170,7 @@ const gold: readonly IssueCases[] = [
         semantic,
       ],
       ['J3-02', exactOperation, 'A supplied competing score cannot override the protected Current exact SKU tier.'],
-      ['J3-03', lexicalOperation, 'Explicit Price ASC orders the eligible set by the verified metric.'],
+      [matchingPriceScenario, lexicalOperation, 'Explicit Price ASC orders the eligible set by the verified metric.'],
       [
         'J3-04',
         'pdf-cell',
@@ -185,12 +196,16 @@ const gold: readonly IssueCases[] = [
         model,
       ],
       [
-        'J4-02',
+        automaticDerivativeScenario,
         lifecycleOperation,
         'An eligible verified derivative is usable with current owner authority without individual review.',
       ],
       ['J4-03', 'pdf-scan', 'An OCR error is never promoted to an authoritative accounting fact.', ocr],
-      ['J4-04', lifecycleOperation, 'New bytes create a new Media Asset rather than overwriting the original.'],
+      [
+        immutableAssetScenario,
+        lifecycleOperation,
+        'New bytes create a new Media Asset rather than overwriting the original.',
+      ],
       [
         'J4-05',
         hybridOperation,
@@ -214,10 +229,10 @@ const gold: readonly IssueCases[] = [
         'pdf-partial',
         'Scoped lookup requires only READY text evidence from the PDF; PENDING visual evidence is not used or claimed.',
       ],
-      ['J5-03', lifecycleOperation, 'Replayed source revision does not create duplicate effects.'],
+      [replayScenario, lifecycleOperation, 'Replayed source revision does not create duplicate effects.'],
       ['J5-04', lifecycleOperation, 'An owner change during inventory survives replacement with verified coverage.'],
       [lateExtractionScenario, lifecycleOperation, 'Revocation fences a late extraction completion.'],
-      ['J5-06', lifecycleOperation, 'Rebuild uses only currently eligible owner sources.'],
+      [rebuildScenario, lifecycleOperation, 'Rebuild uses only currently eligible owner sources.'],
       ['J5-07', lifecycleOperation, 'Search suppression neither deletes a held original nor grants access.'],
     ],
   ],
@@ -232,7 +247,7 @@ const gold: readonly IssueCases[] = [
       ],
       ['J6-02', 'pdf-cell', 'A verified 120000 CZK document cell satisfies a content predicate above 100000 CZK.'],
       ['J6-03', 'pdf-scan', 'Uncertain OCR amount or currency does not satisfy a hard numeric predicate.', ocr],
-      ['J6-04', documentOperation, 'Extracted content cannot overrule Current owner settlement.'],
+      [settlementScenario, documentOperation, 'Extracted content cannot overrule Current owner settlement.'],
       ['J6-05', 'pdf-cell', 'Similar values retain distinct source rows and cells.'],
       ['J6-06', 'pdf-compare-text', 'Measure text/OCR against the authorized PDF comparison corpus.', ocr],
       ['J6-06', 'pdf-compare-visual', 'Measure actual visual results against the same authorized PDF corpus.', visual],
@@ -280,7 +295,7 @@ const gold: readonly IssueCases[] = [
         relationsOperation,
         'A trusted validator composes two compatible registered reads and authorizes both hops.',
       ],
-      ['J8-02', relationsOperation, 'An unconfirmed inferred relationship is not a business edge.'],
+      [inferenceScenario, relationsOperation, 'An unconfirmed inferred relationship is not a business edge.'],
       ['J8-03', relationsOperation, 'A forbidden intermediate node is neither traversed nor disclosed.'],
       ['J8-04', relationsOperation, 'An authorized cycle terminates within the declared budget.'],
       ['J8-05', relationsOperation, 'A shared result is deduplicated without losing either authorized path.'],
@@ -320,7 +335,7 @@ const gold: readonly IssueCases[] = [
         model,
       ],
       [
-        'J9-OWNER-SET',
+        ownerSetScenario,
         completeReadOperation,
         'Counts, pagination and aggregates match the independently judged authorized set.',
       ],
@@ -337,7 +352,7 @@ const gold: readonly IssueCases[] = [
         comparison,
       ],
       [
-        'J9-RECOVERY',
+        recoveryScenario,
         lifecycleOperation,
         'Measure cold/warm workload and recovery and verify rollback cannot revive forbidden sources.',
       ],
@@ -373,8 +388,16 @@ const parser = (format: string): AcceptanceBlocker => ({
 });
 
 const formatScenario = 'J5-FORMAT';
-const txtOperation = 'txt';
-const csvOperation = 'csv';
+const processingProofFile = 'search-representation-processing.test.ts';
+const deterministicFormats = [
+  ['txt', 'TXT', 'UTF-16 text span'],
+  ['csv', 'CSV', 'CSV cell by record and column'],
+  ['html', 'HTML', 'visible HTML text by element reference and UTF-16 source span'],
+] as const;
+
+const formatProof = new Map<EvaluationOperation, readonly string[]>(
+  deterministicFormats.map(([operation]) => [operation, [representationsProofFile, processingProofFile]] as const),
+);
 
 const formatCases = [
   ['jpeg', 'JPEG', ocr],
@@ -385,20 +408,93 @@ const formatCases = [
   ['docx', 'DOCX', parser('DOCX')],
   ['xlsx', 'XLSX', parser('XLSX')],
   ['pptx', 'PPTX', parser('PPTX')],
-  [txtOperation, 'TXT'],
-  [csvOperation, 'CSV'],
   ['odt', 'ODT', parser('ODT')],
-  ['html', 'HTML', parser('HTML')],
 ] as const;
 
-const formats: readonly Case[] = formatCases.map(([operation, format, blocker]) => [
-  formatScenario,
-  operation,
-  `Produce a searchable representation with verified source evidence for ${format}.`,
-  blocker,
+const formats = (consumer: string): readonly Case[] => [
+  ...deterministicFormats.map(([operation, format, locus]): Case => {
+    const tokenizer = operation === 'html' ? ' with the host supplying the HTML tokenizer' : '';
+    if (consumer === coreConsumer) {
+      return [
+        formatScenario,
+        operation,
+        `Core unit reference only: process governed ${format} fixture bytes${tokenizer}, publish and read READY text, and verify the ${locus}. This fixture does not establish native source authority.`,
+      ];
+    }
+    return [
+      formatScenario,
+      operation,
+      `Verify the current permitted ${format} source and ${locus} through a scoped native read.`,
+      nativeDocumentSource(
+        consumer,
+        `Have the authorized owner connector serve current permitted bytes and revision, publish the deterministically extracted representation${tokenizer}, and verify the source and ${locus} with a scoped native read.`,
+      ),
+    ];
+  }),
+  ...formatCases.map(([operation, format, blocker]): Case => [
+    formatScenario,
+    operation,
+    `Produce a searchable representation with verified source evidence for ${format}.`,
+    blocker,
+  ]),
+];
+
+const formatCasesByConsumer = {
+  [commerceConsumer]: formats(commerceConsumer),
+  [coreConsumer]: formats(coreConsumer),
+  [ontosConsumer]: formats(ontosConsumer),
+};
+
+const coreReferenceAssertions = new Map([
+  [
+    matchingPriceScenario,
+    'Core structured evaluator on known fixture prices: ascending price of matching members supersedes exact-code relevance and excludes a sold-out member. This does not verify a live Pricing decision.',
+  ],
+  [
+    automaticDerivativeScenario,
+    'Automatic TXT extraction with fixture owner authority releases machine-derived text without individual review, but withholds it on changed or denied authority.',
+  ],
+  [
+    immutableAssetScenario,
+    'Core Media PostgreSQL with in-memory object storage: a sealed asset rejects changed bytes. A new upload retains both payloads and the original business link.',
+  ],
+  [
+    rebuildScenario,
+    'Core PostgreSQL with fixture owner decisions: rebuild a still-eligible source in a new generation without reading or releasing the revoked source.',
+  ],
+  [
+    replayScenario,
+    'Replaying a READY TXT revision in the same generation neither reads nor publishes it again. A new generation processes it once.',
+  ],
+  [
+    settlementScenario,
+    'A permitted document cell cannot satisfy an outstanding-invoice rule when the fixture owner reports settlement or lacks a Current answer.',
+  ],
+  [
+    inferenceScenario,
+    'An inferred edge and its descendants cannot influence traversal before the fixture owner confirms the exact source basis.',
+  ],
 ]);
 
 const typedOutcome = (consumer: string, scenarioId: string, expected: string) => {
+  const reference = coreReferenceAssertions.get(scenarioId);
+  if (consumer === coreConsumer && reference !== undefined) {
+    return { expected: reference, outcomeCodes: [] };
+  }
+  if (consumer === coreConsumer && scenarioId === 'J3-02') {
+    // Core accepts only the resulting permutation, never a provider's raw scores.
+    return {
+      expected: 'A competing rerank order changes ordinary ties but cannot displace the protected Current exact SKU.',
+      outcomeCodes: [],
+    };
+  }
+  if (consumer === coreConsumer && scenarioId === recoveryScenario) {
+    return {
+      expected:
+        'Measure time from invalidation to the first verified read. Record latency for first and repeated reads. Verify recovery never restores forbidden sources.',
+      outcomeCodes: [],
+    };
+  }
   const publicCommerce = consumer === commerceConsumer;
   if (scenarioId === clarificationScenario) {
     return {
@@ -436,32 +532,49 @@ interface Scenario {
   readonly proof: { readonly files: readonly string[]; readonly suiteId?: string | undefined };
 }
 
+const coreSqlProof = new Map<string, readonly string[]>([
+  [immutableAssetScenario, ['core-media-acceptance-pg.test.ts']],
+  [rebuildScenario, ['search-representation-lifecycle.test.ts']],
+  [ownerSetScenario, ['search-generations.test.ts']],
+  [recoveryScenario, ['search-catch-up.test.ts', 'search-representation-lifecycle.test.ts']],
+]);
+
 const evidenceBoundary = (consumer: string, scenarioId: string): SearchEvidenceBoundary => {
+  if (consumer === coreConsumer && coreSqlProof.has(scenarioId)) {
+    return sqlBoundary;
+  }
   if (consumer === commerceConsumer && scenarioId === 'J9-03') {
     return capacityBoundary;
   }
   return consumer === coreConsumer ? unitBoundary : nativeBoundary;
 };
 
-const caseBlocker = (
-  consumer: string,
-  scenarioId: string,
-  operation: EvaluationOperation,
-  blocker: AcceptanceBlocker | undefined,
-) => {
-  if (
-    consumer !== coreConsumer &&
-    scenarioId === formatScenario &&
-    (operation === txtOperation || operation === csvOperation)
-  ) {
-    const locus = operation === txtOperation ? 'text locus' : 'CSV cell locus';
+const caseBlocker = (consumer: string, scenarioId: string, blocker: AcceptanceBlocker | undefined) => {
+  if (consumer !== coreConsumer && scenarioId === settlementScenario) {
+    return {
+      dependencyIssue: 1820,
+      dependencyOwner: 'Current settlement owner',
+      unblocksWhen:
+        'Link permitted stale document evidence to the same invoice and verify exclusion using the real Current settlement read.',
+    };
+  }
+  if (consumer !== coreConsumer && scenarioId === ownerSetScenario) {
+    return ownerRead;
+  }
+  if (scenarioId === matchingPriceScenario && consumer === commerceConsumer) {
+    return listingMetric;
+  }
+  if (consumer !== coreConsumer && scenarioId === automaticDerivativeScenario) {
     return nativeDocumentSource(
       consumer,
-      `Have the authorized owner connector serve current permitted bytes and revision, publish the deterministically extracted representation, and verify the source and ${locus} with a scoped native read.`,
+      'Verify an automatically published derivative through the native owner connector, then withhold the same derivative after authority changes.',
     );
   }
-  if (scenarioId === 'J3-03' && consumer === commerceConsumer) {
-    return listingMetric;
+  if (consumer !== coreConsumer && scenarioId === rebuildScenario) {
+    return nativeDocumentSource(
+      consumer,
+      'Rebuild from the current authorized owner inventory and verify that a revoked source is absent from the native read.',
+    );
   }
   if (consumer !== coreConsumer && scenarioId === 'J5-02') {
     return nativeDocumentSource(
@@ -490,17 +603,22 @@ const caseBlocker = (
   return blocker;
 };
 
-const coreProof = new Map<string, string>([
-  ...['J1-01', clarificationScenario, unsupportedScenario, 'J1-07'].map(
-    (id) => [id, 'search-planning.test.ts'] as const,
+const planningFile = 'search-planning.test.ts';
+const retrievalFile = 'search-retrieval.test.ts';
+const coreProof = new Map<string, readonly string[]>([
+  ...['J1-01', 'J1-03', clarificationScenario, unsupportedScenario, 'J1-07'].map((id) => [id, [planningFile]] as const),
+  // The planner must preserve the owner's ceiling and retrieval must enforce it, including semantic expansion.
+  ['J1-02', [planningFile, retrievalFile]],
+  ...['J2-MODE-POLICY', 'J3-02', 'J3-05', settlementScenario].map((id) => [id, [retrievalFile]] as const),
+  [matchingPriceScenario, ['search-structured-evaluate.test.ts']],
+  [automaticDerivativeScenario, [processingProofFile]],
+  [replayScenario, [processingProofFile]],
+  [lateExtractionScenario, [representationsProofFile]],
+  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-04', 'J7-05', 'J7-06', 'J7-07', 'J9-04'].map(
+    (id) => [id, ['search-coverage.test.ts']] as const,
   ),
-  ['J2-MODE-POLICY', 'search-retrieval.test.ts'],
-  [lateExtractionScenario, representationsProofFile],
-  ...[annCompletenessScenario, 'J7-02', consistencyScenario, 'J7-05', 'J7-06'].map(
-    (id) => [id, 'search-coverage.test.ts'] as const,
-  ),
-  ...['J8-01', 'J8-03', 'J8-04', 'J8-05', 'J8-07', traversalLimitScenario].map(
-    (id) => [id, 'search-relations.test.ts'] as const,
+  ...['J8-01', inferenceScenario, 'J8-03', 'J8-04', 'J8-05', 'J8-06', 'J8-07', traversalLimitScenario].map(
+    (id) => [id, ['search-relations.test.ts']] as const,
   ),
 ]);
 
@@ -508,36 +626,55 @@ const scenarioProof = (consumer: string, scenarioId: string, operation: Evaluati
   if (consumer !== coreConsumer) {
     return { files: [] };
   }
-  const file =
-    scenarioId === formatScenario && (operation === txtOperation || operation === csvOperation)
-      ? representationsProofFile
-      : coreProof.get(scenarioId);
-  return file === undefined ? { files: [] } : { files: [file], suiteId: coreUnitSuite };
+  const sqlFiles = coreSqlProof.get(scenarioId);
+  if (sqlFiles !== undefined) {
+    return { files: sqlFiles, suiteId: coreSqlSuite };
+  }
+  const files = scenarioId === formatScenario ? formatProof.get(operation) : coreProof.get(scenarioId);
+  return files === undefined ? { files: [] } : { files, suiteId: coreUnitSuite };
+};
+
+// Claim only scope shared by every fixture in a Core proof. The planner selects a company;
+// retrieval uses localized evidence; cross-company coverage has no single legal entity in common.
+const fixtureScope = (cohort: (typeof evaluationCohorts)[number], { files }: Scenario['proof']) => {
+  const { scopedFixtureRefs: scope } = cohort;
+  if (cohort.consumer !== coreConsumer || files.length === 0) {
+    return scope;
+  }
+  const tenant = { subjectClass: scope.subjectClass, tenant: scope.tenant };
+  if (files.length === 1 && files[0] === planningFile) {
+    return { ...tenant, legalEntity: scope.legalEntity };
+  }
+  if (files.length === 1 && files[0] === retrievalFile) {
+    return { ...tenant, locale: scope.locale };
+  }
+  return tenant;
 };
 
 export const acceptanceScenariosJ: readonly Scenario[] = evaluationCohorts.flatMap((cohort) => {
   const { consumer, operation } = cohort;
-  const cases = ([...gold, [1818, formats]] satisfies readonly IssueCases[]).flatMap(([issue, definitions]) =>
-    definitions.flatMap(([scenarioId, profile, expected, blocker]) => {
-      if (operation !== profile) {
-        return [];
-      }
-      const assertion = typedOutcome(consumer, scenarioId, expected);
-      const dependency = caseBlocker(consumer, scenarioId, profile, blocker);
-      return [
-        {
-          blocker: dependency,
-          expectedRef: assertion.expected,
-          issue,
-          outcomeCodes: assertion.outcomeCodes,
-          scenarioId,
-          variant:
-            scenarioId === 'J2-01'
-              ? 'provider'
-              : `j-${profile}-${dependency?.dependencyOwner === providerOwner ? 'provider' : 'deterministic'}`,
-        },
-      ];
-    }),
+  const cases = ([...gold, [1818, formatCasesByConsumer[consumer]]] satisfies readonly IssueCases[]).flatMap(
+    ([issue, definitions]) =>
+      definitions.flatMap(([scenarioId, profile, expected, blocker]) => {
+        if (operation !== profile) {
+          return [];
+        }
+        const assertion = typedOutcome(consumer, scenarioId, expected);
+        const dependency = caseBlocker(consumer, scenarioId, blocker);
+        return [
+          {
+            blocker: dependency,
+            expectedRef: assertion.expected,
+            issue,
+            outcomeCodes: assertion.outcomeCodes,
+            scenarioId,
+            variant:
+              scenarioId === 'J2-01'
+                ? 'provider'
+                : `j-${profile}-${dependency?.dependencyOwner === providerOwner ? 'provider' : 'deterministic'}`,
+          },
+        ];
+      }),
   );
   const translated = relevance(consumer).flatMap(({ blocker, entry }) => {
     const profile = entry.scopedFixtureRefs.locale === 'en-US' ? 'lexical-en' : lexicalOperation;
@@ -555,30 +692,33 @@ export const acceptanceScenariosJ: readonly Scenario[] = evaluationCohorts.flatM
       },
     ];
   });
-  return [...cases, ...translated].map(({ blocker, expectedRef, issue, outcomeCodes, scenarioId, variant }) => ({
-    blocker,
-    entry: {
-      boundary: evidenceBoundary(consumer, scenarioId),
-      consumer,
-      expectedRef,
-      fixtureId: cohort.fixtureId,
-      fixtureRevision: cohort.fixtureRevision,
-      issue,
-      obligation: 'mandatory',
-      outcomeCodes,
-      reasonCodes: {
-        BLOCKED: [missingOwner, missingFile, missingInfrastructure],
-        FAIL: [processFailure],
-        'N/A': [],
-        'NOT RUN': [dryRunReason, missingEvidence, notSelected],
+  return [...cases, ...translated].map(({ blocker, expectedRef, issue, outcomeCodes, scenarioId, variant }) => {
+    const proof = scenarioProof(consumer, scenarioId, operation);
+    return {
+      blocker,
+      entry: {
+        boundary: evidenceBoundary(consumer, scenarioId),
+        consumer,
+        expectedRef,
+        fixtureId: cohort.fixtureId,
+        fixtureRevision: cohort.fixtureRevision,
+        issue,
+        obligation: 'mandatory',
+        outcomeCodes,
+        reasonCodes: {
+          BLOCKED: [missingOwner, missingFile, missingInfrastructure],
+          FAIL: [processFailure],
+          'N/A': [],
+          'NOT RUN': [dryRunReason, missingEvidence, notSelected],
+        },
+        routeOrOperation: cohort.operationProfile,
+        scenarioId,
+        scopedFixtureRefs: fixtureScope(cohort, proof),
+        variant,
       },
-      routeOrOperation: cohort.operationProfile,
-      scenarioId,
-      scopedFixtureRefs: cohort.scopedFixtureRefs,
-      variant,
-    },
-    proof: scenarioProof(consumer, scenarioId, operation),
-  }));
+      proof,
+    };
+  });
 });
 
 export const acceptanceInventoryJ = acceptanceScenariosJ.map(({ entry }) => entry);

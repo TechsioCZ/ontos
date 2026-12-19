@@ -70,7 +70,11 @@ const payloadOf = (input: ExpectedBinding = {}): RetailPortalBindingPayload =>
     ...input,
   });
 
-const bindingRow = (outcome: 'BINDING_ACTIVATED' | 'BINDING_RECOVERED' | 'BINDING_REVOKED', revision: number) => {
+const bindingRow = (
+  outcome: 'BINDING_ACTIVATED' | 'BINDING_RECOVERED' | 'BINDING_REVOKED',
+  revision: number,
+  profileGrantRevision: number | null,
+) => {
   const state = outcome === 'BINDING_REVOKED' ? 'REVOKED' : 'ACTIVE';
   return {
     outcome,
@@ -85,6 +89,7 @@ const bindingRow = (outcome: 'BINDING_ACTIVATED' | 'BINDING_RECOVERED' | 'BINDIN
       },
       effectiveAt,
       outcome,
+      profileGrantRevision,
       revision,
       state,
     },
@@ -218,7 +223,7 @@ const transactionWith = (answers: Readonly<Record<string, readonly object[]>>) =
   return { calls, transaction };
 };
 
-const recordingPortalAccess = (refuse?: AccessPortalError, refusedRole?: string) => {
+const recordingPortalAccess = (refuse?: AccessPortalError, refusedRole?: string, existingRole?: string) => {
   const calls: string[] = [];
   const write =
     (operation: 'grant' | 'revoke') =>
@@ -228,7 +233,7 @@ const recordingPortalAccess = (refuse?: AccessPortalError, refusedRole?: string)
       ).pipe(
         Effect.andThen(
           refuse === undefined || (refusedRole !== undefined && input.role.key !== refusedRole)
-            ? Effect.succeed({ assignmentIncarnationId: input.source, changed: true })
+            ? Effect.succeed({ assignmentIncarnationId: input.source, changed: input.role.key !== existingRole })
             : Effect.fail(refuse),
         ),
       );
@@ -249,15 +254,19 @@ const accessCall = (roleKey: string, revision: number) =>
   `${roleKey}:${customer}:${legalEntityId}:commerce.customer-context.retail-portal-binding:${bindingId}:${String(revision)}`;
 const retailRole = 'commerce.customer-context.retail-customer';
 const pricingRole = 'commerce.pricing.customer';
+const alternativesRole = 'commerce.pricing.customer-alternatives';
 const consentRole = 'privacy.core.consent-subject';
-/** One activation stands for all three roles; a grant writes the Retail role first, a revocation ends it last. */
-const granted = (revision: number) => [
+const granted = (revision: number, profileGrantRevision?: number) => [
   `grant:${accessCall(retailRole, revision)}`,
   `grant:${accessCall(pricingRole, revision)}`,
+  ...(profileGrantRevision === undefined
+    ? []
+    : [`grant:${accessCall(alternativesRole, revision)}:retail.profile.read:${String(profileGrantRevision)}`]),
   `grant:${accessCall(consentRole, revision)}`,
 ];
 const ended = (revision: number) => [
   `revoke:${accessCall(consentRole, revision)}`,
+  `revoke:${accessCall(alternativesRole, revision)}:retail.profile.read:3`,
   `revoke:${accessCall(pricingRole, revision)}`,
   `revoke:${accessCall(retailRole, revision)}`,
 ];
@@ -266,7 +275,7 @@ describe('Retail Portal binding persistence', () => {
   it.effect('gives the bound person the Retail customer role with the activation it commits', () =>
     Effect.gen(function* bindsOwnProfile() {
       const { calls, transaction } = transactionWith({
-        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, 1)],
       });
       const portal = recordingPortalAccess();
       const services = profilePersistenceServicesForTransaction(transaction, customerScope, {
@@ -274,17 +283,52 @@ describe('Retail Portal binding persistence', () => {
       });
       const result = yield* services.bindRetailPortalProfile.bind(payloadOf(), context);
       expect(result.state).toBe('ACTIVE');
-      expect(portal.calls).toEqual(granted(1));
+      expect(result).not.toHaveProperty('profileGrantRevision');
+      expect(portal.calls).toEqual(granted(1, 1));
       expect(calls.map(({ name }) => name)).toEqual(['mutate_retail_portal_binding']);
       // The binding is the bound person's own, through its own authentication binding.
       expect(calls[0]?.values).toContain(authBindingId);
     }),
   );
 
+  it.effect('keeps only the binding roles without a granted profile read', () =>
+    Effect.gen(function* noProfileRead() {
+      const { transaction } = transactionWith({
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, null)],
+      });
+      const portal = recordingPortalAccess();
+      yield* profilePersistenceServicesForTransaction(transaction, customerScope, {
+        portalAccess: portal.portalAccess,
+      }).bindRetailPortalProfile.bind(payloadOf(), context);
+      expect(portal.calls).toEqual(granted(1));
+    }),
+  );
+
+  it.effect('replays an old Retail activation without adding alternatives even when ordinary Pricing is new', () =>
+    Effect.gen(function* replayBinding() {
+      const { transaction } = transactionWith({
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, 1)],
+      });
+      const portal = recordingPortalAccess(undefined, undefined, retailRole);
+      yield* profilePersistenceServicesForTransaction(transaction, customerScope, {
+        portalAccess: portal.portalAccess,
+      }).bindRetailPortalProfile.bind(payloadOf(), context);
+      expect(portal.calls).toEqual([
+        `grant:${accessCall(retailRole, 1)}`,
+        `grant:${accessCall(pricingRole, 1)}`,
+        `grant:${accessCall(consentRole, 1)}`,
+      ]);
+    }),
+  );
+
   it.effect('ends exactly the activation a REVOKE revokes, and a RECOVER is an activation of its own', () =>
     Effect.gen(function* revokesAndRecovers() {
-      const revoked = transactionWith({ mutate_retail_portal_binding: [bindingRow('BINDING_REVOKED', 2)] });
-      const recovered = transactionWith({ mutate_retail_portal_binding: [bindingRow('BINDING_RECOVERED', 3)] });
+      const revoked = transactionWith({
+        mutate_retail_portal_binding: [bindingRow('BINDING_REVOKED', 2, 3)],
+      });
+      const recovered = transactionWith({
+        mutate_retail_portal_binding: [bindingRow('BINDING_RECOVERED', 3, null)],
+      });
       const portal = recordingPortalAccess();
       yield* profilePersistenceServicesForTransaction(revoked.transaction, customerScope, {
         portalAccess: portal.portalAccess,
@@ -302,7 +346,7 @@ describe('Retail Portal binding persistence', () => {
   it.effect('binds the enrolled person for the continuation of an open Retail self-enrollment in this company', () =>
     Effect.gen(function* bindsForEnrollment() {
       const { calls, transaction } = transactionWith({
-        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, 1)],
         read_portal_enrollment_attempt: enrollmentRows(),
       });
       const portal = recordingPortalAccess();
@@ -311,7 +355,7 @@ describe('Retail Portal binding persistence', () => {
       }).bindRetailPortalProfile.bind(payloadOf(), context);
       expect(result.state).toBe('ACTIVE');
       expect(calls.map(({ name }) => name)).toContain('read_portal_enrollment_attempt');
-      expect(portal.calls).toEqual(granted(1));
+      expect(portal.calls).toEqual(granted(1, 1));
     }),
   );
 
@@ -327,7 +371,7 @@ describe('Retail Portal binding persistence', () => {
     it.effect(`refuses an enrollment bind whose evidence is ${label}`, () =>
       Effect.gen(function* refusesEvidence() {
         const { calls, transaction } = transactionWith({
-          mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
+          mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, 1)],
           read_portal_enrollment_attempt: rows,
         });
         const portal = recordingPortalAccess();
@@ -371,10 +415,10 @@ describe('Retail Portal binding persistence', () => {
   it.effect('binds without the Pricing customer role where no release carries it, and fails on any other refusal', () =>
     Effect.gen(function* pricingRoleRelease() {
       const { transaction } = transactionWith({
-        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, 1)],
       });
-      const bindWith = (failure: AccessPortalError) => {
-        const portal = recordingPortalAccess(failure, pricingRole);
+      const bindWith = (failure: AccessPortalError, role: string) => {
+        const portal = recordingPortalAccess(failure, role);
         return profilePersistenceServicesForTransaction(transaction, customerScope, {
           portalAccess: portal.portalAccess,
         })
@@ -385,23 +429,29 @@ describe('Retail Portal binding persistence', () => {
           );
       };
 
-      const unreleased = yield* bindWith(
-        new AccessPortalError({ code: 'access_portal_role_unreleased', reason: 'Pricing is not released' }),
-      );
-      expect(Result.isSuccess(unreleased.result)).toBe(true);
-      expect(unreleased.calls).toEqual(granted(1));
+      for (const role of [pricingRole, alternativesRole]) {
+        const unreleased = yield* bindWith(
+          new AccessPortalError({ code: 'access_portal_role_unreleased', reason: 'Pricing is not released' }),
+          role,
+        );
+        expect(Result.isSuccess(unreleased.result)).toBe(true);
+        expect(unreleased.calls).toEqual(granted(1, 1));
 
-      const refused = yield* bindWith(
-        new AccessPortalError({ code: 'access_portal_role_refused', reason: 'does not compile' }),
-      );
-      expect(Result.isFailure(refused.result) ? refused.result.failure.code : undefined).toBe('DEPENDENCY_UNAVAILABLE');
+        const refused = yield* bindWith(
+          new AccessPortalError({ code: 'access_portal_role_refused', reason: 'does not compile' }),
+          role,
+        );
+        expect(Result.isFailure(refused.result) ? refused.result.failure.code : undefined).toBe(
+          'DEPENDENCY_UNAVAILABLE',
+        );
+      }
     }),
   );
 
   it.effect('binds without the Privacy Consent Subject role where no release carries it (#332)', () =>
     Effect.gen(function* consentRoleRelease() {
       const { transaction } = transactionWith({
-        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, 1)],
       });
       const portal = recordingPortalAccess(
         new AccessPortalError({ code: 'access_portal_role_unreleased', reason: 'Privacy is not released' }),
@@ -413,14 +463,14 @@ describe('Retail Portal binding persistence', () => {
         .bindRetailPortalProfile.bind(payloadOf(), context)
         .pipe(Effect.result);
       expect(Result.isSuccess(result)).toBe(true);
-      expect(portal.calls).toEqual(granted(1));
+      expect(portal.calls).toEqual(granted(1, 1));
     }),
   );
 
   it.effect('never commits a binding without Core portal access, and rolls back when Core refuses it', () =>
     Effect.gen(function* failsWithoutPortalAccess() {
       const { calls, transaction } = transactionWith({
-        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1)],
+        mutate_retail_portal_binding: [bindingRow('BINDING_ACTIVATED', 1, 1)],
       });
       const missing = yield* Effect.flip(
         profilePersistenceServicesForTransaction(transaction, customerScope).bindRetailPortalProfile.bind(

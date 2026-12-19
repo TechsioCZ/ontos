@@ -5,9 +5,9 @@ import {
   storefrontProblemCatalogue,
 } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
-import { Effect, Metric, Option, Schema, Struct } from 'effect';
+import { Context, Effect, Metric, Option, References, Schema, Struct } from 'effect';
 
-import { channelRouteKeys, channelRoutes } from './channel-routes.ts';
+import { channelRouteBody, channelRouteKeys, channelRoutes } from './channel-routes.ts';
 
 const OutcomeClassSchema = Schema.Literals([
   'accepted',
@@ -95,16 +95,42 @@ const noticeCode = Schema.Literals(Struct.keys(storefrontNoticeCatalogue));
 const omittedWhenUnusable = <S extends Schema.Top>(schema: S) =>
   Schema.optionalKey(schema.pipe(Schema.catchDecoding(() => Effect.succeedNone)));
 
+const searchMillis = omittedWhenUnusable(Schema.Int.check(Schema.isBetween({ maximum: 60_000, minimum: 0 })));
+
 /**
  * The complete allowlist of one request's operational record. It has no field for a credential,
  * body, address or query value, and any other property is dropped. It is a diagnostic, never proof
  * of a commit and never an authorization.
  */
+/** The edge configurations a request can find missing or too small, named for the operator who sets them. */
+export const StorefrontConfigurationReasonSchema = Schema.Literals(['route_limits']);
+export type StorefrontConfigurationReason = typeof StorefrontConfigurationReasonSchema.Type;
+
+/**
+ * Why a priced listing answered its verified Products without prices, for the operator, never the shopper, who gets one
+ * answer for each: Pricing refused (`pricing_denied`), Shell issued no Pricing grant (`pricing_grant_unavailable`),
+ * Pricing could not decide the set (`pricing_incomplete`), answered nothing usable in time (`pricing_unavailable`), or
+ * answered what does not pair with the purchases asked (`pricing_mismatch`), which can be another customer's answer.
+ */
+export const StorefrontPartialReasonSchema = Schema.Literals([
+  'pricing_denied',
+  'pricing_grant_unavailable',
+  'pricing_incomplete',
+  'pricing_mismatch',
+  'pricing_unavailable',
+]);
+export type StorefrontPartialReason = typeof StorefrontPartialReasonSchema.Type;
+
 const ChannelRequestRecordSchema = Schema.Struct({
   actorKind: Schema.Literals(['application', 'b2b', 'guest', 'retail']),
   channel: Schema.optionalKey(StorefrontChannelSchema),
   clientPrincipalId: omittedWhenUnusable(clientPrincipalId),
   compositionRevision: omittedWhenUnusable(identifier),
+  /**
+   * Which edge configuration a `STOREFRONT_CONFIGURATION_UNAVAILABLE` answer lacked, for the operator: the route's
+   * limit entry, or an owner attempt budget too small for a business buyer's question. Never customer data.
+   */
+  configurationReason: Schema.optionalKey(StorefrontConfigurationReasonSchema),
   correlationId: StorefrontCorrelationIdSchema,
   /** The owner whose answer ended the request as it did: a delegation audience, never a customer value. */
   failedOwner: omittedWhenUnusable(identifier),
@@ -115,7 +141,13 @@ const ChannelRequestRecordSchema = Schema.Struct({
   ownerCapability: omittedWhenUnusable(identifier),
   /** Every owner the request called, in the order it first asked each of them. */
   ownersCalled: Schema.optionalKey(Schema.Array(identifier).check(Schema.isMaxLength(20))),
+  /** Why a `PARTIAL` answer is partial, where the edge chose it: a closed cause, never a value of the request. */
+  partialReason: Schema.optionalKey(StorefrontPartialReasonSchema),
   routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
+  searchDelegationMillis: searchMillis,
+  searchOwnerMillis: searchMillis,
+  searchPreRegistryMillis: searchMillis,
+  searchRegistryMillis: searchMillis,
   status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 })),
   storefrontAppId: omittedWhenUnusable(storefrontAppId),
   tenantId: omittedWhenUnusable(tenantId),
@@ -137,13 +169,17 @@ const ownerCapabilityPrefixes = {
   tax: 'commerce.tax.',
 } as const;
 
-/**
- * The declared capability of one owner on a route, when the route declares exactly one for it. An owner a route reads
- * through several capabilities is named by its audience alone: the request does not say which of them failed.
- */
-export const ownerCapabilityOf = (declared: readonly string[], owner: string): string | undefined => {
+/** Only a declared capability of this owner can disambiguate a failure. */
+export const ownerCapabilityOf = (
+  declared: readonly string[],
+  owner: string,
+  explicit?: string,
+): string | undefined => {
   const prefix = Object.entries(ownerCapabilityPrefixes).find(([audience]) => audience === owner)?.[1];
   const own = prefix === undefined ? [] : declared.filter((capability) => capability.startsWith(prefix));
+  if (explicit !== undefined) {
+    return own.find((capability) => capability === explicit);
+  }
   return own.length === 1 ? own[0] : undefined;
 };
 
@@ -157,8 +193,15 @@ export const isNamedOwnerCapability = (capability: string): boolean =>
  */
 export interface OwnerTrail {
   readonly called: readonly string[];
-  readonly failed?: { readonly code: string; readonly owner: string };
+  readonly failed?: { readonly capability?: string; readonly code: string; readonly owner: string };
 }
+
+export const ownerFailureOf = (trail: OwnerTrail, code: string, capability?: string): OwnerTrail => {
+  const owner = trail.called.at(-1);
+  return owner === undefined
+    ? trail
+    : { ...trail, failed: { code, owner, ...(capability === undefined ? undefined : { capability }) } };
+};
 
 type OwnerFacts = Pick<ChannelRequestRecord, 'failedOwner' | 'ownerCapability' | 'ownersCalled'>;
 
@@ -169,12 +212,12 @@ export const ownerFactsOf = (
 ): OwnerFacts => {
   const facts: { -readonly [Key in keyof OwnerFacts]: OwnerFacts[Key] } = {};
   if (trail.called.length > 0) {
-    facts.ownersCalled = trail.called;
+    facts.ownersCalled = [...new Set(trail.called)];
   }
   if (trail.failed?.code === outcomeCode) {
     facts.failedOwner = trail.failed.owner;
     const declared = routeKey === 'unmatched' ? [] : channelRoutes[routeKey].ownerCalls;
-    const capability = ownerCapabilityOf(declared, trail.failed.owner);
+    const capability = ownerCapabilityOf(declared, trail.failed.owner, trail.failed.capability);
     if (capability !== undefined) {
       facts.ownerCapability = capability;
     }
@@ -184,12 +227,16 @@ export const ownerFactsOf = (
 
 const noticed = { notices: Schema.optionalKey(Schema.Array(Schema.Struct({ code: noticeCode }))) };
 
-/** What a successful answer states it could not resolve: notices of its resources, or an unavailable section. */
+/**
+ * What a successful answer states it could not resolve: notices of its resources, an unavailable section, or prices a
+ * priced listing could not release.
+ */
 const decodeAnswerGaps = Schema.decodeUnknownOption(
   Schema.Struct({
     ...noticed,
     completeness: Schema.optionalKey(Schema.String),
     items: Schema.optionalKey(Schema.Array(Schema.Struct(noticed))),
+    pricing: Schema.optionalKey(Schema.Struct({ state: Schema.String })),
   }),
 );
 
@@ -202,7 +249,8 @@ export const answeredOutcome = <Answer>(
   if (notices.length > 0) {
     return { noticeCodes: [...new Set(notices.map(({ code }) => code))], outcomeCode: 'PARTIAL', status: 200 };
   }
-  return { outcomeCode: gaps?.completeness === 'PARTIAL' ? 'PARTIAL' : 'SUCCESS', status: 200 };
+  const partial = gaps?.completeness === 'PARTIAL' || gaps?.pricing?.state === 'unavailable';
+  return { outcomeCode: partial ? 'PARTIAL' : 'SUCCESS', status: 200 };
 };
 
 /*
@@ -222,6 +270,11 @@ const limitsReachedTotal = Metric.counter('ontos_storefront_limit_reached_total'
   description: 'Requests the edge refused or ended at one of its limits, by route.',
   incremental: true,
 });
+const partialsTotal = Metric.counter('ontos_storefront_partial_total', {
+  description:
+    'Requests the edge answered with a partial answer, such as Products without the prices asked for, by route and, where the edge chose it, the closed reason.',
+  incremental: true,
+});
 
 /** The outcome classes that count as an error; a limit is its own rate, and a partial answer is an answer. */
 const errorClasses: ReadonlySet<OutcomeClass> = new Set([
@@ -231,7 +284,10 @@ const errorClasses: ReadonlySet<OutcomeClass> = new Set([
   'rejected',
 ]);
 
-const countRequest = (routeKey: ChannelRequestRecord['routeKey'], outcomeClass: OutcomeClass) =>
+const countRequest = (
+  { partialReason, routeKey }: Pick<ChannelRequestRecord, 'partialReason' | 'routeKey'>,
+  outcomeClass: OutcomeClass,
+) =>
   Metric.update(Metric.withAttributes(requestsTotal, { routeKey }), 1).pipe(
     Effect.andThen(
       errorClasses.has(outcomeClass)
@@ -243,16 +299,50 @@ const countRequest = (routeKey: ChannelRequestRecord['routeKey'], outcomeClass: 
         ? Metric.update(Metric.withAttributes(limitsReachedTotal, { routeKey }), 1)
         : Effect.void,
     ),
+    Effect.andThen(
+      outcomeClass === 'partial'
+        ? Metric.update(
+            Metric.withAttributes(
+              partialsTotal,
+              partialReason === undefined ? { routeKey } : { partialReason, routeKey },
+            ),
+            1,
+          )
+        : Effect.void,
+    ),
   );
 
-/** Writes through the existing Effect logger. An unusable record never changes the request result. */
+/**
+ * Effect merges ambient annotations, log span names and metric labels into the output after schema validation.
+ * A question starts with none of them: only the edge's own fields may reach a log, its trace event or a counter.
+ */
+const questionDiagnostics = Context.make(References.CurrentLogAnnotations, {}).pipe(
+  Context.add(References.CurrentLogSpans, []),
+  Context.add(Metric.CurrentMetricAttributes, {}),
+);
+const questionRoutes = new Set<ChannelRequestRecord['routeKey']>(
+  channelRouteKeys.filter((key) => channelRouteBody(key) === 'question'),
+);
+
+export const channelDiagnosticContext = (routeKey: ChannelRequestRecord['routeKey']) =>
+  questionRoutes.has(routeKey) ? questionDiagnostics : Context.empty();
+
+/**
+ * Writes through the existing Effect logger. An unusable record never changes the request result. A Pricing answer
+ * that does not pair with the purchases asked can be another customer's, so it is an error to alert on, though the
+ * shopper got the verified Products without any price.
+ */
 export const recordChannelRequest = (record: ChannelRequestRecord): Effect.Effect<void> =>
   Schema.decodeEffect(ChannelRequestRecordSchema)(record).pipe(
     Effect.flatMap((safe) =>
-      Effect.logInfo('Commerce storefront request').pipe(
+      (safe.partialReason === 'pricing_mismatch'
+        ? Effect.logError('Commerce storefront request')
+        : Effect.logInfo('Commerce storefront request')
+      ).pipe(
         Effect.annotateLogs({ ...safe, outcomeClass: outcomeClasses[safe.outcomeCode] }),
-        Effect.andThen(countRequest(safe.routeKey, outcomeClasses[safe.outcomeCode])),
+        Effect.andThen(countRequest(safe, outcomeClasses[safe.outcomeCode])),
       ),
     ),
     Effect.catchTag('SchemaError', () => Effect.logWarning('Commerce storefront request record rejected')),
+    Effect.provideContext(channelDiagnosticContext(record.routeKey)),
   );

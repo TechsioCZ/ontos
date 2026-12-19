@@ -11,6 +11,7 @@ import {
   ResourceIdSchema,
   TenantIdSchema,
 } from '../../../../shared/browser-api.ts';
+import type { ShellRecordDestination } from '../../../../shared/browser-api.ts';
 import type { HomePageModel } from '../../../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../../../src/routes/tenant-theme.ts';
 import { searchPageHref } from '../../../../src/routes/[lang]/search/search-page-model.ts';
@@ -94,26 +95,25 @@ const authenticatedShell = (): HomePageModel => ({
   theme: businessShellTheme,
 });
 
+const recordView = { kind: 'record-view' } as const;
+
 const readyModel = (
   resourceType: string,
   resourceId: typeof plainResourceId,
-): Extract<SearchPageModel, { state: 'ready' }> => ({
-  query: 'unit',
-  response: {
-    partial: false,
-    reports: [],
-    results: [
-      {
-        kind: 'resource',
-        ref: { moduleId: projectsModuleId, resourceId, resourceType },
-        title: 'Unit 1',
-      },
-    ],
-    total: 1,
-  },
-  shell: authenticatedShell(),
-  state: 'ready',
-});
+  opens: ShellRecordDestination | null = recordView,
+): Extract<SearchPageModel, { state: 'ready' }> => {
+  const hit = {
+    kind: 'resource' as const,
+    ref: { moduleId: projectsModuleId, resourceId, resourceType },
+    title: 'Unit 1',
+  };
+  return {
+    query: 'unit',
+    response: { partial: false, reports: [], results: [opens === null ? hit : { ...hit, opens }], total: 1 },
+    shell: authenticatedShell(),
+    state: 'ready',
+  };
+};
 
 /** The search route of a real router, loading the given model, in the given language. */
 const renderSearch = (model: SearchPageModel, language: ShellLanguage = 'en') =>
@@ -132,6 +132,42 @@ const resourceLinks = () =>
     .filter((link) => /^\/(?:en\/resources|cs\/zdroje)\//u.test(link.getAttribute('href') ?? ''));
 
 afterEach(cleanup);
+
+it.effect('a search result opens the record page its owner declared, with the record in its path', () =>
+  Effect.gen(function* pathRecordPage() {
+    yield* renderSearch(
+      readyModel('projects.project', plainResourceId, { kind: 'page', path: '/prodej/strany/unit-1' }),
+      'cs',
+    );
+
+    expect(resourceLinks()).toHaveLength(0);
+    expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe('/cs/prodej/strany/unit-1');
+  }),
+);
+
+it.effect('a search result opens the record page its owner declared, with the record in its query', () =>
+  Effect.gen(function* queryRecordPage() {
+    yield* renderSearch(
+      readyModel('projects.project', plainResourceId, {
+        kind: 'page',
+        path: '/finance',
+        search: { documentId: 'unit-1' },
+      }),
+      'cs',
+    );
+
+    expect(screen.getByRole('link', { name: 'Unit 1' }).getAttribute('href')).toBe('/cs/finance?documentId=unit-1');
+  }),
+);
+
+it.effect('a search result its owner opens nowhere is shown without a link', () =>
+  Effect.gen(function* noRecordPage() {
+    yield* renderSearch(readyModel('projects.project', plainResourceId, null));
+
+    expect(screen.queryByRole('link', { name: 'Unit 1' })).toBeNull();
+    expect(screen.getByText('Unit 1')).toBeTruthy();
+  }),
+);
 
 it.effect('a search result links to the localised resource route of its own reference', () =>
   Effect.gen(function* resultLink() {

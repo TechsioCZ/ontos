@@ -136,6 +136,10 @@ export const EligibleMarketTupleSetSchema = Schema.Struct({
   completenessEvidence: OwnerVerifiableSetCompletenessEvidenceSchema,
   effectiveAt: Schema.DateTimeUtcFromString,
   evaluatedAt: Schema.DateTimeUtcFromString,
+  /**
+   * Present only for a seller-restricted question without a purchasing subject (the `guest-or-unrestricted`
+   * predicate), on B2C or B2B: true when that predicate held unchanged from `effectiveAt` through the observation.
+   */
   guestPredicateCoveredToObservation: Schema.optionalKey(Schema.Boolean),
   /** The Market of each tuple once, as its definition revision states it. */
   markets: Schema.optionalKey(Schema.Array(EligibleMarketSchema)),

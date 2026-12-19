@@ -4,12 +4,12 @@ import { projectOntosStaffSearchHostRegistrations } from '@app/core-runtime/modu
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-staff-search-registration-imports>
 import { contentManagementListRead } from './api/content-management-list.read.ts';
+import { contentRevisionPreviewRead } from './api/content-revision-preview.read.ts';
 // </generated-staff-search-registration-imports>
 
 const moduleId = 'commerce.content';
 // <generated-staff-search-dimensions>
 const recordKeyDimension = 'record-key';
-const variantRevisionPreviewGrantDimension = 'variant-revision-preview-grant';
 // </generated-staff-search-dimensions>
 
 /**
@@ -20,13 +20,20 @@ export const contentStaffSearchRegistrations: readonly OntosStaffSearchRegistrat
   // <generated-staff-search-registrations>
   {
     declaration: {
-      dimensions: [recordKeyDimension, variantRevisionPreviewGrantDimension],
+      dimensions: [recordKeyDimension],
       exactLookup: true,
       fieldGrantsInexpressible: false,
       legalEntityScope: 'forbidden',
       searchable: true,
     },
-    fields: { body: ['document-body'], identifiers: [], secondary: ['editorial-note'], title: 'document-title' },
+    fields: { body: [], identifiers: [], secondary: ['editorial-note'], title: 'document-title' },
+    listRead: {
+      fieldGates: [
+        { field: 'document-title', gates: [] },
+        { field: 'editorial-note', gates: [] },
+      ],
+      read: contentRevisionPreviewRead,
+    },
     unit: { moduleId, resourceType: 'commerce.content.content-revision', writerModuleKey: moduleId },
   },
   {

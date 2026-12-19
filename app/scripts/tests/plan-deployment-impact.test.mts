@@ -865,6 +865,9 @@ it.live('does not repeat already journaled SQL because an owner artifact changed
 for (const [changedPath, owed] of [
   ['topology/authorization-catalog.json', true],
   ['app/topology/authorization-catalog.json', true],
+  ['topology/access-catalog-retirements.json', true],
+  ['app/topology/access-catalog-retirements.json', true],
+  ['topology/staff-search-composition.json', false],
   [`topology/authorization-catalog/${'a'.repeat(64)}.json`, true],
   [PUBLISH_COMMAND_PATH, false],
   [TOPOLOGY_PATH, false],
@@ -876,7 +879,8 @@ for (const [changedPath, owed] of [
           const plan = yield* planDeploymentImpact({ changedPaths: [changedPath], rootDirectory: root });
           expect(plan.catalogPublication).toBe(owed);
           // The migrator carries the catalog the publish step reads, so a changed one deploys it.
-          expect(!owed || plan.units.migrator).toBe(true);
+          const requiresMigrator = owed || changedPath === 'topology/staff-search-composition.json';
+          expect(!requiresMigrator || plan.units.migrator).toBe(true);
         }),
       );
     }),
@@ -886,6 +890,9 @@ for (const [changedPath, owed] of [
 for (const changedPath of [
   'scripts/run-zerops-migrator.mjs',
   PUBLISH_COMMAND_PATH,
+  'scripts/access-catalog-retirements.mts',
+  'scripts/release-full-access.mts',
+  'scripts/release-staff-search.mts',
   'scripts/verify-application-db-schema.mts',
   'scripts/postgres/bootstrap-runtime-role.mts',
   'scripts/postgres/runtime-role-bootstrap.mts',

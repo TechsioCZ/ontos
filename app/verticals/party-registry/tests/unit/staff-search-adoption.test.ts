@@ -391,6 +391,7 @@ const makeWorld = Effect.gen(function* makeWorld() {
       yield* indexParty(partyId);
     }).pipe(Effect.provideService(CoreSearchStaffWriters, writers), Effect.orDie);
   const rebuild = firstBuildPartyStaffIndex<never, never>({
+    companies: Effect.succeed([]),
     scope: tenantScope,
     transaction: (scope, use) =>
       ownerTransaction(store, scope).pipe(Effect.flatMap(use), Effect.provideService(CoreSearchStaffWriters, writers)),
@@ -728,6 +729,7 @@ describe('Party Registry OntOS Search staff adoption', () => {
         forTransaction: () => Effect.succeed(corpus.writer(partyStaffIndexUnit.writerModuleKey)),
       };
       yield* firstBuildPartyStaffIndex<never, never>({
+        companies: Effect.succeed([]),
         scope: tenantScope,
         transaction: (scope, use) =>
           ownerTransaction(store, scope).pipe(

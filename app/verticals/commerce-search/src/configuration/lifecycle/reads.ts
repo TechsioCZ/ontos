@@ -7,6 +7,11 @@ import { Array as Arr, DateTime, Effect, Option, Order, Schema } from 'effect';
 import { ProjectionWorkTupleSchema } from '../../../shared/actions/request-search-projection-work.ts';
 import { ConfigurationRecordIdSchema } from '../../../shared/actions/save-search-configuration-draft.ts';
 import {
+  SearchConfigurationReadinessRequestSchema,
+  SearchConfigurationReadinessResponseSchema,
+} from '../../../shared/apis/search-configuration-readiness.ts';
+import type { SearchConfigurationReadiness } from '../../../shared/apis/search-configuration-readiness.ts';
+import {
   ActivationStatusSchema,
   CONFIGURATION_READ_PARSE_OPTIONS,
   CapabilitiesViewSchema,
@@ -20,6 +25,7 @@ import type {
   ConfigurationView,
 } from '../../../shared/configuration-contracts.ts';
 import {
+  ConfigurationTargetSchema,
   MembershipModeSchema,
   PriceAvailabilityPolicySchema,
   SEARCH_TIERS,
@@ -43,11 +49,19 @@ import {
 import { makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
 import type { ConfigurationRevision } from '../persistence/configuration-persistence.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../policy/defaults.ts';
-import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../policy/effective.ts';
+import {
+  SUGGESTION_LIMIT_MAXIMA,
+  effectiveCapabilityRequirements,
+  resolveEffectivePolicy,
+} from '../policy/effective.ts';
 import type { EffectivePolicy, ResolveEffectivePolicyInput } from '../policy/effective.ts';
+import { collectConfigurationAssessmentFacts } from './assessment-inputs.ts';
+import { READY } from './contracts.ts';
 import type { ConfigurationNotFound } from './errors.ts';
 import { ConfigurationPersistenceUnavailable } from './errors.ts';
-import { configurationStorageCodecs } from './operations.ts';
+import { ConfigurationJsonSchema, fingerprintConfigurationSection } from './fingerprint.ts';
+import { assessActivationReadiness, configurationStorageCodecs } from './operations.ts';
+import type { ConfigurationCommandContext } from './operations.ts';
 
 const ACTIVATION = 'ACTIVATION';
 const VALIDATION = 'VALIDATION';
@@ -94,6 +108,7 @@ const RevisionsRequestSchema = Schema.Struct({
 export type ConfigurationRevisionsRequest = typeof RevisionsRequestSchema.Encoded;
 const ActivationStatusRequestSchema = Schema.Struct({ actionInvocationId: ConfigurationRecordIdSchema });
 export type ActivationStatusRequest = typeof ActivationStatusRequestSchema.Encoded;
+export type RevisionReadinessRequest = typeof SearchConfigurationReadinessRequestSchema.Encoded;
 
 const admit = <A, I>(schema: Schema.Codec<A, I>, input: I, reason: string) =>
   Schema.decodeUnknownEffect(
@@ -456,10 +471,18 @@ const readView = Effect.fn('CommerceSearch.readConfigurationView')(function* rea
 
 const toggles = [false, true] as const;
 const nonNegative = { minimum: 0 } as const;
-/** What the schema admits, independent of the Tenant's values and of installed adapters. */
+/** What validation admits, independent of the Tenant's values and of installed adapters. */
 const supportedValues = {
   autocompleteEnabled: toggles,
-  autocompleteLimits: nonNegative,
+  autocompleteLimits: {
+    categories: { maximum: SUGGESTION_LIMIT_MAXIMA.categories, minimum: 0 },
+    content: { maximum: SUGGESTION_LIMIT_MAXIMA.content, minimum: 0 },
+    products: { maximum: SUGGESTION_LIMIT_MAXIMA.products, minimum: 0 },
+    total: {
+      maximum: SUGGESTION_LIMIT_MAXIMA.categories + SUGGESTION_LIMIT_MAXIMA.content + SUGGESTION_LIMIT_MAXIMA.products,
+      minimum: 0,
+    },
+  },
   classWeights: { maximum: 1000, minimum: 0 },
   facetSelections: { enabled: toggles, order: nonNegative },
   fields: { enabled: toggles, typo: toggles, weightClasses: WeightClassSchema.literals },
@@ -629,9 +652,89 @@ const readStatus = Effect.fn('CommerceSearch.readActivationStatus')(function* re
   return yield* decode(cut.revision === null ? { state: 'UNKNOWN' } : { state: ACCEPTED, target: cut.revision.target });
 });
 
+const decodeReadiness = (readiness: typeof Schema.Unknown.Type) =>
+  Schema.decodeUnknownEffect(
+    SearchConfigurationReadinessResponseSchema,
+    strict,
+  )(readiness).pipe(Effect.mapError(unavailable));
+const targetsEqual = Schema.toEquivalence(ConfigurationTargetSchema);
+const basisFingerprint = (envelope: typeof Schema.Unknown.Type) =>
+  Schema.decodeUnknownEffect(ConfigurationJsonSchema)(envelope).pipe(
+    Effect.flatMap(fingerprintConfigurationSection),
+    Effect.mapError(unavailable),
+  );
+
+/**
+ * Whether ACTIVATE can take one revision for one target now. The candidate is assessed exactly as a validation
+ * assesses it, recording nothing, requesting no lane and locking no row: every statement reads its own committed
+ * snapshot, so activation and the projection runner never wait on this read. The answer is advice; activation
+ * re-checks everything under its own locks. The head is read last, after the latest validation: READY therefore
+ * names a validation recorded at the generation it reports, and an activation committing during the read turns
+ * the answer to VALIDATION_REQUIRED at the new generation instead of READY at a replaced one.
+ */
+const readReadiness = Effect.fn('CommerceSearch.readRevisionReadiness')(function* readReadiness(
+  context: ConfigurationCommandContext,
+  request: RevisionReadinessRequest,
+) {
+  const { revisionId, target } = yield* admit(
+    SearchConfigurationReadinessRequestSchema,
+    request,
+    'Invalid revision readiness request',
+  );
+  const { records, tenantId } = context;
+  const revision = yield* records.loadRevision(revisionId).pipe(
+    Effect.map(Option.some),
+    Effect.catchTag('CONFIGURATION_NOT_FOUND', () => Effect.succeedNone),
+  );
+  if (Option.isNone(revision)) {
+    return yield* decodeReadiness({ state: 'UNKNOWN' });
+  }
+  const sections = yield* missingAsUnavailable(records.loadSections(revisionId));
+  const registry = yield* CommerceSearchCapabilities;
+  const current = yield* assessActivationReadiness(
+    context,
+    { revision: revision.value, sections, target },
+    (inventory) => collectConfigurationAssessmentFacts(tenantId, inventory, registry),
+  ).pipe(
+    Effect.map(Option.some),
+    Effect.catchTags({
+      CONFIGURATION_NOT_FOUND: (missing) => Effect.fail(unavailable(missing)),
+      INVALID_CONFIGURATION_WRITE: () => Effect.succeedNone,
+    }),
+  );
+  const ready = Option.exists(current, ({ verdict }) => verdict.outcome === READY);
+  const validation = ready ? yield* records.loadLatestValidation(revisionId) : undefined;
+  const { activeGeneration } = yield* records.loadHead();
+  const assessed = { activeGeneration, revisionId, target };
+  if (Option.isNone(current)) {
+    return yield* decodeReadiness({ ...assessed, state: 'INELIGIBLE' });
+  }
+  const { basis, verdict } = current.value;
+  if (!ready) {
+    return yield* decodeReadiness({
+      ...assessed,
+      problems: verdict.problems,
+      state: 'BLOCKED',
+      warnings: verdict.warnings,
+    });
+  }
+  const holds =
+    validation !== undefined &&
+    validation.outcome === READY &&
+    targetsEqual(validation.target, target) &&
+    validation.revisionFingerprint === revision.value.fingerprint &&
+    validation.observedGeneration === activeGeneration &&
+    validation.basisFingerprint === (yield* basisFingerprint({ basis, target }));
+  return yield* decodeReadiness(
+    holds
+      ? { ...assessed, state: READY, validationId: validation.validationId, warnings: verdict.warnings }
+      : { ...assessed, state: 'VALIDATION_REQUIRED', warnings: verdict.warnings },
+  );
+});
+
 type ReadFailure = ConfigurationPersistenceUnavailable | ConfigurationReadInvalid;
 
-/** Tenant configuration reads and seller-scoped capability readiness. */
+/** Tenant configuration reads, revision readiness and seller-scoped capability readiness. */
 export interface ConfigurationReads {
   readonly readActivationStatus: (request: ActivationStatusRequest) => Effect.Effect<ActivationStatus, ReadFailure>;
   readonly readCapabilitiesView: (
@@ -641,15 +744,24 @@ export interface ConfigurationReads {
     request: ConfigurationRevisionsRequest,
   ) => Effect.Effect<ConfigurationRevisionsPage, ReadFailure>;
   readonly readConfigurationView: (request: ConfigurationViewRequest) => Effect.Effect<ConfigurationView, ReadFailure>;
+  readonly readRevisionReadiness: (
+    request: RevisionReadinessRequest,
+  ) => Effect.Effect<SearchConfigurationReadiness, ReadFailure, CommerceSearchCapabilities>;
 }
 
 /** Only capability readiness combines tenant policy with seller-scoped evidence. */
 export const makeConfigurationReads: ReadServiceFactory<ConfigurationReads> = (transaction, scope) =>
   Effect.sync(() => {
-    const records: ConfigurationRecords = makeConfigurationRepository(transaction, {
+    const repository = makeConfigurationRepository(transaction, {
       codecs: configurationStorageCodecs,
       principalId: scope.principalId,
     });
+    const records: ConfigurationRecords = repository;
+    const context: ConfigurationCommandContext = {
+      records: repository,
+      routines: transaction,
+      tenantId: transaction.scope.tenantId,
+    };
     const tenantWide = <A, E, R>(read: Effect.Effect<A, E, R>) =>
       transaction.scope.legalEntityId === undefined
         ? read
@@ -659,5 +771,6 @@ export const makeConfigurationReads: ReadServiceFactory<ConfigurationReads> = (t
       readCapabilitiesView: (request) => readCapabilities(transaction, records, request),
       readConfigurationRevisions: (request) => tenantWide(readHistory(transaction, request)),
       readConfigurationView: (request) => tenantWide(readView(transaction, records, request)),
+      readRevisionReadiness: (request) => tenantWide(readReadiness(context, request)),
     };
   });

@@ -27,6 +27,7 @@
     "./domain/product-forms": "./shared/domain/product-form-separation.ts",
     "./outbox/commerce-catalog-brand-descriptive-changed-v1": "./shared/outbox/commerce-catalog-brand-descriptive-changed-v1.ts",
     "./outbox/commerce-catalog-package-definition-revised-v1": "./shared/outbox/commerce-catalog-package-definition-revised-v1.ts",
+    "./outbox/commerce-catalog-product-category-changed-v1": "./shared/outbox/commerce-catalog-product-category-changed-v1.ts",
     "./outbox/commerce-catalog-product-configuration-published-v1": "./shared/outbox/commerce-catalog-product-configuration-published-v1.ts",
     "./outbox/commerce-catalog-product-description-changed-v1": "./shared/outbox/commerce-catalog-product-description-changed-v1.ts",
     "./outbox/commerce-catalog-product-lifecycle-changed-v1": "./shared/outbox/commerce-catalog-product-lifecycle-changed-v1.ts",

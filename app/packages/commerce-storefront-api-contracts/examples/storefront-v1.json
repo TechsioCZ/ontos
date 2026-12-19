@@ -3192,10 +3192,54 @@
                 "product": "commerce.catalog.api.customer-product-detail",
                 "visibility": "commerce.assortment.api.storefront-product-visibility"
               },
+              "variantAxes": [
+                {
+                  "axisId": "44444444-4444-4444-8444-444444444444",
+                  "values": [
+                    {
+                      "items": [
+                        {
+                          "amount": "40",
+                          "kind": "measurement",
+                          "unitId": "66666666-6666-4666-8666-666666666666"
+                        }
+                      ],
+                      "key": "3b8e5d1a7c2f9e4b6d0a8c3f5e7b1d9a2c4e6f8b0d3a5c7e9f1b4d6a8c0e2f5a"
+                    },
+                    {
+                      "items": [
+                        {
+                          "amount": "60",
+                          "kind": "measurement",
+                          "unitId": "66666666-6666-4666-8666-666666666666"
+                        }
+                      ],
+                      "key": "9f2c4c1d5b7a3e8f0d6b2a4c8e1f3a5b7c9d0e2f4a6b8c1d3e5f7a9b0c2d4e6f"
+                    }
+                  ]
+                }
+              ],
               "variants": [
                 {
                   "variantId": "22222222-2222-4222-8222-222222222222",
+                  "axisValues": [
+                    {
+                      "axisId": "44444444-4444-4444-8444-444444444444",
+                      "key": "9f2c4c1d5b7a3e8f0d6b2a4c8e1f3a5b7c9d0e2f4a6b8c1d3e5f7a9b0c2d4e6f"
+                    }
+                  ],
                   "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
+                },
+                {
+                  "variantId": "77777777-7777-4777-8777-777777777777",
+                  "axisValues": [
+                    {
+                      "axisId": "44444444-4444-4444-8444-444444444444",
+                      "key": "3b8e5d1a7c2f9e4b6d0a8c3f5e7b1d9a2c4e6f8b0d3a5c7e9f1b4d6a8c0e2f5a"
+                    }
+                  ],
                   "unitId": "33333333-3333-4333-8333-333333333333",
                   "unitLabel": "ks"
                 }
@@ -4767,6 +4811,11 @@
                 ],
                 "state": "ready"
               },
+              "groupOrder": [
+                "PRODUCTS",
+                "CATEGORIES",
+                "CONTENT"
+              ],
               "products": {
                 "items": [
                   {
@@ -4779,13 +4828,9 @@
                     ],
                     "name": "Horské kolo Alpina",
                     "productId": "77777777-7777-4777-8777-777777777777",
-                    "target": {
-                      "kind": "variant",
-                      "variantId": "88888888-8888-4888-8888-888888888888"
-                    },
                     "link": {
                       "state": "available",
-                      "url": "https://shop.example/produkt/horske-kolo-alpina?varianta=88888888-8888-4888-8888-888888888888"
+                      "url": "https://shop.example/produkt/horske-kolo-alpina"
                     }
                   }
                 ],
@@ -4844,7 +4889,7 @@
               },
               "limit": 12,
               "locale": "cs-CZ",
-              "query": "horské kolo",
+              "query": "ALPINA-42",
               "sort": "RELEVANCE"
             }
           },
@@ -4873,19 +4918,19 @@
               },
               "items": [
                 {
+                  "exactTarget": {
+                    "kind": "variant",
+                    "variantId": "88888888-8888-4888-8888-888888888888"
+                  },
                   "matches": [
                     {
-                      "field": "PRODUCT_TITLE",
-                      "kind": "text",
-                      "mechanism": "DIRECT"
+                      "code": "SKU",
+                      "historical": false,
+                      "kind": "code"
                     }
                   ],
                   "name": "Horské kolo Alpina",
                   "productId": "77777777-7777-4777-8777-777777777777",
-                  "target": {
-                    "kind": "variant",
-                    "variantId": "88888888-8888-4888-8888-888888888888"
-                  },
                   "link": {
                     "state": "available",
                     "url": "https://shop.example/produkt/horske-kolo-alpina?varianta=88888888-8888-4888-8888-888888888888"
@@ -4961,13 +5006,9 @@
                       ],
                       "name": "Horské kolo Alpina",
                       "productId": "77777777-7777-4777-8777-777777777777",
-                      "target": {
-                        "kind": "variant",
-                        "variantId": "88888888-8888-4888-8888-888888888888"
-                      },
                       "link": {
                         "state": "available",
-                        "url": "https://shop.example/produkt/horske-kolo-alpina?varianta=88888888-8888-4888-8888-888888888888"
+                        "url": "https://shop.example/produkt/horske-kolo-alpina"
                       }
                     }
                   ]

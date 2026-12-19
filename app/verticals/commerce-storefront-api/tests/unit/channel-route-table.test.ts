@@ -94,6 +94,12 @@ describe('the route table the edge reads from the definition', () => {
   });
 
   it('keeps the owner attempt budgets it states: one per owner call, except the routes that ask an owner again', () => {
+    const listingCalls = channelRoutes['search.list'].ownerCalls;
+    const pricedListingRepeats = [
+      'commerce.customer-context.api.issue-storefront-discovery-proof',
+      'commerce.search.api.storefront-product-search',
+    ];
+    expect(listingCalls.filter((call) => pricedListingRepeats.includes(call))).toStrictEqual(pricedListingRepeats);
     const budgeted = new Map<string, number>([
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.list', 11],
@@ -104,6 +110,7 @@ describe('the route table the edge reads from the definition', () => {
       ['me.read', 2],
       ['products.detail', 12],
       ['products.list', 2 + PRODUCT_SCAN_PAGE_BUDGET * 12],
+      ['search.list', listingCalls.length + pricedListingRepeats.length],
     ]);
     for (const routeKey of channelRouteKeys) {
       expect(channelRouteOwnerAttempts(routeKey), routeKey).toBe(
@@ -111,6 +118,7 @@ describe('the route table the edge reads from the definition', () => {
       );
     }
     expect(channelRouteOwnerAttempts('products.list')).toBe(50);
+    expect(channelRouteOwnerAttempts('search.list')).toBe(8);
   });
 });
 
@@ -133,7 +141,7 @@ describe('the handlers of a route', () => {
     expect(() => customerRead({ channels: ['B2C'], routeKey: 'products.list' }, load)).toThrow();
     // A `POST` may be a question, so the compiler admits it to a public read; only a question's own route is one.
     expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.add' }, load)).toThrow();
-    expect(() => publicRead({ channels: ['B2C'], routeKey: 'search.list' }, load)).not.toThrow();
+    expect(() => publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, load)).not.toThrow();
   });
 
   it('are not made for a change by a read wrapper, nor for a read by the change wrapper (compile time)', () => {

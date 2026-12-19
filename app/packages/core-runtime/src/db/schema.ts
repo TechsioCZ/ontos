@@ -36,6 +36,7 @@ import {
   PARTY_REGISTRY_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
 } from './database-identity-manifest.ts';
+import { STRUCTURED_CODE_FOLD_FROM, STRUCTURED_CODE_FOLD_TO } from '../search/structured/code-prefix.ts';
 
 export const CORE_SCHEMA_NAME = 'core';
 
@@ -280,6 +281,11 @@ export const principals = enableCoreGovernedRls(
       displayName: text('display_name').notNull(),
       /** For a `system` principal: the system workload it was enrolled for, written once by its enrollment. */
       systemWorkloadKey: text('system_workload_key'),
+      /**
+       * For a Tenant's release actor (`access_release_actor`): the platform's own `system` principal that authors the
+       * full-access role's release revisions (`install/release-full-access.ts`). Set once, when Core creates it.
+       */
+      platformRole: text('platform_role'),
       status: text('status').$type<PrincipalStatus>().notNull(),
       createdAt: createdAt(),
       disabledAt: timestamp('disabled_at', { withTimezone: true }),
@@ -294,6 +300,14 @@ export const principals = enableCoreGovernedRls(
       check('core_principals_kind_ck', sql`${table.kind} in ('human', 'service', 'integration', 'agent', 'system')`),
       check('core_principals_status_ck', sql`${table.status} in ('active', 'disabled', 'archived')`),
       check('core_principals_system_workload_ck', sql`${table.systemWorkloadKey} is null or ${table.kind} = 'system'`),
+      // One release actor per Tenant, and only a `system` principal is one.
+      uniqueIndex('core_principals_release_actor_uk')
+        .on(table.tenantId)
+        .where(sql`${table.platformRole} = 'access_release_actor'`),
+      check(
+        'core_principals_platform_role_ck',
+        sql`${table.platformRole} is null or (${table.platformRole} = 'access_release_actor' and ${table.kind} = 'system')`,
+      ),
       sharedRuntimeAllPolicy('principals'),
       pgPolicy('core_principals_party_registry_request_select', {
         for: 'select',
@@ -453,6 +467,30 @@ const authContextRefColumns = () => ({
   authContextRef: text('auth_context_ref'),
   impersonatedByPrincipalId: optionalPrincipalId('impersonated_by_principal_id'),
 });
+
+/**
+ * The access intent generation of each tenant: one counter that every statement writing the tenant's
+ * access intent advances in the writer's own transaction (the statement triggers of migration
+ * `staff-fast-access`, over every table of `ACCESS_INTENT_GENERATION_TABLES`). A decision
+ * memoized from that intent (the staff search admission) is current exactly while the counter is
+ * unchanged; a write moves it before the writer commits, so the next reader after the commit sees it.
+ */
+export const accessIntentGenerations = enableCoreGovernedRls(
+  coreSchema.table(
+    'access_intent_generations',
+    {
+      // The generation belongs to its tenant: removing the tenant removes it.
+      tenantId: uuid('tenant_id')
+        .primaryKey()
+        .references(() => tenants.tenantId, { onDelete: 'cascade' }),
+      generation: bigint('generation', { mode: 'bigint' }).notNull(),
+    },
+    (table) => [
+      check('core_access_intent_generations_positive_ck', sql`${table.generation} > 0`),
+      sharedRuntimeAllPolicy('access_intent_generations'),
+    ],
+  ),
+);
 
 export const tenantModuleStates = enableCoreGovernedRls(
   coreSchema.table(
@@ -1657,6 +1695,11 @@ export const searchStructuredUnits = enableCoreGovernedRls(
       generationKey: text('generation_key').notNull(),
       registrationFingerprint: text('registration_fingerprint').notNull(),
       legalEntityScope: text('legal_entity_scope').notNull(),
+      /**
+       * Every alias key of the unit's current owner data is written (`search_structured_staff_aliases`): set by
+       * the owner's first alias build through `core.search_structured_staff_alias`; a new incarnation starts without.
+       */
+      aliasesComplete: boolean('aliases_complete').default(false).notNull(),
       createdAt: createdAt(),
       /** Always `staff`; declared last because it is computed. */
       corpusKind: text('corpus_kind')
@@ -1695,6 +1738,50 @@ export const searchStructuredUnits = enableCoreGovernedRls(
       ...structuredSearchPolicies('search_structured_units', {
         delete: structuredTenantPredicate(table.tenantId),
         insert: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.servingEpoch} = 0 and ${table.buildingEpoch} is null`,
+        select: structuredTenantPredicate(table.tenantId),
+      }),
+    ],
+  ),
+);
+
+/**
+ * The alias keys of a staff unit's records: another key a related entry may name a record by (a Counterparty its
+ * Party), with the record key it stands for. Written only by `core.search_structured_staff_alias` under the unit's
+ * writer admission, in the owner transaction that establishes the key; a merged record's aliases are moved to the
+ * record it was merged into. Aliases belong to the unit, not to an epoch, and go with its incarnation. The staff page
+ * statement reads them to find an entry through a related entry named by an alias.
+ */
+export const searchStructuredStaffAliases = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_structured_staff_aliases',
+    {
+      tenantId: structuredTenantId(),
+      scopeId: structuredScopeId(),
+      unitId: integer('unit_id').notNull(),
+      aliasKey: text('alias_key').notNull(),
+      recordKey: text('record_key').notNull(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_structured_staff_aliases_pk',
+        columns: [table.tenantId, table.scopeId, table.unitId, table.aliasKey],
+      }),
+      index('core_search_structured_staff_aliases_record_idx').on(
+        table.tenantId,
+        table.scopeId,
+        table.unitId,
+        table.recordKey,
+      ),
+      foreignKey({
+        columns: [table.tenantId, table.scopeId, table.unitId],
+        foreignColumns: [searchStructuredUnits.tenantId, searchStructuredUnits.scopeId, searchStructuredUnits.unitId],
+        name: 'core_search_structured_staff_aliases_unit_fk',
+      }).onDelete('cascade'),
+      check(
+        'core_search_structured_staff_aliases_keys_ck',
+        sql`length(${table.aliasKey}) between 1 and 500 and length(${table.recordKey}) between 1 and 500`,
+      ),
+      ...structuredSearchPolicies('search_structured_staff_aliases', {
         select: structuredTenantPredicate(table.tenantId),
       }),
     ],
@@ -2144,6 +2231,11 @@ export const searchStructuredEntries = enableCoreGovernedRls(
       amountCurrency: text('amount_currency'),
       amountMinor: bigint('amount_minor', { mode: 'bigint' }),
       /**
+       * The entries of other units a staff entry is related to (`coreSearchStaffRelatedRef`: the target unit key and
+       * record key): the entry also matches a query its admitted related entries match. Null without relations.
+       */
+      relatedRefs: text('related_refs').array(),
+      /**
        * The resource id of a public entry; null for a staff entry, which has no index row. Declared
        * last: it is computed from `unit_id` and `resource_id`.
        */
@@ -2199,6 +2291,9 @@ export const searchStructuredEntries = enableCoreGovernedRls(
       index('core_search_structured_entries_lex_gin')
         .using('gin', table.lexFull)
         .with({ fastupdate: true, gin_pending_list_limit: 512 }),
+      index('core_search_structured_entries_related_gin')
+        .using('gin', table.relatedRefs)
+        .where(sql`${table.relatedRefs} is not null`),
       index('core_search_structured_entries_title_prefix_idx').on(
         table.tenantId,
         table.scopeId,
@@ -2371,6 +2466,12 @@ export const searchStructuredCodes = enableCoreGovernedRls(
         table.entryId,
         table.memberOrdinal,
       ),
+      // The codes a probe starts: one range of the ASCII-folded value per probe (`code-prefix.ts`).
+      index('core_search_structured_codes_prefix_idx').on(
+        table.tenantId,
+        table.scopeId,
+        sql`(translate(${table.codeValue}, ${sql.raw(STRUCTURED_CODE_FOLD_FROM)}, ${sql.raw(STRUCTURED_CODE_FOLD_TO)}) collate "C")`,
+      ),
       structuredEntryForeignKey(
         'core_search_structured_codes_tenant_entry_fk',
         table.tenantId,
@@ -2411,7 +2512,10 @@ export const searchStructuredTypoTerms = enableCoreGovernedRls(
         columns: [table.tenantId, table.scopeId, table.termId],
       }),
       uniqueIndex('core_search_structured_typo_terms_uk').on(table.tenantId, table.scopeId, table.term),
-      index('core_search_structured_typo_terms_gin').using('gin', table.deleteKeys),
+      // No pending list: every indexing write updates a term's frequency (re-inserting its delete keys), and a pending
+      // list grown by those updates made the planner abandon this index for an array overlap over every term of the
+      // scope (DEV 2026-12-12: 55-190 ms per typo lookup, 8 ms through the index).
+      index('core_search_structured_typo_terms_gin').using('gin', table.deleteKeys).with({ fastupdate: false }),
       structuredScopeForeignKey('core_search_structured_typo_terms_tenant_scope_fk', table.tenantId, table.scopeId),
       check('core_search_structured_typo_terms_frequency_ck', sql`${table.docFrequency} >= 0`),
       ...structuredChildPolicies('search_structured_typo_terms', table.tenantId, table.scopeId),
@@ -2868,6 +2972,7 @@ export const {
 } = accessTables.tables;
 
 export const accessDatabaseSchema = accessTables.tables;
+export const accessProjectionTokens = accessTables.projectionTokens;
 export const ACCESS_TABLE_INVENTORY = accessTables.inventory;
 export const ACCESS_TABLES = accessTables.all;
 
@@ -2985,6 +3090,7 @@ export const CORE_TABLE_INVENTORY = [
   'search_structured_typo_terms',
   'search_structured_units',
   'search_structured_staff_versions',
+  'search_structured_staff_aliases',
   'search_structured_text_segments',
   'search_structured_occurrences',
   'search_structured_value_summaries',
@@ -2996,11 +3102,15 @@ export const CORE_TABLE_INVENTORY = [
   'source_execution_gates',
   'source_execution_gate_actions',
   'source_execution_fences',
+  'access_intent_generations',
+  'access_projection_tokens',
   ...ACCESS_TABLE_INVENTORY,
 ] as const;
 
 export const coreDatabaseSchema = {
   ...accessDatabaseSchema,
+  accessIntentGenerations,
+  accessProjectionTokens,
   applicationCompositionAuthority,
   applicationCompositionDurableWork,
   actionInvocations,
@@ -3032,6 +3142,7 @@ export const coreDatabaseSchema = {
   searchStructuredTypoTerms,
   searchStructuredUnits,
   searchStructuredStaffVersions,
+  searchStructuredStaffAliases,
   searchStructuredTextSegments,
   searchStructuredOccurrences,
   searchStructuredValueSummaries,
@@ -3049,6 +3160,26 @@ export const coreDatabaseSchema = {
   sourceExecutionGateActions,
   sourceExecutionFences,
 } as const;
+
+/**
+ * The access tables whose writes do not advance the access intent generation, each with the reason.
+ * Every other access table carries the generation triggers, so an access table added to the inventory
+ * advances the generation, or a test fails, until it is listed here with its reason.
+ */
+export const ACCESS_INTENT_GENERATION_EXEMPT_TABLES = {
+  access_catalog_entries: 'global entries publish atomically with the snapshot observed by the staff access fence',
+  access_catalog_field_paths: 'global append-only registrations observed directly by the staff access fence',
+  access_catalog_snapshots: 'global append-only publications observed directly by the staff access fence',
+  access_decision_logs: 'the evidence of decisions taken, not the intent they are taken from',
+  access_operation_journals: 'the write journal; the scope fences it drives are read live',
+  access_scope_fences: 'the writers lock; read live (revision and state) by every memo check',
+  access_write_provenance: 'append-only attribution of a change; the changed access row already advances intent',
+} as const satisfies Partial<Readonly<Record<(typeof ACCESS_TABLE_INVENTORY)[number], string>>>;
+
+/** The access intent tables: each advances its tenant's access intent generation in the writer's transaction. */
+export const ACCESS_INTENT_GENERATION_TABLES: readonly string[] = ACCESS_TABLE_INVENTORY.filter(
+  (table) => !Object.hasOwn(ACCESS_INTENT_GENERATION_EXEMPT_TABLES, table),
+);
 
 export const CORE_TABLES = [
   applicationCompositionAuthority,
@@ -3087,6 +3218,7 @@ export const CORE_TABLES = [
   searchStructuredTypoTerms,
   searchStructuredUnits,
   searchStructuredStaffVersions,
+  searchStructuredStaffAliases,
   searchStructuredTextSegments,
   searchStructuredOccurrences,
   searchStructuredValueSummaries,
@@ -3098,6 +3230,8 @@ export const CORE_TABLES = [
   sourceExecutionGates,
   sourceExecutionGateActions,
   sourceExecutionFences,
+  accessIntentGenerations,
+  accessProjectionTokens,
   ...ACCESS_TABLES,
 ] as const;
 

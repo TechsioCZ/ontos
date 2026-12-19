@@ -46,6 +46,7 @@ import { selectInventoryBackendAction } from './src/actions/select-inventory-bac
 import { sourceStockItemProvisioningReceiptRead } from './src/api/source-stock-item-provisioning-receipt.read.ts';
 import { sourceStockPositionResolutionRead } from './src/api/source-stock-position-resolution.read.ts';
 import { stockIssueAction } from './src/actions/stock-issue.action.ts';
+import { stockLocationDetailRead } from './src/api/stock-location-detail.read.ts';
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
 import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-eligibility-resolution.read.ts';
 // </generated-module-registration-imports>
@@ -100,6 +101,7 @@ export const inventoryRegistration = defineVerticalRuntimeRegistration({
       'source-stock-item-provisioning-receipt': () =>
         import('./src/api/source-stock-item-provisioning-receipt-client.ts'),
       'source-stock-position-resolution': () => import('./src/api/source-stock-position-resolution-client.ts'),
+      'stock-location-detail': () => import('./src/api/stock-location-detail-client.ts'),
       'stock-sharing-eligibility-resolution': () => import('./src/api/stock-sharing-eligibility-resolution-client.ts'),
       // </generated-module-registration-apis>
     },
@@ -145,6 +147,7 @@ export const inventoryRegistration = defineVerticalRuntimeRegistration({
     reservationConfirmationVerificationRead,
     sourceStockItemProvisioningReceiptRead,
     sourceStockPositionResolutionRead,
+    stockLocationDetailRead,
     stockSharingEligibilityResolutionRead,
     // </generated-module-registration-reads>
   ],

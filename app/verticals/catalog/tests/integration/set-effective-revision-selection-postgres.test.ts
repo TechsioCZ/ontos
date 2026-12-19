@@ -55,6 +55,7 @@ import {
   setCompositions,
   setCompositionRevisions,
   setCompositionComponents,
+  standardSymbolConversions,
 } from '../../src/database/schema.ts';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -731,7 +732,10 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   // TEST-ONLY finite owner ACLs, inside the creator-bound disposable database only.
   // No global roles, passwords, default privileges, RLS settings or source database are changed.
   yield* catalogAdmin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
-  const tenantTables = CATALOG_TABLES.filter((table) => table !== gatewayAssertionRedemptions);
+  // Replay identity and Catalog's standard symbol facts hold no Tenant rows and carry no RLS.
+  const tenantTables = CATALOG_TABLES.filter(
+    (table) => table !== gatewayAssertionRedemptions && table !== standardSymbolConversions,
+  );
   const readOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
     productInventoryEpochs,
     publicationSourceEpochs,
@@ -775,6 +779,8 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
       catalogAdmin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
     { concurrency: 1, discard: true },
   );
+  // Catalog's standard symbol facts change only by migration; the runtime reads them.
+  yield* catalogAdmin.execute(sql`grant select on table ${standardSymbolConversions} to ${runtimeRole}`, 'objects');
   const [acl] = yield* adminClient<{
     can_create: boolean;
     can_use: boolean;
@@ -785,7 +791,7 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
     count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs',
         'publication_source_epochs','search_source_epochs','search_source_impacts','discovery_field_grants',
-        'discovery_localized_labels','discovery_unit_bindings')
+        'discovery_localized_labels','discovery_unit_bindings','standard_symbol_conversions')
       and has_table_privilege(${runtime.user},c.oid,'SELECT')
       and has_table_privilege(${runtime.user},c.oid,'INSERT')
       and has_table_privilege(${runtime.user},c.oid,'UPDATE')
@@ -847,6 +853,17 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname='catalog' and c.relname='gateway_assertion_redemptions' and c.relkind='r'`;
   expect(replay?.valid).toBe(true);
+  const [reference] = yield* adminClient<{ valid: boolean }>`select
+    (count(*) = 1 and bool_and(
+      not c.relrowsecurity and not c.relforcerowsecurity
+      and has_table_privilege(${runtime.user},c.oid,'SELECT')
+      and not has_table_privilege(${runtime.user},c.oid,'INSERT')
+      and not has_table_privilege(${runtime.user},c.oid,'UPDATE')
+      and not has_table_privilege(${runtime.user},c.oid,'DELETE')
+    )) as valid
+    from pg_class c join pg_namespace n on n.oid=c.relnamespace
+    where n.nspname='catalog' and c.relname='standard_symbol_conversions' and c.relkind='r'`;
+  expect(reference).toEqual({ valid: true });
   const [sequence] = yield* adminClient<{ protected: boolean }>`select
     not has_sequence_privilege(${runtime.user}, c.oid, 'USAGE,SELECT,UPDATE') as protected
     from pg_class c where c.oid='catalog.search_source_impacts_impact_seq_seq'::regclass and c.relkind='S'`;

@@ -17,7 +17,8 @@ import { stableUuid } from '../catalog/stable-id.ts';
 import { withOptional } from '../decision/optional.ts';
 import { owedReleases, requireCompleteHandoff } from './handoff.ts';
 import type { CatalogSnapshotId, RoleId } from '../ids.ts';
-import type { AccessChangeItem, CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
+import { retiredKeysOf } from '../model.ts';
+import type { AccessChangeItem, CatalogRetirement, CatalogSnapshot, CatalogSnapshotEntry } from '../model.ts';
 import { diffCatalogSnapshots, lineageParents, sameCatalogEffect } from './catalog-diff.ts';
 import type { CatalogChangeDraft } from './catalog-diff.ts';
 import { blueprintChangeItems, changeItemIdentityKey, planChangeItems } from './items.ts';
@@ -26,7 +27,8 @@ import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import { AccessReleasePublicationStore } from './persistence/publication-store.ts';
 import type { AccessReleaseTenant, RecordedFieldPath } from './persistence/publication-store.ts';
 import { AccessChangesStore } from './persistence/store.ts';
-import { projectionIssueOf } from './prospective-projection.ts';
+import { planReleaseRoles } from './release-roles.ts';
+import { releaseProjectionIssueOf } from './prospective-projection.ts';
 
 /*
  * The publication of a later release (#1553). Only the promotion job runs it, after the migrations:
@@ -47,6 +49,8 @@ export interface PublishAccessReleaseInput {
   readonly check?: boolean;
   /** Every module the promoted build declares. */
   readonly modules: readonly AccessCatalogModule[];
+  /** Explicit retirements declared by the promoted build. */
+  readonly retired?: readonly CatalogRetirement[];
   /**
    * What to do with a build that is not a plain successor. `refuse` (the default) fails when the
    * declarations equal a superseded release, which a run from an older build also produces. `keep`
@@ -111,11 +115,15 @@ const successorInstant = (millis: number, current: CatalogSnapshot): Date =>
 
 /**
  * Whether a build still declares every capability of a release, directly or as the named successor of
- * a rename or split. A build that does not may be an older one, or may have retired something; only a
+ * a rename or split, or explicitly retires it. A build that silently drops something may be older; only a
  * person's explicit run publishes that.
  */
 const declaresEverythingOf = (current: CatalogSnapshot, built: CatalogSnapshot): boolean => {
-  const covered = new Set<string>([...built.entries.map(({ key }) => key), ...built.entries.flatMap(lineageParents)]);
+  const covered = new Set<string>([
+    ...built.entries.map(({ key }) => key),
+    ...built.entries.flatMap(lineageParents),
+    ...retiredKeysOf(built),
+  ]);
   return current.entries.every(({ key }) => covered.has(key));
 };
 
@@ -143,8 +151,11 @@ const asRecordedBy = (
   });
 };
 
+const contentDigest = (snapshot: CatalogSnapshot) =>
+  catalogReleaseDigest(snapshot.entries, undefined, snapshot.retired);
+
 const declaresTheSame = (release: CatalogSnapshot, built: CatalogSnapshot): boolean =>
-  catalogReleaseDigest(release.entries) === catalogReleaseDigest(asRecordedBy(release, built.entries));
+  contentDigest(release) === catalogReleaseDigest(asRecordedBy(release, built.entries), undefined, built.retired);
 
 const adminAdmissionChanges = (current: CatalogSnapshot, built: CatalogSnapshot): readonly AdminAdmissionChange[] => {
   const released = new Map(current.entries.map((entry) => [entry.key, entry]));
@@ -211,12 +222,13 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   const built = buildAccessCatalogRelease({
     modules: input.modules,
     publishedAt: successorInstant(yield* Clock.currentTimeMillis, current),
+    retired: input.retired ?? [],
   });
   if (Result.isFailure(built)) {
     return yield* built.failure;
   }
-  const content = catalogReleaseDigest(built.success.entries);
-  if (catalogReleaseDigest(current.entries) === content) {
+  const content = contentDigest(built.success);
+  if (contentDigest(current) === content) {
     return { adminAdmissionChanges: [], heldAtCurrent: [], outcome: 'unchanged', unpublished: [] } as const;
   }
   const admissions = adminAdmissionChanges(current, built.success);
@@ -241,8 +253,10 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
         );
   }
   // Content released before needs an identity of its own.
-  const released = releases.some((release) => catalogReleaseDigest(release.entries) === content);
-  const digest = released ? catalogReleaseDigest(built.success.entries, current.digest) : content;
+  const released = releases.some((release) => contentDigest(release) === content);
+  const digest = released
+    ? catalogReleaseDigest(built.success.entries, current.digest, built.success.retired)
+    : content;
   const successor: CatalogSnapshot = { ...built.success, digest, id: catalogReleaseId(digest) };
   // A release whose changes cannot be listed is never published.
   const changes = diffCatalogSnapshots(current, successor);
@@ -362,10 +376,12 @@ const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems'
   return count;
 });
 
-/** Why the compiler would refuse the tenant once the successor is the newest declaration, if it would. */
+/** Check the follow on every run and the newest declaration only when publishing a successor. */
 const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freezeOfEffect(
   successor: CatalogSnapshot,
   tenantId: string,
+  tenant: AccessReleaseTenant,
+  publishing: boolean,
 ) {
   const loader = yield* TenantIntentLoader;
   const scope = yield* publicationScope(tenantId);
@@ -376,7 +392,15 @@ const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freeze
         releaseRefusal('access_catalog_release_store_refused', `tenant ${tenantId}: ${error.code}: ${error.reason}`),
       ),
     );
-  return projectionIssueOf({ catalog: successor, edits: [], intent });
+  const plan = planReleaseRoles(successor, tenant.roles, intent);
+  if (Result.isFailure(plan)) {
+    return yield* releaseRefusal('access_catalog_release_declarations_refused', `tenant ${tenantId}: ${plan.failure}`);
+  }
+  const edits = [...plan.success.follows, ...plan.success.retirements].map(({ catalogSnapshotId, edit }) => ({
+    ...edit,
+    catalogSnapshotId,
+  }));
+  return releaseProjectionIssueOf({ catalog: successor, edits, intent, publishing });
 });
 
 export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.publish')(
@@ -406,22 +430,23 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
         'Published catalog identity does not match its stored entries',
       );
     }
-    const [tenantIds, planned] = yield* Effect.all(
-      [publication.loadTenantIds().pipe(Effect.mapError(storeRefusal)), planSuccessor(input, releases, current)],
+    const [targets, planned] = yield* Effect.all(
+      [publication.loadTenants().pipe(Effect.mapError(storeRefusal)), planSuccessor(input, releases, current)],
       { concurrency: 2 },
     );
     const successor = planned.outcome === 'published' ? planned.successor : undefined;
-    const frozen =
-      successor === undefined
-        ? []
-        : (yield* Effect.forEach(
-            tenantIds,
-            (tenantId) =>
-              freezeOf(successor, tenantId).pipe(
-                Effect.map((issue) => (issue === undefined ? [] : [{ issue, tenantId }])),
-              ),
-            { concurrency: 1 },
-          )).flat();
+    const tenantIds = targets.map(({ tenantId }) => tenantId);
+    // A new release must be safe to adopt for every tenant. A retry only repairs active follows.
+    const frozen = (yield* Effect.forEach(
+      targets.filter(({ follows }) => successor !== undefined || follows),
+      ({ tenantId }) =>
+        publication.loadTenant(tenantId).pipe(
+          Effect.mapError(storeRefusal),
+          Effect.flatMap((tenant) => freezeOf(successor ?? current, tenantId, tenant, successor !== undefined)),
+          Effect.map((issue) => (issue === undefined ? [] : [{ issue, tenantId }])),
+        ),
+      { concurrency: 1 },
+    )).flat();
     if (input.check === true) {
       const pending = yield* Effect.forEach(
         tenantIds,
@@ -477,7 +502,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       head?.id !== expected.id ||
       !verifiedRelease(head, history.at(-2)) ||
       head.digest !== expected.digest ||
-      catalogReleaseDigest(head.entries) !== catalogReleaseDigest(expected.entries)
+      contentDigest(head) !== contentDigest(expected)
     ) {
       return yield* releaseRefusal(
         'access_catalog_release_snapshot_refused',
@@ -485,7 +510,9 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       );
     }
     // A tenant may have bootstrapped on the predecessor while the operator was checking it.
-    const recipients = yield* publication.loadTenantIds().pipe(Effect.mapError(storeRefusal));
+    const recipients = (yield* publication.loadTenants().pipe(Effect.mapError(storeRefusal))).map(
+      ({ tenantId }) => tenantId,
+    );
     const recorded = yield* Effect.forEach(
       recipients,
       (tenantId) =>

@@ -1,4 +1,5 @@
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
@@ -163,6 +164,6 @@ describe('Catalog permission boundaries (#477)', () => {
       expect(error.code).toBe('variant_action_not_found');
       expect(persistenceCalls).toBe(0);
       expect(JSON.stringify(error)).not.toContain(foreignTenantId);
-    }),
+    }).pipe(withUnrecordedStaffWrites),
   );
 });

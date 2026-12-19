@@ -7,6 +7,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -424,5 +425,7 @@ it.live('commits and recovers source Group definitions through the registered ow
       const active = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       expect(isolated.connections.admin.database).not.toBe(active.admin.database);
     }),
-  ).pipe(Effect.provide(services)),
+  )
+    .pipe(Effect.provide(services))
+    .pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );

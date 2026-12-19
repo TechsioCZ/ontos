@@ -1,0 +1,518 @@
+import { randomUUID } from 'node:crypto';
+
+import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
+import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
+import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
+import { issueGatewayContext } from '@app/shared-contracts';
+import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
+import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
+import { PgClient } from '@effect/sql-pg';
+import { DateTime, Effect, Match, Redacted, Schema } from 'effect';
+import { Cookies, HttpClient, HttpClientRequest } from 'effect/http';
+import { HttpApiClient } from 'effect/http-api';
+
+import {
+  ChangeSystemWorkloadEnrollmentPayloadSchema,
+  LegalEntityIdSchema,
+  ShellAuthenticationApi,
+  shellAuthenticationApiContract,
+} from '../../../apps/shell-super-app/shared/browser-api.ts';
+import type { SystemWorkloadEnrollmentResponseSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import { PrincipalIdSchema, TenantIdSchema } from '../../../packages/core-runtime/src/access/ids.ts';
+import { writeWorkloadBindings } from '../../../packages/core-runtime/src/access/workloads/binding-store.ts';
+import { AccessWorkloadBindingIdSchema } from '../../../packages/core-runtime/src/access/workloads/store.ts';
+import { changeStorefrontClientEnrollment } from '../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
+import { WorkloadKeySchema } from '../../../packages/core-runtime/src/authorization/access-declaration.ts';
+import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
+import {
+  prepareDiscoveryRetail,
+  seedDiscoveryClient,
+  seedDiscoveryPortalPerson,
+} from './commerce-search-discovery-retail-authority.spec.mts';
+import {
+  bindCustomerFixtureProviderKey,
+  seedCustomerFixtureProviderPrincipal,
+} from './symmy-c14-customer-native-authority.mts';
+import { encodeProductComposition } from './symmy-c14-product-runtime.mts';
+
+const sharedStaffCapabilities = [
+  'core.identity.managed-api-key.bind',
+  'core.identity.self-api-key.bind',
+  'core.identity.system-workload-enrollment.change',
+  'commerce.storefront-registry.storefront-application.register',
+  'commerce.storefront-registry.storefront-application.read-current',
+  'commerce.storefront-registry.storefront-client-binding.register',
+  'commerce.cart.population-authority.initialize',
+  'commerce.catalog.product-category.create',
+  'commerce.catalog.product.create',
+  'commerce.catalog.variant-axes.govern',
+  'commerce.catalog.variant-combination.confirm',
+  'commerce.catalog.product-localized-facts.set',
+  'commerce.catalog.product.update',
+  'commerce.catalog.sku.assign',
+  'commerce.catalog.discovery-authority.govern',
+  'commerce.catalog.assortment-product-current.read',
+  'commerce.market-catalog.market.create',
+  'commerce.market-catalog.storefront-association.create',
+  'commerce.market-catalog.market-catalog.read',
+  'commerce.assortment.rule.create',
+  'commerce.assortment.applicability-binding.create',
+  'commerce.assortment.applicability-binding.customer-subject',
+  'commerce.assortment.applicability-binding.policy-detail',
+  'commerce.content.content.create',
+  'commerce.content.variant.create',
+  'commerce.content.revision.save',
+  'commerce.content.publication.publish',
+  'commerce.content.selection.change',
+  'commerce.search.search-configuration-draft.save',
+  'commerce.search.search-configuration.validate',
+  'commerce.search.storefront-search-configuration.activate',
+  // Every seller models its own measured Variant Axis: Units, an attribute, a typed Product and its Variants.
+  'commerce.catalog.configuration-unit.create',
+  'commerce.catalog.attribute-definition.create',
+  'commerce.catalog.product-type.create',
+  'commerce.catalog.product-type.set',
+  'commerce.catalog.product-attribute-applicability.govern',
+  'commerce.catalog.variant.create',
+  'commerce.catalog.variant-attribute-override.set',
+  'commerce.catalog.variant-allowed-values.govern',
+];
+const capabilityKeys = [
+  ...sharedStaffCapabilities,
+  'commerce.search.search-lexicon-draft.save',
+  'commerce.search.search-merchandising-draft.save',
+  'commerce.search.tenant-search-configuration.activate',
+  'commerce.search.search-configuration-revisions.read',
+  'commerce.search.search-configuration-current.read',
+  'commerce.customer-context.counterparty-purchasing-profile.create',
+  'commerce.customer-context.counterparty-access-administrator.bootstrap',
+  'party.registry.party.create',
+  'party.registry.counterparty.create',
+  'party.registry.counterparty-role.add',
+  'party.registry.counterparty-current.read',
+  'commerce.catalog.product-type-unnecessary.decide',
+  'commerce.catalog.product-attribute-values.set',
+  'commerce.catalog.product-category-assignment.add',
+  'commerce.catalog.product-category.move',
+  'commerce.catalog.product-category.rename',
+  'commerce.catalog.controlled-attribute-value.create',
+  'commerce.catalog.sku.rename',
+  'commerce.catalog.product-unit.create',
+  'commerce.catalog.product-unit-target-divisibility.set',
+  'commerce.catalog.package-definition.create',
+  'commerce.catalog.package-definition.activate',
+  'commerce.catalog.gtin.confirm',
+  'commerce.assortment.rule-revision.create',
+  'commerce.content.publication.withdraw',
+  'commerce.assortment.applicability-binding.replace',
+  'commerce.assortment.applicability-binding-replacement.customer-subject',
+  'commerce.assortment.applicability-binding-replacement.policy-detail',
+];
+
+const searchAudience = 'commerce-search';
+/** What a company's access administrator and its buyers use on the storefront: access changes and the search proof. */
+const companyPortalCapabilities = [
+  'counterparty-commerce-access.grant',
+  'counterparty-commerce-access.list',
+  'counterparty-commerce-access.revoke',
+  'customer-profile.read',
+  'issue-storefront-discovery-proof.read',
+  'portal-counterparty-subjects.read',
+].map((capability) => `commerce.customer-context.${capability}`);
+const customerContext = 'commerce-customer-context';
+// The Shell rechecks the original integration's binding at every nested owner call, separately from the worker.
+const requesterBindings = [
+  'commerce.search.discovery-projection',
+  'commerce.assortment.discovery-build-facts',
+  'commerce.customer-context.discovery-build-facts',
+] as const;
+const requiredWorkerBindings = [discoveryProjectionWorker.workerKey, ...requesterBindings];
+const workerReady = (enrollment: typeof SystemWorkloadEnrollmentResponseSchema.Type) =>
+  Match.value(enrollment).pipe(
+    Match.tag(
+      'ENROLLED',
+      ({ held, pending, principalStatus }) =>
+        principalStatus === 'active' &&
+        pending.length === 0 &&
+        requiredWorkerBindings.every((key) => held.some(({ workloadKey }) => workloadKey === key)),
+    ),
+    Match.orElse(() => false),
+  );
+const unavailable = (step: string) => new Error(`Discovery fixture: ${step} unavailable`);
+
+/** Each module signs as itself. The integration requests work, but only the enrolled system Principal runs it. */
+export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function* makeAuthority(
+  snapshot: ActiveApplicationCompositionSnapshot,
+  providerOrigin: string,
+  /** Further owners started in this host, each with its own relay credential. */
+  extraOwners: readonly 'party-registry'[] = [],
+) {
+  const database = yield* makeIsolatedNativeDatabaseFixture({
+    compositionSnapshot: snapshot,
+    mode: 'schema-only',
+    purpose: 'implementation-1096-registered-workload-gateway',
+  });
+  const adminConnectionString = Redacted.make(database.connections.admin.connectionString);
+  const admin = yield* PgClient.make({ url: adminConnectionString });
+  const {
+    composition: { modules, revision: compositionRevision },
+  } = snapshot;
+  // Use only the disposable tenancy of this fixture. No Action or Read runs through its in-process gate.
+  const tenancy = Effect.acquireRelease(
+    makeLiveOperationFixture({
+      adminConnectionString,
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      compositionRevision,
+      moduleKeys: ['core.identity', ...modules.map(({ moduleId }) => moduleId)],
+      runtimeConnectionString: Redacted.make(database.connections.runtime.connectionString),
+    }),
+    (fixture) => fixture.close().pipe(Effect.orDie),
+  );
+  const first = yield* tenancy;
+
+  const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+  const {
+    bindingReaderId,
+    clientId: retailClientId,
+    commerceExternalIdentityDeployment,
+    portalEnvironment,
+    retail,
+  } = yield* prepareDiscoveryRetail({
+    admin,
+    connections: database.connections,
+    executor,
+    legalEntityId: first.legalEntityId,
+    providerOrigin,
+    tenantId: first.tenantId,
+  });
+  const shell = yield* makeApiKeyGatewayNativeFixture({
+    additionalRelaySources: [
+      { sourceAppId: 'commerce-market-catalog' },
+      { sourceAppId: 'catalog' },
+      { sourceAppId: 'content' },
+      { sourceAppId: 'assortment' },
+      { sourceAppId: searchAudience },
+      { sourceAppId: 'commerce-storefront-api' },
+      ...extraOwners.map((sourceAppId) => ({ sourceAppId })),
+    ],
+    commerceExternalIdentityDeployment,
+    ownedDatabase: database,
+    productionGate: true,
+    relaySource: { sourceAppId: customerContext },
+    snapshotJson: yield* encodeProductComposition(snapshot),
+  });
+  const shellApi = `${shell.baseUrl}${shellAuthenticationApiContract.apiPrefix}`;
+  const sessionClient = (session: { readonly cookie: Redacted.Redacted; readonly origin: string }) =>
+    HttpApiClient.make(ShellAuthenticationApi, {
+      baseUrl: shellApi,
+      transformClient: HttpClient.mapRequest(
+        HttpClientRequest.setHeaders({ cookie: Redacted.value(session.cookie), origin: session.origin }),
+      ),
+    });
+  const moduleCredentials = Effect.gen(function* moduleCredentials() {
+    if (shell.relaySourceProviderUserId === undefined) {
+      return yield* Effect.fail(unavailable('Customer Context issuer'));
+    }
+    const sources = [
+      { providerUserId: shell.relaySourceProviderUserId, sourceAppId: customerContext },
+      ...shell.additionalRelaySourceProviderUsers,
+    ] as const;
+    const credentials = new Map<string, Redacted.Redacted>();
+    for (const { providerUserId, sourceAppId } of sources) {
+      const principal = yield* seedCustomerFixtureProviderPrincipal(admin, first.tenantId, 'service', providerUserId);
+      const issued = yield* sourceAppId === customerContext
+        ? shell.issueFixtureRelaySourceProviderKey(principal)
+        : shell.issueFixtureModuleProviderKey({ ...principal, sourceAppId });
+      yield* bindCustomerFixtureProviderKey(admin, principal, issued.providerKeyId);
+      yield* issued.acknowledgeBinding;
+      credentials.set(sourceAppId, issued.secret);
+    }
+
+    return credentials;
+  });
+  const provision = Effect.fn('Discovery.provision')(function* provision(
+    { legalEntityId, tenantId }: typeof first,
+    clientId: typeof retailClientId,
+    providerUserId: string,
+    primary: boolean,
+  ) {
+    const requester = yield* seedCustomerFixtureProviderPrincipal(admin, tenantId, 'integration', providerUserId);
+    const principalId = requester.issuerPrincipalId;
+    yield* provisionFixtureStaffSearch({ adminConnectionString, principalId, snapshot, tenantId });
+    const roleTarget = {
+      adminConnectionString,
+      legalEntityIds: [legalEntityId],
+      spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
+      tenantId,
+    } as const;
+    yield* grantTestTenantRoleAccess({
+      ...roleTarget,
+      holders: [{ capabilityKeys: primary ? capabilityKeys : sharedStaffCapabilities, principalId }],
+    });
+    if (primary) {
+      yield* grantTestTenantRoleAccess({
+        ...roleTarget,
+        assignmentScope: 'companies',
+        holders: [
+          {
+            capabilityKeys: [
+              'commerce.search.preview.authorize',
+              'commerce.search.search-projection-status.read',
+              'commerce.customer-context.assortment-retail-profile-current.read',
+            ],
+            principalId,
+          },
+          {
+            capabilityKeys: ['commerce.customer-context.issue-storefront-discovery-proof.read'],
+            principalId: retail.principalId,
+          },
+        ],
+      });
+    }
+    const createdAt = yield* DateTime.nowAsDate;
+    const scope = yield* stageScopeOf({ principalId, tenantId });
+    const binding = (holder: string, workloadKey: string) => ({
+      bindingId: AccessWorkloadBindingIdSchema.make(randomUUID()),
+      createdAt,
+      incarnation: AccessWorkloadBindingIdSchema.make(randomUUID()),
+      principalId: PrincipalIdSchema.make(holder),
+      tenantId: TenantIdSchema.make(tenantId),
+      workloadKey: WorkloadKeySchema.make(workloadKey),
+    });
+    yield* writeWorkloadBindings({ executor }, scope, {
+      bindings: [
+        ...requesterBindings.map((key) => binding(requester.principalId, key)),
+        ...(primary ? [binding(bindingReaderId, 'core.identity-provider')] : []),
+      ],
+    });
+    const bootstrap = Effect.gen(function* bootstrap() {
+      const apiKey = yield* shell.issueFixtureProviderKey(requester);
+      yield* bindCustomerFixtureProviderKey(admin, requester, apiKey.providerKeyId);
+      yield* apiKey.acknowledgeBinding;
+      return { credentials: yield* moduleCredentials, secret: apiKey.secret };
+    });
+    const initial = primary ? yield* bootstrap : undefined;
+    const actor = { principalId, tenantId };
+    const session = yield* primary ? shell.fixtureHumanSession() : shell.secondFixtureHumanSession(actor);
+    const { identity } = yield* sessionClient(session);
+    const enrollment = yield* identity.changeSystemWorkloadEnrollment({
+      headers: { 'idempotency-key': randomUUID() },
+      payload: yield* Schema.decodeEffect(ChangeSystemWorkloadEnrollmentPayloadSchema)({
+        _tag: 'ENROLL',
+        moduleKey: discoveryProjectionWorker.producerModuleKey,
+        reason: 'Discover the Czech storefront Catalog',
+        workloadKey: discoveryProjectionWorker.workerKey,
+      }),
+    });
+    if (!workerReady(enrollment)) {
+      return yield* Effect.fail(unavailable('projection worker workload enrollment'));
+    }
+
+    const buyer = yield* identity
+      .issueSelfApiKey({
+        headers: { 'idempotency-key': randomUUID() },
+        payload: { name: 'D24 discovery operator' },
+      })
+      .pipe(Effect.mapError(() => unavailable('operator key')));
+    yield* changeStorefrontClientEnrollment(executor, {
+      action: 'register',
+      identityProvider: primary,
+      operator: principalId,
+      principalId: clientId,
+      reason: 'Czech storefront discovery',
+      rebindRevoked: false,
+      tenantId,
+    });
+    const managedKey = (name: string, holder: typeof clientId) =>
+      identity
+        .issueManagedApiKey({
+          headers: { 'idempotency-key': randomUUID() },
+          payload: { name, principalId: holder },
+        })
+        .pipe(Effect.mapError(() => unavailable(`${name} key`)));
+    const storefrontKey = yield* managedKey('D26 discovery storefront', clientId);
+    const requesterSecret =
+      initial === undefined
+        ? (yield* managedKey('D26 discovery requester', PrincipalIdSchema.make(requester.principalId))).secret
+        : initial.secret;
+    const sellerCookie = yield* Effect.cached(
+      Effect.gen(function* selectSeller() {
+        const seller = yield* shell.secondFixtureHumanSession(actor);
+        const { legalEntities } = yield* sessionClient(seller);
+        const [selected, response] = yield* legalEntities.switchLegalEntity({
+          payload: { legalEntityId: LegalEntityIdSchema.make(legalEntityId) },
+          responseMode: 'decoded-and-response',
+        });
+        if (selected.selectedLegalEntityId !== legalEntityId) {
+          return yield* Effect.fail(unavailable('seller selection'));
+        }
+        const original = Cookies.fromSetCookie(Redacted.value(seller.cookie).split('; '));
+        return Redacted.make(Cookies.toCookieHeader(Cookies.merge(original, response.cookies)));
+      }),
+    );
+    const httpClient = yield* HttpClient.HttpClient;
+    const sellerGateway = (audience: 'assortment') =>
+      primary
+        ? shell.issueFixtureSetupGateway({ audience, legalEntityId })
+        : sellerCookie.pipe(
+            Effect.flatMap((cookie) =>
+              issueGatewayContext(
+                { audience, compositionRevision, legalEntityId },
+                { baseUrl: shellApi, cookie: Redacted.value(cookie) },
+              ),
+            ),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+          );
+    const sign = (key: Redacted.Redacted, audience: string, company: boolean) =>
+      issueApiKeyGatewayContext(
+        company ? { audience, compositionRevision, legalEntityId } : { audience, compositionRevision },
+        {
+          apiKey: key,
+          baseUrl: shellApi,
+          requestCorrelation: randomUUID(),
+        },
+      ).pipe(
+        Effect.mapError(() => unavailable(`${audience} authorization`)),
+        Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
+      );
+    return {
+      authority: {
+        // B must first demonstrate denial. Grant only the two company operations needed for partial recovery.
+        grantRecoveryAccess: grantTestTenantRoleAccess({
+          ...roleTarget,
+          assignmentScope: 'companies',
+          holders: [
+            {
+              capabilityKeys: [
+                'commerce.market-catalog.market.suspend',
+                'commerce.search.search-projection-status.read',
+              ],
+              principalId,
+            },
+          ],
+        }),
+        legalEntityId,
+        scope,
+        // Tenant actions use the operator’s self-key. Only Assortment bindings need the seller’s staff session.
+        requesterId: requester.principalId,
+        signBuyer: (audience: string, company: boolean) => {
+          if (audience === 'assortment' && company) {
+            return sellerGateway(audience).pipe(
+              Effect.mapError(() => unavailable(`${audience} staff authorization`)),
+              Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
+            );
+          }
+          return sign(buyer.secret, audience, company);
+        },
+        signRequester: sign(requesterSecret, searchAudience, true),
+        staffPrincipalId: principalId,
+        storefront: { principalId: clientId, secret: storefrontKey.secret },
+        tenantId,
+      },
+      initial,
+      managedKey,
+    };
+  });
+  const { authority, initial, managedKey } = yield* provision(first, retailClientId, shell.providerUserId, true);
+  if (initial === undefined) {
+    return yield* Effect.fail(unavailable('module credentials'));
+  }
+  const { credentials } = initial;
+  const bindingReaderKey = yield* managedKey('D26 CCC binding reader', bindingReaderId);
+  // Business buyers: one access administrator of the companies and one buyer each for A, B and C, all signed out.
+  const companyPeople = yield* Effect.cached(
+    Effect.gen(function* companyPeople() {
+      const company = { legalEntityId: first.legalEntityId, tenantId: first.tenantId };
+      const people = {
+        administrator: yield* seedDiscoveryPortalPerson(admin, company),
+        buyerA: yield* seedDiscoveryPortalPerson(admin, company),
+        buyerB: yield* seedDiscoveryPortalPerson(admin, company),
+        buyerC: yield* seedDiscoveryPortalPerson(admin, company),
+      };
+      yield* grantTestTenantRoleAccess({
+        adminConnectionString,
+        assignmentScope: 'companies',
+        holders: [
+          { capabilityKeys: companyPortalCapabilities, principalId: people.administrator.principalId },
+          ...[people.buyerA, people.buyerB, people.buyerC].map(({ principalId }) => ({
+            capabilityKeys: companyPortalCapabilities,
+            principalId,
+          })),
+        ],
+        legalEntityIds: [first.legalEntityId],
+        spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
+        tenantId: first.tenantId,
+      });
+      return people;
+    }),
+  );
+  // A second, Guest-only storefront of the first seller needs its own enrolled client and key.
+  const extraStorefront = yield* Effect.cached(
+    Effect.gen(function* extraStorefront() {
+      const clientId = yield* seedDiscoveryClient(admin, first.tenantId);
+      yield* changeStorefrontClientEnrollment(executor, {
+        action: 'register',
+        identityProvider: false,
+        operator: authority.staffPrincipalId,
+        principalId: clientId,
+        reason: 'Second Czech storefront discovery',
+        rebindRevoked: false,
+        tenantId: first.tenantId,
+      });
+      const key = yield* managedKey('D26 discovery second storefront', clientId);
+      return { principalId: clientId, secret: key.secret };
+    }),
+  );
+  // Guest token issuance needs only client and binding lookup, not a portal deployment grant.
+  const second = yield* Effect.cached(
+    Effect.gen(function* secondAuthority() {
+      const guest = yield* tenancy;
+      const client = yield* seedDiscoveryClient(admin, guest.tenantId);
+      const operator = yield* shell.createSecondFixtureOperator();
+      return (yield* provision(guest, client, operator, false)).authority;
+    }),
+  );
+  return {
+    admin,
+    companyPeople,
+    compositionRevision,
+    credentials,
+    environment: {
+      APP_ENV_PATH: '/dev/null',
+      DATABASE_URL: database.connections.runtime.connectionString,
+      ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
+      ONTOS_GATEWAY_ISSUER: shell.issuer,
+      ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
+      ONTOS_SHELL_GATEWAY_BASE_URL: shellApi,
+    },
+    executor,
+    extraStorefront,
+    /** What the Shell gateway recorded: why it refused a request names its cause only here. */
+    gatewayDiagnostics: shell.gatewayDiagnostics,
+    ...authority,
+    // Core binds preview correlation from the governed Read header, not the Shell session assertion.
+    portalEnvironment: {
+      ...portalEnvironment,
+      COMMERCE_CORE_IDENTITY_API_KEY: Redacted.value(bindingReaderKey.secret),
+      COMMERCE_CORE_IDENTITY_BASE_URL: shellApi,
+    },
+    retail,
+    runtime: yield* testCoreDatabase.pipe(
+      Effect.provideService(
+        PgClient.PgClient,
+        yield* PgClient.make({ url: Redacted.make(database.connections.runtime.connectionString) }),
+      ),
+    ),
+    second,
+    signPreviewStaff: () =>
+      shell.issueFixtureSetupGateway({ audience: searchAudience, legalEntityId: first.legalEntityId }).pipe(
+        Effect.mapError(() => unavailable('Search preview staff authorization')),
+        Effect.map(({ token }) => Redacted.make(`Bearer ${token}`)),
+      ),
+  };
+});

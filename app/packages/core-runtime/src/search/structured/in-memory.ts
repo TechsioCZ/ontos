@@ -18,6 +18,7 @@ import {
   admitCoreSearchStaffRegistration,
   CORE_SEARCH_STAFF_NO_EPOCH,
   coreSearchDocumentOccurrences,
+  CoreSearchStaffAliasWriteSchema,
   CoreSearchStaffEntryWriteSchema,
   CoreSearchStaffEpochCommandSchema,
   coreSearchStaffAuthorizationDigest,
@@ -25,11 +26,14 @@ import {
   coreSearchStaffLegalEntityFits,
   coreSearchStaffRegisteredAuthorization,
   coreSearchStaffRegistrationFingerprint,
+  coreSearchStaffRelationDeclared,
   coreSearchStaffUnitKey,
   coreSearchStaffVisibleDocuments,
 } from '../foundation/contracts.ts';
 import type {
   CoreSearchStaffEntryWrite,
+  CoreSearchStaffAliasWriteInput,
+  CoreSearchStaffAliasWriteResult,
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffEpochCommandInput,
   CoreSearchStaffEpochState,
@@ -75,16 +79,25 @@ import type {
 } from '../projection.ts';
 import { buildStructuredIndexDocument, structuredDocumentValueKeys } from './build.ts';
 import { compileStructuredQuery, finalizeStructuredPrefilter } from './compile.ts';
+import { emptyFacetManifest, facetManifestEntries, updateFacetManifest } from './facet-manifest.ts';
+import type { FacetManifest } from './facet-manifest.ts';
 import {
   compareCoreSearchText,
   CoreSearchPositiveBigintSchema,
   coreSearchStableDigest,
   coreSearchStableJson,
+  coreSearchStructuredGroupPageRequest,
+  CoreSearchStructuredGroupPageRequestsSchema,
   CoreSearchStructuredPageRequestSchema,
+  matchesStructuredReadFence,
 } from './contracts.ts';
 import type {
   CoreSearchStructuredDocument,
+  CoreSearchStructuredGroupPage,
+  CoreSearchStructuredPage,
+  CoreSearchStructuredPageRequest,
   CoreSearchStructuredProfile,
+  CoreSearchStructuredReadConstraint,
   CoreSearchStructuredStoreService,
 } from './contracts.ts';
 import { evaluateStructuredPage } from './evaluate.ts';
@@ -95,6 +108,7 @@ import {
   StructuredMorphologyLexicons,
 } from './model.ts';
 import type { MorphologyLexicon, StructuredIndexDocument, TypoCandidateSource } from './model.ts';
+import { decodeFacetRequest, snapshotStructuredReadConstraint } from './read-constraint.ts';
 import { STRUCTURED_RETIRE_TABLES } from './sql/retire.ts';
 import type { StructuredRetireTable } from './sql/retire.ts';
 import { structuredDocumentRows } from './sql/write.ts';
@@ -162,6 +176,7 @@ interface RetiredGeneration {
 interface ScopeView {
   /** Sorted by resource id in `compareCoreSearchText` order. */
   readonly documents: readonly StructuredIndexDocument[];
+  readonly facetManifest: FacetManifest | null;
   readonly typo: TypoCandidateSource;
   /** Term to document frequency, terms above zero only. */
   readonly typoTerms: ReadonlyMap<string, number>;
@@ -257,6 +272,19 @@ const decodeCommand = Schema.decodeUnknownResult(CoreSearchGenerationCommandSche
 const decodeInvalidation = Schema.decodeUnknownResult(CoreSearchInvalidationSchema, ERROR_ON_EXCESS);
 const decodeCheckpoint = Schema.decodeUnknownResult(CoreSearchCheckpointSchema, ERROR_ON_EXCESS);
 const decodeRequest = Schema.decodeUnknownEffect(CoreSearchStructuredPageRequestSchema, ERROR_ON_EXCESS);
+const decodeGroups = Schema.decodeUnknownEffect(CoreSearchStructuredGroupPageRequestsSchema, ERROR_ON_EXCESS);
+
+// A schema issue retains the submitted value; keep the error identity, not customer query text.
+const invalidRequest =
+  (reason: string) =>
+  (failure: { readonly _tag: string }): CoreSearchProjectionInvalid =>
+    new CoreSearchProjectionInvalid({ cause: { kind: failure._tag }, code: INVALID_CODE, reason });
+
+/** A group page is the page's basis and the documents of its hits. */
+const groupPageOf = ({ basis, hits }: CoreSearchStructuredPage): CoreSearchStructuredGroupPage => ({
+  basis,
+  hits: hits.map(({ document }) => document),
+});
 
 /** Every vocabulary term under each of its symmetric-delete keys, as the SQL typo table holds them. */
 const typoTermsByKey = (scopeId: string, typoTerms: ReadonlyMap<string, number>): ReadonlyMap<bigint, string[]> => {
@@ -329,8 +357,32 @@ const viewOf = (scope: Scope): ScopeView => {
     compareCoreSearchText(left.resourceId, right.resourceId),
   );
   const typoTerms = countTypoTerms(documents.map((document) => document.typoTerms));
-  return { documents, typo: typoSourceOf(scope.scopeId, typoTerms), typoTerms };
+  const binding = scope.binding.facetDictionaryBinding;
+  const facetManifest =
+    binding === undefined
+      ? null
+      : updateFacetManifest(
+          emptyFacetManifest(binding),
+          [],
+          documents.map(({ facetDictionary }) => facetDictionary),
+        );
+  return { documents, facetManifest, typo: typoSourceOf(scope.scopeId, typoTerms), typoTerms };
 };
+
+const publicView = (indexed: Scope, view: ScopeView, constraint: CoreSearchStructuredReadConstraint | undefined) => {
+  const { keyIds } = indexed;
+  if (constraint === undefined) {
+    return { keyIds, view };
+  }
+  const approved = new Set(constraint.resourceIds);
+  const documents = new Map([...indexed.documents].filter(([id]) => approved.has(id)));
+  const visible = viewOf({ ...indexed, documents });
+  const visibleKeys = new Set(
+    visible.documents.flatMap(({ members }) => members.flatMap(({ valueKeys }) => valueKeys)),
+  );
+  return { keyIds: new Map([...keyIds].filter(([key]) => visibleKeys.has(key))), view: visible };
+};
+
 const activate = (generation: Generation, revision: string): ActiveGeneration =>
   generation.scope === undefined ? { generation, revision } : { generation, revision, view: viewOf(generation.scope) };
 
@@ -989,20 +1041,11 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         }),
       );
 
-    const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
-      'CoreSearchStructuredStore.queryPageMemory',
-    )(function* queryStructuredPage(input, scope) {
-      // A schema issue retains the submitted value; keep the error identity, not customer query text.
-      const request = yield* decodeRequest(input).pipe(
-        Effect.mapError(
-          (failure) =>
-            new CoreSearchProjectionInvalid({
-              cause: { kind: failure._tag },
-              code: INVALID_CODE,
-              reason: 'Core Search structured page request is invalid',
-            }),
-        ),
-      );
+    const openPublicScope = Effect.fnUntraced(function* openPublicScope(
+      request: Pick<typeof CoreSearchStructuredPageRequestSchema.Type, 'unit' | 'profileFingerprint'>,
+      scope: OperationalScope,
+      constraint: CoreSearchStructuredReadConstraint | undefined,
+    ) {
       const generation = yield* inner.readGeneration(request.unit, scope);
       const { active } = stateOf(unitKeyOf(request.unit));
       const binding = Result.getOrUndefined(bindingOf(request.unit));
@@ -1025,7 +1068,15 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       if (!coreSearchStructuredSliceReadable(binding.lexicalScope, scope)) {
         return yield* unavailable();
       }
-      const { keyIds, scopeId } = indexed;
+      if (
+        constraint !== undefined &&
+        (!matchesStructuredReadFence(constraint, generation) ||
+          constraint.publishedResourceIds.length !== indexed.documents.size ||
+          !constraint.publishedResourceIds.every((id) => indexed.documents.has(id)))
+      ) {
+        return yield* unavailable();
+      }
+      const { scopeId } = indexed;
       const { profile } = binding;
       const readiness = Option.getOrUndefined(decodeReadiness(dictionary?.readiness));
       if (
@@ -1035,7 +1086,35 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         return yield* unavailable();
       }
       const lexicon = yield* Effect.fromResult(lexiconOf(profile));
+      return { binding, generation, lexicon, profile, scopeId, ...publicView(indexed, view, constraint) };
+    });
+
+    const readFacetDictionary: CoreSearchStructuredStoreService['readFacetDictionary'] = Effect.fn(
+      'CoreSearchStructuredStore.readFacetDictionaryMemory',
+    )(function* readFacetDictionary(input, scope, supplied) {
+      const [constraint, request] = yield* Effect.all(
+        [snapshotStructuredReadConstraint(supplied), decodeFacetRequest(input)],
+        { concurrency: 1 },
+      );
+      const { generation, scopeId, view } = yield* openPublicScope(request, scope, constraint);
+      const { activeRevision, invalidationRevision } = generation;
+      const basis = { activeRevision, invalidationRevision, scopeId };
+      return { basis, entries: facetManifestEntries(view.facetManifest, request.binding) };
+    });
+
+    /** One page of a public unit at its active revision; the hits are the reader's own copies. */
+    const readPublicPage = Effect.fnUntraced(function* readPublicPage(
+      request: CoreSearchStructuredPageRequest,
+      scope: OperationalScope,
+      constraint?: CoreSearchStructuredReadConstraint,
+    ) {
+      const { binding, generation, keyIds, lexicon, profile, scopeId, view } = yield* openPublicScope(
+        request,
+        scope,
+        constraint,
+      );
       const compiled = yield* compileStructuredQuery({
+        approvedResourceIds: constraint?.resourceIds,
         lexicalScope: binding.lexicalScope,
         lexicon: Option.getOrUndefined(lexicon),
         profile,
@@ -1062,6 +1141,31 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       );
       // The evaluator returns the documents of the index itself; a reader gets its own copies.
       return { ...page, hits: structuredClone(page.hits) };
+    });
+
+    const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
+      'CoreSearchStructuredStore.queryPageMemory',
+    )(function* queryStructuredPage(input, scope, supplied, groupInput) {
+      const [constraint, request, groups] = yield* Effect.all(
+        [
+          snapshotStructuredReadConstraint(supplied),
+          decodeRequest(input).pipe(Effect.mapError(invalidRequest('Core Search structured page request is invalid'))),
+          decodeGroups(groupInput ?? []).pipe(
+            Effect.mapError(invalidRequest('Core Search structured group page request is invalid')),
+          ),
+        ],
+        { concurrency: 1 },
+      );
+      const page = yield* readPublicPage(request, scope, constraint);
+      if (groups.length === 0) {
+        return page;
+      }
+      const groupPages = yield* Effect.forEach(
+        groups,
+        (group) => readPublicPage(coreSearchStructuredGroupPageRequest(group), scope).pipe(Effect.map(groupPageOf)),
+        { concurrency: 1 },
+      );
+      return { ...page, groups: groupPages };
     });
 
     const retire = Effect.fn('CoreSearchStructuredStore.retireMemory')(function* retireMemoryGenerations(
@@ -1249,11 +1353,22 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         queryCandidates: inner.queryCandidates,
         queryPage: inner.queryPage,
         readGeneration: inner.readGeneration,
-        readGenerationForWorker: inner.readGenerationForWorker,
+        readGenerationForWorker: Effect.fnUntraced(function* readGenerationForWorker(
+          input: ProjectionWrite,
+          context: OutboxWorkerHandlerContext,
+        ) {
+          const unit = yield* decodeProjectionUnit(input);
+          const state = yield* inner.readGenerationForWorker(unit, context);
+          const manifest = trackedOf(unitKeyOf(unit), state)?.view?.facetManifest;
+          return manifest !== null && manifest !== undefined && manifest.kind !== 'invalid'
+            ? { ...state, facetDictionaryBinding: manifest.binding }
+            : state;
+        }),
+        readRebuildPageForWorker: inner.readRebuildPageForWorker,
         rebuildGeneration,
         replace: inner.replace,
       }),
-      structuredStore: Object.freeze({ queryPage, retireGenerations }),
+      structuredStore: Object.freeze({ queryPage, readFacetDictionary, retireGenerations }),
     });
   },
 );
@@ -1290,6 +1405,15 @@ export interface InMemoryCoreSearchStaffCorpusInput {
   readonly binding: CoreSearchStructuredBinding;
   /** Identity of the corpus scope; every page request names exactly this unit. */
   readonly corpus: CoreSearchProjectionUnit;
+  /**
+   * The in-memory stand-in of the owners' visibility functions: the record ids `sqlFunction` names
+   * for `principalId` in `scope`. Absent: every owner function names nothing.
+   */
+  readonly ownerVisible?: (
+    sqlFunction: string,
+    principalId: string,
+    scope: Pick<OperationalScope, 'legalEntityId' | 'tenantId'>,
+  ) => ReadonlySet<string>;
   /**
    * The units offered to the corpus, as Core provisions them: only the admitted ones
    * (`admitCoreSearchStaffRegistration` is `indexed`) are registered, each with its declared
@@ -1351,6 +1475,7 @@ const STAFF_SCOPE_ID = '1';
 const STAFF_CONSUMER = 'ontos-search';
 const NO_EPOCHS: StaffEpochs = { serving: CORE_SEARCH_STAFF_NO_EPOCH };
 const decodeStaffWrite = Schema.decodeUnknownResult(CoreSearchStaffEntryWriteSchema, ERROR_ON_EXCESS);
+const decodeStaffAliasWrite = Schema.decodeUnknownResult(CoreSearchStaffAliasWriteSchema, ERROR_ON_EXCESS);
 const decodeStaffEpochCommand = Schema.decodeUnknownResult(CoreSearchStaffEpochCommandSchema, ERROR_ON_EXCESS);
 const decodeProjectionDocument = Schema.decodeUnknownResult(CoreSearchProjectionDocumentSchema, ERROR_ON_EXCESS);
 const staffEntryKey = (unitKey: string, epoch: string, resourceId: string): string =>
@@ -1496,6 +1621,9 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
     );
     const epochs = new Map<string, StaffEpochs>();
     const entries = new Map<string, StaffEntry>();
+    /** The alias keys of each unit (by unit key): alias key to record key. */
+    const aliases = new Map<string, Map<string, string>>();
+    const aliasesComplete = new Set<string>();
     let keyIds: ReadonlyMap<string, number> = new Map();
 
     /** A missing or foreign lexicon never degrades to indexing or reading without morphology. */
@@ -1641,6 +1769,53 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       }
     };
 
+    /** One alias write: the pairs, then a move, then completion, as `core.search_structured_staff_alias`. */
+    const applyAlias = (
+      aliasInput: CoreSearchStaffAliasWriteInput,
+      scope: OperationalScope,
+      deployment: WriterDeployment,
+    ) =>
+      Result.gen(function* applyStaffAlias() {
+        const write = yield* decodeStaffAliasWrite(aliasInput).pipe(
+          Result.mapError(() => invalid('Core Search staff alias write is invalid')),
+        );
+        const pairs = write.aliases ?? [];
+        if (new Set(pairs.map(({ aliasKey }) => aliasKey)).size !== pairs.length) {
+          return yield* Result.fail(invalid('Core Search staff alias write names an alias key twice'));
+        }
+        const { unitKey } = yield* admitUnit(write.unit, scope, deployment);
+        const unitAliases = aliases.get(unitKey) ?? new Map<string, string>();
+        aliases.set(unitKey, unitAliases);
+        for (const { aliasKey, recordKey } of pairs) {
+          unitAliases.set(aliasKey, recordKey);
+        }
+        const { moved } = write;
+        if (moved !== undefined) {
+          for (const [aliasKey, recordKey] of unitAliases) {
+            if (recordKey === moved.from) {
+              unitAliases.set(aliasKey, moved.to);
+            }
+          }
+        }
+        if (write.complete === true) {
+          aliasesComplete.add(unitKey);
+        }
+        const result: CoreSearchStaffAliasWriteResult = { complete: aliasesComplete.has(unitKey) };
+        return result;
+      });
+
+    /** The alias keys of every unit by record key, as the page statement reads them. */
+    const aliasIndex = (): ReadonlyMap<string, ReadonlyMap<string, readonly string[]>> =>
+      new Map(
+        [...aliases].map(([unitKey, unitAliases]) => {
+          const byRecord = new Map<string, string[]>();
+          for (const [aliasKey, recordKey] of unitAliases) {
+            byRecord.set(recordKey, [...(byRecord.get(recordKey) ?? []), aliasKey]);
+          }
+          return [unitKey, byRecord] as const;
+        }),
+      );
+
     const applyWrite = (
       writeInput: CoreSearchStaffEntryWriteInput,
       scope: OperationalScope,
@@ -1658,6 +1833,17 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           return yield* Result.fail(invalid(TENANT_WIDE_BACKFILL));
         }
         const { legalEntityScope, unitKey } = yield* admitUnit(unit, scope, deployment);
+        const registration = input.units.find((candidate) => coreSearchStaffUnitKey(candidate.unit) === unitKey);
+        if (
+          write.kind === 'upsert' &&
+          (write.columns.related ?? []).some(
+            (related) => registration === undefined || !coreSearchStaffRelationDeclared(registration, related.unit),
+          )
+        ) {
+          return yield* Result.fail(
+            invalid('Core Search staff entry names a related unit its registration does not declare'),
+          );
+        }
         if (!coreSearchStaffLegalEntityFits(legalEntityScope, owner)) {
           return yield* Result.fail(invalid(SCOPE_CONTRADICTION));
         }
@@ -1758,6 +1944,8 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       };
       return Object.freeze({
         // The sequence advances exactly when a begin opened its next value.
+        alias: (aliasInput, scope) =>
+          Effect.suspend(() => Effect.fromResult(applyAlias(aliasInput, scope, deployment))),
         changeEpoch: (commandInput, scope) =>
           Ref.modify(staffEpochSequence, (last) => {
             const applied = applyEpochCommand(commandInput, scope, deployment, last + 1n);
@@ -1804,6 +1992,7 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
         // One snapshot of the epochs, rows and dictionary ids: hits, counts and cursor are taken from it alone.
         const visibility: CoreSearchStaffVisibility = {
           authorization: servable,
+          ownerVisible: (sqlFunction) => input.ownerVisible?.(sqlFunction, scope.principalId, scope) ?? new Set(),
           servingEpochs: new Map([...epochs].map(([unitKey, { serving }]) => [unitKey, serving])),
         };
         const servingOf = (unitKey: string): string =>
@@ -1861,6 +2050,7 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
           evaluateStructuredPage(
             {
               activeRevision: CORE_SEARCH_STAFF_NO_EPOCH,
+              aliases: aliasIndex(),
               documents,
               invalidationRevision: CORE_SEARCH_STAFF_NO_EPOCH,
               profile,
@@ -1889,6 +2079,13 @@ export const makeInMemoryCoreSearchStaffCorpus = Effect.fn('CoreSearchStaffCorpu
       },
     );
 
-    return Object.freeze({ provision, queryPage, writer });
+    const queryReferencePage: CoreSearchStaffCorpusService['queryReferencePage'] = (...args) =>
+      queryPage(...args).pipe(
+        Effect.map(({ hits, ...page }) => ({
+          ...page,
+          references: hits.map(({ document: { ref, title } }) => ({ ref, title })),
+        })),
+      );
+    return Object.freeze({ provision, queryPage, queryReferencePage, writer });
   },
 );

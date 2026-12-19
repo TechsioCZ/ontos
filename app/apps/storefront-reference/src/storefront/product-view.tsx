@@ -3,6 +3,7 @@ import {
   RenderPurchaseFactsSchema,
   changeQuantity,
   initialSelection,
+  openChoice,
   purchaseStatus,
   receive,
   selectVariant,
@@ -29,6 +30,8 @@ import { PriceView } from './price-view.tsx';
 import type { Labels } from './labels.ts';
 import { PURCHASE_MEDIA_TYPE, PURCHASE_QUANTITY_HEADER } from './purchase-media-type.ts';
 import { useHydrated } from './use-hydrated.ts';
+import { variantOptionsOf } from './variant-axes.ts';
+import { VariantOptionsView, inPlace } from './variant-options-view.tsx';
 
 const OK = 200;
 
@@ -140,6 +143,7 @@ const useSelection = (product: RenderProduct) => {
   };
   return {
     choose: (variantId: string) => apply(selectVariant(state, product.variants, variantId)),
+    open: () => apply(openChoice(state, product.variants)),
     order: (quantity: number) => apply(changeQuantity(state, product.variants, String(quantity))),
     state,
   };
@@ -177,46 +181,95 @@ const QuantityStepper = ({
   </fieldset>
 );
 
-/** A variant's own address: the page's, with the Variant named by the deployment's parameter. It is a real link. */
-const variantHref = (product: RenderProduct, variantId: string): string =>
-  `?${new URLSearchParams({ [product.variantParameter]: variantId }).toString()}`;
+/**
+ * A variant's own address: the page's, with the Variant named by the deployment's parameter. It is a real link. Without a
+ * Variant it is the page's address with none named.
+ */
+const variantHref = (product: RenderProduct, variantId?: string): string =>
+  `?${new URLSearchParams(variantId === undefined ? {} : { [product.variantParameter]: variantId }).toString()}`;
+
+/** Each Variant whole, as one link: the choice of a Product whose Variant Axes do not offer its options one at a time. */
+const WholeVariants = ({
+  choose,
+  labels,
+  product,
+  selectedVariantId,
+}: {
+  readonly choose: (variantId: string) => void;
+  readonly labels: Labels;
+  readonly product: RenderProduct;
+  readonly selectedVariantId?: string | undefined;
+}) => (
+  <nav aria-label={labels.product.variants}>
+    <ul>
+      {product.variants.map(({ id, label }) => (
+        <li key={id}>
+          <LinkButton
+            appearance={selectedVariantId === id ? 'solid' : 'outline'}
+            aria-current={selectedVariantId === id ? 'true' : false}
+            href={variantHref(product, id)}
+            onClick={(event) => inPlace(event, () => choose(id))}
+          >
+            {label ?? id}
+          </LinkButton>
+        </li>
+      ))}
+    </ul>
+  </nav>
+);
+
+/** How the Variants of a Product are chosen: an option at a time where its Variant Axes tell them apart, else whole. */
+const VariantChoice = ({
+  choose,
+  labels,
+  open,
+  product,
+  selectedVariantId,
+}: {
+  readonly choose: (variantId: string) => void;
+  readonly labels: Labels;
+  readonly open: () => void;
+  readonly product: RenderProduct;
+  readonly selectedVariantId?: string | undefined;
+}) => {
+  const options = variantOptionsOf(product);
+  return options === undefined ? (
+    <WholeVariants choose={choose} labels={labels} product={product} selectedVariantId={selectedVariantId} />
+  ) : (
+    <VariantOptionsView
+      labels={labels}
+      onChoose={choose}
+      onOpen={open}
+      options={options}
+      selectedVariantId={selectedVariantId}
+      variantHref={(variantId) => variantHref(product, variantId)}
+    />
+  );
+};
 
 /**
- * The Variants of a Product and what is known of the chosen one. Each Variant is a link to the page's own address with the
- * Variant named, so a page that runs no script still lets a visitor choose, and the first HTML already shows the Variant a
- * valid link named, marked as current, with the price and availability the server read for it. With scripts, a choice is
- * made in place: only the facts region changes, the link keeps its focus and the page its place, an ask that was overtaken
- * is interrupted and its answer dropped, and a failed ask says so in its own words and keeps the choice. A quantity is
- * chosen only with scripts, since no address carries one.
+ * The Variants of a Product and what is known of the chosen one. They are chosen an option at a time where the Product's
+ * Variant Axes tell its listed Variants apart, else whole. Every choice is a link to the page's own address with the
+ * Variant it leads to named, so a page that runs no script still lets a visitor choose, and the first HTML already shows
+ * the Variant a valid link named, marked as current, with the price and availability the server read for it. With
+ * scripts, a choice is made in place: only the facts region changes, the link keeps its focus and the page its place, an
+ * ask that was overtaken is interrupted and its answer dropped, and a failed ask says so in its own words and keeps the
+ * choice. A quantity is chosen only with scripts, since no address carries one.
  */
 export const ProductView = ({ labels, language, product }: ProductViewProps) => {
-  const { choose, order, state } = useSelection(product);
+  const { choose, open, order, state } = useSelection(product);
   const hydrated = useHydrated();
   const selected = product.variants.find(({ id }) => id === state.selectedVariantId);
   return (
     <section>
       {product.variants.length === 0 ? null : (
-        <nav aria-label={labels.product.variants}>
-          <ul>
-            {product.variants.map(({ id, label }) => (
-              <li key={id}>
-                <LinkButton
-                  appearance={state.selectedVariantId === id ? 'solid' : 'outline'}
-                  aria-current={state.selectedVariantId === id ? 'true' : false}
-                  href={variantHref(product, id)}
-                  onClick={(event) => {
-                    if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {
-                      event.preventDefault();
-                      choose(id);
-                    }
-                  }}
-                >
-                  {label ?? id}
-                </LinkButton>
-              </li>
-            ))}
-          </ul>
-        </nav>
+        <VariantChoice
+          choose={choose}
+          labels={labels}
+          open={open}
+          product={product}
+          selectedVariantId={state.selectedVariantId}
+        />
       )}
       {hydrated && selected?.unitId !== undefined ? (
         <QuantityStepper

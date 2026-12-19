@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { CatalogSearchIncarnationSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Schema } from 'effect';
@@ -11,6 +13,7 @@ import {
 import {
   CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION,
   CATALOG_DISCOVERY_FENCE_KEYED_TABLES,
+  catalogDiscoveryFenceDraftInsertMigrationSql,
   catalogDiscoveryFenceFunctionName,
   catalogDiscoveryFenceMigrationSql,
   catalogDiscoveryFenceStatements,
@@ -786,7 +789,29 @@ it('drains writers first and leaves the stamps read-only for the runtime role', 
   expect(statements.join('\n')).not.toMatch(/GRANT (?:INSERT|UPDATE|DELETE|ALL)/u);
 
   const migration = catalogDiscoveryFenceMigrationSql();
-  expect(migration.split('\n--> statement-breakpoint\n')).toEqual(statements);
+  const base = migration.split('\n--> statement-breakpoint\n');
+  const product = functionOf('products');
+  expect(base).not.toContain(product);
+  expect(base.map((sql, index) => (statements[index] === product ? product : sql))).toEqual(statements);
+});
+
+it('classifies each row of a mixed Product insert without filtering or changing other operations', () => {
+  const migration = readFileSync(
+    new URL('../../drizzle/20261215212500_draft-insert-provenance/migration.sql', import.meta.url),
+    'utf-8',
+  );
+  expect(migration).toBe(`${catalogDiscoveryFenceDraftInsertMigrationSql()}\n`);
+  expect(migration).toBe(`${functionOf('products').replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')}\n`);
+  const { deleted, inserted, updated } = branchesOf('products');
+  expect(inserted)
+    .toContain(`SELECT DISTINCT changed."tenant_id", CASE WHEN changed."lifecycle_state" = 'DRAFT' THEN 'DRAFT_PRODUCT_INSERT' ELSE 'PRODUCT' END,
+    CASE WHEN changed."product_id" IS NULL THEN 'SHARED_FAMILY' ELSE 'PRODUCT' END,
+    changed."product_id", v_statement_id
+  FROM (
+    SELECT src."tenant_id" AS "tenant_id", src."product_id" AS "product_id", src."lifecycle_state"
+    FROM new_rows AS src
+  ) AS changed;`);
+  expect(catalogDiscoveryFenceMigrationSql()).toContain(`ELSIF TG_OP = 'DELETE' THEN${deleted}\n  ELSE\n${updated}`);
 });
 
 it('names the changed Category, Brand or Attribute Definition on its shared marker', () => {
@@ -802,6 +827,9 @@ it('names the changed Category, Brand or Attribute Definition on its shared mark
     brands: { column: 'brand_id', kind: 'BRAND' },
     controlled_attribute_value_revisions: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
     controlled_attribute_values: { column: 'attribute_definition_id', kind: 'ATTRIBUTE' },
+    discovery_field_grant_revisions: { kind: 'CATEGORY_AUTHORITY', source: 'GRANT_REVISION' },
+    discovery_field_grants: { kind: 'CATEGORY_AUTHORITY', source: 'GRANT' },
+    discovery_localized_labels: { kind: 'CATEGORY_AUTHORITY', source: 'LABEL' },
     product_categories: { column: 'category_id', kind: 'CATEGORY' },
     product_category_hierarchy_revisions: { kind: 'CLASSIFICATION' },
   });
@@ -814,6 +842,71 @@ it('names the changed Category, Brand or Attribute Definition on its shared mark
   expect(branchesOf('product_category_hierarchy_revisions').updated).toContain(
     `NULL::uuid AS "product_id", NULL::uuid AS "shared_id"`,
   );
-  // Tenant-wide vocabulary and authority stay unkeyed: their markers still name nothing.
-  expect(branchesOf('discovery_field_grants').updated).not.toContain('shared_id');
+  expect(branchesOf('discovery_unit_bindings').updated).not.toContain('shared_id');
+});
+
+it('keys only Category authority per transition image, retaining an unkeyed marker for every other target', () => {
+  const marker = `CASE WHEN changed."shared_id" IS NOT NULL THEN 'CATEGORY' END, changed."shared_id"`;
+  const join =
+    'LEFT JOIN "catalog"."discovery_field_grants" AS head ON head."tenant_id" = src."tenant_id" AND head."grant_id" = src."grant_id"';
+  for (const [table, alias] of [
+    ['discovery_field_grant_revisions', 'head'],
+    ['discovery_field_grants', 'src'],
+    ['discovery_localized_labels', 'src'],
+  ] as const) {
+    const { deleted, inserted, updated } = branchesOf(table);
+    expect(inserted).not.toContain('WHERE');
+    expect(deleted).not.toContain('WHERE');
+    for (const branch of [inserted, deleted, updated]) {
+      expect(branch, table).toContain(marker);
+      expect(branch).not.toMatch(/"state"|"use"/u);
+    }
+    const images = [inserted, deleted, ...updated.split('UNION ALL')];
+    expect(images).toHaveLength(4);
+    for (const image of images) {
+      expect(image).toContain(`CASE WHEN ${alias}."resource_type" = 'commerce.catalog.product-category'`);
+      expect(image).toContain(`THEN ${alias}."resource_id" END AS "shared_id"`);
+      if (alias === 'head') {
+        expect(image).toContain(join);
+      }
+      if (table !== 'discovery_localized_labels') {
+        expect(image).toContain(`AND ${alias}."scope" = 'B2C_GUEST_DISCOVERY'`);
+        expect(image).toContain(
+          `AND ${alias}."member_variant_id" IS NULL AND ${alias}."attribute_definition_id" IS NULL`,
+        );
+        expect(image).toContain(`AND ((${alias}."field" = 'CATEGORY_IDENTITY' AND ${alias}."language" IS NULL)`);
+        expect(image).toContain(`OR (${alias}."field" = 'CATEGORY_LABEL' AND ${alias}."language" IS NOT NULL))`);
+      }
+    }
+  }
+});
+
+it('keys Attribute Definition and controlled-value changes while Unit, binding and Product Type changes stay unkeyed', () => {
+  for (const table of [
+    'attribute_definition_revisions',
+    'attribute_definitions',
+    'controlled_attribute_value_revisions',
+    'controlled_attribute_values',
+  ]) {
+    expect(dependencyOf(table)?.parent, table).toMatchObject({ key: { kind: 'ATTRIBUTE' }, kind: 'SHARED_FAMILY' });
+    for (const branch of Object.values(branchesOf(table))) {
+      expect(branch, table).toContain('NULL::uuid AS "product_id"');
+      expect(branch, table).toContain("'SHARED_FAMILY'");
+      expect(branch, table).toContain("'ATTRIBUTE'");
+    }
+  }
+  for (const table of [
+    'configuration_unit_revisions',
+    'discovery_unit_bindings',
+    'product_types',
+    'product_type_revisions',
+    'product_type_revision_attributes',
+  ]) {
+    expect(dependencyOf(table)?.parent, table).toEqual({ kind: 'SHARED_FAMILY' });
+    for (const branch of Object.values(branchesOf(table))) {
+      expect(branch, table).toContain('NULL::uuid AS "product_id"');
+      expect(branch, table).toContain("'SHARED_FAMILY'");
+      expect(branch, table).not.toContain('shared_id');
+    }
+  }
 });

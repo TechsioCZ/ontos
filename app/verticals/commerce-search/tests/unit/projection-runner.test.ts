@@ -9,9 +9,10 @@ import {
   PROJECTION_WORK_PARSE_OPTIONS,
   RequestSearchProjectionWorkPayloadSchema,
 } from '../../shared/actions/request-search-projection-work.ts';
-import { planSlicesStep } from '../../src/projection/runner/plan-step.ts';
+import { maintainCompanySlices, planSlicesStep } from '../../src/projection/runner/plan-step.ts';
 import { RunnerStepsSchema, RunnerStoreService, runDiscoveryProjection } from '../../src/projection/runner/run.ts';
 import type { RunnerRequest, RunnerSteps, RunnerStore } from '../../src/projection/runner/run.ts';
+import type { StoredSlice } from '../../src/projection/slice/planner.ts';
 
 const tenantId = 'c3948390-5bbc-464c-9d52-2507709eba16';
 const seller = 'dbcf043e-eca2-43fa-9ac7-d2fd07481001';
@@ -19,6 +20,9 @@ const otherSeller = 'dbcf043e-eca2-43fa-9ac7-d2fd07481002';
 const first = '6b3cd2ad-0750-4b67-8494-c819fcc1d402';
 const second = 'c9b38867-a2ca-458e-8abb-f6123f815c8f';
 const leaseDurationMs = 10_000;
+
+/** No company owner answers: the Guest planning of these tests never decides a company. */
+const noCompanies = () => Effect.succeed({ basis: { outcome: 'UNAVAILABLE' as const }, enrolled: null });
 
 const tuple = { languageTag: 'cs-CZ', marketId: 'cz', storefrontAppId: '7d7506dd-70d8-47e5-be2a-65615d8af230' };
 const payload = Schema.decodeUnknownSync(RequestSearchProjectionWorkPayloadSchema);
@@ -340,12 +344,132 @@ it.effect('plans only explicitly enrolled tuples with fresh exact owner proof', 
         { enrollment, requestId: second },
       ],
       readBasis,
+      readCompanies: noCompanies,
       readSlices: Effect.succeed([]),
       scope,
     });
     expect(readBasis).toHaveBeenCalledExactlyOnceWith({ ...enrollment, channel: 'B2C' });
-    expect(apply).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ kind: 'PLAN' })], [first, second]);
+    expect(apply).toHaveBeenCalledExactlyOnceWith(
+      [expect.objectContaining({ kind: 'PLAN' })],
+      [first, second],
+      enrollment,
+    );
     expect(result.pending).toBe(false);
+  }),
+);
+
+it.effect('a B2B-only tuple enrolled while its companies are unknown gets its company slice at a later pass', () =>
+  Effect.gen(function* test() {
+    const scope = { sellingLegalEntityId: seller, tenantId };
+    const enrollment = {
+      languageTag: enroll.languageTag,
+      marketId: enroll.marketId,
+      storefrontAppId: enroll.storefrontAppId,
+    };
+    const company = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    // The durable state of the seller: the tuples its acknowledged ENROLLs named, and its stored slices.
+    const tuples: (typeof enrollment)[] = [];
+    const slices: StoredSlice[] = [];
+    let companiesKnown = false;
+    const readCompanies = () =>
+      Effect.succeed(
+        companiesKnown
+          ? {
+              basis: {
+                basis: { basisKey: 'b2b-basis', tuple: { ...enrollment, ...scope, channel: 'B2B' as const } },
+                outcome: 'ELIGIBLE_PROJECTION_BASIS' as const,
+              },
+              enrolled: { counterpartyIds: [company], generation: 'g1', outcome: 'ENROLLED' as const },
+            }
+          : { basis: { outcome: 'UNAVAILABLE' as const }, enrolled: null },
+      );
+    const planned: unknown[] = [];
+    // A storefront that serves only business buyers has no Guest basis and so never a Guest slice to anchor it.
+    const enrolled = yield* planSlicesStep({
+      apply: (decisions, _requestIds, named) =>
+        Effect.sync(() => {
+          planned.push(...decisions);
+          tuples.push(named);
+        }),
+      deadlineMs: 1000,
+      enrollments: [{ enrollment, requestId: first }],
+      readBasis: () => Effect.succeed({ outcome: 'NOT_APPLICABLE' as const }),
+      readCompanies,
+      readSlices: Effect.sync(() => slices),
+      scope,
+    });
+    expect(enrolled.pending).toBe(false);
+    expect(planned).toEqual([]);
+    expect(tuples).toEqual([enrollment]);
+    companiesKnown = true;
+    yield* maintainCompanySlices({
+      apply: (decisions) => Effect.sync(() => planned.push(...decisions)),
+      deadlineMs: 1000,
+      readCompanies,
+      readSlices: Effect.sync(() => slices),
+      readTuples: Effect.sync(() => tuples),
+      scope,
+    });
+    expect(planned).toEqual([
+      expect.objectContaining({
+        key: expect.objectContaining({ ...enrollment, channel: 'B2B', counterpartyId: company }),
+        kind: 'PLAN',
+      }),
+    ]);
+  }),
+);
+
+it.effect('commits a finished rebuild before the next tuple stalls and retries only the unfinished tuple', () =>
+  Effect.gen(function* test() {
+    const ready = { request: rebuild, requestId: first };
+    const remaining = {
+      request: payload({ ...tuple, kind: 'REBUILD', marketId: 'later' }, PROJECTION_WORK_PARSE_OPTIONS),
+      requestId: second,
+    };
+    const retirement = { request: retire, requestId: laterRequestId };
+    const { pending, run } = fixture([ready, remaining, retirement]);
+    const stalled = yield* Deferred.make<boolean>();
+    const wake = yield* Effect.flip(
+      run(first, {
+        ...defaultSteps,
+        buildRequestedLanes: ({ completeRebuild, requests }) =>
+          Effect.gen(function* build() {
+            expect(requests).toEqual([ready, remaining]);
+            yield* completeRebuild([first]);
+            yield* Deferred.succeed(stalled, true);
+            return yield* Effect.never;
+          }),
+        retire: () => Effect.succeed({ pending: true }),
+      }),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.withLive(Deferred.await(stalled).pipe(Effect.timeout(2000)));
+    expect([...pending.values()]).toEqual([remaining, retirement]);
+    yield* TestClock.adjust(3600);
+    expect(yield* Fiber.join(wake)).toEqual(new OutboxWorkerDeferred({ wakeAtMs: 4600 }));
+    expect([...pending.values()]).toEqual([remaining, retirement]);
+    yield* TestClock.adjust(1000);
+    const build = rs.fn(({ completeRebuild }: StepInput) => completeRebuild([second]).pipe(Effect.andThen(complete())));
+    yield* Effect.flip(run(first, { ...defaultSteps, buildRequestedLanes: build }));
+    expect(build).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requests: [remaining] }));
+    expect(pending.size).toBe(0);
+  }),
+);
+
+it.effect('rejects a rebuild completion containing a retirement ID before writing any acknowledgement', () =>
+  Effect.gen(function* test() {
+    const { acknowledge, pending, run } = fixture([
+      { request: rebuild, requestId: first },
+      { request: retire, requestId: second },
+    ]);
+    const failure = yield* Effect.flip(
+      run(first, {
+        ...defaultSteps,
+        buildRequestedLanes: ({ completeRebuild }) => completeRebuild([first, second]).pipe(Effect.andThen(complete())),
+      }),
+    );
+    expect(Schema.is(CoreSearchProjectionUnavailable)(failure)).toBe(true);
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect([...pending.keys()]).toEqual([first, second]);
   }),
 );
 
@@ -698,6 +822,7 @@ const slowPlanner = () => {
           }),
         );
       },
+      readCompanies: noCompanies,
       readSlices: withLease(() => Effect.succeed([])),
       scope,
     });

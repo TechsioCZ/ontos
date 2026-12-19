@@ -1,11 +1,14 @@
 import { Result } from 'effect';
 
 import {
+  coreSearchStaffRelatedRef,
   coreSearchStaffUnitKey,
   coreSearchStaffVisibleDocuments,
   decideCoreSearchOccurrences,
 } from '../foundation/contracts.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
+import { structuredLeadingTitleHolds } from './build.ts';
+import { structuredCodeHasPrefix } from './code-prefix.ts';
 import {
   compareCoreSearchDecimal,
   compareCoreSearchText,
@@ -26,9 +29,11 @@ import type {
   CoreSearchStructuredPageRequest,
   CoreSearchStructuredSlotEvidence,
   CoreSearchTierMechanism,
+  LexicalTierMechanism,
 } from './contracts.ts';
 import {
   STRUCTURED_KEY_SEPARATOR,
+  STRUCTURED_LEADING_TITLE_SCORE,
   STRUCTURED_MAX_ADJUSTMENT,
   STRUCTURED_TIER_SCORE_STEP,
   STRUCTURED_UNPINNED_ORDER,
@@ -52,7 +57,7 @@ import type {
   TsQueryNode,
   WeightClass,
 } from './model.ts';
-import { evaluateTsQuery } from './tsquery.ts';
+import { evaluateNormalTsQuery, evaluateTsQuery, withoutTsQueryPrefixes } from './tsquery.ts';
 
 /*
  * The executable specification of a structured page read. The SQL path must return exactly what
@@ -65,7 +70,8 @@ import { evaluateTsQuery } from './tsquery.ts';
  *
  * Every prospective count is defined by one rule: replace the count's own filter by a hypothetical
  * one and evaluate the real membership rule again, metrics included. The extremes of a range count
- * lift the own filter instead: they are the values on the selected paths of that wider result.
+ * lift the facet's range filter, in whatever unit it was asked in, instead: they are the values on
+ * the selected paths of that wider result.
  * Totals and counts are taken over the whole visible population; the cursor never narrows them.
  *
  * Row visibility of a staff corpus (`StructuredScopeSnapshot.visibility`) is applied first: an
@@ -129,6 +135,7 @@ const DESC = 'desc';
 const PIN = 'pin';
 const BOOST = 'boost';
 const SYNONYM = 'synonym';
+const DIRECT: LexicalTierMechanism = 'direct';
 const EXACT_TITLE: CoreSearchTierMechanism = 'exact_title';
 const HISTORICAL_CODE: CoreSearchTierMechanism = 'historical_code';
 const KIND_LEAF = 'leaf';
@@ -150,6 +157,8 @@ interface PathState {
   readonly member: StructuredIndexMember;
   /** Per filter index; a metric-range filter never fails a path. */
   readonly passes: readonly boolean[];
+  /** A code of the path starts with a probe (`code-prefix.ts`). */
+  readonly prefixCode: boolean;
   /** Best lexical level of this path; null = no text match. */
   readonly textLevel: number | null;
   /** Own and inherited term value keys. */
@@ -160,6 +169,8 @@ interface EntryState {
   readonly codes: readonly StructuredIndexCode[];
   readonly document: StructuredIndexDocument;
   readonly paths: readonly PathState[];
+  /** The codes of the document a probe starts; empty without prefix lookup. */
+  readonly prefixCodes: readonly StructuredIndexCode[];
 }
 interface ResultEntry {
   readonly entry: EntryState;
@@ -186,16 +197,17 @@ interface Extremes {
   readonly min?: string;
 }
 
-const evaluateFormula = (formula: LeafFormula, bits: readonly boolean[]): boolean => {
+/** The formula over leaf truths; a leaf is asked only when the formula still depends on it. */
+const evaluateFormula = (formula: LeafFormula, holds: (leaf: number) => boolean): boolean => {
   if (formula.kind === KIND_LEAF) {
-    return bits[formula.index] ?? false;
+    return holds(formula.index);
   }
   if (!(ITEMS_KEY in formula)) {
     return formula.kind === KIND_TRUE;
   }
   return formula.kind === KIND_AND
-    ? formula.items.every((item) => evaluateFormula(item, bits))
-    : formula.items.some((item) => evaluateFormula(item, bits));
+    ? formula.items.every((item) => evaluateFormula(item, holds))
+    : formula.items.some((item) => evaluateFormula(item, holds));
 };
 
 const aboveMinimum = (value: string, bound: ResolvedBound | undefined): boolean => {
@@ -229,35 +241,85 @@ const memberPasses = (member: StructuredIndexMember, values: ReadonlySet<string>
 const isBrowse = (compiled: CompiledStructuredQuery): boolean =>
   compiled.queryKey === null && compiled.codes === undefined;
 
-const pathStates = (document: StructuredIndexDocument, compiled: CompiledStructuredQuery): EntryState => {
+/** The leaves of a document's own text, as the caller sees it. */
+const ownLeafBits = (document: StructuredIndexDocument, compiled: CompiledStructuredQuery): readonly boolean[] =>
+  compiled.leaves.map((leaf) => evaluateNormalTsQuery(leaf, document.full));
+
+/**
+ * The leaves of every document of a staff population: its own, or those of a document of the same population its
+ * `related` names (`coreSearchStaffRelatedRef`), which the caller sees with what its own unit hides hidden.
+ */
+const populationLeafBits = (
+  population: readonly StructuredIndexDocument[],
+  compiled: CompiledStructuredQuery,
+  aliases: StructuredScopeSnapshot['aliases'],
+): ReadonlyMap<StructuredIndexDocument, readonly boolean[]> => {
+  const own = new Map(population.map((document) => [document, ownLeafBits(document, compiled)] as const));
+  // A document is named by its own record key and by every alias key of its record.
+  const byRef = new Map(
+    population.flatMap((document) => {
+      const { staff } = document;
+      const bits = own.get(document);
+      if (staff === undefined || bits === undefined) {
+        return [];
+      }
+      const { recordKey } = staff.listAccess;
+      const keys = [recordKey, ...(aliases?.get(coreSearchStaffUnitKey(staff.unit))?.get(recordKey) ?? [])];
+      return keys.map((key) => [coreSearchStaffRelatedRef({ recordKey: key, unit: staff.unit }), bits] as const);
+    }),
+  );
+  return new Map(
+    population.map((document) => {
+      const bits = own.get(document) ?? [];
+      const related = (document.staff?.related ?? []).flatMap((ref) => {
+        const target = byRef.get(coreSearchStaffRelatedRef(ref));
+        return target === undefined ? [] : [target];
+      });
+      return [document, bits.map((bit, index) => bit || related.some((target) => target[index] === true))] as const;
+    }),
+  );
+};
+
+const pathStates = (
+  document: StructuredIndexDocument,
+  compiled: CompiledStructuredQuery,
+  documentBits: readonly boolean[] = ownLeafBits(document, compiled),
+): EntryState => {
   const probes = new Set(compiled.codes?.probes);
   const codes = document.codes.filter((code) => probes.has(code.value));
+  const prefixes = compiled.codes?.prefixes ?? [];
+  const prefixCodes = document.codes.filter(({ value }) => structuredCodeHasPrefix(prefixes, value));
   const broad = compiled.codes?.compatibility === BROAD;
-  const documentBits = compiled.leaves.map((leaf) => evaluateTsQuery(leaf, document.full));
+  const incident = (member: StructuredIndexMember) => (code: StructuredIndexCode) =>
+    broad || code.ordinal === null || code.ordinal === member.ordinal;
   const browse = isBrowse(compiled);
   const paths = document.members.map((member): PathState => {
     const { lexemes } = member;
     const leafBits = compiled.leaves.map(
-      (leaf, index) => documentBits[index] === true || (lexemes !== null && evaluateTsQuery(leaf, lexemes)),
+      (leaf, index) => documentBits[index] === true || (lexemes !== null && evaluateNormalTsQuery(leaf, lexemes)),
     );
-    const level = compiled.tierFormulas.findIndex(({ formula }) => evaluateFormula(formula, leafBits));
+    const level = compiled.tierFormulas.findIndex(({ formula }) =>
+      evaluateFormula(formula, (leaf) => leafBits[leaf] === true),
+    );
     const textLevel = level === -1 ? null : level;
-    const own = codes.filter((code) => broad || code.ordinal === null || code.ordinal === member.ordinal);
+    const own = codes.filter(incident(member));
     const currentCode = own.some((code) => code.state === CURRENT);
     const historicalCode = own.some((code) => code.state === HISTORICAL);
+    const prefixCode = prefixCodes.some(incident(member));
     const values = new Set(member.valueKeys);
     return {
       currentCode,
       historicalCode,
       leafBits,
-      live: browse || textLevel !== null || currentCode || historicalCode,
+      live: browse || textLevel !== null || currentCode || historicalCode || prefixCode,
       member,
       passes: compiled.filters.map((filter) => memberPasses(member, values, filter)),
+      prefixCode,
       textLevel,
       values,
     };
   });
-  return { codes, document, paths };
+  return { codes, document, paths, prefixCodes };
 };
 
 /** Minimum over the members; unknown (null) when the set is empty or any member is unknown. */
@@ -566,10 +628,11 @@ const extremes = (values: readonly string[]): Extremes => {
 };
 
 /**
- * Extremes: the own range filter is lifted, the remaining filters and the metrics are evaluated
- * once per entry, and the values of the (facet, unit) are read from the selected paths of every
- * entry that stays a member. Buckets are prospective counts: the own range filter is replaced by
- * the bucket, so the metrics are recomputed over the paths that have a value in the bucket.
+ * Extremes: the facet's range filter is lifted in whatever unit it was asked in, the remaining
+ * filters and the metrics are evaluated once per entry, and the values of the (facet, unit) are
+ * read from the selected paths of every entry that stays a member. Buckets are prospective counts:
+ * the facet's range filter is replaced by the bucket, so the metrics are recomputed over the paths
+ * that have a value in the bucket.
  */
 const rangeCount = (
   entries: readonly EntryState[],
@@ -658,6 +721,20 @@ const rankAdjustment = (order: RelevanceOrder, result: ResultEntry): number => {
   return Math.max(-STRUCTURED_MAX_ADJUSTMENT, Math.min(STRUCTURED_MAX_ADJUSTMENT, sum));
 };
 
+/**
+ * The boosts and buries `rankAdjustment` sums for the hit before its clamp, as indexes in `order.adjustments`,
+ * ascending; none for the protected tier, which ranks without adjustments.
+ */
+const hitAdjustments = (compiled: CompiledStructuredQuery, ranked: RankedEntry): readonly number[] => {
+  const { order } = compiled;
+  if (order.kind !== RELEVANCE || ranked.protectedTier) {
+    return [];
+  }
+  return order.adjustments.flatMap((adjustment, index) =>
+    adjustment.kind !== PIN && adjustmentApplies(adjustment, ranked) ? [index] : [],
+  );
+};
+
 const pinOrder = (order: RelevanceOrder, result: ResultEntry): number => {
   const pin = order.adjustments.find((adjustment) => adjustment.kind === PIN && adjustmentApplies(adjustment, result));
   return pin?.kind === PIN ? pin.order : STRUCTURED_UNPINNED_ORDER;
@@ -692,6 +769,31 @@ const bestTextLevel = (matched: readonly PathState[]): number | null => {
   return best;
 };
 
+/** The visible title equals the query, where the profile evaluates the exact-title tier. */
+const exactTitleHolds = (
+  snapshot: StructuredScopeSnapshot,
+  compiled: CompiledStructuredQuery,
+  document: StructuredIndexDocument,
+): boolean =>
+  snapshot.profile.exactTitle &&
+  document.titleHidden !== true &&
+  compiled.queryKey !== null &&
+  document.titleKey === compiled.queryKey;
+
+/**
+ * Whether a hit ranked `tier` may have a visible title equal to the query that its tier does not
+ * show: only where the order ranks the exact title below `tier`. Where the order ranks it above,
+ * its own exact-title test on the stored title key has already failed for every hit not ranked
+ * `exact_title`, and nothing decides otherwise.
+ */
+export const structuredExactTitleBelow = (
+  compiled: CompiledStructuredQuery,
+  tier: CoreSearchTierMechanism | undefined,
+): boolean => {
+  const priorities = compiled.order.kind === RELEVANCE ? compiled.order.priorities : CORE_SEARCH_TIER_MECHANISMS;
+  return tier !== undefined && priorities.indexOf(EXACT_TITLE) > priorities.indexOf(tier);
+};
+
 /** Best of exact title, historical code and the lexical mechanism, in the order's priorities. */
 const bestTier = (
   snapshot: StructuredScopeSnapshot,
@@ -701,12 +803,7 @@ const bestTier = (
 ): CoreSearchTierMechanism | undefined => {
   const priorities = compiled.order.kind === RELEVANCE ? compiled.order.priorities : CORE_SEARCH_TIER_MECHANISMS;
   const candidates = new Set<CoreSearchTierMechanism>();
-  if (
-    snapshot.profile.exactTitle &&
-    result.entry.document.titleHidden !== true &&
-    compiled.queryKey !== null &&
-    result.entry.document.titleKey === compiled.queryKey
-  ) {
+  if (exactTitleHolds(snapshot, compiled, result.entry.document)) {
     candidates.add(EXACT_TITLE);
   }
   if (result.matched.some(({ historicalCode }) => historicalCode)) {
@@ -720,6 +817,14 @@ const bestTier = (
 };
 
 const negatedScore = (score: number): string => String(score === 0 ? 0 : -score);
+
+/** `STRUCTURED_LEADING_TITLE_SCORE` for a visible title that leads with the query, else 0. */
+const leadingScore = (compiled: CompiledStructuredQuery, document: StructuredIndexDocument): number =>
+  compiled.leadingTitle !== undefined &&
+  document.titleHidden !== true &&
+  structuredLeadingTitleHolds(document.titleKey, compiled.leadingTitle)
+    ? STRUCTURED_LEADING_TITLE_SCORE
+    : 0;
 
 const UUID_VARIANT = '8';
 const UUID_VERSION = '8';
@@ -766,7 +871,7 @@ const rank = (
     const score = fieldScore(order, compiled, document, textLevel);
     const tierBase =
       tier === undefined ? 0 : (LAST_TIER_POSITION - order.priorities.indexOf(tier)) * STRUCTURED_TIER_SCORE_STEP;
-    const ordinary = tierBase + score + rankAdjustment(order, result);
+    const ordinary = tierBase + leadingScore(compiled, document) + score + rankAdjustment(order, result);
     const pin = protectedTier ? STRUCTURED_UNPINNED_ORDER : pinOrder(order, result);
     return {
       ...base,
@@ -824,9 +929,9 @@ const withinSpan = (vector: LexemeVector, span: StructuredRoleSpan): LexemeVecto
   return restricted;
 };
 
-const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, path: PathState): boolean => {
+const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, holds: (leaf: number) => boolean): boolean => {
   const leaf = edge.leaves[level] ?? null;
-  return leaf !== null && path.leafBits[leaf] === true;
+  return leaf !== null && holds(leaf);
 };
 
 type FieldOccurrenceTarget = Extract<CoreSearchStructuredOccurrence['target'], { readonly kind: 'field' }>;
@@ -850,12 +955,12 @@ const occurrenceHolds = (
 ): boolean => {
   if (target.level === 'product') {
     const span = targetSpan(document.roleSpans, target);
-    return span !== undefined && evaluateTsQuery(leaf, withinSpan(document.full, span));
+    return span !== undefined && evaluateNormalTsQuery(leaf, withinSpan(document.full, span));
   }
   const member = matched.get(occurrence.members.from);
   const span = member === undefined ? undefined : targetSpan(member.roleSpans, target);
   const lexemes = member?.lexemes ?? null;
-  return span !== undefined && lexemes !== null && evaluateTsQuery(leaf, withinSpan(lexemes, span));
+  return span !== undefined && lexemes !== null && evaluateNormalTsQuery(leaf, withinSpan(lexemes, span));
 };
 
 /**
@@ -879,54 +984,226 @@ const slotOccurrences = (
   );
 };
 
+/**
+ * The evidence of a slot whose edge matched at `mechanism` on `roles`. A `direct` match of an
+ * original edge names the roles that need a word prefix: those absent from `wholeWordRoles`, the
+ * roles on which the edge's leaf without its prefix operands holds (asked only for such a match).
+ */
+export const structuredSlotEvidence = (
+  edge: StructuredCompiledEdge,
+  mechanism: LexicalTierMechanism,
+  roles: readonly string[],
+  wholeWordRoles: () => ReadonlySet<string>,
+): CoreSearchStructuredSlotEvidence => {
+  if (edge.synonym !== undefined) {
+    return { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  }
+  if (mechanism !== DIRECT) {
+    return { mechanism, roles };
+  }
+  const wholeWord = wholeWordRoles();
+  const prefixRoles = roles.filter((role) => !wholeWord.has(role));
+  return prefixRoles.length === 0 ? { mechanism, roles } : { mechanism, prefixRoles, roles };
+};
+
+/** The visible text of one level of a path: each role span as its own vector, restricted once. */
+export type StructuredSpanTexts = readonly { readonly role: string; readonly vector: LexemeVector }[];
+
+/** The role spans of `vector`, each restricted to its own positions; none for a level without text. */
+export const structuredSpanTexts = (
+  vector: LexemeVector | null,
+  spans: readonly StructuredRoleSpan[],
+): StructuredSpanTexts =>
+  vector === null ? [] : spans.map((span) => ({ role: span.role, vector: withinSpan(vector, span) }));
+
+/**
+ * Ordinals of the members a field occurrence the caller sees is recorded on: the members whose
+ * text attests a reason (`CoreSearchFactSourceSchema`: a value without a source is never one).
+ */
+export const structuredAttestedMembers = (
+  occurrences: readonly CoreSearchStructuredOccurrence[] | undefined,
+): ReadonlySet<number> =>
+  new Set(
+    (occurrences ?? []).flatMap(({ members, target }) =>
+      target.kind === 'field' && target.level === 'member' ? [members.from] : [],
+    ),
+  );
+
+/** The graph slot evidence is stated on: its level, which of its leaves hold, and on which roles. */
+export interface StructuredEvidenceGraph {
+  readonly edges: readonly StructuredCompiledEdge[];
+  readonly holds: (leaf: number) => boolean;
+  readonly leaves: readonly TsQueryNode[];
+  readonly level: number;
+  /** The visible roles of the stated path whose span satisfies a leaf, product roles first. */
+  readonly satisfiedBy: (leaf: TsQueryNode) => ReadonlySet<string>;
+  readonly tierFormulas: CompiledStructuredQuery['tierFormulas'];
+}
+
+const satisfiedOn =
+  (texts: StructuredSpanTexts) =>
+  (leaf: TsQueryNode): ReadonlySet<string> =>
+    new Set(texts.flatMap(({ role, vector }) => (evaluateNormalTsQuery(leaf, vector) ? [role] : [])));
+
+/** Whether a leaf holds inside some span of `texts`; each leaf is evaluated once, when first asked. */
+const leafHoldsOn = (leaves: readonly TsQueryNode[], texts: StructuredSpanTexts): ((leaf: number) => boolean) => {
+  const known = new Map<number, boolean>();
+  return (index) => {
+    const cached = known.get(index);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const leaf = leaves[index];
+    const holds = leaf !== undefined && texts.some(({ vector }) => evaluateNormalTsQuery(leaf, vector));
+    known.set(index, holds);
+    return holds;
+  };
+};
+
+/**
+ * The graph the slots of a hit are stated on. With the lexical levels in Core order (no
+ * `statedGraph`) it is the compiled graph on the evidence path, at the hit's best level with the
+ * leaf bits it was ranked by. Otherwise it is the stated graph on the candidate path whose text
+ * reaches the lowest stated level, the first in ordinal order among equals: the most specific
+ * reason that holds on any candidate, whichever level ranked the hit. `candidates` are the member
+ * texts of the matched paths a reason may be stated on, in ordinal order, the evidence path's
+ * among them; each is read with the product text. A leaf holds where it holds inside one visible
+ * role span. Each leaf is evaluated at most once on the product and once on a member, only when a
+ * formula still depends on it, and no level at or below the best one found is evaluated again.
+ * Undefined when no stated level holds on any candidate.
+ */
+export const structuredEvidenceGraph = (
+  compiled: CompiledStructuredQuery,
+  product: StructuredSpanTexts,
+  evidence: { readonly bits: readonly boolean[]; readonly level: number; readonly member: StructuredSpanTexts },
+  candidates: () => readonly StructuredSpanTexts[],
+): StructuredEvidenceGraph | undefined => {
+  const stated = compiled.statedGraph;
+  if (stated === undefined) {
+    return {
+      edges: compiled.edges,
+      holds: (leaf) => evidence.bits[leaf] === true,
+      leaves: compiled.leaves,
+      level: evidence.level,
+      satisfiedBy: satisfiedOn([...product, ...evidence.member]),
+      tierFormulas: compiled.tierFormulas,
+    };
+  }
+  const onProduct = leafHoldsOn(stated.leaves, product);
+  let best: StructuredEvidenceGraph | undefined;
+  for (const member of candidates()) {
+    const onMember = leafHoldsOn(stated.leaves, member);
+    const holds = (leaf: number): boolean => onProduct(leaf) || onMember(leaf);
+    const below = best?.level ?? stated.tierFormulas.length;
+    const level = stated.tierFormulas.slice(0, below).findIndex(({ formula }) => evaluateFormula(formula, holds));
+    if (level !== -1) {
+      best = { ...stated, holds, level, satisfiedBy: satisfiedOn([...product, ...member]) };
+    }
+    if (best?.level === 0) {
+      break;
+    }
+  }
+  return best;
+};
+
 const edgeEvidence = (
   snapshot: StructuredScopeSnapshot,
-  compiled: CompiledStructuredQuery,
+  graph: StructuredEvidenceGraph,
   ranked: RankedEntry,
-  path: PathState,
   edge: StructuredCompiledEdge,
 ): CoreSearchStructuredSlotEvidence | undefined => {
   const { document } = ranked.entry;
-  const level = compiled.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, path));
+  const { satisfiedBy } = graph;
+  const level = graph.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, graph.holds));
   const leafIndex = edge.leaves[level] ?? null;
-  const leaf = leafIndex === null ? undefined : compiled.leaves[leafIndex];
-  const mechanism = compiled.tierFormulas[level]?.mechanism;
+  const leaf = leafIndex === null ? undefined : graph.leaves[leafIndex];
+  const mechanism = graph.tierFormulas[level]?.mechanism;
   if (leaf === undefined || mechanism === undefined) {
     return undefined;
   }
-  const { lexemes } = path.member;
-  const satisfied = new Set<string>();
-  for (const span of document.roleSpans) {
-    if (evaluateTsQuery(leaf, withinSpan(document.full, span))) {
-      satisfied.add(span.role);
-    }
-  }
-  for (const span of lexemes === null ? [] : path.member.roleSpans) {
-    if (lexemes !== null && evaluateTsQuery(leaf, withinSpan(lexemes, span))) {
-      satisfied.add(span.role);
-    }
-  }
+  const satisfied = satisfiedBy(leaf);
   const roles = snapshot.profile.roles.flatMap(({ key }) => (satisfied.has(key) ? [key] : []));
-  const evidence: CoreSearchStructuredSlotEvidence =
-    edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  const evidence = structuredSlotEvidence(edge, mechanism, roles, () => satisfiedBy(withoutTsQueryPrefixes(leaf)));
   return document.occurrences === undefined
     ? evidence
     : { ...evidence, occurrences: slotOccurrences(document, document.occurrences, ranked.matched, leaf, roles) };
 };
 
-/** Slot evidence on the lowest-ordinal matched path that reaches the hit's best lexical level. */
+/** Track complete slot covers with member evidence, including alternatives to the displayed cover. */
+export const structuredMemberContributesText = (
+  compiled: CompiledStructuredQuery,
+  bits: readonly boolean[],
+  vector: LexemeVector,
+  spans: readonly StructuredRoleSpan[],
+): boolean => {
+  // Levels are cumulative. The last admits every allowed mechanism, even when a
+  // better Product-only match (e.g. direct before morphology) won the displayed slot.
+  const level = compiled.tierFormulas.length - 1;
+  const reachable = new Map<number, boolean>([[0, false]]);
+  const count = compiled.scoreQueries.length;
+  for (let slot = 0; slot < count; slot += 1) {
+    const contributed = reachable.get(slot);
+    if (contributed === undefined) {
+      continue;
+    }
+    for (const edge of compiled.edges) {
+      const index = edge.leaves[level];
+      const end = Math.min(edge.end, count);
+      if (
+        edge.start !== slot ||
+        end <= slot ||
+        index === undefined ||
+        index === null ||
+        bits[index] !== true ||
+        reachable.get(end) === true
+      ) {
+        continue;
+      }
+      const leaf = compiled.leaves[index];
+      reachable.set(
+        end,
+        contributed ||
+          (leaf !== undefined && spans.some((span) => evaluateNormalTsQuery(leaf, withinSpan(vector, span)))),
+      );
+    }
+  }
+  return reachable.get(count) === true;
+};
+
+const memberSpanTexts = ({ lexemes, roleSpans }: StructuredIndexMember): StructuredSpanTexts =>
+  structuredSpanTexts(lexemes, roleSpans);
+
+/**
+ * Slot evidence on the evidence graph (`structuredEvidenceGraph`) of the lowest-ordinal matched
+ * path that reaches the hit's best lexical level. A reason may also be stated on every matched
+ * path whose member a field occurrence the caller sees is recorded on.
+ */
 const slotEvidence = (
   snapshot: StructuredScopeSnapshot,
   compiled: CompiledStructuredQuery,
   ranked: RankedEntry,
 ): readonly CoreSearchStructuredSlotEvidence[] | undefined => {
-  const level = ranked.textLevel;
-  const path = ranked.matched.find(({ textLevel }) => textLevel === level);
-  if (level === null || path === undefined) {
+  const path = ranked.matched.find(({ textLevel }) => textLevel === ranked.textLevel);
+  if (ranked.textLevel === null || path === undefined) {
+    return undefined;
+  }
+  const { document } = ranked.entry;
+  const graph = structuredEvidenceGraph(
+    compiled,
+    structuredSpanTexts(document.full, document.roleSpans),
+    { bits: path.leafBits, level: ranked.textLevel, member: memberSpanTexts(path.member) },
+    () => {
+      const attested = structuredAttestedMembers(document.occurrences);
+      return ranked.matched.flatMap((candidate) =>
+        candidate === path || attested.has(candidate.member.ordinal) ? [memberSpanTexts(candidate.member)] : [],
+      );
+    },
+  );
+  if (graph === undefined) {
     return undefined;
   }
   const slotCount = compiled.scoreQueries.length;
-  const usable = compiled.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, level, path));
+  const usable = graph.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, graph.level, graph.holds));
   // Slots from which the remaining slots can be covered, found once, from the last slot backwards.
   const coverable = new Set<number>();
   const reaches = (slot: number): boolean => slot >= slotCount || coverable.has(slot);
@@ -943,7 +1220,7 @@ const slotEvidence = (
   while (slot < slotCount) {
     const current = slot;
     const edge = usable.find((candidate) => candidate.start === current && reaches(candidate.end));
-    const found = edge === undefined ? undefined : edgeEvidence(snapshot, compiled, ranked, path, edge);
+    const found = edge === undefined ? undefined : edgeEvidence(snapshot, graph, ranked, edge);
     if (edge === undefined || found === undefined) {
       return undefined;
     }
@@ -953,11 +1230,33 @@ const slotEvidence = (
   return evidence;
 };
 
-/** The probed codes of the hit: product-level ones, those of matched members, all under broad compatibility. */
-const hitCodes = (compiled: CompiledStructuredQuery, ranked: RankedEntry): readonly StructuredIndexCode[] => {
+const compareCodes = (left: StructuredIndexCode, right: StructuredIndexCode): number =>
+  compareCoreSearchText(left.kind, right.kind) ||
+  compareCoreSearchText(left.value, right.value) ||
+  compareCoreSearchText(left.state, right.state) ||
+  compareCoreSearchText(left.target, right.target);
+
+/**
+ * The probed codes of the hit: product-level ones, those of matched members, all under broad
+ * compatibility. A hit with none of them lists instead the least code a probe starts, in
+ * (kind, value, state, target) order (`prefix`): one code, so its occurrence evidence can be
+ * unique however many codes the prefix starts.
+ */
+interface HitCodes {
+  readonly codes: readonly StructuredIndexCode[];
+  /** The codes are the codes a probe starts: the hit has no exact one. */
+  readonly prefix: boolean;
+}
+const hitCodes = (compiled: CompiledStructuredQuery, ranked: RankedEntry): HitCodes => {
   const broad = compiled.codes?.compatibility === BROAD;
   const matchedOrdinals = new Set(ranked.matched.map(({ member }) => member.ordinal));
-  return ranked.entry.codes.filter(({ ordinal }) => ordinal === null || broad || matchedOrdinals.has(ordinal));
+  const incident = ({ ordinal }: StructuredIndexCode) => ordinal === null || broad || matchedOrdinals.has(ordinal);
+  const exact = ranked.entry.codes.filter(incident);
+  if (exact.length > 0) {
+    return { codes: exact, prefix: false };
+  }
+  const [least] = ranked.entry.prefixCodes.filter(incident).toSorted(compareCodes);
+  return least === undefined ? { codes: [], prefix: false } : { codes: [least], prefix: true };
 };
 
 /** Code occurrence evidence over the occurrences of the hit's probed codes. */
@@ -978,12 +1277,6 @@ const codeOccurrence = (
         ),
     ),
   );
-
-const compareCodes = (left: StructuredIndexCode, right: StructuredIndexCode): number =>
-  compareCoreSearchText(left.kind, right.kind) ||
-  compareCoreSearchText(left.value, right.value) ||
-  compareCoreSearchText(left.state, right.state) ||
-  compareCoreSearchText(left.target, right.target);
 
 /**
  * Probed codes of the hit in (kind, value, state, target) order: product-level ones and those of
@@ -1019,7 +1312,7 @@ const hitOf = (
   request: StructuredPageWindow,
   ranked: RankedEntry,
 ): CoreSearchStructuredHit => {
-  const codes = hitCodes(compiled, ranked);
+  const { codes, prefix } = hitCodes(compiled, ranked);
   const { occurrences } = ranked.entry.document;
   const hit: MutableHit = {
     codeMatches: codeMatches(codes, ranked),
@@ -1031,6 +1324,22 @@ const hitOf = (
     pinned: ranked.pinned,
     protected: ranked.protectedTier,
   };
+  if (request.include.adjustments === true) {
+    hit.adjustments = hitAdjustments(compiled, ranked);
+  }
+  if (prefix) {
+    hit.codePrefix = true;
+  } else if (
+    ranked.matched.some(
+      ({ leafBits, member, textLevel }) =>
+        textLevel !== null &&
+        member.lexemes !== null &&
+        codes.some(({ ordinal }) => ordinal !== null && ordinal !== member.ordinal) &&
+        structuredMemberContributesText(compiled, leafBits, member.lexemes, member.roleSpans),
+    )
+  ) {
+    hit.hasCompetingMemberText = true;
+  }
   if (occurrences !== undefined && codes.length > 0) {
     hit.codeOccurrence = codeOccurrence(occurrences, codes);
   }
@@ -1044,6 +1353,9 @@ const hitOf = (
   }
   if (ranked.tier !== undefined) {
     hit.tier = ranked.tier;
+  }
+  if (structuredExactTitleBelow(compiled, ranked.tier) && exactTitleHolds(snapshot, compiled, ranked.entry.document)) {
+    hit.exactTitle = true;
   }
   return hit;
 };
@@ -1087,7 +1399,8 @@ export const evaluateStructuredPage = (
     snapshot.visibility === undefined
       ? snapshot.documents
       : coreSearchStaffVisibleDocuments(snapshot.documents, snapshot.visibility, snapshot.profile);
-  const entries = population.map((document) => pathStates(document, compiled));
+  const leafBits = populationLeafBits(population, compiled, snapshot.aliases);
+  const entries = population.map((document) => pathStates(document, compiled, leafBits.get(document)));
   const compare = keyComparison(compiled.order);
   const ranked = entries
     .flatMap((entry): readonly RankedEntry[] => {

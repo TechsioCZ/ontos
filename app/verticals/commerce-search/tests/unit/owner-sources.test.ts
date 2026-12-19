@@ -1,4 +1,6 @@
 import { SealGuestDiscoveryCoverageRequestSchema } from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import { CatalogSearchPricingRequestSchema } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { CatalogSearchSelectionsRequestSchema } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { CatalogSearchSourceRequestSchema } from '@app/catalog-selection-contracts/catalog-search-source';
 import { GuestDiscoverySliceBasisRequestSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
@@ -40,12 +42,17 @@ const context = attestOutboxWorkerHandlerContext({ ...delivery, correlationId: c
 const unavailable = { _tag: 'UNAVAILABLE' } as const;
 
 const expected = [
+  ['commerce-customer-context', 'commerce.customer-context', 'b2b-discovery-counterparties'],
+  ['commerce-customer-context', 'commerce.customer-context', 'b2b-discovery-slice-basis'],
   ['catalog', 'commerce.catalog', 'catalog-search-source'],
+  ['catalog', 'commerce.catalog', 'catalog-search-pricing'],
+  ['catalog', 'commerce.catalog', 'catalog-search-selections'],
+  ['assortment', 'commerce.assortment', 'seal-counterparty-discovery-coverage'],
   ['assortment', 'commerce.assortment', 'seal-guest-discovery-coverage'],
   ['commerce-customer-context', 'commerce.customer-context', 'guest-discovery-slice-basis'],
 ] as const;
 
-it('registers exactly the three seller-scoped owner reads for the Search worker', () => {
+it('registers exactly the seller-scoped owner reads of the Guest and company indexes for the Search worker', () => {
   expect(discoveryBuildWorkloadCalls).toEqual(
     expected.map(([audience, moduleId, read]) => ({
       audience,
@@ -90,25 +97,60 @@ it.effect('acquires a fresh worker assertion for every execution and sends only 
       limit: 2,
       locale: 'cs-CZ',
     });
+    const batch = {
+      expectedBasis: {
+        incarnation: delivery.messageId,
+        inventoryEpoch: '1',
+        locale: 'cs-CZ',
+        schemaVersion: '1',
+        sourceEpoch: '2',
+        tenantId,
+      },
+      productRefs: [
+        { moduleId: 'commerce.catalog', resourceId: marketId, resourceType: 'commerce.catalog.product', tenantId },
+      ],
+    };
+    const selectionsInput = yield* Schema.decodeUnknownEffect(CatalogSearchSelectionsRequestSchema)(batch);
+    const pricingInput = yield* Schema.decodeUnknownEffect(CatalogSearchPricingRequestSchema)({
+      ...batch,
+      amount: '1',
+    });
     const coverageInput = yield* Schema.decodeUnknownEffect(SealGuestDiscoveryCoverageRequestSchema)({
       seal: { digest: `v1-${'a'.repeat(64)}`, setId: tenantId },
       slice,
       step: 'STATUS',
     });
     const sliceInput = yield* Schema.decodeUnknownEffect(GuestDiscoverySliceBasisRequestSchema)(slice);
-    const answers = [unavailable, { outcome: 'STALE', step: 'STATUS' }, { outcome: 'NOT_APPLICABLE' }];
+    const answers = [
+      unavailable,
+      { kind: 'incomplete' },
+      { kind: 'unavailable' },
+      { outcome: 'STALE', step: 'STATUS' },
+      { outcome: 'NOT_APPLICABLE' },
+    ];
     const fetch: typeof globalThis.fetch = (input, init) => {
       const attempt = requests.push(new Request(input, init));
       return Promise.resolve(Response.json(answers[(attempt - 1) % answers.length]));
     };
     const calls = Effect.all([
       sources.catalog(catalogInput),
+      sources.catalogPricing(pricingInput),
+      sources.catalogSelections(selectionsInput),
       sources.coverage(coverageInput),
       sources.sliceBasis(sliceInput),
     ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     expect(yield* calls).toEqual(answers);
     expect(yield* calls).toEqual(answers);
-    const destinations = [...expected, ...expected];
+    // The Guest build reads, in the order the sources were called.
+    const guestReads = [
+      'catalog-search-source',
+      'catalog-search-pricing',
+      'catalog-search-selections',
+      'seal-guest-discovery-coverage',
+      'guest-discovery-slice-basis',
+    ];
+    const guest = guestReads.flatMap((read) => expected.filter((entry) => entry[2] === read));
+    const destinations = [...guest, ...guest];
     expect(delegation).toEqual(
       destinations.map(([audience, moduleId, read]) => ({
         audience,

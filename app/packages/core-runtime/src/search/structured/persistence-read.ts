@@ -1,3 +1,4 @@
+import type { SQL } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { LegalEntityIdSchema } from '../../access/ids.ts';
@@ -11,7 +12,11 @@ import {
   decideCoreSearchOccurrences,
   joinCoreSearchVectorSegments,
 } from '../foundation/contracts.ts';
-import type { CoreSearchStaffAuthorization, CoreSearchStaffUnitInput } from '../foundation/contracts.ts';
+import type {
+  CoreSearchStaffAuthorization,
+  CoreSearchStaffReferencePage,
+  CoreSearchStaffUnitInput,
+} from '../foundation/contracts.ts';
 import { CoreSearchProjectionHitSchema } from '../projection.ts';
 import type {
   CoreSearchProjectionDocument,
@@ -19,7 +24,7 @@ import type {
   CoreSearchProjectionUnavailableError,
   CoreSearchStructuredBinding,
 } from '../projection.ts';
-import { structuredFacetMarkerLexeme } from './build.ts';
+import { structuredFacetMarkerLexeme, structuredTitleKey } from './build.ts';
 import { compileStructuredQuery, finalizeStructuredPrefilter, structuredMarkerFilters } from './compile.ts';
 import {
   compareCoreSearchText,
@@ -35,6 +40,7 @@ import {
 import type {
   CoreSearchStructuredCodeMatch,
   CoreSearchStructuredCount,
+  CoreSearchStructuredGroupPage,
   CoreSearchStructuredCountBucket,
   CoreSearchStructuredHit,
   CoreSearchStructuredOccurrence,
@@ -43,8 +49,18 @@ import type {
   CoreSearchStructuredPageBasis,
   CoreSearchStructuredPageRequest,
   CoreSearchStructuredProfile,
+  CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
+import {
+  structuredAttestedMembers,
+  structuredEvidenceGraph,
+  structuredExactTitleBelow,
+  structuredMemberContributesText,
+  structuredSlotEvidence,
+  structuredSpanTexts,
+} from './evaluate.ts';
+import type { StructuredEvidenceGraph, StructuredSpanTexts } from './evaluate.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -71,23 +87,32 @@ import {
   STRUCTURED_HIDDEN_TITLE_BIT,
   STRUCTURED_KEY_KIND_NUMBER,
   STRUCTURED_KEY_KIND_TERM,
+  structuredPublicResourcesStatement,
   structuredStaffTypoFrequencyStatement,
   structuredStaffTypoTermsStatement,
   structuredStaffUnitsStatement,
+  structuredGroupTypoLookupStatement,
   structuredStaffVisibleKeysStatement,
   structuredTypoLookupStatement,
 } from './sql/candidates.ts';
-import type { StructuredSqlPlan, StructuredSqlScope, StructuredSqlVisibility } from './sql/candidates.ts';
+import type {
+  StructuredSqlAuthorizedUnit,
+  StructuredSqlPlan,
+  StructuredSqlScope,
+  StructuredSqlVisibility,
+} from './sql/candidates.ts';
 import { structuredCountColumn } from './sql/counts.ts';
 import {
+  structuredGroupPagesStatement,
   structuredHitMetric,
   structuredPageDetailsStatement,
   structuredPageStatement,
   structuredTierPriorities,
 } from './sql/order.ts';
 import { structuredSelectorValueKeys } from './sql/paths.ts';
-import { structuredRoleSpansOf } from './sql/write.ts';
-import { evaluateTsQuery } from './tsquery.ts';
+import { structuredGroupFenceStatement, structuredRoleSpansOf } from './sql/write.ts';
+import type { StructuredUnitColumns } from './sql/write.ts';
+import { evaluateNormalTsQuery, withoutTsQueryPrefixes } from './tsquery.ts';
 
 /*
  * The read half of the structured index: one page of a scope inside the caller's REPEATABLE READ
@@ -107,11 +132,29 @@ import { evaluateTsQuery } from './tsquery.ts';
 const TERMS = 'terms';
 const RANGE = 'range';
 const METRIC_RANGE = 'metric-range';
-const SYNONYM = 'synonym';
 const FIELD = 'field';
 const CODE = 'code';
 const CONTINUATION_REASON = 'Core Search continuation belongs to a changed projection generation or request';
 const UNSCORED_WEIGHT: LexemePosition['weight'] = 'D';
+
+const decodePublicResources = structuredRowsDecoder(
+  Schema.Struct({ approved: Schema.Boolean, approved_ids: Schema.Array(Schema.String.check(Schema.isUUID())) }),
+);
+
+export const verifyStructuredPublicResources = Effect.fnUntraced(function* verifyStructuredPublicResources(
+  transaction: CoreTransaction,
+  scope: StructuredScope,
+  { publishedResourceIds, resourceIds }: CoreSearchStructuredReadConstraint,
+) {
+  const [corpus] = yield* executeStructured(
+    transaction,
+    structuredPublicResourcesStatement(scope, publishedResourceIds, resourceIds),
+  ).pipe(Effect.flatMap(decodePublicResources));
+  if (corpus?.approved !== true || corpus.approved_ids.length !== resourceIds.length) {
+    return yield* structuredUnavailable();
+  }
+  return { ...scope, approvedEntryIds: corpus.approved_ids };
+});
 
 const decodeTypoLookupRows = structuredRowsDecoder(
   Schema.Struct({ doc_frequency: Schema.Number, term: Schema.String }),
@@ -198,7 +241,10 @@ const OccurrenceRowSchema = Schema.Struct({
   targetKind: Schema.Literals([FIELD, CODE]),
 });
 const DetailsRowSchema = Schema.Struct({
+  /** Present exactly when the request includes adjustments (`structuredPageDetailsStatement`). */
+  adjustments: Schema.optionalKey(Schema.Array(Schema.Number)),
   codeOccurrences: Schema.Boolean,
+  codePrefix: Schema.Boolean,
   codes: Schema.Array(
     Schema.Tuple([Schema.String, Schema.OptionFromNullOr(Schema.String), CodeStateSchema, Schema.String]),
   ),
@@ -209,6 +255,8 @@ const DetailsRowSchema = Schema.Struct({
   matchedMembers: Schema.Array(Schema.String),
   members: Schema.Array(
     Schema.Struct({
+      bits: Schema.Array(Schema.Boolean),
+      key: Schema.OptionFromNullOr(Schema.String),
       ordinal: Schema.Number,
       spans: Schema.Array(Schema.Number),
       vectors: Schema.Array(VectorRowSchema),
@@ -340,6 +388,12 @@ interface TextLevel {
 
 /** What the evidence of one page hit is decided on. */
 interface HitEvidence {
+  /**
+   * Ordinals of the matched paths a reason may be stated on, ascending: the evidence path and every
+   * matched path whose member a field occurrence the caller sees is recorded on. The details
+   * statement returns the member text of each (`p.ordinal = ev.ordinal` or a member occurrence).
+   */
+  readonly candidates: readonly number[];
   readonly compiled: CompiledStructuredQuery;
   readonly document: TextLevel;
   /** The evidence path: its ordinal, leaf bits and member text. */
@@ -396,9 +450,9 @@ const occurrenceOf = (row: OccurrenceRow): Option.Option<CoreSearchStructuredOcc
 
 /* Slot and occurrence evidence ---------------------------------------------------------------- */
 
-const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, bits: readonly boolean[]): boolean => {
+const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, holds: (leaf: number) => boolean): boolean => {
   const leaf = edge.leaves[level] ?? null;
-  return leaf !== null && bits[leaf] === true;
+  return leaf !== null && holds(leaf);
 };
 
 /** The logical span of a field target: its offsets placed on the role span of its level. */
@@ -416,7 +470,7 @@ const occurrenceHolds = (
 ): boolean => {
   const text = target.level === 'product' ? evidence.document : evidence.members.get(occurrence.members.from);
   const span = text === undefined ? undefined : targetSpan(text.spans, target);
-  return text !== undefined && span !== undefined && evaluateTsQuery(leaf, withinSpan(text.vector, span));
+  return text !== undefined && span !== undefined && evaluateNormalTsQuery(leaf, withinSpan(text.vector, span));
 };
 
 /**
@@ -439,28 +493,26 @@ const slotOccurrences = (
   );
 };
 
+/** The visible text of one level, each role span restricted once; none for a level without text. */
+const spanTextsOf = (text: TextLevel | undefined): StructuredSpanTexts =>
+  text === undefined ? [] : structuredSpanTexts(text.vector, text.spans);
+
 const edgeEvidence = (
   evidence: HitEvidence,
-  path: NonNullable<HitEvidence['evidence']>,
+  graph: StructuredEvidenceGraph,
   edge: StructuredCompiledEdge,
 ): CoreSearchStructuredSlotEvidence | undefined => {
-  const { compiled, document } = evidence;
-  const level = compiled.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, path.bits));
+  const { satisfiedBy } = graph;
+  const level = graph.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, graph.holds));
   const leafIndex = edge.leaves[level] ?? null;
-  const leaf = leafIndex === null ? undefined : compiled.leaves[leafIndex];
-  const mechanism = compiled.tierFormulas[level]?.mechanism;
+  const leaf = leafIndex === null ? undefined : graph.leaves[leafIndex];
+  const mechanism = graph.tierFormulas[level]?.mechanism;
   if (leaf === undefined || mechanism === undefined) {
     return undefined;
   }
-  const satisfied = new Set<string>([
-    ...document.spans.flatMap((span) => (evaluateTsQuery(leaf, withinSpan(document.vector, span)) ? [span.role] : [])),
-    ...(path.member?.spans ?? []).flatMap((span) =>
-      path.member !== undefined && evaluateTsQuery(leaf, withinSpan(path.member.vector, span)) ? [span.role] : [],
-    ),
-  ]);
+  const satisfied = satisfiedBy(leaf);
   const roles = evidence.roles.filter((role) => satisfied.has(role));
-  const slot: CoreSearchStructuredSlotEvidence =
-    edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  const slot = structuredSlotEvidence(edge, mechanism, roles, () => satisfiedBy(withoutTsQueryPrefixes(leaf)));
   return evidence.occurrences === undefined
     ? slot
     : { ...slot, occurrences: slotOccurrences(evidence, evidence.occurrences, leaf, roles) };
@@ -469,7 +521,8 @@ const edgeEvidence = (
 /**
  * Slot evidence by the rule of `CompiledStructuredQuery.edges`, on the evidence path: from slot 0,
  * the first edge that starts at the current slot, holds at the hit's best lexical level and from
- * whose end the remaining slots can still be covered.
+ * whose end the remaining slots can still be covered; stated on the evidence graph
+ * (`structuredEvidenceGraph`) over the candidate paths (`HitEvidence.candidates`).
  */
 const slotEvidence = (
   evidence: HitEvidence,
@@ -480,8 +533,17 @@ const slotEvidence = (
   if (path === undefined) {
     return undefined;
   }
+  const graph = structuredEvidenceGraph(
+    compiled,
+    spanTextsOf(evidence.document),
+    { bits: path.bits, level, member: spanTextsOf(path.member) },
+    () => evidence.candidates.map((ordinal) => spanTextsOf(evidence.members.get(ordinal))),
+  );
+  if (graph === undefined) {
+    return undefined;
+  }
   const slotCount = compiled.scoreQueries.length;
-  const usable = compiled.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, level, path.bits));
+  const usable = graph.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, graph.level, graph.holds));
   const coverable = new Set<number>();
   const reaches = (slot: number): boolean => slot >= slotCount || coverable.has(slot);
   let from = slotCount;
@@ -497,7 +559,7 @@ const slotEvidence = (
   while (slot < slotCount) {
     const current = slot;
     const edge = usable.find((candidate) => candidate.start === current && reaches(candidate.end));
-    const found = edge === undefined ? undefined : edgeEvidence(evidence, path, edge);
+    const found = edge === undefined ? undefined : edgeEvidence(evidence, graph, edge);
     if (edge === undefined || found === undefined) {
       return undefined;
     }
@@ -512,6 +574,8 @@ const slotEvidence = (
 /** What every hit of one page is assembled with. */
 interface HitContext {
   readonly compiled: CompiledStructuredQuery;
+  /** The request includes the boosts and buries of each hit. */
+  readonly includesAdjustments: boolean;
   readonly profile: CoreSearchStructuredProfile;
   /** Keys of `profile.roles`, in profile order. */
   readonly roles: readonly string[];
@@ -549,7 +613,15 @@ const hitEvidenceOf = (context: HitContext, hidden: number, details: DetailsRow)
   );
   const declares = details.codeOccurrences || details.occurrenceRoles.some((role) => visible.has(role));
   const path = Option.getOrUndefined(details.evidence);
+  const attested = structuredAttestedMembers(occurrences);
+  if ([...attested].some((ordinal) => !members.has(ordinal))) {
+    return undefined;
+  }
+  const candidates = [...new Set([...(path === undefined ? [] : [path.ordinal]), ...attested])].toSorted(
+    (left, right) => left - right,
+  );
   return {
+    candidates,
     compiled: context.compiled,
     document,
     evidence: path === undefined ? undefined : { bits: path.bits, member: members.get(path.ordinal) },
@@ -567,6 +639,35 @@ const codeMatchesOf = (details: DetailsRow | undefined): readonly CoreSearchStru
     }),
   );
 
+/**
+ * The exact-title test of a page row the order ranks above its exact title
+ * (`structuredExactTitleBelow`), which the page statement therefore never made: the title the
+ * caller sees, keyed as it was stored (`structuredTitleKey` of the document title), equals the
+ * query key.
+ */
+const exactTitleHolds = (context: HitContext, row: HitRow, document: CoreSearchProjectionHit): boolean =>
+  context.profile.exactTitle &&
+  context.compiled.queryKey !== null &&
+  !hasBit(row.hidden, STRUCTURED_HIDDEN_TITLE_BIT) &&
+  structuredTitleKey(document.title) === context.compiled.queryKey;
+
+/** The tier the order ranked the hit at, and the exact title the page statement left undecided. */
+const setTierOf = (context: HitContext, row: HitRow, document: CoreSearchProjectionHit, hit: MutableHit): void => {
+  const tier = Option.getOrUndefined(
+    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(context.compiled)[position]),
+  );
+  if (tier !== undefined) {
+    hit.tier = tier;
+  }
+  if (structuredExactTitleBelow(context.compiled, tier) && exactTitleHolds(context, row, document)) {
+    hit.exactTitle = true;
+  }
+};
+
+/** The protected tier ranks without adjustments; a read without details ranks without relevance. */
+const hitAdjustmentsOf = (row: HitRow, details: DetailsRow | undefined): readonly number[] | undefined =>
+  row.protected || details === undefined ? [] : details.adjustments;
+
 const structuredHit = (
   context: HitContext,
   row: HitRow,
@@ -582,6 +683,16 @@ const structuredHit = (
     pinned: row.pinned,
     protected: row.protected,
   };
+  if (context.includesAdjustments) {
+    const applied = hitAdjustmentsOf(row, details);
+    if (applied === undefined) {
+      return Effect.fail(structuredUnavailable());
+    }
+    hit.adjustments = applied;
+  }
+  if (details?.codePrefix === true && hit.codeMatches.length > 0) {
+    hit.codePrefix = true;
+  }
   const use = structuredHitMetric(compiled);
   if (use !== undefined) {
     hit.metric = Option.match(row.metric, {
@@ -589,18 +700,28 @@ const structuredHit = (
       onSome: (value) => ({ key: use.metric, value }),
     });
   }
-  const tier = Option.getOrUndefined(
-    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(compiled)[position]),
-  );
-  if (tier !== undefined) {
-    hit.tier = tier;
-  }
+  setTierOf(context, row, document, hit);
   if (details === undefined || (compiled.tierFormulas.length === 0 && compiled.codes === undefined)) {
     return Effect.succeed(hit);
   }
   const evidence = hitEvidenceOf(context, row.hidden, details);
   if (evidence === undefined) {
     return Effect.fail(structuredUnavailable());
+  }
+  if (
+    !details.codePrefix &&
+    details.members.some(({ bits, key, ordinal }) => {
+      const member = evidence.members.get(ordinal);
+      return (
+        member !== undefined &&
+        Option.isSome(key) &&
+        bits.length > 0 &&
+        hit.codeMatches.some((code) => code.member !== undefined && code.member !== key.value) &&
+        structuredMemberContributesText(compiled, bits, member.vector, member.spans)
+      );
+    })
+  ) {
+    hit.hasCompetingMemberText = true;
   }
   if (evidence.occurrences !== undefined && hit.codeMatches.length > 0) {
     hit.codeOccurrence = decideCoreSearchOccurrences(
@@ -712,6 +833,7 @@ const requestDictionary = Effect.fn('CoreSearchStructuredPersistence.requestDict
 /** A public slice generation: its basis is the active and invalidation revision of the unit. */
 export interface StructuredPublicCorpus {
   readonly activeRevision: string;
+  readonly approvedResourceIds?: readonly string[] | undefined;
   /** `decodeRow` of the Core Search store for the index row of a hit. */
   readonly decodeDocument: (
     row: StructuredHitDocumentRow,
@@ -788,17 +910,26 @@ const publicTypoSource = (transaction: CoreTransaction, scope: StructuredSqlScop
 });
 
 /** The caller's authorized units as the population reads them. */
-const staffVisibility = (authorization: CoreSearchStaffAuthorization): StructuredSqlVisibility => ({
-  units: authorization.units.map((unit) => ({
-    hiddenTitle: unit.hiddenTitle,
-    hiddenWeightClasses: unit.hiddenWeightClasses,
-    legalEntityIds: unit.legalEntityIds,
-    predicate: unit.predicate,
-    registrationFingerprint: unit.registrationFingerprint,
-    tenantWide: unit.tenantWide,
-    unit: unit.unit,
-    unitKey: coreSearchStaffUnitKey(unit.unit),
-  })),
+const staffVisibility = (
+  authorization: CoreSearchStaffAuthorization,
+  principalId: string,
+): StructuredSqlVisibility => ({
+  units: authorization.units.map((unit) => {
+    const authorized: StructuredSqlAuthorizedUnit = {
+      hiddenTitle: unit.hiddenTitle,
+      hiddenWeightClasses: unit.hiddenWeightClasses,
+      legalEntityIds: unit.legalEntityIds,
+      predicate: unit.predicate,
+      registrationFingerprint: unit.registrationFingerprint,
+      tenantWide: unit.tenantWide,
+      unit: unit.unit,
+      unitKey: coreSearchStaffUnitKey(unit.unit),
+    };
+    // An owner-checked unit is admitted only through its owner's function, asked for the read's principal.
+    return unit.ownerFunction === undefined
+      ? authorized
+      : { ...authorized, owner: { principalId, sqlFunction: unit.ownerFunction } };
+  }),
 });
 
 /**
@@ -963,7 +1094,10 @@ const prefilterKeyIds = Effect.fn('CoreSearchStructuredPersistence.prefilterKeyI
   plan: Pick<StructuredSqlPlan, 'compiled' | 'scope' | 'termKeyIds' | 'visibility'>,
 ) {
   const { compiled, termKeyIds, visibility } = plan;
-  if (visibility === undefined || (compiled.prefilter === undefined && compiled.codes !== undefined)) {
+  if (
+    (visibility === undefined && plan.scope.approvedEntryIds === undefined) ||
+    (compiled.prefilter === undefined && compiled.codes !== undefined)
+  ) {
     return termKeyIds;
   }
   const named = structuredMarkerFilters(compiled).flatMap((index) => {
@@ -995,14 +1129,14 @@ const prefilterKeyIds = Effect.fn('CoreSearchStructuredPersistence.prefilterKeyI
 
 /**
  * One page of a structured scope inside the caller's REPEATABLE READ transaction: the typo lookup,
- * the dictionary lookups, the page statement and the details statement of the page rows all read
+ * the dictionary lookups, the page statement and, for full hits, the details statement all read
  * the same snapshot. A cursor of another basis is `CoreSearchProjectionInvalid` before the page
  * statement runs; a cursor whose anchor row is no longer a hit of this read (removed, no longer
  * visible or no longer matching) is `CoreSearchProjectionInvalid` after it: the client restarts,
  * nothing is skipped or repeated. A staff read must carry the effective authorization
  * (`coreSearchStaffEffectiveAuthorization`).
  */
-export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.readPage')(function* readStructuredPage(
+const readPageRows = Effect.fn('CoreSearchStructuredPersistence.readPageRows')(function* readPageRows(
   transaction: CoreTransaction,
   read: StructuredPageRead,
 ) {
@@ -1015,8 +1149,9 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   const population =
     staff === undefined
       ? { scope: structuredScope }
-      : { scope: structuredScope, visibility: staffVisibility(staff.servable) };
+      : { scope: structuredScope, visibility: staffVisibility(staff.servable, read.scope.principalId) };
   const compiled = yield* compileStructuredQuery({
+    approvedResourceIds: corpus.kind === 'public' ? corpus.approvedResourceIds : undefined,
     lexicalScope: binding.lexicalScope,
     lexicon: read.lexicon,
     profile,
@@ -1069,9 +1204,46 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
     return yield* structuredUnavailable();
   }
   const pageRows = row.hits.slice(0, request.pageSize);
+  const counts = yield* Effect.forEach(
+    compiled.counts,
+    (count, index) => countOf(count, columns[structuredCountColumn(index)]),
+    { concurrency: 1 },
+  );
+  const page: Omit<MutablePage, 'hits'> = { basis, counts };
+  const last = pageRows.at(-1);
+  if (last !== undefined && row.hits.length > request.pageSize) {
+    page.next = coreSearchStructuredCursorAfter(basis, { rowId: last.entryId });
+  }
+  if (request.include.total && total !== undefined) {
+    page.total = total;
+  }
+  return { page, pageRows, plan, unavailableUnits };
+});
+
+export const readStructuredReferencePage = Effect.fn('CoreSearchStructuredPersistence.readReferencePage')(
+  function* readStructuredReferencePage(transaction: CoreTransaction, read: StructuredPageRead) {
+    const { page, pageRows, unavailableUnits } = yield* readPageRows(transaction, read);
+    const references = yield* Effect.forEach(
+      pageRows,
+      (row) => hitDocumentOf(read, row).pipe(Effect.map(({ ref, title }) => ({ ref, title }))),
+      { concurrency: 1 },
+    );
+    const result: CoreSearchStaffReferencePage = { ...page, references, unavailableUnits };
+    return result;
+  },
+);
+
+export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.readPage')(function* readStructuredPage(
+  transaction: CoreTransaction,
+  read: StructuredPageRead,
+) {
+  const { page, pageRows, plan, unavailableUnits } = yield* readPageRows(transaction, read);
+  const { compiled } = plan;
+  const { profile } = read.binding;
   const details = yield* readDetails(transaction, plan, pageRows);
   const context: HitContext = {
     compiled,
+    includesAdjustments: plan.window.include.adjustments === true,
     profile,
     roles: profile.roles.map(({ key }): string => key),
   };
@@ -1083,19 +1255,230 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
       ),
     { concurrency: 1 },
   );
-  const counts = yield* Effect.forEach(
-    compiled.counts,
-    (count, index) => countOf(count, columns[structuredCountColumn(index)]),
+  const result: StructuredPageResult = { page: { ...page, hits }, unavailableUnits };
+  return result;
+});
+
+/* Group pages ----------------------------------------------------------------------------------- */
+
+const decodeGroupFenceRows = structuredRowsDecoder(
+  Schema.Struct({
+    active_revision: CoreSearchRevisionSchema,
+    coverage_verified: Schema.Boolean,
+    covered_invalidation_revision: CoreSearchRevisionSchema,
+    invalidation_revision: CoreSearchRevisionSchema,
+    lexical_scope: Schema.OptionFromNullOr(Schema.String),
+    ordinal: Schema.Number,
+    profile_fingerprint: Schema.OptionFromNullOr(Schema.String),
+    scope_id: Schema.OptionFromNullOr(Schema.String),
+  }),
+);
+const decodeGroupTypoRows = structuredRowsDecoder(
+  Schema.Struct({ doc_frequency: Schema.Number, ordinal: Schema.Number, term: Schema.String }),
+);
+const decodeGroupPageRows = structuredRowsDecoder(
+  Schema.Struct({ hits: Schema.Array(HitRowSchema), ordinal: Schema.Number }),
+);
+
+/** One group page admitted before any SQL: its unit, its trusted binding and lexicon, and its page request. */
+export interface StructuredGroupRead {
+  readonly binding: CoreSearchStructuredBinding;
+  /** The lexicon of a morphology profile; absent for a profile without an analyzer. */
+  readonly lexicon?: MorphologyLexicon | undefined;
+  /** `coreSearchStructuredGroupPageRequest` of the group request. */
+  readonly request: CoreSearchStructuredPageRequest;
+  readonly unit: StructuredUnitColumns;
+}
+
+/** Runs one statement in the snapshot of the read (`executeStructured` over its transaction). */
+export type StructuredStatementRunner = (
+  statement: SQL,
+) => Effect.Effect<typeof Schema.Unknown.Type, CoreSearchProjectionUnavailableError>;
+
+/** The group pages of one read, and what their hits are decoded with. */
+export interface StructuredGroupPagesRead {
+  readonly decodeDocument: StructuredPublicCorpus['decodeDocument'];
+  readonly reads: readonly StructuredGroupRead[];
+  readonly scope: OperationalScope;
+}
+
+type GroupFenceRow = Effect.Success<ReturnType<typeof decodeGroupFenceRows>>[number];
+
+/** A group unit whose read gate is open: its read, its index among the read's groups, scope and revisions. */
+interface OpenGroup {
+  readonly activeRevision: string;
+  readonly invalidationRevision: string;
+  readonly ordinal: number;
+  readonly read: StructuredGroupRead;
+  readonly scope: StructuredScope;
+}
+
+/**
+ * The read gate of one group unit: the fence open (verified coverage, no invalidation beyond the covered one), the
+ * active generation begun under the slice the binding resolves to now, and its public scope row pinned to the
+ * binding's profile. Anything else, a unit without a rebuild row included, is `CoreSearchProjectionUnavailable`.
+ */
+const openGroup = (
+  read: StructuredGroupRead,
+  ordinal: number,
+  rows: readonly GroupFenceRow[],
+): Effect.Effect<OpenGroup, CoreSearchProjectionUnavailableError> => {
+  const row = rows.find((candidate) => candidate.ordinal === ordinal);
+  const scopeId = Option.flatMap(Option.fromNullishOr(row), ({ scope_id }) => scope_id);
+  if (
+    row === undefined ||
+    Option.isNone(scopeId) ||
+    !row.coverage_verified ||
+    BigInt(row.invalidation_revision) > BigInt(row.covered_invalidation_revision) ||
+    Option.getOrUndefined(row.lexical_scope) !== read.binding.slicePin ||
+    Option.getOrUndefined(row.profile_fingerprint) !== read.binding.fingerprint
+  ) {
+    return Effect.fail(structuredUnavailable());
+  }
+  return Effect.succeed({
+    activeRevision: row.active_revision,
+    invalidationRevision: row.invalidation_revision,
+    ordinal,
+    read,
+    scope: { profileFingerprint: read.binding.fingerprint, scopeId: scopeId.value, tenantId: read.unit.tenantId },
+  });
+};
+
+/** The query of one open group unit, its typo terms taken from `typo`. */
+const compileGroup = (open: OpenGroup, scope: OperationalScope, typo: TypoCandidateSource) =>
+  compileStructuredQuery({
+    lexicalScope: open.read.binding.lexicalScope,
+    lexicon: open.read.lexicon,
+    profile: open.read.binding.profile,
+    request: open.read.request,
+    scope,
+    scopeId: open.scope.scopeId,
+    typo,
+  });
+
+/** The page plan of one group unit, by its index among the read's groups. */
+interface GroupPlan {
+  readonly ordinal: number;
+  readonly plan: StructuredSqlPlan;
+}
+
+/** The page plan of one compiled group query: no dictionary keys, since a group request names none. */
+const groupPlan = (open: OpenGroup, compiled: CompiledStructuredQuery) =>
+  Effect.fromResult(finalizeStructuredPrefilter({ compiled, keyIds: new Map() })).pipe(
+    Effect.map((prefilter): GroupPlan => ({
+      ordinal: open.ordinal,
+      plan: {
+        compiled,
+        exactTitle: open.read.binding.profile.exactTitle,
+        numberKeyIds: new Map(),
+        prefilter,
+        scope: open.scope,
+        termKeyIds: new Map(),
+        window: open.read.request,
+      },
+    })),
+  );
+
+/** The hits of one group page row, at most its page size, decoded as the page's public hits are. */
+const groupPage = Effect.fnUntraced(function* groupPage(
+  open: OpenGroup,
+  plan: StructuredSqlPlan,
+  rows: readonly { readonly hits: readonly HitRow[]; readonly ordinal: number }[],
+  decodeDocument: StructuredPublicCorpus['decodeDocument'],
+) {
+  const row = rows.find(({ ordinal }) => ordinal === open.ordinal);
+  if (row === undefined) {
+    return yield* structuredUnavailable();
+  }
+  const hits = yield* Effect.forEach(
+    row.hits.slice(0, open.read.request.pageSize),
+    (hit) =>
+      decodeDocumentRow(hit.document).pipe(
+        Effect.mapError(structuredPrivateUnavailable),
+        Effect.flatMap(decodeDocument),
+        Effect.map(hitDocument),
+      ),
     { concurrency: 1 },
   );
-  const page: MutablePage = { basis, counts, hits };
-  const last = hits.at(-1);
-  if (last !== undefined && row.hits.length > request.pageSize) {
-    page.next = coreSearchStructuredCursorAfter(basis, last.key);
-  }
-  if (request.include.total && total !== undefined) {
-    page.total = total;
-  }
-  const result: StructuredPageResult = { page, unavailableUnits };
-  return result;
+  const page: CoreSearchStructuredGroupPage = {
+    basis: {
+      activeRevision: open.activeRevision,
+      fingerprint: plan.compiled.fingerprint,
+      invalidationRevision: open.invalidationRevision,
+      scopeId: open.scope.scopeId,
+    },
+    hits,
+  };
+  return page;
+});
+
+/**
+ * Up to two group pages inside the caller's REPEATABLE READ transaction, after its page, in at most three
+ * statements of one snapshot, each run by `run` over that transaction: (1) the fence, lexical-scope pin and scope row of every unit
+ * (`structuredGroupFenceStatement`); (2) one typo lookup across their scopes, only when a query token of some unit
+ * probes (`structuredGroupTypoLookupStatement`); (3) one statement of every unit's page, each with its own order
+ * and limit (`structuredGroupPagesStatement`). No details, dictionary, total or count statement runs: a group
+ * request has none of them. The typo probe keys are scope-salted and depend on the request and profile only, so
+ * each unit is compiled once to learn its keys and, when it has some, again over the looked-up terms.
+ */
+export const readGroupPages = Effect.fn('CoreSearchStructuredPersistence.readGroupPages')(function* readGroupPages(
+  run: StructuredStatementRunner,
+  { decodeDocument, reads, scope }: StructuredGroupPagesRead,
+) {
+  const fences = yield* run(structuredGroupFenceStatement(reads.map(({ unit }) => unit))).pipe(
+    Effect.flatMap(decodeGroupFenceRows),
+  );
+  const opened = yield* Effect.forEach(reads, (read, ordinal) => openGroup(read, ordinal, fences), {
+    concurrency: 1,
+  });
+  const probed = new Map<number, readonly bigint[]>();
+  const learned = yield* Effect.forEach(
+    opened,
+    (open) =>
+      compileGroup(open, scope, {
+        mode: 'public',
+        source: {
+          lookup: (keys) =>
+            Effect.sync(() => {
+              probed.set(open.ordinal, keys);
+              return [];
+            }),
+        },
+      }),
+    { concurrency: 1 },
+  );
+  const lookups = opened.flatMap((open) => {
+    const keys = probed.get(open.ordinal);
+    return keys === undefined ? [] : [{ keys, ordinal: open.ordinal, scope: open.scope }];
+  });
+  const terms =
+    lookups.length === 0
+      ? []
+      : yield* run(structuredGroupTypoLookupStatement(lookups)).pipe(Effect.flatMap(decodeGroupTypoRows));
+  const termsOf = (ordinal: number) =>
+    terms.flatMap((row) => (row.ordinal === ordinal ? [{ documentFrequency: row.doc_frequency, term: row.term }] : []));
+  const plans = yield* Effect.forEach(
+    opened,
+    Effect.fnUntraced(function* planGroup(open: OpenGroup, index: number) {
+      const first = learned[index];
+      const query =
+        first !== undefined && !probed.has(open.ordinal)
+          ? first
+          : yield* compileGroup(open, scope, {
+              mode: 'public',
+              source: { lookup: () => Effect.succeed(termsOf(open.ordinal)) },
+            });
+      return yield* groupPlan(open, query);
+    }),
+    { concurrency: 1 },
+  );
+  const pages = yield* run(structuredGroupPagesStatement(plans)).pipe(Effect.flatMap(decodeGroupPageRows));
+  return yield* Effect.forEach(
+    opened,
+    (open, index) => {
+      const plan = plans[index]?.plan;
+      return plan === undefined ? Effect.fail(structuredUnavailable()) : groupPage(open, plan, pages, decodeDocument);
+    },
+    { concurrency: 1 },
+  );
 });

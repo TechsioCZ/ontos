@@ -84,6 +84,12 @@ import { retireProductUnitRecoveryRead } from '../../src/api/retire-product-unit
 import { retireVariantRecoveryRead } from '../../src/api/retire-variant-recovery.read.ts';
 import { releaseLocalOverrideRecoveryRead } from '../../src/api/release-local-override-recovery.read.ts';
 import { brandCurrentRead } from '../../src/api/brand-current.read.ts';
+import { attributeDefinitionDetailRead } from '../../src/api/attribute-definition-detail.read.ts';
+import { controlledAttributeValueDetailRead } from '../../src/api/controlled-attribute-value-detail.read.ts';
+import { productTypeDetailRead } from '../../src/api/product-type-detail.read.ts';
+import { productUnitDetailRead } from '../../src/api/product-unit-detail.read.ts';
+import { variantDetailRead } from '../../src/api/variant-detail.read.ts';
+import { packageDefinitionDetailRead } from '../../src/api/package-definition-detail.read.ts';
 import { brandHistoryRead } from '../../src/api/brand-history.read.ts';
 import { colorCurrentRead } from '../../src/api/color-current.read.ts';
 import { colorHistoryRead } from '../../src/api/color-history.read.ts';
@@ -94,8 +100,12 @@ import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolu
 import { catalogProductInventoryRead } from '../../src/api/catalog-product-inventory.read.ts';
 import { catalogPublicationSourceRead } from '../../src/api/catalog-publication-source.read.ts';
 import { catalogSearchCurrentnessRead } from '../../src/api/catalog-search-currentness.read.ts';
+import { catalogRetailSearchPricingRead } from '../../src/api/catalog-retail-search-pricing.read.ts';
+import { catalogSearchPricingRead } from '../../src/api/catalog-search-pricing.read.ts';
+import { catalogSearchSelectionsRead } from '../../src/api/catalog-search-selections.read.ts';
 import { catalogSearchSourceRead } from '../../src/api/catalog-search-source.read.ts';
 import { discoveryClassificationsRead } from '../../src/api/discovery-classifications.read.ts';
+import { counterpartyClassificationFenceRead } from '../../src/api/counterparty-classification-fence.read.ts';
 import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
@@ -119,7 +129,6 @@ import { productCategoryHistoryRead } from '../../src/api/product-category-histo
 import { productDetailRead } from '../../src/api/product-detail.read.ts';
 import { productHistoryRead } from '../../src/api/product-history.read.ts';
 import { productVariantSnapshotRead } from '../../src/api/product-variant-snapshot.read.ts';
-import { publicCategorySearchRead } from '../../src/api/public-category-search.read.ts';
 import { variantHistoryRead } from '../../src/api/variant-history.read.ts';
 import { packageDefinitionHistoryRead } from '../../src/api/package-definition-history.read.ts';
 import { packageOptionHistoryRead } from '../../src/api/package-option-history.read.ts';
@@ -242,8 +251,12 @@ const reads = [
   catalogProductInventoryRead,
   catalogPublicationSourceRead,
   catalogSearchCurrentnessRead,
+  catalogRetailSearchPricingRead,
+  catalogSearchPricingRead,
+  catalogSearchSelectionsRead,
   catalogSearchSourceRead,
   discoveryClassificationsRead,
+  counterpartyClassificationFenceRead,
   guestProductClassificationRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,
@@ -267,7 +280,6 @@ const reads = [
   productDetailRead,
   productHistoryRead,
   productVariantSnapshotRead,
-  publicCategorySearchRead,
   variantHistoryRead,
   packageDefinitionHistoryRead,
   packageOptionHistoryRead,
@@ -303,6 +315,12 @@ const reads = [
   setVariantLocalizedFactsRecoveryRead,
   setCompositionCurrentRead,
   setCompositionHistoryRead,
+  attributeDefinitionDetailRead,
+  controlledAttributeValueDetailRead,
+  productTypeDetailRead,
+  productUnitDetailRead,
+  variantDetailRead,
+  packageDefinitionDetailRead,
 ] as const;
 
 it('maps every published Action and governed read to one explicit atomic permission and bundle', () => {

@@ -420,3 +420,17 @@ active route of the same source that satisfies its recovery routine's checks. A 
 receipt is pinned to its original route, route revision, mapping revision and writer: it is
 recovered only while that route is active at those revisions with that writer. Nothing committed is
 lost. Change a route only after the source's outstanding work has settled.
+
+## Purchase proposal basis completion
+
+The basis buyer completes its own Purchase Proposal Basis. The buyer prepares the basis, reads its Pricing input
+(`purchase-proposal-basis` read, `PRICING_INPUT`), has Pricing quote it (`manage-quotation`) and then completes the
+basis with that Quotation's issuance invocation (`complete-purchase-proposal-basis`). Completion admits only the basis
+buyer acting for itself: no module actor and no impersonation. Before anything is written, Customer Context verifies
+the Quotation and its issuance with Pricing exactly as before, so a forged or another buyer's issuance is refused.
+
+This amends design D6, under which only the Pricing module completed a basis, acting for its buyer. No product flow
+ever made that call, so no basis could be completed outside the native test harness (orchestrator ruling of
+13 December 2026, "Order chain triggers", in the #1599 delivery plan). E33 (#2169) may revisit this when checkout is
+designed. The same ruling lets the buyer request the Quotation of its own final Cart from Pricing; Pricing still checks
+that the final candidate names that buyer and that the request equals Cart's immutable handoff.

@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./counterparty-discovery-coverage": "./src/counterparty-discovery-coverage.ts",
+    "./decide-guest-discovery-now": "./src/apis/decide-guest-discovery-now.ts",
+    "./decide-guest-discovery-now/client": "./src/api/decide-guest-discovery-now-client.ts",
     "./discovery-disclosure": "./src/apis/discovery-disclosure.ts",
     "./discovery-disclosure/client": "./src/api/discovery-disclosure-client.ts",
     "./guest-discovery-coverage": "./src/guest-discovery-coverage.ts",
@@ -24,8 +27,13 @@
     "./resources/closed-assortment-boundary": "./src/resources/closed-assortment-boundary.ts",
     "./resources/rule-revision": "./src/resources/rule-revision.ts",
     "./resources/stable-rule": "./src/resources/stable-rule.ts",
+    "./seal-counterparty-discovery-coverage": "./src/apis/seal-counterparty-discovery-coverage.ts",
+    "./seal-counterparty-discovery-coverage/client": "./src/api/seal-counterparty-discovery-coverage-client.ts",
     "./seal-guest-discovery-coverage": "./src/apis/seal-guest-discovery-coverage.ts",
     "./seal-guest-discovery-coverage/client": "./src/api/seal-guest-discovery-coverage-client.ts",
+    "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
+    "./verify-counterparty-discovery-coverage": "./src/apis/verify-counterparty-discovery-coverage.ts",
+    "./verify-counterparty-discovery-coverage/client": "./src/api/verify-counterparty-discovery-coverage-client.ts",
     "./verify-guest-discovery-coverage": "./src/apis/verify-guest-discovery-coverage.ts",
     "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts"
   },
@@ -39,9 +47,12 @@
   "ontosContractOwner": {
     "appId": "assortment",
     "moduleApis": [
+      "decide-guest-discovery-now",
       "discovery-disclosure",
       "publication-disclosure",
+      "seal-counterparty-discovery-coverage",
       "seal-guest-discovery-coverage",
+      "verify-counterparty-discovery-coverage",
       "verify-guest-discovery-coverage"
     ],
     "moduleId": "commerce.assortment",

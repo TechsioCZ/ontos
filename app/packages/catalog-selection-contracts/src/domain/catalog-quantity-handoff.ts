@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { BigDecimal, DateTime, Duration, Option, Schema } from 'effect';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 
 import { CatalogResourceRefSchema } from './catalog-resource-reference.ts';
@@ -101,3 +101,56 @@ export const CatalogQuantityHandoffSchema = Schema.Union([
   CatalogQuantityHandoffFailureSchema,
 ]);
 export type CatalogQuantityHandoff = typeof CatalogQuantityHandoffSchema.Type;
+
+/** Catalog leases an unscheduled Pricing meaning for five to ten minutes on a stable grid. */
+export const pricingLeaseEnd = (assessedAt: string): string => {
+  const pricingLeaseStep = Duration.toMillis(Duration.minutes(5));
+  const step = Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(assessedAt)) / pricingLeaseStep);
+  return DateTime.formatIso(DateTime.makeUnsafe((step + 2) * pricingLeaseStep));
+};
+
+export const catalogQuantityPredicate = (selectionKey: string, purpose: string, requested: string): string =>
+  `commerce.catalog.quantity-preparation:${selectionKey}:${purpose}:${requested}`;
+
+const isDecimalText = Schema.is(quantityText.check(Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d+)?$/u)));
+const positiveDecimal = (value: string): Option.Option<BigDecimal.BigDecimal> =>
+  isDecimalText(value) ? Option.filter(BigDecimal.fromString(value), BigDecimal.isPositive) : Option.none();
+
+const normalizedDecimal = (value: string) =>
+  Option.filter(positiveDecimal(value), (decimal) => decimal.scale === 0 || !value.endsWith('0'));
+
+export const matchesExactPurchaseIncrement = (
+  quantity: CatalogQuantityHandoffReady['quantity'],
+  divisible: boolean,
+): boolean => {
+  const amount = normalizedDecimal(quantity.requested);
+  const step = normalizedDecimal(quantity.step);
+  return (
+    !quantity.changed &&
+    quantity.notice === null &&
+    quantity.requested === quantity.resulting &&
+    Option.isSome(amount) &&
+    Option.isSome(step) &&
+    (divisible || BigDecimal.isInteger(amount.value)) &&
+    Option.exists(BigDecimal.remainder(amount.value, step.value), BigDecimal.isZero)
+  );
+};
+
+export const matchesConvertedAmount = (
+  quantity: Pick<typeof validQuantitySchema.Type, 'resulting'>,
+  content: Pick<typeof packageResolutionSchema.Type, 'amount'>,
+  revision: Pick<typeof packageContentRevisionSchema.Type, 'amount' | 'lower'>,
+): boolean => {
+  const count = positiveDecimal(quantity.resulting);
+  const perPackage = positiveDecimal(revision.amount);
+  const total = positiveDecimal(content.amount);
+  return (
+    Option.isSome(count) &&
+    count.value.scale === 0 &&
+    (revision.lower === undefined ||
+      Option.exists(positiveDecimal(revision.lower.count), (lower) => lower.scale === 0)) &&
+    Option.isSome(perPackage) &&
+    Option.isSome(total) &&
+    BigDecimal.equals(BigDecimal.multiply(count.value, perPackage.value), total.value)
+  );
+};

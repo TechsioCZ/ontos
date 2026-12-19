@@ -114,6 +114,9 @@ export const availabilityConsumerContractService = Effect.fn('availabilityConsum
           resolved.previous.decision.subject.purchasingContext,
           resolved.subject.purchasingContext,
         )) ||
+      verification.request.purchasingContext.contextRef !== request.contextResolutionRef ||
+      (scope.trustedStorefrontId !== undefined &&
+        resolved.subject.purchasingContext.dimensions?.storefrontRef !== scope.trustedStorefrontId) ||
       verification.request.tenantId !== scope.tenantId ||
       verification.evidence.verifiedScope.legalEntityId !== scope.legalEntityId ||
       resolved.useBoundary.kind !== request.requestedUse ||

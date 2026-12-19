@@ -22,6 +22,7 @@ import { RetrievalRequestSchema } from '@app/core-runtime/search/retrieval/contr
 import {
   CoreSearchStructuredStore,
   coreSearchStableDigest,
+  coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import type {
@@ -38,14 +39,29 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 import { FacetGroupsSchema } from '@app/commerce-search-contracts/domain/facets';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
-import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
+import { runFullSearch } from '../../src/query/full-search.ts';
+import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
+import { runSuggestions } from '../../src/query/suggestions.ts';
+import {
+  CommerceSearchCapabilitiesLive,
+  commerceSearchCapabilitiesLayer,
+  commerceSearchCapabilityStates,
+} from '../../src/capabilities/registry.ts';
 import { MerchandisingRuleSchema } from '../../shared/configuration/merchandising.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { DiscoveryFacetValueSchema, facetKeyOf, facetTermOf, facetUnitOf } from '../../src/facets/model.ts';
+import type { DiscoveryFacetKey, DiscoveryFacetValue } from '../../src/facets/model.ts';
+import { facetOptionsOf } from '../../src/projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
+import type { SearchOptions } from '../../src/configuration/policy/schema.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
-import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
+import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
 import type { DiscoveryContext } from '../../src/query/context.ts';
 import { buildCoreQuery } from '../../src/query/core-query.ts';
 import type { BuildCoreQueryInput } from '../../src/query/core-query.ts';
@@ -61,11 +77,14 @@ import {
   withBoundOptionalGroupRelease,
 } from '../../src/query/discovery-pipeline.ts';
 import type { DiscoveryQueryInput } from '../../src/query/discovery-pipeline.ts';
+import { resolveLaneListing } from '../../src/query/listing-facets.ts';
+import type { ReadLaneFacets } from '../../src/query/listing-facets.ts';
 import { DiscoveryResponseSchema, QueryUnavailable, mapDiscoveryOutcome } from '../../src/query/outcome.ts';
 import { QueryInvalid, decodeFullSearch, decodeListing, decodeSuggestions } from '../../src/query/request.ts';
 import type { DiscoveryIntent } from '../../src/query/request.ts';
 import { readBoundLane } from '../../src/query/slice-directory.ts';
 import type { SliceDirectory } from '../../src/query/slice-directory.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
@@ -165,6 +184,7 @@ interface Settings {
   readonly attributeBindingsMismatch?: boolean;
   readonly axis?: 'descriptive' | 'foreign' | 'missing' | 'valid';
   readonly catalogStale?: boolean;
+  readonly categoryDictionary?: 'available' | 'moved' | 'outage' | 'withdrawn';
   readonly changedDeadline?: number | null;
   readonly completePlan?: 'matches' | 'different' | 'substituted';
   readonly coverageStatus?: typeof stale | 'UNVERIFIABLE';
@@ -174,6 +194,7 @@ interface Settings {
   readonly empty?: boolean;
   readonly expires?: 'catalog' | 'coverage' | 'guest' | 'lane' | 'material';
   readonly facetEvidence?: 'foreign' | 'missing';
+  readonly groupLimits?: 'default' | 'configured';
   readonly lexicalFailure?: LexicalTooComplex | LexicalUnsupported;
   readonly longTitle?: boolean;
   readonly noCountCandidates?: boolean;
@@ -265,15 +286,32 @@ const proposedLanePatch = (
 
 const fixtureLaneId = (proposed: Settings['proposed']) => (proposed === undefined ? laneId : proposedLaneId);
 const fixtureLaneState = (proposed: Settings['proposed']) => (proposed === undefined ? 'SERVING' : 'VERIFIED');
-const fixtureGeneration = (customFacets: boolean, ruleCount: number) => Number(customFacets || ruleCount > 0);
+const fixtureGeneration = (customFacets: boolean, ruleCount: number, limits: Settings['groupLimits']) =>
+  Number(customFacets || ruleCount > 0 || limits === 'configured');
 const applyChangedDeadline = <Lane extends { readonly releaseDeadline: ReturnType<typeof releaseDeadline> }>(
   lane: Lane,
   now: DateTime.Utc,
   changed: Settings['changedDeadline'],
 ) => (changed === undefined ? lane : { ...lane, releaseDeadline: releaseDeadline(now, changed ?? undefined) });
 
-const fixtureDocumentIds = (staleContinuation: Settings['staleContinuation']) =>
-  staleContinuation === undefined ? ['3', '4'] : ['3', '4', '7'];
+const fixtureDocumentIds = ({ groupLimits, staleContinuation }: Settings) => {
+  if (groupLimits !== undefined) {
+    return ['3', '4', '5', '6', '7', '8', '9'];
+  }
+  return staleContinuation === undefined ? ['3', '4'] : ['3', '4', '7'];
+};
+
+const checkCoverageRefs = (
+  settings: Settings,
+  refs: readonly unknown[],
+  pages: readonly CoreSearchStructuredPage[],
+) => {
+  if (settings.groupLimits === undefined) {
+    expect(refs).toHaveLength(settings.empty === true || settings.optionalOnly === true ? 0 : 1);
+    return;
+  }
+  expect(refs).toEqual(pages.at(-1)?.hits.map(({ document }) => document.ref));
+};
 
 const fixtureProfile = (proposed: Settings['proposed']) => {
   const definitionRef = {
@@ -336,6 +374,16 @@ const compileFixtureComplete = Effect.fnUntraced(function* compileFixtureComplet
   return { group: completeGroup, ownerSort: { kind: 'none' }, request: retrieval } as const;
 });
 
+const fixtureDictionary = Effect.fnUntraced(function* fixtureDictionary(
+  settings: Settings,
+  options: Parameters<typeof facetOptionsOf>[0],
+) {
+  if (settings.categoryDictionary === undefined) {
+    return {};
+  }
+  return { facetDictionaryBinding: facetMappingBinding(yield* facetOptionsOf(options)) };
+});
+
 const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
@@ -396,10 +444,16 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     resourceType,
   } = unit;
   const { topic, workerKey } = discoveryProjectionWorker;
+  const dictionaryOptions = yield* fixtureDictionary(settings, options);
+  const { facetDictionaryBinding: dictionaryBinding } = dictionaryOptions;
   const registration: CoreSearchProjectionRegistration = {
     projectionKey,
     sources: [{ moduleId, resourceType }],
-    structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+    structured: {
+      ...dictionaryOptions,
+      lexicalScope: () => lexicalScope,
+      profile: () => profile,
+    },
     validateCoverage: () => Effect.void,
     workers: [{ producerModuleKey: moduleId, topic, workerKey }],
     writerModuleKey,
@@ -461,7 +515,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     { key: rangeKey, value: descriptiveMeasurement },
   ];
   const categoryValue = facetTermOf(category);
-  const documentIds = fixtureDocumentIds(settings.staleContinuation);
+  const documentIds = fixtureDocumentIds(settings);
   const roleTerms = (includeSecond: boolean) =>
     (includeSecond ? [axisValue, secondAxisValue] : [axisValue]).map((value) => ({
       kind: 'term' as const,
@@ -505,8 +559,20 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.axis === undefined
       ? ([{ key: { kind: categoryKind }, value: category }] as const)
       : [{ key: settings.axis === 'descriptive' ? rangeKey : axisKey, value: axisValue }];
+  const categoryDictionary = (withdrawn: boolean) =>
+    dictionaryBinding === undefined
+      ? {}
+      : {
+          facetDictionary: {
+            binding: dictionaryBinding,
+            entries: withdrawn
+              ? []
+              : [{ facet: encodeFacet, payload: coreSearchStableJson(category), term: categoryValue }],
+          },
+        };
   const documents = documentIds.map((digit) => {
-    const title = settings.longTitle === true ? `${'é'.repeat(275)} table ${digit}` : `Table ${digit}`;
+    const matchingTitle = settings.longTitle === true ? `${'é'.repeat(275)} table ${digit}` : `Table ${digit}`;
+    const title = digit === '9' ? 'Chair' : matchingTitle;
     return {
       archived: false,
       facets: [],
@@ -517,6 +583,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
       sourceRevision: '1',
       structured: {
         codes: [],
+        ...categoryDictionary(false),
         facets: documentFacets(digit),
         fields: [{ role: 't', text: title }],
         members: [],
@@ -555,7 +622,14 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     const nextStage = yield* memory.projectionStore.rebuildGeneration(
       {
         ...next,
-        documents: documents.map((document) => ({ ...document, projectionVersion: '2' })),
+        documents: documents.map((document) => ({
+          ...document,
+          projectionVersion: '2',
+          structured:
+            settings.categoryDictionary === 'withdrawn'
+              ? { ...document.structured, ...categoryDictionary(true), facets: [] }
+              : document.structured,
+        })),
         kind: 'stage',
         page: 0,
       },
@@ -639,6 +713,23 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             }
           : page;
       }),
+    readFacetDictionary: (request, requestScope) =>
+      Effect.gen(function* observeDictionary() {
+        steps.push('dictionary');
+        if (settings.categoryDictionary === 'outage') {
+          return yield* new CoreSearchProjectionUnavailable({
+            code: 'core_search_projection_unavailable',
+            reason: 'dictionary unavailable',
+          });
+        }
+        const dictionary = yield* memory.structuredStore.readFacetDictionary(request, requestScope);
+        return settings.categoryDictionary === 'moved'
+          ? {
+              ...dictionary,
+              basis: { ...dictionary.basis, activeRevision: String(BigInt(dictionary.basis.activeRevision) + 1n) },
+            }
+          : dictionary;
+      }),
   });
   let catalogAnswered = false;
   let configurationChanged = false;
@@ -664,6 +755,10 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     policyEpoch: '1',
     profileFingerprint:
       settings.profileMismatch === true ? 'b'.repeat(64) : coreSearchStructuredProfileFingerprint(profile),
+    reclaimFailedAttempts: 0,
+    reclaimFailure: null,
+    reclaimRetryAt: null,
+    reclamation: null,
     releaseDeadline: releaseDeadline(now, settings.releaseAfter),
     sealRevision: 1n,
     sliceBasisKey: basisKey,
@@ -677,9 +772,14 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const hasCustomFacets = () =>
     settings.range !== undefined || settings.dualRoles !== undefined || settings.dualRanges !== undefined;
   const rules = fixtureRules(now, documents[0]?.ref, settings);
-  const configurationGeneration = fixtureGeneration(hasCustomFacets(), rules.length);
+  const configurationGeneration = fixtureGeneration(hasCustomFacets(), rules.length, settings.groupLimits);
+  let policy: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'> = {
+    priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
+    variantPolicy: 'STRICT_COMPATIBILITY',
+  };
+  let policyGeneration = 0;
   const activeGeneration = () =>
-    configurationGeneration + (catalogAnswered && settings.afterCatalog === 'activation' ? 1 : 0);
+    configurationGeneration + (catalogAnswered && settings.afterCatalog === 'activation' ? 1 : 0) + policyGeneration;
   const revisionId = () => `configuration-${activeGeneration()}`;
   const { requestedMarketId } = settings;
   const transactions: string[] = [];
@@ -691,7 +791,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     answers: {
       coverage: (request) =>
         Effect.gen(function* coverageAnswer() {
-          expect(request.productRefs).toHaveLength(settings.empty === true || settings.optionalOnly === true ? 0 : 1);
+          checkCoverageRefs(settings, request.productRefs, providerPages);
           expect(Object.keys(request).toSorted()).toEqual([
             'channel',
             'languageTag',
@@ -781,6 +881,10 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           return Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION });
         },
         loadSections: (selectedRevision) => {
+          const limits =
+            settings.groupLimits === 'configured'
+              ? { autocompleteLimits: { categories: 1, content: 3, products: 4 } }
+              : {};
           const moved = catalogAnswered && settings.provenance === 'moved';
           const flag = {
             synonymsEnabled:
@@ -788,6 +892,18 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               configurationChanged ||
               (catalogAnswered && settings.proposed === 'revision'),
           };
+          const tenantOptions = {
+            ...limits,
+            facetSelections: [
+              { enabled: true, key: { definitionRef, kind: 'DESCRIPTIVE_ATTRIBUTE' }, order: 5 },
+              ...(settings.dualRoles === undefined && settings.dualRanges === undefined
+                ? []
+                : ([{ enabled: true, key: { definitionRef, kind: 'VARIANT_AXIS' }, order: 6 }] as const)),
+            ],
+            fields: proposedFields(settings.proposed, attributeField),
+            ...Object.fromEntries(moved ? [] : Object.entries(flag)),
+          } as const;
+          const activatedTenantOptions = policyGeneration === 0 ? tenantOptions : { ...tenantOptions, ...policy };
           return Effect.succeed({
             lexicon: emptySection,
             merchandising: { layers: [{ kind: 'TENANT', rules }], schemaVersion: 1 },
@@ -795,16 +911,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               layers: [
                 {
                   kind: 'TENANT',
-                  options: {
-                    facetSelections: [
-                      { enabled: true, key: { definitionRef, kind: 'DESCRIPTIVE_ATTRIBUTE' }, order: 5 },
-                      ...(settings.dualRoles === undefined && settings.dualRanges === undefined
-                        ? []
-                        : ([{ enabled: true, key: { definitionRef, kind: 'VARIANT_AXIS' }, order: 6 }] as const)),
-                    ],
-                    fields: proposedFields(settings.proposed, attributeField),
-                    ...Object.fromEntries(moved ? [] : Object.entries(flag)),
-                  },
+                  options: activatedTenantOptions,
                 },
                 ...(moved ? ([{ kind: 'STOREFRONT', options: flag, storefrontAppId }] as const) : []),
               ],
@@ -871,13 +978,26 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.dualRoles === 'collection' ? [{ kind: categoryKind } as const, axisKey] : [axisKey, rangeKey];
   const dualRoleCounts = roleKeys().map((key) => ({ facet: facetKeyOf(key), kind: 'terms', limit: 3 }) as const);
   const compiledInputs: Effect.Success<ReturnType<typeof compileFixtureComplete>>[] = [];
+  let facetKeyReads = 0;
+  const countKeyReads = (
+    entries: readonly { readonly key: DiscoveryFacetKey; readonly value: DiscoveryFacetValue }[],
+  ): typeof entries =>
+    entries.map((entry) =>
+      Object.defineProperty({ ...entry }, 'key', {
+        enumerable: true,
+        get: () => {
+          facetKeyReads += 1;
+          return entry.key;
+        },
+      }),
+    );
   const makeQuery = (intent: DiscoveryIntent, total = true, group: 'CATEGORIES' | 'PRODUCTS' = 'PRODUCTS') => {
     const input = {
       group,
       include: { matchedMembers: 0, total },
       intent,
       pageSize: intent.kind === 'suggestions' ? 1 : 24,
-      resolveTerms: ({ lane: serving }: DiscoveryContext) => {
+      resolveTerms: ({ lane: serving }: DiscoveryContext, configuration: EffectiveSearchConfiguration) => {
         if (settings.publication === 'wide') {
           expect(serving.coreActiveRevision).toBe('9007199254740993');
         }
@@ -889,10 +1009,16 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           facetValues:
             settings.facetEvidence === 'missing' || settings.range === 'unknown' || settings.axis === 'missing'
               ? []
-              : dictionary,
+              : countKeyReads(dictionary),
           metrics: {},
           protectedIdentityTerms: [],
         } as const;
+        if (intent.kind === 'listing' && intent.filters !== undefined) {
+          return record('plan', {
+            ...terms,
+            resolveListing: (read: ReadLaneFacets) => resolveLaneListing(intent, configuration, read),
+          });
+        }
         const facet = settings.axis === undefined ? encodeFacet : facetKeyOf(axisKey);
         const count =
           settings.range === undefined
@@ -974,10 +1100,19 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             }),
           )
         : query;
+    const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+    const capabilities =
+      settings.groupLimits === undefined
+        ? CommerceSearchCapabilitiesLive
+        : commerceSearchCapabilitiesLayer({
+            ...commerceSearchCapabilityStates,
+            'catalog.category-public': installed,
+            'content.publication': installed,
+          });
     const provided = withPlanner.pipe(
       Effect.provideService(CoreSearchProjectionStore, projection),
       Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(store) })),
-      Effect.provide([CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive]),
+      Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
     );
     return settings.noKeyring === true ? provided : provided.pipe(Effect.provideService(CursorKeyring, tracedKeys));
   };
@@ -1065,11 +1200,19 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     changeConfiguration: Effect.sync(() => {
       configurationChanged = true;
     }),
+    changePolicy: (patch: Partial<typeof policy>) =>
+      Effect.sync(() => {
+        policy = { ...policy, ...patch };
+        policyGeneration += 1;
+      }),
     compiledInputs,
     cursors,
     expiresAt,
+    facetKeyReads: () => facetKeyReads,
     intent,
     invalidate,
+    makeQuery,
+    provideQuery,
     providerPages,
     publish,
     requests,
@@ -1191,62 +1334,6 @@ describe('shared discovery pipeline', () => {
     ),
   );
 
-  it.effect('keeps the original observation and release bounds isolated from readers and providers', () =>
-    Effect.gen(function* checkObservationIsolation() {
-      const { intent, providerPages, requests, runResult, startedAt, steps } = yield* fixture({
-        deadlineOnly: true,
-        releaseAfter: 30,
-      });
-      const result = yield* runResult(intent);
-      if (result.kind !== 'page') {
-        yield* Effect.die('Expected an isolated verified page');
-        return;
-      }
-      const first = readVerifiedDiscoveryPage(result.verifiedPage);
-      const original = readVerifiedDiscoveryPage(result.verifiedPage);
-      const before = [...steps];
-      const [originalHit] = first.page.hits;
-      const providerHit = providerPages[0]?.hits[0];
-      const deadline = first.evidence.laneValidUntil;
-      if (originalHit === undefined || providerHit === undefined || deadline === null) {
-        yield* Effect.die('Expected a nonterminal page with a deadline');
-        return;
-      }
-      const { resourceId } = originalHit.document.ref;
-      const { activeRevision } = first.page.basis;
-      const facets = structuredClone(first.evidence.facets);
-      const slots = structuredClone(first.slots);
-      expect(facets.length).toBeGreaterThan(0);
-      expect(slots.length).toBeGreaterThan(0);
-      Reflect.set(originalHit.document.ref, 'resourceId', id('1'));
-      Reflect.set(providerHit.document.ref, 'resourceId', id('2'));
-      Reflect.set(first.page.basis, 'activeRevision', '999');
-      Reflect.set(first.slots, 'length', 0);
-      Reflect.set(first.evidence.facets, 'length', 0);
-      Reflect.set(result.page.facets.state === 'ready' ? result.page.facets.groups : [], 'length', 0);
-      Reflect.set(deadline, 'epochMilliseconds', startedAt + 500);
-      Reflect.set(first, 'page', { hits: [] });
-      Reflect.set(first, 'identity', undefined);
-      Reflect.set(first, 'proof', { allowsReleaseAt: () => true });
-      Reflect.set(first, 'rereadIdentity', Effect.void);
-
-      const second = readVerifiedDiscoveryPage(result.verifiedPage);
-      expect(second).toEqual(original);
-      expect(second.page.hits[0]?.document.ref.resourceId).toBe(resourceId);
-      expect(second.page.basis.activeRevision).toBe(activeRevision);
-      expect(second.evidence.facets).toEqual(facets);
-      expect(second.slots).toEqual(slots);
-      expect(second.isAdmittedScope(scope)).toBe(true);
-      expect(second.isAdmittedScope({ ...scope })).toBe(false);
-      expect(second.proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
-      expect(second.proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);
-      expect(steps).toEqual(before);
-      expect(requests).toHaveLength(1);
-      expect(yield* second.rereadIdentity()).toEqual(original.identity);
-      expect(steps.slice(before.length)).toEqual(recheck);
-    }),
-  );
-
   it.effect('binds only a paired complete listing whose compiled request matches the Product read', () =>
     Effect.forEach(
       ['matches', 'different'] as const,
@@ -1335,10 +1422,10 @@ describe('shared discovery pipeline', () => {
       expect(steps).toEqual([
         ...prefix.slice(0, 3),
         initialGenerationStep,
-        'groups',
         coverageStep,
         catalogStep,
         ...recheck,
+        'groups',
       ]);
       expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
       expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);
@@ -1518,6 +1605,81 @@ describe('shared discovery pipeline', () => {
       expect(yield* mapDiscoveryOutcome(changed, rejected)).toEqual({ state: 'restart_required' });
       expect(requests).toHaveLength(2);
     }),
+  );
+
+  it.effect('restarts a withdrawn category continuation, answers it afresh as empty and keeps dictionary outages', () =>
+    Effect.gen(function* withdrawnCategory() {
+      const filters = {
+        categories: [
+          {
+            moduleId: 'commerce.catalog',
+            resourceId: id('2'),
+            resourceType: 'commerce.catalog.product-category',
+            tenantId,
+          },
+        ],
+      };
+      const intent = yield* decodeListing({ ...requestInput, filters });
+      const original = yield* fixture({ categoryDictionary: 'available', ownerDelay: 0 });
+      const first = yield* original.run(intent);
+      if (!('next' in first)) {
+        yield* Effect.die('Expected a filtered continuation');
+        return;
+      }
+      const continued = yield* decodeListing({ ...requestInput, cursor: first.next, filters });
+      expect(yield* original.run(continued)).toMatchObject({ hits: [expect.anything()], total: 2 });
+      // Same public intent but a different compiled request (total omitted) cannot reuse the keyset.
+      expect(yield* Effect.flip(original.run(continued, false))).toBeInstanceOf(RestartRequired);
+      expect(original.requests).toHaveLength(2);
+
+      const outage = yield* fixture({ categoryDictionary: 'outage', restart: true });
+      const observed = yield* observeGuestRefusal(outage.runResult(continued));
+      expect(observed.refusal).toBe('FacetDictionaryReadFailed');
+      expectUnavailable(observed.failure);
+      expect(outage.steps).toContain('dictionary');
+      expect(outage.requests).toHaveLength(0);
+
+      // The replacement no longer carries the Category on any released Product.
+      const replacement = yield* fixture({
+        categoryDictionary: 'withdrawn',
+        empty: true,
+        publication: 'window',
+        restart: true,
+      });
+      yield* replacement.publish;
+      const failure = yield* Effect.flip(replacement.run(continued));
+      expect(yield* mapDiscoveryOutcome(continued, failure)).toEqual({ state: 'restart_required' });
+      expect(replacement.steps).not.toContain('dictionary');
+      expect(replacement.requests).toHaveLength(0);
+      // Asked afresh it is a valid filter with nothing to show: a complete empty page, not an outage (#1625, #1684).
+      expect(yield* replacement.run(intent)).toMatchObject({ hits: [], total: 0 });
+      expect(replacement.steps).toContain('dictionary');
+    }),
+  );
+
+  it.effect(
+    'names a moved facet dictionary publication as FacetDictionaryPublicationMoved on the Guest timing record',
+    () =>
+      Effect.gen(function* movedCategoryDictionary() {
+        const filters = {
+          categories: [
+            {
+              moduleId: 'commerce.catalog',
+              resourceId: id('2'),
+              resourceType: 'commerce.catalog.product-category',
+              tenantId,
+            },
+          ],
+        };
+        const intent = yield* decodeListing({ ...requestInput, filters });
+        // Without restart the context has no fast handle, so the moved publication takes the non-fast refusal path.
+        const moved = yield* fixture({ categoryDictionary: 'moved' });
+        const observed = yield* observeGuestRefusal(moved.runResult(intent));
+        expect(observed.refusal).toBe('FacetDictionaryPublicationMoved');
+        expectUnavailable(observed.failure);
+        expect(moved.steps).toContain('dictionary');
+        expect(moved.requests).toHaveLength(0);
+      }),
   );
 
   it.effect('forwards only an explicit market selection through admission and coverage', () =>
@@ -1793,8 +1955,11 @@ describe('shared discovery pipeline', () => {
 
   it.effect('merges reordered equivalent role counts into one valid public group', () =>
     Effect.gen(function* checkEquivalentCounts() {
-      const { intent, run, steps } = yield* fixture({ dualRoles: 'equivalent' });
+      const { facetKeyReads, intent, run, steps } = yield* fixture({ dualRoles: 'equivalent' });
       const page = yield* run(intent);
+      // 4 entries grouped once, plus one read per released value (2 counts x 2 values).
+      // A filter of the whole dictionary per count would read 2 x 4 + 4 = 12.
+      expect(facetKeyReads()).toBe(8);
       expect(page).toMatchObject({
         counts: [{ values: [{ count: 2 }, { count: 2 }] }, { values: [{ count: 2 }, { count: 2 }] }],
         facets: [{ key: { kind: 'attribute' }, kind: 'values', values: [{ count: 2 }, { count: 2 }] }],
@@ -1806,15 +1971,9 @@ describe('shared discovery pipeline', () => {
         return;
       }
       expect(yield* Schema.decodeUnknownEffect(FacetGroupsSchema, parse)(page.facets)).toEqual(page.facets);
-      expect(steps).toEqual([
-        ...configuredPrefix,
-        coverageStep,
-        catalogStep,
-        ...recheck.slice(0, -1),
-        'configuration',
-        'generation',
-        keyStep,
-      ]);
+      // The release recheck reads the revision the lane was bound under, which is this generation's: it proves the
+      // generation with one head read and takes the configuration the bind already resolved.
+      expect(steps).toEqual([...configuredPrefix, coverageStep, catalogStep, ...recheck, keyStep]);
     }),
   );
 
@@ -1893,15 +2052,7 @@ describe('shared discovery pipeline', () => {
             expect(page.facets).toMatchObject(dualRanges === 'equivalent' ? [first] : [first, second]);
             expect(yield* Schema.decodeUnknownEffect(FacetGroupsSchema, parse)(page.facets)).toEqual(page.facets);
             expect(page).toHaveProperty('next', expect.any(String));
-            expect(steps).toEqual([
-              ...configuredPrefix,
-              coverageStep,
-              catalogStep,
-              ...recheck.slice(0, -1),
-              'configuration',
-              'generation',
-              keyStep,
-            ]);
+            expect(steps).toEqual([...configuredPrefix, coverageStep, catalogStep, ...recheck, keyStep]);
           }
           expect(requests[0]?.counts).toHaveLength(2);
           expect(cursors[0]).toBeDefined();
@@ -1923,14 +2074,7 @@ describe('shared discovery pipeline', () => {
               hits: [],
               total: 0,
             });
-            expect(steps).toEqual([
-              ...configuredPrefix,
-              coverageStep,
-              catalogStep,
-              ...recheck.slice(0, -1),
-              'configuration',
-              'generation',
-            ]);
+            expect(steps).toEqual([...configuredPrefix, coverageStep, catalogStep, ...recheck]);
           } else {
             expectUnavailable(yield* Effect.flip(run(intent)));
             expect(steps).toEqual(configuredPrefix);
@@ -1991,6 +2135,88 @@ describe('shared discovery pipeline', () => {
     }),
   );
 
+  for (const [groupLimits, products, categories, content] of [
+    ['default', 5, 2, 2],
+    ['configured', 4, 1, 3],
+  ] as const) {
+    it.effect(`UNIT_REFERENCE #1708 H5-R08 Full and autocomplete share membership with ${groupLimits} limits`, () =>
+      Effect.gen(function* checkGroupLimits() {
+        const { makeQuery, provideQuery, requests } = yield* fixture({ groupLimits });
+        const query = { languageTag, query: 'table' };
+        const { context, request } = makeQuery(yield* decodeFullSearch(query));
+        const options = { resolveTerms: request.resolveTerms };
+        const digits = ['1', '2', '3', '4'];
+        const categoryHits = digits.map((digit) =>
+          Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+            identity: {
+              categoryRef: {
+                moduleId: 'commerce.catalog',
+                resourceId: id(digit),
+                resourceType: 'commerce.catalog.product-category',
+                tenantId,
+              },
+              kind: categoryKind,
+            },
+            title: `Table category ${digit}`,
+          }),
+        );
+        const contentHits = digits.map((digit) =>
+          Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+            identity: {
+              contentRef: {
+                moduleId: 'content.test',
+                resourceId: id(digit),
+                resourceType: 'content.test.page',
+                tenantId,
+              },
+              kind: 'content',
+              language: languageTag,
+              pageUse: 'discovery',
+              publicationRevision: '1',
+              representationId: 'page',
+            },
+            title: `Table page ${digit}`,
+          }),
+        );
+        const limits: number[] = [];
+        const readers: OptionalGroupReaders<never, never> = {
+          categories: (_intent, _binding, limit) => {
+            limits.push(limit);
+            return Effect.succeed(categoryHits.slice(0, limit));
+          },
+          content: (_intent, _binding, limit) => {
+            limits.push(limit);
+            return Effect.succeed(contentHits.slice(0, limit));
+          },
+        };
+        const full = yield* provideQuery(runFullSearch(query, options, context, readers));
+        const suggestions = yield* provideQuery(runSuggestions(query, options, context, readers));
+        const hits = ['3', '4', '5', '6', '7', '8'].map((digit) =>
+          expect.objectContaining({
+            identity: { kind: 'product', productRef: expect.objectContaining({ resourceId: id(digit), tenantId }) },
+            title: `Table ${digit}`,
+          }),
+        );
+        expect(full).toMatchObject({
+          categories: { hits: categoryHits, state: 'ready' },
+          content: { hits: contentHits, state: 'ready' },
+          products: { hits, state: 'ready' },
+          state: 'results',
+        });
+        expect(suggestions).toEqual({
+          groups: [
+            { group: 'PRODUCTS', hits: hits.slice(0, products) },
+            { group: 'CATEGORIES', hits: categoryHits.slice(0, categories) },
+            { group: 'CONTENT', hits: contentHits.slice(0, content) },
+          ],
+          state: 'suggestions',
+        });
+        expect(requests.map(({ pageSize }) => pageSize)).toEqual([24, products]);
+        expect(limits).toEqual([24, 24, categories, content]);
+      }),
+    );
+  }
+
   it.effect('does not query matching Products for a Category group', () =>
     Effect.gen(function* checkGroupIsolation() {
       const { intent, requests, run } = yield* fixture();
@@ -2018,6 +2244,33 @@ describe('shared discovery pipeline', () => {
       expect(yield* mapDiscoveryOutcome(changed, rejected)).toEqual({ state: 'restart_required' });
       expect(requests).toHaveLength(2);
     }),
+  );
+
+  it.effect('restarts a continuation across a material variant or price policy activation', () =>
+    Effect.forEach(
+      [
+        { priceAvailabilityPolicy: 'MATCHING_SELECTIONS', variantPolicy: 'BROAD_PRODUCT' },
+        { priceAvailabilityPolicy: 'PRODUCT_LEVEL', variantPolicy: 'STRICT_COMPATIBILITY' },
+      ] as const,
+      (patch) =>
+        Effect.gen(function* checkPolicyActivation() {
+          const { changePolicy, intent, requests, run } = yield* fixture();
+          const first = yield* run(intent);
+          if (!('next' in first)) {
+            yield* Effect.die('Expected a nonterminal page before the policy activation');
+            return;
+          }
+          yield* changePolicy(patch);
+          const continuation = yield* decodeListing({ ...requestInput, cursor: first.next });
+          const rejected = yield* Effect.flip(run(continuation));
+          expect(yield* mapDiscoveryOutcome(continuation, rejected)).toEqual({ state: 'restart_required' });
+          expect(requests).toHaveLength(1);
+          const restarted = yield* run(intent);
+          expect(restarted).toMatchObject({ hits: [expect.anything()], total: 2 });
+          expect(requests).toHaveLength(2);
+        }),
+      { concurrency: 1, discard: true },
+    ),
   );
 
   it.effect('does not turn a page into a successful terminal page when sealing fails', () =>

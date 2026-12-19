@@ -189,7 +189,10 @@ const publishNativeCatalogRelease = Effect.fn('ServerOwnerRelayNative.publishCat
       }),
     );
     const store = makeAccessChangesDrizzleStore({ executor: database });
-    yield* store.publishCatalog({ snapshot: release });
+    const previous = yield* store.loadPublishedCatalog();
+    yield* store.publishCatalog(
+      Option.isSome(previous) ? { expectedCurrentId: previous.value.id, snapshot: release } : { snapshot: release },
+    );
     const published = yield* store.loadPublishedCatalog();
     if (Option.isNone(published) || published.value.id !== release.id) {
       return yield* new PackagedOwnerStartupError({

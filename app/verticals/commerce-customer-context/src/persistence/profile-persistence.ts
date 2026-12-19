@@ -136,6 +136,7 @@ import {
   retailPartyRefFor,
   retailSelfEnrollmentRequestDigest,
 } from '../enrollment/journeys/retail-self-enrollment-contracts.ts';
+import { RetailPortalRevisionSchema } from '../../shared/actions/retail-portal-permission-mutation.ts';
 import {
   grantRetailBindingPortalAccess,
   revokeRetailBindingPortalAccess,
@@ -458,6 +459,10 @@ const OwnerVerificationPayloadSchema = Schema.Struct({
 
 const BlockingFactsSchema = Schema.Array(ProfileReconciliationBlockingFactSchema);
 
+// Only the mutation holding the binding lock can identify the exact incarnation of profile access.
+const ProfileGrantRevision = Schema.OptionFromNullOr(RetailPortalRevisionSchema);
+const decodeProfileGrant = Schema.decodeUnknownOption(Schema.Struct({ profileGrantRevision: ProfileGrantRevision }));
+
 /** The bindings one retirement revoked, with the activation each portal access stands for. */
 const RetiredBindingsPayloadSchema = Schema.Struct({
   retiredBindings: Schema.Array(
@@ -465,12 +470,16 @@ const RetiredBindingsPayloadSchema = Schema.Struct({
       activationRevision: IntegerSchema,
       bindingId: Schema.String,
       principalId: Schema.String,
+      profileGrantRevision: ProfileGrantRevision,
       profileId: Schema.String,
       revision: IntegerSchema,
     }),
   ),
 });
-export type RetiredReconciliationBinding = (typeof RetiredBindingsPayloadSchema.Type)['retiredBindings'][number];
+export type RetiredReconciliationBinding = Omit<
+  (typeof RetiredBindingsPayloadSchema.Type)['retiredBindings'][number],
+  'profileGrantRevision'
+>;
 
 const decodeDurableProgress = Schema.decodeUnknownOption(ProfileReconciliationDurableProgressSchema);
 
@@ -1979,34 +1988,6 @@ function bindingServices(
       ? requireRetailEnrollmentEvidence(transaction, scope, payload)
       : Effect.fail(bindingRejection('BINDING_CONFLICT', 'Only the bound Principal may change its own binding', false));
   };
-  /**
-   * The bound person's portal access follows the binding it stands for, in the same transaction: an
-   * activation (BIND or RECOVER) is one source, named by the binding and the revision that activated it,
-   * and a REVOKE ends exactly the activation it revokes.
-   */
-  const followBinding = (
-    portal: AccessPortalWrites,
-    payload: RetailPortalBindingPayload,
-    result: RetailPortalBindingResult,
-  ): Effect.Effect<void, RetailPortalBindingActionRejected> => {
-    const activationRevision = operation === 'REVOKE' ? payload.expectedRevision : result.revision;
-    if (activationRevision === null) {
-      return Effect.fail(
-        bindingRejection('OUTCOME_INDETERMINATE', 'The revoked binding names no activation to end', true),
-      );
-    }
-    const activation = {
-      activationRevision,
-      bindingId: result.bindingRef.resourceId,
-      legalEntityId: scope.legalEntityId,
-      principalId: payload.principalRef.resourceId,
-    };
-    return (
-      operation === 'REVOKE'
-        ? revokeRetailBindingPortalAccess(portal, activation)
-        : grantRetailBindingPortalAccess(portal, activation)
-    ).pipe(Effect.mapError(portalAccessRejection));
-  };
   const mutate = Effect.fn('ProfilePersistence.mutateRetailPortalBinding')(function* mutateRetailPortalBinding(
     payload: RetailPortalBindingPayload,
     actionInvocationId: string,
@@ -2044,19 +2025,38 @@ function bindingServices(
       .pipe(
         Effect.mapError((failure) => bindingRejection('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true)),
       );
-    if (
-      row?.payload === null ||
-      row?.payload === undefined ||
-      !Schema.is(RetailPortalBindingResultSchema)(row.payload)
-    ) {
+    if (row?.payload === null || row?.payload === undefined) {
       return yield* bindingRejection(
         bindingRejectionCode(row?.outcome),
         'The Retail Portal binding mutation was rejected by current scoped state',
         row === undefined,
       );
     }
-    yield* followBinding(portalAccess, payload, row.payload);
-    return row.payload;
+    const grant = decodeProfileGrant(row.payload);
+    if (Option.isNone(grant)) {
+      return yield* bindingRejection('OUTCOME_INDETERMINATE', 'The binding omitted its profile grant state', true);
+    }
+    const result = yield* Schema.decodeUnknownEffect(RetailPortalBindingResultSchema)(row.payload).pipe(
+      Effect.mapError((cause) =>
+        preserveFailureCause(bindingRejection('OUTCOME_INDETERMINATE', 'Invalid binding result', true), cause),
+      ),
+    );
+    const activationRevision = operation === 'REVOKE' ? result.revision - 1 : result.revision;
+    if (operation === 'REVOKE' && payload.expectedRevision !== activationRevision) {
+      return yield* bindingRejection('OUTCOME_INDETERMINATE', 'The revoked binding names a different activation', true);
+    }
+    const follow = operation === 'REVOKE' ? revokeRetailBindingPortalAccess : grantRetailBindingPortalAccess;
+    yield* follow(
+      portalAccess,
+      {
+        activationRevision,
+        bindingId: result.bindingRef.resourceId,
+        legalEntityId: scope.legalEntityId,
+        principalId: payload.principalRef.resourceId,
+      },
+      grant.value.profileGrantRevision,
+    ).pipe(Effect.mapError(portalAccessRejection));
+    return result;
   });
   if (operation === 'BIND') {
     return { bind: (payload, context) => mutate(payload, context.actionInvocationId) };
@@ -2179,23 +2179,28 @@ const reconciliationServices = (
           rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
         ),
       );
-    if (!Schema.is(RetiredBindingsPayloadSchema)(row?.payload)) {
+    const retirement = Schema.decodeUnknownOption(RetiredBindingsPayloadSchema)(row?.payload);
+    if (Option.isNone(retirement)) {
       return yield* rejectReconciliation(
         reconciliationRejectionCode(row?.outcome),
         'The dispositions do not match the Active bindings of the retiring profiles in this case',
         reconciliationFailureIsRetryable(row),
       );
     }
-    const { retiredBindings } = row.payload;
+    const { retiredBindings } = retirement.value;
     yield* Effect.forEach(
       retiredBindings,
-      ({ activationRevision, bindingId, principalId }) =>
-        revokeRetailBindingPortalAccess(portalAccess, {
-          activationRevision,
-          bindingId,
-          legalEntityId: scope.legalEntityId,
-          principalId,
-        }),
+      ({ activationRevision, bindingId, principalId, profileGrantRevision }) =>
+        revokeRetailBindingPortalAccess(
+          portalAccess,
+          {
+            activationRevision,
+            bindingId,
+            legalEntityId: scope.legalEntityId,
+            principalId,
+          },
+          profileGrantRevision,
+        ),
       { concurrency: 1, discard: true },
     ).pipe(
       Effect.mapError((failure) =>
@@ -2209,7 +2214,7 @@ const reconciliationServices = (
         ),
       ),
     );
-    return retiredBindings;
+    return retiredBindings.map(({ profileGrantRevision: _private, ...binding }) => binding);
   });
 
   return {

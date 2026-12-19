@@ -1,3 +1,4 @@
+import { decodeRouteLimit } from '@app/commerce-storefront-api-contracts/deployment';
 import { Effect, Exit, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { Headers, HttpServerRequest } from 'effect/http';
@@ -50,6 +51,9 @@ const maximumOwnerCalls = (routeKey: string): number => {
   if (routeKey === 'contents.read') {
     return pageOwners.length;
   }
+  if (routeKey === 'search.list') {
+    return 6;
+  }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
   if (['products.availability', 'retail-product-price.read'].includes(routeKey)) {
     return 7;
@@ -98,7 +102,7 @@ describe('Commerce Storefront route table', () => {
     expect(channelRoutes['context.read'].form).toBe('publicRead');
   });
 
-  it('keeps Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
+  it('keeps Retail profile and anonymous Product and Content routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
       // The anonymous answers of a public B2B Channel are their own routes, and only read.
@@ -109,7 +113,6 @@ describe('Commerce Storefront route table', () => {
         routeKey.startsWith('retail-') ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
-        routeKey.startsWith('search.') ||
         routeKey.startsWith('customer-enrollment')
       ) {
         expect(channels).toEqual(['B2C']);
@@ -117,7 +120,8 @@ describe('Commerce Storefront route table', () => {
         // an invitation is accepted on a B2B storefront of the inviting company
         expect(channels).toEqual(['B2B']);
       } else {
-        // The market context and the signed-in customer's own subjects answer both Channels, and change nothing.
+        // The market context, the signed-in customer's own subjects and Search (a Guest of B2C or the buyer of one
+        // company on B2B) answer both Channels, and change nothing.
         expect(channels).toEqual(['B2C', 'B2B']);
         expect(form).not.toBe('customerAction');
       }
@@ -140,6 +144,22 @@ describe('Commerce Storefront route table', () => {
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxBodyBytes: -1 } })).toBe(true);
       // The attempt budget cannot be smaller than the declared owner calls of the route.
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxOwnerAttempts: 1 } })).toBe(true);
+      expect(channelRouteOwnerAttempts('search.list')).toBe(8);
+      for (const maxOwnerAttempts of [8, 3, 2]) {
+        const search = { ...limits['search.list'], maxOwnerAttempts };
+        expect(yield* rejectsLimits({ ...limits, 'search.list': search })).toBe(maxOwnerAttempts < 3);
+        expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit('search.list')(search)))).toBe(maxOwnerAttempts < 3);
+      }
+      // Full Search and suggestions are deployed with their declared Registry, proof and Search attempts: a Guest-only
+      // budget would refuse every business buyer.
+      for (const routeKey of ['search.full', 'search.suggestions'] as const) {
+        expect(channelRouteOwnerAttempts(routeKey)).toBe(3);
+        for (const maxOwnerAttempts of [3, 2]) {
+          const search = { ...limits[routeKey], maxOwnerAttempts };
+          expect(yield* rejectsLimits({ ...limits, [routeKey]: search })).toBe(maxOwnerAttempts < 3);
+          expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit(routeKey)(search)))).toBe(maxOwnerAttempts < 3);
+        }
+      }
       // The Product list's budget covers its whole candidate scan, not one call of each declared owner.
       const list = { ...limits['products.list'], maxOwnerAttempts: channelRouteOwnerAttempts('products.list') - 1 };
       expect(yield* rejectsLimits({ ...limits, 'products.list': list })).toBe(true);

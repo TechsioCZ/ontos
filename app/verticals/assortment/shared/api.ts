@@ -8,11 +8,14 @@ import {
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 
 // <generated-governed-http-api-imports>
+import { ApplicabilityBindingDetailApi } from './apis/applicability-binding-detail.ts';
+import { ClosedAssortmentBoundaryDetailApi } from './apis/closed-assortment-boundary-detail.ts';
 import { ConfigurationApi } from './apis/configuration.ts';
 import { CreateApplicabilityBindingActionApi } from './apis/create-applicability-binding-action.ts';
 import { CreateClosedAssortmentBoundaryActionApi } from './apis/create-closed-assortment-boundary-action.ts';
 import { CreateRuleActionApi } from './apis/create-rule-action.ts';
 import { CreateRuleRevisionActionApi } from './apis/create-rule-revision-action.ts';
+import { DecideGuestDiscoveryNowApi } from '@app/assortment-contracts/decide-guest-discovery-now';
 import { DecisionExplanationApi } from './apis/decision-explanation.ts';
 import { DiscoveryDisclosureApi } from '@app/assortment-contracts/discovery-disclosure';
 import { EndApplicabilityBindingActionApi } from './apis/end-applicability-binding-action.ts';
@@ -24,10 +27,14 @@ import { PurchaseApi } from './apis/purchase.ts';
 import { ReplaceApplicabilityBindingActionApi } from './apis/replace-applicability-binding-action.ts';
 import { ReplaceClosedAssortmentBoundaryActionApi } from './apis/replace-closed-assortment-boundary-action.ts';
 import { RetireRuleActionApi } from './apis/retire-rule-action.ts';
+import { RuleRevisionDetailApi } from './apis/rule-revision-detail.ts';
+import { SealCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/seal-counterparty-discovery-coverage';
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import { StableRuleDetailApi } from './apis/stable-rule-detail.ts';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import { StorefrontPurchaseEligibilityApi } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import { VerifyCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { VisibilityApi } from './apis/visibility.ts';
 // </generated-governed-http-api-imports>
@@ -58,11 +65,14 @@ export const assortmentFoundationApi = HttpApi.make('AssortmentApiFoundation').a
 export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(assortmentFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(ApplicabilityBindingDetailApi)
+  .addHttpApi(ClosedAssortmentBoundaryDetailApi)
   .addHttpApi(ConfigurationApi)
   .addHttpApi(CreateApplicabilityBindingActionApi)
   .addHttpApi(CreateClosedAssortmentBoundaryActionApi)
   .addHttpApi(CreateRuleActionApi)
   .addHttpApi(CreateRuleRevisionActionApi)
+  .addHttpApi(DecideGuestDiscoveryNowApi)
   .addHttpApi(DecisionExplanationApi)
   .addHttpApi(DiscoveryDisclosureApi)
   .addHttpApi(EndApplicabilityBindingActionApi)
@@ -74,10 +84,14 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(ReplaceApplicabilityBindingActionApi)
   .addHttpApi(ReplaceClosedAssortmentBoundaryActionApi)
   .addHttpApi(RetireRuleActionApi)
+  .addHttpApi(RuleRevisionDetailApi)
+  .addHttpApi(SealCounterpartyDiscoveryCoverageApi)
   .addHttpApi(SealGuestDiscoveryCoverageApi)
+  .addHttpApi(StableRuleDetailApi)
   .addHttpApi(StorefrontProductListingApi)
   .addHttpApi(StorefrontProductVisibilityApi)
   .addHttpApi(StorefrontPurchaseEligibilityApi)
+  .addHttpApi(VerifyCounterpartyDiscoveryCoverageApi)
   .addHttpApi(VerifyGuestDiscoveryCoverageApi)
   .addHttpApi(VisibilityApi)
   // </generated-governed-http-api-additions>

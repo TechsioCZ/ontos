@@ -3,7 +3,11 @@ import {
   GuestCoverageBuildResponseSchema,
   GuestCoverageSliceSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
+import { CounterpartyCoverageSliceSchema } from '@app/assortment-contracts/counterparty-discovery-coverage';
+import type { CounterpartyCoverageBuildRequest } from '@app/assortment-contracts/counterparty-discovery-coverage';
 import { catalogSearchBasisStamp } from '@app/catalog-selection-contracts/catalog-search-basis';
+import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
+import { catalogSearchDocumentDigestInput } from '@app/catalog-selection-contracts/catalog-search-source-contract';
 import { CatalogSearchSourceResponseSchema } from '@app/catalog-selection-contracts/catalog-search-source';
 import {
   CORE_SEARCH_EMPTY_GENERATION_DIGEST,
@@ -15,6 +19,7 @@ import {
   TrustedPrincipalContextSchema,
   makeInMemoryCoreSearchProjectionStore,
 } from '@app/core-runtime';
+import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
 import {
   CoreSearchStructuredProfileSchema,
@@ -23,7 +28,8 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { DateTime, Effect, Option, Predicate, Ref, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Ref, Result, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -40,6 +46,8 @@ import {
   discoveryProjectionWorker,
 } from '../../src/projection/run/registration.ts';
 import type { DiscoveryActivationRunEvidence } from '../../src/projection/run/registration.ts';
+import { audienceCoverage } from '../../src/projection/slice/coverage.ts';
+import type { DiscoveryCoverageSlice } from '../../src/projection/slice/coverage.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = <const Kind extends string>(kind: Kind, digit: string) => ({
@@ -85,7 +93,7 @@ const empty = { ...family, state: 'ESTABLISHED_EMPTY' };
 const candidate = {
   _tag: 'CANDIDATE',
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+  categories: { ancestors: [], direct: [] },
   docDigest: 'b'.repeat(64),
   lifecycle: 'ACTIVE',
   locale: 'cs-CZ',
@@ -97,7 +105,7 @@ const candidate = {
   vector: {
     attributes: family,
     brand: empty,
-    classification: { assignments: 0, hierarchy: 0 },
+    classification: empty,
     codes: family,
     localized: { revision: 1, state: 'PRESENT' },
     measurementUnits: empty,
@@ -561,6 +569,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
     commands,
     fault,
     installPrevious,
+    inventory,
     lane,
     lostReply,
     offered,
@@ -605,6 +614,41 @@ it.effect('reconciles an acknowledged positive page after a lost stage reply', (
   }),
 );
 
+it.effect('resumes a pending legacy Guest page without claiming an indexed subset in its stored receipt', () =>
+  Effect.gen(function* verify() {
+    const { browse, fault, pages, ports, run } = yield* setup('untitled');
+    yield* Ref.set(fault, 'before');
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
+    const legacy = yield* Ref.updateAndGet(pages, (rows) =>
+      rows.map(({ cursorAfter: { indexedResourceIds: _ids, ...cursorAfter }, ...receipt }) => ({
+        ...receipt,
+        cursorAfter,
+      })),
+    );
+    yield* Ref.set(fault, 'none');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
+    expect(yield* browse()).toEqual([productRef.resourceId]);
+    expect(yield* Ref.get(pages)).toEqual(legacy);
+  }),
+);
+
+it.effect('does not replay a pending receipt with a different same-count subset of the observed Products', () =>
+  Effect.gen(function* verify() {
+    const { attempts, fault, pages, ports, run } = yield* setup('untitled');
+    yield* Ref.set(fault, 'before');
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
+    yield* Ref.update(pages, (rows) =>
+      rows.map((receipt) => ({
+        ...receipt,
+        cursorAfter: { ...receipt.cursorAfter, indexedResourceIds: [otherProduct.resourceId] },
+      })),
+    );
+    yield* Ref.set(fault, 'none');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(abandoned);
+    expect(yield* Ref.get(attempts)).toBe(1);
+  }),
+);
+
 const verifyEmpty = (mode: 'empty' | 'hidden') =>
   Effect.gen(function* verify() {
     const { attempts, browse, installPrevious, pages, ports, projectionStore, promotions, unit } = yield* setup(mode);
@@ -618,7 +662,9 @@ const verifyEmpty = (mode: 'empty' | 'hidden') =>
       documentCount: 0,
     });
     expect(yield* Ref.get(attempts)).toBe(0);
-    expect(yield* Ref.get(pages)).toHaveLength(mode === 'hidden' ? 2 : 1);
+    expect((yield* Ref.get(pages)).map(({ cursorAfter }) => cursorAfter.indexedResourceIds)).toEqual(
+      mode === 'hidden' ? [[], []] : [[]],
+    );
   });
 it.effect('activates empty inventory without Core pages', () => verifyEmpty('empty'));
 it.effect('advances past hidden Products without Core pages', () => verifyEmpty('hidden'));
@@ -703,12 +749,108 @@ it.effect('keeps the previous generation active until the owner seals the build'
   }),
 );
 
+const verifyMultipartRebuild = (mode: 'valid' | 'restart' | 'foreign-basis' | 'altered-text') =>
+  Effect.gen(function* verify() {
+    const { browse, commands, offered, pages, ports, promotions, publications, run } = yield* setup('positive');
+    const decoded = Schema.decodeUnknownSync(CatalogSearchCandidateSchema, parse)(candidate);
+    const input = Result.getOrThrow(catalogSearchDocumentDigestInput(decoded));
+    const docDigest = Hex.encode(yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(input), '5 seconds'));
+    const encode = Schema.encodeSync(Schema.fromJsonString(Schema.toCodecJson(CatalogSearchCandidateSchema)));
+    const text = encode({ ...decoded, docDigest });
+    const titleStart = text.indexOf(candidate.title.text);
+    expect(titleStart).toBeGreaterThan(1);
+    const split = Math.floor(titleStart / 2);
+    const chunks = [text.slice(0, split), text.slice(split, titleStart), text.slice(titleStart)];
+    const parts = chunks.map((chunk, part) => ({
+      _tag: 'CANDIDATE_PART',
+      docDigest,
+      part,
+      parts: chunks.length,
+      productRef,
+      text: mode === 'altered-text' && part === 2 ? chunk.replace(candidate.title.text, 'Jiné') : chunk,
+    }));
+    const requests = yield* Ref.make<readonly Parameters<DiscoveryRebuildPorts['owners']['catalog']>[0][]>([]);
+    const multipart: DiscoveryRebuildPorts = {
+      ...ports,
+      owners: {
+        ...ports.owners,
+        catalog: (request) =>
+          Ref.update(requests, (seen) => [...seen, request]).pipe(
+            Effect.map(() => {
+              if ('fromPart' in request) {
+                if (mode === 'restart' && request.fromPart === 2) {
+                  return decodeCatalog({ _tag: 'RESTART', currentBasis: basisB2 });
+                }
+                return decodeCatalog({
+                  _tag: 'PARTS',
+                  basis: mode === 'foreign-basis' && request.fromPart === 2 ? basisB2 : basis,
+                  parts: [parts[request.fromPart]],
+                });
+              }
+              return decodeCatalog({
+                _tag: pageTag,
+                basis,
+                interval: { _tag: root, throughProductId: productRef.resourceId },
+                position: terminal,
+                rows: [parts[0]],
+              });
+            }),
+          ),
+      },
+    };
+    const result = resumeDiscoveryRun(run, multipart);
+    if (mode === 'valid') {
+      expect(yield* result).toBe(active);
+      expect(yield* browse()).toEqual([productRef.resourceId]);
+      expect(yield* Ref.get(commands)).toEqual([beginCommand, stage, promote]);
+    } else {
+      if (mode === 'restart') {
+        expect(yield* result).toBe(abandoned);
+      } else {
+        yield* Effect.flip(result);
+      }
+      expect(yield* Ref.get(commands)).not.toContain(stage);
+      expect(yield* Ref.get(pages)).toEqual([]);
+      expect(yield* Ref.get(promotions)).toEqual([]);
+      expect(yield* Ref.get(publications)).toBe(0);
+    }
+    expect(yield* Ref.get(offered)).toEqual(mode === 'valid' ? [productRef.resourceId] : []);
+    const first = { _tag: root, limit: 30, locale: candidate.locale };
+    expect(yield* Ref.get(requests)).toEqual([
+      first,
+      { _tag: 'PARTS_FROM', basis, fromPart: 1, productRef },
+      { _tag: 'PARTS_FROM', basis, fromPart: 2, productRef },
+      ...(mode === 'valid' ? [first] : []),
+    ]);
+  });
+
+it.effect('activates a positive Product after two ordered Catalog continuations', () =>
+  verifyMultipartRebuild('valid'),
+);
+it.effect('abandons the unobserved page if Catalog restarts during a continuation', () =>
+  verifyMultipartRebuild('restart'),
+);
+it.effect('rejects a final continuation from another Catalog basis before staging', () =>
+  verifyMultipartRebuild('foreign-basis'),
+);
+it.effect('rejects altered candidate text despite matching part digests before staging', () =>
+  verifyMultipartRebuild('altered-text'),
+);
+
 it.effect('covers a positive untitled Product but serves only the positive candidate', () =>
   Effect.gen(function* verify() {
     const { browse, offered, pages, ports, run } = yield* setup('untitled');
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* Ref.get(offered)).toEqual([otherProduct.resourceId, productRef.resourceId]);
-    expect(yield* Ref.get(pages)).toMatchObject([{ documentCount: 1 }]);
+    expect(yield* Ref.get(pages)).toMatchObject([
+      {
+        cursorAfter: {
+          indexedResourceIds: [productRef.resourceId],
+          observations: [{ ref: otherProduct }, { ref: productRef }],
+        },
+        documentCount: 1,
+      },
+    ]);
     expect(yield* browse()).toEqual([productRef.resourceId]);
   }),
 );
@@ -1894,6 +2036,71 @@ it.effect('does not promote an incomplete nonterminal base after the serving fen
 );
 it.effect('keeps a rejected stage with unchanged fences retryable', () => verifyRejectedStage('unchanged'));
 
+const verifySupersededRun = (lost: 'stage' | 'publication') =>
+  Effect.gen(function* verify() {
+    const { browse, catalogBasis, fault, inventory, lane, pages, ports, projectionStore, run, unit } =
+      yield* setup('positive');
+    const statuses = yield* Ref.make<readonly string[]>([]);
+    const observed: DiscoveryRebuildPorts = {
+      ...ports,
+      state: {
+        ...ports.state,
+        finishRun: (input) =>
+          Ref.update(statuses, (values) => [...values, input.status]).pipe(
+            Effect.andThen(ports.state.finishRun(input)),
+          ),
+      },
+    };
+    if (lost === 'stage') {
+      yield* Ref.set(fault, 'after');
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, observed))).toEqual(crash);
+      yield* Ref.set(fault, 'none');
+    } else {
+      const state = { ...observed.state, sealLane: () => Effect.fail(lostSealReply) };
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, { ...observed, state }))).toEqual(lostSealReply);
+      expect(Option.isSome(yield* ports.readPublication(run))).toBe(true);
+    }
+    const { invalidationRevision } = yield* projectionStore.invalidate({ ...unit, changeKey: 'late-edit' }, context);
+    expect(yield* resumeDiscoveryRun(run, observed)).toBe(abandoned);
+    expect(yield* Ref.get(statuses)).toEqual([abandoned]);
+    expect((yield* Ref.get(lane)).history).toEqual([]);
+    expect((yield* projectionStore.readGenerationForWorker(unit, context)).coveredInvalidationRevision).toBe('0');
+
+    yield* Ref.set(catalogBasis, basisB2);
+    yield* Ref.set(inventory, 'empty');
+    yield* Ref.set(pages, []);
+    expect(yield* resumeDiscoveryRun(newClaim(run), observed)).toBe(active);
+    expect(yield* browse()).toEqual([]);
+    expect((yield* Ref.get(pages))[0]?.cursorAfter.coverage).toMatchObject({
+      basis: basisB2,
+      interval: { _tag: root },
+    });
+    expect((yield* Ref.get(lane)).history).toMatchObject([
+      { seal: { catalogBasis: basisB2, coreInvalidationRevision: invalidationRevision } },
+    ]);
+  });
+
+it.effect('abandons an invalidated terminal stage without a catch-up adapter and rebuilds from ROOT', () =>
+  verifySupersededRun('stage'),
+);
+it.effect('abandons an invalidated publication pin instead of retrying the old seal forever', () =>
+  verifySupersededRun('publication'),
+);
+
+it.effect('rejects a superseded replay without rewriting an already activated claim', () =>
+  Effect.gen(function* verify() {
+    const { ports, projectionStore, run, unit } = yield* setup('positive');
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
+    yield* projectionStore.invalidate({ ...unit, changeKey: 'after-finish' }, context);
+    const replay: DiscoveryRebuildPorts = {
+      ...ports,
+      readClaimStatus: () => Effect.succeed(active),
+      state: { ...ports.state, finishRun: () => Effect.die('Rewrote a terminal claim') },
+    };
+    expect(isProjectionInvalid(yield* Effect.flip(resumeDiscoveryRun(run, replay)))).toBe(true);
+  }),
+);
+
 it.effect('admits only SQL bigint fences when resuming page receipts', () =>
   Effect.gen(function* verify() {
     const { commands, fault, pages, ports, publications, run } = yield* setup('positive');
@@ -1927,5 +2134,65 @@ it.effect('admits only SQL bigint fences when resuming page receipts', () =>
     expect(yield* Ref.get(commands)).toEqual(written);
     expect(yield* Ref.get(publications)).toBe(0);
     return yield* Effect.void;
+  }),
+);
+
+const companyA = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const companyB = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const companySlice = (counterpartyId: string) =>
+  Schema.decodeUnknownSync(
+    CounterpartyCoverageSliceSchema,
+    parse,
+  )({
+    channel: 'B2B',
+    counterpartyId,
+    languageTag: basis.locale,
+    marketId: 'market-eu',
+    storefrontAppId: storefrontId,
+  });
+
+/** The run builds through its own company's coverage; the Guest build is never reachable from a company lane. */
+const companyPorts = (
+  ports: DiscoveryRebuildPorts,
+  slice: DiscoveryCoverageSlice,
+  seen: { readonly asked: string[]; readonly offered: string[] },
+): DiscoveryRebuildPorts => {
+  const counterparty = (request: CounterpartyCoverageBuildRequest) =>
+    Effect.suspend(() => {
+      seen.asked.push(`company:${'slice' in request ? request.slice.counterpartyId : 'continued'}`);
+      if (request.step === pageTag) {
+        seen.offered.push(...request.productRefs.map(({ resourceId }) => resourceId));
+      }
+      return ports.owners.coverage(request);
+    });
+  const guest = () => Effect.sync(() => seen.asked.push('guest')).pipe(Effect.andThen(Effect.fail(crash)));
+  return { ...ports, owners: { ...ports.owners, coverage: audienceCoverage({ counterparty, guest }, slice) } };
+};
+
+it.effect('a company index holds exactly the Products Assortment sealed for that company, and no other audience', () =>
+  Effect.gen(function* verify() {
+    const asked: string[] = [];
+    const offered: string[] = [];
+    // Assortment seals the offered Product for company A.
+    const a = yield* setup('positive');
+    expect(
+      yield* resumeDiscoveryRun(
+        { ...a.run, slice: companySlice(companyA) },
+        companyPorts(a.ports, companySlice(companyA), { asked, offered }),
+      ),
+    ).toBe(active);
+    expect(yield* a.browse()).toEqual([productRef.resourceId]);
+    // Catalog offers company B the same Product, but B's sealed set excludes it: B's index stays without it.
+    const b = yield* setup('hidden');
+    expect(
+      yield* resumeDiscoveryRun(
+        { ...b.run, slice: companySlice(companyB) },
+        companyPorts(b.ports, companySlice(companyB), { asked, offered }),
+      ),
+    ).toBe(active);
+    expect(offered).toEqual([productRef.resourceId, productRef.resourceId]);
+    expect(yield* b.browse()).toEqual([]);
+    expect(asked).not.toContain('guest');
+    expect(asked).toEqual(expect.arrayContaining([`company:${companyA}`, `company:${companyB}`, 'company:continued']));
   }),
 );

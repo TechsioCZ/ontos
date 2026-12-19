@@ -95,7 +95,7 @@ const sourceDigest = 'b'.repeat(64);
 const candidate = {
   _tag: 'CANDIDATE',
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+  categories: { ancestors: [], direct: [] },
   docDigest: sourceDigest,
   lifecycle: 'ACTIVE',
   locale: basis.locale,
@@ -107,7 +107,7 @@ const candidate = {
   vector: {
     attributes: emptyFamily,
     brand: emptyFamily,
-    classification: { assignments: 0, hierarchy: 0 },
+    classification: emptyFamily,
     codes: emptyFamily,
     localized: { revision: 1, state: 'PRESENT' },
     measurementUnits: emptyFamily,
@@ -118,8 +118,18 @@ const candidate = {
   },
 };
 
+const candidateHead = {
+  _tag: 'CANDIDATE_PART',
+  docDigest: sourceDigest,
+  part: 0,
+  parts: 2,
+  productRef,
+  text: '{',
+};
+
 const reconcileFixture = Effect.fnUntraced(function* fixture(
   kind: 'clean' | 'coverage' | 'digest' | 'slice' | 'offline' | 'unverifiable',
+  row: typeof candidate | typeof candidateHead = candidate,
 ) {
   const pass = yield* Ref.make<ReconciliationPass>({
     enrolledExpiries: [],
@@ -153,19 +163,25 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
     validUntilMs: 20_000,
   };
   const ports: DiscoveryReconciliationPorts = {
+    maintainCompanies: Effect.void,
     owners: {
-      catalog: (request) =>
-        Predicate.isTagged(request, 'BY_REFS')
-          ? record('refs').pipe(Effect.map(() => catalogAnswer({ _tag: 'REFS', basis, rows: [candidate] })))
-          : Effect.sync(() =>
-              catalogAnswer({
-                _tag: 'PAGE',
-                basis,
-                interval: { _tag: 'ROOT' },
-                position: { _tag: 'SUFFIX_EXHAUSTED' },
-                rows: [],
-              }),
-            ),
+      catalog: (request) => {
+        if (Predicate.isTagged(request, 'BY_REFS')) {
+          return record('refs').pipe(Effect.map(() => catalogAnswer({ _tag: 'REFS', basis, rows: [row] })));
+        }
+        if (Predicate.isTagged(request, 'PARTS_FROM')) {
+          return Effect.die('Digest reconciliation must not fetch candidate text');
+        }
+        return Effect.sync(() =>
+          catalogAnswer({
+            _tag: 'PAGE',
+            basis,
+            interval: { _tag: 'ROOT' },
+            position: { _tag: 'SUFFIX_EXHAUSTED' },
+            rows: [],
+          }),
+        );
+      },
       coverage: () =>
         record('coverage').pipe(
           Effect.map(() => {
@@ -332,10 +348,27 @@ const checkDrift = Effect.fnUntraced(function* verify(kind: 'coverage' | 'unveri
   }
 });
 
+// `digest`: on an unchanged Catalog basis, a served document whose source digest differs from Catalog's is drift that
+// the periodic pass alone turns into a rebuild. A release that changes Catalog's document digest (such as the
+// per-Product classification digest) relies on exactly this to rebuild every lane once without a format change.
 it.effect('requests rebuild for independent coverage, slice and equal-stamp document drift without any events', () =>
   Effect.forEach(['coverage', 'unverifiable', 'slice', 'digest'] as const, checkDrift, {
     concurrency: 1,
     discard: true,
+  }),
+);
+
+it.effect('compares the first part digest without fetching the remaining candidate text', () =>
+  Effect.gen(function* verify() {
+    yield* TestClock.setTime(firstPass);
+    for (const kind of ['clean', 'digest'] as const) {
+      const { calls, ports } = yield* reconcileFixture(kind, candidateHead);
+      expect((yield* reconcileDiscoveryLanes({ deadlineMs, requests: [] }, ports)).pending).toBe(false);
+      const observed = yield* Ref.get(calls);
+      expect(observed.filter((call) => call === 'refs' || call === 'rebuild')).toEqual(
+        kind === 'clean' ? ['refs'] : ['refs', 'rebuild'],
+      );
+    }
   }),
 );
 
@@ -1473,20 +1506,24 @@ it.effect('confirms empty activation before one Core retirement batch in either 
             ),
         };
         const turn = retireDiscoveryLanes({ context, deadlineMs }, ports);
-        expect(yield* turn).toEqual({ pending: true });
+        const failed = {
+          lanes: [{ failure: 'UNAVAILABLE', laneId, outcome: 'FAILED', reason: failure.reason }],
+          pending: true,
+        };
+        expect(yield* turn).toEqual(failed);
         expect((yield* read()).activeGenerationKey).toBe(sealId);
         expect(yield* Ref.get(batches)).toBe(0);
         yield* Ref.set(wrongSlice, true);
-        expect(yield* turn).toEqual({ pending: true });
+        expect(yield* turn).toEqual({ lanes: [{ laneId, outcome: 'REFUSED' }], pending: true });
         expect(yield* Ref.get(confirmations)).toBe(0);
         expect(yield* Ref.get(batches)).toBe(0);
         yield* Ref.set(wrongSlice, false);
-        expect(yield* turn).toEqual({ pending: true });
+        expect(yield* turn).toEqual(failed);
         expect((yield* read()).activeGenerationKey).toBe(sealId);
         expect(yield* Ref.get(batches)).toBe(0);
-        expect(yield* turn).toEqual({ pending: true });
+        expect(yield* turn).toEqual({ lanes: [{ laneId, outcome: 'CONTINUES' }], pending: true });
         expect(yield* Ref.get(batches)).toBe(1);
-        expect(yield* turn).toEqual({ pending: false });
+        expect(yield* turn).toEqual({ lanes: [{ laneId, outcome: 'RECLAIMED' }], pending: false });
         expect(yield* Ref.get(batches)).toBe(2);
         expect(yield* Ref.get(attempts)).toBe(3);
         expect((yield* read()).activeRevision).toBe('2');
@@ -1531,7 +1568,10 @@ it.effect('refuses empty activation when protected retirement evidence is missin
               expect(reserved).toBe(intent);
             }).pipe(Effect.andThen(Ref.update(reservations, increment)), Effect.andThen(work)),
         };
-        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({ pending: true });
+        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({
+          lanes: [{ failure: 'CORE_REFUSED', laneId, outcome: 'FAILED', reason: expect.any(String) }],
+          pending: true,
+        });
         const after = yield* read();
         expect(yield* Ref.get(reservations)).toBe(1);
         expect(yield* Ref.get(protectedReads)).toBe(initialProtectedReads + 1);
@@ -1592,7 +1632,14 @@ it.effect('rejects wrong retirement jobs without displacing re-enrolled staging 
               ),
             ),
         };
-        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({ pending: true });
+        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({
+          lanes: [
+            mismatch === 'fence'
+              ? { failure: 'CORE_REFUSED', laneId, outcome: 'FAILED', reason: expect.any(String) }
+              : { laneId: mismatch === 'unit' ? sealId : laneId, outcome: 'REFUSED' },
+          ],
+          pending: true,
+        });
         expect(yield* read()).toEqual(before);
       }),
     { concurrency: 1, discard: true },
@@ -1624,7 +1671,10 @@ it.effect('reclaims superseded rows without replacing active or staging generati
       readLanes: () => Effect.succeed([{ laneId, sliceId: laneId, state: 'SUPERSEDED' }]),
       withRetirementIntent: unexpected,
     };
-    expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({ pending: false });
+    expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({
+      lanes: [{ laneId, outcome: 'RECLAIMED' }],
+      pending: false,
+    });
     expect(yield* Ref.get(deleted)).toBeGreaterThan(0);
     expect(yield* read()).toEqual(before);
   }),

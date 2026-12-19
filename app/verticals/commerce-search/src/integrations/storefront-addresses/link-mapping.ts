@@ -1,7 +1,11 @@
 import type { DiscoveryProductHit } from '@app/commerce-search-contracts/domain/discovery-result';
-import type { CommerceSearchCategoryHit } from '@app/commerce-search-contracts/domain/identity';
+import type {
+  CommerceSearchCategoryHit,
+  CommerceSearchContentHit,
+} from '@app/commerce-search-contracts/domain/identity';
 import type { StorefrontSearchLink } from '@app/commerce-search-contracts/domain/storefront-link';
 import { StorefrontSearchLinkSchema } from '@app/commerce-search-contracts/domain/storefront-link';
+import { ContentLanguageSchema } from '@app/content-contracts/language';
 import { ConsumerTargetSchema, encodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import type { ConsumerLookupResult, ConsumerTarget } from '@app/storefront-url-contracts/consumer';
 import { Match, Option, Schema } from 'effect';
@@ -9,12 +13,7 @@ import { Match, Option, Schema } from 'effect';
 const decodeTarget = Schema.decodeUnknownOption(ConsumerTargetSchema);
 const isStorefrontSearchLink = Schema.is(StorefrontSearchLinkSchema);
 
-/**
- * One ask of a page as the application's address contract takes it: its reference text and, for a Product, a hint. A
- * Product that a match tied to one Variant is asked twice: as the Product with the hint, and as the exact Variant.
- */
 export interface LinkTarget {
-  /** The Navigation Hint text, only for a Product whose match named one Variant or package; never an exact link. */
   readonly hint?: string;
   readonly reference: string;
   readonly target: ConsumerTarget;
@@ -36,40 +35,22 @@ export const NO_ROUTE: StorefrontSearchLink = unavailable('NO_ROUTE');
 export const checkedLink = (link: StorefrontSearchLink): StorefrontSearchLink =>
   isStorefrontSearchLink(link) ? link : TEMPORARILY_UNAVAILABLE;
 
-const hintText = (hint: NonNullable<DiscoveryProductHit['targetHint']>): string =>
-  hint.kind === 'variant'
-    ? `variant:${hint.variantRef.resourceId}`
-    : `package-option:${hint.packageDefinitionRef.resourceType}:${hint.packageDefinitionRef.resourceId}:${hint.variantRef.resourceId}`;
-
-/**
- * The Product as an address target of the application of one Tenant, or none when it belongs to another Tenant: an
- * application is never asked about a Product it does not own. A match's hint is carried as a hint and nothing more.
- */
 export const linkTargetOfProduct = (
   tenantId: string,
   productRef: DiscoveryProductHit['identity']['productRef'],
-  targetHint?: DiscoveryProductHit['targetHint'],
 ): Option.Option<LinkTarget> => {
   if (productRef.tenantId !== tenantId) {
     return Option.none();
   }
   return decodeTarget({ kind: 'PRODUCT', productId: productRef.resourceId }).pipe(
-    Option.map((target) => {
-      const reference = encodeTargetReference(target);
-      return targetHint === undefined ? { reference, target } : { hint: hintText(targetHint), reference, target };
-    }),
+    Option.map((target) => ({ reference: encodeTargetReference(target), target })),
   );
 };
 
-/**
- * The exact Variant of a Product as an address target of the application of one Tenant, or none when either belongs to
- * another Tenant. It is the exact deep link of that Variant, which is a different ask from the Product with a hint: the
- * application keeps the Variant or says why it cannot.
- */
 export const linkTargetOfVariant = (
   tenantId: string,
   productRef: DiscoveryProductHit['identity']['productRef'],
-  variantRef: Extract<NonNullable<DiscoveryProductHit['targetHint']>, { readonly kind: 'variant' }>['variantRef'],
+  variantRef: Extract<NonNullable<DiscoveryProductHit['exactTarget']>, { readonly kind: 'variant' }>['variantRef'],
 ): Option.Option<LinkTarget> => {
   if (productRef.tenantId !== tenantId || variantRef.tenantId !== tenantId) {
     return Option.none();
@@ -89,6 +70,33 @@ export const linkTargetOfCategory = (
   return decodeTarget({ categoryId: categoryRef.resourceId, kind: 'PRODUCT_CATEGORY' }).pipe(
     Option.map((target) => ({ reference: encodeTargetReference(target), target })),
   );
+};
+
+const isCanonicalLanguage = Schema.is(ContentLanguageSchema);
+
+export const linkTargetOfContent = (
+  tenantId: string,
+  language: string | undefined,
+  { identity }: CommerceSearchContentHit,
+): Option.Option<LinkTarget> => {
+  const { contentRef, pageUse, publicationScope } = identity;
+  if (
+    publicationScope !== 'TENANT' ||
+    'subject' in identity ||
+    contentRef.moduleId !== 'commerce.content' ||
+    contentRef.resourceType !== 'commerce.content.content' ||
+    contentRef.tenantId !== tenantId ||
+    identity.language !== language ||
+    !isCanonicalLanguage(language)
+  ) {
+    return Option.none();
+  }
+  return decodeTarget({
+    contentId: contentRef.resourceId,
+    kind: 'CONTENT',
+    scope: { kind: publicationScope },
+    useKey: pageUse,
+  }).pipe(Option.map((target) => ({ reference: encodeTargetReference(target), target })));
 };
 
 const isForTarget = (
@@ -123,23 +131,14 @@ const NO_ROUTE_REASONS: ReadonlySet<string> = new Set(['LANGUAGE_MISSING', 'NOT_
  * (a Product ask is answered by the page's canonical, an exact Variant ask by the deep link that keeps that Variant: one
  * never stands in for the other); a target the application has no address for is `NO_ROUTE`, one reason for every
  * cause; everything that is not a decision (an owner that could not answer, an undecided owner, a conflict, a capability
- * the owners do not offer yet, a rate limit, an address Search cannot carry) is temporarily unavailable. The hint outcome
- * is relayed only for a hint that was asked.
+ * the owners do not offer yet, a rate limit, an address Search cannot carry) is temporarily unavailable.
  */
 export const linkOfLookup = (asked: LinkTarget, answer: ConsumerLookupResult): StorefrontSearchLink => {
   if (answer.outcome === 'RESOLVED') {
     if (!isForTarget(asked.target, answer)) {
       return TEMPORARILY_UNAVAILABLE;
     }
-    const { navigationHint, url } = answer;
-    if (asked.hint === undefined || navigationHint === undefined) {
-      return checkedLink({ state: 'available', url });
-    }
-    return checkedLink({
-      navigationHint: navigationHint === 'APPLIED' ? 'applied' : 'not_applied',
-      state: 'available',
-      url,
-    });
+    return checkedLink({ state: 'available', url: answer.url });
   }
   return NO_ROUTE_REASONS.has(answer.reason) ? NO_ROUTE : TEMPORARILY_UNAVAILABLE;
 };

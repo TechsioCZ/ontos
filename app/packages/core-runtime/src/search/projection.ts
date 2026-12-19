@@ -19,6 +19,7 @@ import { LexicalScopeSchema, LexicalSlotSchema } from './lexical/contracts.ts';
 import type { LexicalScope } from './lexical/contracts.ts';
 import { encodeExactLexicalSurface, prepareExactLexicalSlots } from './lexical/exact.ts';
 import type { ExactLexicalSlots } from './lexical/exact.ts';
+import { normalizeLexicalText } from './lexical/text.ts';
 import {
   CORE_SEARCH_MAX_COVERED_CHANGE_KEYS,
   CoreSearchProjectionInvalid,
@@ -432,6 +433,8 @@ export interface CoreSearchGenerationState {
   readonly activeRevision: string;
   readonly coverageVerified: boolean;
   readonly coveredInvalidationRevision: string;
+  /** Worker-visible document layout of the current generation, not a source of values or grants. */
+  readonly facetDictionaryBinding?: string;
   readonly invalidationRevision: string;
   readonly latestProjectionVersion: string;
   readonly rebuildVersion: string;
@@ -481,6 +484,8 @@ export interface CoreSearchProjectionRegistration {
    * (`resolveCoreSearchStructuredProfile`).
    */
   readonly structured?: {
+    /** Pinned to a fresh generation, separate from the lexical profile. */
+    readonly facetDictionaryBinding?: string;
     /** Owner-issued lexical scope of the slice; `undefined` means not configured. */
     readonly lexicalScope: (unit: CoreSearchProjectionUnit) => LexicalScope | undefined;
     readonly profile: (unit: CoreSearchProjectionUnit) => CoreSearchStructuredProfile | undefined;
@@ -587,7 +592,6 @@ const projectionUnitKey = (
     ]),
   );
 const documentKey = ({ ref }: CoreSearchProjectionDocument): string => ref.resourceId;
-const normalize = (value: string): string => value.normalize('NFKC').toLocaleLowerCase('und');
 
 const hasUniqueKeys = (
   values: readonly {
@@ -657,6 +661,7 @@ type StructuredRegistration = Pick<CoreSearchProjectionRegistration, 'requiresTi
 
 /** The trusted profile of one projection unit and the fingerprint its generations are pinned to. */
 export interface CoreSearchStructuredBinding {
+  readonly facetDictionaryBinding?: string;
   /** Profile fingerprint stored on the scope row. */
   readonly fingerprint: string;
   /** Strictly decoded with LexicalScopeSchema. */
@@ -728,12 +733,17 @@ export const resolveCoreSearchStructuredProfile = (
   if (decodedScope.success.actualLanguage !== decodedProfile.success.language) {
     return Result.fail(invalid('Core Search structured lexical scope language differs from the profile language'));
   }
-  return Result.succeed({
+  const { facetDictionaryBinding } = declaration;
+  if (facetDictionaryBinding !== undefined && !Schema.is(CoreSearchDigestSchema)(facetDictionaryBinding)) {
+    return Result.fail(invalid('Invalid structured facet dictionary binding'));
+  }
+  const binding = {
     fingerprint: coreSearchStructuredProfileFingerprint(decodedProfile.success),
     lexicalScope: decodedScope.success,
     profile: decodedProfile.success,
     slicePin: coreSearchStableJson(decodedScope.success),
-  });
+  };
+  return Result.succeed(facetDictionaryBinding === undefined ? binding : { ...binding, facetDictionaryBinding });
 };
 
 /** Checks the tenant and any storefront or legal-entity restriction of the reader. */
@@ -826,6 +836,12 @@ export const validateCoreSearchStructuredDocument = (
     return Result.fail(
       invalid('Core Search structured document carries a row-visibility fact the structured read cannot enforce'),
     );
+  }
+  if (
+    binding.facetDictionaryBinding !== undefined &&
+    document.structured.facetDictionary?.binding !== binding.facetDictionaryBinding
+  ) {
+    return Result.fail(invalid('The document does not attest the registered facet dictionary binding'));
   }
   const violation = coreSearchStructuredDocumentViolation(document.structured, binding.profile);
   return violation === undefined ? Result.succeed(true) : Result.fail(invalid(violation));
@@ -1149,11 +1165,12 @@ const toHit = (document: CoreSearchProjectionDocument, titleVisible: boolean): C
 const substringMatcher =
   (needle: string) =>
   (values: readonly string[]): boolean =>
-    values.some((value) => normalize(value).includes(needle));
+    values.some((value) => normalizeLexicalText(value).includes(needle));
 
 const projectionTextMatcher = (query: CoreSearchQuery, slots?: ExactLexicalSlots) => {
   if (slots === undefined) {
-    return substringMatcher(normalize(query.query));
+    // Search folding: letter case and accents never decide a match (`Novak` finds `Novák`, `novák` finds `NOVAK`).
+    return substringMatcher(normalizeLexicalText(query.query));
   }
   return (values: readonly string[]): boolean => {
     const surfaces = values.map(encodeExactLexicalSurface);
@@ -1216,6 +1233,47 @@ export const decodeProjectionUnit = (input: UnparsedCoreSearchInput) =>
   Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema, { onExcessProperty: 'error' })(input).pipe(
     Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)),
   );
+
+const RebuildPageRequestSchema = Schema.Struct({
+  expectedActiveRevision: nonNegativeVersion,
+  expectedInvalidationRevision: nonNegativeVersion,
+  limit: Schema.Int.check(Schema.isBetween({ maximum: 200, minimum: 1 })),
+  offset: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 0 })),
+  unit: CoreSearchProjectionUnitSchema,
+});
+
+export const decodeRebuildPageRequest = (input: UnparsedCoreSearchInput) =>
+  Schema.decodeUnknownEffect(RebuildPageRequestSchema, { onExcessProperty: 'error' })(input).pipe(
+    Effect.mapError((cause) => invalid('Core Search rebuild page request is invalid', cause)),
+  );
+
+/** A moved pin or a successor in staging is not evidence that the serving generation lost documents. */
+export const rebuildPageDocumentCount = (
+  request: typeof RebuildPageRequestSchema.Type,
+  state: CoreSearchGenerationState,
+  coveredActivation: boolean,
+) => {
+  const { stage } = state;
+  if (
+    coveredActivation ||
+    state.activeRevision !== request.expectedActiveRevision ||
+    state.invalidationRevision !== request.expectedInvalidationRevision ||
+    !state.coverageVerified ||
+    state.coveredInvalidationRevision !== state.invalidationRevision ||
+    state.latestProjectionVersion !== state.rebuildVersion ||
+    stage?.status !== 'active' ||
+    stage.generationKey !== state.activeGenerationKey ||
+    stage.activeRevision !== state.activeRevision
+  ) {
+    return Effect.fail(
+      new CoreSearchProjectionUnavailable({
+        code: 'core_search_projection_unavailable',
+        reason: projectionUnavailableReason,
+      }),
+    );
+  }
+  return Effect.succeed(stage.documentCount);
+};
 
 const keyOf = (unit: CoreSearchProjectionUnit) =>
   projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection);
@@ -1877,6 +1935,40 @@ export const makeInMemoryCoreSearchProjectionStore = (
     yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
     return stateFor(projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection));
   });
+  const readRebuildPageForWorker: CoreSearchProjectionStoreService['readRebuildPageForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readRebuildPageForWorkerMemory',
+  )(function* readWorkerRebuildPage(input, context) {
+    const request = yield* decodeRebuildPageRequest(input);
+    const { limit, offset, unit } = request;
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    const key = keyOf(unit);
+    const documents = units.get(key);
+    const structured = activeStructuredFingerprints.has(key);
+    const count = yield* rebuildPageDocumentCount(
+      request,
+      stateFor(key),
+      activeGenerations.get(key)?.covered !== undefined,
+    );
+    if (!structured || documents?.size !== count) {
+      return 'drift' as const;
+    }
+    const rows: { resourceId: string; sourceRevision: string | null }[] = [];
+    let ordinal = 0;
+    for (const { document } of documents.values()) {
+      if (ordinal < offset) {
+        ordinal += 1;
+        continue;
+      }
+      if (document === undefined) {
+        return 'drift' as const;
+      }
+      rows.push({ resourceId: document.ref.resourceId, sourceRevision: document.sourceRevision ?? null });
+      if (rows.length === limit) {
+        return rows;
+      }
+    }
+    return rows;
+  });
   const invalidate: CoreSearchProjectionStoreService['invalidate'] = Effect.fn(
     'CoreSearchProjectionStore.invalidateMemory',
   )(function* invalidateMemoryProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
@@ -2326,6 +2418,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
       queryPage,
       readGeneration,
       readGenerationForWorker,
+      readRebuildPageForWorker,
       rebuildGeneration,
       replace,
     }),

@@ -5,6 +5,13 @@
   "description": "Commerce Customer Context-owned consumer views of the operations a channel consumer calls, and their clients.",
   "type": "module",
   "exports": {
+    "./assortment-retail-profile-current": "./src/apis/assortment-retail-profile-current.ts",
+    "./assortment-retail-profile-current/client": "./src/api/assortment-retail-profile-current-client.ts",
+    "./b2b-discovery-counterparties": "./src/apis/b2b-discovery-counterparties.ts",
+    "./b2b-discovery-counterparties/client": "./src/api/b2b-discovery-counterparties-client.ts",
+    "./b2b-discovery-basis": "./src/domain/b2b-discovery-basis.ts",
+    "./b2b-discovery-slice-basis": "./src/apis/b2b-discovery-slice-basis.ts",
+    "./b2b-discovery-slice-basis/client": "./src/api/b2b-discovery-slice-basis-client.ts",
     "./counterparty-access": "./src/counterparty-access.ts",
     "./counterparty-access-invitation-acceptance": "./src/counterparty-access-invitation-acceptance.ts",
     "./counterparty-access-invitations": "./src/counterparty-access-invitations.ts",
@@ -17,6 +24,10 @@
     "./guest-projection-basis": "./src/domain/guest-projection-basis.ts",
     "./guest-storefront-discovery-context": "./src/apis/guest-storefront-discovery-context.ts",
     "./guest-storefront-discovery-context/client": "./src/api/guest-storefront-discovery-context-client.ts",
+    "./issue-storefront-discovery-proof": "./src/apis/issue-storefront-discovery-proof.ts",
+    "./issue-storefront-discovery-proof/client": "./src/api/issue-storefront-discovery-proof-client.ts",
+    "./signed-in-storefront-discovery-context": "./src/apis/signed-in-storefront-discovery-context.ts",
+    "./signed-in-storefront-discovery-context/client": "./src/api/signed-in-storefront-discovery-context-client.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
     "./outbox/commerce-customer-context-market-bootstrap-policy-changed": "./src/outbox/commerce-customer-context-market-bootstrap-policy-changed.ts",
@@ -35,7 +46,8 @@
     "./retail-address-changes": "./src/retail-address-changes.ts",
     "./retail-customer/client": "./src/retail-customer-client.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
-    "./retail-profile": "./src/retail-profile.ts"
+    "./retail-profile": "./src/retail-profile.ts",
+    "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -56,9 +68,14 @@
   "ontosContractOwner": {
     "appId": "commerce-customer-context",
     "moduleApis": [
+      "assortment-retail-profile-current",
+      "b2b-discovery-counterparties",
+      "b2b-discovery-slice-basis",
       "guest-discovery-slice-basis",
       "guest-storefront-discovery-context",
-      "public-minimum-quantity"
+      "issue-storefront-discovery-proof",
+      "public-minimum-quantity",
+      "signed-in-storefront-discovery-context"
     ],
     "moduleId": "commerce.customer-context",
     "packageName": "@app/commerce-customer-context"

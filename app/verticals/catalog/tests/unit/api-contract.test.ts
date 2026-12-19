@@ -533,6 +533,9 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
   expect(catalogAuthorityBundles.CATALOG_READER).toEqual(
     expect.arrayContaining([
       'commerce.catalog.read.catalog-search-currentness',
+      'commerce.catalog.read.catalog-retail-search-pricing',
+      'commerce.catalog.read.catalog-search-pricing',
+      'commerce.catalog.read.catalog-search-selections',
       'commerce.catalog.read.catalog-search-source',
       'commerce.catalog.read.discovery-classifications',
       'commerce.catalog.read.govern-discovery-authority-recovery',
@@ -559,6 +562,30 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.catalog-search-currentness',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-retail-search-pricing']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-retail-search-pricing',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-pricing']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-pricing',
+    scope: 'tenant',
+    version: '1',
+  });
+  expect(catalogPublicOperationContracts['commerce.catalog.api.catalog-search-selections']).toEqual({
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-search-selections',
     scope: 'tenant',
     version: '1',
   });

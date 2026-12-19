@@ -3,6 +3,7 @@
 // @ontos-outbox-worker-owner commerce.search
 // @ontos-outbox-worker-producer commerce.search
 // @ontos-outbox-worker-topic commerce.search.projection-work-requested.v1
+// The only worker that builds lanes; observe-* workers only record a notice or wake it.
 import { CoreSearchProjectionUnavailable, defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { Effect } from 'effect';

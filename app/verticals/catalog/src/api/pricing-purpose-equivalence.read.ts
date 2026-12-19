@@ -3,12 +3,12 @@ import type { ReadLoadContext } from '@app/core-runtime';
 import { ReadHandlerNotFound, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { DateTime, Duration, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { SecureRandom } from 'effect/crypto';
 
 import type { CatalogQuantityHandoffReady } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
-import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
+import { CatalogQuantityBasisSchema, pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogSelectionBasisListSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
@@ -21,6 +21,7 @@ import {
   PricingPurposeEquivalenceRequestSchema,
   PricingPurposeEquivalenceResponseSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { isPlainPackageSelection, packagePricingLeaseEnd } from '../../shared/domain/catalog-quantity-handoff.ts';
 import { catalogQuantityHandoffForScope } from '../persistence/catalog-quantity-handoff.ts';
 
 const pricingPurposeEquivalenceEntrypoint = defineTenantModuleEntrypoint({
@@ -115,9 +116,6 @@ const assessmentFor = (target: PreparedTarget): CatalogPricingPurposeEquivalence
     ? { handoff: target.handoff, role: 'ANCHOR' }
     : { handoff: target.handoff, occurrenceId: target.occurrenceId, role: 'MEMBER' };
 
-/** The grid step of the lease Catalog states for a meaning with no scheduled end; a lease lasts 5 to 10 minutes. */
-const displayPriceLeaseMillis = Duration.toMillis(Duration.minutes(5));
-
 const boundaryFor = (handoff: CatalogQuantityHandoffReady): string | undefined =>
   handoff.evidence.validUntil ?? handoff.completeness.nextApplicabilityBoundary;
 
@@ -134,6 +132,7 @@ const ownerHandoffIsCoherent = (handoff: CatalogQuantityHandoffReady): boolean =
   const targetRef = handoff.selection.packageOption?.optionRef ?? handoff.selection.variantRef;
   return (
     handoff.evidence.purpose === 'PRICING' &&
+    (!isPlainPackageSelection(handoff.selection) || packagePricingLeaseEnd(handoff) !== undefined) &&
     sameSelection(handoff.selection, handoff.evidence.selection) &&
     handoff.completeness.ownerRevision === handoff.ownerRevision &&
     handoff.completeness.observedAt === handoff.evidence.assessedAt &&
@@ -146,6 +145,43 @@ const ownerHandoffIsCoherent = (handoff: CatalogQuantityHandoffReady): boolean =
     handoff.quantity.targetId === targetRef.resourceId &&
     handoff.quantity.unitRuleRevision === handoff.quantityBasis.unitRuleRevision
   );
+};
+
+const boundedPackageAssessment = (
+  handoff: CatalogQuantityHandoffReady,
+  request: PricingPurposeEquivalenceRequest,
+  observedAtCandidate: string | undefined,
+): CatalogQuantityHandoffReady | undefined => {
+  let assessed = handoff;
+  if (isPlainPackageSelection(handoff.selection)) {
+    for (const { handoff: supplied } of request.members) {
+      if (!sameSelection(supplied.selection, handoff.selection)) {
+        continue;
+      }
+      const end = supplied.evidence.validUntil;
+      if (
+        !ownerHandoffIsCoherent(supplied) ||
+        end === undefined ||
+        observedAtCandidate === undefined ||
+        supplied.evidence.assessedAt > request.effectiveAt ||
+        handoff.evidence.assessedAt < request.effectiveAt ||
+        end <= observedAtCandidate ||
+        end <= request.effectiveAt ||
+        handoff.evidence.validUntil === undefined ||
+        handoff.evidence.validUntil < end
+      ) {
+        return undefined;
+      }
+      if (assessed.evidence.validUntil !== undefined && end < assessed.evidence.validUntil) {
+        assessed = {
+          ...handoff,
+          completeness: { ...handoff.completeness, nextApplicabilityBoundary: end },
+          evidence: { ...handoff.evidence, validUntil: end },
+        };
+      }
+    }
+  }
+  return assessed;
 };
 
 const observedFailure = (
@@ -271,6 +307,10 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
       firstFailure.status === 'STALE' ? 'STALE' : 'UNVERIFIABLE',
     );
   }
+  const observedAtCandidate = prepared.handoffs
+    .flatMap((handoff) => (handoff.status === 'READY' ? [handoff.evidence.assessedAt] : []))
+    .toSorted()
+    .at(-1);
   const targets: PreparedTarget[] = [];
   for (const [index, handoff] of prepared.handoffs.entries()) {
     if (handoff.status !== 'READY') {
@@ -292,10 +332,20 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
       );
     }
     const candidate = candidates[index];
+    const assessed = boundedPackageAssessment(handoff, request, observedAtCandidate);
+    if (assessed === undefined) {
+      return observedFailure(
+        request,
+        'CATALOG_EQUIVALENCE_STALE',
+        'Catalog cannot revalidate the supplied Package Pricing lease',
+        targets.map(assessmentFor),
+        'STALE',
+      );
+    }
     if (candidate === undefined || candidate.role === 'ANCHOR') {
-      targets.push({ handoff, role: 'ANCHOR' });
+      targets.push({ handoff: assessed, role: 'ANCHOR' });
     } else {
-      targets.push({ handoff, occurrenceId: candidate.occurrenceId, role: 'MEMBER' });
+      targets.push({ handoff: assessed, occurrenceId: candidate.occurrenceId, role: 'MEMBER' });
     }
   }
   const assessments = targets.map(assessmentFor);
@@ -324,23 +374,10 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
       'STALE',
     );
   }
-  const observedAtCandidate = targets
-    .map(({ handoff }) => handoff.evidence.assessedAt)
-    .toSorted()
-    .at(-1);
   // A selection with no scheduled successor has no boundary of its own; Pricing is told a short lease, so that it never
   // holds a decision longer than Catalog stood behind the meaning (display price, ADR-0036). The lease ends on a fixed
   // grid, so that two reads of the same meaning state the same end and are not mistaken for a changed one.
-  const lease =
-    observedAtCandidate === undefined
-      ? undefined
-      : DateTime.formatIso(
-          DateTime.makeUnsafe(
-            (Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(observedAtCandidate)) / displayPriceLeaseMillis) +
-              2) *
-              displayPriceLeaseMillis,
-          ),
-        );
+  const lease = observedAtCandidate === undefined ? undefined : pricingLeaseEnd(observedAtCandidate);
   const boundaries = targets.map(({ handoff }) => boundaryFor(handoff) ?? lease);
   const validThroughCandidate = boundaries.every((boundary): boundary is string => boundary !== undefined)
     ? boundaries.toSorted().at(0)

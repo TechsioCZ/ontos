@@ -5,7 +5,10 @@ import type {
   PricingCommercialTotalSafeProjection,
 } from '@app/pricing-contracts/domain/commercial-total';
 import { PricingCommercialTotalReadySchema } from '@app/pricing-contracts/domain/commercial-total';
-import type { PricingMaterialEvidenceReady } from '@app/pricing-contracts/domain/material-evidence';
+import type {
+  PricingMaterialEvidenceAssemblyRequest,
+  PricingMaterialEvidenceReady,
+} from '@app/pricing-contracts/domain/material-evidence';
 import { PricingMaterialEvidenceAssemblyRequestSchema } from '@app/pricing-contracts/domain/material-evidence';
 import type { PricingEvaluationAttempt } from '@app/pricing-contracts/domain/material-change';
 import {
@@ -32,7 +35,10 @@ import type { PricingOwnerMaterialEvidenceFenceGateway } from '../integrations/m
 
 import { PricingExternalOwnerEvidenceValidation } from './external-owner-evidence-validation.service.ts';
 import type { PricingExternalOwnerEvidenceValidationService } from './external-owner-evidence-validation.service.ts';
-import { PricingMaterialEvidenceOwnerFinalFence } from './material-evidence-final-validation.service.ts';
+import {
+  PricingMaterialEvidenceOwnerFinalFence,
+  finalizePricingMaterialEvidenceForPublication,
+} from './material-evidence-final-validation.service.ts';
 import type { PricingMaterialEvidenceOwnerFencePort } from './material-evidence-final-validation.service.ts';
 import type {
   PricingOrdinaryCurrentEvaluationAttempt,
@@ -83,6 +89,12 @@ export interface CurrentPricingDecisionWholeAttempt {
 }
 
 export interface CurrentPricingDecisionTrustedScope {
+  /**
+   * The candidate identity of the evaluation when the caller has already proven it: the final Cart candidate a
+   * Quotation for an Order is bound to (Order, Cart and Pricing's own confirmation read that id). Absent, the
+   * identity is derived from the request's Purchase Context (`currentPricingDecisionCandidateRef`).
+   */
+  readonly candidateRef?: string | undefined;
   readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
   readonly sellingLegalEntityId: string;
   readonly tenantId: string;
@@ -145,6 +157,8 @@ export interface CurrentPricingDecisionEvaluationFactoryService {
     scope: OperationalScope,
     requirements?: PricingWholeEvaluationRequirements,
   ) => CurrentPricingDecisionEvaluationService;
+  /** Only a scoped factory can repeat the publication fence for a set of independent purchases. */
+  readonly makeScoped?: Effect.Success<typeof makeScopedCurrentPricingDecisionEvaluation> | undefined;
 }
 
 export class CurrentPricingDecisionEvaluationFactory extends Context.Service<
@@ -479,23 +493,6 @@ export const makeCurrentPricingDecisionEvaluationService = (
   });
 };
 
-export const makeCurrentPricingDecisionEvaluationFactory = (
-  publishResolved: PublishResolvedForScope,
-  publishWithScopedPricingGateway?: (
-    gateway: PricingOwnerMaterialEvidenceFenceGateway,
-    compositionRevision: string,
-    requirements?: PricingWholeEvaluationRequirements,
-  ) => PublishResolvedForScope,
-): CurrentPricingDecisionEvaluationFactoryService => ({
-  make: (source, scopedPricingGateway, compositionRevision, scope, requirements) => {
-    const publish =
-      scopedPricingGateway === undefined || publishWithScopedPricingGateway === undefined
-        ? publishResolved
-        : publishWithScopedPricingGateway(scopedPricingGateway, compositionRevision, requirements);
-    return makeCurrentPricingDecisionEvaluationService(source, (request) => publish(request, scope));
-  },
-});
-
 const publishResolvedWithOwners = (
   externalOwnerValidation: PricingExternalOwnerEvidenceValidationService,
   ownerFinalFence: PricingMaterialEvidenceOwnerFencePort,
@@ -524,61 +521,90 @@ const requirePromotionFenceOperation = (key: PricingWholeEvaluationRequirements[
     ),
   );
 
+/** Capture the owner's operation guards and local transaction gateway once for publication and replay. */
+const makeScopedCurrentPricingDecisionEvaluation = Effect.gen(function* scopedEvaluation() {
+  const externalOwnerValidation = yield* PricingExternalOwnerEvidenceValidation;
+  const catalog = yield* PricingCatalogMaterialEvidenceFenceGateway;
+  const customerContext = yield* PricingCustomerContextMaterialEvidenceFenceGateway;
+  const market = yield* PricingMarketMaterialEvidenceFenceGateway;
+  const promotion = yield* PricingPromotionMaterialEvidenceFenceGateway;
+  return (
+    source: CurrentPricingDecisionWholeEvaluationPort,
+    pricing: PricingOwnerMaterialEvidenceFenceGateway,
+    compositionRevision: string,
+    scope: OperationalScope,
+    requirements?: PricingWholeEvaluationRequirements,
+  ) => {
+    const ownerFinalFence = makePricingMaterialEvidenceOwnerFinalFenceFromGateways(
+      {
+        'commerce.catalog': catalog,
+        'commerce.customer-context': customerContext,
+        'commerce.market-catalog':
+          requirements === undefined
+            ? market
+            : {
+                confirmObservedGenerationsThrough: (input) =>
+                  requirePricingMarketFenceOperation(requirements.marketFinalFence).pipe(
+                    Effect.andThen(() => market.confirmObservedGenerationsThrough(input)),
+                  ),
+                verifyOpaqueProofsAgainstCurrentState: (input) =>
+                  requirePricingMarketFenceOperation(requirements.marketFinalFence).pipe(
+                    Effect.andThen(() => market.verifyOpaqueProofsAgainstCurrentState(input)),
+                  ),
+              },
+        'commerce.pricing': pricing,
+        'commerce.promotion':
+          requirements === undefined
+            ? promotion
+            : {
+                // Without selected material the gateway proves absence; an installed owner is asked again.
+                confirmObservedGenerationsThrough: (input) =>
+                  input.observations.length === 0
+                    ? promotion.confirmObservedGenerationsThrough(input)
+                    : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
+                        Effect.andThen(() => promotion.confirmObservedGenerationsThrough(input)),
+                      ),
+                verifyOpaqueProofsAgainstCurrentState: (input) =>
+                  input.sources.length === 0
+                    ? promotion.verifyOpaqueProofsAgainstCurrentState(input)
+                    : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
+                        Effect.andThen(() => promotion.verifyOpaqueProofsAgainstCurrentState(input)),
+                      ),
+              },
+      },
+      compositionRevision,
+    );
+    const publish = publishResolvedWithOwners(externalOwnerValidation, ownerFinalFence);
+    return {
+      confirmThrough: (request: PricingMaterialEvidenceAssemblyRequest) =>
+        finalizePricingMaterialEvidenceForPublication({ request, scope }).pipe(
+          Effect.provideService(PricingMaterialEvidenceOwnerFinalFence, ownerFinalFence),
+          Effect.map(({ finalFenceEvidence }) => finalFenceEvidence.observedAt),
+        ),
+      evaluation: makeCurrentPricingDecisionEvaluationService(source, (request) => publish(request, scope)),
+    };
+  };
+});
+
+export const makeCurrentPricingDecisionEvaluationFactory = (
+  publishResolved: PublishResolvedForScope,
+  makeScoped?: Effect.Success<typeof makeScopedCurrentPricingDecisionEvaluation>,
+): CurrentPricingDecisionEvaluationFactoryService => ({
+  make: (source, scopedPricingGateway, compositionRevision, scope, requirements) =>
+    scopedPricingGateway === undefined || makeScoped === undefined
+      ? makeCurrentPricingDecisionEvaluationService(source, (request) => publishResolved(request, scope))
+      : makeScoped(source, scopedPricingGateway, compositionRevision, scope, requirements).evaluation,
+  makeScoped,
+});
+
 export const currentPricingDecisionEvaluationFactoryLive = Layer.effect(
   CurrentPricingDecisionEvaluationFactory,
   Effect.gen(function* makeLiveFactory() {
     const externalOwnerValidation = yield* PricingExternalOwnerEvidenceValidation;
     const defaultOwnerFinalFence = yield* PricingMaterialEvidenceOwnerFinalFence;
-    const catalog = yield* PricingCatalogMaterialEvidenceFenceGateway;
-    const customerContext = yield* PricingCustomerContextMaterialEvidenceFenceGateway;
-    const market = yield* PricingMarketMaterialEvidenceFenceGateway;
-    const promotion = yield* PricingPromotionMaterialEvidenceFenceGateway;
-    // A governed transaction supplies its Pricing gateway after the owner-local ports are scoped.
     return makeCurrentPricingDecisionEvaluationFactory(
       publishResolvedWithOwners(externalOwnerValidation, defaultOwnerFinalFence),
-      (pricing, compositionRevision, requirements) =>
-        publishResolvedWithOwners(
-          externalOwnerValidation,
-          makePricingMaterialEvidenceOwnerFinalFenceFromGateways(
-            {
-              'commerce.catalog': catalog,
-              'commerce.customer-context': customerContext,
-              'commerce.market-catalog':
-                requirements === undefined
-                  ? market
-                  : {
-                      confirmObservedGenerationsThrough: (input) =>
-                        requirePricingMarketFenceOperation(requirements.marketFinalFence).pipe(
-                          Effect.andThen(() => market.confirmObservedGenerationsThrough(input)),
-                        ),
-                      verifyOpaqueProofsAgainstCurrentState: (input) =>
-                        requirePricingMarketFenceOperation(requirements.marketFinalFence).pipe(
-                          Effect.andThen(() => market.verifyOpaqueProofsAgainstCurrentState(input)),
-                        ),
-                    },
-              'commerce.pricing': pricing,
-              'commerce.promotion':
-                requirements === undefined
-                  ? promotion
-                  : {
-                      // Without selected material the gateway proves absence; an installed owner is asked again.
-                      confirmObservedGenerationsThrough: (input) =>
-                        input.observations.length === 0
-                          ? promotion.confirmObservedGenerationsThrough(input)
-                          : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
-                              Effect.andThen(() => promotion.confirmObservedGenerationsThrough(input)),
-                            ),
-                      verifyOpaqueProofsAgainstCurrentState: (input) =>
-                        input.sources.length === 0
-                          ? promotion.verifyOpaqueProofsAgainstCurrentState(input)
-                          : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
-                              Effect.andThen(() => promotion.verifyOpaqueProofsAgainstCurrentState(input)),
-                            ),
-                    },
-            },
-            compositionRevision,
-          ),
-        ),
+      yield* makeScopedCurrentPricingDecisionEvaluation,
     );
   }),
 );

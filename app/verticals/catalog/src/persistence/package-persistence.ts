@@ -1,6 +1,8 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import type { CreatePackageDefinitionPayload } from '../../shared/actions/create-package-definition.ts';
@@ -43,6 +45,22 @@ export const resolveEffectiveRevision = (
     }
   }
   return effective === undefined ? { _tag: 'invalid' } : { _tag: 'resolved', revision: effective };
+};
+
+/** A scheduled successor can be durable before its definition pointer advances. Quantity pins effective content. */
+export const effectiveQuantityContent = (
+  revisions: readonly { readonly effectiveAt: Date; readonly revision: number }[],
+  pointer: number,
+  at: Date,
+) => {
+  if (pointer < 1 || (revisions.length !== pointer && revisions.length !== pointer + 1)) {
+    return null;
+  }
+  return Match.value(resolveEffectiveRevision(revisions, at)).pipe(
+    Match.tag('resolved', ({ revision }) => (revisions.length <= revision + 1 ? revision : null)),
+    Match.tag('invalid', () => null),
+    Match.exhaustive,
+  );
 };
 
 /** The content revision of one Package Definition in effect now; none when its history establishes none. */
@@ -117,10 +135,16 @@ export interface PackagePersistence {
   readonly create: (
     input: CreatePackageInput,
   ) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable, SecureRandom.SecureRandom>;
-  readonly retire: (input: RetirePackageInput) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable>;
+  readonly retire: (
+    input: RetirePackageInput,
+  ) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable, CoreSearchStaffWriters>;
   readonly revise: (
     input: RevisePackageInput,
-  ) => Effect.Effect<PackageMutationOutcome, PackagePersistenceUnavailable, SecureRandom.SecureRandom>;
+  ) => Effect.Effect<
+    PackageMutationOutcome,
+    PackagePersistenceUnavailable,
+    SecureRandom.SecureRandom | CoreSearchStaffWriters
+  >;
 }
 
 const unavailable = (cause?: unknown): PackagePersistenceUnavailable => {
@@ -412,6 +436,13 @@ export const packagePersistenceForScope = (
       return { _tag: 'stale', actualRevision: row.currentRevision };
     }
     yield* append(updated, content, input, updated.currentRevision, input.payload);
+    // The Package Definition's staff search entry shows its current content from this same transaction.
+    yield* writeSellableStaffEntries(
+      transaction,
+      scope,
+      { packageDefinitionIds: [updated.packageDefinitionId] },
+      unavailable,
+    );
     return yield* result('revised', updated);
   });
   const retire: PackagePersistence['retire'] = Effect.fn('PackagePersistence.retire')(function* retire(input) {
@@ -502,6 +533,13 @@ export const packagePersistenceForScope = (
         variantId: row.variantId,
       })
       .pipe(Effect.mapError(unavailable));
+    // The Package Definition's staff search entry shows its retirement from this same transaction.
+    yield* writeSellableStaffEntries(
+      transaction,
+      scope,
+      { packageDefinitionIds: [updated.packageDefinitionId] },
+      unavailable,
+    );
     return yield* result('retired', updated);
   });
   return { create, retire, revise };

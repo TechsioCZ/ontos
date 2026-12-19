@@ -2,6 +2,7 @@ import type { CatalogSearchRefIdentity } from '@app/catalog-selection-contracts/
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import type { CoreSearchResourceRef } from '@app/core-runtime';
 import {
+  CODE_PREFIX,
   CURRENT_EXACT_CODE,
   EXACT_PUBLIC_TITLE,
   HISTORICAL_CODE,
@@ -10,7 +11,11 @@ import {
 } from '@app/core-runtime/search/retrieval/contracts';
 import type { RetrievalEvidence, RetrievalSourceBasis } from '@app/core-runtime/search/retrieval/contracts';
 import type { MergedRetrievalHit } from '@app/core-runtime/search/retrieval/merge';
-import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import {
+  coreSearchStableDigest,
+  coreSearchStableJson,
+  coreSearchStructuredExactTitle,
+} from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredHit,
   CoreSearchStructuredOccurrenceDecision,
@@ -131,6 +136,12 @@ const codeEvidence = (
   ) {
     return undefined;
   }
+  // A code the query starts is never an exact one, whatever its state.
+  if (hit.codePrefix === true) {
+    return code.kind === 'sku' || code.kind === 'gtin'
+      ? { attributedRef, basis, codeKind: code.kind, kind: CODE_PREFIX, locator: entity }
+      : undefined;
+  }
   if (code.kind === 'sku' && code.state === 'historical') {
     return { attributedRef, basis, kind: HISTORICAL_CODE, locator: entity };
   }
@@ -161,7 +172,7 @@ export const structuredMatchEvidence = (
     if (slot === undefined || id === undefined || !slot.roles.includes(match.role)) {
       return undefined;
     }
-    const exactTitle = hit.tier === 'exact_title' && basis.field === 'PRODUCT_TITLE';
+    const exactTitle = coreSearchStructuredExactTitle(hit) && basis.field === 'PRODUCT_TITLE';
     const mechanism = exactTitle ? EXACT_PUBLIC_TITLE : slot.mechanism;
     return { basis, kind: lexical, locator: entity, mechanism, slots: [id] };
   }
@@ -374,7 +385,7 @@ const publicTarget = (
     return Option.none();
   }
   const { value } = decoded;
-  if (evidence.kind === CURRENT_EXACT_CODE || evidence.kind === HISTORICAL_CODE) {
+  if (evidence.kind === CURRENT_EXACT_CODE || evidence.kind === HISTORICAL_CODE || evidence.kind === CODE_PREFIX) {
     const matching = hit.codeTargets.filter(
       (entry) => coreSearchStableJson(entry.evidence) === coreSearchStableJson(evidence),
     );
@@ -433,6 +444,7 @@ export const toPublicMatchEvidence = (hit: DiscoveryEvidenceHit, grants: readonl
     };
     const reason = Match.value(evidence).pipe(
       Match.discriminatorsExhaustive('kind')({
+        [CODE_PREFIX]: ({ codeKind }) => ({ ...entry, codeKind }),
         [CURRENT_EXACT_CODE]: ({ codeKind }) => ({ ...entry, codeKind }),
         [HISTORICAL_CODE]: () => ({ ...entry, codeKind: 'sku' }),
         lexical: () => (isPublicField(basis.field) ? { ...entry, field: basis.field } : entry),

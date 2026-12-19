@@ -55,21 +55,35 @@ export interface DiscoveryProfileInput {
   readonly options: SearchOptions;
 }
 
-/** Only field enablement, class and typo eligibility enter from options (R5). No query-time switches. */
+/**
+ * Only field enablement, class and typo eligibility enter from options (R5). No query-time switches. A Category group
+ * indexes each word of a connector-joined label token (`Mikiny/svetry`) as Catalog's own search did; a Category or Content
+ * group ranks a title that begins with the query first inside its tier, as its owner search did, while its title
+ * field is on. The Product profile (which indexes Category labels too) has neither option, so its fingerprint is
+ * unchanged.
+ */
 export const discoveryStructuredProfile = Effect.fn('CommerceSearch.discoveryStructuredProfile')(
   function* discoveryStructuredProfile({ analyzer, group, language, metrics, options }: DiscoveryProfileInput) {
     const fields = options.fields
       .filter(({ enabled, key }) => enabled && discoveryFieldAppliesToGroup(key, group))
       .toSorted(compareFields(group));
-    // Core rejects empty profiles, duplicate roles (including shortened UUID collisions) and excessive roles.
-    return yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })({
+    const titleOn = fields.some(({ key }) => key.kind === titleKinds[group]);
+    const base = {
       analyzer,
-      exactTitle: fields.some(({ key }) => key.kind === titleKinds[group]),
+      exactTitle: titleOn,
       formatVersion: 2,
       language,
       metrics,
-      roles: fields.map(({ key, typo, weightClass }) => ({ key: discoveryFieldRole(key), typo, weightClass })),
-    }).pipe(Effect.mapError((cause) => new EffectivePolicyInvalid({ cause, reason: 'INVALID_EFFECTIVE_OPTIONS' })));
+      roles: fields.map(({ key, typo, weightClass }) => {
+        const role = { key: discoveryFieldRole(key), typo, weightClass };
+        return group === CATEGORIES && key.kind === CATEGORY_TITLE ? { ...role, connectorWords: true } : role;
+      }),
+    };
+    // Core accepts an empty Product profile (every text field off, exact codes still match) and rejects
+    // duplicate roles (including shortened UUID collisions) and excessive roles.
+    return yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })(
+      group !== PRODUCTS && titleOn ? { ...base, leadingTitle: true } : base,
+    ).pipe(Effect.mapError((cause) => new EffectivePolicyInvalid({ cause, reason: 'INVALID_EFFECTIVE_OPTIONS' })));
   },
 );
 

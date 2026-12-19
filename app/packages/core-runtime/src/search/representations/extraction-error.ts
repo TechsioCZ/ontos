@@ -9,6 +9,10 @@ export const ExtractionFailureReasonSchema = Schema.Literals([
   'source_mismatch',
   'invalid_utf8',
   'malformed_csv',
+  'malformed_html',
+  'html_depth_limit',
+  'html_visibility_unknown',
+  'no_visible_html_text',
   'read_deadline',
 ]);
 export type ExtractionFailureReason = typeof ExtractionFailureReasonSchema.Type;
@@ -17,3 +21,6 @@ export class RepresentationExtractionFailure extends Schema.TaggedError<Represen
   'RepresentationExtractionFailure',
   { cause: Schema.optionalKey(Schema.Unknown), reason: ExtractionFailureReasonSchema },
 ) {}
+
+export const extractionFailure = (reason: Exclude<ExtractionFailureReason, 'malformed_csv'>, cause?: unknown) =>
+  Object.assign(new RepresentationExtractionFailure({ cause, reason }), { reason });

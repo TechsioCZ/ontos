@@ -1,5 +1,9 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import {
+  compareCoreSearchText,
+  coreSearchStableDigest,
+  coreSearchStableJson,
+} from '@app/core-runtime/search/structured/contracts';
 import { Context, Effect, Layer, Option, Ref } from 'effect';
 import type { LexiconRule, LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import type { MerchandisingRule } from '../../shared/configuration/merchandising.ts';
@@ -60,10 +64,15 @@ export interface EffectiveSearchConfiguration extends EffectivePolicy {
   readonly capabilitiesRevision: string;
   readonly generation: number;
   readonly lexicon: readonly LexiconRule[];
+  /** The stable digest of `lexicon`, which cursors bind; written once when the configuration is assembled. */
+  readonly lexiconRevision: string;
   readonly merchandising: ValidatedMerchandisingRuleSet;
 }
 
-const configurationBasis = ({ provenance, ...rest }: Omit<EffectiveSearchConfiguration, 'basis'>): string =>
+const configurationBasis = ({
+  provenance,
+  ...rest
+}: Omit<EffectiveSearchConfiguration, 'basis' | 'lexiconRevision'>): string =>
   coreSearchStableJson({
     ...rest,
     provenance: [...provenance.entries()].toSorted(([left], [right]) => compareCoreSearchText(left, right)),
@@ -134,12 +143,14 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       return yield* unavailable();
     }
     const key = cacheKey([tenantId, String(generation), storefrontAppId, languageTag, capabilitiesRevision]);
-    const cache = selector.kind === activeSelector.kind ? yield* EffectiveConfigurationCache : undefined;
-    if (cache !== undefined) {
-      const cached = (yield* Ref.get(cache)).get(key);
-      if (cached !== undefined) {
-        return cached;
-      }
+    const cache = yield* EffectiveConfigurationCache;
+    const cached = (yield* Ref.get(cache)).get(key);
+    // A revision selector names the generation's active revision exactly when it names the revision this entry was
+    // resolved for: the release recheck asks for the revision the serving lane was read under, and a revision's
+    // sections never change once written. Any other revision under the same head is resolved on its own and never
+    // stored, so reading a proposal cannot answer the active configuration.
+    if (cached !== undefined && (selector.kind === activeSelector.kind || cached.revisionId === selector.revisionId)) {
+      return cached;
     }
     const selectedRevision = Option.getOrUndefined(
       yield* selectRevision(selector, generation, repository, unavailable),
@@ -190,9 +201,18 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       { concurrency: 1 },
     ).pipe(Effect.catch(unavailable));
     const { policy, ...sectionsResolved } = resolved;
+    // This serving pipeline executes lexical queries only. A capability declaration cannot prove that
+    // this request ran the configured retrieval paths, even for an optional group or a preview.
+    if (policy.options.semanticEnabled) {
+      return yield* unavailable();
+    }
     const assembled = { ...policy, ...sectionsResolved, capabilitiesRevision, generation };
-    const configuration: EffectiveSearchConfiguration = { ...assembled, basis: configurationBasis(assembled) };
-    if (cache !== undefined) {
+    const configuration: EffectiveSearchConfiguration = {
+      ...assembled,
+      basis: configurationBasis(assembled),
+      lexiconRevision: coreSearchStableDigest(assembled.lexicon),
+    };
+    if (selector.kind === activeSelector.kind) {
       yield* Ref.update(cache, (current) => {
         const next = new Map([...current, [key, configuration]]);
         const oldest = next.keys().next();

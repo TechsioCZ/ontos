@@ -34,3 +34,26 @@ it('migrates a serialized owner assessment and reservation barrier instead of a 
   expect(migration).toContain("SET lifecycle = 'RELEASED', reservation_version = reservation_version + 1");
   expect(snapshot).toContain('market_retirement_reservations');
 });
+
+it('accepts installed Cart and Order evidence in a new reservation routine and keeps the absence proof', () => {
+  const migration = readFileSync(
+    new URL('../../drizzle/20261217120000_market-retirement-owner-affected-use/migration.sql', import.meta.url),
+    'utf-8',
+  );
+
+  expect(migration).toContain('CREATE OR REPLACE FUNCTION "commerce_customer_context"."reserve_market_retirement"');
+  expect(migration).not.toContain('jsonb_array_length(v_source_evidence) <> 4');
+  for (const moduleId of ['commerce.cart', 'commerce.order']) {
+    expect(migration).toContain(`'application-composition:${moduleId}:UNIMPLEMENTED'`);
+    expect(migration).toContain(`'application-composition:${moduleId}:INSTALLED'`);
+    expect(migration).toContain(`'${moduleId}.market-affected-use'`);
+  }
+  // Presence needs the owner's evidence and absence forbids it; the owner predicate is bound to the trusted scope.
+  expect(migration).toContain("(v_composition_state = 'INSTALLED') IS DISTINCT FROM (v_owner_evidence IS NOT NULL)");
+  expect(migration).toContain("'%s:%s:%s:%s', v_owner_source_id, p_tenant_id, p_legal_entity_id, v_market_resource_id");
+  expect(migration).toContain("CASE v_composition_state WHEN 'INSTALLED' THEN 'present' ELSE 'absent' END");
+  expect(migration).toContain('v_supplied_local_evidence IS DISTINCT FROM v_current_local_evidence');
+  expect(migration).toContain(
+    'GRANT EXECUTE ON FUNCTION "commerce_customer_context"."reserve_market_retirement"(uuid, uuid, jsonb) TO "ontos_runtime";',
+  );
+});

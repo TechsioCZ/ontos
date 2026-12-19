@@ -226,7 +226,7 @@ const openHarness = Effect.fn('CoreMediaUploadTest.harness')(function* openHarne
   const workloadBindings = makeDrizzleAccessWorkloadBindings({ executor: database.executor });
   const privacyDispatchLiveness = { read: () => Effect.succeed(false) };
   const enforcementPorts: AccessEnforcementPorts = {
-    candidates: { listCandidateIds: () => Effect.succeed([]) },
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
     check: { checkBulk: () => Effect.fail(accessDecisionUnavailable('no engine in this suite')) },
     decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
     intent: { authorityFor: () => unavailableAuthority },

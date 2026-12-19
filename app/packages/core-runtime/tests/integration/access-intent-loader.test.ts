@@ -52,6 +52,7 @@ import { accessMemberships, accessScopes, coreRelations } from '../../src/db/sch
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../src/db/types.ts';
 import { readAccessFieldPathStatements } from '../support/access-field-path-migrations.ts';
 import { makeTestDatabase, makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
+import { projectionTokenTableStatements } from '../support/projection-token-table.ts';
 
 /*
  * The tenant intent loader is the one reader of intent, so it has to be exact twice over: complete and
@@ -456,7 +457,11 @@ const makeIntentLoaderSchema = Effect.gen(function* intentLoaderSchema() {
     yield* admin.unsafe(statement);
   }
   const migration = yield* fileSystem.readFileString(migrationPath);
-  for (const statement of [...migration.split('--> statement-breakpoint'), ...(yield* readAccessFieldPathStatements)]) {
+  for (const statement of [
+    ...migration.split('--> statement-breakpoint'),
+    ...(yield* projectionTokenTableStatements),
+    ...(yield* readAccessFieldPathStatements),
+  ]) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

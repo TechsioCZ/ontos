@@ -15,6 +15,7 @@ import {
   OntosShellRuntimeContractSchema,
   OutboxRepositoryLive,
   OutboxRuntime,
+  PARTY_REGISTRY_WORKER_IDENTITY,
   TenantModuleStateServiceLive,
   getVerticalRuntimeOutboxWorkers,
   makeActionRuntimeLive,
@@ -159,9 +160,13 @@ import { executeCreateCounterpartyPurchasingProfileWithAuthorization } from '../
 import { CreateCounterpartyPurchasingProfileResultSchema } from '../../shared/actions/create-counterparty-purchasing-profile.ts';
 import { executeBootstrapCounterpartyAccessAdministratorWithAuthorization } from '../../src/api/bootstrap-counterparty-access-administrator-action-client.ts';
 import { executeGrantCounterpartyCommerceAccessWithAuthorization } from '../../src/api/grant-counterparty-commerce-access-action-client.ts';
+import { administerPaymentTermPolicyAction } from '../../src/actions/administer-payment-term-policy.action.ts';
 import { administerPurchaseCurrencyPolicyAction } from '../../src/actions/administer-purchase-currency-policy.action.ts';
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
-import { PurchaseCurrencyPolicyAdministrationPayloadSchema } from '../../shared/domain/customer-commerce-policy-administration.ts';
+import {
+  PaymentTermPolicyAdministrationPayloadSchema,
+  PurchaseCurrencyPolicyAdministrationPayloadSchema,
+} from '../../shared/domain/customer-commerce-policy-administration.ts';
 import {
   CreatePurchaseProposalRevisionResultSchema,
   DecidePurchaseApprovalRequestResultSchema,
@@ -447,6 +452,52 @@ export const createRegisteredPreproposalCart = Effect.fn('PreproposalNative.crea
 );
 
 /**
+ * A basis is completed only by its buyer and only with the Quotation Pricing issued for it: a forged issuance (an
+ * invocation that issued no Quotation for this basis), another human of the Tenant and the Pricing module acting for
+ * the buyer are each refused, and the basis stays PREPARED for the buyer's own completion.
+ */
+const refuseUnownedCompletions = Effect.fn('PreproposalNative.refuseUnownedCompletions')(
+  function* refuseUnownedCompletions<Failure, Requirements>(input: {
+    readonly completion: typeof CompletePurchaseProposalBasisPayloadSchema.Type;
+    readonly intent: string;
+    readonly preparationInvocationId: (typeof CompletePurchaseProposalBasisPayloadSchema.Type)['pricingIssuanceInvocationId'];
+    readonly transport: PreproposalNativeTransport<Failure, Requirements>;
+  }) {
+    const { completion, intent, transport } = input;
+    const attempt = (role: NativeRole, key: string, payload: typeof completion) =>
+      transport
+        .authorize(role, contextAudience, requester)
+        .pipe(
+          Effect.flatMap((credential) =>
+            Effect.exit(
+              executeCompletePurchaseProposalBasisWithAuthorization(
+                payload,
+                Redacted.value(credential.authorization),
+                `${intent}:${key}`,
+                { ...credential.options, idempotencyKey: `${intent}:${key}` },
+              ),
+            ),
+          ),
+        );
+    const forged = yield* attempt('buyer', 'forged-issuance-complete', {
+      ...completion,
+      pricingIssuanceInvocationId: input.preparationInvocationId,
+    });
+    yield* requireProtocol(Exit.isFailure(forged), 'forged-issuance-completion-refused');
+    const foreign = yield* attempt(secondHumanRole, 'foreign-buyer-complete', completion);
+    yield* requireProtocol(Exit.isFailure(foreign), 'foreign-buyer-completion-refused');
+    const pricing = yield* attempt(pricingModuleRole, 'pricing-module-complete', completion);
+    const [refusal, ...others] = refusalsOf(pricing);
+    yield* requireProtocol(
+      Exit.isFailure(pricing) &&
+        others.length === 0 &&
+        Schema.is(CompletePurchaseProposalBasisActionForbiddenProblemSchema)(refusal),
+      'pricing-module-completion-refused-as-forbidden',
+    );
+  },
+);
+
+/**
  * Right actor, wrong subject: Pricing is a declared caller of the basis read, but the only record it could act for is
  * the second human's own Cart invocation, never a request of the buyer. Pricing declares no Originator Actions, so
  * the Shell refuses to issue that context: the read is never sent and Core records no decision for it.
@@ -552,7 +603,8 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
     );
     yield* requireProtocol(prepared.status === 'PREPARED', 'registered-preparation');
     const selector = { sourceRef: prepared.proposal.proposalRevisionRef.resourceId, sourceRevision: '1' };
-    const service = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    // The buyer reads its own basis input and quotes it (ruling of 13 Dec 2026, "Order chain triggers").
+    const service = yield* transport.authorize('buyer', contextAudience);
     const pricingInput = yield* executePurchaseProposalBasisWithAuthorization(
       { ...selector, operation: 'PRICING_INPUT' },
       Redacted.value(service.authorization),
@@ -605,8 +657,14 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
       ...selector,
       pricingIssuanceInvocationId: invocation.actionInvocationId,
     });
-    // The Pricing issuer is the only module that completes a basis, and it acts for the basis buyer (DESIGN D6).
-    const completer = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    // The buyer completes its own basis; D6 as amended no longer admits the Pricing module (ruling of 13 Dec 2026).
+    yield* refuseUnownedCompletions({
+      completion,
+      intent,
+      preparationInvocationId: prepared.preparationInvocationId,
+      transport,
+    });
+    const completer = yield* transport.authorize('buyer', contextAudience);
     const ready = yield* requireExecutionResult(
       PurchaseProposalBasisSchema,
       executeCompletePurchaseProposalBasisWithAuthorization(
@@ -622,7 +680,7 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
         ready.pricingIssuerPrincipalId === transport.buyerPrincipalId,
       'registered-ready-provenance',
     );
-    const currentReader = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    const currentReader = yield* transport.authorize('buyer', contextAudience);
     const current = yield* executePurchaseProposalBasisWithAuthorization(
       { ...selector, operation: 'CURRENT' },
       Redacted.value(currentReader.authorization),
@@ -679,7 +737,7 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
         { ...creator.options, idempotencyKey: `${intent}:create-proposal` },
       ),
     );
-    const negativeCredential = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    const negativeCredential = yield* transport.authorize('buyer', contextAudience);
     const alteredIssuance = yield* Schema.decodeUnknownEffect(CompletePurchaseProposalBasisPayloadSchema)({
       ...completion,
       pricingIssuanceInvocationId: randomUUID(),
@@ -733,8 +791,8 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
         stage: 'wrong-actor-read-denied-by-actor-unbound',
       },
     );
-    // Wrong actor, declared carrier: completion declares only Pricing as an accessActor caller. The subject is the
-    // buyer of the relayed request; the module CCC is the actor, so Core must refuse it with deny.actor_unbound.
+    // Wrong actor: completion admits no module at all. The subject is the buyer of the relayed request; the module CCC
+    // is the actor, so Core must refuse it with deny.actor_forbidden.
     const cccActorOnCompletion = yield* transport.authorize(cccModuleRole, contextAudience, requester);
     const completionDecisionsBefore = yield* transport.core.delegatedDecisions(contextAudience);
     const refusedCompletion = yield* Effect.exit(
@@ -757,10 +815,10 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
       rowsSince(completionDecisionsBefore, yield* transport.core.delegatedDecisions(contextAudience)),
       {
         actorPrincipalId: transport.buyerPrincipalId,
-        code: 'deny.actor_unbound',
+        code: 'deny.actor_forbidden',
         delegatePrincipalId: transport.cccReaderPrincipalId,
         outcome: 'DENIED',
-        stage: 'wrong-actor-completion-denied-by-actor-unbound',
+        stage: 'wrong-actor-completion-denied-by-actor-forbidden',
       },
     );
     const nonBuyerSubjectRefusal = yield* refuseNonBuyerSubjectRead({ transport });
@@ -784,7 +842,7 @@ export const runRegisteredPreproposalBasisChain = Effect.fn('PreproposalNative.r
     if (rejectedInvocations.length !== 1 || rejectedInvocation === undefined) {
       return yield* new PreproposalNativeProtocolError({ stage: 'changed-issuance-registered-request-provenance' });
     }
-    const retainedCredential = yield* transport.authorize(pricingModuleRole, contextAudience, requester);
+    const retainedCredential = yield* transport.authorize('buyer', contextAudience);
     const retained = yield* executePurchaseProposalBasisWithAuthorization(
       { ...selector, operation: 'CURRENT' },
       Redacted.value(retainedCredential.authorization),
@@ -934,12 +992,151 @@ const ownerDefinitions = [
     serve: serveOwner,
   },
 ] as const;
+interface NativeOwnerDefinition {
+  readonly appId: string;
+  readonly describe: string;
+  readonly moduleId: string;
+  readonly owner: string;
+  readonly receiver: string;
+  readonly serve: string;
+}
+const taxAudience = 'tax' as const;
+const paymentTermsAudience = 'payment-term-catalog' as const;
+const orderAudience = 'commerce-order' as const;
+/** The owners an Order commitment adds to the approved purchase: Tax, Payment Term Catalog and Commerce Order. */
+const orderChainOwnerDefinitions: readonly NativeOwnerDefinition[] = [
+  {
+    appId: taxAudience,
+    describe: describeOwner,
+    moduleId: 'commerce.tax',
+    owner: 'verticals/tax',
+    receiver: finalizationReceiver,
+    serve: serveOwner,
+  },
+  {
+    appId: paymentTermsAudience,
+    describe: describeOwner,
+    moduleId: 'payment.term-catalog',
+    owner: 'verticals/payment-term-catalog',
+    receiver: finalizationReceiver,
+    serve: serveOwner,
+  },
+  {
+    appId: orderAudience,
+    describe: describeOwner,
+    moduleId: 'commerce.order',
+    owner: 'verticals/commerce-order',
+    receiver: finalizationReceiver,
+    serve: serveOwner,
+  },
+];
+/** Each owner's API base, under the name the deployment gives every caller of that owner (zerops.yaml). */
+const ownerBaseUrlVariables = new Map<string, readonly string[]>([
+  [cartAudience, ['ONTOS_COMMERCE_CART_API_BASE_URL']],
+  [catalogAudience, ['ONTOS_CATALOG_API_BASE_URL']],
+  [contextAudience, ['ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL']],
+  // Customer Context names the Order base `ONTOS_COMMERCE_ORDER_API_BASE_URL`, the Order worker its own one.
+  [orderAudience, ['ONTOS_COMMERCE_ORDER_API_BASE_URL', 'ONTOS_ORDER_API_BASE_URL']],
+  [paymentTermsAudience, ['ONTOS_PAYMENT_TERM_CATALOG_API_BASE_URL']],
+  [pricingAudience, ['ONTOS_PRICING_API_BASE_URL']],
+  [taxAudience, ['ONTOS_TAX_API_BASE_URL']],
+]);
+/** The Order steps and owner gateways whose first failure the Order process reports on its stderr. */
+const orderChainFailureSpans = [
+  'OrderCommitmentService.prepare',
+  'OrderCommitmentService.revalidate',
+  'OrderCommitmentService.commit',
+  'OrderCommitmentService.completePreparation',
+  'OrderCommitmentService.recordProofSet',
+  'OrderCommitment.loadPreparedForVerifier',
+  'PreparedOrderPricingBindingRead.verify',
+  'PreparedOrderApprovalBindingRead.verify',
+  'OrderFinalSources.verifyBeforeTax',
+  'OrderFinalSources.resolvePreparation',
+  'OrderFinalSources.pricingProof',
+  'OrderFinalizationPricingCart.loadCandidate',
+  'OrderFinalizationPricingCart.verifyQuotation',
+  'FinalizationTaxPaymentTerms.resolvePaymentTerms',
+  'FinalizationTaxPaymentTerms.finalizeTax',
+  'ApprovalOwnerGateway.loadProposal',
+  'ApprovalOwnerGateway.revalidate',
+  'ApprovalOwnerGateway.verifyProof',
+  'ApprovalOwnerGateway.consume',
+  'OrderFinalizationWorker.execute',
+  'OrderFinalizationWorker.load',
+  'OrderFinalizationWorker.complete',
+];
+/** The Actions the Order chain runs beyond the approved purchase; the buyer is their only human caller. */
+const orderChainActionKeys = [
+  'commerce.cart.finalize-cart-candidate',
+  'commerce.tax.declare-seller-vat-regime',
+  'commerce.tax.create-tax-rule',
+  'commerce.tax.finalize-order-tax',
+  'payment.term-catalog.create-payment-term',
+  'commerce.customer-context.administer-payment-term-policy',
+  'commerce.customer-context.change-customer-payment-terms',
+  'commerce.customer-context.revalidate-order-purchase-approval',
+  'commerce.customer-context.consume-order-purchase-approval',
+  'commerce.pricing.manage-commitment-confirmation',
+  'commerce.order.prepare-order-commitment',
+  'commerce.order.complete-order-preparation',
+  'commerce.order.revalidate-order-commitment',
+  'commerce.order.record-order-proof-set',
+  'commerce.order.commit-order',
+  'commerce.order.complete-order-approval-consumption',
+];
+/** `continued` of the Order chain's terms, or nothing for a purchase that stops at its approval. */
+const whenOrdered = <Terms, World>(terms: Terms | undefined, continued: (present: Terms) => World) =>
+  terms === undefined ? undefined : continued(terms);
+/** The owners and Actions of a native world: the purchase's, and the Order chain's when it continues to one. */
+const nativeWorldOf = (orderChain: NativeOrderChainOptions | undefined) =>
+  orderChain === undefined
+    ? { actionKeys: [], definitions: ownerDefinitions, failureSpan: 'service.resolveSubmission', ordered: false }
+    : {
+        actionKeys: orderChainActionKeys,
+        definitions: [...ownerDefinitions, ...orderChainOwnerDefinitions],
+        // The Order chain asks Customer Context for its approved Order's Pricing context; its refusal names itself.
+        failureSpan: 'OrderFinalizationPricingContext.resolveObservation',
+        ordered: true,
+      };
+/** Each owner's public base under the variable its callers read, for the owners the deployment names one for. */
+const ownerBaseUrlsOf = (owners: readonly { readonly appId: string; readonly origin: string }[]) =>
+  Object.fromEntries(
+    owners.flatMap((owner) =>
+      (ownerBaseUrlVariables.get(owner.appId) ?? []).map(
+        (variable) => [variable, `${owner.origin}/${owner.appId}-api`] as const,
+      ),
+    ),
+  );
+/** The proposal's Payment Term and totals: the buyer's commercial terms, or none established before an Order. */
+const proposalTermsOf = (
+  terms: Effect.Success<ReturnType<NativeOrderChainOptions['prepareTerms']>> | undefined,
+  unresolvedDefinitionRef: {
+    readonly moduleId: string;
+    readonly resourceId: string;
+    readonly resourceType: string;
+    readonly tenantId: string;
+  },
+  zero: { readonly amount: string; readonly currency: string },
+) =>
+  terms ?? {
+    paymentTerm: { code: 'UNRESOLVED', definitionRef: unresolvedDefinitionRef, definitionRevision: untrustedCommand },
+    totals: { discount: zero, fees: [], shipping: zero, subtotal: zero, tax: zero, total: zero },
+  };
 const MarkerSchema = Schema.Struct({
   appId: Schema.String.pipe(Schema.brand('PreproposalOwnerAppId'), Schema.decodeTo(Schema.String)),
   buildMarker: Schema.String,
 });
 const ReadySchema = Schema.Struct({ marker: MarkerSchema, port: Schema.Int, type: Schema.Literal('ready') });
 const safeFailure = (stage: string) => new PreproposalNativeProtocolError({ stage });
+/** A failure's own fields, for a diagnostic line of a step that is not this harness's. */
+const describeCause = (cause: unknown) => {
+  try {
+    return JSON.stringify(cause);
+  } catch {
+    return String(cause);
+  }
+};
 const io = <Value>(stage: string, operation: () => Promise<Value>) =>
   Effect.tryPromise({ catch: () => safeFailure(stage), try: operation });
 
@@ -1623,10 +1820,12 @@ const IdentityKeysSchema = Schema.Struct({
     legalEntity: Schema.Struct({ authContextRef: Schema.String, legalEntityId: LegalEntityIdSchema }),
     tenant: Schema.Struct({ authContextRef: Schema.String }),
   }),
+  cartFinalizer: moduleCredentialIdentity,
   catalog: moduleCredentialIdentity,
   cccReader: moduleCredentialIdentity,
   marketRelay: moduleCredentialIdentity,
   operation: Schema.Literal('SERVICE_KEYS_CREATED'),
+  orderWorker: moduleCredentialIdentity,
   pricingIssuer: moduleCredentialIdentity,
   protocol: Schema.Literal(identityProtocol),
   tenantId: TenantIdSchema,
@@ -1898,8 +2097,66 @@ export const createRegisteredPreproposalParty = Effect.fn('PreproposalNative.cre
 );
 
 /** Entire setup is scoped inside the explicitly selected integration case. */
+/**
+ * What an Order commitment adds to the approved purchase (`makeRegisteredPreproposalNativeFixture`): the Tax, Payment
+ * Term Catalog and Commerce Order owners, and the buyer's commercial terms. `prepareTerms` runs once the buyer administers
+ * its Counterparty and before the proposal exists: the proposal names the Payment Term it sets up and the totals, Tax
+ * included, the buyer accepts.
+ */
+export interface NativeOrderChainOptions {
+  /** The buyer Party's name, which OntOS Search finds the Order by. */
+  readonly buyerName: string;
+  readonly prepareTerms: (context: NativeOrderChainContext) => Effect.Effect<
+    {
+      readonly paymentTerm: (typeof PurchaseProposalRevisionSchema.Encoded)['paymentTerm'];
+      readonly totals: (typeof PurchaseProposalRevisionSchema.Encoded)['totals'];
+    },
+    unknown
+  >;
+}
+
+/** The buyer's own access to the owners of the Order chain, as the native world grants it. */
+export interface NativeOrderChainContext {
+  readonly allowSellerPaymentTerm: (
+    paymentTermRef: (typeof PurchaseProposalRevisionSchema.Encoded)['paymentTerm']['definitionRef'],
+  ) => Effect.Effect<void, unknown>;
+  readonly at: string;
+  readonly buyerPrincipalId: string;
+  readonly compositionRevision: string;
+  readonly counterpartyRef: {
+    readonly moduleId: string;
+    readonly resourceId: string;
+    readonly resourceType: string;
+    readonly tenantId: string;
+  };
+  /**
+   * The buyer's initial internal authority over its Counterparty's payment terms: a permission no customer may
+   * delegate, written as the internal operator grants it (as the purchase limit and approval hierarchy are).
+   */
+  readonly grantPaymentTermsAuthority: () => Effect.Effect<void, unknown>;
+  readonly intent: string;
+  readonly legalEntityId: string;
+  /** Each Cart entry's exact operator Price before Tax, in Cart order. */
+  readonly linePrices: readonly string[];
+  /** The owner's public API base, `…/<appId>-api`. */
+  readonly ownerBaseUrl: (appId: string) => string;
+  readonly profileRef: {
+    readonly moduleId: string;
+    readonly resourceId: string;
+    readonly resourceType: string;
+    readonly tenantId: string;
+  };
+  /** The buyer's own signed request to `audience`, in its Legal Entity or the Tenant only. */
+  readonly signBuyer: (audience: string, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly storefrontId: string;
+  readonly tenantId: string;
+}
+
 export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNative.fixture')(
-  function* makeRegisteredPreproposalNativeFixture() {
+  function* makeRegisteredPreproposalNativeFixture(options: { readonly orderChain?: NativeOrderChainOptions } = {}) {
+    const { orderChain } = options;
+    const world = nativeWorldOf(orderChain);
+    const definitions: readonly NativeOwnerDefinition[] = world.definitions;
     const configuration = yield* Config.all({
       admin: Config.Redacted('DATABASE_ADMIN_URL'),
       runtime: Config.Redacted('DATABASE_URL'),
@@ -1934,7 +2191,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       io('artifact-cleanup', async () => await rm(artifactRoot, { force: true, recursive: true })).pipe(Effect.orDie),
     );
     const owners = yield* Effect.all(
-      ownerDefinitions.map((definition) =>
+      definitions.map((definition) =>
         Effect.gen(function* prepareOwnerPlacement() {
           const artifact = yield* buildOwnerExecutable(definition.owner, definition.receiver, artifactRoot);
           // Generated build identity is metadata. Some historical --describe receivers install
@@ -2021,6 +2278,9 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
         ),
       ),
     );
+    const partyWorkerConnectionString = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(
+      ownerDatabaseEnvironment[PARTY_REGISTRY_WORKER_IDENTITY.urlKey],
+    );
     const baseEnvironment = {
       ...allocatedPermissionEnvironment,
       ...ownerDatabaseEnvironment,
@@ -2057,7 +2317,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       makeLiveOperationFixture({
         access: 'allowed',
         actionExecutor: 'manager-only',
-        actionKeys: [...nativeActionKeys, ...identitySetupActionKeys, ...partySetupActionKeys],
+        actionKeys: [...nativeActionKeys, ...identitySetupActionKeys, ...partySetupActionKeys, ...world.actionKeys],
         adminConnectionString: Redacted.make(owned.connections.admin.connectionString),
         allowedAudiences: owners.map((owner) => owner.appId),
         authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -2129,7 +2389,14 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       { appId: pricingAudience, identity: identities.pricingIssuer },
       { appId: marketAudience, identity: identities.marketRelay },
       { appId: catalogAudience, identity: identities.catalog },
-    ] as const;
+      // The Order chain's own callers: Cart finalizes for the buyer, and Order prepares, proves and commits.
+      ...[
+        { appId: cartAudience, identity: identities.cartFinalizer },
+        { appId: orderAudience, identity: identities.orderWorker },
+      ].filter(() => world.ordered),
+    ];
+    // An Order-chain owner calls its peers at the base the deployment names; the purchase owners route by composition.
+    const ownerBaseUrls = world.ordered ? ownerBaseUrlsOf(owners) : {};
     const gatewayModuleBindings = JSON.stringify(
       moduleCredentials.map(({ appId, identity }) => ({
         compositionRevision,
@@ -2141,19 +2408,21 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     const environment = {
       ...baseEnvironment,
       ...permissionEnvironment,
-      ONTOS_PREPROPOSAL_FAILURE_SPAN: 'service.resolveSubmission',
+      ONTOS_PREPROPOSAL_FAILURE_SPAN: world.failureSpan,
       // Run-local signing material for Pricing immutable owner proofs; never a deployed secret.
       ONTOS_PRICING_CONFIRMATION_KEY_LINEAGE_REF: 'preproposal-native-lineage',
       ONTOS_PRICING_CONFIRMATION_KEY_REF: 'preproposal-native-key',
       ONTOS_PRICING_CONFIRMATION_KEY_VERSION: '1',
       ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET: randomBytes(32).toString('hex'),
       ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.origin}/shell-super-app-api`,
+      ...ownerBaseUrls,
     };
     // Each module process receives only its own credential; the Shell receives the binding table.
     const environmentFor = (appId: string) => {
       const moduleEnvironment: typeof environment & {
         ONTOS_GATEWAY_MODULE_API_KEY?: string;
         ONTOS_GATEWAY_MODULE_BINDINGS?: string;
+        ONTOS_ORDER_CHAIN_FAILURE_SPANS?: string;
         ONTOS_PREPROPOSAL_PRICING_FAILURE_SPANS?: string;
       } = { ...environment };
       const credential = moduleCredentials.find((candidate) => candidate.appId === appId);
@@ -2163,12 +2432,19 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       if (appId === shellAudience) {
         moduleEnvironment.ONTOS_GATEWAY_MODULE_BINDINGS = gatewayModuleBindings;
       }
+      if (appId === orderAudience) {
+        // An Order 503 carries no cause either: every Order step and owner gateway reports its first failure.
+        moduleEnvironment.ONTOS_ORDER_CHAIN_FAILURE_SPANS = orderChainFailureSpans.join(',');
+      }
       if (appId === pricingAudience) {
         // A Quotation 503 carries no cause: Pricing reports which authority refused it, innermost first, and when.
         moduleEnvironment.ONTOS_PREPROPOSAL_PRICING_FAILURE_SPANS = [
           'makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway.verifyPurchaseSingleton',
           'ManageQuotationFreshCurrentAuthority.resolveFresh',
           'ManageQuotationAction.apply',
+          'PricingFinalization.verifyPermanentBinding',
+          'PricingFinalization.ownerCredential',
+          'PricingFinalization.readFinalCartCandidate',
         ].join(',');
       }
       return moduleEnvironment;
@@ -2437,10 +2713,11 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       tenantId: core.tenantId,
     };
     const principalRef = { principalId: core.manager.principalId, tenantId: core.tenantId };
+    const buyerName = orderChain === undefined ? `Native preproposal buyer ${randomUUID()}` : orderChain.buyerName;
     const partyPayload = yield* Schema.decodeUnknownEffect(CreatePartyPayloadSchema)({
       candidate: {
         evidenceRefs: [`${intent}:subject-attestation`],
-        firstName: `Native preproposal buyer ${randomUUID()}`,
+        firstName: buyerName,
         officialIdentifiers: [],
         partyType: 'PERSON',
         provenance: { method: 'DIRECT_INTERACTION', source: 'NATIVE_REGISTERED_OWNER_PROOF' },
@@ -2566,6 +2843,42 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
       );
+    // Finalization resolves the approved term as an explicit choice, independently of buyer entitlement.
+    const allowSellerPaymentTerm: NativeOrderChainContext['allowSellerPaymentTerm'] = (paymentTermRef) =>
+      Effect.gen(function* registerSellerPolicy() {
+        const values = [
+          { kind: 'APPLICABLE_PAYMENT_TERM_CONSTRAINT', paymentTermRef },
+          { enabled: true, kind: 'EXPLICIT_PAYMENT_TERM_CHOICE_POLICY' },
+        ];
+        for (const [expectedGeneration, value] of values.entries()) {
+          const idempotencyKey = `${intent}:payment-term-policy:${value.kind}`;
+          const payload = yield* Schema.decodeUnknownEffect(PaymentTermPolicyAdministrationPayloadSchema)({
+            _tag: 'CREATE_REVISION',
+            expectedGeneration,
+            revision: {
+              effectiveFrom: at,
+              effectiveTo: null,
+              field: 'PAYMENT_TERM',
+              idempotencyKey,
+              lifecycle: 'ACTIVE',
+              reason: 'Allow buyers to choose the seller’s 30-day term',
+              revisionId: randomUUID(),
+              scope: { kind: 'SELLER', sellingLegalEntityId: core.legalEntityId },
+              value,
+            },
+          });
+          const result = yield* Context.get(runtimeContext, ActionRuntime)
+            .runAction({
+              audience: contextAudience,
+              payload,
+              principal: authenticatedOperator,
+              registration: administerPaymentTermPolicyAction,
+              transport: { correlationId: idempotencyKey, idempotencyKey, targetModuleKey: contextModule },
+            })
+            .pipe(Effect.provideContext(runtimeContext));
+          yield* requireProtocol(result.changed, 'registered-payment-term-policy');
+        }
+      });
     const administerCurrencyPolicy = (
       label: string,
       expectedGeneration: number,
@@ -2636,7 +2949,10 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     // still pass through their registered Actions.
     const initializeInternalApprovalPermission = Effect.fn('PreproposalNative.internalApprovalPermission')(
       function* initializeInternalApprovalPermission(
-        permission: 'counterparty.approval_hierarchy.manage' | 'counterparty.purchase_limit.manage',
+        permission:
+          | 'counterparty.approval_hierarchy.manage'
+          | 'counterparty.purchase_limit.manage'
+          | 'counterparty.settings.payment_terms.manage',
       ) {
         const grants = yield* core
           .prepareOwner(
@@ -2946,6 +3262,8 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
             credentials,
             // Empty open-selection population: the exact token the Catalog reads back from the Cart owner.
             impactBasis: `cart:v1:${core.tenantId}:${initializedPopulation.generation}:${createHash('sha256').update('[]').digest('hex')}`,
+            // Commerce Order refuses a configured selection (Tax cannot represent one yet): an Order sells plain Products.
+            plain: world.ordered,
             protocol: catalogProducerProtocol,
             runKey: randomUUID(),
             tenantId: core.tenantId,
@@ -3152,9 +3470,42 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
         }),
       'actual-cart-entries-in-catalog-order',
     );
+    const ownerBaseUrl = (appId: string) => `${ownerFor(appId).origin}/${appId}-api`;
+    // The buyer's commercial terms of an Order commitment: the Payment Term it purchases on and its Tax.
+    const orderTerms =
+      orderChain === undefined
+        ? undefined
+        : yield* orderChain
+            .prepareTerms({
+              allowSellerPaymentTerm,
+              at,
+              buyerPrincipalId: core.manager.principalId,
+              compositionRevision,
+              counterpartyRef: counterparty.counterpartyRef,
+              grantPaymentTermsAuthority: () =>
+                initializeInternalApprovalPermission('counterparty.settings.payment_terms.manage').pipe(
+                  Effect.provide(NodeCrypto.layer),
+                ),
+              intent,
+              legalEntityId: core.legalEntityId,
+              linePrices: ['100', '250'],
+              ownerBaseUrl,
+              profileRef: profile.profileRef,
+              signBuyer: (audience, legalEntity) => signBuyer(audience, legalEntity, false),
+              storefrontId,
+              tenantId: core.tenantId,
+            })
+            .pipe(
+              // A refused setup step names itself and the owner's answer; nothing else of it leaves the child.
+              Effect.tapError((cause) =>
+                Effect.sync(() => process.stderr.write(`order-chain terms: ${describeCause(cause)}\n`)),
+              ),
+              Effect.mapError(() => safeFailure('order-chain-terms')),
+            );
     // All monetary fields below are untrusted proposal claims. Only the actual retained Pricing
     // quotation may establish purchaseValue; these claims are never assertions of money truth.
     const zero = { amount: '0', currency: 'CZK' };
+    const commercialTerms = proposalTermsOf(orderTerms, products[0].selection.productRef, zero);
     const proposalInput = {
       // The registered monetary policy requires approval for the actual Pricing total.
       approvalEvaluation: 'APPROVAL_REQUIRED',
@@ -3200,11 +3551,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
         unitPrice: zero,
       })),
       payment: 'NONE',
-      paymentTerm: {
-        code: 'UNRESOLVED',
-        definitionRef: products[0].selection.productRef,
-        definitionRevision: untrustedCommand,
-      },
+      paymentTerm: commercialTerms.paymentTerm,
       policyRefs: [],
       pricingRevision: untrustedCommand,
       proposalRevisionRef: {
@@ -3225,7 +3572,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       sourceCart: { cartRef: cart.created.cart.cartRef, revision: String(cart.observed.cart.revisionRef.revision) },
       state: 'CURRENT',
       taxRevision: untrustedCommand,
-      totals: { discount: zero, fees: [], shipping: zero, subtotal: zero, tax: zero, total: zero },
+      totals: commercialTerms.totals,
     };
     const decoded = yield* Schema.decodeUnknownEffect(PurchaseProposalRevisionSchema)(proposalInput);
     const proposal = { ...decoded, canonicalHash: computePurchaseProposalCanonicalHash(decoded) };
@@ -3398,6 +3745,41 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       cart,
       catalogSelections: products.map((product) => product.selection),
       intent,
+      /** The world the Order chain continues in; present only for a fixture made with `orderChain`. */
+      orderChain: whenOrdered(orderTerms, (terms) => ({
+        adminConnectionString: owned.connections.admin.connectionString,
+        buyerPartyId: party.partyRef.resourceId,
+        buyerPrincipalId: core.manager.principalId,
+        compositionRevision,
+        counterpartyRef: counterparty.counterpartyRef,
+        cycle: () => cycle().pipe(Effect.mapError(() => safeFailure('order-chain-cycle'))),
+        legalEntityId: core.legalEntityId,
+        ownerBaseUrl,
+        partyWorkerConnectionString: Redacted.make(partyWorkerConnectionString),
+        runtimeConnectionString: owned.connections.runtime.connectionString,
+        signBuyer: (audience: string, legalEntity: boolean) => signBuyer(audience, legalEntity, false),
+        snapshot,
+        /**
+         * Starts the deployed Commerce Order worker process: the Order module's own credential and every owner
+         * base, as `commerce-order-worker` runs.
+         */
+        startOrderWorker: () =>
+          Effect.gen(function* startOrderWorker() {
+            const artifact = yield* buildOwnerExecutable(
+              'verticals/commerce-order',
+              'order-worker-host.fixture.ts',
+              artifactRoot,
+            );
+            return yield* openNativeChild({
+              args: [artifact],
+              environment: { ...environmentFor(orderAudience), OUTBOX_WORKER_POLL_INTERVAL_MS: '250' },
+              stage: 'order-worker',
+            });
+          }),
+        storefrontId,
+        tenantId: core.tenantId,
+        terms,
+      })),
       proposal,
       recordProof: (proof: Effect.Success<ReturnType<typeof runRegisteredPreproposalBasisChain>>) =>
         io(

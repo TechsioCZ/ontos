@@ -140,6 +140,7 @@ const serviceWith = (
     readonly malformedRevision?: boolean;
     readonly malformedValueSnapshot?: boolean;
     readonly malformedValueSnapshotSetId?: string;
+    readonly measurement?: { readonly maximumValue: string | null; readonly minimumValue: string | null };
     readonly missingApplicabilityRevision?: boolean;
     readonly missingControlledRevision?: boolean;
     readonly missingControlledValue?: boolean;
@@ -204,26 +205,37 @@ const serviceWith = (
       return [{ lifecycleState: 'ACTIVE', productId, tenantId, variantId }];
     }
     if (table === attributeDefinitions || table === attributeDefinitionRevisions) {
+      const definition = {
+        allowsNone: 1,
+        allowsNotApplicable: 1,
+        allowsUnknown: 1,
+        applicableLevels: ['PRODUCT', 'VARIANT'],
+        canonicalUnit: null,
+        controlledValueKind: options.retiredControlledValue === true ? 'GENERAL' : null,
+        currentRevision: 2,
+        decimalPlaces: null,
+        maximumValue: null,
+        meaning: 'Product material',
+        measuredQuantity: null,
+        minimumValue: null,
+        multiplicity: 'SINGLE',
+        name:
+          table === attributeDefinitionRevisions && options.malformedDefinitionRevision === true
+            ? 'Other meaning'
+            : 'Material',
+        valueKind: options.retiredControlledValue === true ? 'CONTROLLED' : 'TEXT',
+      };
+      if (options.measurement === undefined) {
+        return [definition];
+      }
       return [
         {
-          allowsNone: 1,
-          allowsNotApplicable: 1,
-          allowsUnknown: 1,
-          applicableLevels: ['PRODUCT', 'VARIANT'],
-          canonicalUnit: null,
-          controlledValueKind: options.retiredControlledValue === true ? 'GENERAL' : null,
-          currentRevision: 2,
-          decimalPlaces: null,
-          maximumValue: null,
-          meaning: 'Product material',
-          measuredQuantity: null,
-          minimumValue: null,
-          multiplicity: 'SINGLE',
-          name:
-            table === attributeDefinitionRevisions && options.malformedDefinitionRevision === true
-              ? 'Other meaning'
-              : 'Material',
-          valueKind: options.retiredControlledValue === true ? 'CONTROLLED' : 'TEXT',
+          ...definition,
+          ...options.measurement,
+          canonicalUnit: 'ml',
+          decimalPlaces: 0,
+          measuredQuantity: 'volume',
+          valueKind: 'MEASUREMENT',
         },
       ];
     }
@@ -356,6 +368,21 @@ const serviceWith = (
 };
 
 describe('private effective attribute value reads', () => {
+  it.effect('attests measurement axes with either or both bounds absent but rejects reversed bounds', () =>
+    Effect.gen(function* measurementBounds() {
+      for (const [minimumValue, maximumValue, complete] of [
+        [null, null, true],
+        ['0', null, true],
+        [null, '350', true],
+        ['0', '350', true],
+        ['350', '0', false],
+      ] as const) {
+        const reads = yield* serviceWith([], {}, { measurement: { maximumValue, minimumValue } }).service;
+        expect((yield* reads.readDefinitionCurrent(input.attributeDefinitionRef)).complete).toBe(complete);
+      }
+    }),
+  );
+
   it.effect('attests the exact Current definition and all current Product value sets', () =>
     Effect.gen(function* ownerValidity() {
       const reads = yield* serviceWith([productSet], { [productSetId]: 'steel' }).service;

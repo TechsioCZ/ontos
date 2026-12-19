@@ -85,7 +85,9 @@ const servedModule = Effect.fnUntraced(function* servedModule(
   const document = yield* Schema.encodeEffect(ContractDocumentSchema)(contract);
   const origin = `https://${contract.deployment.appId}.native-tests.example`;
   return {
-    allowedContributions: [],
+    allowedContributions: Object.values(contract.manifest.publicSurface.shellContributions).flatMap((items) =>
+      items.map(({ contributionKey }) => contributionKey),
+    ),
     backend: { baseUrl: `${origin}/`, transport: 'node-http' },
     contract: { sha256: digest(document), url: `${origin}/.well-known/ontos-module-manifest.json` },
     contractDocument: document,

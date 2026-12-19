@@ -9,6 +9,7 @@ import {
   ASSORTMENT_REQUEST_IDENTITY,
   PARTY_REGISTRY_REQUEST_IDENTITY,
   PARTY_REGISTRY_WORKER_IDENTITY,
+  ASSORTMENT_WORKER_IDENTITY,
   SHARED_RUNTIME_IDENTITY,
   SHELL_GATEWAY_ISSUER_IDENTITY,
 } from './database-identity-manifest.ts';
@@ -66,6 +67,7 @@ export class DatabaseConfig extends Context.Service<DatabaseConfig, DatabaseConf
 
 export interface DatabaseEnvironment {
   readonly ASSORTMENT_DATABASE_URL?: string;
+  readonly ASSORTMENT_WORKER_DATABASE_URL?: string;
   readonly DATABASE_ADMIN_URL?: string;
   readonly DATABASE_URL?: string;
   readonly PARTY_REGISTRY_DATABASE_URL?: string;
@@ -225,6 +227,7 @@ const parseDatabaseIdentityConnectionsWith = Effect.fn('Config.readDatabaseIdent
     const read = (identity: DatabaseIdentity) => readIdentityConnection(provider, admin, identity);
     const runtime: Readonly<Record<DatabaseIdentityId, DatabaseConfigValue>> = Object.freeze({
       assortment_request: yield* read(ASSORTMENT_REQUEST_IDENTITY),
+      assortment_worker: yield* read(ASSORTMENT_WORKER_IDENTITY),
       party_registry_request: yield* read(PARTY_REGISTRY_REQUEST_IDENTITY),
       party_registry_worker: yield* read(PARTY_REGISTRY_WORKER_IDENTITY),
       shared_runtime: yield* read(SHARED_RUNTIME_IDENTITY),

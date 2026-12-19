@@ -48,12 +48,17 @@ interface PackageContentStep {
   readonly unitId: string;
 }
 
+export interface PackagePricingSchedule {
+  readonly nextBoundary?: DateTime.Utc;
+}
+
 /** Product facts only. This never represents purchase-line quantity or an acceptance guarantee. */
 type CatalogSelectionPackageUnitBasis =
   | {
       readonly configuration?: CurrentConfigurationAssessment;
       readonly contentPath: readonly PackageContentStep[];
       readonly optionRevision?: number;
+      readonly pricingSchedule?: PackagePricingSchedule;
       readonly productRevision: number;
       readonly setCompositionRevision?: number;
       readonly status: 'CURRENT';
@@ -76,6 +81,7 @@ interface PackageWalkState {
   readonly optionRevision?: number | undefined;
   readonly path: readonly PackageContentStep[];
   readonly previousContent?: Content;
+  readonly pricingSchedule: PackagePricingSchedule | undefined;
   readonly visited: ReadonlySet<string>;
 }
 
@@ -124,12 +130,40 @@ const completeContentHistory = (definition: Definition, revisions: readonly Cont
 };
 const contentAtRevision = (revisions: readonly Content[], revision: number): Content | undefined =>
   revisions.find((row) => row.revision === revision);
-const effectiveContentRevision = (revisions: readonly Content[], at: Date): number | null =>
-  Match.value(resolveEffectiveRevision(revisions, at)).pipe(
+const effectiveContentRevision = (revisions: readonly Content[], at: Date): number | null => {
+  if (revisions.some((row) => Option.isNone(DateTime.make(row.effectiveAt)))) {
+    return null;
+  }
+  return Match.value(resolveEffectiveRevision(revisions, at)).pipe(
     Match.tag('invalid', () => null),
     Match.tag('resolved', ({ revision }) => revision),
     Match.exhaustive,
   );
+};
+// A pinned lower revision need not be the effective head. Only future changes bound pricing.
+const extendSchedule = (
+  schedule: PackagePricingSchedule | undefined,
+  revisions: readonly Content[],
+  effective: number | null,
+  definition: Definition,
+): PackagePricingSchedule | undefined => {
+  if (
+    schedule === undefined ||
+    effective === null ||
+    revisions.length > effective + 1 ||
+    revisions.some((row) => row.productId !== definition.productId || row.variantId !== definition.variantId)
+  ) {
+    return undefined;
+  }
+  const successor = contentAtRevision(revisions, effective + 1);
+  if (successor === undefined) {
+    return schedule;
+  }
+  const nextBoundary = DateTime.makeUnsafe(successor.effectiveAt);
+  return schedule.nextBoundary === undefined || DateTime.isLessThan(nextBoundary, schedule.nextBoundary)
+    ? { nextBoundary }
+    : schedule;
+};
 const RoundingSchema = Schema.Literals(['UP', 'DOWN', 'HALF_UP']);
 const activeAt = (at: Date, now: Date): boolean =>
   Option.isSome(DateTime.make(at)) &&
@@ -229,7 +263,7 @@ const readPackage = (
   now: Date,
 ) =>
   Effect.suspend(() => {
-    let state: PackageWalkState = { next: first, path: [], visited: new Set<string>() };
+    let state: PackageWalkState = { next: first, path: [], pricingSchedule: {}, visited: new Set<string>() };
     return Effect.whileLoop({
       body: () =>
         Effect.gen(function* walkPackage() {
@@ -275,8 +309,8 @@ const readPackage = (
             return { ...state, failure: fail('INVALID', 'Higher Package Content disagrees with its lower revision') };
           }
           let { optionRevision } = state;
+          const effectiveRevision = effectiveContentRevision(revisions, now);
           if (state.path.length === 0) {
-            const effectiveRevision = effectiveContentRevision(revisions, now);
             if (effectiveRevision === null) {
               return { ...state, failure: fail('INVALID', 'Package Content has no unambiguous effective revision') };
             }
@@ -326,6 +360,7 @@ const readPackage = (
             optionRevision,
             path: [...state.path, step],
             previousContent: content,
+            pricingSchedule: extendSchedule(state.pricingSchedule, revisions, effectiveRevision, definition),
             visited: new Set([...state.visited, next.id]),
           };
         }),
@@ -790,13 +825,16 @@ export const catalogSelectionPackageUnitBasisForScope = (
     if ('assessment' in configuration) {
       Object.assign(basis, { configuration: configuration.assessment });
     }
-    if (basis.status === 'CURRENT') {
-      if (packageBasis?.optionRevision !== undefined) {
+    if (packageBasis !== undefined) {
+      if (packageBasis.pricingSchedule !== undefined) {
+        Object.assign(basis, { pricingSchedule: packageBasis.pricingSchedule });
+      }
+      if (packageBasis.optionRevision !== undefined) {
         Object.assign(basis, { optionRevision: packageBasis.optionRevision });
       }
-      if (setBasis.status === 'CURRENT') {
-        Object.assign(basis, { setCompositionRevision: setBasis.revision });
-      }
+    }
+    if (setBasis.status === 'CURRENT') {
+      Object.assign(basis, { setCompositionRevision: setBasis.revision });
     }
     return basis;
   }, Effect.mapError(unavailable)),

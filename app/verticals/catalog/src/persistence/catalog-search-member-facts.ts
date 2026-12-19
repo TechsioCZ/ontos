@@ -36,6 +36,7 @@ import {
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../database/schema.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import {
   allowedValueKeyHash,
   effectiveItemToAttributeValue,
@@ -65,7 +66,7 @@ const packageType = 'commerce.catalog.package-definition';
 const attributeDefinitionType = 'commerce.catalog.attribute-definition';
 const productUnitType = 'commerce.catalog.product-unit';
 
-interface MemberPage {
+export interface CatalogSearchMemberPage {
   readonly asOf: DateTime.Utc;
   readonly locale: string;
   readonly productIds: readonly string[];
@@ -73,7 +74,7 @@ interface MemberPage {
 }
 
 /** A fixed number of bounded statements for one already-admitted owner page. */
-export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenantId }: MemberPage) => {
+export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenantId }: CatalogSearchMemberPage) => {
   const at = sql`${DateTime.formatIso(asOf)}::timestamptz`;
   const snapshotValues = sql`snapshot.value_snapshot -> 'values'`;
   const snapshotAmount = sql`(${snapshotValues}) -> i.ordinal -> 'amount'`;
@@ -232,7 +233,7 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
         (snapshot.change_kind = r.current_state and case when i.value_kind = ${measurement}
           then jsonb_typeof(${snapshotAmount}) = 'number' and (${snapshotAmount}) = to_jsonb(i.numeric_value)
           else true end) is true as complete,
-        i.ordinal, i.value_kind as "valueKind", i.text_value as "textValue", i.numeric_value as "numericValue",
+        i.ordinal, i.value_kind as "valueKind", i.text_value as "textValue", i.numeric_value::text as "numericValue",
         i.unit, i.controlled_attribute_value_id as "controlledAttributeValueId", i.special_state as "specialState",
         cvh.revision as "controlledRevision"
       from ${attributeValueSets} r
@@ -269,6 +270,15 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
       where ${page} and r.lifecycle_state = ${active} and p.lifecycle_state = ${active}`,
   };
 };
+
+/**
+ * The one page statement of the member facts: every family query of
+ * {@link catalogSearchMemberStatements} runs inside it unchanged, and each family's rows travel
+ * whole under the family name they were read by. A page therefore reads its member facts in one
+ * round trip instead of seven, and every family is still read exactly as its own statement read it.
+ */
+export const catalogSearchMemberPageStatement = (page: CatalogSearchMemberPage) =>
+  catalogSearchFamilyStatement(catalogSearchMemberStatements(page));
 
 interface ProductKey {
   readonly productId: string;
@@ -605,7 +615,7 @@ const memberFacts = (
   sets: ReadonlyMap<string, readonly ValueRow[]>,
   localeRows: readonly LocalizedRow[],
   packages: readonly PackageRow[],
-  page: MemberPage,
+  page: CatalogSearchMemberPage,
 ) => {
   if (!member.complete || member.axisRevision !== basis.revision || !validRevision(member.revision)) {
     return null;
@@ -652,7 +662,7 @@ const memberFacts = (
 };
 
 /** Private Catalog facts only. No raw fact is authority to publish a field or target. */
-export const assembleCatalogSearchMembers = (page: MemberPage, rows: CatalogSearchMemberRows) => {
+export const assembleCatalogSearchMembers = (page: CatalogSearchMemberPage, rows: CatalogSearchMemberRows) => {
   const scope = new Set(page.productIds);
   const families = [
     rows.allowances,

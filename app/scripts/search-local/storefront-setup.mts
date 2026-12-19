@@ -75,8 +75,15 @@ const TENANT_KEY_STEP = 'owner api key for the tenant context';
 const SHELL = 'shell-super-app';
 const CONFIGURATION_STEP = 'storefront search configuration';
 const isFailed = Schema.is(FailedOutcomeSchema);
-/** Validation problems that clear on their own: the storefront's first slice and its profile lanes are still building. */
-const BUILDING_PROBLEMS: ReadonlySet<string> = new Set(['NO_ACTIVE_SLICE', 'PROFILE_GENERATION_REQUIRED']);
+/**
+ * Validation problems that clear on their own: the storefront's first slice, its profile lanes and its Category and
+ * Content units are still building.
+ */
+const BUILDING_PROBLEMS: ReadonlySet<string> = new Set([
+  'GROUP_GENERATION_REQUIRED',
+  'NO_ACTIVE_SLICE',
+  'PROFILE_GENERATION_REQUIRED',
+]);
 const ASSOCIATION_STEP = 'storefront market association';
 
 export type StorefrontMarket = Pick<typeof CreateMarketResultSchema.Type, 'definitionRevisionRef' | 'marketRef'>;
@@ -494,9 +501,9 @@ const configurationHead = (input: StorefrontSetupInput) => {
 };
 
 /**
- * The storefront's own search configuration, saved, validated and activated through Search's Actions. It turns off
- * what no installed owner can answer here: the Category and Content groups of Full Search and suggestions (no
- * `catalog.category-public` or `content.publication` reader) and price-matched selections (no `pricing.listing-price`).
+ * The storefront's own search configuration, saved, validated and activated through Search's Actions. It serves the
+ * Category and Content groups of Full Search and suggestions (Catalog's public Categories, Content's publications), and
+ * turns off what no installed owner can answer here: price-matched selections (no `pricing.listing-price`).
  * Validation needs an ACTIVE slice of the storefront and the profile lanes it requests, so it is repeated while they
  * are still building.
  */
@@ -512,8 +519,8 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
           {
             kind: 'STOREFRONT',
             options: {
-              autocompleteLimits: { categories: 0, content: 0 },
-              fullSearch: { categories: false, content: false },
+              autocompleteLimits: { categories: 3, content: 3 },
+              fullSearch: { categories: true, content: true },
               priceAvailabilityPolicy: 'PRODUCT_LEVEL',
             },
             storefrontAppId,

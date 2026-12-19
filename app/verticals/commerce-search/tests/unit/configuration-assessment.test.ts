@@ -12,16 +12,22 @@ import {
 } from '../../src/configuration/lifecycle/assessment.ts';
 import type {
   AssessConfigurationReadinessInput,
+  GroupUnitRequest,
   ProfileLaneRequest,
 } from '../../src/configuration/lifecycle/assessment.ts';
 import {
   ReadinessBasisSchema,
+  ReadinessGroupUnitIdSchema,
   ReadinessLaneIdSchema,
   ReadinessSliceIdSchema,
 } from '../../src/configuration/lifecycle/contracts.ts';
+import type { ReadinessBasis } from '../../src/configuration/lifecycle/contracts.ts';
+import type { ConfigurationGroupUnit } from '../../src/configuration/lifecycle/lane-routines.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import type { SearchOptionsPatch } from '../../src/configuration/policy/schema.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
+import type { DesiredGroupUnit } from '../../src/projection/groups/units.ts';
 
 const scope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
   languageTag: 'en',
@@ -35,27 +41,72 @@ const policyWith = (options: SearchOptionsPatch) =>
     revisionId: 'revision-1',
     section: { layers: [{ kind: 'TENANT', options }], schemaVersion: 1 },
   }) as const;
-const slice = (name: string) =>
+/** Group units of the slice's seller, storefront and language in one state, named after the slice and group. */
+const groupUnitsOf = (
+  name: string,
+  units: readonly DesiredGroupUnit[],
+  state: ConfigurationGroupUnit['state'] = 'SERVING',
+): readonly ConfigurationGroupUnit[] =>
+  units.map(({ group, profileFingerprint }) => ({
+    group,
+    profileFingerprint,
+    state,
+    unitId: ReadinessGroupUnitIdSchema.make(`${name}-${group.toLowerCase()}`),
+  }));
+const slice = (name: string, units: readonly DesiredGroupUnit[]) =>
   ({
     currentLanes: [],
+    groupUnits: groupUnitsOf(name, units),
     metricBindings: {},
     metrics: [],
     servingLaneId: null,
     sliceId: ReadinessSliceIdSchema.make(name),
     state: 'ACTIVE',
   }) as const;
+const fixtureCapabilities = {
+  ...commerceSearchCapabilityStates,
+  'catalog.category-public': installed,
+  'catalog.search-source': installed,
+  'content.publication': installed,
+  'pricing.listing-price': installed,
+};
+/** The Category and Content units the default options need for the fixture's storefront and language. */
+const defaultGroupUnits = Effect.fn('test.defaultGroupUnits')(function* defaultGroupUnits() {
+  const baseline = yield* resolveEffectivePolicy({ ...policyWith({}), scope });
+  return yield* groupUnitsOfOptions({
+    analyzer: { kind: 'none' },
+    installed: fixtureCapabilities,
+    options: baseline.options,
+    scope,
+  });
+});
+/** Every slice of every scope has these units, serving or as given. */
+const withGroupUnits = (
+  input: AssessConfigurationReadinessInput,
+  units: readonly DesiredGroupUnit[],
+  state?: ConfigurationGroupUnit['state'],
+) => ({
+  ...input,
+  scopes: input.scopes.map((entry) => ({
+    ...entry,
+    slices: entry.slices.map((candidate) => ({
+      ...candidate,
+      groupUnits: groupUnitsOf(candidate.sliceId, units, state),
+    })),
+  })),
+});
+type BasisSlice = ReadinessBasis['scopes'][number]['slices'][number];
+/** The distinct units an assessment requested or held, one per group. */
+const requestedUnits = ({ groupRequests }: { readonly groupRequests: readonly GroupUnitRequest[] }) => [
+  ...new Map(groupRequests.map(({ unit }) => [unit.group, unit])).values(),
+];
 const fixture = Effect.fn('test.assessmentFixture')(function* fixture() {
   const policy = policyWith({});
   const baseline = yield* resolveEffectivePolicy({ ...policy, scope });
   const { catalogUses } = yield* effectiveCapabilityRequirements(baseline);
+  const units = yield* defaultGroupUnits();
   return {
-    capabilities: {
-      ...commerceSearchCapabilityStates,
-      'catalog.category-public': installed,
-      'catalog.search-source': installed,
-      'content.publication': installed,
-      'pricing.listing-price': installed,
-    },
+    capabilities: fixtureCapabilities,
     lexiconBounds: { maxAlternatives: 4, maxDirections: 10, maxPhraseTokens: 4, maxRules: 20 },
     lexiconSection: { layers: [], schemaVersion: 1 },
     policy,
@@ -68,7 +119,7 @@ const fixture = Effect.fn('test.assessmentFixture')(function* fixture() {
         merchandisingRules: [],
         profileAnalyzer: { kind: 'none' },
         scope: { languageTag: scope.languageTag, storefrontAppId: scope.storefrontAppId },
-        slices: [slice('slice-1'), slice('slice-2')],
+        slices: [slice('slice-1', units), slice('slice-2', units)],
       },
     ],
     target: { kind: 'TENANT' },
@@ -102,9 +153,16 @@ it.effect('blocks on an unavailable required capability and never treats an empt
     const input = yield* fixture();
     const { laneRequests } = yield* assessConfigurationReadiness(input);
     const readyInputs = withVerified(input, laneRequests);
-    const blocked = yield* assessConfigurationReadiness({
+    // The shipped registry serves the shipped defaults, MATCHING_SELECTIONS included (#1696, I1).
+    const shipped = yield* assessConfigurationReadiness({
       ...readyInputs,
       capabilities: commerceSearchCapabilityStates,
+    });
+    expect(shipped.problems).toEqual([]);
+    expect(shipped.outcome).toBe('READY');
+    const blocked = yield* assessConfigurationReadiness({
+      ...readyInputs,
+      capabilities: { ...commerceSearchCapabilityStates, 'pricing.listing-price': { kind: 'not_installed' } },
     });
     expect(blocked.outcome).toBe('BLOCKED');
     expect(blocked.problems).toEqual(['CAPABILITY_NOT_INSTALLED']);
@@ -126,6 +184,57 @@ it.effect('blocks on an unavailable required capability and never treats an empt
     expect(Result.isFailure(yield* Effect.result(decode({ ...verdict, problems: ['NOT_A_VALIDATION_CODE'] })))).toBe(
       true,
     );
+  }),
+);
+
+it.effect('does not activate semantic membership on lexical lanes from adapter declarations alone', () =>
+  Effect.gen(function* missingExecutionPath() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const capabilities = {
+      ...input.capabilities,
+      'representation.text': installed,
+      'semantic.rerank': installed,
+      'semantic.text-embedding': installed,
+    };
+    for (const membershipMode of ['RANK_ONLY', 'EXPAND'] as const) {
+      const result = yield* assessConfigurationReadiness({
+        ...verified,
+        capabilities,
+        policy: policyWith({ membershipMode, semanticEnabled: true }),
+      });
+      expect(result.outcome).toBe('BLOCKED');
+      expect(result.problems).toEqual(['CAPABILITY_NOT_INSTALLED']);
+    }
+  }),
+);
+
+it.effect('applies current platform safety bounds to an old pinned business defaults version', () =>
+  Effect.gen(function* oldDefaultsPin() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const oldVersion = 'ontos-commerce-search-defaults-v0';
+    // The current platform bound (24 suggestions) applies to the resolved options; the version label is inert here.
+    const unsafe = {
+      ...discoveryDefaultsV1,
+      options: {
+        ...discoveryDefaultsV1.options,
+        autocompleteLimits: { ...discoveryDefaultsV1.options.autocompleteLimits, products: 25 },
+      },
+      version: oldVersion,
+    };
+    const blocked = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: { ...input.policy, businessDefaults: unsafe },
+    });
+    expect(blocked.outcome).toBe('BLOCKED');
+    expect(blocked.problems).toEqual(['UNSUPPORTED_LIMIT']);
+    // The same old pin with ordinary options is honoured, so the block is the current safety rule, not the pin.
+    const honoured = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: { ...input.policy, businessDefaults: { ...discoveryDefaultsV1, version: oldVersion } },
+    });
+    expect(honoured.outcome).toBe('READY');
   }),
 );
 
@@ -373,12 +482,14 @@ it.effect('requires a Czech lane attested for the planner morphology identity', 
     expect(wrongIdentity.problems).toEqual(['INVALID_OPTIONS']);
     expect(wrongIdentity.laneRequests).toEqual([]);
     const englishLanes = yield* assessConfigurationReadiness(attested);
-    expect(englishLanes.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+    // The Czech analyzer changes the group profiles too: their units are requested with the lanes.
+    expect(englishLanes.problems).toEqual(['GROUP_GENERATION_REQUIRED', 'PROFILE_GENERATION_REQUIRED']);
     expect(englishLanes.laneRequests).toHaveLength(2);
     expect(englishLanes.laneRequests[0]?.profileFingerprint).not.toBe(
       english.scopes[0]?.slices[0]?.currentLanes[0]?.profileFingerprint,
     );
-    const verified = withVerified(attested, englishLanes.laneRequests);
+    expect(requestedUnits(englishLanes).map(({ analyzerIdentity }) => analyzerIdentity)).not.toContain('none');
+    const verified = withGroupUnits(withVerified(attested, englishLanes.laneRequests), requestedUnits(englishLanes));
     const enabled = yield* assessConfigurationReadiness(verified);
     const disabled = yield* assessConfigurationReadiness({
       ...verified,
@@ -414,11 +525,17 @@ it.effect('validates pins within each storefront’s effective rule set', () =>
     const first = pin('pin-a', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
     const second = pin('pin-b', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
     const otherScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({ ...scope, storefrontAppId: 'other-shop' });
+    const units = yield* defaultGroupUnits();
     const scoped = {
       ...input,
       scopes: input.scopes.flatMap((entry) => [
         { ...entry, merchandisingRules: [first] },
-        { ...entry, merchandisingRules: [second], scope: otherScope, slices: [slice('slice-b')] },
+        {
+          ...entry,
+          merchandisingRules: [second],
+          scope: otherScope,
+          slices: [slice('slice-b', units)],
+        },
       ]),
     };
     const verified = withVerified(scoped, (yield* assessConfigurationReadiness(scoped)).laneRequests);
@@ -463,6 +580,26 @@ it.effect('requires the admitted price key in each fixed metric layout before us
     const layout = withLayout([price], { price });
     const verified = withVerified(layout, (yield* assessConfigurationReadiness(layout)).laneRequests);
     const ready = yield* assessConfigurationReadiness({ ...verified, policy });
+    expect(ready.outcome).toBe('READY');
+    expect(ready.laneRequests).toEqual([]);
+  }),
+);
+
+it.effect('allows explicit price orders of priced Retail answers without a shared price lane', () =>
+  Effect.gen(function* allowsRetailPriceOrders() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const ready = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: policyWith({
+        allowedSorts: ['RELEVANCE', 'PRICE_ASC', 'PRICE_DESC'],
+        defaultSort: 'RELEVANCE',
+        facetSelections: discoveryDefaultsV1.options.facetSelections.map((entry) =>
+          entry.key.kind === 'PRICE' ? { ...entry, enabled: true } : entry,
+        ),
+      }),
+    });
+    expect(ready.problems).toEqual([]);
     expect(ready.outcome).toBe('READY');
     expect(ready.laneRequests).toEqual([]);
   }),
@@ -649,5 +786,129 @@ it.effect('blocks enrolled scopes without an active slice and storefronts withou
     });
     expect(unenrolled.outcome).toBe('BLOCKED');
     expect(unenrolled.problems).toEqual(['NO_ACTIVE_SLICE']);
+  }),
+);
+
+const verdictOf = (input: AssessConfigurationReadinessInput, options: SearchOptionsPatch) =>
+  assessConfigurationReadiness({ ...input, policy: policyWith(options) }).pipe(
+    Effect.map(({ laneRequests, outcome, problems }) => ({ laneRequests, outcome, problems })),
+  );
+const readyVerdict = { laneRequests: [], outcome: 'READY', problems: [] };
+
+it.effect('blocks a Content group in use whose title is not matched, and allows it switched off', () =>
+  Effect.gen(function* checksUnmatchableGroup() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const titleOff = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } as const;
+    const blocked = { laneRequests: [], outcome: 'BLOCKED', problems: ['UNMATCHABLE_GROUP'] };
+    expect(yield* verdictOf(verified, {})).toEqual(readyVerdict);
+    expect(yield* verdictOf(verified, titleOff)).toEqual(blocked);
+    expect(yield* verdictOf(verified, { ...titleOff, fullSearch: { content: false } })).toEqual(blocked);
+    expect(yield* verdictOf(verified, { ...titleOff, autocompleteLimits: { content: 0 } })).toEqual(blocked);
+    expect(
+      yield* verdictOf(verified, { ...titleOff, autocompleteLimits: { content: 0 }, fullSearch: { content: false } }),
+    ).toEqual(readyVerdict);
+  }),
+);
+
+it.effect('blocks a suggestion limit above its supported bound and allows the verified maximum', () =>
+  Effect.gen(function* checksSuggestionBounds() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const blocked = { laneRequests: [], outcome: 'BLOCKED', problems: ['UNSUPPORTED_LIMIT'] };
+    expect(yield* verdictOf(verified, { autocompleteLimits: { categories: 24, content: 24, products: 24 } })).toEqual(
+      readyVerdict,
+    );
+    for (const group of ['products', 'categories', 'content'] as const) {
+      expect(yield* verdictOf(verified, { autocompleteLimits: { [group]: 25 } })).toEqual(blocked);
+    }
+    // A limit is bounded even while autocomplete is off: switching it on later must not activate an unsupported value.
+    expect(yield* verdictOf(verified, { autocompleteEnabled: false, autocompleteLimits: { products: 25 } })).toEqual(
+      blocked,
+    );
+  }),
+);
+
+/*
+ * D26 design section 4: a configuration that answers a Category or Content group is ready for a storefront only once
+ * the unit of that group's profile serves there; the readiness basis names the units the activation points at.
+ */
+it.effect('is ready for a storefront only once the unit of each group profile it answers serves there', () =>
+  Effect.gen(function* checksGroupUnits() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const defaults = yield* defaultGroupUnits();
+    const ready = yield* assessConfigurationReadiness(verified);
+    expect(ready.outcome).toBe('READY');
+    expect(
+      ready.basis.scopes[0]?.slices.map((entry: BasisSlice) => [entry.categoryUnitId, entry.contentUnitId]),
+    ).toEqual([
+      ['slice-1-categories', 'slice-1-content'],
+      ['slice-2-categories', 'slice-2-content'],
+    ]);
+    // A ready candidate still holds its units, so the runner keeps them until it is activated.
+    expect(ready.groupRequests.map(({ sliceId, unit }) => `${sliceId}:${unit.group}`)).toEqual([
+      'slice-1:CATEGORIES',
+      'slice-1:CONTENT',
+      'slice-2:CATEGORIES',
+      'slice-2:CONTENT',
+    ]);
+
+    // A unit that is requested but does not serve yet, or none at all, is not ready, and names no unit.
+    for (const building of [withGroupUnits(verified, defaults, 'REQUESTED'), withGroupUnits(verified, [])]) {
+      const blocked = yield* assessConfigurationReadiness(building);
+      expect(blocked.problems).toEqual(['GROUP_GENERATION_REQUIRED']);
+      expect(blocked.laneRequests).toEqual([]);
+      expect(blocked.groupRequests).toHaveLength(4);
+      expect(
+        blocked.basis.scopes[0]?.slices.map((entry) => 'categoryUnitId' in entry || 'contentUnitId' in entry),
+      ).toEqual([false, false]);
+    }
+
+    // A Category title field change is a new Category profile (and a new Product one, whose documents carry the
+    // Category title): its unit must serve first, beside the new lanes; the Content unit is unchanged.
+    const retyped = { ...verified, policy: policyWith({ fields: [{ key: { kind: 'CATEGORY_TITLE' }, typo: false }] }) };
+    const changed = yield* assessConfigurationReadiness(retyped);
+    expect(changed.problems).toEqual(['GROUP_GENERATION_REQUIRED', 'PROFILE_GENERATION_REQUIRED']);
+    expect(changed.laneRequests).toHaveLength(2);
+    const [category, content] = requestedUnits(changed);
+    expect(category?.profileFingerprint).not.toBe(defaults[0]?.profileFingerprint);
+    expect(content?.profileFingerprint).toBe(defaults[1]?.profileFingerprint);
+    const lanesOnly = yield* assessConfigurationReadiness(withVerified(retyped, changed.laneRequests));
+    expect(lanesOnly.problems).toEqual(['GROUP_GENERATION_REQUIRED']);
+    const rebuilt = yield* assessConfigurationReadiness(
+      withGroupUnits(withVerified(retyped, changed.laneRequests), requestedUnits(changed)),
+    );
+    expect(rebuilt.outcome).toBe('READY');
+
+    // A group the candidate does not answer needs no unit and is pointed at none.
+    const contentOnly = yield* assessConfigurationReadiness({
+      ...withGroupUnits(
+        verified,
+        defaults.filter(({ group }) => group === 'CONTENT'),
+      ),
+      policy: policyWith({ autocompleteLimits: { categories: 0 }, fullSearch: { categories: false } }),
+    });
+    expect(contentOnly.outcome).toBe('READY');
+    expect(contentOnly.groupRequests.map(({ unit }) => unit.group)).toEqual(['CONTENT', 'CONTENT']);
+    expect(contentOnly.basis.scopes[0]?.slices.map((entry) => 'categoryUnitId' in entry)).toEqual([false, false]);
+  }),
+);
+
+it.effect('keeps an active Products group with every text field off, because exact codes still match', () =>
+  Effect.gen(function* codeOnlyProducts() {
+    const input = yield* fixture();
+    const verifiedInput = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const allTextFieldsOff = {
+      autocompleteLimits: { categories: 0, content: 0 },
+      fields: discoveryDefaultsV1.options.fields.map(({ key }) => ({ enabled: false, key })),
+      fullSearch: { categories: false, content: false },
+    } satisfies SearchOptionsPatch;
+    const candidate = { ...verifiedInput, policy: policyWith(allTextFieldsOff) };
+    const changed = yield* assessConfigurationReadiness(candidate);
+    expect(changed.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+    expect(changed.laneRequests).toHaveLength(2);
+    const ready = yield* assessConfigurationReadiness(withVerified(candidate, changed.laneRequests));
+    expect(ready).toMatchObject({ laneRequests: [], outcome: 'READY', problems: [] });
   }),
 );

@@ -15,6 +15,7 @@ import { observeAssortmentRuleRetiredWorker } from './src/workers/observe-assort
 import { observeAssortmentRuleRevisionCreatedWorker } from './src/workers/observe-assortment-rule-revision-created.worker.ts';
 import { observeCatalogBrandDescriptiveChangedWorker } from './src/workers/observe-catalog-brand-descriptive-changed.worker.ts';
 import { observeCatalogPackageDefinitionRevisedWorker } from './src/workers/observe-catalog-package-definition-revised.worker.ts';
+import { observeCatalogProductCategoryChangedWorker } from './src/workers/observe-catalog-product-category-changed.worker.ts';
 import { observeCatalogProductConfigurationPublishedWorker } from './src/workers/observe-catalog-product-configuration-published.worker.ts';
 import { observeCatalogProductDescriptionChangedWorker } from './src/workers/observe-catalog-product-description-changed.worker.ts';
 import { observeCatalogProductLifecycleChangedWorker } from './src/workers/observe-catalog-product-lifecycle-changed.worker.ts';
@@ -23,6 +24,8 @@ import { observeCatalogProductUnitRevisedWorker } from './src/workers/observe-ca
 import { observeCatalogSelectionSourceChangedWorker } from './src/workers/observe-catalog-selection-source-changed.worker.ts';
 import { observeCatalogSetCompositionRevisedWorker } from './src/workers/observe-catalog-set-composition-revised.worker.ts';
 import { observeCatalogVariantAxesChangedWorker } from './src/workers/observe-catalog-variant-axes-changed.worker.ts';
+import { observeContentPublicationChangedWorker } from './src/workers/observe-content-publication-changed.worker.ts';
+import { observeContentSelectionChangedWorker } from './src/workers/observe-content-selection-changed.worker.ts';
 import { observeCustomerContextMarketBootstrapPolicyChangedWorker } from './src/workers/observe-customer-context-market-bootstrap-policy-changed.worker.ts';
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
@@ -31,11 +34,14 @@ import { runSearchProjectionWorkWorker } from './src/workers/run-search-projecti
 import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
 import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
+import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
 import { searchConfigurationCapabilitiesRead } from './src/api/search-configuration-capabilities.read.ts';
 import { searchConfigurationCurrentRead } from './src/api/search-configuration-current.read.ts';
+import { searchConfigurationReadinessRead } from './src/api/search-configuration-readiness.read.ts';
 import { searchConfigurationRevisionsRead } from './src/api/search-configuration-revisions.read.ts';
 import { searchProjectionStatusRead } from './src/api/search-projection-status.read.ts';
+import { staffPreviewAuthorizeRead } from './src/api/staff-preview-authorize.read.ts';
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
@@ -57,12 +63,15 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'guest-preview': () => import('./src/api/guest-preview-client.ts'),
       'search-configuration-activation-status': () =>
         import('./src/api/search-configuration-activation-status-client.ts'),
       'search-configuration-capabilities': () => import('./src/api/search-configuration-capabilities-client.ts'),
       'search-configuration-current': () => import('./src/api/search-configuration-current-client.ts'),
+      'search-configuration-readiness': () => import('./src/api/search-configuration-readiness-client.ts'),
       'search-configuration-revisions': () => import('./src/api/search-configuration-revisions-client.ts'),
       'search-projection-status': () => import('./src/api/search-projection-status-client.ts'),
+      'staff-preview-authorize': () => import('./src/api/staff-preview-authorize-client.ts'),
       'storefront-product-search': () => import('@app/commerce-search-contracts/storefront-product-search/client'),
       'storefront-search': () => import('@app/commerce-search-contracts/storefront-search/client'),
       'storefront-search-suggestions': () =>
@@ -100,6 +109,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     observeAssortmentRuleRevisionCreatedWorker,
     observeCatalogBrandDescriptiveChangedWorker,
     observeCatalogPackageDefinitionRevisedWorker,
+    observeCatalogProductCategoryChangedWorker,
     observeCatalogProductConfigurationPublishedWorker,
     observeCatalogProductDescriptionChangedWorker,
     observeCatalogProductLifecycleChangedWorker,
@@ -108,17 +118,22 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     observeCatalogSelectionSourceChangedWorker,
     observeCatalogSetCompositionRevisedWorker,
     observeCatalogVariantAxesChangedWorker,
+    observeContentPublicationChangedWorker,
+    observeContentSelectionChangedWorker,
     observeCustomerContextMarketBootstrapPolicyChangedWorker,
     runSearchProjectionWorkWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
     // <generated-module-registration-reads>
+    guestPreviewRead,
     searchConfigurationActivationStatusRead,
     searchConfigurationCapabilitiesRead,
     searchConfigurationCurrentRead,
+    searchConfigurationReadinessRead,
     searchConfigurationRevisionsRead,
     searchProjectionStatusRead,
+    staffPreviewAuthorizeRead,
     storefrontProductSearchRead,
     storefrontSearchRead,
     storefrontSearchSuggestionsRead,

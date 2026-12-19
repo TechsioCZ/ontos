@@ -29,6 +29,7 @@
     { "path": "../../packages/catalog-selection-contracts" },
     { "path": "../../packages/commerce-customer-context-contracts" },
     { "path": "../../packages/commerce-market-catalog-contracts" },
+    { "path": "../../packages/party-registry-currentness-contracts" },
     { "path": "../../packages/shared-contracts" }
   ]
 }

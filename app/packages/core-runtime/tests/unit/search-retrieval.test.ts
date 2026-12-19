@@ -162,6 +162,46 @@ const merge = (candidates: readonly RetrievalCandidate[], input = request(), cur
 const ids = (outcome: RetrievalMergeOutcome) =>
   ready(outcome).groups.flatMap((group) => group.hits.map((hit) => hit.ref.resourceId));
 
+const mergeWithOwnerPrices = (
+  paths: RetrievalRequest['paths'],
+  candidates: readonly RetrievalCandidate[],
+  pricesCzk: ReadonlyMap<string, number>,
+) => {
+  const input = request({
+    hardPredicates: [
+      {
+        currency: 'CZK',
+        id: 'maximum-price',
+        kind: 'price',
+        operator: 'lte',
+        ownerModuleId: 'test.owner',
+        value: 3000,
+      },
+    ],
+    paths,
+  });
+  const snapshot = authority(candidates, input);
+  return merge(candidates, input, {
+    ...snapshot,
+    reads: snapshot.reads.map((read) => ({
+      ...read,
+      predicateResults: read.predicateResults.map((result) => {
+        const price = pricesCzk.get(result.coherentSubject.resourceId);
+        const { predicate } = result;
+        if (
+          price === undefined ||
+          predicate.kind !== 'price' ||
+          predicate.currency !== 'CZK' ||
+          predicate.operator !== 'lte'
+        ) {
+          return { ...result, status: 'unavailable' as const };
+        }
+        return { ...result, status: price <= predicate.value ? ('satisfied' as const) : ('not-satisfied' as const) };
+      }),
+    })),
+  });
+};
+
 const lexicalSlotEvidence = (id: string, value: string): RetrievalEvidence =>
   Schema.decodeUnknownSync(RetrievalEvidenceSchema)({
     basis: sourceBasis(id),
@@ -207,6 +247,71 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
     }),
   );
 
+  suite.effect('merges only current granted representations of one source across batches', () =>
+    Effect.gen(function* mergeRepresentations() {
+      const source = evidence('a', 'direct');
+      const text = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        ...source,
+        locator: { kind: 'text-span', length: 4, offsetUnit: 'bytes', start: 17 },
+      });
+      const cellAt = (representationRevision: string) =>
+        Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+          ...source,
+          basis: { ...source.basis, representationId: 'published-cells', representationRevision },
+          locator: { column: 'B', kind: 'table-cell', row: 3, table: 'items' },
+        });
+      const cell = yield* cellAt('representation-v2');
+      const stale = yield* cellAt('representation-v1');
+      const first = batch([candidate('a', [text])]);
+      const second = batch([candidate('a', [cell]), candidate('a', [stale])]);
+      const input = { authority: authority([candidate('a', [text, cell])]), policies: [], request: request() };
+      const forward = ready(yield* mergeCurrent({ ...input, batches: [first, second] }));
+      expect(yield* mergeCurrent({ ...input, batches: [second, first, first] })).toEqual(forward);
+      expect(ids(forward)).toEqual(['a']);
+      const retained = forward.groups[0]?.hits[0]?.evidence;
+      expect(retained).toHaveLength(2);
+      expect(retained).toContainEqual(text);
+      expect(retained).toContainEqual(cell);
+    }),
+  );
+
+  suite.effect('keeps distinct granted cells matching the same lexical slot on one result', () =>
+    Effect.gen(function* retainGrantedCells() {
+      const basis = { ...sourceBasis('ledger'), field: 'balance', representationId: 'published-cells' };
+      const cell = (row: number, column: string, revision = basis.revision) =>
+        Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+          ...evidence('ledger', 'direct'),
+          basis: { ...basis, revision },
+          locator: { column, kind: 'table-cell', row, table: 'balances' },
+        });
+      const first = yield* cell(3, 'B');
+      const second = yield* cell(4, 'B');
+      const adjacent = yield* cell(3, 'C');
+      const stale = yield* cell(4, 'B', 'source-v0');
+      const granted = candidate('ledger', [first, second]);
+      const mergeCells = (rows: readonly (readonly RetrievalEvidence[])[]) =>
+        mergeCurrent({
+          authority: authority([granted]),
+          batches: rows.map((cells) => batch([candidate('ledger', cells)])),
+          policies: [],
+          request: request(),
+        }).pipe(Effect.map(ready));
+      expect(ids(yield* mergeCells([[adjacent, stale]]))).toEqual([]);
+      const outcome = yield* mergeCells([
+        [adjacent, first],
+        [stale, second, first],
+      ]);
+      expect(ids(outcome)).toEqual(['ledger']);
+      const hit = outcome.groups[0]?.hits[0];
+      expect(hit).toMatchObject({ ref: granted.ref, revision: granted.revision });
+      expect(hit?.evidence).toHaveLength(2);
+      expect(hit?.evidence).toContainEqual(first);
+      expect(hit?.evidence).toContainEqual(second);
+      expect(hit?.evidence).not.toContainEqual(adjacent);
+      expect(hit?.evidence).not.toContainEqual(stale);
+    }),
+  );
+
   suite.effect('deduplicates owner-qualified identities, never same ids belonging to distinct owners', () =>
     Effect.gen(function* exerciseRetrievalCase3() {
       const a = candidate('same-id', [evidence('a', 'direct')]);
@@ -242,14 +347,16 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
         const historical = candidate('historical', [evidence('historical', 'historical-code')]);
         const semantic = candidate('semantic', [evidence('semantic', 'semantic')]);
         const direct = candidate('direct', [evidence('direct', 'direct')]);
+        const peer = candidate('peer', [evidence('peer', 'direct')]);
+        const candidates = [direct, peer, historical, semantic, exact];
         const policy = yield* Schema.decodeUnknownEffect(RetrievalGroupPolicySchema)({
           group: 'records',
           ordinaryPriority: ['semantic', ...defaultOrdinaryPriority.filter((reason) => reason !== 'semantic')],
         });
         const output = ready(
           yield* mergeCurrent({
-            authority: authority([direct, historical, semantic, exact]),
-            batches: [batch([direct, historical, semantic, exact])],
+            authority: authority(candidates),
+            batches: [batch(candidates)],
             policies: [policy],
             request: request(),
           }),
@@ -258,16 +365,21 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
           'exact',
           'semantic',
           'direct',
+          'peer',
           'historical',
         ]);
         const reranked = yield* applyRetrievalRerank({
           groups: output.groups,
-          orders: [{ group: policy.group, orderedRefs: [historical.ref, direct.ref, semantic.ref, exact.ref] }],
+          orders: [
+            { group: policy.group, orderedRefs: [historical.ref, peer.ref, direct.ref, semantic.ref, exact.ref] },
+          ],
           policies: [policy],
         });
         expect(reranked.kind).toBe('ready');
         if (reranked.kind === 'ready') {
-          expect(reranked.groups[0]?.hits[0]?.ref).toEqual(exact.ref);
+          const hits = reranked.groups[0]?.hits;
+          expect(hits?.map((hit) => hit.ref)).toEqual([exact.ref, semantic.ref, peer.ref, direct.ref, historical.ref]);
+          expect(hits?.[0]?.evidence).toEqual(exact.evidence);
         }
       }),
   );
@@ -344,6 +456,55 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
         ['a', 'semantic'],
       ]);
       expect(ids(yield* merge([semantic, lexical], { ...input, mode: 'RANK_ONLY' }))).toEqual(['z']);
+    }),
+  );
+
+  suite.effect('J1-02: enforces the owner price ceiling of 3000 CZK on every membership path', () =>
+    Effect.gen(function* enforcePriceCeiling() {
+      const id = 'product';
+      const prefix = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        attributedRef: ref(id),
+        basis: sourceBasis(id),
+        codeKind: 'sku',
+        kind: 'code-prefix',
+        locator: { kind: 'entity' },
+      });
+      const visual = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        basis: sourceBasis(id),
+        kind: 'visual',
+        locator: { kind: 'image' },
+      });
+      const page = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        ...evidence(id, 'direct'),
+        locator: { kind: 'document-page', page: 1 },
+      });
+      for (const [path, membership, proof] of [
+        ['lexical', 'lexical', evidence(id, 'direct')],
+        ['lexical', 'current-exact-code', evidence(id, 'current-exact-code')],
+        ['lexical', 'historical-code', evidence(id, 'historical-code')],
+        ['lexical', 'code-prefix', prefix],
+        ['semantic', 'semantic', evidence(id, 'semantic')],
+        ['visual', 'visual', visual],
+        ['document', 'lexical', page],
+      ] as const) {
+        const items = [candidate(id, [proof])];
+        const accepted = ready(yield* mergeWithOwnerPrices([path], items, new Map([[id, 3000]])));
+        expect(
+          accepted.groups.flatMap((group) => group.hits.map((hit) => [hit.ref.resourceId, hit.membership])),
+        ).toEqual([[id, membership]]);
+        expect(ids(yield* mergeWithOwnerPrices([path], items, new Map([[id, 3001]])))).toEqual([]);
+      }
+      const hybrid = [
+        candidate('drill', [evidence('drill', 'direct')]),
+        candidate('other', [evidence('other', 'semantic')]),
+      ];
+      const prices = new Map([
+        ['drill', 3000],
+        ['other', 2999],
+      ]);
+      expect(ids(yield* mergeWithOwnerPrices(['lexical', 'semantic'], hybrid, prices))).toEqual(['drill', 'other']);
+      prices.set('other', 3001);
+      expect(ids(yield* mergeWithOwnerPrices(['lexical', 'semantic'], hybrid, prices))).toEqual(['drill']);
     }),
   );
 
@@ -502,6 +663,74 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
     Effect.gen(function* exerciseRetrievalCase14() {
       const semantic = candidate('semantic', [evidence('semantic', 'semantic')]);
       expect(ids(yield* merge([semantic], request({ paths: ['lexical'] })))).toEqual([]);
+    }),
+  );
+
+  suite.effect('admits unchanged invoice evidence only while the owner confirms an outstanding balance', () =>
+    Effect.gen(function* invoiceSettlement() {
+      const csv = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        ...evidence('invoice-csv', 'direct'),
+        basis: { ...sourceBasis('invoice-csv'), field: 'balance', representationId: 'csv-cells' },
+        locator: { column: 'B', kind: 'table-cell', row: 3, table: 'invoice-totals' },
+      });
+      const ocr = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        basis: { ...sourceBasis('invoice-document'), field: 'balance', origin: 'ocr' },
+        kind: 'semantic',
+        locator: { column: 'B', kind: 'table-cell', page: 1, row: 3, table: 'invoice-totals' },
+      });
+      for (const [path, cell] of [
+        ['document', csv],
+        ['semantic', ocr],
+      ] as const) {
+        const invoice = candidate('invoice-42', [cell]);
+        const input = request({
+          hardPredicates: [
+            {
+              id: 'outstanding',
+              kind: 'owner-rule',
+              ownerModuleId: 'test.owner',
+              rule: 'invoice-outstanding',
+              ruleRevision: 'v1',
+            },
+          ],
+          paths: [path],
+        });
+        const batches = [batch([invoice], input)];
+        const snapshot = authority([invoice], input);
+        const settlements = new Map<string, 'outstanding' | 'settled'>([[invoice.ref.resourceId, 'outstanding']]);
+        const currentDecision = (result: RetrievalAuthoritySnapshot['reads'][number]['predicateResults'][number]) => {
+          const { predicate } = result;
+          const settlement = settlements.get(result.coherentSubject.resourceId);
+          if (settlement === undefined || predicate.kind !== 'owner-rule' || predicate.rule !== 'invoice-outstanding') {
+            return { ...result, status: 'unavailable' as const };
+          }
+          return {
+            ...result,
+            status: settlement === 'outstanding' ? ('satisfied' as const) : ('not-satisfied' as const),
+          };
+        };
+        const retrieve = () =>
+          mergeCurrent({
+            authority: {
+              ...snapshot,
+              reads: snapshot.reads.map((read) => ({
+                ...read,
+                predicateResults: read.predicateResults.map(currentDecision),
+              })),
+            },
+            batches,
+            policies: [],
+            request: input,
+          });
+
+        const outstanding = ready(yield* retrieve());
+        expect(ids(outstanding)).toEqual(['invoice-42']);
+        expect(outstanding.groups[0]?.hits[0]).toMatchObject({ evidence: [cell], ref: invoice.ref });
+        settlements.set(invoice.ref.resourceId, 'settled');
+        expect(ids(yield* retrieve())).toEqual([]);
+        settlements.delete(invoice.ref.resourceId);
+        expect(ids(yield* retrieve())).toEqual([]);
+      }
     }),
   );
 

@@ -101,6 +101,7 @@ const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const customerItemKey = 'customer-0';
 const privacyApiPrefix = '/privacy-api';
 const partyCreateEffectKey = 'party-create';
+const retailProfileEffectKey = 'retail-profile';
 const symmyAppId = 'symmy-integration';
 const commerceModuleId = 'commerce.customer-context';
 const partyModuleId = 'party.registry';
@@ -953,7 +954,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     );
     expect(completed.map(({ effect_key }) => effect_key)).toContain(partyCreateEffectKey);
     const partyEffect = completed.find(({ effect_key }) => effect_key === partyCreateEffectKey);
-    const profileEffect = completed.find(({ effect_key }) => effect_key === 'retail-profile');
+    const profileEffect = completed.find(({ effect_key }) => effect_key === retailProfileEffectKey);
     assert.isOk(partyEffect);
     assert.isOk(profileEffect);
     // The lost response left the create-party indeterminate at the observed version. Its first recovery
@@ -1292,7 +1293,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       ),
     );
     const secondPartyEffect = secondEffects.find(({ effect_key }) => effect_key === partyCreateEffectKey);
-    const secondProfileEffect = secondEffects.find(({ effect_key }) => effect_key === 'retail-profile');
+    const secondProfileEffect = secondEffects.find(({ effect_key }) => effect_key === retailProfileEffectKey);
     assert.isOk(secondPartyEffect);
     assert.isOk(secondProfileEffect);
     const secondParty = yield* Schema.decodeUnknownEffect(partyReceiptSchema)(secondPartyEffect.owner_receipt);
@@ -1379,7 +1380,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         outcome_status: string | null;
         state: string;
       }>`select effect_key,state,outcome->>'status' as outcome_status from symmy_integration.job_effects where job_id=${changedJob.jobId}`,
-      (rows) => rows.some(({ effect_key, state }) => effect_key === partyCreateEffectKey && state === 'settled'),
+      // The worker settles the dependent profile refusal separately after the Party conflict.
+      (rows) => rows.length === 2 && rows.every(({ state }) => state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1391,7 +1393,11 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     expect(
       changedEffects.filter(({ effect_key }) => effect_key === partyCreateEffectKey).map((row) => row.outcome_status),
     ).toEqual(['conflict']);
-    expect(changedEffects.filter(({ outcome_status }) => outcome_status === 'accepted_change')).toEqual([]);
+    expect(changedEffects).toContainEqual({
+      effect_key: retailProfileEffectKey,
+      outcome_status: 'unsupported',
+      state: 'settled',
+    });
     const [keptName] = yield* admin<{
       first_name: string;
       last_name: string;

@@ -1,4 +1,9 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { savedAddressStaffIndexUnit } from '../src/search/saved-address.staff-index.ts';
+import { SavedAddressStaffFirstBuildLive } from '../src/services/saved-address-staff-search.service.ts';
+import { CustomerGroupStaffFirstBuildLive } from '../src/services/customer-group-staff-index.service.ts';
+import { commerceCustomerContextStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { commerceCustomerContextRegistration } from '../vertical.registration.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
@@ -162,6 +167,7 @@ import {
 } from './portal-auth/provider/recovery/provider-service.ts';
 import { CommercePortalAuthRecoveryServiceLive } from './portal-auth/provider/recovery/service.ts';
 import { CommercePortalAuthVerificationResendServiceLive } from './portal-auth/provider/recovery/verification-resend.ts';
+import { StorefrontDiscoveryAuthLive } from '../src/portal-auth/storefront-discovery-proof.ts';
 import { CommercePortalAuthSessionReaderLive } from '../src/portal-auth/persistence/portal-auth-session-reader.ts';
 import {
   CommercePortalAuthVerifiedAddressLive,
@@ -228,7 +234,10 @@ import { assignConsentPortalRolesActionApiLive } from './assign-consent-portal-r
 import { assignCounterpartyPriceGroupActionApiLive } from './assign-counterparty-price-group-action-server.ts';
 import { assignCustomerGroupActionApiLive } from './assign-customer-group-action-server.ts';
 import { assignCustomerPriceGroupActionApiLive } from './assign-customer-price-group-action-server.ts';
+import { assortmentRetailProfileCurrentReadApiLive } from './assortment-retail-profile-current-read-server.ts';
 import { attributeGuestRetailCustomerActionApiLive } from './attribute-guest-retail-customer-action-server.ts';
+import { b2bDiscoveryCounterpartiesReadApiLive } from './b2b-discovery-counterparties-read-server.ts';
+import { b2bDiscoverySliceBasisReadApiLive } from './b2b-discovery-slice-basis-read-server.ts';
 import { bindRetailPortalProfileActionApiLive } from './bind-retail-portal-profile-action-server.ts';
 import { bootstrapCounterpartyAccessAdministratorActionApiLive } from './bootstrap-counterparty-access-administrator-action-server.ts';
 import { changeCounterpartyPurchaseLimitActionApiLive } from './change-counterparty-purchase-limit-action-server.ts';
@@ -302,6 +311,7 @@ import { guestPaymentTermsResolutionReadApiLive } from './guest-payment-terms-re
 import { guestStorefrontDiscoveryContextReadApiLive } from './guest-storefront-discovery-context-read-server.ts';
 import { invoiceRecipientResolutionReadApiLive } from './invoice-recipient-resolution-read-server.ts';
 import { issueGuestSessionActionApiLive } from './issue-guest-session-action-server.ts';
+import { issueStorefrontDiscoveryProofReadApiLive } from './issue-storefront-discovery-proof-read-server.ts';
 import { marketAffectedUseAssessmentReadApiLive } from './market-affected-use-assessment-read-server.ts';
 import { marketBootstrapPolicyCurrentReadApiLive } from './market-bootstrap-policy-current-read-server.ts';
 import { marketBootstrapResolutionReadApiLive } from './market-bootstrap-resolution-read-server.ts';
@@ -377,6 +387,7 @@ import { savedAddressListReadApiLive } from './saved-address-list-read-server.ts
 import { savedAddressSourceReceiptReadApiLive } from './saved-address-source-receipt-read-server.ts';
 import { setDefaultBillingAddressActionApiLive } from './set-default-billing-address-action-server.ts';
 import { setDefaultDeliveryDestinationActionApiLive } from './set-default-delivery-destination-action-server.ts';
+import { signedInStorefrontDiscoveryContextReadApiLive } from './signed-in-storefront-discovery-context-read-server.ts';
 import { sourceProfileSubjectReadApiLive } from './source-profile-subject-read-server.ts';
 import { startPortalEnrollmentActionApiLive } from './start-portal-enrollment-action-server.ts';
 import { storefrontPurchasingContextReadApiLive } from './storefront-purchasing-context-read-server.ts';
@@ -1258,7 +1269,25 @@ export const commerceCustomerContextActionRuntimeAwaitingOwnerPreparation =
   commerceCustomerContextActionRuntimeAwaitingOwnerPreflight.pipe(
     Layer.provide(commerceCustomerContextInvitationClaimPreflightLive),
   );
+// A deployment without either owner cannot establish signed-in discovery. Other Reads remain available.
+const discoveryAuthRealmLive = StorefrontDiscoveryAuthLive.pipe(
+  Layer.provide(CommercePortalAuthSessionReaderLive.pipe(Layer.provide(CommercePortalAuthDatabaseLive))),
+  Layer.provide(
+    Layer.mergeAll(
+      CommercePortalAuthConfigLive,
+      configuredTrustedScopeLayer,
+      commerceCoreIdentityRealmLive,
+      commercePortalAuthPlatformCryptoLive,
+    ),
+  ),
+);
+const deploymentDiscoveryAuthLive = Layer.unwrap(
+  Effect.all({ identity: coreIdentityTransportConfigured, realm: portalAuthRealmConfigured }, { concurrency: 2 }).pipe(
+    Effect.map(({ identity, realm }) => (realm && identity ? discoveryAuthRealmLive : Layer.empty)),
+  ),
+);
 const productionReadRuntimeLive = commerceCustomerContextReadRuntime.pipe(
+  Layer.provideMerge(deploymentDiscoveryAuthLive),
   Layer.provideMerge(configuredProductionExternalPortsLive),
   // the issuance-source and protected-release Reads answer from Auth's own protected handoff when the deployment routes its
   // e-mails through Communications, and typed unavailable when it does not (#1406)
@@ -1273,6 +1302,24 @@ const redemptionDatabaseLive = GovernedGatewayAssertionRedemptionDatabaseLive.pi
 );
 export const configuredGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(redemptionDatabaseLive),
+);
+
+/**
+ * Commerce Customer Context's OntOS Search staff writers: the address and Customer Group Actions write their entries in
+ * their own transactions, and the first builds fill the units Core provisioned, each as this module's own writer only.
+ */
+const commerceCustomerContextStaffWritersLive = CoreSearchStaffWritersLive({
+  registrations: commerceCustomerContextStaffSearchDeployment,
+  writerModuleKey: savedAddressStaffIndexUnit.writerModuleKey,
+});
+
+/** The first builds of the Saved Address and Customer Group staff units for every Tenant Core provisioned them in. */
+const commerceCustomerContextStaffFirstBuildLive = Layer.mergeAll(
+  SavedAddressStaffFirstBuildLive,
+  CustomerGroupStaffFirstBuildLive,
+).pipe(
+  Layer.provide(Layer.mergeAll(corePersistenceLive, commerceCustomerContextStaffWritersLive)),
+  Layer.provide(DatabaseConfigLive),
 );
 
 type CommerceCustomerContextApiRuntimeArguments = readonly [
@@ -1303,6 +1350,8 @@ type CommerceCustomerContextApiRuntimeArguments = readonly [
   databaseConfiguration: Layer.Layer<DatabaseConfig, Layer.Error<typeof DatabaseConfigLive>>,
   /** The native context authorization used by the enrollment owner Actions. */
   contextAccess: Layer.Layer<ContextAccess>,
+  /** The first build of the staff units; production runs it, a test of the HTTP assembly need not. */
+  staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof commerceCustomerContextStaffFirstBuildLive>>,
 ];
 
 export type CommerceCustomerContextApiRuntime = EffectBffDefinition<typeof commerceCustomerContextApi> &
@@ -1319,6 +1368,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     gatewayVerification,
     databaseConfiguration,
     contextAccess,
+    staffFirstBuild,
   ] = args;
   const actionPrincipalVerifierLive = GovernedActionPrincipalVerifierLive.pipe(
     Layer.provide(governedActionRuntimeLive),
@@ -1403,7 +1453,10 @@ export const makeCommerceCustomerContextApiRuntime = (
     assignCounterpartyPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignCustomerPriceGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    assortmentRetailProfileCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     attributeGuestRetailCustomerActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    b2bDiscoveryCounterpartiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    b2bDiscoverySliceBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     bindRetailPortalProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     bootstrapCounterpartyAccessAdministratorActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     changeCounterpartyPurchaseLimitActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -1477,6 +1530,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     guestStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     invoiceRecipientResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     issueGuestSessionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    issueStorefrontDiscoveryProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketAffectedUseAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1552,6 +1606,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     savedAddressSourceReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setDefaultBillingAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setDefaultDeliveryDestinationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    signedInStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProfileSubjectReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     startPortalEnrollmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontPurchasingContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1569,6 +1624,9 @@ export const makeCommerceCustomerContextApiRuntime = (
     commerceCustomerContextReadinessLayer.pipe(Layer.provide(apiHandlerGroupsLive)),
     apiHandlerGroupsLive,
   ).pipe(
+    Layer.provide(commerceCustomerContextStaffWritersLive),
+    // The first build of the staff units runs for the lifetime of the handler layer; it serves no route.
+    Layer.provide(staffFirstBuild ?? Layer.empty),
     // Core revalidates a presented session binding's authentication namespace before any
     // authorization runs and answers `operation_context_unavailable` when no registry is reachable,
     // so every namespace-carrying gateway assertion this vertical is handed needs the registration
@@ -1618,6 +1676,7 @@ const apiRuntime = makeCommerceCustomerContextApiRuntime(
   Layer.empty,
   DatabaseConfigLive,
   ContextAccessLive,
+  commerceCustomerContextStaffFirstBuildLive,
 );
 
 export default apiRuntime;

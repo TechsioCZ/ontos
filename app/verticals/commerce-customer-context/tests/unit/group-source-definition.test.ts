@@ -1,5 +1,6 @@
 import { Effect, Match, Schema } from 'effect';
 import { createActionCollector, getActionHandler } from '@app/core-runtime/testing/actions';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { expect, it } from 'effect-rstest';
 import { CreateCustomerGroupPayloadSchema } from '../../shared/actions/create-customer-group.ts';
 import { UpdateCustomerGroupPayloadSchema } from '../../shared/actions/update-customer-group.ts';
@@ -172,7 +173,7 @@ it.effect('refuses the manual Group path for a source workload before any owner 
     expect(updateFailure).toMatchObject({ code: 'customer_group_source_authority_denied' });
     expect(calls).toBe(0);
     expect(collector.snapshot().domainEvents).toHaveLength(0);
-  }),
+  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );
 
 it.effect('refuses caller-shaped API-key source carriers before manual Group persistence', () =>
@@ -207,5 +208,5 @@ it.effect('refuses caller-shaped API-key source carriers before manual Group per
     };
     expect(yield* Effect.flip(services.create(command))).toBeInstanceOf(CustomerGroupPersistenceUnavailable);
     expect(calls).toBe(0);
-  }),
+  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
 );

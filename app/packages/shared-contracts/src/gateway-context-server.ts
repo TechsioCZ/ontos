@@ -17,7 +17,9 @@ import {
   readVerifiedGatewayOrganizationProcessingRead,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { SecureRandom } from 'effect/crypto';
-import { Config, Effect, Match, Redacted, Schema } from 'effect';
+import type { Cause } from 'effect';
+import { Config, Context, Effect, Layer, Match, Option, Redacted, Result, Schema, SynchronizedRef } from 'effect';
+import { Base64Url } from 'effect/encoding';
 
 import {
   GatewayCapabilityKeySchema,
@@ -621,13 +623,114 @@ const subjectWireOf = (
     Match.exhaustive,
   );
 
+// The deployment's own gateway credential. Resolve it in the calling owner's context, never at layer build time.
+const moduleApiKey = Config.Redacted('ONTOS_GATEWAY_MODULE_API_KEY');
+
+export const SEARCH_CURSOR_KEY_INFO = 'commerce.search.cursor.v1';
+
+const keyTimeout = '2 seconds';
+const sha256 = 'SHA-256';
+const raw = 'raw';
+const hkdf = 'HKDF';
+
+/** Only purpose-bound, non-extractable keys leave this boundary. Keep the v1 HKDF layout across hosts. */
+export const deriveSearchCursorKeys = Effect.fnUntraced(function* deriveSearchCursorKeys(
+  credential: Redacted.Redacted,
+) {
+  const subtle = yield* Effect.try(() => globalThis.crypto.subtle);
+  const bytes = new TextEncoder().encode(Redacted.value(credential));
+  const material = yield* Effect.tryPromise(
+    subtle.importKey.bind(subtle, raw, bytes, hkdf, false, ['deriveBits']),
+  ).pipe(Effect.timeout(keyTimeout), Effect.ensuring(Effect.sync(() => bytes.fill(0))));
+  const bits = yield* Effect.tryPromise(
+    subtle.deriveBits.bind(
+      subtle,
+      { hash: sha256, info: new TextEncoder().encode(SEARCH_CURSOR_KEY_INFO), name: hkdf, salt: new Uint8Array() },
+      material,
+      512,
+    ),
+  ).pipe(Effect.timeout(keyTimeout));
+  const [encryption, binding] = yield* Effect.all(
+    [
+      Effect.tryPromise(
+        subtle.importKey.bind(subtle, raw, new Uint8Array(bits, 0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']),
+      ).pipe(Effect.timeout(keyTimeout)),
+      Effect.tryPromise(
+        subtle.importKey.bind(subtle, raw, new Uint8Array(bits, 32), { hash: sha256, name: 'HMAC' }, false, ['sign']),
+      ).pipe(Effect.timeout(keyTimeout)),
+    ],
+    { concurrency: 2 },
+  ).pipe(Effect.ensuring(Effect.sync(() => new Uint8Array(bits).fill(0))));
+  return { binding: Redacted.make(binding), encryption: Redacted.make(encryption) };
+});
+
+export interface GatewayCursorKeyring {
+  readonly active: Effect.Success<ReturnType<typeof deriveSearchCursorKeys>> & { readonly id: string };
+}
+interface PreparedCursorKeys {
+  readonly fingerprint: Redacted.Redacted;
+  readonly keyring: GatewayCursorKeyring;
+}
+
+export interface GatewayCursorReader {
+  readonly read: Effect.Effect<
+    Option.Option<GatewayCursorKeyring>,
+    Config.ConfigError | Cause.TimeoutError | Cause.UnknownError
+  >;
+}
+
+export const GatewaySearchCursorKeys = Context.Service<GatewayCursorReader, GatewayCursorReader>()(
+  '@app/shared-contracts/gateway-context-server/GatewaySearchCursorKeys',
+);
+
+/** One slot per host, not a credential history. Serialize handoff and preparation so a slow import cannot
+ * overwrite a rotation or revocation. Neither the raw credential nor an effect closing over it is retained. */
+export const GatewaySearchCursorKeysLive = Layer.effect(
+  GatewaySearchCursorKeys,
+  Effect.gen(function* prepareCursorReader() {
+    const slot = yield* Effect.acquireRelease(SynchronizedRef.make<PreparedCursorKeys | null>(null), (current) =>
+      SynchronizedRef.set(current, null),
+    );
+    const refresh = Effect.fnUntraced(function* refresh(previous: PreparedCursorKeys | null) {
+      const credential = yield* Config.option(moduleApiKey);
+      if (Option.isNone(credential) || Redacted.value(credential.value).length === 0) {
+        return null;
+      }
+      const subtle = yield* Effect.try(() => globalThis.crypto.subtle);
+      const bytes = new TextEncoder().encode(Redacted.value(credential.value));
+      const digest = yield* Effect.tryPromise(subtle.digest.bind(subtle, sha256, bytes)).pipe(
+        Effect.timeout(keyTimeout),
+        Effect.ensuring(Effect.sync(() => bytes.fill(0))),
+      );
+      const fingerprint = Base64Url.encode(new Uint8Array(digest));
+      if (previous !== null && Redacted.value(previous.fingerprint) === fingerprint) {
+        return previous;
+      }
+      const keys = yield* deriveSearchCursorKeys(credential.value);
+      return { fingerprint: Redacted.make(fingerprint), keyring: { active: { ...keys, id: 'module' } } };
+    });
+    const read = SynchronizedRef.modifyEffect(slot, (previous) =>
+      refresh(previous).pipe(
+        Effect.timeout(keyTimeout),
+        Effect.result,
+        // A failed refresh evicts the old keyring before reporting the failure to the caller.
+        Effect.map((outcome) => [outcome, Result.isSuccess(outcome) ? outcome.success : null] as const),
+      ),
+    ).pipe(
+      Effect.flatMap(Effect.fromResult),
+      Effect.map((prepared) => Option.fromUndefinedOr(prepared?.keyring)),
+    );
+    return { read };
+  }),
+);
+
 /** Requests a fresh module-to-module context authenticated by this deployment's own module credential. */
 export const acquireDelegatedGatewayContext = Effect.fn('GatewayDelegation.acquire')(function* acquire(
   request: GatewayDelegationRequest,
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
   const configuration = yield* Config.all({
-    apiKey: Config.Redacted('ONTOS_GATEWAY_MODULE_API_KEY'),
+    apiKey: moduleApiKey,
     baseUrl: Config.schema(
       Schema.URLFromString.check(
         Schema.makeFilter((url) =>

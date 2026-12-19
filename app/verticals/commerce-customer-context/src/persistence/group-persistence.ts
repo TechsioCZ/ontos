@@ -917,6 +917,34 @@ export const customerGroupPersistenceForTransaction = (
   },
 });
 
+const staffSearchCustomerGroupsRoutine = defineScopedRoutine({
+  name: 'staff_search_customer_groups',
+  ownerModuleKey: MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { nullable: true, source: 'input', type: 'text' },
+    { source: 'input', type: 'integer' },
+  ],
+  resultSchema: Schema.Struct({ customer_group_id: Schema.String, group_json: JsonObjectSchema }),
+  routineKey: 'customer-group.staff-search',
+  schema: 'commerce_customer_context',
+});
+
+/**
+ * At most `limit` Customer Groups of the selected Legal Entity after `afterCustomerGroupId`, in id order, each as the
+ * governed document the detail read returns: one page of the Customer Group staff unit's first build.
+ */
+export const listCustomerGroupStaffPage = (
+  transaction: CustomerGroupScopedRoutineInvoker,
+  afterCustomerGroupId: string | undefined,
+  limit: number,
+) =>
+  transaction.invoke(staffSearchCustomerGroupsRoutine, [afterCustomerGroupId ?? null, limit]).pipe(
+    Effect.mapError(unavailable),
+    Effect.flatMap((rows) => Effect.forEach(rows, ({ group_json }) => decodeGroup(group_json), { concurrency: 1 })),
+  );
+
 export const customerGroupRoutineAllowlist = Object.freeze([
   definitionSourceReadRoutine,
   definitionSourceRoutine,

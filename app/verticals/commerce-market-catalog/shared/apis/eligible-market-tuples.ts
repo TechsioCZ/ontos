@@ -39,10 +39,11 @@ export const marketEligibilityPredicateRef = (input: EligibleMarketTuplesRequest
     subject?.profileState ?? noSubjectMaterial,
   ].join(':');
 
-/** Compare opaque evidence against this exact seller-restricted, no-subject B2C request. */
-export const matchesGuestMarketPredicate = (
+/** Compare opaque evidence against this exact seller-restricted, no-subject request on its Channel. */
+export const matchesMarketPredicate = (
   evidence: OwnerVerifiableSetCompletenessEvidence,
   request: {
+    channel: EligibleMarketTuplesRequest['channel'];
     effectiveAt: DateTime.Utc;
     sellingLegalEntityRef: typeof SellingLegalEntityRefSchema.Type;
     storefrontRef: typeof StorefrontRefSchema.Type;
@@ -52,7 +53,7 @@ export const matchesGuestMarketPredicate = (
   evidence.scope.kind === 'EXACT_PREDICATE' &&
   evidence.scope.predicateRef ===
     marketEligibilityPredicateRef({
-      channel: guestMarketChannel,
+      channel: request.channel,
       effectiveAt: request.effectiveAt,
       sellingLegalEntityRestriction: request.sellingLegalEntityRef,
       storefrontRef: request.storefrontRef,

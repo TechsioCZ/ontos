@@ -58,7 +58,7 @@ The earlier baseline in this file (27 DML tables, 2 RLS tables, no executable SE
 Every runtime login is `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS NOREPLICATION`. On every bootstrap pass, a runtime login:
 
 - loses every membership in either direction;
-- has its role settings reset;
+- has its role settings reset to exactly its declared ones: `jit=off` on every login (its statements are short OLTP statements whose JIT compilation costs more than their execution), plus the bearer-assertion logging settings on the logins that handle bearer assertions;
 - must own nothing and must not hold `CREATE` anywhere.
 
 | Identity id              | PostgreSQL role                                    | Used by                                                                                                                                                             | URL key / Cloudflare binding (build variable)                                                                            | Scope authority                            | Stage secret                                 |
@@ -68,6 +68,7 @@ Every runtime login is `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBY
 | `shell_gateway_issuer`   | `shell_gateway_issuer`                             | The Shell gateway-grant registrar only                                                                                                                              | `SHELL_GATEWAY_ISSUER_DATABASE_URL`; `GATEWAY_ISSUER_HYPERDRIVE` (`ULTRAMODERN_CLOUDFLARE_GATEWAY_ISSUER_HYPERDRIVE_ID`) | `none` (issuer)                            | `migrator_SHELL_GATEWAY_ISSUER_DB_PASSWORD`  |
 | `party_registry_request` | `party_registry_runtime`                           | Party Registry BFF (Worker or Node)                                                                                                                                 | `PARTY_REGISTRY_DATABASE_URL`; `PARTY_REGISTRY_HYPERDRIVE` (`ULTRAMODERN_CLOUDFLARE_PARTY_REGISTRY_HYPERDRIVE_ID`)       | `gateway_grant`, audience `party-registry` | `migrator_PARTY_REGISTRY_DB_PASSWORD`        |
 | `party_registry_worker`  | `party_registry_worker`                            | The Party Outbox worker entry, either in the dedicated `party-registry-worker` service or in the combined `outbox-worker-host`                                      | `PARTY_REGISTRY_WORKER_DATABASE_URL`; no Worker binding                                                                  | `session_setting` (excluded)               | `migrator_PARTY_REGISTRY_WORKER_DB_PASSWORD` |
+| `assortment_worker`      | `assortment_worker`                                | The migrator's release step (`scripts/release-staff-search.mts`), for the first build of Assortment's OntOS Search staff units                                      | `ASSORTMENT_WORKER_DATABASE_URL`; no Worker binding                                                                      | `session_setting`                          | `ASSORTMENT_WORKER_DB_PASSWORD` (migrator)   |
 
 Credentials each process holds:
 
@@ -75,7 +76,7 @@ Credentials each process holds:
 - Party BFF: `PARTY_REGISTRY_DATABASE_URL` only.
 - Dedicated `party-registry-worker`: `PARTY_REGISTRY_WORKER_DATABASE_URL` only.
 - `outbox-worker-host`: `DATABASE_URL` and `PARTY_REGISTRY_WORKER_DATABASE_URL`. Each entry builds its own pool from its own identity, so this works without changing `outbox/process.ts` (VERIFIED: every `worker-host/entry.ts` provides its own `DatabaseConfig`).
-- Migrator: every credential.
+- Migrator: every credential. Only the migrator holds `ASSORTMENT_WORKER_DATABASE_URL`.
 
 Separation rules:
 
@@ -134,6 +135,18 @@ Consumers:
 
 The column lists are a starting point, derived from `operations/context.ts`, `actions/repository.ts` and `modules/module-state-gate.ts`. The Party lane narrows or extends them, and each change names the statement behind it.
 
+### `assortment_worker`
+
+Assortment has no worker process. The migrator's release step builds Assortment's OntOS Search staff units as this
+login, for every Tenant whose Assortment units the release left unbuilt. It holds no table. It reads the Tenant's Rules,
+Rule Revisions, Applicability Bindings and Closed Assortment Boundaries only through the paged `SECURITY DEFINER`
+routines `assortment.staff_search_stable_rules`, `staff_search_rule_revisions`, `staff_search_applicability_bindings`
+and `staff_search_closed_boundaries` (`(uuid, uuid, integer)`). Each routine answers only the Tenant the session set,
+and only without a selected company. It writes through Core's five staff routines, which
+`core.search_structured_staff_admit` binds to `commerce.assortment` for this login. Grants:
+`ASSORTMENT_WORKER_DATABASE_GRANTS` in `app/verticals/assortment/src/db/database-grants.ts` (schemas `assortment` and
+`core`, those nine routines, nothing else).
+
 ### `party_registry_worker`
 
 | Object                                                                                                                                                                                                | Privileges                                        | Row-level security                                             |
@@ -166,8 +179,76 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
 - It can only read `core.outbox_delivery_resolutions`, the operator ledger of dead-delivery redrives and releases. The migration administrator writes it.
 - It can only read `core.access_catalog_snapshots` and `core.access_catalog_entries`. A release is global and becomes the current one for every Tenant, so only the promotion's publish step, over the administrative identity, writes it ([Deployment](./DEPLOYMENT.md#access-catalog-release)).
 - `TEMPORARY` is revoked from PUBLIC on the application database and granted back to `ontos_runtime` only.
+- It executes the owners' staff search visibility functions (owner-published read functions, approved 11 December
+  2026, issue #1599): `commerce_customer_context.staff_search_visible_saved_addresses(uuid)`, a `SECURITY DEFINER`
+  function with a pinned `search_path` that answers only the Tenant and company of the session scope it reads, never
+  an argument, and exposes nothing but record ids. Core's staff page statement calls it
+  ([ADR-0040](../../../docs/adr/0040-staff-search-covers-every-record.md)).
+- It writes `core.access_intent_generations` only through the statement triggers on the access intent tables
+  (`core.advance_access_intent_generation()`, invoker rights), in the access writer's own transaction.
 - The new Core RLS gives it one `FOR ALL ... USING (true) WITH CHECK (true)` policy per table, so its behaviour does not change.
 - `auth.gateway_assertion_redemptions` (migration `20261120130017`, approved during the D20 implementation, see [Core Media, Recorded decisions](CORE_MEDIA.md#recorded-decisions)) is a Shell-private table of the `auth` schema: one row per redeemed gateway assertion `(issuer, audience, jti)`, kept until it expires. It holds no tenant data and no secret, has no RLS, and is covered by the existing `auth` blanket bootstrap of `ontos_runtime`; no grant, role or manifest entry was added and no other deployment can read it. It is the Shell's own sibling of the per-vertical `gateway_assertion_redemptions` tables.
+
+### Owner-published read functions
+
+Owner approved 2026-12-11 (storefront search fast path, issue #1599): an owner may publish a read-only SQL function in
+its own schema, granted `EXECUTE` to `ontos_runtime` only, so another module reads the owner's answer inside its own
+scoped transaction instead of calling the owner over HTTP. Rules:
+
+- The owner's migration creates it with a pinned `search_path` (`pg_catalog, pg_temp`, plus the owner schema where the
+  owner's verifier requires it), `REVOKE ALL ... FROM PUBLIC` and `GRANT EXECUTE ... TO ontos_runtime`. It is `STABLE`
+  (or `IMMUTABLE`) and writes nothing.
+- It answers only the verified Tenant: either its first argument is the Tenant, which Core injects from the verified
+  scope (the owner contract publishes it as a `defineScopedRoutine` entry and callers run it with
+  `transaction.invoke`), or, for a function called inside the caller's own statement, it reads the Tenant (and seller)
+  from the session scope the caller's governed transaction installed, never from an argument.
+- Prefer `SECURITY INVOKER`: the caller's tenant RLS still applies. `SECURITY DEFINER` only where the caller has no read
+  path to the owner's tables, and then the body exposes nothing beyond the published answer, filtered to the session
+  Tenant by an explicit predicate as well as by the owner-routine RLS policy.
+- The owner keeps the rules: the function answers what the owner's HTTP read of the same question answers, and an
+  owner test proves it (the same fixtures, or that every write of the facts it stands for advances it).
+- The shared-runtime manifest entry lists the session-scoped functions (`SHARED_RUNTIME_OWNER_READ_FUNCTIONS` in
+  `app/scripts/postgres/runtime-role-grants.mts`); `scripts/tests/database-role-manifest.test.mts` checks each against
+  its owner's migration.
+
+| Function                                                                         | Owner contract                                                    | Replaces                                    |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------- |
+| `catalog.public_category_search(tenant, locale, query, word_prefix, limit)`      | `@app/catalog-selection-contracts/public-category-search-routine` | the removed `public-category-search` read   |
+| `content.published_content_search(tenant, language, tokens, word_prefix, limit)` | `@app/content-contracts/published-content-search-routine`         | the removed `published-content-search` read |
+
+Search's Category and Content projection (D26, Category and Content results from the Core index) reads three
+functions of each owner (`@app/catalog-selection-contracts/public-category-documents`,
+`@app/content-contracts/published-search-documents`), all invoker rights and keyed or paged, never a whole-population
+read per request. The two runner reads of each owner are scoped routines (the Tenant first, injected by Core through
+the runner's routine invoker, and checked against the session Tenant), because a worker's seller scope runs scoped
+routines only; the storefront fence's keyed hit read stays session-scoped inside Search's own statement. Content's document read chooses its rows from keys and states first and then takes the title and
+seo entries out of each chosen document once (`jsonb_to_record`); its keyed hit check never reads a document.
+Catalog's change read probes each epoch once and reads only CATEGORY-keyed impacts through their partial index, so
+Product impacts never make it restart:
+
+| Function                                                                                       | Called by                      | Publishes                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `catalog.public_category_documents(tenant, locale, after, ids, limit)`                         | the projection runner          | one inventory page (by Category id, at most 1,000) or a keyed re-read of the public Categories and labels                                                 |
+| `catalog.public_category_changes(tenant, after_epoch, edges_after, limit)`                     | the projection runner          | Category ids of keyed source impacts and of grant edges since Search's position, with `restart`                                                           |
+| `catalog.public_category_hits(locale, ids, label_revisions, covered_epoch)`                    | the storefront fence statement | which presented Categories are public now with the indexed label revision, and the oldest unapplied change                                                |
+| `content.published_search_documents(tenant, language, after_use_key, use_keys, limit)`         | the projection runner          | one inventory page (by use key, at most 1,000) or a keyed re-read of the published Tenant-wide page uses with their title and seo summary and description |
+| `content.published_search_changes(tenant, after_position, limit)`                              | the projection runner          | the Tenant-wide uses per language whose selection, or whose selected variant's publication, changed since Search's position, with `restart`               |
+| `content.published_page_hits(language, use_keys, variant_ids, revision_ids, covered_position)` | the storefront fence statement | which presented uses are still published with the indexed variant and revision, and the oldest unapplied change                                           |
+
+The storefront fence statement (search `OVERVIEW.md`, "Release protocol") calls five session-scoped functions in one
+statement:
+
+| Function                                                 | Owner               | Rights  | Publishes                                                                                           |
+| -------------------------------------------------------- | ------------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `catalog.guest_search_fence_v2(bigint, uuid[])`          | Catalog             | invoker | source basis, inventory epoch, next edge, classification fence, unapplied impacts of named Products |
+| `assortment.decision_set_generation()`                   | Assortment          | definer | the decision-set generation only (the policy epoch a coverage seal records)                         |
+| `storefront_registry.registry_generation()`              | Storefront Registry | definer | the Tenant's Registry generation                                                                    |
+| `commerce_market_catalog.completeness_generation()`      | Market Catalog      | definer | the Tenant's completeness generation                                                                |
+| `commerce_customer_context.guest_admission_generation()` | Customer Context    | definer | the seller's Market bootstrap candidate generation                                                  |
+
+Catalog's own Guest fence read calls `guest_search_fence_v2` too and decides with the same contract verdict. Each
+generation owner keeps one unit test that every write of the facts its function stands for advances it in the same
+transaction (`*-generation-writers.test.ts`).
 
 ## Trusted tenant context
 

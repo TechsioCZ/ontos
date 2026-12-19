@@ -634,6 +634,24 @@
       }
     },
     {
+      "id": "party-registry-currentness-contracts",
+      "package": "@app/party-registry-currentness-contracts",
+      "path": "packages/party-registry-currentness-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/party-registry.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#party-registry",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#party-registry"
+          ]
+        }
+      }
+    },
+    {
       "id": "availability-contracts",
       "package": "@app/availability-contracts",
       "path": "packages/availability-contracts",

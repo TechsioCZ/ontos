@@ -11,7 +11,8 @@ import {
   AdmitSymmyJobResultSchema,
 } from '../../shared/domain/symmy-job-admission.ts';
 import type { AdmitSymmyJobPayload } from '../../shared/domain/symmy-job-admission.ts';
-import { symmyJobOperationFactory } from '../auth/symmy-job-operation-factory.ts';
+import { symmyAdmissionServices } from '../auth/symmy-admission-operation-factory.ts';
+import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
 import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '../../shared/domain/symmy-product-batch.ts';
 import { requireSymmyCustomerIntakePrivacy } from '../services/symmy-customer-intake-privacy.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/integration-symmy-job-admitted-v1.ts';
@@ -19,7 +20,7 @@ import { createAdmitSymmyJobIntegrationSymmyJobAdmittedV1OutboxMessage } from '.
 
 const moduleKey = 'integration.symmy' as const;
 const domainEvents = { 'integration.symmy.job-admitted.v1': OutboxPayloadSchema };
-type Services = Effect.Success<ReturnType<typeof symmyJobOperationFactory>>;
+type Services = SymmyAdmissionOperationServices;
 
 const routeDenied = {
   code: 'symmy_job_route_denied',
@@ -64,6 +65,17 @@ const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admi
       Effect.tapError(({ code }) => Effect.logWarning({ boundary: 'symmy-job-admission', code })),
       Effect.mapError(({ code }) => new AdmitSymmyJobRejected(rejected[code])),
     );
+  if (admitted.inserted) {
+    // The admitted job is found through staff search from the commit that admits it.
+    yield* context.services.indexJob(admitted.jobId).pipe(
+      Effect.mapError((cause) =>
+        Object.defineProperty(new AdmitSymmyJobRejected(rejected.unavailable), 'cause', {
+          enumerable: false,
+          value: cause,
+        }),
+      ),
+    );
+  }
   if (admitted.inserted && admitted.executionReady) {
     const work = yield* Schema.decodeEffect(OutboxPayloadSchema)({ jobId: admitted.jobId }).pipe(
       Effect.catchTag('SchemaError', () => new AdmitSymmyJobRejected(rejected.unavailable)),
@@ -125,7 +137,7 @@ export const admitSymmyJobAction = defineAction(
     schemaVersion: '1',
   },
   handleAdmitSymmyJob,
-  symmyJobOperationFactory,
+  symmyAdmissionServices,
 );
 
 // <generated-outbox-message-exports>
