@@ -358,14 +358,20 @@ const holdFirstPreload = (router: ShellRouter) => {
 it.effect('preloads every available localized destination serially while focus bypasses a stalled preload', () =>
   Effect.gen(function* sidebarPreload() {
     yield* accessPagesAnswered;
-    const router = makeShellRouter({ page: { component: SidebarDashboard, path: '/' }, url: '/cs/' });
+    // The frame stands in the root route: the Shell renders each page route component once, detached and without
+    // providers, to resolve its lazy chunk (use-idle-route-preload.ts); a page needing the i18n context fails there.
+    const router = makeShellRouter({
+      page: { component: () => null, path: '/' },
+      root: SidebarDashboard,
+      url: '/cs/',
+    });
     const { finished, first, paths, started } = holdFirstPreload(router);
     yield* renderShellRoute(router, shellTestCopy('cs', {}));
     // The background preload opens only once the page and its primary reads have settled.
     yield* Effect.promise(() => started);
     try {
       expect(paths()).toEqual(['/cs/modules/future-generated']);
-      fireEvent.focus(screen.getByRole('link', { name: 'Testing one' }));
+      fireEvent.focus(screen.getByRole('link', { name: 'Testing one (cs)' }));
       yield* Effect.promise(() =>
         waitFor(() => expect(paths()).toEqual(['/cs/modules/future-generated', '/cs/modules/testing.one'])),
       );
