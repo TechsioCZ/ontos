@@ -44,7 +44,9 @@ const ownerFiles = otherOwners.flatMap((name) =>
   }),
 );
 const manifestFiles = otherOwners.flatMap((name) =>
-  ['vertical.manifest.ts', 'vertical.registration.ts'].map((file) => path.join(verticalsRoot, name, file)),
+  ['vertical.manifest.ts', 'vertical.registration.ts', 'vertical.runtime-declaration.ts'].map((file) =>
+    path.join(verticalsRoot, name, file),
+  ),
 );
 const declared = [...ownerFiles, ...manifestFiles].flatMap((file) => {
   try {
@@ -115,9 +117,9 @@ describe('Owner admission of Channel Publication (#1722)', () => {
       .filter(([file]) => file.endsWith('.read.ts') || /\.(?:action|registration)\.m?ts$|vertical\./u.test(file))
       .filter(([, source]) => /'(?:commerce\.)?channel-publication(?:\.[a-z-]+)?'/u.test(source));
     const reads = new Set(admitted.map(([file]) => path.relative(appRoot, file)));
-    // Content's manifest names the builder's job for the one call it makes to Storefront Registry on its behalf.
+    // Content's runtime manifest names the builder's job for the one call it makes to Storefront Registry on its behalf.
     const others = named.map(([file]) => path.relative(appRoot, file)).filter((file) => !reads.has(file));
-    expect(others).toEqual(['verticals/content/vertical.manifest.ts']);
+    expect(others).toEqual(['verticals/content/vertical.runtime-declaration.ts']);
   });
 
   it('declares its calls, and each is a reviewed caller of the owner-reads workload', () => {
