@@ -42,6 +42,7 @@ import {
   decodeSearchEvidenceLine,
   decodeSearchEvidenceRow,
   SearchEvidenceFixtureManifestSchema,
+  SearchEvidenceOwnerContractVersionsSchema,
   SearchEvidenceRowSchema,
   SearchEvidenceRunIdSchema,
   searchEvidenceRowKey,
@@ -170,6 +171,7 @@ const proofManifestSchema = Schema.fromJsonString(
             justificationRef: Schema.String,
           }).annotate(strict),
         ),
+        ownerContractVersions: Schema.optionalKey(SearchEvidenceOwnerContractVersionsSchema),
       }).annotate(strict),
     ),
   }).annotate(strict),
@@ -490,7 +492,7 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
     }
     const scenarios: readonly SearchEvidenceSelectedScenario[] = selected.map(({ entry }) => {
       const scenario = proof?.scenarios[searchEvidenceRowKey(entry)];
-      return { artifactRefs: scenario?.artifactRefs ?? [], disabledFeatures: scenario?.disabledFeatures ?? [], entry };
+      return { ...(scenario ?? { artifactRefs: [], disabledFeatures: [] }), entry };
     });
     const ingested = proof?.rows ?? [];
     yield* rollUpEvidence({ basis, fixtures: proof?.fixtures ?? [], rows: ingested, scenarios }).pipe(
@@ -528,11 +530,16 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
       scenarios,
     });
     const suiteFailed = diagnostics.some(({ status }) => status === failStatus || status === blockedStatus);
-    const selectedFileBlocked = rows.some(
+    const selectedPrerequisiteBlocked = rows.some(
       (row) =>
-        row.status === blockedStatus && row.reasonCode === missingFile && selectedKeys.has(searchEvidenceRowKey(row)),
+        row.status === blockedStatus &&
+        selectedKeys.has(searchEvidenceRowKey(row)) &&
+        (row.reasonCode === missingFile ||
+          (options.scenario !== undefined && row.obligation === 'mandatory' && row.reasonCode === missingOwner)),
     );
-    const executionFailed = options.proof ? !acceptable(proofRollup.status) : suiteFailed || selectedFileBlocked;
+    const executionFailed = options.proof
+      ? !acceptable(proofRollup.status)
+      : suiteFailed || selectedPrerequisiteBlocked;
     const exitCode = !options.dryRun && executionFailed ? 1 : 0;
     yield* Effect.forEach(rows, (row) => encodeRow(row).pipe(Effect.flatMap(Console.log)), { discard: true });
     yield* Effect.forEach(
@@ -568,7 +575,7 @@ const cli = Command.make(
     integration: Flag.Boolean('integration').pipe(Flag.withDefault(false)),
     manifest: Flag.String('manifest').pipe(
       Flag.withDescription(
-        'Trusted run manifest: basis, inventory revision, approved fixtures and per-scenario artifacts',
+        'Trusted run manifest: basis, inventory revision, approved fixtures and per-scenario artifacts and owner contract versions',
       ),
       Flag.optional,
     ),
