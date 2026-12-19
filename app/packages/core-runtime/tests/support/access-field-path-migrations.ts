@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { Effect } from 'effect';
 
 const migrations = [

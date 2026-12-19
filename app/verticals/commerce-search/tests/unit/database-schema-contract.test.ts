@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { coreSearchStructuredProfileFingerprint } from '@app/core-runtime/search/structured/contracts';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'effect-rstest';

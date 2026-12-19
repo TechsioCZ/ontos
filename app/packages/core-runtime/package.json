@@ -11,7 +11,6 @@
     "./access/approvals/governed-amount": "./src/access/approvals/governed-amount.ts",
     "./access/approvals/inbox": "./src/access/approvals/inbox.ts",
     "./crypto/sha256": "./src/crypto/sha256.ts",
-    "./testing/migration-reader": "./src/testing/migration-reader.ts",
     "./testing/webcrypto-digest": "./src/testing/webcrypto-digest.ts",
     "./access/bootstrap": "./src/access/bootstrap/index.ts",
     "./access/catalog": "./src/access/catalog/index.ts",

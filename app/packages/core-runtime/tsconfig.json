@@ -27,6 +27,9 @@
   ],
   "references": [
     {
+      "path": "../../scripts/tsconfig.migration-reader.json"
+    },
+    {
       "path": "../../scripts/ci/tsconfig.rstest-report.json"
     }
   ]

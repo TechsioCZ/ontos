@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { drizzle } from 'drizzle-orm/node-postgres';

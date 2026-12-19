@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 
 import { DATABASE_POOLS, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';

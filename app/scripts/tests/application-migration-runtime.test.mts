@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '../../packages/core-runtime/src/testing/migration-reader.ts';
+import { readMigrationStatements } from '../migration-reader.mts';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';

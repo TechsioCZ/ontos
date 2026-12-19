@@ -1,4 +1,4 @@
-import { readMigrations } from '@app/core-runtime/testing/migration-reader';
+import { readMigrations } from '../../../../scripts/migration-reader.mts';
 import { fileURLToPath } from 'node:url';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';

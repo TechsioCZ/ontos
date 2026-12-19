@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { eq } from 'drizzle-orm';

@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "noEmit": false,
+    "outDir": "../node_modules/.cache/tsgo/declarations/scripts__migration-reader",
+    "tsBuildInfoFile": "../node_modules/.cache/tsgo/scripts__migration-reader.tsbuildinfo"
+  },
+  "files": [
+    "migration-reader.mts"
+  ]
+}

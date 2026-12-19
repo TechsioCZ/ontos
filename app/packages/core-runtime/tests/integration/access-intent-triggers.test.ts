@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeServices } from '@effect/platform-node';
 import { Effect, Option, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';

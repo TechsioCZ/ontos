@@ -1,4 +1,4 @@
-import { readMigrations } from '../../../packages/core-runtime/src/testing/migration-reader.ts';
+import { readMigrations } from '../../migration-reader.mts';
 import workspacePackage from '../../../package.json' with { type: 'json' };
 import { Array as EffectArray, Effect, FileSystem, Option, Schema } from 'effect';
 import { parse } from 'libpg-query';

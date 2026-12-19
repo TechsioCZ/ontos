@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'effect-rstest';
-import { readMigrations } from '../../packages/core-runtime/src/testing/migration-reader.ts';
+import { readMigrations } from '../migration-reader.mts';
 
 it('reads ordered non-empty Drizzle statements and the original hash through a URL containing spaces', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'migration history '));
