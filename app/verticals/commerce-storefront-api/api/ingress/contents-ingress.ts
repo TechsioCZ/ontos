@@ -1,3 +1,4 @@
+import { isEditorialKind } from '@app/content-contracts/content';
 import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
@@ -397,7 +398,12 @@ const answerArticleImage = Effect.fn('ContentsIngress.articleImage')(function* i
     article.coverImage?.path === path ||
     article.ogImage?.path === path ||
     article.blocks.some((block) => block.type === 'mediaPlacement' && block.image?.path === path);
-  if (article.kind !== 'ARTICLE' || article.variantId !== variantId || article.revisionId !== revisionId || !visible) {
+  if (
+    !isEditorialKind(article.kind) ||
+    article.variantId !== variantId ||
+    article.revisionId !== revisionId ||
+    !visible
+  ) {
     return yield* channel.refuse(contentOutcomeRefusals.NOT_FOUND);
   }
   const [credential, options] = ownerCall(yield* contentCredential(channel));

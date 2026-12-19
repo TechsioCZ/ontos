@@ -14,10 +14,7 @@ export const kindIssueCode = (kind: ContentKind, document: ContentDocument) =>
   );
 
 /** A banner, collection, named block or marketing copy is shown inside a page and has no page of its own. */
-const KINDS_WITH_A_PAGE: ReadonlySet<string> = new Set<ContentKind>(['ARTICLE', 'LEGAL_PAGE', 'PAGE', 'SERVICE_PAGE']);
-
-/** A content link leads a reader to a page, so only a Content of such a kind can be its target. */
-export const isLinkableKind = (kind: string): boolean => KINDS_WITH_A_PAGE.has(kind);
+export { isEditorialKind as isLinkableKind } from '@app/content-contracts/content';
 
 /** The block variants a document places and the Contents it links, each once. */
 export const documentReferences = ({ attribution, blocks }: ContentDocument) => ({
