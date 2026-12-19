@@ -634,9 +634,10 @@ composition, and any explicit lifecycle state other than inactive/active. A refu
 
 The AKROS storefront renders `/blog` and `/blog/<slug>` from Content: an `ARTICLE` selected for the use
 `blog-<slug>` (Tenant target), one variant per market language (`cs`, `sk`, `en`). Content is Tenant level and
-`inactive` by default; the AKROS playground scope allows it, so activate it once with `activate-market-stage.mts
---module commerce.content` as above. Staff have no editor screen yet (Content refuses a browser session, D23-G51), so
-`seed-akros-blog.mts` writes the demo articles through Content's Actions under the person's own short-lived API key:
+`inactive` by default; the release installs it for the AKROS playground because `integration.symmy` is active there,
+and the reviewed scope also allows `activate-market-stage.mts --module commerce.content` as above. Content has no editor
+screen yet, so `seed-akros-blog.mts` writes the demo articles through Content's Actions under the person's own
+short-lived API key:
 
 ```bash
 ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <AKROS staff e-mail>     # publish the articles
