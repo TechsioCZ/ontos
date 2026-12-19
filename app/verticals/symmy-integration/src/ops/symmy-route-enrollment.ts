@@ -594,6 +594,22 @@ const inventoryPolicyRefusals = (
   );
 };
 
+const catalogCategoryRefusals = (
+  { configuration, routeKey, tenantId: requestTenantId }: SymmyRouteEnrollmentRequest,
+  enrolled: ReturnType<typeof enrolledOperations>,
+) =>
+  refuseWhen(
+    configuration.catalogCategories !== undefined &&
+      (routeKey !== 'productsBatch' ||
+        configuration.catalogCategories.some(({ tenantId }) => tenantId !== requestTenantId) ||
+        !enrolled.some(
+          ({ entityKind, operation }) =>
+            entityKind === 'PRODUCT' && sameOperation(operation, categoryAssignmentOperation),
+        )),
+    'configuration_field_not_allowed',
+    'Catalog Categories are tenant-local, belong to a Product route and need its Category assignment operation',
+  );
+
 /** What the request itself must satisfy, before any state is read. */
 export const symmyRouteRequestRefusals = (
   request: SymmyRouteEnrollmentRequest,
@@ -617,6 +633,7 @@ export const symmyRouteRequestRefusals = (
       `${request.routeKey} enrolls no Inventory source policy`,
     ),
     ...inventoryPolicyRefusals(request, enrolled),
+    ...catalogCategoryRefusals(request, enrolled),
     ...refuseWhen(
       configuration.catalogReadiness !== undefined &&
         (request.routeKey !== 'productsBatch' ||

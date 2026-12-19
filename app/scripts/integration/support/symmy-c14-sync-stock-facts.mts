@@ -172,6 +172,7 @@ export const makeInternalStockEnrollment = (input: {
   readonly sourceRouteId: string;
 }) => enrollment({ ...input, product: false });
 export const makeInternalStockProductEnrollment = (input: {
+  readonly catalogCategories: typeof SymmyRouteExecutionConfigurationSchema.Encoded.catalogCategories;
   readonly pricing: Pick<typeof SymmyRouteExecutionConfigurationSchema.Encoded, 'priceSource' | 'pricingSourceSystem'>;
   readonly setup: InternalStockSetup;
   readonly sourceRouteId: string;
@@ -181,6 +182,7 @@ export const makeInternalStockProductEnrollment = (input: {
       Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
         ...product,
         ...input.pricing,
+        catalogCategories: input.catalogCategories,
         items: [
           ...product.items,
           {

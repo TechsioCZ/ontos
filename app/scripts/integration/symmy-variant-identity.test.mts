@@ -360,6 +360,7 @@ it.live(
         const rows = yield* rowsOf(request);
         const plan = yield* buildSymmyProductPlan({
           catalog: facts ?? (yield* readFacts(issuerId, rows)),
+          currentPrices: [],
           digest,
           idempotencyKey: key,
           legalEntityId: Option.getOrUndefined(Option.none<string>()),

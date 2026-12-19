@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
-import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
 import { executeCreateProductCategoryWithAuthorization } from '@app/catalog/api/client';
 import {
   executeManageExternalPriceSourcePolicyWithAuthorization,
@@ -225,7 +224,6 @@ export const internalSyncSkuPrices = [
 export const makeInternalSyncProducts = (
   keys: readonly (typeof internalStockItemKeys)[number][],
   effectiveFrom: string,
-  categories?: readonly ProductCategoryRef[],
 ): typeof Schema.Json.Type => ({
   products: internalSyncSkuPrices.flatMap(({ base, itemKey, list }) => {
     if (!keys.includes(itemKey)) {
@@ -235,15 +233,7 @@ export const makeInternalSyncProducts = (
       { amount: base, currencyCode: 'CZK', effectiveFrom },
       { amount: list, currencyCode: 'CZK', effectiveFrom, priceGroupCode: internalSyncListCode },
     ];
-    const product = {
-      identifier: { type: 'sku', value: itemKey },
-      lifecycle: 'ACTIVE',
-      name: itemKey,
-      variants: [{ identifier: { type: 'sku', value: itemKey }, prices }],
-    };
-    return [
-      categories === undefined ? product : { ...product, categoryIds: categories.map(({ resourceId }) => resourceId) },
-    ];
+    return [{ lifecycle: 'ACTIVE', name: itemKey, sku: itemKey, variants: [{ prices, sku: itemKey }] }];
   }),
 });
 

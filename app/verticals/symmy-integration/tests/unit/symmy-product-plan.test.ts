@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { SYMMY_BATCH_MAX_PLAN_ITEMS, symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
 
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
-import { Cause, DateTime, Effect, Exit, Match, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-source-provenance.service.ts';
@@ -309,26 +309,31 @@ it.effect('retains bounded invalid GTIN candidates through admission and the sea
   }),
 );
 
-it.effect('pins source Categories after Product creation and makes every Price wait for their assignments', () =>
+/** The route's Categories, `count` of them. */
+const categoriesOf = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    ref('commerce.catalog', 'commerce.catalog.product-category', String(81 + index)),
+  );
+const categoryTemplateInput = (count = 2) => {
+  const source = templateInput(priceDefaults);
+  return {
+    ...source,
+    catalogCategories: categoriesOf(count),
+    items: [
+      enroll('PRODUCT', 'enrolled-product', createProduct, updateProduct, categoryAssignment),
+      ...source.items.slice(1),
+    ],
+  };
+};
+
+it.effect('assigns a new Product to each Category of the route before any of its Prices', () =>
   Effect.gen(function* categoryPlan() {
-    const categories = [
-      ref('commerce.catalog', 'commerce.catalog.product-category', '81'),
-      ref('commerce.catalog', 'commerce.catalog.product-category', '82'),
-    ];
-    const source = templateInput(priceDefaults);
-    const enrolled = decodeTemplate({
-      ...source,
-      items: [
-        enroll('PRODUCT', 'enrolled-product', createProduct, updateProduct, categoryAssignment),
-        ...source.items.slice(1),
-      ],
-    });
     const plan = Option.getOrThrow(
-      yield* build(rowsOf(product({ categories, lifecycle: 'ACTIVE' }, [variant({ prices: [price()] })])), {
-        template: enrolled,
+      yield* build(rowsOf(product({ lifecycle: 'ACTIVE' }, [variant({ prices: [price()] })])), {
+        template: decodeTemplate(categoryTemplateInput()),
       }),
     );
-    for (const [index, categoryRef] of categories.entries()) {
+    for (const [index, categoryRef] of categoriesOf(2).entries()) {
       expect(effectOf(plan, 'product-0', `category-assign-${index}`)).toMatchObject({
         dependsOn: [{ effectKey: 'product-create', itemKey: 'product-0' }],
         intent: {
@@ -342,19 +347,37 @@ it.effect('pins source Categories after Product creation and makes every Price w
         itemKey: 'product-0',
       });
     }
-    expect(Option.isNone(yield* build(rowsOf(product({ categories }))))).toBe(true);
-    expect(
-      Option.isNone(
-        yield* build(rowsOf(product({ categories: [{ ...categories[0], tenantId: legalEntityId }] })), {
-          template: enrolled,
-        }),
-      ),
-    ).toBe(true);
-    const absent = Option.getOrThrow(yield* build(rowsOf(product()), { template: enrolled }));
-    expect(itemOf(absent, 'product-0').effects.map(({ effectKey }) => effectKey)).toEqual(['product-create']);
-    expect(symmyProductPlanSize({ categories, variants: [{}] }).effects).toBe(3);
   }),
 );
+
+it.effect(
+  'plans no assignment without configured Categories and no plan for another tenant or an unenrolled route',
+  () =>
+    Effect.gen(function* categoryRefusals() {
+      const source = categoryTemplateInput();
+      const { catalogCategories, ...unconfigured } = source;
+      const rows = rowsOf(product());
+      const plain = Option.getOrThrow(yield* build(rows, { template: decodeTemplate(unconfigured) }));
+      expect(itemOf(plain, 'product-0').effects.map(({ effectKey }) => effectKey)).toEqual(['product-create']);
+      const foreign = decodeTemplate({
+        ...source,
+        catalogCategories: [{ ...catalogCategories[0], tenantId: legalEntityId }],
+      });
+      expect(Option.isNone(yield* build(rows, { template: foreign }))).toBe(true);
+      const unenrolled = decodeTemplate({ ...templateInput(priceDefaults), catalogCategories });
+      expect(Option.isNone(yield* build(rows, { template: unenrolled }))).toBe(true);
+    }),
+);
+
+it('accepts between one and eight distinct route Categories', () => {
+  const decode = Schema.decodeUnknownResult(SymmyFixtureExecutionPlanSchema);
+  const withCategories = (catalogCategories: ReturnType<typeof categoriesOf>) =>
+    decode({ ...categoryTemplateInput(), catalogCategories });
+  expect(Result.isSuccess(withCategories(categoriesOf(8)))).toBe(true);
+  expect(Result.isFailure(withCategories(categoriesOf(9)))).toBe(true);
+  expect(Result.isFailure(withCategories([]))).toBe(true);
+  expect(Result.isFailure(withCategories([...categoriesOf(1), ...categoriesOf(1)]))).toBe(true);
+});
 
 it.effect('plans readiness only for explicit ACTIVE under an enrolled axis-free untyped policy', () =>
   Effect.gen(function* readinessPlan() {
@@ -700,43 +723,16 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
-  it.effect('takes the route default for a missing scope or unit basis and reports a price it cannot name', () =>
+  it.effect('takes the scope and unit of a price from the route and reports a price of a route without them', () =>
     Effect.gen(function* defaults() {
-      const rows = rowsOf(
-        product({}, [
-          variant({
-            prices: [
-              price({ commercialScope: { channelId: 'B2C' } }),
-              price({ unitBasis: { quantity: '2', unitRef } }),
-            ],
-          }),
-        ]),
-      );
+      const rows = rowsOf(product({}, [variant({ prices: [price()] })]));
       const plan = Option.getOrThrow(yield* build(rows));
-      const [scoped, unit] = [0, 1].map(
-        (position) =>
-          priceRequestOf(effectOf(plan, `product-0-variant-0-price-${position}`, 'price-define'))?.identityKey,
+      expect(priceRequestOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'))?.identityKey).toMatchObject(
+        priceDefaults,
       );
-      expect(scoped).toMatchObject({ commercialScope: { channelId: 'B2C', marketId: 'cz-market' } });
-      expect(unit).toMatchObject({ unitBasis: { quantity: '2' } });
-      const bare = Option.getOrThrow(
-        yield* build(rowsOf(product({}, [variant({ prices: [price()] })])), {
-          template: decodeTemplate(templateInput()),
-        }),
-      );
+      const bare = Option.getOrThrow(yield* build(rows, { template: decodeTemplate(templateInput()) }));
       expect(itemKeys(bare)).toEqual(['product-0']);
       expect(itemOf(bare, 'product-0').unsupportedBranches).toEqual([{ branchKey: 'PriceHint', kind: 'PriceHint' }]);
-    }),
-  );
-
-  it.effect('reports a price for another selling legal entity instead of writing it', () =>
-    Effect.gen(function* foreign() {
-      const rows = rowsOf(
-        product({}, [variant({ prices: [price({ commercialScope: { sellingLegalEntityId: tenantId } })] })]),
-      );
-      const plan = Option.getOrThrow(yield* build(rows));
-      expect(itemKeys(plan)).toEqual(['product-0']);
-      expect(itemOf(plan, 'product-0').unsupportedBranches?.map(({ kind }) => kind)).toEqual(['PriceHint']);
     }),
   );
 
@@ -953,6 +949,34 @@ const held = (
 ) => build(rows, { catalog, idempotencyKey: 'a-later-run', template: selected }).pipe(Effect.map(Option.getOrThrow));
 
 describe('Symmy product upsert of a product Catalog holds', () => {
+  it.effect('assigns it to each Category of the route through the binding', () =>
+    Effect.gen(function* heldCategories() {
+      const selected = decodeTemplate({
+        ...categoryTemplateInput(),
+        items: [
+          enroll('PRODUCT', 'enrolled-product', createProduct, bind, correct, categoryAssignment),
+          enroll('VARIANT', 'enrolled-variant', createVariant),
+          templateInput(priceDefaults).items[2],
+        ],
+      });
+      const plan = yield* held(
+        rowsOf(product(named, [identified('V-1', { prices: [price()] })])),
+        heldCatalog(),
+        selected,
+      );
+      for (const [index, categoryRef] of categoriesOf(2).entries()) {
+        expect(effectOf(plan, 'product-0', `category-assign-${index}`)).toMatchObject({
+          dependsOn: [bindParent],
+          intent: { parent: bindParent, request: { _tag: 'AddProductCategoryAssignment', payload: { categoryRef } } },
+        });
+        expect(effectOf(plan, 'product-0-variant-0-price-0', 'price-define').dependsOn).toContainEqual({
+          effectKey: `category-assign-${index}`,
+          itemKey: 'product-0',
+        });
+      }
+    }),
+  );
+
   it.effect('writes nothing but the binding of the initial Variant when nothing differs', () =>
     Effect.gen(function* noop() {
       const plan = yield* held(unchanged);
@@ -1224,69 +1248,18 @@ describe('Symmy product source qualification', () => {
   );
 });
 
-describe('Symmy product plan size', () => {
-  it.effect('reports route-generated readiness overflow as a size error, not an unenrolled route', () =>
-    Effect.gen(function* generatedReadinessLimit() {
-      const categories = Array.from({ length: 26 }, (_, index) => ({
-        moduleId: 'commerce.catalog',
-        resourceId: `99990000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
-        resourceType: 'commerce.catalog.product-category',
-        tenantId,
-      }));
-      const source = templateInput(priceDefaults);
-      const selected = decodeTemplate({
-        ...source,
-        catalogReadiness: { divisible: false, kind: 'AXIS_FREE_UNTYPED', locale: 'cs-CZ', unitRef },
-        items: [
-          enroll('PRODUCT', 'enrolled-product', createProduct, categoryAssignment, ...readinessOperations),
-          ...source.items.slice(1),
-        ],
-      });
-      const rows = rowsOf(product({ categories, lifecycle: 'ACTIVE' }));
-      expect(symmyProductPlanSize(rows[0]).effects).toBe(28);
-      const result = yield* build(rows, { template: selected }).pipe(Effect.exit);
-      expect(Exit.isFailure(result)).toBe(true);
-      if (Exit.isFailure(result)) {
-        expect(Schema.is(SymmyProductPlanLimitError)(Option.getOrThrow(Cause.findErrorOption(result.cause)))).toBe(
-          true,
-        );
-      }
-      const fits = Option.getOrThrow(
-        yield* build(rowsOf(product({ categories: categories.slice(0, 25), lifecycle: 'ACTIVE' })), {
-          template: selected,
-        }),
-      );
-      expect(itemOf(fits, 'product-0').effects).toHaveLength(32);
-      const pricedFits = Option.getOrThrow(
-        yield* build(
-          rowsOf(
-            product({ categories: categories.slice(0, 25), lifecycle: 'ACTIVE' }, [variant({ prices: [price()] })]),
-          ),
-          { template: selected },
-        ),
-      );
-      expect(itemOf(pricedFits, 'product-0').effects).toHaveLength(32);
-      expect(pricedFits.items).toHaveLength(2);
-      const withoutReadiness = decodeTemplate({
-        ...source,
-        items: [
-          enroll('PRODUCT', 'enrolled-product', createProduct, updateProduct, categoryAssignment),
-          ...source.items.slice(1),
-        ],
-      });
-      const ordinary = Option.getOrThrow(yield* build(rows, { template: withoutReadiness }));
-      expect(itemOf(ordinary, 'product-0').effects).toHaveLength(28);
-    }),
+/** Every variant adds one provisioning effect to the product item, which the request size does not count. */
+const withVariants = (count: number) =>
+  rowsOf(
+    product(
+      {},
+      Array.from({ length: count }, () => variant()),
+    ),
   );
 
+describe('Symmy product plan size', () => {
   it.effect('counts generated Inventory provisioning at the actual 32-effect boundary', () =>
     Effect.gen(function* generatedProvisioningLimit() {
-      const categories = Array.from({ length: 31 }, (_, index) => ({
-        moduleId: 'commerce.catalog',
-        resourceId: `99990000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
-        resourceType: 'commerce.catalog.product-category',
-        tenantId,
-      }));
       const source = templateInput(priceDefaults);
       const selected = decodeTemplate({
         ...source,
@@ -1316,16 +1289,27 @@ describe('Symmy product plan size', () => {
           unitRef,
         },
         items: [
+          enroll('PRODUCT', 'enrolled-product', createProduct, provisionStockItemOperation),
+          ...source.items.slice(1),
+        ],
+      });
+      const failure = yield* build(withVariants(32), { template: selected }).pipe(Effect.flip);
+      expect(Schema.is(SymmyProductPlanLimitError)(failure)).toBe(true);
+      const fits = Option.getOrThrow(yield* build(withVariants(31), { template: selected }));
+      expect(itemOf(fits, 'product-0').effects).toHaveLength(32);
+      expect(effectOf(fits, 'product-0', 'inventory-provision-0')).toBeDefined();
+      const assigned = decodeTemplate({
+        ...Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(selected),
+        catalogCategories: categoriesOf(8),
+        items: [
           enroll('PRODUCT', 'enrolled-product', createProduct, categoryAssignment, provisionStockItemOperation),
           ...source.items.slice(1),
         ],
       });
-      const input = (count: number) => rowsOf(product({ categories: categories.slice(0, count) }));
-      const failure = yield* build(input(31), { template: selected }).pipe(Effect.flip);
-      expect(Schema.is(SymmyProductPlanLimitError)(failure)).toBe(true);
-      const fits = Option.getOrThrow(yield* build(input(30), { template: selected }));
-      expect(itemOf(fits, 'product-0').effects).toHaveLength(32);
-      expect(effectOf(fits, 'product-0', 'inventory-provision-0')).toBeDefined();
+      const overflow = yield* build(withVariants(24), { template: assigned }).pipe(Effect.flip);
+      expect(Schema.is(SymmyProductPlanLimitError)(overflow)).toBe(true);
+      const full = Option.getOrThrow(yield* build(withVariants(23), { template: assigned }));
+      expect(itemOf(full, 'product-0').effects).toHaveLength(32);
     }),
   );
 

@@ -755,6 +755,33 @@ it('requires every readiness action and a tenant-local Unit when the Product rou
   expect(codes(foreign)).toContain('configuration_field_not_allowed');
 });
 
+it('accepts Categories only on a Product route that enrolls their assignment, in its own tenant', () => {
+  const assign = operation('commerce.catalog', 'commerce.catalog.add-product-category-assignment');
+  const category = {
+    moduleId: 'commerce.catalog',
+    resourceId: groupId,
+    resourceType: 'commerce.catalog.product-category',
+    tenantId,
+  } as const;
+  const catalogCategories = [category] as const;
+  const items = [
+    item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts, assign]),
+    item('VARIANT', [createVariant]),
+    item('PRICE', [definePrice]),
+  ] as const;
+  expect(codes(withConfiguration('productsBatch', { catalogCategories, items }))).toEqual([]);
+  expect(codes(withConfiguration('productsBatch', { catalogCategories }))).toEqual(['configuration_field_not_allowed']);
+  expect(
+    codes(
+      withConfiguration('productsBatch', {
+        catalogCategories: [{ ...category, tenantId: otherLegalEntityId }],
+        items,
+      }),
+    ),
+  ).toEqual(['configuration_field_not_allowed']);
+  expect(codes(withConfiguration('adminProducts', { catalogCategories }))).toEqual(['configuration_field_not_allowed']);
+});
+
 describe('Symmy route state refusals', () => {
   it('requires the retention configuration to name the lifecycle policy for this route exactly once', () => {
     const policy = Schema.decodeUnknownSync(SymmyJobRetentionPolicySchema)({

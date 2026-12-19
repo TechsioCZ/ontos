@@ -8,7 +8,6 @@ import {
   ProductUuidSchema,
   ProductVariantLifecycleSchema,
 } from '@app/catalog/domain/product';
-import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
@@ -19,7 +18,6 @@ import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
 import { SymmyGtinCandidateJsonSchema } from './symmy-gtin-candidate.ts';
 
 const price = DefinePricePayloadSchema.fields;
-const identity = price.identityKey.fields;
 const localized = SetVariantLocalizedFactsPayloadSchema.fields;
 
 /** An item holds at most thirty-two effects. */
@@ -65,20 +63,12 @@ const SymmyProductLocalizedSchema = Schema.Struct({
   ),
 );
 
-/** A price of a variant. Whatever the body leaves out, the route enrollment supplies or the price is reported. */
+/** A price of a variant. The route enrollment supplies its channel, market, selling legal entity and unit basis. */
 const SymmyProductPriceSchema = Schema.Struct({
   amount: price.monetaryAmount.fields.amount,
-  commercialScope: Schema.optionalKey(
-    Schema.Struct({
-      channelId: Schema.optionalKey(identity.commercialScope.fields.channelId),
-      marketId: Schema.optionalKey(identity.commercialScope.fields.marketId),
-      sellingLegalEntityId: Schema.optionalKey(identity.commercialScope.fields.sellingLegalEntityId),
-    }),
-  ),
   currencyCode: price.monetaryAmount.fields.currencyCode,
   effectiveFrom: Schema.optionalKey(price.effectiveFrom),
   priceGroupCode: Schema.optionalKey(identifierValue),
-  unitBasis: Schema.optionalKey(identity.unitBasis),
 });
 
 const SymmyProductVariantSchema = Schema.Struct({
@@ -99,14 +89,6 @@ const SymmyProductVariantSchema = Schema.Struct({
  * `unsupported`. The first variant is the initial variant, created together with the product.
  */
 export const SymmyProductRowSchema = Schema.Struct({
-  categories: Schema.optionalKey(
-    Schema.Array(ProductCategoryRefSchema).check(
-      Schema.makeFilter(
-        (refs) =>
-          new Set(refs.map(({ resourceId }) => resourceId)).size === refs.length || 'Category refs must be distinct',
-      ),
-    ),
-  ),
   description: Schema.optionalKey(ProductDescriptionSchema),
   identifier: SymmyProductIdentifierSchema,
   lifecycle: Schema.optionalKey(ProductLifecycleSchema),
@@ -121,7 +103,6 @@ export const SymmyProductRowSchema = Schema.Struct({
 export type SymmyProductRow = typeof SymmyProductRowSchema.Type;
 
 interface SizedProduct {
-  readonly categories?: readonly unknown[] | undefined;
   readonly lifecycle?: 'DRAFT' | 'ACTIVE' | 'RETIRED' | undefined;
   readonly variants: readonly {
     readonly gtin?: unknown;
@@ -135,7 +116,7 @@ interface SizedProduct {
  * create per further variant, one text effect per localized text and one define per price. A source record
  * belongs to one item, so the product, each variant that has its own effects and each price is an item.
  */
-export const symmyProductPlanSize = ({ categories, lifecycle, variants }: SizedProduct) => {
+export const symmyProductPlanSize = ({ lifecycle, variants }: SizedProduct) => {
   const texts = variants.reduce((total, variant) => total + (variant.localized?.length ?? 0), 0);
   const prices = variants.reduce((total, variant) => total + (variant.prices?.length ?? 0), 0);
   const gtins = variants.filter((variant) => variant.gtin !== undefined).length;
@@ -144,13 +125,7 @@ export const symmyProductPlanSize = ({ categories, lifecycle, variants }: SizedP
   ).length;
   return {
     effects:
-      1 +
-      (categories?.length ?? 0) +
-      (lifecycle === 'ACTIVE' || lifecycle === 'RETIRED' ? 1 : 0) +
-      (variants.length - 1) +
-      texts +
-      gtins +
-      prices,
+      1 + (lifecycle === 'ACTIVE' || lifecycle === 'RETIRED' ? 1 : 0) + (variants.length - 1) + texts + gtins + prices,
     items: 1 + variantItems + prices,
   };
 };
@@ -172,7 +147,6 @@ export const symmyProductBatchLimit = (products: readonly SizedProduct[]): strin
  */
 export const SymmyProductPlanSizeSchema = Schema.Array(
   Schema.Struct({
-    categories: Schema.optionalKey(Schema.Array(Schema.Unknown)),
     lifecycle: Schema.optionalKey(ProductLifecycleSchema),
     variants: Schema.Array(
       Schema.Struct({

@@ -102,6 +102,7 @@ const priceDefineKey = 'price-define';
 type Source = Pick<SymmyFixtureExecutionPlan['items'][number]['source'], 'issuerId' | 'sourceNamespace'>;
 type Variant = SymmyProductRow['variants'][number];
 type VariantPrice = Variant['prices'][number];
+type PriceDefaults = NonNullable<PriceContext['priceSource']['defaults']>;
 type HeldProduct = SymmyProductCatalogFacts['products'][number];
 
 /** A literal key that only exists when it has a value, so no absent value is ever written as undefined. */
@@ -110,6 +111,8 @@ const present = <Value>(key: string, value: Value | undefined): Readonly<Record<
 
 /** What the route enrolls for the products: where each kind of record lives, and the price grants when it has them. */
 interface Enrollment {
+  /** The Categories the route assigns every product to; none when it configures none. */
+  readonly catalogCategories: NonNullable<SymmyFixtureExecutionPlan['catalogCategories']> | readonly [];
   /** What Catalog holds for the source product records, read when the request arrived. */
   readonly catalogProducts: SymmyProductCatalogFacts['products'];
   readonly catalogReadiness: SymmyFixtureExecutionPlan['catalogReadiness'];
@@ -145,9 +148,9 @@ const catalogSource = (
           enrolledItem(template, 'PRODUCT', correctProductOperation),
         ]
       : []),
-    ...(rows.some(({ categories }) => (categories?.length ?? 0) > 0)
-      ? [enrolledItem(template, 'PRODUCT', categoryAssignmentOperation)]
-      : []),
+    ...(template.catalogCategories === undefined
+      ? []
+      : [enrolledItem(template, 'PRODUCT', categoryAssignmentOperation)]),
     ...(updates ? [enrolledItem(template, 'PRODUCT', updateProductOperation)] : []),
     ...(further ? [enrolledItem(template, 'VARIANT', createVariantOperation)] : []),
     ...(texts ? [enrolledItem(template, 'VARIANT', variantFactsOperation)] : []),
@@ -167,20 +170,19 @@ const lengthPrefixed = (parts: readonly string[]) => parts.map((part) => `${part
 const trimTrailingZeros = (quantity: string) =>
   quantity.includes('.') ? quantity.replace(/(?<!0)0+$/u, '').replace(/\.$/u, '') : quantity;
 
-/** The facts of one price once the route and the body together have named every part of its identity. */
+/** The facts of one price once the route has named the parts of its identity the body does not. */
 interface ResolvedPrice {
-  readonly channelId: NonNullable<NonNullable<VariantPrice['commercialScope']>['channelId']>;
+  readonly channelId: PriceDefaults['commercialScope']['channelId'];
   readonly groupCode: string | undefined;
-  readonly marketId: NonNullable<NonNullable<VariantPrice['commercialScope']>['marketId']>;
+  readonly marketId: PriceDefaults['commercialScope']['marketId'];
   readonly price: VariantPrice;
   readonly priceGroupRef: SymmyProductPriceGroupFacts[number]['priceGroupRef'] | undefined;
-  readonly unitBasis: NonNullable<VariantPrice['unitBasis']>;
+  readonly unitBasis: PriceDefaults['unitBasis'];
 }
 
 /**
- * Names every part of a price identity from the body, then the route default. A price that cannot be named
- * completely, names another selling legal entity than the route's or names a price group the route's source
- * did not create is not written: it is reported as unsupported, never given a guess.
+ * Names every part of a price identity the body does not hold from the route defaults. A price of a route without
+ * them, or one naming a price group the route's source did not create, is reported as unsupported, never guessed.
  */
 const resolvePrice = (
   price: VariantPrice,
@@ -188,25 +190,17 @@ const resolvePrice = (
   groups: SymmyProductPriceGroupFacts,
 ): Option.Option<ResolvedPrice> => {
   const { defaults } = context.priceSource;
-  const channelId = price.commercialScope?.channelId ?? defaults?.commercialScope.channelId;
-  const marketId = price.commercialScope?.marketId ?? defaults?.commercialScope.marketId;
-  const unitBasis = price.unitBasis ?? defaults?.unitBasis;
   const group =
     price.priceGroupCode === undefined ? undefined : groups.find(({ code }) => code === price.priceGroupCode);
-  const sellingLegalEntityId = price.commercialScope?.sellingLegalEntityId;
-  return channelId === undefined ||
-    marketId === undefined ||
-    unitBasis === undefined ||
-    (sellingLegalEntityId !== undefined && sellingLegalEntityId !== context.legalEntityId) ||
-    (price.priceGroupCode !== undefined && group === undefined)
+  return defaults === undefined || (price.priceGroupCode !== undefined && group === undefined)
     ? Option.none()
     : Option.some({
-        channelId,
+        channelId: defaults.commercialScope.channelId,
         groupCode: price.priceGroupCode,
-        marketId,
+        marketId: defaults.commercialScope.marketId,
         price,
         priceGroupRef: group?.priceGroupRef,
-        unitBasis,
+        unitBasis: defaults.unitBasis,
       });
 };
 
@@ -633,11 +627,12 @@ const productLifecycleDependency = (
   return Option.none();
 };
 
-const categoryAssignmentEffects = (
-  categories: SymmyProductRow['categories'],
-  parent: { readonly effectKey: string; readonly itemKey: string },
-) =>
-  (categories ?? []).map((categoryRef, position) => ({
+const routeCategories = ({ catalogCategories }: SymmyFixtureExecutionPlan): Enrollment['catalogCategories'] =>
+  catalogCategories ?? [];
+
+/** One assignment per Category of the route. Catalog answers a product already in it as unchanged. */
+const categoryAssignmentEffects = (categories: Enrollment['catalogCategories'], parent: EffectRef) =>
+  categories.map((categoryRef, position) => ({
     dependsOn: [parent],
     effectKey: `category-assign-${position}`,
     intent: {
@@ -768,7 +763,6 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const held = Option.fromUndefinedOr(enrollment.catalogProducts.find(({ recordId }) => recordId === productRecord));
   const rootKey = Option.isSome(held) ? productBindKey : productCreateKey;
   const parent = { effectKey: rootKey, itemKey: productItemKey };
-  const categoryEffects = categoryAssignmentEffects(row.categories, parent);
   // The evidence names the source record, not the request: a product sent again under a new key is then the same
   // business intent, which the owner answers as a semantic replay instead of a conflict.
   const evidence = yield* digest(`evidence\u0000${tenantId}\u0000${productRecord}`);
@@ -795,6 +789,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
     productRecord,
     variantRef: first.ref,
   });
+  const categoryEffects = categoryAssignmentEffects(enrollment.catalogCategories, parent);
   const currentRevision = Option.match(held, { onNone: () => 1, onSome: ({ revision }) => revision });
   const currentLifecycle = Option.match(held, { onNone: () => 'DRAFT', onSome: ({ lifecycle }) => lifecycle });
   // The readiness chain needs the facts a product is created with, so it runs for a new product only.
@@ -986,7 +981,7 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
 ): Effect.fn.Return<Option.Option<SymmyFixtureExecutionPlan>, Failure | SymmyProductPlanLimitError> {
   const { catalog, digest, idempotencyKey, legalEntityId, priceGroups, receivedAt, route, rows, template, tenantId } =
     input;
-  if (rows.some(({ categories }) => categories?.some((ref) => ref.tenantId !== tenantId) === true)) {
+  if (routeCategories(template).some((ref) => ref.tenantId !== tenantId)) {
     return Option.none();
   }
   const routeScope = template.sourceRouteId ?? route.routeId;
@@ -1023,6 +1018,7 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     return Option.none<SymmyFixtureExecutionPlan>();
   }
   const enrollment = {
+    catalogCategories: routeCategories(template),
     catalogProducts: catalog?.products ?? [],
     catalogReadiness: template.catalogReadiness,
     inventorySource: template.inventorySource,

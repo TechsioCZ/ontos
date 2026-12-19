@@ -291,7 +291,7 @@ const preserveProductJobDiagnostics = Effect.fn('InternalC14Sync.productJobDiagn
 );
 
 it.live(
-  'INTERNAL_C14 two unseen SKUs with source-selected Categories receive prices and stock; category-free input cannot complete Pricing',
+  'INTERNAL_C14 two unseen SKUs in route-configured Categories receive prices and stock; a route without Categories cannot complete Pricing',
   () =>
     Effect.scoped(
       Effect.gen(function* actualSyncConformance() {
@@ -732,6 +732,7 @@ it.live(
         yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
           values(${stockRouteId},${tenantId},${integration.principalId},true,array['INTERNAL_C14'],${yield* json(yield* Schema.decodeUnknownEffect(Schema.Json)(stockEnrollment))}::jsonb,${internalSyncSource.mappingVersion},'inventoryStockBatch',${internalSyncSource.routeRevision},${yield* json(stockPolicy)}::jsonb)`;
         const productEnrollment = yield* makeInternalStockProductEnrollment({
+          catalogCategories: [pricingSetup.sourceCategory],
           pricing: { priceSource: pricingSetup.priceSource, pricingSourceSystem: pricingSetup.pricingSourceSystem },
           setup,
           sourceRouteId: stockLogicalRouteId,
@@ -931,12 +932,7 @@ it.live(
           provisioningFaultMarker,
           'Drop one actual committed provisioning ACK and block its receipt until restart',
         );
-        const sourceCategories = [pricingSetup.sourceCategory];
-        const firstProductBody = makeInternalSyncProducts(
-          [internalStockItemKeys[0]],
-          priceEffectiveFrom,
-          sourceCategories,
-        );
+        const firstProductBody = makeInternalSyncProducts([internalStockItemKeys[0]], priceEffectiveFrom);
         const firstProductJobId = yield* runSourceJob({
           body: firstProductBody,
           effectCount: 11,
@@ -957,7 +953,7 @@ it.live(
         });
         expect(yield* configuredRoutes).toEqual(initialRoutes);
         const secondProductJobId = yield* runSourceJob({
-          body: makeInternalSyncProducts([internalStockItemKeys[1]], priceEffectiveFrom, sourceCategories),
+          body: makeInternalSyncProducts([internalStockItemKeys[1]], priceEffectiveFrom),
           effectCount: 11,
           interrupted: false,
           key: 'INTERNAL_C14_NEW_STOCK_PRODUCTS_B',
@@ -1074,7 +1070,7 @@ it.live(
         ).toEqual(firstCatalog);
         // A new key is a distinct adoption admission, not the exact-key replay above.
         const adoptionJobId = yield* runSourceJob({
-          body: makeInternalSyncProducts(internalStockItemKeys, priceEffectiveFrom, sourceCategories),
+          body: makeInternalSyncProducts(internalStockItemKeys, priceEffectiveFrom),
           effectCount: 22,
           interrupted: false,
           key: 'INTERNAL_C14_REPLAY_STOCK_PRODUCTS',
@@ -1540,8 +1536,10 @@ it.live(
         expect(importsAfterCancellation).toEqual(importsBeforeCancellation);
         // Later Group conflicts, revocation and cancellation must not alter any Price or create another list.
         expect(yield* assertInternalSyncPrices(pricedCatalog)).toEqual(originalPrices);
-        // The original category-free input is not a success case. Restore only the independently revoked
-        // Inventory writer so the negative control reaches Pricing instead of failing admission early.
+        // A route without configured Categories is not a success case: its Product is outside the price selection.
+        // Restore the independently revoked Inventory writer so the control reaches Pricing instead of failing early.
+        yield* admin`update symmy_integration.job_routes set fixture_plan=fixture_plan - 'catalogCategories'
+          where tenant_id=${tenantId} and route_id=${productRouteId}`;
         yield* stockWriter.rebind();
         const categoryFree = yield* client.post(`${shell.baseUrl}/api/symmy/v1/${productsPath}`, {
           body: yield* HttpBody.json({
