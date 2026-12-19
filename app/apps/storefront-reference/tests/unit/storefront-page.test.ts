@@ -136,11 +136,12 @@ it('offers a material Catalog axis as an exact choice, and in the Variant choice
   if (product === undefined) {
     throw new Error('the fixture has no Product');
   }
+  const facts = productView().product?.purchase;
   const material = {
     ...view,
     product: {
       ...product,
-      purchase: productView().product?.purchase,
+      purchase: facts === undefined ? undefined : { ...facts, variantId: 'red-large' },
       variantAxes: (product.variantAxes ?? []).map((axis) =>
         axis.id === 'axis-colour'
           ? {
