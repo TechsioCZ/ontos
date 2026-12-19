@@ -100,8 +100,7 @@
     "crm-activities": "http://localhost:4119/mf-manifest.json",
     "facility-operations": "http://localhost:4126/mf-manifest.json",
     "crm": "http://localhost:4125/mf-manifest.json",
-    "symmy-integration": "http://localhost:4132/mf-manifest.json",
-    "content": "http://localhost:4135/mf-manifest.json"
+    "symmy-integration": "http://localhost:4132/mf-manifest.json"
   },
   "serverExecution": {
     "party-registry": {
@@ -1820,7 +1819,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/content",
-        "buildMarker": "bc6b1024daa8d508"
+        "buildMarker": "34d793dbb9daac82"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1859,7 +1858,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/content",
-          "buildMarker": "bc6b1024daa8d508"
+          "buildMarker": "34d793dbb9daac82"
         }
       }
     },
