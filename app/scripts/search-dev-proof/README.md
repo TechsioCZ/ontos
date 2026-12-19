@@ -234,12 +234,17 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      storefront's seller, an ACTIVE purchasing profile, the provisioned administrator as access administrator).
      NOTICES (b), before any run Product exists: Search's next periodic reconciliation of the seller is read from its
      projection status (as demo-owner through the projection operator, so only with `--projection-key`; a due time
-     already past is read again until it lies ahead); the administrator grants buyer A and buyer B on the storefront
-     API; then, with no reconcile request, A's listing of the run word is polled until A's own index answers it (a
-     complete, empty listing), until that reconciliation falls due or until `--company-timeout-seconds`. PASS only
-     when A is answered before it was due; FAIL when the whole bound passed before it without an answer; BLOCKED
-     without the key or when the reconciliation fell due first (FAIL is possible only with a bound below Search's
-     900 s interval). Then a shared Product and a private Product of A, ACTIVE in Catalog and published by Assortment
+     less than 302 s ahead, one already past included, is read again until it lies that far ahead or
+     `--company-timeout-seconds` passes); the administrator grants buyer A and buyer B on the storefront API; then,
+     with no reconcile request, A's listing of the run word is polled until A's own index answers it (a complete,
+     empty listing) or until 30 s before that reconciliation falls due, whatever `--company-timeout-seconds` says (the
+     30 s cover a workstation clock behind DEV's). PASS when A is answered before then; FAIL when it is not and the
+     due time lay at least 300 s after the grant (below Search's 900 s interval, so a default run can fail); BLOCKED,
+     naming what is missing, without `--projection-key`, without a due time, or with no answer and a due time under
+     300 s after the grant. A PASS shows that a notice made Search serve A, not that it was A's enrolment notice: a
+     reconciliation that another notice woke after the grant (an earlier stage's Catalog or Assortment write, or
+     another DEV writer) serves A too, and the projection status cannot tell them apart. Then a shared Product and a
+     private Product of A, ACTIVE in Catalog and published by Assortment
      on B2B (SHARED, and A as SUBJECT); with the projection integration key (BLOCKED without it, FAIL when Search
      refuses it) Search is asked to reconcile the
      B2B slice. Once A's listing serves exactly both Products (polled to `--company-timeout-seconds`): A finds its
