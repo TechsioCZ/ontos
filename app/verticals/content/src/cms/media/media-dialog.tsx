@@ -82,6 +82,7 @@ const stages = {
 };
 interface Props {
   readonly existing?: readonly Placement[];
+  readonly metadataTitle?: string;
   readonly onApply: (block: Placement) => void;
   readonly onClose: () => void;
   readonly original?: Placement;
@@ -132,7 +133,13 @@ const UploadStatus = ({ busy, stage }: Pick<ReturnType<typeof useUpload>, 'busy'
     </output>
   );
 };
-export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => {
+const actionLabel = (metadataTitle: string | undefined, original: Placement | undefined) => {
+  if (metadataTitle !== undefined) {
+    return 'Použít obrázek';
+  }
+  return original === undefined ? 'Vložit obrázek' : 'Uložit změny';
+};
+export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, original }: Props) => {
   const id = useId();
   const owner = use(ArticleMediaOwner);
   const { asset, busy, selectFile, setAsset, setFile, setStage, stage } = useUpload(original, owner);
@@ -143,11 +150,13 @@ export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => 
     asset === undefined
       ? Option.none<Placement>()
       : describePlacement(
-          original ?? {
-            assetRef: asset,
-            blockId: 'image',
-            type: 'mediaPlacement',
-          },
+          original === undefined
+            ? {
+                assetRef: asset,
+                blockId: 'image',
+                type: 'mediaPlacement',
+              }
+            : { ...original, assetRef: asset },
           { alt, caption, decorative },
         );
   return (
@@ -162,7 +171,7 @@ export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => 
           }}
           type="button"
         >
-          {original === undefined ? 'Vložit obrázek' : 'Uložit změny'}
+          {actionLabel(metadataTitle, original)}
         </Button>
       }
       closeLabel="Zavřít"
@@ -173,10 +182,10 @@ export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => 
         }
       }}
       open
-      title={original === undefined ? 'Vložit obrázek' : 'Upravit obrázek'}
+      title={metadataTitle ?? (original === undefined ? 'Vložit obrázek' : 'Upravit obrázek')}
     >
       <div className="flex flex-col gap-200">
-        {original === undefined && (
+        {(original === undefined || metadataTitle !== undefined) && (
           <>
             {owner === null ? (
               <p>Nejdříve uložte koncept článku, pak můžete nahrát obrázek.</p>
@@ -188,7 +197,12 @@ export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => 
                 maxFiles={1}
                 maxFileSize={MEDIA_IMAGE_LIMITS.fullMaxBytes}
                 name="articleImage"
-                onFileAccept={({ files }) => selectFile(files[0] ?? null)}
+                onFileAccept={({ files }) => {
+                  if (metadataTitle !== undefined) {
+                    setAlt('');
+                  }
+                  selectFile(files[0] ?? null);
+                }}
                 onFileReject={() => {
                   setAsset(undefined);
                   setStage('error');
@@ -213,6 +227,9 @@ export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => 
                       key={block.blockId}
                       pick={() => {
                         setAsset(block.assetRef);
+                        if (metadataTitle !== undefined) {
+                          setAlt(block.alt ?? '');
+                        }
                         setStage(null);
                         setFile(null);
                       }}
@@ -224,9 +241,11 @@ export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => 
           </>
         )}
         {asset !== undefined && <Preview alt={decorative ? '' : alt} asset={asset} key={asset.resourceId} />}
-        <Switch checked={decorative} name={`${id}-decorative`} onCheckedChange={setDecorative}>
-          Dekorativní obrázek
-        </Switch>
+        {metadataTitle === undefined && (
+          <Switch checked={decorative} name={`${id}-decorative`} onCheckedChange={setDecorative}>
+            Dekorativní obrázek
+          </Switch>
+        )}
         {!decorative && (
           <FormInput
             id={`${id}-alt`}
@@ -236,13 +255,15 @@ export const MediaDialog = ({ existing, onApply, onClose, original }: Props) => 
             value={alt}
           />
         )}
-        <FormInput
-          id={`${id}-caption`}
-          label="Popisek (nepovinný)"
-          maxLength={10_000}
-          onChange={(event) => setCaption(event.target.value)}
-          value={caption}
-        />
+        {metadataTitle === undefined && (
+          <FormInput
+            id={`${id}-caption`}
+            label="Popisek (nepovinný)"
+            maxLength={10_000}
+            onChange={(event) => setCaption(event.target.value)}
+            value={caption}
+          />
+        )}
       </div>
     </Dialog>
   );

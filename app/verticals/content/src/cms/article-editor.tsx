@@ -1,3 +1,4 @@
+import { ArticleImages } from './media/article-images.tsx';
 import { ArticleMediaOwner } from './media/media-dialog.tsx';
 import { EmptyState, PageHeader, SectionCard } from '@app/admin-ui';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
@@ -355,17 +356,22 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
             onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
             onLanguageChange={changeLanguage}
           />
+          <aside className="flex min-w-0 flex-col gap-250">
+            <ArticleMetadata
+              language={language}
+              lastChange={state.lastChange}
+              lastPublishedAt={state.lastPublishedAt}
+              slug={draft.slug.trim()}
+              status={status}
+              uiLanguage={uiLanguage}
+            />
+            <ArticleImages
+              draft={draft}
+              key={language}
+              onChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
+            />
+          </aside>
         </ArticleMediaOwner>
-        <aside className="min-w-0">
-          <ArticleMetadata
-            language={language}
-            lastChange={state.lastChange}
-            lastPublishedAt={state.lastPublishedAt}
-            slug={draft.slug.trim()}
-            status={status}
-            uiLanguage={uiLanguage}
-          />
-        </aside>
       </div>
     </div>
   );

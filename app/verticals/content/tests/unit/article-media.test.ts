@@ -1,3 +1,10 @@
+import {
+  documentFromDraft,
+  draftFromDocument,
+  emptyArticleDraft,
+  sharingImage,
+  withArticleImage,
+} from '../../src/cms/article-model.ts';
 import { Effect, Option, Result } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { assetRef } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
@@ -72,4 +79,27 @@ describe('Article image upload', () => {
       expect(stages).not.toContain('ready');
     }),
   );
+});
+
+describe('Article metadata images', () => {
+  const first = { alt: 'Stroj', assetRef: assetRef(1) };
+  const second = { alt: 'Dílna', assetRef: assetRef(2) };
+  it('keeps sharing tied to the cover across save, replacement and removal', () => {
+    const saved = documentFromDraft(withArticleImage(emptyArticleDraft(), 'coverImage', first));
+    expect(saved.coverImage).toEqual(first);
+    expect(saved).not.toHaveProperty('ogImage');
+    const replaced = withArticleImage(draftFromDocument(saved), 'coverImage', second);
+    expect(documentFromDraft(replaced).coverImage).toEqual(second);
+    expect(sharingImage(replaced)).toEqual(second);
+    const cleared = withArticleImage(replaced, 'coverImage', null);
+    expect(documentFromDraft(cleared)).not.toHaveProperty('coverImage');
+    expect(sharingImage(cleared)).toBeUndefined();
+  });
+  it('preserves an independent sharing image until reset', () => {
+    const custom = withArticleImage(emptyArticleDraft(), 'ogImage', first);
+    const covered = withArticleImage(custom, 'coverImage', second);
+    expect(documentFromDraft(covered).ogImage).toEqual(first);
+    expect(sharingImage(covered)).toEqual(first);
+    expect(sharingImage(withArticleImage(covered, 'ogImage', null))).toEqual(second);
+  });
 });

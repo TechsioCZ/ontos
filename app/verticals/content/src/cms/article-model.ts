@@ -256,3 +256,15 @@ export const formatContentDate = (instant: Option.Option<DateTime.Utc>, language
       return format.format(DateTime.toDateUtc(value));
     },
   });
+
+export type ArticleImage = NonNullable<ContentDocument['coverImage']>;
+export const ImageFieldSchema = Schema.Literals(['coverImage', 'ogImage']);
+export type ImageField = typeof ImageFieldSchema.Type;
+
+export const withArticleImage = (draft: ArticleDraft, field: ImageField, image: ArticleImage | null): ArticleDraft => {
+  const { [field]: _previous, ...rest } = draft.extra;
+  return { ...draft, extra: image === null ? rest : { ...rest, [field]: image } };
+};
+
+// An absent override follows the cover, including after a replacement or removal.
+export const sharingImage = ({ extra }: ArticleDraft) => extra.ogImage ?? extra.coverImage;
