@@ -104,28 +104,37 @@ const segmentsOf = Effect.fn('CustomersData.segmentsOf')(function* segmentsOf(it
   return Exit.getSuccess(exit);
 });
 
-/** Every current customer, archived included so the Archivovaní stat is real, with their segments. */
-export const loadCustomers = Effect.all(
-  {
-    items: listCustomers({ includeArchived: true, limit: 500 }),
-    now: DateTime.now,
-  },
-  { concurrency: 1 },
-).pipe(
-  Effect.flatMap(({ items, now }) =>
-    Effect.map(segmentsOf(items), (segments): CustomersSnapshot => ({
-      items,
-      nowMillis: DateTime.toEpochMillis(now),
-      segments,
-    })),
-  ),
-);
+/** An exact IČO searches the whole seller register, not just the first 500 customers. */
+const loadCustomerPage = (companyId?: string) =>
+  Effect.all(
+    {
+      items: listCustomers(
+        companyId === undefined
+          ? { includeArchived: true, limit: 500 }
+          : { companyId, includeArchived: true, limit: 500 },
+      ),
+      now: DateTime.now,
+    },
+    { concurrency: 1 },
+  ).pipe(
+    Effect.flatMap(({ items, now }) =>
+      Effect.map(segmentsOf(items), (segments): CustomersSnapshot => ({
+        items,
+        nowMillis: DateTime.toEpochMillis(now),
+        segments,
+      })),
+    ),
+  );
 
-/** The page reads the whole register and filters it locally, so there is one dataset. */
+export const loadCustomers = loadCustomerPage();
+const companyQuery = /:ico:(?<ico>\d{8})$/u;
 export const allCustomers = 'all';
 /** The list and its visible-row prefetch must use the same complete Shell identity. */
-export const customersQuery = (context?: ModulePageContext): string =>
-  pageDataScopeKey(context, 'party.registry') ?? allCustomers;
+export const customersQuery = (context?: ModulePageContext, search = ''): string => {
+  const scope = pageDataScopeKey(context, 'party.registry') ?? allCustomers;
+  const ico = search.trim();
+  return /^\d{8}$/u.test(ico) ? `${scope}:ico:${ico}` : scope;
+};
 
 /**
  * The customer list of the signed-in principal. The Shell fills it through `preloadPage` before it reveals the
@@ -134,7 +143,7 @@ export const customersQuery = (context?: ModulePageContext): string =>
 export const customersData = definePageData({
   changesFrom: ['commerce-customer-context', 'party-registry'],
   key: (query: string) => query,
-  load: (_query: string) => loadCustomers,
+  load: (query: string) => loadCustomerPage(companyQuery.exec(query)?.groups?.['ico']),
   maxEntries: 8,
   retainStale: false,
   runtime: browserRuntime,

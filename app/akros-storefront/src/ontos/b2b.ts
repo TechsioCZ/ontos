@@ -65,7 +65,7 @@ const admission = async (request: NextRequest) => {
   }
   return subjects.counterparties.some(
     ({ permissions, state }) =>
-      permissions.length > 0 && (state === undefined || state === "ACTIVE"),
+      state === "ACTIVE" && permissions.includes("counterparty.profile.read"),
   )
     ? "approved"
     : "denied";

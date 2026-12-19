@@ -66,7 +66,7 @@ export interface CreateCustomerInput {
 }
 
 export class CustomerCreateAmbiguous extends Schema.TaggedError<CustomerCreateAmbiguous>()('CustomerCreateAmbiguous', {
-  caseId: Schema.String,
+  caseId: Schema.optionalKey(Schema.String),
   reason: Schema.String,
 }) {}
 
@@ -195,9 +195,12 @@ export const createCustomer = Effect.fn('CustomersClient.createCustomer')(functi
   const displayName = input.displayName.trim();
   const partyType = input.partyType ?? 'ORGANIZATION';
   const person = partyType === 'PERSON';
-  const existing = person
-    ? Option.none<CustomerListItem>()
-    : existingCustomerWithCompanyId(yield* listCustomers(), input.companyId);
+  const companyId = input.companyId?.replaceAll(/\s+/gu, '') ?? '';
+  const matches = person || !/^\d{8}$/u.test(companyId) ? [] : yield* listCustomers({ companyId });
+  if (matches.filter((item) => item.status === 'ACTIVE' && item.companyId === companyId).length > 1) {
+    return yield* new CustomerCreateAmbiguous({ reason: 'Select the correct company from the matching customers' });
+  }
+  const existing = existingCustomerWithCompanyId(matches, companyId);
   if (Option.isSome(existing)) {
     return {
       counterpartyRef: existing.value.counterpartyRef,

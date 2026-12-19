@@ -9,6 +9,7 @@ import {
   counterparties,
   counterpartyRolePeriods,
   parties,
+  partyAliases,
   partyContactPoints,
   partyOfficialIdentifiers,
 } from '../db/schema.ts';
@@ -49,6 +50,7 @@ export interface CustomerListScope {
 }
 
 export interface CustomerListQuery {
+  readonly companyId?: string | undefined;
   readonly includeArchived: boolean;
   readonly limit: number;
 }
@@ -266,6 +268,49 @@ const itemsOfCounterparties = Effect.fn('CustomerListPersistenceService.itemsOfC
   },
 );
 
+/** Find the canonical organization and its stored aliases before applying the list limit. */
+const companyParties = Effect.fn('CustomerListPersistenceService.companyParties')(function* companyParties(
+  transaction: CustomerListTransaction,
+  tenantId: string,
+  companyId: string,
+  now: Date,
+) {
+  const rows = yield* transaction
+    .select({ partyId: partyOfficialIdentifiers.partyId })
+    .from(partyOfficialIdentifiers)
+    .where(
+      and(
+        eq(partyOfficialIdentifiers.tenantId, tenantId),
+        eq(partyOfficialIdentifiers.identifierTypeKey, 'ICO'),
+        eq(partyOfficialIdentifiers.normalizedValue, companyId),
+        eq(partyOfficialIdentifiers.state, 'ACTIVE'),
+        eq(partyOfficialIdentifiers.isCurrent, true),
+        lte(partyOfficialIdentifiers.validFrom, now),
+        or(isNull(partyOfficialIdentifiers.validTo), gt(partyOfficialIdentifiers.validTo, now)),
+      ),
+    )
+    .pipe(Effect.mapError(unavailable));
+  const ids = new Set(rows.map(({ partyId }) => partyId));
+  const expand = (
+    seen: ReadonlySet<string>,
+    frontier: readonly string[],
+  ): Effect.Effect<readonly string[], CounterpartyPersistenceUnavailable> =>
+    frontier.length === 0
+      ? Effect.succeed([...seen])
+      : transaction
+          .select({ partyId: partyAliases.aliasPartyId })
+          .from(partyAliases)
+          .where(and(eq(partyAliases.tenantId, tenantId), inArray(partyAliases.canonicalPartyId, frontier)))
+          .pipe(
+            Effect.mapError(unavailable),
+            Effect.flatMap((aliases) => {
+              const next = aliases.map(({ partyId }) => partyId).filter((id) => !seen.has(id));
+              return expand(new Set([...seen, ...next]), next);
+            }),
+          );
+  return yield* expand(ids, [...ids]);
+});
+
 /**
  * Lists Counterparties of the trusted Legal Entity that hold a CUSTOMER role period effective now,
  * resolved to their canonical Party. Contact Points classified PERSONAL never leave this read.
@@ -281,6 +326,13 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       resolvePartyAliases(transaction, scope.tenantId, partyIds),
   ) {
     const now = yield* DateTime.nowAsDate;
+    const matching =
+      query.companyId === undefined
+        ? undefined
+        : yield* companyParties(transaction, scope.tenantId, query.companyId, now);
+    if (matching?.length === 0) {
+      return [];
+    }
     const joinedRows: readonly CustomerCounterpartyRow[] = yield* transaction
       .select({
         archivedAt: counterparties.archivedAt,
@@ -301,6 +353,7 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
         and(
           eq(counterparties.tenantId, scope.tenantId),
           eq(counterparties.legalEntityId, scope.legalEntityId),
+          matching === undefined ? undefined : inArray(counterparties.partyId, matching),
           query.includeArchived ? undefined : isNull(counterparties.archivedAt),
           eq(counterpartyRolePeriods.roleType, 'CUSTOMER'),
           eq(counterpartyRolePeriods.state, 'ACTIVE'),
@@ -313,7 +366,14 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       .pipe(Effect.mapError(unavailable));
     // Non-overlapping CUSTOMER periods admit one current period, but stay correct if that ever changes.
     const counterpartyRows = [...new Map(joinedRows.map((row) => [row.counterpartyId, row])).values()];
-    return yield* itemsOfCounterparties(transaction, scope.tenantId, counterpartyRows, now, resolveCanonicalPartyIds);
+    const items = yield* itemsOfCounterparties(
+      transaction,
+      scope.tenantId,
+      counterpartyRows,
+      now,
+      resolveCanonicalPartyIds,
+    );
+    return query.companyId === undefined ? items : items.filter((item) => item.companyId === query.companyId);
   },
 );
 

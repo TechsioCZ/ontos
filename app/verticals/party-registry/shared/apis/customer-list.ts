@@ -15,6 +15,7 @@ const CustomerIcoSchema = Schema.String.check(Schema.isPattern(/^\d{8}$/u));
 const CustomerVatIdSchema = Schema.String.check(Schema.isPattern(/^CZ\d{8,10}$/u));
 
 export const CustomerListRequestSchema = Schema.Struct({
+  companyId: Schema.optionalKey(CustomerIcoSchema),
   includeArchived: Schema.optionalKey(Schema.Boolean),
   limit: Schema.optionalKey(
     Schema.Finite.check(

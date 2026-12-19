@@ -114,6 +114,14 @@ it("keeps retail public and rechecks the live company grant on every B2B request
     approved = true;
     const allowed = await run(search, { cookie });
     expect(allowed.headers.get("x-middleware-next")).toBe("1");
+    // A staff operator or partially revoked buyer can still have access-management permissions.
+    subject.permissions = ["counterparty.access.read"];
+    const operator = await run(search, { cookie });
+    expect(operator.status).toBe(403);
+    subject.permissions = ["counterparty.profile.read"];
+    subject.state = "SUSPENDED";
+    const suspended = await run(search, { cookie });
+    expect(suspended.status).toBe(403);
     approved = false;
     const revoked = await run(search, { cookie });
     expect(revoked.status).toBe(403);
@@ -231,6 +239,13 @@ it("reads only the current company’s active colleagues, never a selector in th
     if (pathname.endsWith(`/counterparties/${company}/access-grants`)) {
       return Response.json({
         grants: [
+          {
+            grantId: crypto.randomUUID(),
+            permission: "counterparty.access.manage",
+            principalId: crypto.randomUUID(),
+            scope: "COUNTERPARTY",
+            state: "ACTIVE",
+          },
           {
             grantId: crypto.randomUUID(),
             permission: "counterparty.profile.read",

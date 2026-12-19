@@ -100,6 +100,7 @@ export const customerListRead = defineRead(
           transaction,
           { legalEntityId, tenantId: scope.tenantId },
           {
+            companyId: input.companyId,
             includeArchived: input.includeArchived ?? false,
             limit: input.limit ?? CUSTOMER_LIST_DEFAULT_LIMIT,
           },

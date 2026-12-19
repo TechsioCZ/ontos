@@ -35,7 +35,7 @@ export const readCompanies = async () => {
       }
       const users = new Set<string>();
       for (const grant of result.grants) {
-        if (grant.state === "ACTIVE") {
+        if (grant.state === "ACTIVE" && grant.permission === "counterparty.profile.read") {
           users.add(grant.principalId);
         }
       }

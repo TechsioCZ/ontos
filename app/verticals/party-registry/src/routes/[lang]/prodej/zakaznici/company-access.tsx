@@ -13,6 +13,7 @@ import type { CustomerContactRow } from './customers-model.ts';
 
 type Company = CustomerListItem['counterpartyRef'];
 type Grant = Effect.Success<ReturnType<typeof executeCounterpartyCommerceAccessList>>['grants'][number];
+const profileRead = 'counterparty.profile.read';
 const scope = { kind: 'counterparty' } as const;
 const correlation = Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
   Effect.map(([a, b]) => `party-registry:b2b:${a}:${b}`),
@@ -40,7 +41,7 @@ const invite = Effect.fn('CompanyAccess.invite')(function* invite(counterpartyRe
       deliveryReference,
       expiresAt: DateTime.formatIso(DateTime.add(now, { days: 7 })),
       intendedPermissions: [
-        'counterparty.profile.read',
+        profileRead,
         'counterparty.purchase.prepare',
         'counterparty.purchase.submit',
         'counterparty.history.read_own',
@@ -56,8 +57,12 @@ const invite = Effect.fn('CompanyAccess.invite')(function* invite(counterpartyRe
 });
 const revoke = Effect.fn('CompanyAccess.revoke')(function* revoke(grants: readonly Grant[]) {
   const id = yield* correlation;
+  // Shut the catalogue gate first. A later refusal must not keep a partially revoked buyer shopping.
+  const ordered = grants.toSorted(
+    (a, b) => Number(b.permission === profileRead) - Number(a.permission === profileRead),
+  );
   const results = yield* Effect.forEach(
-    grants,
+    ordered,
     ({ counterpartyRef, grantRef, permission, recipient }) =>
       executeRevokeCounterpartyCommerceAccess({ counterpartyRef, grantRef, permission, reason, recipient, scope }, id, {
         idempotencyKey: `${id}:${grantRef.resourceId}`,
@@ -80,6 +85,12 @@ const manage = Effect.fn('CompanyAccess.manage')(function* manageAccess(
     if (grant.state === 'ACTIVE' && grant.scope.kind === 'counterparty') {
       const id = grant.recipient.principalId;
       active.set(id, [...(active.get(id) ?? []), grant]);
+    }
+  }
+  // This panel manages buyers, not the trusted operator and shop administrators who provisioned the company.
+  for (const [id, permissions] of active) {
+    if (permissions.some(({ permission }) => permission === 'counterparty.access.manage')) {
+      active.delete(id);
     }
   }
   return { active, message };
