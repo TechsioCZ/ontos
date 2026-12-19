@@ -45,20 +45,21 @@ identity (`kolej:noun:1`, `kolej:noun:2`), also when their paradigms are identic
 The product owner and legal approved option A (#1766): the Majka Czech Limited 2.0 automaton as
 the main source plus a Czech Wiktionary inflection-table supplement.
 
-| Source                                       | Licence         | Position                  |
-| -------------------------------------------- | --------------- | ------------------------- |
-| Majka Czech Limited 2.0                      | CC BY-SA 4.0    | Approved.                 |
-| Majka Czech Free                             | CC BY-NC-SA 4.0 | Rejected: non-commercial. |
-| Wiktionary inflection tables                 | CC BY-SA 4.0    | Approved as supplement.   |
-| MorfFlex CZ, MorphoDiTa, UDPipe Czech models | CC BY-NC-SA     | Rejected: non-commercial. |
-| Hunspell `cs_CZ`                             | GPL-2.0         | Not pursued.              |
+| Source                          | Licence                                        | Position                                |
+| ------------------------------- | ---------------------------------------------- | --------------------------------------- |
+| Majka Czech Limited 2.0         | CC BY-SA 4.0                                   | Approved.                               |
+| Majka Czech Free                | CC BY-NC-SA 4.0                                | Rejected: non-commercial.               |
+| Wiktionary inflection tables    | CC BY-SA 4.0                                   | Approved as supplement.                 |
+| MorfFlex CZ 2.1                 | CC BY-NC-SA 4.0; commercial licence on request | Not pursued (option B, kept for later). |
+| MorphoDiTa, UDPipe Czech models | CC BY-NC-SA                                    | Rejected: non-commercial.               |
+| Hunspell `cs_CZ`                | GPL-2.0                                        | Not pursued.                            |
 
 Required attribution texts:
 
 - Majka Czech Limited 2.0, Natural Language Processing Centre, Faculty of Informatics, Masaryk
   University, Brno (https://nlp.fi.muni.cz/ma/), CC BY-SA 4.0. Cite: Pavel Šmerk, Fast
   Morphological Analysis of Czech, RASLAN 2009.
-- Czech Wiktionary contributors (https://cs.wiktionary.org), CC BY-SA 4.0.
+- Czech Wiktionary contributors (https://cs.wiktionary.org), dump cswiktionary-20261201, CC BY-SA 4.0.
 
 The derived data file is CC BY-SA 4.0 and share-alike applies to that file. The notice is written
 into the data module header by `build-cs-morphology.mts --notice <file>`.
@@ -148,15 +149,19 @@ unavailable with reason `cs-lexicon-<code>`, never as matching without morpholog
 
 Once the source is signed off (see above):
 
-1. Run the converter on the downloaded Majka automaton and Czech Wiktionary dump, where
-   `<dump-date>` is the latest date listed at https://dumps.wikimedia.org/cswiktionary/:
+1. Run the converter on the downloaded Majka automaton and Czech Wiktionary dump:
+
+Run from app/packages/core-runtime. Stop if either licence check prints 0.
 
 ```
 D=$(mktemp -d /tmp/d26-dict-src.XXXXXX)
 curl -fL --proto '=https' -o "$D/majka-com.w-lt" https://nlp.fi.muni.cz/ma/majka-com.w-lt
-curl -fL --proto '=https' -o "$D/cswiktionary-<dump-date>-pages-articles.xml.bz2" https://dumps.wikimedia.org/cswiktionary/<dump-date>/cswiktionary-<dump-date>-pages-articles.xml.bz2
+shasum -a 256 "$D/majka-com.w-lt"; ls -l "$D/majka-com.w-lt"
+LC_ALL=C grep -a -c -E 'by-sa/4\.0|Attribution-ShareAlike 4\.0' "$D/majka-com.w-lt"
+curl -fL --proto '=https' -o "$D/cswiktionary-20261201-pages-articles.xml.bz2" https://dumps.wikimedia.org/cswiktionary/20261201/cswiktionary-20261201-pages-articles.xml.bz2
 bunzip2 -k "$D"/*.bz2
-node scripts/convert-cs-lexicon-sources.mts --majka "$D/majka-com.w-lt" --wiktionary "$D/cswiktionary-<dump-date>-pages-articles.xml" --downloaded <YYYY-MM-DD> --source-out "$D/source.tsv" --supplement-out "$D/supplement.tsv" --notice-out "$D/notice.txt"
+grep -c 'creativecommons.org/licenses/by-sa/4.0' "$D/cswiktionary-20261201-pages-articles.xml"
+node scripts/convert-cs-lexicon-sources.mts --majka "$D/majka-com.w-lt" --wiktionary "$D/cswiktionary-20261201-pages-articles.xml" --downloaded <YYYY-MM-DD> --source-out "$D/source.tsv" --supplement-out "$D/supplement.tsv" --notice-out "$D/notice.txt"
 node scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/supplement.tsv" --source-date <YYYY-MM-DD> --coverage full --slot 2 --notice "$D/notice.txt" --out src/search/lexical/morphology/cs-data-v2.ts
 ```
 
