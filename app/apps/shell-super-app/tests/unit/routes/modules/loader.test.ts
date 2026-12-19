@@ -174,7 +174,7 @@ it.effect('discards the private target when a concurrent tenant read reports a s
       resolveModuleTarget: () => Deferred.succeed(targetStarted, 'started').pipe(Effect.as(approvedTarget)),
     });
     expect(yield* moduleModel(bff, { canonicalPath: '/contacts', request: request() })).toEqual({
-      shell: { state: 'anonymous' },
+      shell: { reason: 'session_ended', state: 'anonymous' },
       state: 'selection_required',
     });
   }),

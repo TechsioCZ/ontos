@@ -231,7 +231,11 @@ it.effect('a module page document reads its target in the same document-context 
     expect(moduleDocumentModel.target).toEqual(target);
     expect(moduleDocumentModel.shell).toMatchObject({ compositionRevision, state: 'authenticated' });
     expect(bff.requests.map(({ body, endpoint, targetSource }) => ({ body, endpoint, targetSource }))).toEqual([
-      { body: { target: { canonicalPath: '/contacts' } }, endpoint: 'documentContext', targetSource: 'server_render' },
+      {
+        body: { documentLanguage: 'en', target: { canonicalPath: '/contacts' } },
+        endpoint: 'documentContext',
+        targetSource: 'server_render',
+      },
     ]);
   }),
 );

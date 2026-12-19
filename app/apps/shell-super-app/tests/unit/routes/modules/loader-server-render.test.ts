@@ -72,7 +72,7 @@ it.effect('server rendering reads the page target in the one document read and k
     expect(resolved.model).toMatchObject({ state: 'resolved', target: { moduleId: 'party.registry' } });
     // One request per document: no separate target read, no separate Shell read.
     expect(resolved.requests).toEqual([
-      { body: { target: { canonicalPath: '/contacts' } }, endpoint: 'documentContext' },
+      { body: { documentLanguage: 'en', target: { canonicalPath: '/contacts' } }, endpoint: 'documentContext' },
     ]);
 
     const promoted = signedInDocument({
