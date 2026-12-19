@@ -514,8 +514,9 @@ critical covers money movement, irreversible or legal effects, destructive opera
 changes. Risk drives warnings, Adoption, approvals and agent limits, never an automatic grant.
 
 **Role** — A Tenant-defined job description, such as Účetní or Obchodník, defined once and
-assigned per company. A role's levels, switches and limits compile to exact permissions pinned to
-the catalog at save time; something new never slips into a level silently.
+assigned in a Tenant or Legal Entity scope. A Role's levels, switches and limits compile to exact
+permissions pinned to the catalog at save time. Even an unchanged Full access Role requires an
+explicit decision to gain new or broader rights.
 _Avoid_: treating an admin or owner title as a Role; it is management power, not data access.
 
 **Role revision** — One immutable saved state of a Role, with provenance (template,
