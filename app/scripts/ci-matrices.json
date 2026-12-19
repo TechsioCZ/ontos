@@ -125,8 +125,7 @@
   "integration": [
     {
       "suite": "bootstrap",
-      "name": "Deployment Bootstrap and Node Federation Proof",
-      "tasks": []
+      "name": "Deployment Bootstrap and Node Federation Proof"
     },
     {
       "suite": "integration",
@@ -486,8 +485,7 @@
     },
     {
       "suite": "browser",
-      "name": "Authenticated browser checks",
-      "tasks": []
+      "name": "Authenticated browser checks"
     }
   ]
 }
