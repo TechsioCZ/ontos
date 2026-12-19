@@ -4,7 +4,7 @@
 import { selectionScopeKey } from '@app/content-contracts/selection';
 import type { SelectionChoice } from '@app/content-contracts/selection';
 import { subjectKeyOf } from '@app/content-contracts/subject';
-import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
+import type { ActionHandlerContext, ActionServiceFactory, ActionServicePreparationContext } from '@app/core-runtime';
 import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Match, Option, Schema } from 'effect';
 
@@ -71,6 +71,52 @@ const makeChangeSelectionServices: ActionServiceFactory<SelectionServices, Store
     ...(yield* selectionDeterminationService(transaction)),
     verifyStorefront: (context: StorefrontContext) => verify(context, { compositionRevision, scope }),
   };
+});
+
+/** Whether the preparation asked exactly this Storefront context. */
+const sameContext = (left: StorefrontContext, right: StorefrontContext) =>
+  left.channel === right.channel && left.storefrontAppId === right.storefrontAppId && left.tenantId === right.tenantId;
+
+/**
+ * Storefront Registry is asked here, before the Action's transaction opens: the demo transaction I/O guard refuses
+ * remote I/O inside it (DEPLOYMENT.md). The handler still locks and judges after the answer. A question this
+ * preparation did not ask goes to the owner as before, where the guard refuses it.
+ */
+const prepareChangeSelectionServices = Effect.fn('ChangeSelectionAction.prepareServices')(function* prepareServices(
+  payload: typeof ChangeSelectionPayloadSchema.Type,
+  preparation: ActionServicePreparationContext,
+) {
+  const { verify } = yield* StorefrontContextVerifier;
+  const { target } = payload;
+  const asked: Option.Option<StorefrontContext> =
+    payload.choice === 'UNSET' || target.kind !== 'STOREFRONT'
+      ? Option.none()
+      : Option.some({
+          channel: target.channel,
+          storefrontAppId: target.storefrontAppId,
+          tenantId: preparation.scope.tenantId,
+        });
+  const prepared = Option.isNone(asked)
+    ? Option.none<{ readonly answer: StorefrontConfirmation; readonly context: StorefrontContext }>()
+    : Option.some({
+        answer: yield* verify(asked.value, {
+          compositionRevision: preparation.compositionRevision,
+          scope: preparation.scope,
+        }),
+        context: asked.value,
+      });
+  const factory: ActionServiceFactory<SelectionServices, StorefrontContextVerifier> = Effect.fn(
+    'ChangeSelectionAction.preparedServices',
+  )(function* preparedServices(transaction, scope, compositionRevision) {
+    return {
+      ...(yield* selectionDeterminationService(transaction)),
+      verifyStorefront: (context: StorefrontContext) =>
+        Option.isSome(prepared) && sameContext(prepared.value.context, context)
+          ? Effect.succeed(prepared.value.answer)
+          : verify(context, { compositionRevision, scope }),
+    };
+  });
+  return factory;
 });
 
 /**
@@ -296,6 +342,7 @@ export const changeSelectionAction = defineAction(
   },
   handleChangeSelection,
   makeChangeSelectionServices,
+  { prepareServices: prepareChangeSelectionServices },
 );
 
 // <generated-outbox-message-exports>
