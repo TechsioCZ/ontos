@@ -426,7 +426,7 @@ const matchMajkaCompounds = (
  * that automaton into the identical node, the arc belongs to generated compound words and is
  * skipped. Fails 'majka-layout' when a path would exceed MAJKA_PATH_LENGTH bytes.
  */
-export const walkMajkaAutomaton = (
+const walkMajkaAutomaton = (
   bytes: Uint8Array,
   visit: (entry: CsLexiconEntry) => void,
 ): Result.Result<number, CsLexiconSourceInvalid> =>
