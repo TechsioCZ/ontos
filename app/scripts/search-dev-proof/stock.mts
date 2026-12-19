@@ -32,6 +32,7 @@ const LISTING: StockRoute = 'listing';
 const FULL: StockRoute = 'full';
 const CONFIGURATION_UNAVAILABLE = 'STOREFRONT_CONFIGURATION_UNAVAILABLE';
 const STATED = 'HTTP 200 naming the run Product with its stock state';
+const UNAVAILABLE = 'unavailable';
 
 const AVAILABILITY_NEED =
   'Availability answering for the OntOS Demo storefront on DEV: the availability unit in ' +
@@ -136,7 +137,7 @@ const recordStocked = (read: GuestRead, route: StockRoute, target: StockTarget) 
       yield* record(
         check(PHASE, step, 'BLOCKED', {
           expected: AVAILABILITY_NEED,
-          fields: { route, stock: 'unavailable' },
+          fields: { route, stock: UNAVAILABLE },
           ...status,
         }),
       );
@@ -184,8 +185,19 @@ const recordInStockFilter = (read: GuestRead, target: StockTarget, proven: Optio
       question(target, { filters: { stock: { inStock: true } }, stock: stockQuestion(target) }),
     );
     const page = pageOf(LISTING, answer);
+    if (page.pipe(Option.exists(({ outage }) => outage))) {
+      yield* needOnDev(AVAILABILITY_NEED);
+      yield* record(
+        check(PHASE, step, 'BLOCKED', {
+          expected: AVAILABILITY_NEED,
+          fields: { state, stock: UNAVAILABLE },
+          ...httpStatusField(answer.status),
+        }),
+      );
+      return;
+    }
     const found = Option.isSome(runProduct(page, target.productId));
-    const complete = page.pipe(Option.exists(({ complete: whole, outage }) => whole && !outage));
+    const complete = page.pipe(Option.exists(({ complete: whole }) => whole));
     const kept = state === 'IN_STOCK';
     yield* record(
       check(PHASE, step, complete && found === kept ? 'PASS' : 'FAIL', {

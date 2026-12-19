@@ -133,6 +133,24 @@ it.effect('blocks on a stock outage and a route limit too small for stock, and s
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
+it.effect('blocks the in-stock filter on a stock outage after the listing proved the stock', () =>
+  Effect.gen(function* filterOutage() {
+    const { asked, read } = scriptedReader([
+      listing([stocked(IN_STOCK, [provenVariant(IN_STOCK, '12')])]),
+      full([stocked(IN_STOCK, [provenVariant(IN_STOCK, '12')])]),
+      outage,
+      listing([product]),
+    ]);
+    yield* runStockChecks(Option.some(read), target).pipe(offline);
+    const recorder = yield* ProofRecorder;
+    const checks = yield* recorder.checks;
+    expect(checks.map(({ verdict }) => verdict)).toEqual(['PASS', 'PASS', 'BLOCKED', 'PASS']);
+    expect(checks[2]).toMatchObject({ fields: { state: IN_STOCK }, httpStatus: 200 });
+    expect(yield* recorder.needsOnDev).toEqual([checks[2]?.expected]);
+    expect(asked).toHaveLength(4);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
 it.effect('blocks a stock Availability could not prove and a Product whose roster names no Variant', () =>
   Effect.gen(function* unproven() {
     const { read } = scriptedReader([
