@@ -43,6 +43,7 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
   const groups =
     answer?.outcome === 'ANSWER' && answer.kind === 'suggestions' ? suggestionGroupsOf(answer.answer, labels) : [];
   const { box, exact, link } = labels.search;
+  const refusal = answer?.outcome === 'REFUSED' ? box.unavailable : undefined;
   return (
     <search aria-label={box.label}>
       <form action={SEARCH_PATH} aria-label={box.label} method="get">
@@ -51,8 +52,7 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
         <Combobox<SuggestionData>
           allowCustomValue
           aria-label={box.label}
-          clearable={false}
-          error={answer?.outcome === 'REFUSED' ? box.unavailable : undefined}
+          error={panel.phase === 'CONTEXT_CHANGED' ? labels.search.contextChanged : refusal}
           filterBehavior="external"
           groups={groups}
           inputBehavior="none"

@@ -120,7 +120,7 @@ it('drops an older request even when its identity is the same', () => {
 it('drops an answer whose echoed identity differs from the asked one although the request matches', () => {
   const identity = suggestionsIdentity();
   const panel = receive(ask(idle, identity, 1), 1, suggestionsAnswer(suggestionsIdentity({ query: 'matice' })));
-  expect(panel).toEqual({ identity, phase: 'PENDING', request: 1 });
+  expect(panel).toEqual({ identity, phase: 'CONTEXT_CHANGED', request: 1 });
 });
 
 it('drops a shown answer at once when asked with a new language', () => {
@@ -147,4 +147,36 @@ it('keeps the shown list answer as stale when only the filters change, and the n
     phase: 'SHOWN',
     request: 2,
   });
+});
+
+it('rejects a different language echo for the current request', () => {
+  const identity = suggestionsIdentity();
+  const echo = suggestionsIdentity({ language: 'en-GB' });
+  const panel = receive(ask(idle, identity, 1), 1, suggestionsAnswer(echo));
+  expect(panel).toEqual({ identity, phase: 'CONTEXT_CHANGED', request: 1 });
+  expect(panel).not.toHaveProperty('answer');
+});
+
+it('rejects a different signedIn echo for the current request', () => {
+  const identity = suggestionsIdentity();
+  const echo = suggestionsIdentity({ audience: { ...guest, signedIn: true } });
+  const panel = receive(ask(idle, identity, 1), 1, suggestionsAnswer(echo));
+  expect(panel).toEqual({ identity, phase: 'CONTEXT_CHANGED', request: 1 });
+  expect(panel).not.toHaveProperty('answer');
+});
+
+it('rejects a different company echo for the current request', () => {
+  const identity = suggestionsIdentity();
+  const echo = suggestionsIdentity({ audience: { ...guest, company: Option.some(brandA) } });
+  const panel = receive(ask(idle, identity, 1), 1, suggestionsAnswer(echo));
+  expect(panel).toEqual({ identity, phase: 'CONTEXT_CHANGED', request: 1 });
+  expect(panel).not.toHaveProperty('answer');
+});
+
+it('rejects a different market echo for the current request', () => {
+  const identity = suggestionsIdentity();
+  const echo = suggestionsIdentity({ audience: { ...guest, market: Option.some('cs-CZ') } });
+  const panel = receive(ask(idle, identity, 1), 1, suggestionsAnswer(echo));
+  expect(panel).toEqual({ identity, phase: 'CONTEXT_CHANGED', request: 1 });
+  expect(panel).not.toHaveProperty('answer');
 });

@@ -118,6 +118,9 @@ const visible = (panel?: SearchPanel) => {
   return panel?.phase === 'PENDING' ? panel.stale : undefined;
 };
 const PanelStatus = ({ labels, panel }: Words & { readonly panel: SearchPanel | undefined }) => {
+  if (panel?.phase === 'CONTEXT_CHANGED') {
+    return <StatusText status="error">{labels.search.contextChanged}</StatusText>;
+  }
   const answer = visible(panel);
   if (answer?.outcome === 'REFUSED') {
     return <SearchRefusalView labels={labels} reason={answer.reason} />;

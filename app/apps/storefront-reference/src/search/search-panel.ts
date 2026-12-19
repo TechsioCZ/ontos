@@ -9,6 +9,7 @@ import { identityKey, SearchAudienceSchema } from './search-wire.ts';
 
 export type SearchPanel =
   | { readonly phase: 'IDLE' }
+  | { readonly identity: SearchIdentity; readonly phase: 'CONTEXT_CHANGED'; readonly request: number }
   | {
       readonly identity: SearchIdentity;
       readonly phase: 'PENDING';
@@ -49,7 +50,7 @@ export const receive = (panel: SearchPanel, request: number, answer: SearchAnswe
     return panel;
   }
   if (identityKey(answer.identity) !== identityKey(panel.identity)) {
-    return panel;
+    return { identity: panel.identity, phase: 'CONTEXT_CHANGED', request };
   }
   return { answer, identity: panel.identity, phase: 'SHOWN', request };
 };

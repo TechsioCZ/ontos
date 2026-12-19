@@ -73,6 +73,7 @@
     "legend": "Trh"
   },
   "search": {
+    "contextChanged": "Změnilo se přihlášení nebo firma. Načtěte stránku znovu.",
     "box": {
       "label": "Vyhledávání v obchodě",
       "placeholder": "Hledat produkty, kategorie a články",

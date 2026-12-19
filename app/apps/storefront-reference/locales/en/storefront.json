@@ -73,6 +73,7 @@
     "legend": "Market"
   },
   "search": {
+    "contextChanged": "Your sign-in or company changed. Reload the page.",
     "box": {
       "label": "Search the shop",
       "placeholder": "Search products, categories and articles",
