@@ -26,7 +26,12 @@ import type { AccessMembershipStoreService } from '../../src/access/intent/membe
 import { makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import { optionalProperty, runScoped, runScopedRead } from '../../src/access/intent/persistence.ts';
 import type { AccessIntentDatabase, AccessIntentStoreFailure } from '../../src/access/intent/persistence.ts';
-import { AmountCeilingSchema, CellSelectorSchema, holderKey } from '../../src/access/model.ts';
+import {
+  AmountCeilingSchema,
+  CatalogSnapshotEntrySchema,
+  CellSelectorSchema,
+  holderKey,
+} from '../../src/access/model.ts';
 import type { TenantProjectionIntent } from '../../src/access/compiler/intent.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { AccessIntentError } from '../../src/access/intent/errors.ts';
@@ -91,6 +96,7 @@ const expectedCell = (input: {
   readonly deadline: string;
   readonly grant: string;
   readonly holder: AuthorityCell['holder'];
+  readonly meaning: NonNullable<AuthorityCell['meaning']>;
   readonly revision: string;
   readonly role: string;
 }): AuthorityCell => {
@@ -102,6 +108,7 @@ const expectedCell = (input: {
     deadline: fixedInstant(input.deadline),
     grantIncarnationId: GrantIncarnationIdSchema.make(input.grant),
     holder: input.holder,
+    meaning: input.meaning,
     mode: 'run',
     roleId: RoleIdSchema.make(input.role),
     roleRevisionId: RoleRevisionIdSchema.make(input.revision),
@@ -252,6 +259,16 @@ const releaseEntries = (payRisk: string): readonly EntryInput[] => [
   { amountInput: 'amount', key: payKey, kind: 'action', modes: ['run'], risk: payRisk, selectors: [] },
   { key: teamKey, kind: 'read', modes: ['run'], risk: 'routine', selectors: ['team'] },
 ];
+
+/** A delegated-money cell's meaning: the release's one routine declaration, pinned and current. */
+const meaningOf = (capabilityKey: string): NonNullable<AuthorityCell['meaning']> => {
+  const declared = Option.getOrThrowWith(
+    Option.fromUndefinedOr(releaseEntries('routine').find(({ key }) => key === capabilityKey)),
+    () => new Error(`The delegated-money release declares no ${capabilityKey}`),
+  );
+  const declaration = Schema.decodeUnknownSync(CatalogSnapshotEntrySchema)(entry(declared));
+  return { continuousFields: [], current: declaration, pinned: declaration };
+};
 
 /** What one complete, consistent tenant picture states: members, owners, installations, releases. */
 const assertProjection = (projection: TenantProjectionIntent): void => {
@@ -1243,6 +1260,7 @@ it.layer(nativeServices)('the tenant intent loader over delegated money limits',
           deadline: '2095-01-01T00:00:00Z',
           grant: grantUncapped,
           holder,
+          meaning: meaningOf(payKey),
           revision: roleUncappedRevision,
           role: roleUncapped,
         });
@@ -1255,6 +1273,7 @@ it.layer(nativeServices)('the tenant intent loader over delegated money limits',
           deadline: '2096-01-01T00:00:00Z',
           grant,
           holder: person(ondra),
+          meaning: meaningOf(capabilityKey),
           revision: roleCappedRevision,
           role: roleCapped,
         });
