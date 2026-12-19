@@ -163,7 +163,8 @@ const lexicalDefaults = {
   variantPolicy: 'STRICT_COMPATIBILITY',
   wordPrefixEnabled: true,
 } as const;
-// Content title is the only text the Content owner matches. With it off, the Content group must be off too.
+// Content title is the only Content field the shipped v1 defaults turn on. With it off, the Content group must be
+// off too unless Content text is enabled.
 const unmatchableContent = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } as const;
 const policies = {
   contentField: { ...unmatchableContent, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },

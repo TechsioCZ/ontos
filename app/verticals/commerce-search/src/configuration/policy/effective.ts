@@ -249,8 +249,8 @@ const UnsupportedSortProblemSchema = Schema.Struct({
 });
 export type UnsupportedSortProblem = typeof UnsupportedSortProblemSchema.Type;
 
-/** Texts no group owner matches: Catalog's public Category search reads the label, Content's page search the title. */
-const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION', 'CONTENT_TEXT']);
+/** Texts no group owner matches: Catalog's public Category search reads the label, not the description. */
+const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION']);
 const UnsupportedFieldProblemSchema = Schema.Struct({
   code: Schema.Literal('UNSUPPORTED_FIELD'),
   path: Schema.Tuple([Schema.Literal(FIELDS), unsupportedFields, Schema.Literal(ENABLED)]),
@@ -273,8 +273,11 @@ const UnsupportedLimitProblemSchema = Schema.Struct({
 });
 export type UnsupportedLimitProblem = typeof UnsupportedLimitProblemSchema.Type;
 
-/** A Category or Content group in use whose owner has no enabled field to match: it could only ever answer empty. */
-const groupTitles = { [CATEGORIES]: 'CATEGORY_TITLE', [CONTENT]: 'CONTENT_TITLE' } as const;
+/** A Category or Content group in use whose owner has no enabled field it matches: it could only ever answer empty. */
+const groupFields = {
+  [CATEGORIES]: ['CATEGORY_TITLE'],
+  [CONTENT]: ['CONTENT_TITLE', 'CONTENT_TEXT'],
+} as const;
 
 /** Whether a storefront answers an owner group at all: in Full Search, or in suggestions with a positive limit. */
 export const discoveryGroupActive = (options: SearchOptions, group: typeof CATEGORIES | typeof CONTENT): boolean =>
@@ -360,7 +363,9 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       group === CATEGORIES
         ? ([CATEGORIES_GROUP, categoryPublic] as const)
         : ([CONTENT_GROUP, contentPublication] as const);
-    const matchable = options.fields.some(({ enabled, key }) => enabled && key.kind === groupTitles[group]);
+    const matchable = options.fields.some(
+      ({ enabled, key }) => enabled && groupFields[group].some((field) => field === key.kind),
+    );
     if (discoveryGroupActive(options, group)) {
       activeGroups.push(searchGroup);
     }

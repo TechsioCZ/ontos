@@ -286,6 +286,12 @@ describe('effective policy inheritance and provenance', () => {
   );
 });
 
+const problemsOf = (options: SearchOptionsPatch) =>
+  resolve([{ kind: 'TENANT', options }]).pipe(
+    Effect.flatMap(effectiveCapabilityRequirements),
+    Effect.map(({ activationProblems }) => activationProblems),
+  );
+
 describe('effective policy readiness', () => {
   it.effect('keeps default groups on and reports missing owners rather than forcing them off', () =>
     Effect.gen(function* checkPolicy() {
@@ -444,7 +450,7 @@ describe('effective policy readiness', () => {
             expect(autocomplete.requirements).toContainEqual({ capability, path: ['fields', field, 'enabled'] });
           }),
       );
-      // No group owner matches the Category description or the Content text: enabling them is refused.
+      // Catalog's public Category search never reads the description: enabling it is refused, Content text is accepted.
       const texts = yield* assess({
         fields: [
           { enabled: true, key: { kind: 'CATEGORY_DESCRIPTION' } },
@@ -453,8 +459,40 @@ describe('effective policy readiness', () => {
       }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
       expect(texts.problems).toEqual([
         { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CATEGORY_DESCRIPTION', 'enabled'] },
-        { code: 'UNSUPPORTED_FIELD', path: ['fields', 'CONTENT_TEXT', 'enabled'] },
       ]);
+      const contentText = yield* assess({
+        fields: [{ enabled: true, key: { kind: 'CONTENT_TEXT' } }],
+      }).pipe(Effect.flatMap(effectiveCapabilityRequirements));
+      expect(contentText.problems).toStrictEqual([]);
+      expect(contentText.requirements).toContainEqual({
+        capability: 'content.publication',
+        path: ['fields', 'CONTENT_TEXT', 'enabled'],
+      });
+    }),
+  );
+
+  it.effect('accepts a Content group matched by its text alone', () =>
+    Effect.gen(function* checkContentTextMatch() {
+      const contentOnly = {
+        autocompleteLimits: { categories: 0, content: 0 },
+        fullSearch: { categories: false, content: true },
+      } as const;
+      const textOn = yield* problemsOf({
+        ...contentOnly,
+        fields: [
+          { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+          { enabled: true, key: { kind: 'CONTENT_TEXT' } },
+        ],
+      });
+      expect(textOn).not.toContainEqual({ code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'content'] });
+      const textOff = yield* problemsOf({
+        ...contentOnly,
+        fields: [
+          { enabled: false, key: { kind: 'CONTENT_TITLE' } },
+          { enabled: false, key: { kind: 'CONTENT_TEXT' } },
+        ],
+      });
+      expect(textOff).toStrictEqual([{ code: 'UNMATCHABLE_GROUP', path: ['fullSearch', 'content'] }]);
     }),
   );
 
@@ -535,12 +573,6 @@ describe('effective policy readiness', () => {
     }),
   );
 });
-
-const problemsOf = (options: SearchOptionsPatch) =>
-  resolve([{ kind: 'TENANT', options }]).pipe(
-    Effect.flatMap(effectiveCapabilityRequirements),
-    Effect.map(({ activationProblems }) => activationProblems),
-  );
 
 describe('effective policy combinations', () => {
   it.effect('refuses each route of a Category or Content group whose title is not matched', () =>

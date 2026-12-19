@@ -588,7 +588,7 @@ const resourceIdentityOf = (group: GroupName, index: number) =>
   group === 'CATEGORIES' ? categoryIdOf(index) : pageUseOf(index);
 
 /** One title's owner document in the group's unit shape, carried through Core's production builder. */
-const groupDocument = (group: GroupName, title: string, index: number) => {
+const groupDocument = (group: GroupName, title: string, index: number, texts: readonly string[] = []) => {
   const projectionVersion = '1';
   return (bindingOf: Parameters<typeof categoryGroupDocument>[1]['binding']) => {
     const context = { binding: bindingOf, projectionVersion };
@@ -599,7 +599,7 @@ const groupDocument = (group: GroupName, title: string, index: number) => {
             {
               contentId: contentIdOf(index),
               revisionId: revisionIdOf(index),
-              texts: [],
+              texts,
               title: Option.some(title),
               useKey: pageUseOf(index),
               variantId: variantIdOf(index),
@@ -640,6 +640,7 @@ const searchGroup = Effect.fnUntraced(function* searchGroup(
   titles: readonly string[],
   limit = 24,
   overrides: Partial<SearchOptions> = {},
+  texts: readonly string[] = [],
 ) {
   const groupOptions = Schema.decodeUnknownSync(SearchOptionsSchema)({ ...relevanceOptions, ...overrides });
   const lexical = yield* planLexical(
@@ -676,7 +677,7 @@ const searchGroup = Effect.fnUntraced(function* searchGroup(
     Result.getOrThrow(
       buildStructuredIndexDocument({
         binding: bindingOf,
-        document: groupDocument(group, title, titles.length - position)(bindingOf),
+        document: groupDocument(group, title, titles.length - position, texts)(bindingOf),
         keyIds: new Map(),
         lexicon: relevanceLexicon,
       }),
@@ -787,4 +788,35 @@ describe('Category and Content groups from the index', () => {
       }),
     );
   }
+
+  const textOn = relevanceOptions.fields.map((field) =>
+    field.key.kind === 'CONTENT_TEXT' ? { ...field, enabled: true } : field,
+  );
+
+  it.effect('finds an article by its summary only while Content text is on', () =>
+    Effect.gen(function* contentTextOnly() {
+      const { titles } = yield* searchGroup('CONTENT', 'udrzbe', ['Péče'], 24, { fields: textOn }, [
+        'Návod k údržbě dřevěného stolu',
+      ]);
+      expect(titles).toEqual(['Péče']);
+      const withoutText = yield* searchGroup('CONTENT', 'udrzbe', ['Péče'], 24, {}, ['Návod k údržbě dřevěného stolu']);
+      expect(withoutText.titles).toEqual([]);
+    }),
+  );
+
+  it.effect('finds no article by its title while the Content title is off', () =>
+    Effect.gen(function* contentTitleOff() {
+      const titleOff = textOn.map((field) =>
+        field.key.kind === 'CONTENT_TITLE' ? { ...field, enabled: false } : field,
+      );
+      const byTitle = yield* searchGroup('CONTENT', 'pece', ['Péče o stůl'], 24, { fields: titleOff }, [
+        'Návod k údržbě',
+      ]);
+      expect(byTitle.titles).toEqual([]);
+      const byText = yield* searchGroup('CONTENT', 'udrzbe', ['Péče o stůl'], 24, { fields: titleOff }, [
+        'Návod k údržbě',
+      ]);
+      expect(byText.titles).toEqual(['Péče o stůl']);
+    }),
+  );
 });
