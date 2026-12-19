@@ -3091,6 +3091,63 @@ describe('storefront fast path', () => {
     }).pipe(Effect.provide(keyring)),
   );
 
+  it.effect('re-reads Content on a continuation and never releases Content withdrawn after the first page', () =>
+    Effect.gen(function* checkWithdrawnContent() {
+      const selected = yield* fixture({ states: groupStates });
+      const { catalogState, context, options } = selected;
+      const readers = storefrontGroupReaders(context);
+      const contentId = id('3');
+      const content = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+        identity: {
+          contentRef: {
+            moduleId: 'commerce.content',
+            resourceId: contentId,
+            resourceType: 'commerce.content.content',
+            tenantId,
+          },
+          kind: 'content',
+          language: languageTag,
+          pageUse: 'about',
+          publicationRevision: '1',
+          publicationScope: 'TENANT',
+          representationId: 'page',
+        },
+        title: 'Table guide',
+      });
+      catalogState.content = [content];
+      const first = yield* selected.provide(
+        runFullSearch({ ...query, pageSize: 1 }, { ...options, total: true }, context, readers),
+      );
+      expect(first).toMatchObject({
+        content: { hits: [content], state: 'ready' },
+        products: { hits: [expect.objectContaining({ title: 'Table 0' })], total: { kind: 'exact', value: 2 } },
+        state: 'results',
+      });
+      if (first.state !== 'results') {
+        yield* Effect.die('Expected a continuable Full Search page');
+        return;
+      }
+      const cursor = first.products.next;
+      if (cursor === undefined) {
+        yield* Effect.die('Expected a Full Search continuation');
+        return;
+      }
+
+      // Content withdraws the page between the two requests; the continuation re-reads its owner, never the cursor.
+      catalogState.content = [];
+      const second = yield* selected.provide(
+        runFullSearch({ ...query, cursor, pageSize: 1 }, { ...options, total: true }, context, readers),
+      );
+      expect(second).toMatchObject({
+        content: { hits: [], state: 'ready' },
+        products: { hits: [expect.objectContaining({ title: 'Table 1' })], total: { kind: 'exact', value: 2 } },
+        state: 'results',
+      });
+      expect(second).not.toHaveProperty('products.next');
+      expect(catalogState.contentReads).toBe(2);
+    }).pipe(Effect.provide(keyring)),
+  );
+
   /*
    * Hop gate (P-8 as amended 2026-12-11), deterministic: the recording stand-in counts the owner calls and the Search
    * transactions of a request; Core's page runs in its own snapshot outside them. Warm, a storefront read makes no
