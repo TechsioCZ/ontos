@@ -22,6 +22,7 @@ import {
   demoShellRoutingRole,
   demoShellRoutingRoleKey,
   demoTenantMemberships,
+  eshopDemoRoles,
   facilityPersonalAgendaCapability,
   pipelineEntrustCapability,
   pipelineReadCapability,
@@ -45,6 +46,40 @@ const retiredPurposeKeys = new Set([
   'party.registry.crm-client-party.create',
   'party.registry.crm-client-intake-review.read',
 ]);
+
+it.effect('lets AKROS staff manage company invitations without giving the shop role internal bootstrap authority', () =>
+  Effect.gen(function* companyAccessCells() {
+    const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
+    const release = yield* Effect.fromResult(
+      buildAccessCatalogRelease({
+        installedModuleKeys: modules.map(({ moduleId }) => ModuleKeySchema.make(moduleId)),
+        modules,
+        publishedAt: new Date(0),
+      }),
+    );
+    const owner = yield* Effect.fromResult(compileFullAccessRole(release));
+    const shop = yield* Effect.fromResult(policyRoleCellRows(eshopDemoRoles.akrosAdmin, release.entries));
+    for (const cells of [
+      shop,
+      owner.cells.map(({ capabilityKey, mode, selector }) => ({ capabilityKey, mode, selector: selector._tag })),
+    ]) {
+      const runnable = cells.filter(({ mode, selector }) => mode === 'run' && selector === 'all');
+      expect(runnable.map(({ capabilityKey }) => capabilityKey)).toEqual(
+        expect.arrayContaining([
+          'commerce.customer-context.counterparty-purchasing-profile.create',
+          'commerce.customer-context.counterparty-commerce-access.list',
+          'commerce.customer-context.counterparty-commerce-access.revoke',
+          'commerce.customer-context.counterparty-access-invitation.create',
+          'party.registry.contact-point.read',
+          'party.registry.contact-point-value.read',
+        ]),
+      );
+    }
+    expect(shop.map(({ capabilityKey }) => capabilityKey)).not.toContain(
+      'commerce.customer-context.counterparty-access-administrator.bootstrap',
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect('AKROS SEO publishes content without order, customer, payment or access authority', () =>
   Effect.gen(function* seoCells() {

@@ -687,7 +687,14 @@ export const akrosSeoRole = {
 export const eshopDemoRoles = {
   akrosAdmin: {
     capabilityKeys: {
-      [commerceModule]: [`${commerceModule}.market-use.assess`, ...commerceEnrollmentOperatorActionKeys],
+      [commerceModule]: [
+        `${commerceModule}.market-use.assess`,
+        ...commerceEnrollmentOperatorActionKeys,
+        `${commerceModule}.counterparty-purchasing-profile.create`,
+        `${commerceModule}.counterparty-commerce-access.list`,
+        `${commerceModule}.counterparty-commerce-access.revoke`,
+        `${commerceModule}.counterparty-access-invitation.create`,
+      ],
       [partyModule]: partyHumanWriterKeys,
       'privacy.core': ['privacy.core.processing-purpose.create', 'privacy.core.notice-version.create'],
     },
