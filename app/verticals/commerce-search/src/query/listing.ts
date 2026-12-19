@@ -3,9 +3,10 @@ import type {
   RetailListingPricing,
 } from '@app/commerce-search-contracts/storefront-product-search';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
+import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { releaseCurrent } from './release.ts';
-import type { StockRosterProducts } from '../services/stock-roster.ts';
+import type { CatalogStockRosterRead, StockRosterProducts } from '../services/stock-roster.ts';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
   RetrievalMergedHitSchema,
@@ -59,7 +60,10 @@ import { QUERY_PARSE_OPTIONS, decodeListing } from './request.ts';
 import { memberPolicy } from './variant-policy.ts';
 import { discoveryMemberKey } from '../projection/document/evidence.ts';
 import type { DiscoveryIntent } from './request.ts';
-import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
+import type {
+  StorefrontListingRequestSchema,
+  StorefrontStockRoster,
+} from '@app/commerce-search-contracts/domain/storefront-search';
 
 export const productGroup = 'PRODUCTS';
 const DIRECT = 'direct';
@@ -426,7 +430,10 @@ export type GroupReaderError = Effect.Error<ReturnType<typeof mapDiscoveryOutcom
 export type BindingError = Effect.Error<ReturnType<typeof resolveServingDiscoveryBinding>>;
 export type GroupReaderEnv = Effect.Services<ReturnType<typeof runDiscoveryQuery<never, never>>>;
 export type ProductQueryOptions<E, R> = Pick<DiscoveryQueryInput<E, R>, 'requestedMarketId' | 'resolveTerms'>;
-export type PagedProductOptions<E, R> = ProductQueryOptions<E, R> & { readonly total?: boolean };
+export type PagedProductOptions<E, R> = ProductQueryOptions<E, R> & {
+  readonly stockRoster?: CatalogStockRosterRead;
+  readonly total?: boolean;
+};
 
 type RawProductPage = Extract<Effect.Success<ReturnType<typeof runDiscoveryQuery>>, { kind: 'page' }>['page'];
 interface PublicProductPage {
@@ -660,6 +667,33 @@ export const listingStockRoster = (
   ).map(({ productRef, selections }) => ({ productRef, variants: selections }));
 
 /**
+ * The stock roster of a released page (#1767): Catalog's Variants and Units of each hit, read now and in hit order.
+ * Search reads and keeps no stock. A page without hits names an empty roster without asking Catalog; a read that
+ * supplies no Catalog roster reader cannot name one.
+ */
+const pageStockRoster = Effect.fnUntraced(function* pageStockRoster(
+  read: CatalogStockRosterRead | undefined,
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+  pageHits: Parameters<typeof listingStockRoster>[1],
+  hits: Effect.Success<ReturnType<typeof assembleProducts>>,
+  catalogBasis: CatalogSearchBasis,
+): Effect.fn.Return<StorefrontStockRoster> {
+  if (read === undefined) {
+    return { state: 'unavailable' };
+  }
+  if (hits.length === 0) {
+    return { products: [], state: 'named' };
+  }
+  const answer = yield* read(
+    hits.map(({ identity }) => identity.productRef),
+    catalogBasis,
+  );
+  return answer.kind === 'named'
+    ? { products: listingStockRoster(options, pageHits, hits, answer.products), state: 'named' }
+    : { state: answer.kind };
+});
+
+/**
  * Whether a priced listing tells the edge to state the Price facet range: exactly when facets were asked and this
  * storefront offers the Price facet, as a price order or range alone never needs the facet.
  */
@@ -703,6 +737,17 @@ export const runProductListing: <E, R>(
         intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
       );
       yield* ensureGroupRelease(observation);
+      if (intent.stock === 'current' && response.state === 'results') {
+        // The request contract never asks stock beside Retail pricing, so this page carries no prices.
+        const stock = yield* pageStockRoster(
+          options.stockRoster,
+          binding.configuration.options,
+          observation.page.hits,
+          hits,
+          observation.identity.catalogBasis,
+        );
+        return { ...response, products: { ...response.products, stock } };
+      }
       const { retailPricing, retailPricingDeclined } = observation;
       if (retailPricingDeclined !== undefined && response.state === 'results') {
         return { ...response, retailPricingDeclined };
