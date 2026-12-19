@@ -5,7 +5,13 @@ import { Effect, Match, Option, Schema } from 'effect';
 import { SEARCH_MEDIA_TYPE, SEARCH_PATH, SearchAnswerSchema, SearchQuestionSchema } from '../search/search-wire.ts';
 import type { SearchAnswer, SearchIdentity, SearchRefusal } from '../search/search-wire.ts';
 import { audienceOf } from './search-audience.ts';
-import { answerOfResult, refusalOfFailure, searchPayloadOf, seatOf } from './search-questions.ts';
+import {
+  answerOfResult,
+  forbiddenListQuestion,
+  refusalOfFailure,
+  searchPayloadOf,
+  seatOf,
+} from './search-questions.ts';
 import { StorefrontSecurity } from './storefront-security.ts';
 
 export const SEARCH_CALL_BUDGET = 3;
@@ -31,6 +37,9 @@ const resolveSearch = Effect.fn('StorefrontBff.resolveSearch')(function* resolve
   const seat = seatOf(profile.d24.channel, audience, sessionOfCookie(cookie), profile.d24.marketId);
   if (seat.outcome === 'REFUSED') {
     return refused(seat.reason);
+  }
+  if (question.kind === 'list' && forbiddenListQuestion(seat, question)) {
+    return refused('REQUEST_INVALID');
   }
   const reader = yield* D24Reader;
   const context = { application: profile.application, channel: profile.d24.channel };

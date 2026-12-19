@@ -99,3 +99,14 @@ it('round trips stock alone and asks for a listing', () => {
   expect(readBack(searchUrlOf(stockOnly))).toEqual({ outcome: 'READ', state: stockOnly });
   expect(questionsOf(stockOnly)).toEqual({ list: { ...stockOnly, kind: 'list' } });
 });
+
+for (const [name, invalid] of [
+  ['ascending price order', { ...firstPageOf(state), sort: 'PRICE_ASC' }],
+  ['descending price order', { ...firstPageOf(state), sort: 'PRICE_DESC' }],
+  ['price filter', { ...firstPageOf(state), filters: { price: { min: '1' } } }],
+  ['stock with a cursor', { ...state, filters: { stock: { inStock: true } } }],
+] as const) {
+  it(`rejects ${name}`, () => {
+    expect(readBack(searchUrlOf(invalid))).toEqual({ language: 'cs-CZ', outcome: 'INVALID' });
+  });
+}

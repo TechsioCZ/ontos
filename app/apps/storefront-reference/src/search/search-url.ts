@@ -66,16 +66,16 @@ export const searchStateOf = (search: string): SearchUrlRead => {
   }
   const invalid = { language, outcome: 'INVALID' } as const;
   const sort = decodeUnknownSort(params.get('sort') ?? 'RELEVANCE');
-  if (Result.isFailure(sort)) {
+  if (Result.isFailure(sort) || sort.success === 'PRICE_ASC' || sort.success === 'PRICE_DESC') {
     return invalid;
   }
   const encodedFilters = params.get('filters');
   const filters = encodedFilters === null ? Result.succeed<StorefrontSearchFilters>({}) : decodeFilters(encodedFilters);
-  if (Result.isFailure(filters)) {
+  if (Result.isFailure(filters) || filters.success.price !== undefined) {
     return invalid;
   }
   const cursor = params.get('after');
-  if (cursor !== null && (cursor === '' || cursor.length > 1024)) {
+  if (cursor !== null && (cursor === '' || cursor.length > 1024 || filters.success.stock !== undefined)) {
     return invalid;
   }
   const state: SearchUrlState = {

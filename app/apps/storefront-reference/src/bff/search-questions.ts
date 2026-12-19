@@ -72,7 +72,7 @@ export interface SearchSuggestionsPayload {
 interface StockRequest {
   readonly stock?: { readonly marketId: string };
 }
-export interface SearchFullPayload extends StockRequest {
+export interface SearchFullPayload {
   readonly b2b?: SearchCompany;
   readonly locale: string;
   readonly query: string;
@@ -110,12 +110,20 @@ type PayloadBuilders = {
 const stockOf = (seat: AnsweredSeat): StockRequest =>
   seat.outcome === 'GUEST' && seat.marketId !== undefined ? { stock: { marketId: seat.marketId } } : {};
 
+export const forbiddenListQuestion = (
+  seat: AnsweredSeat,
+  question: Extract<SearchQuestion, { readonly kind: 'list' }>,
+): boolean =>
+  question.filters.price !== undefined ||
+  question.sort === 'PRICE_ASC' ||
+  question.sort === 'PRICE_DESC' ||
+  (question.filters.stock !== undefined && (question.cursor !== undefined || stockOf(seat).stock === undefined));
+
 const payloadBuilders: PayloadBuilders = {
   full: (question, seat) => ({
     locale: question.language,
     query: question.query,
     ...companyOf(seat),
-    ...stockOf(seat),
   }),
   list: (question, seat) => {
     const base = {
@@ -126,7 +134,7 @@ const payloadBuilders: PayloadBuilders = {
       sort: question.sort,
     };
     const filtered = hasFilterKey(question.filters) ? { ...base, filters: question.filters } : base;
-    return question.cursor === undefined || question.filters.stock !== undefined
+    return question.cursor === undefined
       ? { ...filtered, ...companyOf(seat) }
       : { ...filtered, ...companyOf(seat), cursor: question.cursor };
   },

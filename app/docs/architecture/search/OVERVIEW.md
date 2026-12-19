@@ -574,7 +574,7 @@ Request identity includes the text, language, question kind, filters, sort, curs
 
 The client renders only the contract (#1685). It takes Products from `search.list` and Categories and Content from `search.full`. It never merges the two Product sets. It uses returned links as given and shows the reason for an unavailable link. It labels exact Variant and Package targets. Product hits stay at Product level.
 
-For B2C with a known market, list and full searches request live stock. The listing shows the supplied product state, variant quantities and units, and in-stock facet count. A stock filter omits the cursor. An outage means unknown stock, not zero availability. B2B never requests stock.
+For B2C with a known market, list searches request live stock. The listing shows the supplied product state, variant quantities and units, and in-stock facet count. The app refuses a stock filter combined with a cursor. An outage means unknown stock, not zero availability. B2B never requests stock.
 
 See `apps/storefront-reference/src/search/` for the wire, state and views, and `apps/storefront-reference/src/bff/search-*.ts` for the audience, questions, responses and page loader.
 

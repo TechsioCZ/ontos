@@ -202,13 +202,17 @@ it('the audience reads the same cookies the guard does', () => {
     session: Redacted.make('session-value-1'),
   });
 });
-it('asks stock only for guest product searches with a market and drops a filtered cursor', () => {
+it('asks stock only for guest listings with a market and preserves the cursor', () => {
   const guest = answered(seatOf('B2C', guestAudience, Option.none(), 'sk-SK'));
   const business = answered(seatOf('B2B', b2bAudience, session));
+  expect(searchPayloadOf(list, guest)).toMatchObject({ stock: { marketId: 'sk-SK' } });
+  expect(searchPayloadOf(full, guest)).not.toHaveProperty('stock');
   for (const question of [list, full]) {
-    expect(searchPayloadOf(question, guest)).toMatchObject({ stock: { marketId: 'sk-SK' } });
     expect(searchPayloadOf(question, business)).not.toHaveProperty('stock');
   }
   expect(searchPayloadOf(suggestions, guest)).not.toHaveProperty('stock');
-  expect(searchPayloadOf({ ...list, filters: { stock: { inStock: true } } }, guest)).not.toHaveProperty('cursor');
+  expect(searchPayloadOf({ ...list, filters: { stock: { inStock: true } } }, guest)).toHaveProperty(
+    'cursor',
+    list.cursor,
+  );
 });

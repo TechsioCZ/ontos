@@ -162,3 +162,22 @@ for (const invalid of [
     }),
   );
 }
+
+const stock = { inStock: true };
+for (const [name, changes, channel] of [
+  ['stock on B2B', { filters: { stock } }, 'B2B'],
+  ['price filter', { filters: { price: { min: '1' } } }, 'B2C'],
+  ['ascending price order', { sort: 'PRICE_ASC' }, 'B2C'],
+  ['descending price order', { sort: 'PRICE_DESC' }, 'B2C'],
+  ['stock with a cursor', { cursor: 'abc', filters: { stock } }, 'B2C'],
+] as const) {
+  it.effect(`refuses ${name} before reading`, () =>
+    Effect.gen(function* check() {
+      const cookie = `${session}; ontos-company=${company}; ontos-market=cs-CZ:${company}`;
+      const list = { ...question, filters: {}, kind: 'list', sort: 'RELEVANCE', ...changes };
+      const { body, calls } = yield* run(request(cookie, JSON.stringify(list)), channel);
+      expect(body).toMatchObject({ outcome: 'REFUSED', reason: 'REQUEST_INVALID' });
+      expect(calls).toEqual([]);
+    }),
+  );
+}
