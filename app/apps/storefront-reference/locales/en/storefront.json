@@ -121,6 +121,28 @@
       "SEARCH_RESTART_REQUIRED": "Start your search again.",
       "SEARCH_UNAVAILABLE": "Search is currently unavailable.",
       "SIGN_IN_REQUIRED": "Sign in to search."
+    },
+    "facets": {
+      "heading": "Filters",
+      "category": "Category",
+      "brand": "Brand",
+      "attribute": "Attribute",
+      "price": "Price",
+      "unavailable": "Filters cannot be counted right now",
+      "count": "{count}",
+      "min": "Minimum",
+      "max": "Maximum",
+      "apply": "Apply"
+    },
+    "sort": {
+      "label": "Sort by",
+      "RELEVANCE": "Relevance",
+      "TITLE_ASC": "Name A–Z",
+      "TITLE_DESC": "Name Z–A"
+    },
+    "paging": {
+      "next": "Next page",
+      "first": "First page"
     }
   }
 }

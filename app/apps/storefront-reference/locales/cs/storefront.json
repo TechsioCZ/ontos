@@ -121,6 +121,28 @@
       "SEARCH_RESTART_REQUIRED": "Spusťte vyhledávání znovu.",
       "SEARCH_UNAVAILABLE": "Vyhledávání nyní není dostupné.",
       "SIGN_IN_REQUIRED": "Pro vyhledávání se přihlaste."
+    },
+    "facets": {
+      "heading": "Filtry",
+      "category": "Kategorie",
+      "brand": "Značka",
+      "attribute": "Vlastnost",
+      "price": "Cena",
+      "unavailable": "Počty u filtrů nyní nelze určit",
+      "count": "{count}",
+      "min": "Minimum",
+      "max": "Maximum",
+      "apply": "Použít"
+    },
+    "sort": {
+      "label": "Řadit podle",
+      "RELEVANCE": "Relevance",
+      "TITLE_ASC": "Název A–Z",
+      "TITLE_DESC": "Název Z–A"
+    },
+    "paging": {
+      "next": "Další stránka",
+      "first": "První stránka"
     }
   }
 }

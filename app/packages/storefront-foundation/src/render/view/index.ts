@@ -35,6 +35,8 @@ export type {
   StorefrontSearchContent,
   StorefrontSearchLink,
   StorefrontSearchProduct,
+  StorefrontSearchFacet,
+  StorefrontSearchFacets,
   StorefrontSearchFacetKey,
   StorefrontSearchFacetValue,
   StorefrontSearchFilters,
