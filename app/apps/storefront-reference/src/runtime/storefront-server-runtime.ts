@@ -1,5 +1,5 @@
 import { REDACTED_HEADER_NAMES, redactingLogger, redactingTracer } from '@app/storefront-foundation/bff';
-import { NodeServices } from '@effect/platform-node';
+import { NodeFileSystem, NodePath, NodeStdio, NodeTerminal } from '@effect/platform-node';
 import { Effect, Layer, Logger, ManagedRuntime, References, Tracer } from 'effect';
 import { Digest } from 'effect/crypto';
 import { Headers } from 'effect/http';
@@ -34,7 +34,7 @@ export const storefrontServerRuntime = ManagedRuntime.make(
   Layer.mergeAll(
     storefrontServerLayer,
     observability,
-    NodeServices.layer,
+    Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeStdio.layer, NodeTerminal.layer),
     Digest.layerWebCrypto,
     FrameworkScripts.layer,
   ),
