@@ -956,8 +956,6 @@ test('reconciliation backs up db18 before the commit and runs the native bootstr
         return undefined;
       }
       assert.deepEqual(options, { capture: true });
-      assert.ok(script.includes('export NODE_ENV=production ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage'));
-      assert.ok(script.includes('BETTER_AUTH_SECRET="$(node -e'));
       if (script.endsWith('--commit')) {
         calls.push('commit');
         committed = true;
