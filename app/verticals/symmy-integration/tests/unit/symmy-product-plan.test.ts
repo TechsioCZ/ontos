@@ -27,6 +27,7 @@ import {
   provisionStockItemOperation,
   readinessOperations,
 } from '../../src/persistence/symmy-product-plan.ts';
+import { priceKeepOf, priceReviseOf } from './symmy-price.fixtures.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -1411,13 +1412,22 @@ describe('Symmy product price a list already holds', () => {
       template: selectedTemplate,
     }).pipe(Effect.map(Option.getOrThrow));
 
-  it.effect('revises it instead of defining it again, so the same amount sent again changes nothing', () =>
-    Effect.gen(function* revises() {
+  it.effect('keeps it at the same amount, so sending it again writes nothing', () =>
+    Effect.gen(function* keeps() {
       const plan = yield* planned(groupPricedRows(), revisingTemplate());
       const effect = effectOf(plan, 'product-0-variant-0-price-0', 'price-revise');
       expect(effect.operation).toEqual(priceRevise);
-      expect(effect.intent).toMatchObject({ payload: { monetaryAmount: { amount: '25.50' } } });
+      expect(priceKeepOf(effect)).not.toBeNull();
       expect(itemOf(plan, 'product-0').unsupportedBranches).toBeUndefined();
+    }),
+  );
+
+  it.effect('revises it instead of defining it again when the amount changed', () =>
+    Effect.gen(function* revises() {
+      const plan = yield* planned(groupPricedRows({ amount: '30' }), revisingTemplate());
+      const effect = effectOf(plan, 'product-0-variant-0-price-0', 'price-revise');
+      expect(effect.operation).toEqual(priceRevise);
+      expect(priceReviseOf(effect)).toMatchObject({ payload: { monetaryAmount: { amount: '30' } } });
     }),
   );
 

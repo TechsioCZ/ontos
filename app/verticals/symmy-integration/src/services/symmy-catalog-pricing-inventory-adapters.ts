@@ -435,6 +435,8 @@ const checkedIntent = Effect.fn('SymmyOwnerAdapters.checkedIntent')(function* ch
         expectedTarget(payload.expectedCurrent.priceGroupRef) &&
         priceGroupSourceMatches(input, payload.sourceCorrelation),
       PriceGroupReviseAtCurrent: () => false,
+      PriceKeep: (kept) =>
+        expectedTarget(kept.priceRef) && kept.priceGroupRef.tenantId === tenantId && priceSourceMatches(input, kept),
       PriceRevise: ({ payload }) =>
         expectedTarget(payload.priceRef) &&
         Match.value(payload).pipe(
@@ -1445,6 +1447,7 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
         PriceGroupKeep: () => Option.none(),
         PriceGroupRevise: () => Option.none(),
         PriceGroupReviseAtCurrent: () => Option.none(),
+        PriceKeep: () => Option.none(),
         PriceRevise: () => Option.none(),
       }),
       Match.exhaustive,
@@ -1812,6 +1815,7 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
         );
       }),
       PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: Effect.fn('SymmyOwnerAdapters.PriceRevise')(function* PriceRevise() {
         const result = yield* executePriceSourceResultLookupWithAuthorization(
           { actionInvocationId: invocationId },
@@ -1875,6 +1879,7 @@ const recoveryReadRequestHash = Effect.fn('SymmyOwnerAdapters.recoveryReadReques
       PriceGroupKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceGroupRevise: () => group,
       PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: () => price,
     }),
     Match.exhaustive,
@@ -2293,6 +2298,7 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
         );
       }),
       PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: Effect.fn('SymmyOwnerAdapters.PriceRevise')(function* PriceRevise(intent) {
         const result = yield* executeRevisePriceWithAuthorization(
           intent.payload,
@@ -2437,6 +2443,7 @@ export const prepareSymmyCatalogPricingInventoryRequestHash = Effect.fn(
           Effect.map((identity) => identity.requestHash),
         ),
       PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: ({ payload }) =>
         priceLegalEntity.pipe(
           Effect.flatMap((legalEntity) =>
@@ -2941,8 +2948,8 @@ const preDispatchStage = Schema.Literals([
   'record-owner-request',
 ]);
 
-/** A list nothing is written to is answered here, on the revision adapter it is planned for. */
-const keptPriceListOutcome = (
+/** A list or a price nothing is written to is answered here, on the revision adapter it is planned for. */
+const keptOutcome = (
   input: SymmyEffectAdapterInput,
   intent: SymmyCatalogPricingInventoryIntent,
   contract: AdapterContract,
@@ -2951,6 +2958,11 @@ const keptPriceListOutcome = (
     Match.tag('PriceGroupKeep', ({ verdict }) =>
       contract.tag === 'PriceGroupRevise' && input.canExecuteNewEffects
         ? Option.some(safeOutcome(input, verdict === 'UNCHANGED' ? 'accepted_no_change' : 'conflict'))
+        : Option.none(),
+    ),
+    Match.tag('PriceKeep', () =>
+      contract.tag === 'PriceRevise' && input.canExecuteNewEffects
+        ? Option.some(safeOutcome(input, 'accepted_no_change'))
         : Option.none(),
     ),
     Match.orElse(() => Option.none()),
@@ -2980,7 +2992,7 @@ const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRando
     const input = yield* observe('group-dependency', resolveGroupDependency(productInput, contract, crypto));
     yield* observe('provisioning-validation', validateProvisioningResolution(input));
     const intent = yield* observe('intent-validation', checkedIntent(input));
-    const kept = keptPriceListOutcome(input, intent, contract);
+    const kept = keptOutcome(input, intent, contract);
     if (Option.isSome(kept)) {
       return kept.value;
     }

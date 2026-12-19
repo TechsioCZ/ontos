@@ -1,3 +1,4 @@
+import { priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
 import { Array as EffectArray, DateTime, Effect, Option, Schema } from 'effect';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -301,8 +302,8 @@ const defineItem = Effect.fn('SymmyPricePlan.define')(function* define<Failure>(
 });
 
 /**
- * A value change of a current price, fenced by the revision the owners held when the request arrived. The owner
- * answers an identical amount as unchanged, which is the re-send that changes nothing.
+ * A current price sent again. A changed amount is a value revision fenced by the revision the owners held when the
+ * request arrived; the same amount, in the currency the price was found by, is kept and written to nobody.
  */
 export const buildSymmyPriceRevision = Effect.fn('SymmyPricePlan.revise')(function* revise<Failure>(
   facts: Pick<PriceItemFacts<Failure>, 'context' | 'digest' | 'idempotencyKey' | 'importedAt' | 'itemKey' | 'row'> & {
@@ -314,47 +315,56 @@ export const buildSymmyPriceRevision = Effect.fn('SymmyPricePlan.revise')(functi
   const { occurrenceId } = yield* itemIdentity(facts);
   const imported = DateTime.formatIso(importedAt);
   const monetaryAmount = { amount: row.amount, currencyCode: row.currencyCode };
+  const intent = priceDecimalValuesEqual(current.amount, row.amount)
+    ? {
+        _tag: 'PriceKeep',
+        mapping: priceSource.mapping,
+        priceGroupRef: current.priceGroupRef,
+        priceRef: current.priceRef,
+        sourceRecord: { sourceRecordRef: current.sourceRecordRef, sourceSystem },
+      }
+    : {
+        _tag: 'PriceRevise',
+        payload: {
+          // The source asserts the change at admission; the owner takes it as the instant the new value starts.
+          effectiveFrom: imported,
+          expectedCurrent: {
+            effectivePeriod: current.effectivePeriod,
+            priceRef: current.priceRef,
+            revision: current.revision,
+            revisionId: current.revisionId,
+            scheduleRevision: current.scheduleRevision,
+          },
+          intent: 'VALUE_ONLY_CURRENT',
+          monetaryAmount,
+          priceRef: current.priceRef,
+          reason: SYMMY_PRICE_BATCH_REASON,
+          sourceAssertion: {
+            lineage: {
+              kind: 'SUPERSESSION',
+              reason: SYMMY_PRICE_BATCH_REASON,
+              supersededSourceAssertionId: current.currentSourceAssertionId,
+            },
+            mapping: priceSource.mapping,
+            originalAssertion: { monetaryAmount, monetaryBoundary: 'PRE_TAX', unitBasis: current.unitBasis },
+            sourceAssertionId: occurrenceId,
+            sourceAuthority: priceSource.sourceAuthority,
+            sourceRecord: {
+              sourceChangeCorrelation: occurrenceId,
+              sourceRecordRef: current.sourceRecordRef,
+              sourceRecordVersion: occurrenceId,
+              sourceSystem,
+            },
+            timing: { importedAt: imported, ownerBusinessEffectiveAt: imported, sourceEffectiveAt: imported },
+          },
+        },
+        priceGroupRef: current.priceGroupRef,
+      };
   return {
     effects: [
       {
         effectKey: 'price-revise',
-        intent: {
-          _tag: 'PriceRevise',
-          payload: {
-            // The source asserts the change at admission; the owner takes it as the instant the new value starts.
-            effectiveFrom: imported,
-            expectedCurrent: {
-              effectivePeriod: current.effectivePeriod,
-              priceRef: current.priceRef,
-              revision: current.revision,
-              revisionId: current.revisionId,
-              scheduleRevision: current.scheduleRevision,
-            },
-            intent: 'VALUE_ONLY_CURRENT',
-            monetaryAmount,
-            priceRef: current.priceRef,
-            reason: SYMMY_PRICE_BATCH_REASON,
-            sourceAssertion: {
-              lineage: {
-                kind: 'SUPERSESSION',
-                reason: SYMMY_PRICE_BATCH_REASON,
-                supersededSourceAssertionId: current.currentSourceAssertionId,
-              },
-              mapping: priceSource.mapping,
-              originalAssertion: { monetaryAmount, monetaryBoundary: 'PRE_TAX', unitBasis: current.unitBasis },
-              sourceAssertionId: occurrenceId,
-              sourceAuthority: priceSource.sourceAuthority,
-              sourceRecord: {
-                sourceChangeCorrelation: occurrenceId,
-                sourceRecordRef: current.sourceRecordRef,
-                sourceRecordVersion: occurrenceId,
-                sourceSystem,
-              },
-              timing: { importedAt: imported, ownerBusinessEffectiveAt: imported, sourceEffectiveAt: imported },
-            },
-          },
-          priceGroupRef: current.priceGroupRef,
-        },
+        intent,
         operation: reviseOperation,
         originalTarget: current.priceRef,
       },

@@ -16,6 +16,7 @@ import {
   legalEntityId,
   listFact,
   priceDefineOf,
+  priceKeepOf,
   priceReviseOf,
   otherTenantId,
   priceDefine,
@@ -132,12 +133,37 @@ describe('Symmy price batch plan from the ERP body', () => {
     }),
   );
 
-  it.effect('revises with the unchanged amount too, which the owner answers as no change', () =>
+  it.effect.each(['25.5', '25.50', '25.500'])('keeps a price sent again at the same amount, written as %s', (amount) =>
     Effect.gen(function* unchanged() {
-      const [item] = itemsOf(yield* build(batchOf(row('SKU-1')), { facts: held }));
-      expect(priceReviseOf(item?.effects[0])).toMatchObject({
-        payload: { monetaryAmount: { amount: '25.50' } },
+      const [item] = itemsOf(yield* build(batchOf(row('SKU-1', amount)), { facts: held }));
+      const [effect] = item?.effects ?? [];
+      expect(effect?.operation).toEqual(priceRevise);
+      expect(effect?.originalTarget).toEqual(existingPriceRef);
+      expect(priceReviseOf(effect)).toBeNull();
+      expect(priceKeepOf(effect)).toMatchObject({
+        priceGroupRef,
+        priceRef: existingPriceRef,
+        sourceRecord: {
+          sourceRecordRef: 'symmy-price:existing-record',
+          sourceSystem: templateInput.pricingSourceSystem,
+        },
       });
+    }),
+  );
+
+  it.effect('takes a whole amount and its decimal form as the same amount', () =>
+    Effect.gen(function* whole() {
+      const facts25 = factsOf({ ...facts, prices: [currentPriceFact('7', '25')] });
+      const [item] = itemsOf(yield* build(batchOf(row('SKU-1', '25.00')), { facts: facts25 }));
+      expect(priceKeepOf(item?.effects[0])).not.toBeNull();
+    }),
+  );
+
+  it.effect('defines the price in a currency the list does not hold it in, whatever the amount', () =>
+    Effect.gen(function* otherCurrency() {
+      const [item] = itemsOf(yield* build(batchOf({ ...row('SKU-1'), currencyCode: 'EUR' }), { facts: held }));
+      expect(priceKeepOf(item?.effects[0])).toBeNull();
+      expect(priceDefineOf(item?.effects[0])).not.toBeNull();
     }),
   );
 

@@ -10,6 +10,7 @@ import { symmyRequestItemKey } from '../../src/persistence/symmy-job-execution-s
 import { buildSymmyPriceListPlan } from '../../src/persistence/symmy-price-list-plan.ts';
 import {
   currentPriceFact,
+  existingPriceRef,
   decodeTemplate,
   definitionRevisionId,
   digest,
@@ -23,6 +24,8 @@ import {
   priceDefineFromGroupEffectOf,
   priceGroupCreateAtCatalogHeadOf,
   priceGroupKeepOf,
+  priceKeepOf,
+  priceReviseOf,
   priceGroupReviseAtCurrentOf,
   priceDefine,
   priceGroupRef,
@@ -110,6 +113,7 @@ describe('Symmy price list plan from the public rows', () => {
       expect(priceGroupKeepOf(group?.effects[0])).toMatchObject({ verdict: 'UNCHANGED' });
       expect(group?.unsupportedBranches).toEqual([]);
       expect(revised?.effects[0]?.operation).toEqual(priceRevise);
+      expect(priceKeepOf(revised?.effects[0])).toMatchObject({ priceRef: existingPriceRef });
       expect(defined?.effects[0]?.operation).toEqual(priceDefine);
       expect(defined?.effects[0]?.dependsOn).toBeUndefined();
       expect(priceDefineOf(defined?.effects[0])).toMatchObject({
@@ -117,6 +121,14 @@ describe('Symmy price list plan from the public rows', () => {
       });
       expect(unwritten?.effects).toEqual([]);
       expect(symmyRequestItemKey(unwritten?.itemKey ?? '')).toBe('price-list-0');
+    }),
+  );
+
+  it.effect('revises a nested price whose amount changed, and keeps none of it', () =>
+    Effect.gen(function* changes() {
+      const [, priced] = itemsOf(yield* build(rowsOf(list('wholesale', [row('SKU-1', '30')])), { facts: existing() }));
+      expect(priceKeepOf(priced?.effects[0])).toBeNull();
+      expect(priceReviseOf(priced?.effects[0])).toMatchObject({ payload: { monetaryAmount: { amount: '30' } } });
     }),
   );
 

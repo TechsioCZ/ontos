@@ -252,5 +252,18 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
     sourceCorrelation: CreatePriceGroupPayloadSchema.fields.sourceCorrelation,
     verdict: Schema.Literals(['CONFLICT', 'UNCHANGED']),
   }),
+  /**
+   * A price its list already holds at the amount sent, so no owner is called: Pricing would write a new revision
+   * for the same value on every import.
+   */
+  Schema.TaggedStruct('PriceKeep', {
+    mapping: DefinePricePayloadSchema.fields.sourceAssertion.fields.mapping,
+    priceGroupRef: SymmyPriceGroupRefSchema,
+    priceRef: RevisePricePayloadSchema.members[0].fields.priceRef,
+    sourceRecord: Schema.Struct({
+      sourceRecordRef: DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceRecordRef,
+      sourceSystem: DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceSystem,
+    }),
+  }),
 ]);
 export type SymmyCatalogPricingInventoryIntent = typeof SymmyCatalogPricingInventoryIntentSchema.Type;

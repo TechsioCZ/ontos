@@ -720,6 +720,11 @@ it.live(
           count: number;
         }>`select count(*)::integer as count from pricing.prices where tenant_id=${fixture.tenantId}`;
         expect(afterDuplicate?.count).toBe(1);
+        // A price sent again at its amount is kept without asking Pricing, which would write a new revision.
+        expect(
+          yield* fixture.admin<{ count: number }>`select count(*)::integer as count from core.action_invocations
+            where tenant_id=${fixture.tenantId} and action_key='commerce.pricing.revise-price'`,
+        ).toEqual([{ count: 0 }]);
 
         const settleLists = (idempotencyKey: string, lists: readonly unknown[]) =>
           submit(idempotencyKey, lists).pipe(
@@ -863,7 +868,8 @@ it.live(
           yield* submitPrices('INTERNAL_C14_PRICE_RESENT', fixture.firstRecordId, [batchPrice]),
         );
         expect(outcomesOf(resent)).toEqual(['accepted_no_change']);
-        expect((yield* priceCounts).map(tableCounts)).toEqual(beforeResend.map(tableCounts));
+        // No new price, revision or revise call.
+        expect(yield* priceCounts).toEqual(beforeResend);
         expect(currentRevisionOf(yield* listedPrice())).toEqual(listed.revision);
         // A changed amount revises the current price. The grant of the DEFINE covers it although Pricing reads the
         // unit quantity back with nine decimals, and the revision starts at the admission time.
@@ -886,7 +892,7 @@ it.live(
           yield* submitPrices('INTERNAL_C14_REVISE_AGAIN', fixture.firstRecordId, [{ ...batchPrice, amount: '30' }]),
         );
         expect(outcomesOf(again)).toEqual(['accepted_no_change']);
-        expect((yield* priceCounts).map(tableCounts)).toEqual(after.map(tableCounts));
+        expect(yield* priceCounts).toEqual(after);
         const [actualPrices] = yield* fixture.admin<{
           count: number;
         }>`select count(*)::integer as count from pricing.prices where tenant_id=${fixture.tenantId}`;

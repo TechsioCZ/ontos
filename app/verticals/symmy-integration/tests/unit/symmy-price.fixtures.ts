@@ -143,6 +143,11 @@ export const priceGroupReviseAtCurrentOf = (effect: PlannedEffect | undefined) =
     Match.when({ _tag: 'PriceGroupReviseAtCurrent' }, (intent) => intent),
     Match.orElse(() => null),
   );
+export const priceKeepOf = (effect: PlannedEffect | undefined) =>
+  Match.value(effect?.intent).pipe(
+    Match.when({ _tag: 'PriceKeep' }, (intent) => intent),
+    Match.orElse(() => null),
+  );
 export const priceReviseOf = (effect: PlannedEffect | undefined) =>
   Match.value(effect?.intent).pipe(
     Match.when({ _tag: 'PriceRevise' }, (intent) => intent),

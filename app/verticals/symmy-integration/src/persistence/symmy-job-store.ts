@@ -592,7 +592,7 @@ const configuredEffectsAllowed = (
     return plan.items.every(({ effects }) =>
       effects.every(({ intent }) =>
         Match.value(intent).pipe(
-          Match.tag('PriceDefine', 'PriceRevise', () => false),
+          Match.tag('PriceDefine', 'PriceKeep', 'PriceRevise', () => false),
           Match.orElse(() => true),
         ),
       ),
