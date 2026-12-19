@@ -1852,7 +1852,7 @@ it.effect('a connected agent finds the records of staff-search-only units its pr
     expect(response.total).toBe(2);
     // Never a colleague's Party, nor a record of another company or tenant.
     expect(response.results.every(({ ref }) => ref.tenantId === tenantId)).toBe(true);
-    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1, releaseReads: 2 });
     // The agent's own access is decided by Core Access, as the connection's principal, in its company.
     expect(world.gate.askedLists.map(({ scope: asked }) => asked.connection?.grantId)).toEqual([
       '60000000-0000-4000-8000-000000000001',
@@ -1878,7 +1878,7 @@ it.effect('a connection searches only the modules its grant names', () =>
       results: [],
       total: 0,
     });
-    expect(none.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 });
+    expect(none.counts).toEqual(NO_COST);
   }),
 );
 
