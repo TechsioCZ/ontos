@@ -843,7 +843,7 @@ it.effect(
       expect(controlledValuesOf(before.mapped).map((value) => value.valueRef)).toEqual([original, overrideValue]);
       expect(
         [originalFilter, changedFilter, overrideFilter].map((filter) =>
-          matchesTerms(before.mapped.values.length === 0 ? [] : (before.mapped.members[0]?.facets ?? []), filter),
+          matchesTerms(before.mapped.members[0]?.facets ?? [], filter),
         ),
       ).toEqual([true, false, false]);
       expect(
@@ -852,7 +852,7 @@ it.effect(
       expect(before.facetValues).toHaveLength(2);
       expect(before.targets).toHaveLength(1);
 
-      // A Product-level facet value changes without a Product edit: the inheriting Variant moves, the override stays.
+      // A Product-level value edit moves the inheriting Variant; the override stays.
       const edited = yield* read(changed);
       expect(controlledValuesOf(edited.mapped).map((value) => value.valueRef)).toEqual([changed, overrideValue]);
       expect(

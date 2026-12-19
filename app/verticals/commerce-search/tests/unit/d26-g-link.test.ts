@@ -4,13 +4,10 @@ import { expect, it } from 'effect-rstest';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import { runSearchProjectionWorkWorker } from '../../src/workers/run-search-projection-work.worker.ts';
 
-// D26/E #1686 links its invalidation contract to the D26/G #1675 projection implementation:
-// one runner worker owns every lane build and catch-up; every observe-* worker only records a notice or wake.
-
 const runnerKey = 'commerce.search.run-search-projection-work';
 const workerSource = (file: string) => new URL(`../../src/workers/${file}`, import.meta.url);
 
-it('links E4 to the single D26/G #1675 runner worker and registers no duplicate builder', () => {
+it('registers exactly one projection runner and every observer only records a notice or wake', () => {
   const runners = outboxWorkers.filter(({ descriptor }) => descriptor.workerKey === runnerKey);
   expect(runners).toEqual([runSearchProjectionWorkWorker]);
   expect(runSearchProjectionWorkWorker.descriptor).toMatchObject({
@@ -23,14 +20,13 @@ it('links E4 to the single D26/G #1675 runner worker and registers no duplicate 
   const observerKeys = outboxWorkers
     .filter(({ descriptor }) => descriptor.workerKey !== runnerKey)
     .map(({ descriptor }) => descriptor.workerKey);
-  expect(observerKeys).toHaveLength(23);
   expect(observerKeys.every((key) => key.startsWith('commerce.search.observe-'))).toBe(true);
 
   const files = readdirSync(new URL('../../src/workers/', import.meta.url)).filter((name) =>
     name.endsWith('.worker.ts'),
   );
   const observerFiles = files.filter((name) => name.startsWith('observe-'));
-  expect(observerFiles).toHaveLength(23);
+  expect(observerKeys).toHaveLength(observerFiles.length);
   for (const file of observerFiles) {
     const source = readFileSync(workerSource(file), 'utf-8');
     expect(source, file).toMatch(/discovery(?:Notice|Wake)Worker\(/u);

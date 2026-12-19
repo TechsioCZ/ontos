@@ -281,7 +281,7 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
   - the Core revisions the seal covers (`core_active_revision`, `core_invalidation_revision`);
   - a separate `release_deadline`: the earliest other time edge, e.g. a merchandising schedule or the end of the
     material basis.
-- One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**. This is the D26/G #1675 implementation: the single worker `commerce.search.run-search-projection-work` builds every lane; the 23 `commerce.search.observe-*` workers only record a notice or wake and never build (test: `d26-g-link.test.ts`).
+- One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**. This is the D26/G #1675 implementation: the single worker `commerce.search.run-search-projection-work` builds every lane; the `commerce.search.observe-*` workers only record a notice or wake and never build (test: `d26-g-link.test.ts`).
   - Publication order is always: Core commit first, then `seal_lane`. Never the reverse. Before the Core commit the
     runner stages the exact seal it will write as the lane's `successor` (same lease, run and seal-revision fence as
     `seal_lane`). A storefront read that finds Core already at the successor's generation and revisions serves the
