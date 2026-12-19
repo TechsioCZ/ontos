@@ -110,3 +110,8 @@ for (const [name, invalid] of [
     expect(readBack(searchUrlOf(invalid))).toEqual({ language: 'cs-CZ', outcome: 'INVALID' });
   });
 }
+it('rejects NUL in the query or cursor', () => {
+  for (const search of ['?q=%00&lang=cs', '?q=abc&lang=cs&after=%00']) {
+    expect(searchStateOf(search)).toEqual({ language: 'cs', outcome: 'INVALID' });
+  }
+});

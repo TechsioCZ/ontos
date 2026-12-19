@@ -29,8 +29,11 @@ export const decodeAudience = (audience: typeof SearchAudienceSchema.Encoded) =>
 export type SearchAudience = typeof SearchAudienceSchema.Type;
 
 const language = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64));
-const text = Schema.String.check(Schema.isMaxLength(200));
-const cursor = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024));
+const representable = Schema.makeFilter((value: string) => value.isWellFormed() && !value.includes('\u0000'));
+const text = Schema.String.check(Schema.isMaxLength(200), representable);
+const cursor = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024), representable);
+export const isSearchText = Schema.is(text);
+export const isSearchCursor = Schema.is(cursor);
 
 /** The question the browser asks, and the one the BFF answers. */
 export const SearchQuestionSchema = Schema.Union([

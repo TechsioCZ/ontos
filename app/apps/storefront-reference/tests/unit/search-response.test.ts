@@ -223,3 +223,17 @@ it.effect('accepts streamed JSON without a declared length', () =>
     expect(calls).toHaveLength(1);
   }),
 );
+it.effect('rejects unrepresentable text and cursors before searching', () =>
+  Effect.gen(function* check() {
+    for (const value of ['\u0000', '\uD800', '\uDC00']) {
+      for (const invalid of [
+        { ...question, query: value },
+        { ...question, cursor: value, filters: {}, kind: 'list', sort: 'RELEVANCE' },
+      ]) {
+        const { calls, response } = yield* run(request('', JSON.stringify(invalid)));
+        expect(response.status).toBe(400);
+        expect(calls).toEqual([]);
+      }
+    }
+  }),
+);

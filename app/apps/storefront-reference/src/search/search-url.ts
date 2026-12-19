@@ -7,7 +7,7 @@ import { StorefrontSearchFiltersSchema, StorefrontSearchSortSchema } from '@app/
 import { Result, Schema } from 'effect';
 
 import type { SearchQuestion } from './search-wire.ts';
-import { SEARCH_PATH } from './search-wire.ts';
+import { isSearchCursor, isSearchText, SEARCH_PATH } from './search-wire.ts';
 
 export interface SearchUrlState {
   readonly cursor?: string;
@@ -75,13 +75,17 @@ export const searchStateOf = (search: string): SearchUrlRead => {
     return invalid;
   }
   const cursor = params.get('after');
-  if (cursor !== null && (cursor === '' || cursor.length > 1024 || filters.success.stock !== undefined)) {
+  if (cursor !== null && (!isSearchCursor(cursor) || filters.success.stock !== undefined)) {
+    return invalid;
+  }
+  const query = params.get('q') ?? '';
+  if (!isSearchText(query)) {
     return invalid;
   }
   const state: SearchUrlState = {
     filters: filters.success,
     language,
-    query: params.get('q') ?? '',
+    query,
     sort: sort.success,
   };
   return { outcome: 'READ', state: cursor === null ? state : { ...state, cursor } };
