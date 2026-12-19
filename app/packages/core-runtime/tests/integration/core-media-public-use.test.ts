@@ -19,6 +19,7 @@ import { makeMediaRestoreHold, MediaRestoreHold, parseRestoreHold } from '../../
 import { releasedMediaRestoreHold } from '../../src/testing/media-restore-hold.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { grantPublicUseAction } from '../../src/modules/actions/grant-public-use.action.ts';
+import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
 import { requestAssetDisposalAction } from '../../src/modules/actions/request-asset-disposal.action.ts';
 import { revokePublicUseAction } from '../../src/modules/actions/revoke-public-use.action.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
@@ -49,6 +50,8 @@ const noContextAccess = {
 const GRANT = 'core.media.public-use.grant';
 const REVOKE = 'core.media.public-use.revoke';
 const DISPOSE = 'core.media.asset.dispose';
+const RECORD_DISPOSAL = 'core.media.asset.disposal.record';
+const RENAME = 'core.media.display-filename.rename';
 const bytes = new TextEncoder().encode('the bytes of one published image');
 const digest = Hex.encode(sha256(bytes));
 
@@ -141,7 +144,13 @@ const openWorld = Effect.fn('CoreMediaPublicUseTest.world')(function* openWorld(
       ...openActionRuntimeOptions,
       accessDecision: makeScriptedBoundAccessGate(access).bound,
     });
-  const allowed = actionRuntime({ [DISPOSE]: 'allowed', [GRANT]: 'allowed', [REVOKE]: 'allowed' });
+  const allowed = actionRuntime({
+    [DISPOSE]: 'allowed',
+    [GRANT]: 'allowed',
+    [RECORD_DISPOSAL]: 'allowed',
+    [RENAME]: 'allowed',
+    [REVOKE]: 'allowed',
+  });
   const grant = (
     ref: ReturnType<typeof mediaAssetRefFor>,
     key: string,
@@ -200,6 +209,14 @@ const openWorld = Effect.fn('CoreMediaPublicUseTest.world')(function* openWorld(
       registration: requestAssetDisposalAction,
       transport: transportOf(key),
     });
+  /** An Action the restore hold refuses, to show what a hold given to the runtime reaches. */
+  const rename = (mediaAssetRef: ReturnType<typeof mediaAssetRefFor>, key: string) =>
+    allowed.runAction({
+      payload: { displayFilename: 'renamed', mediaAssetRef },
+      principal,
+      registration: renameDisplayFilenameAction,
+      transport: transportOf(key),
+    });
   /** What a restored or hand-edited row would look like: the revoked grant of the asset is current again. */
   const unrevoke = (publicId: string) =>
     admin
@@ -215,6 +232,7 @@ const openWorld = Effect.fn('CoreMediaPublicUseTest.world')(function* openWorld(
     dispose,
     grant,
     published,
+    rename,
     revoke,
     seed,
     storage,
@@ -351,6 +369,30 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media public use
       for (const served of [openPublicMedia(granted.publicId), checkPublicMedia(granted.publicId)]) {
         expect(failureTagOf(yield* Effect.exit(world.anonymous(served, held)))).toBe('MediaUnavailable');
       }
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('lets a grant a restore brought back be revoked while the Tenant is still held', () =>
+    Effect.gen(function* revokedUnderHold() {
+      const world = yield* openWorld();
+      const image = yield* world.seed('image/png', 'ready');
+      const granted = yield* world.grant(image, 'grant-1');
+      yield* world.revoke(image, 'revoke-before-the-restore');
+      yield* world.unrevoke(granted.publicId);
+      // The restore brought the address back: it serves again until the hold or a second revocation stops it.
+      expect((yield* world.anonymous(checkPublicMedia(granted.publicId))).headers['content-type']).toBe('image/png');
+      const held = makeMediaRestoreHold(parseRestoreHold('[{"tenantId":"*"}]'));
+      const whileHeld = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+        effect.pipe(Effect.provideService(MediaRestoreHold, held));
+
+      expect(failureTagOf(yield* Effect.exit(whileHeld(world.rename(image, 'rename-held'))))).toBe('MediaUnavailable');
+      yield* whileHeld(world.revoke(image, 'revoke-under-hold'));
+
+      // Lifting the hold serves nothing: the grant is gone again.
+      expect(failureTagOf(yield* Effect.exit(world.anonymous(openPublicMedia(granted.publicId))))).toBe(
+        'MediaAssetNotFound',
+      );
+      expect((yield* world.published([image])).entries).toEqual([{ resourceRef: image }]);
     }).pipe(Effect.scoped),
   );
 

@@ -19,10 +19,11 @@ import { MediaStorageKeySchema } from '../packages/core-runtime/src/media/storag
  * to compare its size and SHA-256 with the sealed identity, and prints a JSON report. It uses the object store credentials
  * of CORE_MEDIA_S3_*, and only the port's stat, get and holds: it deletes nothing, writes nothing, re-pins nothing, records no
  * integrity failure and lifts no restore hold. A disposed asset is only looked for (its object and its disposal marker):
- * content that came back is reported, and erasing it again is the disposal route's job.
+ * content that came back or a missing marker is reported, and running the disposal again is the disposal route's job.
  *
  * Usage: pnpm media:verify-restored < manifest.jsonl
- * Exit code 1 unless there was a row and every row verified, or is a disposed asset with nothing left under its key.
+ * Exit code 1 unless there was a row and every row is `verified` or `erased` (disposed, nothing left under its key and
+ * its marker there).
  */
 
 const ManifestRowSchema = Schema.Struct({

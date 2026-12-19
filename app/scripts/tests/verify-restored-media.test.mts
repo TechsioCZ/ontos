@@ -54,6 +54,18 @@ it.effect('reports each manifest row and says everything is accounted for only w
   }),
 );
 
+it.effect('does not account for a recorded disposal whose marker the store no longer holds', () =>
+  Effect.gen(function* missingMarker() {
+    const storage = yield* makeInMemoryObjectStorage();
+    const disposed = '00000000-0000-4000-8000-0000000000a3';
+    const { reports, summary } = yield* verifyRestoredMedia(
+      manifestOf([{ ...manifestRow(disposed), contentDisposalRequestedAt: '2026-11-21T10:00:00+00:00' }]),
+    ).pipe(Effect.provideService(ObjectStorage, storage.service));
+    expect(reports.map(({ status }) => status)).toEqual(['disposal_without_marker']);
+    expect(summary).toMatchObject({ counts: { disposal_without_marker: 1 }, everyAssetAccountedFor: false, total: 1 });
+  }),
+);
+
 it.effect('says nothing is verified for an empty manifest', () =>
   Effect.gen(function* empty() {
     const storage = yield* makeInMemoryObjectStorage();
