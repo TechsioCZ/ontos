@@ -171,7 +171,7 @@ it.effect('keeps a disposed asset readable as a record: its disposal status and 
     };
     const metadata = yield* toMediaAssetMetadata(tombstone, 'requested');
     expect(metadata).toMatchObject({
-      contentDisposal: { status: 'requested' },
+      contentDisposal: { copies: 'not_covered', status: 'requested' },
       contentVerified: false,
       displayFilename: 'erased',
       processingStatus: 'ready',

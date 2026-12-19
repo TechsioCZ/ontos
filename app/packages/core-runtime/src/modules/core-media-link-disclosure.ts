@@ -12,7 +12,8 @@ import type { MediaAssetId } from '../media/identity.ts';
  * allowed to download that asset. An Action declares one capability; this asks the same Core gate for the second one,
  * the download Read's own declaration, for the principal and scope the Action runs as. The question is asked from inside
  * the Action's own transaction, so it takes no second database connection and is answered from what that transaction
- * commits with. It is the only gate call Core Media makes and the document link Action is its only caller.
+ * commits with. Core Media makes one other gate call, the disposal admission; the document link Action is this one's only
+ * caller.
  */
 
 export const requireLinkDownload = Effect.fn('CoreMediaLinkDisclosure.requireDownload')(function* requireDownload(
