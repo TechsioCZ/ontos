@@ -63,6 +63,7 @@ import { discoveryStructuredProfile } from '../../src/configuration/policy/profi
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { discoveryLexicalScope, facetOptionsOf, laneStructured } from '../../src/projection/lane-build/descriptor.ts';
+import { discoveryCodeTarget } from '../../src/projection/document/evidence.ts';
 import {
   discoveryProjectionUnit,
   discoveryProjectionWorker,
@@ -138,6 +139,14 @@ const product = (resourceId: string): ProductRef => ({
 });
 const publicProduct = product(id(60));
 const privateProduct = product(id(61));
+const privateVariant = {
+  moduleId: 'commerce.catalog',
+  resourceId: id(62),
+  resourceType: 'commerce.catalog.variant',
+  tenantId,
+} as const;
+/** A SKU only company A's lane indexes, distinct from both Product titles. */
+const privateSku = 'ZQ-7731-K9';
 /** The public Category every audience is shown the same way, without a Product count. */
 const publicCategoryHit = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
   identity: category,
@@ -236,7 +245,17 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOn
       searchableText: [],
       sourceRevision: '1',
       structured: {
-        codes: [],
+        codes:
+          ref.resourceId === privateProduct.resourceId
+            ? [
+                {
+                  kind: 'sku',
+                  state: 'current' as const,
+                  target: discoveryCodeTarget(true, { kind: 'VARIANT', variantRef: privateVariant }),
+                  value: privateSku,
+                },
+              ]
+            : [],
         facetDictionary: { binding, entries: [{ facet, payload: coreSearchStableJson(category), term }] },
         facets: [{ facet, values: [{ kind: 'term' as const, value: term }] }],
         fields: [{ role: 't', text: titleOf(ref) }],
@@ -865,6 +884,47 @@ it.effect('never lets a Guest positive entry authorize a company without explici
       ]);
     }
   }),
+);
+
+it.effect(
+  "never reveals company A's private SKU, title or Product to company B or a Guest on suggestions, even after revocation",
+  () =>
+    Effect.gen(function* privateSkuOnlyForA() {
+      const attempt = (yield* fixture())();
+      const exactSku = { languageTag, query: privateSku } as const;
+      const aSuggested = yield* attempt.suggest({ ...exactSku, ...buyer('A') });
+      expect(productIds(aSuggested)).toEqual([privateProduct.resourceId]);
+      expect(
+        aSuggested.state === 'suggestions' && aSuggested.groups.find(({ group }) => group === 'PRODUCTS'),
+      ).toMatchObject({
+        group: 'PRODUCTS',
+        hits: [{ identity: { kind: 'product', productRef: privateProduct }, title: 'Table private' }],
+      });
+      // B and a Guest answer exactly the same whether or not A's private Product exists, and name none of it.
+      const observe = Effect.fnUntraced(function* observe(aPrivate: boolean) {
+        const other = (yield* fixture({ aPrivate }))();
+        const answers: ReadResult[] = [];
+        for (const audience of [buyer('B'), {}]) {
+          answers.push(yield* other.suggest({ ...exactSku, ...audience }));
+        }
+        return answers;
+      });
+      const withPrivate = yield* observe(true);
+      expect(yield* observe(false)).toStrictEqual(withPrivate);
+      for (const answer of withPrivate) {
+        const text = JSON.stringify(answer);
+        expect(productIds(answer)).not.toContain(privateProduct.resourceId);
+        expect(text).not.toContain(privateSku);
+        expect(text).not.toContain('Table private');
+        expect(text).not.toContain(privateProduct.resourceId);
+        expect(text).not.toContain(privateVariant.resourceId);
+      }
+      const refused = yield* Effect.flip(attempt.suggest({ ...exactSku, ...buyer('revoked') }));
+      expect(Schema.is(ReadPermissionDenied)(refused)).toBe(true);
+      expect(JSON.stringify(refused)).not.toContain(privateSku);
+      expect(JSON.stringify(refused)).not.toContain('Table private');
+      expect(JSON.stringify(refused)).not.toContain(privateProduct.resourceId);
+    }),
 );
 
 it.effect('refuses a revoked buyer before any lane is read, even with a still valid session and a stored cursor', () =>
