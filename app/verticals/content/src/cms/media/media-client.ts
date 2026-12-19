@@ -1,11 +1,18 @@
-import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
-import { Effect } from 'effect';
-import { HttpClient } from 'effect/http';
+import { executeArticleImage } from '@app/content-contracts/article-image/client';
+import { Effect, Random, Predicate } from 'effect';
+import { Base64 } from 'effect/encoding';
 
-const core = '/shell-super-app-api/core';
-const assetPath = (ref: MediaAssetRef) => `${core}/media/assets/${ref.resourceId}`;
-export const downloadImage = Effect.fn('ArticleMedia.download')(function* downloadImage(ref: MediaAssetRef) {
-  const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
-  const response = yield* client.get(`${assetPath(ref)}/content`);
-  return new Blob([yield* response.arrayBuffer]);
+/** A draft is not public: ask Content for a fresh staff decision for this variant and asset. */
+export const downloadImage = Effect.fn('ArticleMedia.download')(function* downloadImage(
+  variantId: string,
+  assetId: string,
+) {
+  const correlation = `article-image:${yield* Random.nextInt}:${yield* Random.nextInt}`;
+  const image = yield* executeArticleImage({ assetId, preview: true, rendition: 'full', variantId }, correlation).pipe(
+    Effect.mapError((error) =>
+      Predicate.hasProperty(error, 'status') && error.status === 403 ? 'forbidden' : 'unavailable',
+    ),
+  );
+  const bytes = yield* Effect.fromResult(Base64.decode(image.contentBase64));
+  return new Blob([new Uint8Array(bytes)], { type: image.mimeType });
 });

@@ -16,7 +16,8 @@ import { executeCreateContent } from '../api/create-content-action-client.ts';
 import { executeCreateVariant } from '../api/create-variant-action-client.ts';
 import { executePublishRevision } from '../api/publish-revision-action-client.ts';
 import { executeRenameContent } from '../api/rename-content-action-client.ts';
-import { executeSaveRevision } from '../api/save-revision-action-client.ts';
+import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
+import { executeSaveRevision, executeUploadArticleImage } from '../api/save-revision-action-client.ts';
 import { executeWithdrawPublication } from '../api/withdraw-publication-action-client.ts';
 import {
   ARTICLE_KIND,
@@ -342,6 +343,21 @@ const ensureVariant = Effect.fn('ArticleClient.ensureVariant')(function* ensureV
     scope: TENANT_TARGET,
     variantId: created.variantId,
   } satisfies ArticleVariantState;
+});
+
+export interface MediaOwner {
+  readonly contentId: string;
+  readonly variantId: string;
+}
+export const storeImage = Effect.fn('ArticleClient.storeImage')(function* storeArticleImage(
+  owner: MediaOwner,
+  image: MediaImageUpload,
+) {
+  const auth = yield* actionAuth('upload-article-image');
+  const saved = yield* executeUploadArticleImage({ ...owner, image }, auth.requestCorrelation, {
+    idempotencyKey: auth.idempotencyKey,
+  }).pipe(Effect.mapError(failureOf));
+  return saved.mediaAssetRef;
 });
 
 const saveRevision = Effect.fn('ArticleClient.saveRevision')(function* saveRevisionOf(

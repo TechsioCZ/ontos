@@ -2,6 +2,10 @@
 // The staff article pages ("Články") run under the module's real i18n and router. Their clients reach the owner
 // contracts through in-process HTTP, so what is asserted is what Content's own Actions and reads receive.
 import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { ArticleImageApi } from '@app/content-contracts/article-image';
+import { downloadImage } from '../../src/cms/media/media-client.ts';
+import { storeImage } from '../../src/cms/article-client.ts';
+import type { UploadArticleImagePayloadSchema } from '../../shared/action-contracts.ts';
 import { ContentHistoryApi, ContentHistoryResponseSchema } from '@app/content-contracts/content-history';
 import {
   ContentManagementDetailApi,
@@ -91,6 +95,7 @@ const variantOf = (article: StoredArticle) => uuid(Number(article.contentId.slic
 let articles: StoredArticle[] = [];
 let listRefused = false;
 type RecordedPayload =
+  | typeof UploadArticleImagePayloadSchema.Encoded
   | typeof ChangeSelectionPayloadSchema.Encoded
   | typeof CreateContentPayloadSchema.Encoded
   | typeof CreateVariantPayloadSchema.Encoded
@@ -216,6 +221,7 @@ const previewResponse = (contentId: string) => {
   });
 };
 
+const ImageApi = ArticleImageApi.prefix('/content-api');
 const ListApi = ContentManagementListApi.prefix('/content-api');
 const DetailApi = ContentManagementDetailApi.prefix('/content-api');
 const HistoryApi = ContentHistoryApi.prefix('/content-api');
@@ -246,6 +252,17 @@ const record = (action: string, payload: RecordedPayload) => {
 
 const network = browserNetwork(
   shellGatewayIssuer({ content: '/content-api' }).application,
+  serveApi(
+    ImageApi,
+    HttpApiBuilder.group(ImageApi, 'articleImage', (group) =>
+      group.handle('execute', ({ payload }) =>
+        Effect.sync(() => {
+          expect(payload).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: NEW_VARIANT });
+          return { contentBase64: '/9j/', mimeType: 'image/jpeg' as const };
+        }),
+      ),
+    ),
+  ),
   serveApi(
     ListApi,
     HttpApiBuilder.group(ListApi, 'contentManagementList', (group) =>
@@ -303,12 +320,26 @@ const network = browserNetwork(
   serveApi(
     SaveRevision,
     HttpApiBuilder.group(SaveRevision, 'saveRevisionAction', (group) =>
-      group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
-          record('save-revision', payload);
-          return { contentId: NEW_ARTICLE, revisionId: NEW_REVISION, sequence: 1, variantId: NEW_VARIANT };
-        }),
-      ),
+      group
+        .handle('uploadArticleImage', ({ payload }) =>
+          Effect.sync(() => {
+            record('upload-article-image', payload);
+            return {
+              mediaAssetRef: {
+                moduleId: 'core.media',
+                resourceId: uuid(73),
+                resourceType: 'core.media.asset',
+                tenantId: uuid(74),
+              },
+            } as const;
+          }),
+        )
+        .handle('execute', ({ payload }) =>
+          Effect.sync(() => {
+            record('save-revision', payload);
+            return { contentId: NEW_ARTICLE, revisionId: NEW_REVISION, sequence: 1, variantId: NEW_VARIANT };
+          }),
+        ),
     ).pipe(Layer.provide(saveRevisionActionSchemaErrorLive)),
   ),
   serveApi(
@@ -439,6 +470,20 @@ const rowButton = (title: string, label: string) => {
 
 beforeEach(resetFixtures);
 afterEach(unmountAll);
+
+it.live('uploads to the saved variant and reads private bytes through its staff preview', () =>
+  Effect.gen(function* articleImage() {
+    yield* mountEdit(uuid(1));
+    yield* waitUntil(() => text().includes('Perex: Jak vybrat správný šroub'));
+    const owner = { contentId: NEW_ARTICLE, variantId: NEW_VARIANT };
+    const image = { filename: 'dilna.jpg', full: { contentBase64: '/9j/', height: 100, width: 200 } };
+    const ref = yield* storeImage(owner, image);
+    expect(payloadOf('upload-article-image')).toEqual({ ...owner, image });
+    const preview = yield* downloadImage(owner.variantId, ref.resourceId);
+    expect(preview.type).toBe('image/jpeg');
+    expect(preview.size).toBe(3);
+  }).pipe(Effect.provide(network)),
+);
 
 it.live('the list shows the tenant articles with status, address and last change, and no other content', () =>
   Effect.gen(function* listsArticles() {

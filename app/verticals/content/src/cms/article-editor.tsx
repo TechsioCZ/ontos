@@ -1,3 +1,4 @@
+import { ArticleMediaOwner } from './media/media-dialog.tsx';
 import { EmptyState, PageHeader, SectionCard } from '@app/admin-ui';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
@@ -248,6 +249,10 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const { drafts, language, workspace } = state;
   const draft = drafts[language] ?? emptyArticleDraft();
   const variant = workspace.variants.find((candidate) => candidate.language === language) ?? null;
+  const mediaOwner =
+    workspace.contentId === null || variant === null
+      ? null
+      : { contentId: workspace.contentId, variantId: variant.variantId };
   const status = variant === null ? 'draft' : articleStatusOf([variant]);
   const blocked = articleDraftIssues(draft).length > 0;
 
@@ -341,14 +346,16 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
         </StatusText>
       )}
       <div className="grid grid-cols-1 items-start gap-300 lg:grid-cols-3">
-        <ArticleForm
-          draft={draft}
-          issuesShown={state.submitted}
-          language={language}
-          languages={articleLanguagesFor(workspace.variants.map((candidate) => candidate.language))}
-          onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
-          onLanguageChange={changeLanguage}
-        />
+        <ArticleMediaOwner value={mediaOwner}>
+          <ArticleForm
+            draft={draft}
+            issuesShown={state.submitted}
+            language={language}
+            languages={articleLanguagesFor(workspace.variants.map((candidate) => candidate.language))}
+            onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
+            onLanguageChange={changeLanguage}
+          />
+        </ArticleMediaOwner>
         <aside className="min-w-0">
           <ArticleMetadata
             language={language}

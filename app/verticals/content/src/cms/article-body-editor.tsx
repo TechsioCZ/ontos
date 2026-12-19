@@ -150,7 +150,6 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
             </>
           )}
           {!compact &&
-            images.length > 0 &&
             button('Obrázek', 'Obrázek', () => {
               setMediaOpen(true);
               return true;
