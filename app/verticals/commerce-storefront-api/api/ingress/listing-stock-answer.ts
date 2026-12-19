@@ -5,6 +5,7 @@ import { storefrontProductStockState } from '@app/commerce-storefront-api-contra
 import type {
   StorefrontProductSearchResults,
   StorefrontSearchProduct,
+  StorefrontSearchResults,
   StorefrontSearchStock,
   StorefrontSearchStockFilter,
 } from '@app/commerce-storefront-api-contracts/search';
@@ -179,6 +180,29 @@ export const stockedListing = (
           },
         ],
       },
+    },
+  };
+};
+
+/** A stocked Full Search: only the Products group carries stock; Categories and Content stay as Search answered them. */
+export const stockedFullSearch = (
+  results: StorefrontSearchResults,
+  input: ListingStockInput,
+): StockRefusal | { readonly kind: 'answer'; readonly results: StorefrontSearchResults } => {
+  const page = stockPage(results.products, input);
+  if (page.kind === 'refuse') {
+    return page;
+  }
+  if (page.kind === 'unavailable') {
+    return { kind: 'answer', results: { ...results, stock: { state: 'unavailable' } } };
+  }
+  return {
+    kind: 'answer',
+    results: {
+      ...results,
+      products: page.filtered
+        ? { items: page.items, total: page.items.length }
+        : { ...results.products, items: page.items },
     },
   };
 };

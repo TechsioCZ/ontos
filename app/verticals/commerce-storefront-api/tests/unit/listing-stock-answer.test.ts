@@ -4,6 +4,8 @@ import {
   StorefrontProductSearchResponseSchema,
   StorefrontProductSearchResultsSchema,
   StorefrontSearchProductSchema,
+  StorefrontSearchResponseSchema,
+  StorefrontSearchResultsSchema,
   StorefrontSearchStockSchema,
 } from '@app/commerce-storefront-api-contracts/search';
 import type { StorefrontSearchStock, StorefrontSearchStockFilter } from '@app/commerce-storefront-api-contracts/search';
@@ -14,6 +16,7 @@ import {
   attachListingStock,
   matchesStockFilter,
   stockQuestionTooLarge,
+  stockedFullSearch,
   stockedListing,
 } from '../../api/ingress/listing-stock-answer.ts';
 
@@ -381,5 +384,76 @@ describe('Stocked listing (#1687, #1767)', () => {
     const large = decodeRoster([manyVariants(productRefA, 0), manyVariants(productRefB, 16)]);
     const roster = Schema.decodeUnknownSync(StorefrontStockRosterSchema)({ products: large, state: 'named' });
     expect(stockQuestionTooLarge(stockedBase, roster, stockInput().filter)).toBe(true);
+  });
+});
+
+const fullBase = Schema.decodeUnknownSync(StorefrontSearchResultsSchema)({
+  categories: { state: 'disabled' },
+  content: { state: 'disabled' },
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+  products: { items: [itemA, itemB], total: 2 },
+  state: 'results',
+});
+const expectedStockA = {
+  state: 'IN_STOCK',
+  variants: [
+    { available: { amount: '2', unitId }, state: 'IN_STOCK', variantId: a1 },
+    { state: 'UNKNOWN', variantId: a2 },
+  ],
+};
+const expectedStockB = {
+  state: 'OUT_OF_STOCK',
+  variants: [{ available: { amount: '0', unitId }, state: 'OUT_OF_STOCK', variantId: b1 }],
+};
+
+describe('Stocked Full Search (#1687, #1696)', () => {
+  it('stocks only the Products group and leaves Categories and Content as Search answered them', () => {
+    const answer = stockedFullSearch(fullBase, stockInput());
+    expect(answer.kind).toBe('answer');
+    if (answer.kind !== 'answer') {
+      return;
+    }
+    expect(answer.results.products.items).toStrictEqual([
+      { ...itemA, stock: expectedStockA },
+      { ...itemB, stock: expectedStockB },
+    ]);
+    expect(answer.results.categories).toStrictEqual({ state: 'disabled' });
+    expect(answer.results.content).toStrictEqual({ state: 'disabled' });
+    expect(Schema.is(StorefrontSearchResponseSchema)(answer.results)).toBe(true);
+  });
+
+  it('filters the Products group by inStock and counts the matches', () => {
+    const answer = stockedFullSearch(fullBase, stockInput({ inStock: true }));
+    expect(answer.kind).toBe('answer');
+    if (answer.kind !== 'answer') {
+      return;
+    }
+    expect(answer.results.products).toStrictEqual({ items: [{ ...itemA, stock: expectedStockA }], total: 1 });
+    expect(Schema.is(StorefrontSearchResponseSchema)(answer.results)).toBe(true);
+  });
+
+  it('refuses a stock filter over Products with a next cursor', () => {
+    const incomplete = Schema.decodeUnknownSync(StorefrontSearchResultsSchema)({
+      ...fullBase,
+      products: { items: [itemA, itemB], nextCursor: 'c', total: 5 },
+    });
+    expect(stockedFullSearch(incomplete, stockInput({ inStock: true }))).toStrictEqual({
+      code: 'REQUEST_TOO_LARGE',
+      kind: 'refuse',
+    });
+  });
+
+  it('states stock unavailable without a filter and refuses PRODUCT_DATA_UNAVAILABLE with one when Availability did not answer', () => {
+    const answer = stockedFullSearch(fullBase, outageInput());
+    expect(answer.kind).toBe('answer');
+    if (answer.kind === 'answer') {
+      expect(answer.results.stock).toStrictEqual({ state: 'unavailable' });
+      expect(answer.results.products.items.every((item) => item.stock === undefined)).toBe(true);
+      expect(Schema.is(StorefrontSearchResponseSchema)(answer.results)).toBe(true);
+    }
+    expect(stockedFullSearch(fullBase, outageInput({ inStock: true }))).toStrictEqual({
+      code: 'PRODUCT_DATA_UNAVAILABLE',
+      kind: 'refuse',
+    });
   });
 });
