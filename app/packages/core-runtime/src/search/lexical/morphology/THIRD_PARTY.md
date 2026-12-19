@@ -108,12 +108,28 @@ carrying no licence text is normal. The downloaded file `majka-com.w-lt` has SHA
 was decided this way on 2026-12-19 by the orchestrator for the owner, under the owner's answer
 that legal approved it.
 
-The Wiktionary dump itself names CC BY-SA 4.0: `cswiktionary-20261201-pages-articles.xml`
-(49,283,265-byte `.bz2`, 349,611,159-byte XML), SHA-256
-`b3b8dc5dcef3ec6e43347443a48a816ddb8774ff283ac93a4c0b771ae8e780e4`. The step 3 note recorded
-that the literal `creativecommons.org/licenses/by-sa/4.0` URL grep returned 0 matches because the
-old project text carries 3.0; the wiki text does state `Creative Commons BY-SA 4.0` for the
-Wikimedia project (line 10143107, `Wikislovník:Pod lípou/Archiv-2023-1`).
+The Czech Wiktionary dump is `cswiktionary-20261201-pages-articles.xml` (49,283,265-byte `.bz2`,
+349,611,159-byte XML), SHA-256
+`b3b8dc5dcef3ec6e43347443a48a816ddb8774ff283ac93a4c0b771ae8e780e4`. Its `<siteinfo>` carries no
+licence element, and its page `Wikislovník:Autorské právo` (revision 6824, 2005) only points to
+Wikipedia. The licence gate written for the dump therefore did not hold: the literal
+`creativecommons.org/licenses/by-sa/4.0` URL grep returned 0 matches because the old project text
+carries CC BY-SA 3.0. CC BY-SA 3.0 text from before the 2023 terms change may be adapted under
+CC BY-SA 4.0, so the derived file is CC BY-SA 4.0.
+
+The licence is stated on the official dump download page https://dumps.wikimedia.org/legal.html,
+retrieved 2026-12-19, saved page SHA-256
+`3c0d0485455a489af64983a5c13349970718a8f12e056479d40a15311ca7653e`. Page lines 16 and 17
+verbatim:
+
+```
+<p>Except as discussed below, all original textual content is licensed under the <a href="https://www.gnu.org/licenses/fdl-1.3.html" title="GNU Free Documentation License">
+GNU Free Documentation License</a> (GFDL) and the <a href="https://creativecommons.org/licenses/by-sa/4.0/" title="Creative Commons Attribution-Share-Alike 4.0 License">Creative Commons Attribution-Share-Alike 4.0 License</a>. Some text may be available only under the Creative Commons license; see our <a href="https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use">Terms of Use</a> for details. Text written by some authors may be released under additional licenses or into the public domain.</p>
+```
+
+The other CC BY-SA 4.0 lines on that page (19, 24 and 26) concern images, Wikidata and
+Wikifunctions. That statement on the distributor's own page is the licence of the dump: the gate
+was decided this way on 2026-12-19 by the orchestrator, for the owner.
 
 ## How data is produced
 
@@ -186,8 +202,8 @@ full-coverage `cs-data-v2.ts` module text is 6,481,779 bytes.
 The steps below were run on 2026-12-19 and produced `cs-data-v2.ts`.
 
 1. Download the sources and convert them. Run from app/packages/core-runtime. The `sed` output
-   must name `by-sa/4.0` and link `majka-com.w-lt` in the Czech Limited section; the `shasum` must
-   equal the recorded value; the Wiktionary grep must print the CC BY-SA 4.0 line.
+   must name `by-sa/4.0` and link `majka-com.w-lt` in the Czech Limited section; both `shasum`
+   outputs must equal the recorded values; the Wikimedia legal page grep must print the CC BY-SA 4.0 line.
 
 ```
 D=$(mktemp -d /tmp/d26-dict-src.XXXXXX)
@@ -195,9 +211,11 @@ curl -fL --proto '=https' -o "$D/majka.html" https://nlp.fi.muni.cz/ma/
 sed -n 105,119p "$D/majka.html"
 curl -fL --proto '=https' -o "$D/majka-com.w-lt" https://nlp.fi.muni.cz/ma/majka-com.w-lt
 shasum -a 256 "$D/majka-com.w-lt"; ls -l "$D/majka-com.w-lt"
+curl -fL --proto '=https' -o "$D/wikimedia-legal.html" https://dumps.wikimedia.org/legal.html
+grep -n -i -E 'by-sa|Attribution-Share' "$D/wikimedia-legal.html"
+shasum -a 256 "$D/wikimedia-legal.html"
 curl -fL --proto '=https' -o "$D/cswiktionary-20261201-pages-articles.xml.bz2" https://dumps.wikimedia.org/cswiktionary/20261201/cswiktionary-20261201-pages-articles.xml.bz2
 bunzip2 -k "$D"/*.bz2
-grep -a -n -m1 'Creative Commons BY-SA 4.0' "$D/cswiktionary-20261201-pages-articles.xml" | cut -c1-200
 node --max-old-space-size=4096 scripts/convert-cs-lexicon-sources.mts --majka "$D/majka-com.w-lt" --wiktionary "$D/cswiktionary-20261201-pages-articles.xml" --downloaded 2026-12-19 --source-out "$D/source.tsv" --supplement-out "$D/supplement.tsv" --notice-out "$D/notice.txt"
 node --max-old-space-size=4096 scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/supplement.tsv" --source-date 2026-12-19 --coverage full --slot 2 --notice "$D/notice.txt" --out src/search/lexical/morphology/cs-data-v2.ts
 ```
