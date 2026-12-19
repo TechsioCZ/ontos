@@ -314,7 +314,8 @@ const AccessChangeExecutorSchema = Schema.Union([
   /** Core recorded nothing for this change, so who made it is not known. */
   Schema.Struct({ state: Schema.Literal('unknown') }),
   Schema.Struct({
-    authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation']),
+    /** `oauth_connection`: a connected app, or an agent acting for a person, through an MCP OAuth connection. */
+    authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation', 'oauth_connection']),
     /** `unknown` is an acting principal id that is not a principal of the tenant. */
     executorKind: Schema.Literals(['human', 'service', 'integration', 'agent', 'system', 'unknown']),
     executorPrincipalId: AccessActorIdSchema,

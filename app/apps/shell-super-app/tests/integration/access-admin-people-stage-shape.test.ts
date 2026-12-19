@@ -293,9 +293,10 @@ const ownerOfFiveCompanies = (accessCase: AccessAdminCase) =>
     expect(offered.capabilities.length).toBeGreaterThan(800);
 
     yield* Effect.logInfo('people stage shape', { list: list.counts, options: options.counts });
-    // Every decision keeps its evidence row: the list's own declaration in the tenant context and each of the five
-    // companies, and the options' own declaration with its eight writes in the same six contexts.
-    expect(list.counts.decisionRows).toBe(6);
+    // Every decision keeps its evidence row: the list's own declaration and its critical authority-metadata question
+    // (main's write provenance, #2239) in the tenant context and each of the five companies, and the options' own
+    // declaration with its eight writes in the same six contexts.
+    expect(list.counts.decisionRows).toBe(12);
     expect(options.counts.decisionRows).toBe(54);
     // On trunk 685b87f90 one-decision-at-a-time admission measured list 353 statements / 34 transactions and options
     // 767 / 77. The batch reads authority cells per company scope, which the single owner decisions skipped; it pays
