@@ -829,11 +829,12 @@ export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 *
  * derived secrets changed.
  */
 const storeCommercePortal = async ({ bundle, config, deps, log }) => {
-  const storeOwnerSecrets = (owners) =>
+  const storeOwnerSecrets = (owners, provisionStorefrontKeys = false) =>
     deps.applySecrets({
       apply: true,
       bundle: { projectId: config.projectId, schemaVersion: 1, services: { app: { [OWNER_SECRETS]: JSON.stringify(owners) } } },
       confirmRotation: true,
+      provisionStorefrontKeys,
       config,
     });
   const portal = await ensureCommercePortal({
@@ -845,7 +846,11 @@ const storeCommercePortal = async ({ bundle, config, deps, log }) => {
     shellClient: deps.shellClient,
     store: deps.store,
   });
-  const stored = await storeOwnerSecrets(portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads)));
+  // Plan against the live map in the same guarded write that determines whether to restart.
+  const stored = await storeOwnerSecrets(
+    portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads)),
+    true,
+  );
   return { ...portal, changed: portal.changed || stored.changes.some(({ action }) => action !== 'unchanged') };
 };
 

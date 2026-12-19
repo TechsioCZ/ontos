@@ -33,7 +33,7 @@ import {
   withPortalWorkloads,
   workloadsScript,
 } from './gha-bootstrap.mjs';
-import { mergeOwnerSecrets } from './secrets.mjs';
+import { applySecrets, mergeOwnerSecrets } from './secrets.mjs';
 
 const catalog = loadCatalog();
 const readExample = (name) => JSON.parse(readFileSync(fileURLToPath(new URL(name, import.meta.url)), 'utf8'));
@@ -706,11 +706,19 @@ test('a revocation without a managed key to revoke is refused', async () => {
 });
 
 const commercePortalDeps = (project, calls) => ({
-  applySecrets: async ({ bundle }) => {
-    calls.push('secrets');
-    const changed = project.state.merge(bundle.services.app.ONTOS_OWNER_SECRETS_JSON);
-    return { changes: [{ action: changed ? 'replace' : 'unchanged', key: 'ONTOS_OWNER_SECRETS_JSON', service: 'app' }] };
-  },
+  applySecrets: (input) => applySecrets({
+    ...input,
+    assertServices: async () => {},
+    store: {
+      ...project.state.store,
+      remove: async () => calls.push('remove'),
+      create: async (_, key, content) => {
+        assert.equal(key, 'ONTOS_OWNER_SECRETS_JSON');
+        calls.push('secrets');
+        project.state.content = content;
+      },
+    },
+  }),
   assertServices: async () => ({ app: { status: 'ACTIVE' } }),
   portalDeployment: () => ({ deployment: { d: 1 }, verification: { v: 1 } }),
   remote: (script) => calls.push(script.includes('register-stage-workloads') ? 'workloads' : 'remote'),
@@ -738,9 +746,16 @@ test('commercePortal stores, registers and restarts first, revokes the token-onl
   assert.ok(calls.indexOf('restart') < calls.indexOf('shell'), calls.join(','));
   assert.ok(calls.indexOf('shell') < calls.indexOf('revoke'), calls.join(','));
   assert.equal(calls.filter((call) => call === 'revoke').length, result.retired.length);
+  const owners = JSON.parse(project.state.content);
+  const cursor = owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY;
+  const purchasing = owners['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY;
+  assert.equal(Buffer.from(cursor, 'base64').length, 32);
+  assert.equal(Buffer.from(purchasing, 'base64').length, 32);
+  assert.notEqual(cursor, purchasing);
   const rerun = [];
   const again = await commercePortal({ bundle: project.bundle, config, deps: commercePortalDeps(project, rerun), log: () => {} });
   assert.deepEqual(again, { changed: false });
+  assert.ok(!rerun.includes('remove') && !rerun.includes('secrets'));
   assert.ok(!rerun.includes('restart') && !rerun.includes('revoke'), rerun.join(','));
   await assert.rejects(
     commercePortal({
@@ -1080,4 +1095,27 @@ test('a tour login keeps its password, with distinct non-owner authority in each
   assert.equal(new Set([a.authBindingId, b.authBindingId, owner.authBindingId]).size, 3);
   assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { missing: owner.email } })), /known target/u);
   assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { [first.slug]: 'other@example.org' } })), /DEV owner/u);
+});
+
+
+test('portal install repairs only a missing storefront key and refuses malformed or reused keys', async () => {
+  const project = legacyPortal();
+  const calls = [];
+  const run = () => commercePortal({ bundle: project.bundle, config, deps: commercePortalDeps(project, calls), log: () => {} });
+  await run();
+  const owners = JSON.parse(project.state.content);
+  const purchasing = owners['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY;
+  delete owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY;
+  project.state.content = JSON.stringify(owners);
+  calls.length = 0;
+  await run();
+  assert.ok(calls.includes('secrets') && calls.indexOf('secrets') < calls.indexOf('restart'));
+  assert.equal(JSON.parse(project.state.content)['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY, purchasing);
+  for (const value of ['malformed', purchasing]) {
+    owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY = value;
+    project.state.content = JSON.stringify(owners);
+    calls.length = 0;
+    await assert.rejects(run(), /malformed or reused/u);
+    assert.ok(!calls.includes('remove') && !calls.includes('restart'));
+  }
 });
