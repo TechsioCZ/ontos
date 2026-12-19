@@ -1330,326 +1330,346 @@ const seedPeopleIntent = (
     } satisfies SeededPeopleIntent;
   });
 
+/** Companies of the case tenant beyond A and B, which only the bootstrapped owner administers (stage shape). */
+interface AccessAdminCaseOptions {
+  readonly extraCompanies?: number;
+}
+
 /**
- * One case: its own cloned database, its own tenant, the real bootstrap, the seeded personas and the
- * real gate — asked here, and by nothing in this fixture, with a scripted answer.
+ * One case, acquired into the caller's scope: its own cloned database, its own tenant, the real bootstrap, the seeded
+ * personas and the real gate — asked here, and by nothing in this fixture, with a scripted answer. Everything it
+ * opened is released when that scope closes.
  */
-export const withAccessAdminCase = <Value, Failure>(
-  run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>,
-  /** Companies of the case tenant beyond A and B, which only the bootstrapped owner administers (stage shape). */
-  options: { readonly extraCompanies?: number } = {},
-) =>
-  Effect.scoped(
-    Effect.gen(function* accessAdminCase() {
-      const crypto = yield* SecureRandom.SecureRandom;
-      const catalog = yield* loadCatalog;
-      const declarations = yield* declarationsOf(catalog);
-      const seedSuffix = (yield* crypto.uuidV4()).replaceAll('-', '');
-      const tenantId = yield* crypto.uuidV4();
-      const foreignTenantId = yield* crypto.uuidV4();
-      const companies = yield* Effect.forEach(
-        Array.from({ length: 2 + (options.extraCompanies ?? 0) }),
-        () => crypto.uuidV4(),
-        { concurrency: 1 },
-      );
-      const foreignCompanies = [yield* crypto.uuidV4()];
-      const personas = yield* seedsOf;
-      const foreignPersonas = yield* seedsOf;
-      const [companyA, companyB] = companies;
+const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
+  Effect.gen(function* accessAdminCase() {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const catalog = yield* loadCatalog;
+    const declarations = yield* declarationsOf(catalog);
+    const seedSuffix = (yield* crypto.uuidV4()).replaceAll('-', '');
+    const tenantId = yield* crypto.uuidV4();
+    const foreignTenantId = yield* crypto.uuidV4();
+    const companies = yield* Effect.forEach(
+      Array.from({ length: 2 + (options.extraCompanies ?? 0) }),
+      () => crypto.uuidV4(),
+      { concurrency: 1 },
+    );
+    const foreignCompanies = [yield* crypto.uuidV4()];
+    const personas = yield* seedsOf;
+    const foreignPersonas = yield* seedsOf;
+    const [companyA, companyB] = companies;
 
-      const caseDatabase = `${CASE_DATABASE_PREFIX}${seedSuffix}`;
-      yield* Effect.sync(() =>
-        process.stderr.write(`access-admin case start pid=${process.pid} database=${caseDatabase}\n`),
-      );
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          process.stderr.write(`access-admin case scope closed pid=${process.pid} database=${caseDatabase}\n`);
-        }),
-      );
-      const adminUrl = yield* serverAdminUrl;
-      yield* requireTemplate;
-      const server = yield* openPgPool(adminUrl, 1);
-      yield* cloneDatabase(server, caseDatabase);
-      yield* Effect.addFinalizer(() =>
-        finalizing(`case-database-drop:${caseDatabase}`, dropDatabase(server, caseDatabase)),
-      );
-      const caseAdminUrl = replacedDatabase(adminUrl, caseDatabase);
-      const admin = yield* openPgPool(caseAdminUrl, 2);
-      const databases = yield* parseDatabaseConnectionPair({
-        DATABASE_ADMIN_URL: caseAdminUrl,
-        DATABASE_URL: replacedDatabase((yield* serverConnections).runtime.connectionString, caseDatabase),
-      }).pipe(Effect.orDie);
+    const caseDatabase = `${CASE_DATABASE_PREFIX}${seedSuffix}`;
+    yield* Effect.sync(() =>
+      process.stderr.write(`access-admin case start pid=${process.pid} database=${caseDatabase}\n`),
+    );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        process.stderr.write(`access-admin case scope closed pid=${process.pid} database=${caseDatabase}\n`);
+      }),
+    );
+    const adminUrl = yield* serverAdminUrl;
+    yield* requireTemplate;
+    const server = yield* openPgPool(adminUrl, 1);
+    yield* cloneDatabase(server, caseDatabase);
+    yield* Effect.addFinalizer(() =>
+      finalizing(`case-database-drop:${caseDatabase}`, dropDatabase(server, caseDatabase)),
+    );
+    const caseAdminUrl = replacedDatabase(adminUrl, caseDatabase);
+    const admin = yield* openPgPool(caseAdminUrl, 2);
+    const databases = yield* parseDatabaseConnectionPair({
+      DATABASE_ADMIN_URL: caseAdminUrl,
+      DATABASE_URL: replacedDatabase((yield* serverConnections).runtime.connectionString, caseDatabase),
+    }).pipe(Effect.orDie);
 
-      const configuration = yield* loadSpiceDbConfig().pipe(
-        Effect.mapError(() => fixtureFailure('The integration SpiceDB configuration is unavailable')),
-      );
-      yield* writeEngineSchema(configuration);
+    const configuration = yield* loadSpiceDbConfig().pipe(
+      Effect.mapError(() => fixtureFailure('The integration SpiceDB configuration is unavailable')),
+    );
+    yield* writeEngineSchema(configuration);
 
-      // Scoped intent is persisted as the enrolled runtime identity; the CI admin login only seeds rows.
-      const graph = yield* buildAccessGraph({ adminUrl: databases.runtime.connectionString, configuration });
-      const moduleKeys = catalog.map((module) => module.moduleId);
-      yield* labelled(
-        'seed-tenant',
-        seedTenant(admin, { companies, moduleKeys, personas, slug: `p14-${seedSuffix}`, tenantId }),
-      );
-      yield* labelled(
-        'seed-foreign-tenant',
-        seedTenant(admin, {
-          companies: foreignCompanies,
-          moduleKeys,
-          personas: foreignPersonas,
-          slug: `p14-foreign-${seedSuffix}`,
-          tenantId: foreignTenantId,
-        }),
-      );
+    // Scoped intent is persisted as the enrolled runtime identity; the CI admin login only seeds rows.
+    const graph = yield* buildAccessGraph({ adminUrl: databases.runtime.connectionString, configuration });
+    const moduleKeys = catalog.map((module) => module.moduleId);
+    yield* labelled(
+      'seed-tenant',
+      seedTenant(admin, { companies, moduleKeys, personas, slug: `p14-${seedSuffix}`, tenantId }),
+    );
+    yield* labelled(
+      'seed-foreign-tenant',
+      seedTenant(admin, {
+        companies: foreignCompanies,
+        moduleKeys,
+        personas: foreignPersonas,
+        slug: `p14-foreign-${seedSuffix}`,
+        tenantId: foreignTenantId,
+      }),
+    );
 
-      const scopeFor = (persona: Persona, legalEntityId?: string) =>
-        scopeOf({
-          authBindingId: (persona === 'foreignOwner' ? foreignPersonas : personas).get(persona)?.authBindingId ?? '',
-          legalEntityId,
-          principalId: (persona === 'foreignOwner' ? foreignPersonas : personas).get(persona)?.principalId ?? '',
-          tenantId: persona === 'foreignOwner' ? foreignTenantId : tenantId,
-        });
-      const companyScopeIdFor = (legalEntityId?: string) => scopeIdOf(admin, tenantId, legalEntityId);
+    const scopeFor = (persona: Persona, legalEntityId?: string) =>
+      scopeOf({
+        authBindingId: (persona === 'foreignOwner' ? foreignPersonas : personas).get(persona)?.authBindingId ?? '',
+        legalEntityId,
+        principalId: (persona === 'foreignOwner' ? foreignPersonas : personas).get(persona)?.principalId ?? '',
+        tenantId: persona === 'foreignOwner' ? foreignTenantId : tenantId,
+      });
+    const companyScopeIdFor = (legalEntityId?: string) => scopeIdOf(admin, tenantId, legalEntityId);
 
-      const ownerBootstrap = yield* labelled(
-        'bootstrap-owner',
-        graph.bootstrap.bootstrapTenantAccess({
-          legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)),
-          modules: catalog,
-          scope: yield* scopeFor('owner'),
-        }),
-      );
-      yield* labelled(
-        'bootstrap-foreign-owner',
-        graph.bootstrap.bootstrapTenantAccess({
-          legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
-          modules: catalog,
-          scope: yield* scopeFor('foreignOwner'),
-        }),
-      );
+    const ownerBootstrap = yield* labelled(
+      'bootstrap-owner',
+      graph.bootstrap.bootstrapTenantAccess({
+        legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)),
+        modules: catalog,
+        scope: yield* scopeFor('owner'),
+      }),
+    );
+    yield* labelled(
+      'bootstrap-foreign-owner',
+      graph.bootstrap.bootstrapTenantAccess({
+        legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
+        modules: catalog,
+        scope: yield* scopeFor('foreignOwner'),
+      }),
+    );
 
-      const companyScopeId = yield* companyScopeIdFor(companyA);
-      const secondCompanyScopeId = yield* companyScopeIdFor(companyB);
-      const tenantContextScopeId = yield* companyScopeIdFor();
-      const adminKeys = adminCapabilityKeysOf(declarations);
-      const ownerPrincipal = personas.get('owner')?.principalId ?? '';
-      const holderOf = (persona: Persona) => personas.get(persona)?.principalId ?? '';
+    const companyScopeId = yield* companyScopeIdFor(companyA);
+    const secondCompanyScopeId = yield* companyScopeIdFor(companyB);
+    const tenantContextScopeId = yield* companyScopeIdFor();
+    const adminKeys = adminCapabilityKeysOf(declarations);
+    const ownerPrincipal = personas.get('owner')?.principalId ?? '';
+    const holderOf = (persona: Persona) => personas.get(persona)?.principalId ?? '';
 
-      const adminRoleId = yield* crypto.uuidV4();
-      const adminRoleRevisionId = yield* crypto.uuidV4();
-      yield* labelled(
-        'insert-role',
-        insertRole(admin, {
-          capabilityKeys: adminKeys,
-          catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
-          createdBy: ownerPrincipal,
-          mode: 'run',
-          name: 'P14 company administrator',
-          roleId: adminRoleId,
-          roleRevisionId: adminRoleRevisionId,
-          scopeId: companyScopeId,
-          tenantId,
-        }),
-      );
-      // An agent may only ever propose a sensitive capability (O48a), and every admin one is sensitive.
-      const agentRoleId = yield* crypto.uuidV4();
-      const agentRoleRevisionId = yield* crypto.uuidV4();
-      yield* labelled(
-        'insert-agent-role',
-        insertRole(admin, {
-          capabilityKeys: adminKeys.filter((key) => declarations.get(key)?.modes.includes('propose') === true),
-          catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
-          createdBy: ownerPrincipal,
-          mode: 'propose',
-          name: 'P14 agent proposer',
-          roleId: agentRoleId,
-          roleRevisionId: agentRoleRevisionId,
-          scopeId: companyScopeId,
-          tenantId,
-        }),
-      );
+    const adminRoleId = yield* crypto.uuidV4();
+    const adminRoleRevisionId = yield* crypto.uuidV4();
+    yield* labelled(
+      'insert-role',
+      insertRole(admin, {
+        capabilityKeys: adminKeys,
+        catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
+        createdBy: ownerPrincipal,
+        mode: 'run',
+        name: 'P14 company administrator',
+        roleId: adminRoleId,
+        roleRevisionId: adminRoleRevisionId,
+        scopeId: companyScopeId,
+        tenantId,
+      }),
+    );
+    // An agent may only ever propose a sensitive capability (O48a), and every admin one is sensitive.
+    const agentRoleId = yield* crypto.uuidV4();
+    const agentRoleRevisionId = yield* crypto.uuidV4();
+    yield* labelled(
+      'insert-agent-role',
+      insertRole(admin, {
+        capabilityKeys: adminKeys.filter((key) => declarations.get(key)?.modes.includes('propose') === true),
+        catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
+        createdBy: ownerPrincipal,
+        mode: 'propose',
+        name: 'P14 agent proposer',
+        roleId: agentRoleId,
+        roleRevisionId: agentRoleRevisionId,
+        scopeId: companyScopeId,
+        tenantId,
+      }),
+    );
 
-      for (const persona of PERSONAS) {
-        if (!SEEDED_MEMBERS.has(persona)) {
-          continue;
-        }
-        // A company decision rests on live `member` rows in the tenant and in the company (D6, M2); a
-        // suspension is the tenant's, and it outranks every company membership and assignment.
-        for (const scopeId of [tenantContextScopeId, companyScopeId]) {
-          yield* labelled(
-            `membership-${persona}`,
-            insertMembership(admin, {
-              holderColumn: holderColumnOf(persona),
-              kind: 'member',
-              principalId: holderOf(persona),
-              recordedBy: ownerPrincipal,
-              scopeId,
-              status: persona === 'suspended' && scopeId === tenantContextScopeId ? 'suspended' : 'active',
-              tenantId,
-            }),
-          );
-        }
-        // Only the company administrator manages the company; every other holder's power is its assignment.
-        if (persona === 'companyAdmin') {
-          yield* labelled(
-            `access-admin-membership-${persona}`,
-            insertMembership(admin, {
-              holderColumn: 'principal_id',
-              kind: 'access_admin',
-              principalId: holderOf(persona),
-              recordedBy: ownerPrincipal,
-              scopeId: companyScopeId,
-              status: 'active',
-              tenantId,
-            }),
-          );
-        }
-        if (persona === 'member') {
-          yield* labelled(
-            'membership-member-second-company',
-            insertMembership(admin, {
-              holderColumn: 'principal_id',
-              kind: 'member',
-              principalId: holderOf(persona),
-              recordedBy: ownerPrincipal,
-              scopeId: secondCompanyScopeId,
-              status: 'active',
-              tenantId,
-            }),
-          );
-        }
+    for (const persona of PERSONAS) {
+      if (!SEEDED_MEMBERS.has(persona)) {
+        continue;
       }
+      // A company decision rests on live `member` rows in the tenant and in the company (D6, M2); a
+      // suspension is the tenant's, and it outranks every company membership and assignment.
+      for (const scopeId of [tenantContextScopeId, companyScopeId]) {
+        yield* labelled(
+          `membership-${persona}`,
+          insertMembership(admin, {
+            holderColumn: holderColumnOf(persona),
+            kind: 'member',
+            principalId: holderOf(persona),
+            recordedBy: ownerPrincipal,
+            scopeId,
+            status: persona === 'suspended' && scopeId === tenantContextScopeId ? 'suspended' : 'active',
+            tenantId,
+          }),
+        );
+      }
+      // Only the company administrator manages the company; every other holder's power is its assignment.
+      if (persona === 'companyAdmin') {
+        yield* labelled(
+          `access-admin-membership-${persona}`,
+          insertMembership(admin, {
+            holderColumn: 'principal_id',
+            kind: 'access_admin',
+            principalId: holderOf(persona),
+            recordedBy: ownerPrincipal,
+            scopeId: companyScopeId,
+            status: 'active',
+            tenantId,
+          }),
+        );
+      }
+      if (persona === 'member') {
+        yield* labelled(
+          'membership-member-second-company',
+          insertMembership(admin, {
+            holderColumn: 'principal_id',
+            kind: 'member',
+            principalId: holderOf(persona),
+            recordedBy: ownerPrincipal,
+            scopeId: secondCompanyScopeId,
+            status: 'active',
+            tenantId,
+          }),
+        );
+      }
+    }
 
-      yield* seedAssignments(admin, {
-        adminKeys,
+    yield* seedAssignments(admin, {
+      adminKeys,
+      adminRole: { roleId: adminRoleId, roleRevisionId: adminRoleRevisionId },
+      agentRole: { roleId: agentRoleId, roleRevisionId: agentRoleRevisionId },
+      companyScopeId,
+      holderOf,
+      ownerPrincipal,
+      tenantId,
+    });
+
+    const seeded = yield* labelled(
+      'seed-people-intent',
+      seedPeopleIntent(admin, {
         adminRole: { roleId: adminRoleId, roleRevisionId: adminRoleRevisionId },
-        agentRole: { roleId: agentRoleId, roleRevisionId: agentRoleRevisionId },
+        catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
+        companyA: companyA ?? '',
+        companyB: companyB ?? '',
         companyScopeId,
+        foreignCompany: foreignCompanies[0] ?? '',
+        foreignHolderOf: (persona) => foreignPersonas.get(persona)?.principalId ?? '',
+        foreignTenantId,
         holderOf,
         ownerPrincipal,
+        secondCompanyScopeId,
+        tenantContextScopeId,
         tenantId,
-      });
+      }),
+    );
 
-      const seeded = yield* labelled(
-        'seed-people-intent',
-        seedPeopleIntent(admin, {
-          adminRole: { roleId: adminRoleId, roleRevisionId: adminRoleRevisionId },
-          catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
-          companyA: companyA ?? '',
-          companyB: companyB ?? '',
-          companyScopeId,
-          foreignCompany: foreignCompanies[0] ?? '',
-          foreignHolderOf: (persona) => foreignPersonas.get(persona)?.principalId ?? '',
-          foreignTenantId,
-          holderOf,
-          ownerPrincipal,
-          secondCompanyScopeId,
-          tenantContextScopeId,
-          tenantId,
-        }),
-      );
+    // One reconcile of the tenant through the single Core writer, exactly as a command would.
+    yield* labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') }));
 
-      // One reconcile of the tenant through the single Core writer, exactly as a command would.
-      yield* labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') }));
+    const live = yield* labelled('gate', buildGate({ configuration, executor: graph.executor }));
+    const inspection = yield* labelled('inspection', buildInspection({ configuration, executor: graph.executor }));
+    const dead = yield* labelled(
+      'gate-unavailable',
+      buildGate({
+        configuration: { ...configuration, endpoint: UNREACHABLE_SPICEDB_ENDPOINT },
+        executor: graph.executor,
+      }),
+    );
 
-      const live = yield* labelled('gate', buildGate({ configuration, executor: graph.executor }));
-      const inspection = yield* labelled('inspection', buildInspection({ configuration, executor: graph.executor }));
-      const dead = yield* labelled(
-        'gate-unavailable',
-        buildGate({
-          configuration: { ...configuration, endpoint: UNREACHABLE_SPICEDB_ENDPOINT },
-          executor: graph.executor,
-        }),
-      );
-
-      const questionContext: QuestionContext = { companyA, declarations, scopeFor };
-      const bindWorkload = (binding: WorkloadBinding) =>
-        Effect.gen(function* registerScenarioWorkload() {
-          const bindingId = yield* crypto.uuidV4();
-          yield* admin.unsafe(
-            `insert into core.access_workload_bindings
+    const questionContext: QuestionContext = { companyA, declarations, scopeFor };
+    const bindWorkload = (binding: WorkloadBinding) =>
+      Effect.gen(function* registerScenarioWorkload() {
+        const bindingId = yield* crypto.uuidV4();
+        yield* admin.unsafe(
+          `insert into core.access_workload_bindings
                (binding_id, tenant_id, incarnation, principal_id, workload_key, status)
              values ('${bindingId}', '${tenantId}', gen_random_uuid(), '${holderOf(binding.persona)}',
                      '${binding.workloadKey}', 'active')`,
-          );
-          for (const legalEntityId of binding.legalEntityIds) {
-            yield* admin.unsafe(
-              `insert into core.access_workload_company_bindings
+        );
+        for (const legalEntityId of binding.legalEntityIds) {
+          yield* admin.unsafe(
+            `insert into core.access_workload_company_bindings
                  (company_binding_id, tenant_id, incarnation, legal_entity_id, workload_binding_id, status)
                values (gen_random_uuid(), '${tenantId}', gen_random_uuid(), '${legalEntityId}', '${bindingId}', 'active')`,
-            );
-          }
-        }).pipe(Effect.orDie);
-      const grantRole = (grant: RoleGrant) =>
-        Effect.gen(function* grantScenarioRole() {
-          const role: SeededRole = {
-            roleId: yield* crypto.uuidV4(),
-            roleRevisionId: yield* crypto.uuidV4(),
-          };
-          const scopeId = yield* companyScopeIdFor(grant.legalEntityId);
-          yield* insertRole(admin, {
-            capabilityKeys: grant.capabilityKeys,
-            catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
-            createdBy: ownerPrincipal,
-            legalEntityId: grant.legalEntityId,
-            mode: 'run',
-            name: `Scenario role ${role.roleId}`,
-            ...role,
-            scopeId,
-            tenantId,
-          });
-          yield* insertAssignment(admin, {
-            assignedBy: ownerPrincipal,
-            holderColumn: holderColumnOf(grant.persona),
-            incarnationId: yield* crypto.uuidV4(),
-            principalId: holderOf(grant.persona),
-            ...role,
-            scopeId,
-            tenantId,
-          });
-          yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') });
-        }).pipe(Effect.orDie);
+          );
+        }
+      }).pipe(Effect.orDie);
+    const grantRole = (grant: RoleGrant) =>
+      Effect.gen(function* grantScenarioRole() {
+        const role: SeededRole = {
+          roleId: yield* crypto.uuidV4(),
+          roleRevisionId: yield* crypto.uuidV4(),
+        };
+        const scopeId = yield* companyScopeIdFor(grant.legalEntityId);
+        yield* insertRole(admin, {
+          capabilityKeys: grant.capabilityKeys,
+          catalogSnapshotId: ownerBootstrap.catalogSnapshotId,
+          createdBy: ownerPrincipal,
+          legalEntityId: grant.legalEntityId,
+          mode: 'run',
+          name: `Scenario role ${role.roleId}`,
+          ...role,
+          scopeId,
+          tenantId,
+        });
+        yield* insertAssignment(admin, {
+          assignedBy: ownerPrincipal,
+          holderColumn: holderColumnOf(grant.persona),
+          incarnationId: yield* crypto.uuidV4(),
+          principalId: holderOf(grant.persona),
+          ...role,
+          scopeId,
+          tenantId,
+        });
+        yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') });
+      }).pipe(Effect.orDie);
 
-      return yield* run({
-        admin,
-        assignRole: grantRole,
-        bindWorkload,
-        catalog,
-        companies,
-        databases,
-        decide: askWith(live, questionContext),
-        decideUnavailable: askWith(dead, questionContext),
-        declarations,
-        foreignCompanies,
-        foreignIds: identifiersOf(foreignPersonas),
-        foreignTenantId,
-        gate: live,
-        grantRole,
-        ids: identifiersOf(personas),
-        inspection,
-        scopeFor,
-        scopeIdOf: companyScopeIdFor,
-        seeded,
-        shellAdminDeclarations: [...declarations.values()].filter(
-          (declaration) => declaration.kind === 'admin' && declaration.key.startsWith('core.shell.'),
-        ),
-        tenantId,
-        writeRecord: (projection) =>
-          companyScopeIdFor(companyA).pipe(
-            Effect.flatMap((scopeId) =>
-              graph.project({
-                moduleKey: projection.moduleKey,
-                principalId: holderOf(projection.persona),
-                recordKey: projection.recordKey,
-                scopeId,
-                tenantId,
-              }),
-            ),
+    const accessCase: AccessAdminCase = {
+      admin,
+      assignRole: grantRole,
+      bindWorkload,
+      catalog,
+      companies,
+      databases,
+      decide: askWith(live, questionContext),
+      decideUnavailable: askWith(dead, questionContext),
+      declarations,
+      foreignCompanies,
+      foreignIds: identifiersOf(foreignPersonas),
+      foreignTenantId,
+      gate: live,
+      grantRole,
+      ids: identifiersOf(personas),
+      inspection,
+      scopeFor,
+      scopeIdOf: companyScopeIdFor,
+      seeded,
+      shellAdminDeclarations: [...declarations.values()].filter(
+        (declaration) => declaration.kind === 'admin' && declaration.key.startsWith('core.shell.'),
+      ),
+      tenantId,
+      writeRecord: (projection) =>
+        companyScopeIdFor(companyA).pipe(
+          Effect.flatMap((scopeId) =>
+            graph.project({
+              moduleKey: projection.moduleKey,
+              principalId: holderOf(projection.persona),
+              recordKey: projection.recordKey,
+              scopeId,
+              tenantId,
+            }),
           ),
-      });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  );
+        ),
+    };
+    return accessCase;
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+/**
+ * One case for one scenario that changes intent: its own database and tenant, released when the scenario ends.
+ */
+export const withAccessAdminCase = <Value, Failure>(
+  run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>,
+  options: AccessAdminCaseOptions = {},
+) => acquireAccessAdminCase(options).pipe(Effect.flatMap(run), Effect.scoped);
+
+export const SharedAccessAdminCase = Context.Service<AccessAdminCase>('AccessAdminFixture.SharedAccessAdminCase');
+
+/**
+ * One case for a whole suite of read-only scenarios (they only ask the gate). Building a case costs a database clone, the
+ * engine schema and two full-catalog tenant bootstraps, about 25 s on the CI lane, so a case per scenario runs each of
+ * them past the 30 s test timeout. A suite that changes intent uses `withAccessAdminCase`.
+ */
+export const sharedAccessAdminCaseLayer = Layer.effect(SharedAccessAdminCase, acquireAccessAdminCase()).pipe(
+  Layer.provide(accessAdminTemplateLayer),
+);
 
 // ---------------------------------------------------------------------------------------------
 // The production Shell API over one case
