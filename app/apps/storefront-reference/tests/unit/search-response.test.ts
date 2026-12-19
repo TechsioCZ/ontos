@@ -181,3 +181,45 @@ for (const [name, changes, channel] of [
     }),
   );
 }
+const streamed = (body: ReadableStream<Uint8Array>) => {
+  const init = { body, duplex: 'half', headers: request().headers, method: 'POST' };
+  return new Request(url, init);
+};
+it.effect('cancels an oversized stream on the first excess chunk', () =>
+  Effect.gen(function* check() {
+    let pulls = 0;
+    let cancelled = false;
+    const req = streamed(
+      new ReadableStream<Uint8Array>(
+        {
+          cancel() {
+            cancelled = true;
+          },
+          pull(controller) {
+            pulls += 1;
+            controller.enqueue(new Uint8Array(16_384));
+            if (pulls === 100) {
+              controller.close();
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+    expect(req.headers.has('content-length')).toBe(false);
+    const { calls, response } = yield* run(req);
+    expect(response.status).toBe(413);
+    expect(pulls).toBe(5);
+    expect(cancelled).toBe(true);
+    expect(calls).toEqual([]);
+  }),
+);
+it.effect('accepts streamed JSON without a declared length', () =>
+  Effect.gen(function* check() {
+    const req = streamed(new Blob([JSON.stringify(question)]).stream());
+    expect(req.headers.has('content-length')).toBe(false);
+    const { calls, response } = yield* run(req);
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+  }),
+);

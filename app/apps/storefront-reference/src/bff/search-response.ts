@@ -78,6 +78,36 @@ const resolveSearch = Effect.fn('StorefrontBff.resolveSearch')(function* resolve
   );
 });
 
+const readBody = Effect.fn('StorefrontBff.readSearchBody')(function* read(request: Request) {
+  const { body } = request;
+  if (body === null) {
+    return new Uint8Array(0);
+  }
+  const reader = yield* Effect.acquireRelease(
+    Effect.try(() => body.getReader()),
+    (stream) =>
+      Effect.sync(() => {
+        void stream.cancel().catch(() => null);
+        stream.releaseLock();
+      }),
+  );
+  const bytes = new Uint8Array(MAX_BYTES);
+  let size = 0;
+  const tick = Effect.gen(function* next() {
+    const chunk = yield* Effect.tryPromise(reader.read.bind(reader)).pipe(Effect.timeout('5 seconds'));
+    if (chunk.done) {
+      return bytes.subarray(0, size);
+    }
+    if (size + chunk.value.byteLength > MAX_BYTES) {
+      return null;
+    }
+    bytes.set(chunk.value, size);
+    size += chunk.value.byteLength;
+    return false as const;
+  });
+  return yield* tick.pipe(Effect.repeat({ while: (result) => result === false }));
+});
+
 export const answerSearch = Effect.fn('StorefrontBff.answerSearch')(function* respond(request: Request) {
   const security = yield* StorefrontSecurity;
   const site = request.headers.get('sec-fetch-site');
@@ -87,14 +117,11 @@ export const answerSearch = Effect.fn('StorefrontBff.answerSearch')(function* re
   if (Number(request.headers.get('content-length')) > MAX_BYTES) {
     return answer('POST', 413, {}, security);
   }
-  const bytes = yield* Effect.tryPromise(request.arrayBuffer.bind(request)).pipe(
-    Effect.timeout('5 seconds'),
-    Effect.option,
-  );
+  const bytes = yield* readBody(request).pipe(Effect.scoped, Effect.timeout('5 seconds'), Effect.option);
   if (Option.isNone(bytes)) {
     return answer('POST', 400, {}, security);
   }
-  if (bytes.value.byteLength > MAX_BYTES) {
+  if (bytes.value === null) {
     return answer('POST', 413, {}, security);
   }
   const question = decode(new TextDecoder().decode(bytes.value));
