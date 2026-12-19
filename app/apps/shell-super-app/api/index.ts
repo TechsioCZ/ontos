@@ -2254,7 +2254,7 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
   return { principal, principalKind: identity.principalKind };
 });
 
-/** Only Core Media ingress opts into tenant API keys; a supplied key never falls back to a session. */
+/** Core Media ingest and own-upload metadata opt into tenant API keys; a supplied key never falls back to a session. */
 const resolveCoreMediaIngressPrincipal = Effect.fn('CoreMedia.resolveIngressPrincipal')(function* resolveIngress(
   request: RequestWithHeaders,
 ) {
@@ -2875,14 +2875,7 @@ const coreReadAssetMetadataGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeAssetMetadata', ({ payload, request }) =>
       Effect.gen(function* executeAssetMetadataCoreRead() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
         const runtime = yield* ReadRuntime;
         return yield* runtime
           .runRead({
@@ -4448,7 +4441,7 @@ export const makeShellAuthenticationApiRuntime = (
     coreReadLegalEntityDetailGroupLive,
 
     // @ontos-core-read asset-metadata
-    coreReadAssetMetadataHeldGroupLive,
+    coreReadAssetMetadataHeldGroupLive.pipe(Layer.provide(moduleCredentialLayer)),
 
     // @ontos-core-read tenant-theme
     coreReadTenantThemeGroupLive,

@@ -317,3 +317,147 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
     );
   },
 );
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 seconds' })(
+  'Core Media machine own-upload metadata permission',
+  (suite) => {
+    suite.effect('metadata has a separate grant, stays with the uploading principal and is freshly revoked', (ctx) =>
+      withMediaE2eWorld(ctx, platform, (world) =>
+        Effect.scoped(
+          Effect.gen(function* ownMetadata() {
+            const edge = yield* world.shell;
+            const first = yield* bindKey(world, 'metadata-first');
+            const second = yield* bindKey(world, 'metadata-second', world.tenantId, 'service');
+            const bytes = bytesOf('own metadata content');
+            const reserveFor = (key: string, attempt = 'reserve') =>
+              edge.request({
+                body: JSON.stringify({ ...reservationPayload(bytes), ingestionSource: 'integration' }),
+                headers: {
+                  'content-type': 'application/json',
+                  'idempotency-key': `metadata-${attempt}${key}`,
+                  'x-api-key': key,
+                },
+                method: 'POST',
+                path: '/core/actions/upload-asset',
+              });
+            const firstReservation = yield* reserveFor(first.key);
+            expect(firstReservation.status).toBe(200);
+            const firstId = yield* idOf(firstReservation);
+            const secondReservation = yield* reserveFor(second.key);
+            expect(secondReservation.status).toBe(200);
+            const secondId = yield* idOf(secondReservation);
+            const metadata = (key: string, id: string, tenantId = world.tenantId) =>
+              edge.request({
+                body: JSON.stringify({ mediaAssetRef: refOf(tenantId, id) }),
+                headers: { 'content-type': 'application/json', 'x-api-key': key },
+                method: 'POST',
+                path: '/core/reads/asset-metadata',
+              });
+            observeOutcome(
+              ctx,
+              'upload permission does not grant metadata',
+              403,
+              (yield* metadata(first.key, firstId)).status,
+            );
+            for (const machine of [first, second]) {
+              yield* world.admin.unsafe(
+                `insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
+             values (gen_random_uuid(), $1::uuid, $2::uuid, 'core.media.own-upload-metadata', gen_random_uuid(), 'active')`,
+                [world.tenantId, machine.principalId],
+              );
+            }
+            const own = yield* metadata(first.key, firstId);
+            observeOutcome(ctx, 'own pending metadata', 200, own.status);
+            expect(textOf(own.bytes)).toContain('uploaded');
+            expect(textOf(own.bytes)).not.toMatch(/storageKey|storageProvider|storageObjectVersionRef/u);
+            observeOutcome(
+              ctx,
+              'another machine cannot read upload metadata',
+              404,
+              (yield* metadata(second.key, firstId)).status,
+            );
+            expect((yield* metadata(first.key, secondId)).status).toBe(404);
+            // Legacy rows without an uploader cannot become machine-owned through a metadata grant.
+            yield* world.admin.unsafe(
+              'update core.media_assets set ingested_by_principal_id = null where media_asset_id = $1::uuid',
+              [secondId],
+            );
+            expect((yield* metadata(second.key, secondId)).status).toBe(404);
+            yield* world.admin.unsafe(
+              'update core.media_assets set ingested_by_principal_id = $1::uuid where media_asset_id = $2::uuid',
+              [second.principalId, secondId],
+            );
+            const foreign = yield* needed(world.foreign.get('owner'), 'foreign owner');
+            expect((yield* metadata(first.key, firstId, foreign.tenantId)).status).toBe(404);
+            const person = yield* needed(world.people.get('metadataOnly'), 'metadata reader');
+            yield* world.grant(person, [MEDIA_CAPABILITIES.metadata]);
+            const sessionRead = yield* edge.request({
+              actor: person,
+              body: JSON.stringify({ mediaAssetRef: refOf(world.tenantId, firstId) }),
+              headers: { 'content-type': 'application/json' },
+              method: 'POST',
+              path: '/core/reads/asset-metadata',
+            });
+            expect(sessionRead.status).toBe(200);
+            const invalidKey = yield* edge.request({
+              actor: person,
+              body: JSON.stringify({ mediaAssetRef: refOf(world.tenantId, firstId) }),
+              headers: { 'content-type': 'application/json', 'x-api-key': 'invalid-key' },
+              method: 'POST',
+              path: '/core/reads/asset-metadata',
+            });
+            expect(invalidKey.status).toBe(401);
+            const personKey = yield* bindKey(
+              world,
+              'metadata-person',
+              world.tenantId,
+              'integration',
+              person.principalId,
+            );
+            expect((yield* metadata(personKey.key, firstId)).status).toBe(403);
+
+            yield* world.admin.unsafe(
+              `update core.access_workload_bindings set status = 'revoked', revoked_at = now() where principal_id = $1::uuid and workload_key = 'core.media.ingest'`,
+              [second.principalId],
+            );
+            observeOutcome(
+              ctx,
+              'metadata permission does not grant upload',
+              403,
+              (yield* reserveFor(second.key, 'revoked')).status,
+            );
+            expect((yield* metadata(second.key, secondId)).status).toBe(200);
+            const put = yield* edge.request({
+              body: bytes,
+              headers: { 'x-api-key': first.key },
+              method: 'PUT',
+              path: `/core/media/assets/${firstId}/bytes`,
+            });
+            expect(put.status).toBe(200);
+            const ready = yield* metadata(first.key, firstId);
+            expect(ready.status).toBe(200);
+            expect(textOf(ready.bytes)).toContain('ready');
+            yield* world.admin.unsafe(
+              `update core.access_workload_bindings set status = 'revoked', revoked_at = now() where principal_id = $1::uuid and workload_key = 'core.media.own-upload-metadata'`,
+              [first.principalId],
+            );
+            observeOutcome(ctx, 'revoked metadata permission', 403, (yield* metadata(first.key, firstId)).status);
+            const revokedWithSession = yield* edge.request({
+              actor: person,
+              body: JSON.stringify({ mediaAssetRef: refOf(world.tenantId, firstId) }),
+              headers: { 'content-type': 'application/json', 'x-api-key': first.key },
+              method: 'POST',
+              path: '/core/reads/asset-metadata',
+            });
+            expect(revokedWithSession.status).toBe(403);
+            yield* world.admin.unsafe(
+              `update core.principal_auth_bindings set status = 'revoked', revoked_at = now() where provider_subject_id = $1`,
+              [second.keyId],
+            );
+            expect((yield* metadata(second.key, secondId)).status).toBe(401);
+          }),
+        ),
+      ),
+    );
+  },
+);

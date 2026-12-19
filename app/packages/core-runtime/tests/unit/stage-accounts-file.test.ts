@@ -420,3 +420,19 @@ it.layer(NodeFileSystem.layer)('the deployment guide', (suite) => {
     }),
   );
 });
+
+it.effect('accepts metadata and ingest binding declarations independently on the same tenant principal', () =>
+  Effect.gen(function* separateMediaWorkloads() {
+    const [first, second] = validFile.tenants;
+    const principalId = first?.accounts[1]?.principalId;
+    for (const keys of [
+      ['core.media.own-upload-metadata'],
+      ['core.media.ingest'],
+      ['core.media.ingest', 'core.media.own-upload-metadata'],
+    ]) {
+      const workloads = keys.map((workloadKey) => ({ principalId, workloadKey }));
+      const parsed = yield* parse({ ...validFile, tenants: [{ ...first, workloads }, second] });
+      expect(parsed.tenants[0]?.workloads).toStrictEqual(workloads);
+    }
+  }),
+);

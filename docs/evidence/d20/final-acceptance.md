@@ -9,7 +9,8 @@ owner-key API, generic link Actions, or migrations.
 - Reserve, byte PUT and confirm accept native tenant integration/service credentials through the
   existing key verifier, binding resolver and governed Core operation lifecycle. A supplied key
   never falls back to a session. Machine origin is provenance, not a permission or a Core system
-  attestation. Metadata, rename and ordinary download retain their existing admission.
+  attestation. Metadata now separately admits a machine only for its own uploads, under the explicit
+  owner decision for #1430. Rename and ordinary download retain their existing admission.
 - Codesmith Core Action HTTP generation has an explicit host-owned principal-resolver option;
   its default remains session authentication. Upload and confirm were regenerated before adapting
   their host composition.
@@ -22,21 +23,21 @@ owner-key API, generic link Actions, or migrations.
 All 13 open D20 issues were reviewed against current implementation. This is a review count,
 not a claim that every criterion has operational acceptance.
 
-| Issue | Disposition                                                                                                    |
-| ----- | -------------------------------------------------------------------------------------------------------------- |
-| #1428 | Aggregate; remains open while the external acceptance below is unverified.                                     |
-| #1429 | Existing Media Asset identity and accepted ADR-0031 retained. No second document store.                        |
-| #1430 | Existing metadata behavior retained; machine metadata reads remain unsupported.                                |
-| #1432 | Existing reserve/stream/confirm lifecycle extended to usable native machine HTTP ingress.                      |
-| #1433 | Machine origins use the same byte verification and confirm lifecycle; no bulk importer added.                  |
-| #1434 | Existing integrity/recovery and manually enrolled integrity principal retained.                                |
-| #1435 | Existing Core authorization retained; credentials do not grant rights themselves.                              |
-| #1436 | Gate and row-owner checks retained; key/session, scope and revocation controls added.                          |
-| #1442 | Existing Current and exact Catalog document-link contract retained; obsolete generic link/unlink not restored. |
-| #1443 | Existing real Catalog/D21 path supersedes the saved branch's test-owner design.                                |
-| #1445 | Aggregate verification; real-provider and restore proof remain unverified.                                     |
-| #1446 | Observed values added to the composed proof; exact executed results belong below.                              |
-| #1447 | Existing provider adapter/restore hold retained; no real R2 or Wasabi proof claimed.                           |
+| Issue | Disposition                                                                                                                                            |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| #1428 | Aggregate; remains open while the external acceptance below is unverified.                                                                             |
+| #1429 | Existing Media Asset identity and accepted ADR-0031 retained. No second document store.                                                                |
+| #1430 | Separate `core.media.own-upload-metadata` permission admits integration/service keys only to their own uploads; human metadata rights remain separate. |
+| #1432 | Existing reserve/stream/confirm lifecycle extended to usable native machine HTTP ingress.                                                              |
+| #1433 | Machine origins use the same byte verification and confirm lifecycle; no bulk importer added.                                                          |
+| #1434 | Existing integrity/recovery and manually enrolled integrity principal retained.                                                                        |
+| #1435 | Existing Core authorization retained; credentials do not grant rights themselves.                                                                      |
+| #1436 | Gate and row-owner checks retained; key/session, scope and revocation controls added.                                                                  |
+| #1442 | Existing Current and exact Catalog document-link contract retained; obsolete generic link/unlink not restored.                                         |
+| #1443 | Existing real Catalog/D21 path supersedes the saved branch's test-owner design.                                                                        |
+| #1445 | Aggregate verification; real-provider and restore proof remain unverified.                                                                             |
+| #1446 | Observed values added to the composed proof; exact executed results belong below.                                                                      |
+| #1447 | Existing provider adapter/restore hold retained; no real R2 or Wasabi proof claimed.                                                                   |
 
 ## External acceptance
 
@@ -139,3 +140,48 @@ factories, native arrays/records, custom pipelines and the actual Shell composit
 Validation: the full analyzer suite passed 5,382/5,382 across 35 files, including 637 focused
 constructor/composition cases. Analyzer typechecking and scoped typed lint passed. No temporary
 diagnostics, source exceptions, severity changes or hook bypasses remain in the repair.
+
+## Own-upload machine metadata decision
+
+The owner explicitly authorized #1430's machine metadata transport with a separate permission,
+limited to the same principal's own uploads. Core enforces this after its governed read decision:
+`core.media.own-upload-metadata` must be bound to the calling machine, and the persisted
+`ingestedByPrincipalId` must match the trusted principal. A different or absent uploader is not found.
+The ingest workload does not grant metadata, and the metadata workload does not grant ingest.
+Integration and service HTTP callers use the existing native API-key resolver and require already
+provisioned active principal, key and workload bindings. The separate key is included in the existing
+operator workload registry vocabulary; no machine credential provisioning workflow is added.
+No system enrollment or same-principal
+system multi-workload provisioning is introduced. A key cannot attest a system identity. Human declaration-based reads
+retain their existing scope. The existing company contract is preserved: selecting a company narrows
+lookup to that company plus tenant-wide assets; no selection permits a tenant-scoped lookup.
+Download, rename and Current receive no additional admission.
+
+This resolves the machine metadata scope question. Real-provider and restore acceptance remain
+unverified as documented above; no emulator result is a real-provider claim.
+
+Validation of this delta:
+
+- Core metadata/declaration/scope and stage-file unit suites: 42 passed across four files. The
+  existing carrier-source and deployment-guide allowlist parity checks passed without a deadline
+  change. An earlier concurrent run timed out in the source scan; the isolated retry passed.
+- Machine ingress/metadata integration suite: 4 passed, zero skipped (29.0 seconds), using disposable
+  PostgreSQL, SpiceDB and MinIO. The metadata case covers independent grants in both directions,
+  integration and service principals, pending and ready metadata, another uploader, a missing
+  uploader, tenant boundaries, safe projection, existing human session access, invalid-key/session
+  separation, an authorized person's key refusal, workload revocation with a valid session, and
+  native authentication-binding revocation.
+- Scoped type-aware lint passed on all seven changed TypeScript files (zero warnings/errors),
+  the generated authorization catalog artifact check passed unchanged, and workspace typechecking
+  (`pnpm typecheck`) passed.
+- The first metadata test attempt reused a reserve idempotency key and received the existing
+  conflict response; the permission-independence control now uses a fresh invocation key.
+
+The runtime consumes active machine bindings through the existing Core binding store. The stage
+file parser accepts the new workload vocabulary, but its account bootstrap creates human identities;
+it does not provision integration/service keys. An operator-facing production workflow to provision
+those machine identities and keys is not delivered or verified here. Raw binding setup in the
+integration fixture is test preparation, not evidence that such a workflow was executed.
+
+The parent's full-check attempt reported stale ignored Party Registry build artifacts and was then
+aborted; it is not a passing workspace acceptance result. Exact-head CI remains required.
