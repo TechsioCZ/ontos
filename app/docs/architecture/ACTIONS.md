@@ -82,7 +82,7 @@ Process every Action request in this order:
 2. Resolve and validate trusted tenant, legal-entity, principal, authentication, and correlation context separately from the Action payload. A payload must never supply or override trusted identity. A Shell-user call crossing a MicroVertical seam obtains this context only after the receiving BFF verifies the Shell-issued EdDSA assertion for its exact topology app ID. The assertion proves authentication and context only; it grants no Action permission and carries no Policy decision or business payload.
 3. Acquire one request snapshot and gate the owning structured entrypoint before request hashing, invocation creation, the access decision, Policy, or private handler resolution. Definite denial creates no invocation/evidence; an unavailable check fails closed.
 4. Insert or resolve the Action Invocation Log outside and before the business transaction. The invocation is the durable idempotency anchor. If it cannot be persisted, stop processing with a typed infrastructure failure.
-5. Reject request-hash conflicts and treat an already `succeeded` invocation as committed without rerunning the handler or replaying a stored result.
+5. Reject request-hash conflicts. A matching `succeeded` invocation proves commit. Never rerun its handler. For a lost HTTP response, apply the [saved reply rules](#saved-replies) before returning a result.
 6. Enter the authentication boundary and check the Action with the Core access decision gate (`decide`), passing the Action's decoded carrier, its declared `legalEntityScope`, the trusted scope, a Core-minted `now`, and the `accessTarget`, `accessAmount` and `parentRead` facts the descriptor declares. `ALLOWED` proceeds; `NEEDS_APPROVAL` and `DENIED` are definite refusals; `UNAVAILABLE` is a retryable check failure.
 7. If permission allows, evaluate every referenced Policy sequentially and fail-fast in descriptor order. Policy input contains only the decoded payload, trusted principal context, sanitized transport/target metadata, and Action identity.
 8. If permission or a Policy denies, atomically finalize the still-`received` invocation as `rejected` outside the business transaction and return the corresponding typed denial. A permission-check or Policy-evaluation failure returns a sanitized typed error and leaves the invocation open for retry.
@@ -119,6 +119,12 @@ The database did not acknowledge whether the business transaction committed. Thi
 
 - **Business transaction:** Atomically commit one allowed `action.policy_checked` Audit Event per evaluated Policy, the handler's business writes, successful result Audit Event, successful Data Access Events, Domain Events, Domain Event-linked Outbox Messages, and the invocation `succeeded` update with `completed_at`. An Action with `policies: []` retains the previous success evidence shape.
 - **Required persistence:** The `succeeded` invocation update is the durable commit marker. It is not a post-commit write.
+
+### Saved replies
+
+The [Action runtime](../../packages/core-runtime/src/actions/runtime.ts) can save an encodable reply with the commit of a keyed invocation. For seven days after commit an HTTP endpoint that accepts replay can return that reply to the original Principal for the same Tenant, Action, idempotency key and request hash. Core rechecks current admission and replay access, including applicable owner permissions. A withheld, missing or expired reply cannot be reconstructed from `ActionAlreadyCommitted` alone. That signal confirms commit and carries no business result.
+
+A saved reply describes the original outcome. Check current state or an external effect through the owner's governed Read when needed. Retrying an Action can still execute it if the first request never committed. Preserve the original key and intent when retrying the same invocation.
 
 ### Reconciliation
 

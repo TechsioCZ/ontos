@@ -31,7 +31,9 @@ explicit segments. Each language has a preferred approved host. Disabled languag
 routes, redirects or alternates. A configured language alone establishes no translation. Host and
 language never choose a Market, seller or Price.
 
-- **Q4/B — exact scoped Content.** Support explicitly selected Tenant, Channel and Storefront Content, in the actual language and exact use. No automatic fallback across scopes, languages or revisions. D23 owns Content selection, publication, read admission, scoped inventory and change evidence; D24 binds the requested approved use to its Current authenticated application/Channel and delegates only authorized reads. Implementation update (2026-12-19): #2230 and #2231 implement the narrow D23/D24 amendment, including explicit `contentScope` selection on D24 (default Tenant). The registration UUID amendment still needs Content and security owner review before rollout ([verification](../../app/docs/evidence/1562/2244-verification.md)); this is not approval for wider machine access or evidence of deployed acceptance. Do not remove it for arbitrary machine callers or trust a client-supplied Storefront identity. Preserve existing explicit Tenant-use reads; introduce any new scope selection through a reviewed compatible/versioned public contract, never a silent meaning change to frozen v1. This approval does not expand public B2C reads to B2B browse or authorize customer/worker impersonation, wider relay or private owner access. D25 consumes the resulting contract and fails safely when required scoped Content is unavailable.
+- **Q4/B — exact scoped Content.** Support explicitly selected Tenant, Channel and Storefront Content in the actual language and exact use. Never fall back across scopes, languages or revisions. D23 owns Content selection, publication, read admission, scoped inventory and change evidence. D24 binds the requested use to the current authenticated application and Channel and delegates only authorized Reads. Only a trusted, owner-confirmed registration can identify the Storefront. A new registration of the same presentation key inherits no Storefront-specific Content selections.
+  - Preserve explicit Tenant-use reads. New scope selection requires a reviewed compatible or versioned public contract that preserves frozen v1 semantics. Other machine callers keep their restrictions. This decision grants no B2B browse, impersonation, wider relay or private owner access. D25 fails safely when required scoped Content is unavailable.
+  - As of 19 December 2026, #2230 and #2231 implement this narrow change, including the D24 `contentScope` selector (default Tenant). The registration UUID amendment still needs [Content and security owner review](../../app/docs/evidence/1562/2244-verification.md) before rollout. Deployed acceptance remains separate.
 - **Q5/A — exact navigation.** D25 supports exact Variant deep links within a Product detail while maintaining one Product canonical per application and actual language. An optional hint for a separately requested Product navigation is not an exact deep link. Add Package Option, Quantity or other offer-specific preselection only when actual owner contracts and application support prove its exact meaning. D26 must not construct slugs or preselection parameters; D27 may publish a concrete offer only if the resulting public landing page truthfully represents that exact offer and meets its recipient's requirements.
 
 ### Public image audience (accepted 19 December 2026)
@@ -44,11 +46,17 @@ Registry address assignment or an authorization scope. Neither Registry, Content
 nor a language grants public use automatically. Core owns the public id, grant, revocation and byte
 delivery; Registry does not register or construct media URLs.
 
-D24 composes the existing Core public-use result after the appropriate owner Content/Assortment
-disclosure, using the trusted actual Tenant and Storefront Application registration UUID (not the
-Content presentation `storefrontAppId`, arbitrary client input or another workload's identity).
-Core selects a current application-specific grant first, otherwise the Tenant-wide grant, and never
-a different application's. D25 consumes the verified result in the existing business response and
+D24 composes the Core public-use result only after the relevant Content and Assortment owners
+allow disclosure. It uses the trusted Tenant and current Storefront Application registration UUID,
+even for Tenant Content. A presentation key (`storefrontAppId`), caller input or another
+workload’s identity cannot supply that proof.
+
+For that verified application Core selects its current grant first and falls back only to a current
+Tenant-wide grant. If D24 cannot establish the application identity, it must withhold the image.
+Omitting the ID to query Tenant-wide grants would bypass that check. A new registration cannot
+inherit an earlier registration's specific grant by reusing its presentation key.
+
+D25 consumes the verified result in the existing business response and
 renders the available image or its safe alternative. Browser loading of bytes via the single
 anonymous Core route is not an additional business discovery request. D27 uses its own scoped
 owner results and identity; no D27 dependency or secondary public CMS endpoint is added to D25.
