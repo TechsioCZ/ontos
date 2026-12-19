@@ -74,11 +74,12 @@ import { withPreviousClassificationLayout } from '../support/classification-layo
 import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
-import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
+import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
 import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
+import { unavailableCoreQuery } from '../../src/query/order.ts';
 import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
 import { withGuestTiming } from '../../src/query/guest-timing.ts';
 import { storefrontGroupReaders } from '../../src/query/group-readers.ts';
@@ -102,6 +103,7 @@ import { DiscoveryResponseSchema, QueryUnavailable } from '../../src/query/outco
 import type { SliceDirectory, StorefrontFenceReads } from '../../src/query/slice-directory.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import { detectCodes } from '../../src/query/codes.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
@@ -1099,6 +1101,28 @@ const fixture = Effect.fnUntraced(function* fixture({
 });
 
 const expectUnavailable = <Failure>(failure: Failure) => expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
+/**
+ * A served configuration always has Products on and every group either on or off by an explicit setting. A test that
+ * exercises a group off with no explicit source, or Products off, supplies those options on a real configuration.
+ */
+const withFullSearchOptions = (
+  configuration: EffectiveSearchConfiguration,
+  {
+    categories,
+    content,
+    products,
+  }: { readonly categories?: boolean; readonly content?: boolean; readonly products?: boolean },
+): EffectiveSearchConfiguration => {
+  const fullSearch = {
+    categories: categories ?? configuration.options.fullSearch.categories,
+    content: content ?? configuration.options.fullSearch.content,
+    products: configuration.options.fullSearch.products,
+  };
+  if (products !== undefined) {
+    Object.assign(fullSearch, { products });
+  }
+  return { ...configuration, options: { ...configuration.options, fullSearch } };
+};
 const corroborateBrandMembers = (
   observation: ReturnType<typeof readVerifiedDiscoveryPage>,
   category?: ReturnType<typeof catalogRef<'product-category'>>,
@@ -1234,7 +1258,9 @@ describe('commerce discovery groups', () => {
   it.effect('fails the default broad operations closed but releases the narrower listing and off-page facet', () =>
     Effect.gen(function* checkDefaults() {
       const { context, listingOptions, options, provide, requests, steps } = yield* fixture();
-      expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context))));
+      const fullRefusal = yield* observeGuestRefusal(provide(runFullSearch(query, options, context)));
+      expect(fullRefusal.refusal).toBe('GroupReaderMissing');
+      expect(fullRefusal.failure).toEqual(unavailableCoreQuery());
       expectUnavailable(yield* Effect.flip(provide(runSuggestions(query, options, context))));
       expect(requests).toEqual([]);
       const response = yield* provide(runProductListing(listing, listingOptions, context)).pipe(
@@ -2123,7 +2149,9 @@ describe('commerce discovery groups', () => {
         const { context, options, provide, requests } = yield* fixture({
           states: { ...states, [key]: { kind: 'not_installed' } },
         });
-        expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
+        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context, readers)));
+        expect(observed.refusal).toBe('GroupReaderMissing');
+        expect(observed.failure).toEqual(unavailableCoreQuery());
         expect(requests).toEqual([]);
       });
       yield* Effect.forEach(missing, testMissing, { concurrency: 1 });
@@ -2132,17 +2160,21 @@ describe('commerce discovery groups', () => {
         ...readers,
         content: () => Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
       };
-      expectUnavailable(
-        yield* Effect.flip(ready.provide(runFullSearch(query, ready.options, ready.context, failingReaders))),
+      const readFailure = yield* observeGuestRefusal(
+        ready.provide(runFullSearch(query, ready.options, ready.context, failingReaders)),
       );
+      expect(readFailure.refusal).toBe('GroupReadFailed');
+      expect(readFailure.failure).toEqual(unavailableCoreQuery());
       const foreign = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
         ...category,
         identity: { ...category.identity, categoryRef: { ...category.identity.categoryRef, tenantId: id('1') } },
       });
       const foreignReaders = { ...readers, categories: () => Effect.succeed([foreign]) };
-      expectUnavailable(
-        yield* Effect.flip(ready.provide(runFullSearch(query, ready.options, ready.context, foreignReaders))),
+      const scopeFailure = yield* observeGuestRefusal(
+        ready.provide(runFullSearch(query, ready.options, ready.context, foreignReaders)),
       );
+      expect(scopeFailure.refusal).toBe('GroupHitOutsideScope');
+      expect(scopeFailure.failure).toEqual(unavailableCoreQuery());
       expectUnavailable(
         yield* Effect.flip(ready.provide(runSuggestions(query, ready.options, ready.context, foreignReaders))),
       );
@@ -2172,7 +2204,9 @@ describe('commerce discovery groups', () => {
               ),
             ),
         };
-        expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
+        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context, readers)));
+        expect(observed.refusal).toBe('GroupReadFailed');
+        expect(observed.failure).toEqual(unavailableCoreQuery());
         // The coverage call admits the Guest before the groups are read. No transaction spans a call.
         // Owner refusal ends the request without another lane lookup or retry.
         expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content']);
@@ -3020,6 +3054,37 @@ describe('storefront fast path', () => {
         ),
       { discard: true },
     ).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('names an implicitly disabled Full Search group and disabled Products on the Guest timing record', () =>
+    Effect.gen(function* implicitGroupRefusals() {
+      const cases = [
+        ['GroupDisabledImplicitly', { categories: false }],
+        ['ProductsDisabled', { products: false }],
+      ] as const;
+      for (const [tag, patch] of cases) {
+        const selected = yield* fixture({ states: groupStates });
+        const memo = yield* makeMemo;
+        const readers = storefrontGroupReaders(selected.context);
+        const read = () =>
+          selected
+            .provide(runFullSearch(query, selected.options, selected.context, readers))
+            .pipe(Effect.provideService(StorefrontFastPathMemo, memo));
+        expect(yield* read()).toMatchObject({ state: 'results' });
+        yield* Ref.update(memo, (memos) => ({
+          ...memos,
+          lanes: new Map(
+            [...memos.lanes].map(
+              ([key, lane]) =>
+                [key, { ...lane, configuration: withFullSearchOptions(lane.configuration, patch) }] as const,
+            ),
+          ),
+        }));
+        const observed = yield* observeGuestRefusal(read());
+        expect(observed.refusal).toBe(tag);
+        expect(observed.failure).toEqual(unavailableCoreQuery());
+      }
+    }).pipe(Effect.provide(keyring)),
   );
 
   it.effect('drops the Products of an unapplied Catalog change and answers the rest while catching up', () =>
