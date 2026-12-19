@@ -253,6 +253,8 @@ test.describe('interactive search', () => {
   });
   test('Enter without a choice searches', async ({ page }) => {
     const box = await open(page);
+    await expect(box).toHaveAttribute('aria-expanded', 'true');
+    await expect(box).not.toHaveAttribute('aria-activedescendant', /.+/u);
     await box.press('Enter');
     await expect(page).toHaveURL(
       (url) =>

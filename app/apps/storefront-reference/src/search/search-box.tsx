@@ -20,6 +20,31 @@ interface Words {
   readonly labels: Labels;
   readonly language: string;
 }
+interface EnterKey {
+  readonly currentTarget: {
+    readonly form: { readonly requestSubmit: () => void } | null;
+    readonly getAttribute: (name: string) => string | null;
+  };
+  readonly key: string;
+  readonly nativeEvent: { readonly isComposing: boolean };
+  readonly preventDefault: () => void;
+}
+/**
+ * Enter with no suggestion highlighted searches the typed text in the native GET form. The kit's navigation Combobox turns
+ * custom values off, so it cancels the form's own Enter while its list is open; `inputProps.onKeyDown` runs before it and a
+ * prevented default keeps it from handling the key. A highlighted suggestion is still opened by the Combobox itself.
+ */
+export const searchOnEnter = (event: EnterKey): void => {
+  if (
+    event.key !== 'Enter' ||
+    event.nativeEvent.isComposing ||
+    event.currentTarget.getAttribute('aria-activedescendant') !== null
+  ) {
+    return;
+  }
+  event.preventDefault();
+  event.currentTarget.form?.requestSubmit();
+};
 export const SearchBoxFallback = ({ labels, language }: Words) => {
   const { box } = labels.search;
   return (
@@ -58,7 +83,7 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
           filterBehavior="external"
           groups={groups}
           inputBehavior="none"
-          inputProps={{ maxLength: 200 }}
+          inputProps={{ maxLength: 200, onKeyDown: searchOnEnter }}
           inputValue={text}
           loading={panel.phase === 'PENDING'}
           loadingMessage={box.pending}
