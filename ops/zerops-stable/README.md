@@ -45,7 +45,7 @@ Updates install the app first, followed by the fronts. App startup runs the nati
 `deploy.mjs build` decodes the app setup's whole `ONTOS_STOREFRONT_ROUTE_LIMITS` with the release's own `ChannelRouteLimitsSchema` (`@app/commerce-storefront-api-contracts/deployment`) before it builds anything: a missing, unknown or short route stops the release instead of answering 503 once deployed.
 Before every app push the delivery adds the owner keys the repository generates (`secrets.mjs generatedOwnerKeys`, today Commerce Search's Staff preview keyring `COMMERCE_SEARCH_PREVIEW_KEYS`) that the app's `ONTOS_OWNER_SECRETS_JSON` lacks (`gha-bootstrap.mjs owner-keys`). A stored key is never replaced or printed.
 Once every DEV workload runs the release, `gha-bootstrap.mjs access-release` publishes its access catalog on the app container (`authorization-catalog-publish.mts --keep-superseded --application-live`; the migrator only checks) and writes the shop operators' ERP editor roles again against the published release. Untouched full-access roles follow the release; every other role's changes wait in Novinky for its tenant owner.
-On a running project the delivery then creates Commerce Search's storefront address reader for the OntOS Demo tenant while the app's owner secrets lack `ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS` (`demo-storefront.mjs address-reader`): the service Principal, its address reader workload, the Registry SEARCH grant on `ontos-demo-search` and its key. The app reads it from its next start; until then Search hits carry no storefront link.
+On a running project the delivery then creates Commerce Search's storefront address reader for the OntOS Demo tenant while the app's owner secrets lack `ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS` (`demo-storefront.mjs address-reader`): the service Principal, its address reader workload, the Registry SEARCH grant on `ontos-demo-search` and its key. Once the key is stored the delivery restarts the app, waits for the Shell and verifies DEV again, so Search hits carry storefront links from then on.
 There is no weekday restriction, maintenance-approval requirement, or mandatory custom backup rehearsal.
 
 A failed install stops that workflow. Read the failed step before rerunning.
@@ -119,6 +119,24 @@ gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mo
 ```
 
 The run refuses an email used twice, a reused identifier, a replaced password, anybody leaving and Core's own `ontos-platform` slug.
+
+### Access modes, Demo dispatch and unsealing on DEV
+
+- `mode=access-check` and `mode=access-release` (zerops-dev.yml job `access`, in the delivery queue).
+  They check or re-run the access catalog publication of the running release without a redeploy.
+  They then record, from the catalog file of every sales-stable tag (distinct contents, oldest first), the field paths of releases published before releases carried them (`gha-bootstrap.mjs access-history`), so roles pinned on such a release keep their field-group reads.
+  The run fails while a release stays without paths.
+- `mode=inspect` now also lists Catalog impact counts, the Content and Commerce Search journal names, discovery slices with their lane state, group units, and Content rows per Storefront binding.
+  The binding counts need the Content migration.
+- `zerops-dev-demo.yml` can be dispatched with `-f request='<the JSON of ops/zerops-dev/demo-setup.request>'`.
+  Empty uses the file.
+- `node ops/zerops-dev/demo-storefront.mjs open-sealed --key PRIVATE.pem --input storefront-search-client.sealed.json --output ~/.config/ontos-dev/storefront-search-client.json` unseals the downloaded `storefront-search-client-sealed` artifact locally (mode 600, never overwrites).
+
+```bash
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=access-check
+gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=access-release
+gh workflow run zerops-dev-demo.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f request='{"mode":"demo-modules","modules":"commerce.search","redrive_search":false,"release_project_refresh":"","recipient":"","release_title_rebuild":""}'
+```
 
 DEV's own service accounts (no stage people are copied) live in two DEV-only tenants:
 
