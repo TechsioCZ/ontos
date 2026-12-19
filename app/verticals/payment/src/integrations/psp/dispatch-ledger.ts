@@ -83,7 +83,7 @@ export const ProviderDispatchRecordSchema = Schema.Struct({
   /** Exact persisted request bytes and non-secret headers; present only with a replay window (Stripe). */
   requestBody: Schema.Option(Schema.Uint8Array),
   requestHash: Schema.Option(PaymentMaterialHashSchema),
-  requestHeaders: ProviderRequestHeaderSchema.pipe(Schema.Array, Schema.Option),
+  requestHeaders: Schema.Option(Schema.Array(ProviderRequestHeaderSchema)),
   respondedAt: Schema.Option(Schema.DateTimeUtc),
   returnToken: Schema.Option(GatewayReturnTokenSchema),
   state: ProviderDispatchStateSchema,

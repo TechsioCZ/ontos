@@ -92,7 +92,7 @@ const isRejected = Schema.is(CallRejectedSchema);
 const isUnavailable = Schema.is(CallUnavailableSchema);
 
 const ruleOf = (exit: Exit.Exit<CallExecution>): ExecutionRuleViolation['rule'] | undefined => {
-  const defect = Exit.isFailure(exit) ? exit.cause.pipe(Cause.findDefect, Result.getOrUndefined) : undefined;
+  const defect = Exit.isFailure(exit) ? Result.getOrUndefined(Cause.findDefect(exit.cause)) : undefined;
   return Schema.is(ExecutionRuleViolation)(defect) ? defect.rule : undefined;
 };
 
@@ -162,10 +162,8 @@ const harness = (script: Script) => {
           Layer.provide(Layer.merge(base, Layer.succeed(ModuleCallRoute, route('Module', script.moduleAnswer)))),
         );
   const execute = (request: CallExecutionRequest) =>
-    layer.pipe(
-      Layer.build,
-      Effect.flatMap((context) => Context.get(context, KernelCalls).execute(request)),
-      Effect.scoped,
+    Effect.scoped(
+      Layer.build(layer).pipe(Effect.flatMap((context) => Context.get(context, KernelCalls).execute(request))),
     );
   return { execute, sent };
 };

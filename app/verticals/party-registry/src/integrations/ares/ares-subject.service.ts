@@ -31,9 +31,9 @@ const AresRawAddressSchema = Schema.Struct({
   textovaAdresa: Schema.OptionFromOptionalNullOr(boundedRawText(500)),
 });
 const AresRawSubjectSchema = Schema.Struct({
-  datumAktualizace: AresDateOnlySchema.pipe(Schema.toEncoded, Schema.OptionFromOptionalNullOr),
-  datumVzniku: AresDateOnlySchema.pipe(Schema.toEncoded, Schema.OptionFromOptionalNullOr),
-  datumZaniku: AresDateOnlySchema.pipe(Schema.toEncoded, Schema.OptionFromOptionalNullOr),
+  datumAktualizace: Schema.OptionFromOptionalNullOr(Schema.toEncoded(AresDateOnlySchema)),
+  datumVzniku: Schema.OptionFromOptionalNullOr(Schema.toEncoded(AresDateOnlySchema)),
+  datumZaniku: Schema.OptionFromOptionalNullOr(Schema.toEncoded(AresDateOnlySchema)),
   dic: Schema.OptionFromOptionalNullOr(AresDicSchema),
   ico: AresSubjectLookupIcoSchema,
   icoId: Schema.OptionFromOptionalNullOr(RawStringOrNumberSchema),
@@ -167,7 +167,7 @@ const classifyStatus = (status: number): AresSubjectError => (statusFailures.get
 const AresRetryableErrorSchema = Schema.Union([AresSubjectThrottled, AresSubjectTimeout, AresSubjectUnavailable]);
 const isRetryable = Schema.is(AresRetryableErrorSchema);
 const retrySchedule = Schedule.exponential('100 millis').pipe(Schedule.upTo({ times: 2 }));
-const failTimedOut = (error: Cause.TimeoutError) => error.pipe(timedOut, Effect.fail);
+const failTimedOut = (error: Cause.TimeoutError) => Effect.fail(timedOut(error));
 
 const safeCorrelationId = (correlationId: string): string => {
   const sanitized = correlationId
@@ -224,14 +224,14 @@ const decodeSubject = (
         const mappedAddress = Option.match(subject.sidlo, {
           onNone: () => null,
           onSome: (address) => ({
-            buildingNumber: address.cisloDomovni.pipe(Option.getOrNull, asBoundedString),
-            countryCode: address.kodStatu.pipe(Option.getOrNull, asCountryCode),
-            formatted: address.textovaAdresa.pipe(Option.getOrNull, asBoundedString),
-            municipality: address.nazevObce.pipe(Option.getOrNull, asBoundedString),
-            municipalityPart: address.nazevCastiObce.pipe(Option.getOrNull, asBoundedString),
-            orientationNumber: address.cisloOrientacni.pipe(Option.getOrNull, asBoundedString),
-            postalCode: address.psc.pipe(Option.getOrNull, asPostalCode),
-            street: address.nazevUlice.pipe(Option.getOrNull, asBoundedString),
+            buildingNumber: asBoundedString(Option.getOrNull(address.cisloDomovni)),
+            countryCode: asCountryCode(Option.getOrNull(address.kodStatu)),
+            formatted: asBoundedString(Option.getOrNull(address.textovaAdresa)),
+            municipality: asBoundedString(Option.getOrNull(address.nazevObce)),
+            municipalityPart: asBoundedString(Option.getOrNull(address.nazevCastiObce)),
+            orientationNumber: asBoundedString(Option.getOrNull(address.cisloOrientacni)),
+            postalCode: asPostalCode(Option.getOrNull(address.psc)),
+            street: asBoundedString(Option.getOrNull(address.nazevUlice)),
           }),
         });
         const address =
@@ -243,7 +243,7 @@ const decodeSubject = (
           observedAt: observedAtIso,
           provider: 'ares',
           providerChangedOn: Option.getOrNull(subject.datumAktualizace),
-          providerRecordRef: subject.icoId.pipe(Option.getOrNull, asBoundedString),
+          providerRecordRef: asBoundedString(Option.getOrNull(subject.icoId)),
           queryIco: requestedIco,
           servedAt: observedAtIso,
           status: 'FOUND',
@@ -274,11 +274,11 @@ const requestSubject = (
     Effect.flatMap((response) =>
       response.status === 200
         ? decodeSubject(response, ico)
-        : Effect.logError('ARES subject request returned an upstream failure').pipe(
-            Effect.annotateLogs({
+        : Effect.andThen(
+            Effect.annotateLogs(Effect.logError('ARES subject request returned an upstream failure'), {
               upstreamStatus: response.status,
             }),
-            Effect.andThen(Effect.fail(classifyStatus(response.status))),
+            Effect.fail(classifyStatus(response.status)),
           ),
     ),
     Effect.timeout(ARES_REQUEST_TIMEOUT),

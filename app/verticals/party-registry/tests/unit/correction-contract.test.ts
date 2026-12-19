@@ -819,7 +819,7 @@ const identifierCorrectionSelects = (replacement: readonly Readonly<Record<strin
 ];
 it.effect('identifier correction converges to existing Current B without inserting or rewriting B', () =>
   Effect.gen(function* identifierReuse() {
-    yield* DateTime.makeUnsafe('2026-01-01T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-01-01T00:00:00.000Z')));
     const existing = identifierCorrectionRow({
       officialIdentifierId: replacementId,
       normalizedValue: '26168685',
@@ -851,7 +851,7 @@ it.effect('identifier correction converges to existing Current B without inserti
 );
 it.effect('identifier correction rejects same-ID and incompatible replacement before changing A', () =>
   Effect.gen(function* identifierReuseNegatives() {
-    yield* DateTime.makeUnsafe('2026-01-01T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-01-01T00:00:00.000Z')));
     for (const overrides of [
       { officialIdentifierId: assertionId },
       { tenantId: organizationId },
@@ -885,7 +885,7 @@ it.effect(
   'identifier correction fails closed on pre-existing ambiguous Current replacements without remediating them',
   () =>
     Effect.gen(function* ambiguousIdentifiers() {
-      yield* DateTime.makeUnsafe('2026-01-01T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-01-01T00:00:00.000Z')));
       const h = transactionHarness(
         identifierCorrectionSelects([
           identifierCorrectionRow({ officialIdentifierId: replacementId, normalizedValue: '26168685' }),

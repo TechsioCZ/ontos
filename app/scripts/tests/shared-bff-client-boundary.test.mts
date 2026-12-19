@@ -33,7 +33,7 @@ it.live(
     );
     const clientFile = 'verticals/demo/src/api/demo-client.ts';
     const files = {
-      'package.json': JSON.stringify({ dependencies: { '@modern-js/ultramodern-create': '3.17.0-ultramodern.1' } }),
+      'package.json': JSON.stringify({ dependencies: { '@modern-js/ultramodern-create': '3.9.0-ultramodern.28' } }),
       'packages/shared-contracts/package.json': JSON.stringify({
         exports: { './client-runtime': './src/client-runtime.ts' },
         name: '@app/shared-contracts',

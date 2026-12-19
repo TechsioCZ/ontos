@@ -76,7 +76,7 @@ const boundedBody = Effect.fnUntraced(function* boundedBody(request: HttpServerR
 });
 
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
+  Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
 );
 
 const receive = Effect.fn('ProviderWebhook.resend')(function* receive(

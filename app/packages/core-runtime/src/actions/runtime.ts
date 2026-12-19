@@ -433,7 +433,7 @@ export const logInvocationPersistenceFailure = (
 
 const isCommitAcknowledgementFailure = (failure: SqlError): boolean =>
   isDatabaseCommitAcknowledgementAmbiguous(failure) ||
-  (failure.pipe(findPostgresFailure, Option.isNone) &&
+  (Option.isNone(findPostgresFailure(failure)) &&
     (Schema.is(ConnectionError)(failure.reason) || Schema.is(UnknownError)(failure.reason)));
 
 const transactionFailure = () =>
@@ -852,7 +852,7 @@ const verifyInvocation = (
     return Effect.void;
   }
   if (invocation.status === 'rejected') {
-    return recordedRejection.pipe(Effect.flatMap((rejection) => rejection.pipe(recordedRejectionFailure, Effect.fail)));
+    return recordedRejection.pipe(Effect.flatMap((rejection) => Effect.fail(recordedRejectionFailure(rejection))));
   }
   return Effect.fail(terminalInvocation());
 };
@@ -1270,8 +1270,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       .pipe(
         recoverSqlTransactionError,
         Effect.catchTags({
-          OperationContextUnavailable: (failure) => failure.pipe(recordedRejectionPersistenceFailure, Effect.fail),
-          SqlError: (failure) => failure.pipe(recordedRejectionPersistenceFailure, Effect.fail),
+          OperationContextUnavailable: (failure) => Effect.fail(recordedRejectionPersistenceFailure(failure)),
+          SqlError: (failure) => Effect.fail(recordedRejectionPersistenceFailure(failure)),
         }),
       );
   /**
@@ -1287,7 +1287,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       Effect.flatMap((now) =>
         repository.loadCommittedReply(reader, {
           ...replyInput,
-          committedSince: now.pipe(DateTime.subtractDuration(ACTION_SAVED_REPLY_RECOVERY_WINDOW), DateTime.toDateUtc),
+          committedSince: DateTime.toDateUtc(DateTime.subtractDuration(now, ACTION_SAVED_REPLY_RECOVERY_WINDOW)),
         }),
       ),
     );
@@ -1300,8 +1300,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       .pipe(
         recoverSqlTransactionError,
         Effect.catchTags({
-          OperationContextUnavailable: (failure) => failure.pipe(committedReplyPersistenceFailure, Effect.fail),
-          SqlError: (failure) => failure.pipe(committedReplyPersistenceFailure, Effect.fail),
+          OperationContextUnavailable: (failure) => Effect.fail(committedReplyPersistenceFailure(failure)),
+          SqlError: (failure) => Effect.fail(committedReplyPersistenceFailure(failure)),
         }),
       );
   const resolveCompositionRevision =
@@ -3137,9 +3137,13 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                     cause,
                   ),
                 try: () =>
-                  Schema.encodeUnknownResult(
-                    Schema.make<Schema.ConstraintEncoder<unknown>>(input.registration.descriptor.resultSchema.ast),
-                  )(result).pipe(Result.getOrThrow, computeCanonicalValueHash),
+                  computeCanonicalValueHash(
+                    Result.getOrThrow(
+                      Schema.encodeUnknownResult(
+                        Schema.make<Schema.ConstraintEncoder<unknown>>(input.registration.descriptor.resultSchema.ast),
+                      )(result),
+                    ),
+                  ),
               });
               committedReply = yield* replyToSave('result', input.registration.descriptor.resultSchema, result);
               const onDecodedSuccess = getActionDecodedSuccessHook(input.registration);
@@ -3167,7 +3171,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                       return yield* Effect.fail(decodedDomainError.value);
                     }
                     if (Schema.is(ActionCoreErrorSchema)(failureReason.error)) {
-                      return yield* failureReason.error.pipe(Cause.fail, Effect.failCause);
+                      return yield* Effect.failCause(Cause.fail(failureReason.error));
                     }
                   }
                   yield* Effect.logError('Unexpected Action decoded-success hook defect', hookExit.cause);

@@ -404,9 +404,9 @@ export const parseResendEmailDeliveryConfig = (
 ): Effect.Effect<ResendEmailDeliveryConfigValue, ResendEmailDeliveryConfigurationError> =>
   parseConfig(ConfigProvider.fromEnvRecord(environment));
 
-export const ResendEmailDeliveryConfigLive = ConfigProvider.fromEnv().pipe(
-  parseConfig,
-  Layer.effect(ResendEmailDeliveryConfig),
+export const ResendEmailDeliveryConfigLive = Layer.effect(
+  ResendEmailDeliveryConfig,
+  parseConfig(ConfigProvider.fromEnv()),
 );
 
 /**

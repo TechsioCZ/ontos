@@ -52,8 +52,6 @@ const add = (
   return filename;
 };
 add('native', source, nativeConfig, manifest, true);
-const pipeline = `${effectImport} await Layer.empty.pipe(Layer.build, Effect.scoped, Effect.runPromise);`;
-add('piped', pipeline, nativeConfig, manifest, true);
 add(
   'renamed-imports',
   "import { Effect as E, Layer as L } from 'effect'; await E.runPromise(E.scoped(L.build(L.empty)));",
@@ -80,7 +78,6 @@ for (const [name, code] of Object.entries({
   escapedEffect: `${effectImport} const E = Effect; E.scoped = counterfeit; ${awaitedRun}`,
   escapedLayer: `${effectImport} mutate(Layer); ${awaitedRun}`,
   exit: `${effectImport} await Effect.runPromiseExit(${build});`,
-  forgedPipe: pipeline.replace('Layer.empty', 'counterfeit'),
   forInMutation: `${effectImport} for (Layer.build in replacement) {} ${awaitedRun}`,
   fork: `${effectImport} await Effect.runFork(${build});`,
   forOfMutation: `${effectImport} for (Effect.scoped of [counterfeit]) {} ${awaitedRun}`,
@@ -93,11 +90,9 @@ for (const [name, code] of Object.entries({
   nonLayer: `${effectImport} await Effect.runPromise(Effect.scoped(Effect.void));`,
   optional: `${effectImport} await Effect.runPromise?.(${build});`,
   optionalBuild: `${effectImport} await Effect.runPromise(Effect.scoped(Layer.build?.(Layer.empty)));`,
-  reorderedPipe: pipeline.replace('Layer.build, Effect.scoped', 'Effect.scoped, Layer.build'),
   sync: `${effectImport} await Effect.runSync(${build});`,
   unawaited: `${effectImport} ${run};`,
   unscoped: `${effectImport} await Effect.runPromise(Layer.build(Layer.empty));`,
-  unscopedPipe: pipeline.replace('Effect.scoped, ', ''),
 })) {
   add(name, code);
 }

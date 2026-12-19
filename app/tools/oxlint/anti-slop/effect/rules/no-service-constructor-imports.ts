@@ -1375,12 +1375,8 @@ function bffOriginClosed(program: ESTree.Program, source: ProcessSource, capabil
           callee?.type === "MemberExpression" && !callee.computed && !callee.optional && callee.property.name === "option" &&
           effect !== null && capabilities.bindings.get(effect) === "effect";
       })();
-      const call = member === null ? undefined : source.parents.get(member);
-      const pipedSuccess = member !== null && staticProcessMember(member) === "succeed" && !member.computed && !member.optional &&
-        call?.type === "CallExpression" && !call.optional && call.arguments.at(-1) === member &&
-        call.callee.type === "MemberExpression" && !call.callee.computed && !call.callee.optional && call.callee.property.name === "pipe";
       if (member === null || writtenProcessNode(member, source) ||
-        (directProcessCall(member, source) === null && !effectProcessUse(reference, source) && !observedSpan && !pipedSuccess)) return false;
+        (directProcessCall(member, source) === null && !effectProcessUse(reference, source) && !observedSpan)) return false;
     }
   }
   return true;

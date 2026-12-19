@@ -12,7 +12,7 @@ const refusedFields = {
     'template_revision_invalidated',
     'template_revision_already_invalidated',
   ]),
-  placeholders: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+  placeholders: Schema.optionalKey(Schema.Array(Schema.String)),
   reason: Schema.String,
 };
 const refusedContract = Schema.TaggedStruct('TemplateRefused', refusedFields);

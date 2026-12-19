@@ -256,9 +256,8 @@ const attemptSourceScenario = Effect.fn('test.attemptSourceScenario')(function* 
   const authority = kind === 'RESOLVED' ? exactPriceAuthority : virtualEmptyPriceAuthority;
   const lookupEvidence = {
     ...usedPrice.evidence,
-    observedAt: DateTime.makeUnsafe(usedPrice.evidence.observedAt).pipe(
-      DateTime.add({ milliseconds: 1 }),
-      DateTime.formatIso,
+    observedAt: DateTime.formatIso(
+      DateTime.add(DateTime.makeUnsafe(usedPrice.evidence.observedAt), { milliseconds: 1 }),
     ),
   };
   if (bridge === 'CHANGED_REVISION') {
@@ -389,7 +388,7 @@ const attemptSourceScenario = Effect.fn('test.attemptSourceScenario')(function* 
       },
     },
   });
-  yield* DateTime.makeUnsafe(exactPrice.currencySupport.observedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
+  yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(exactPrice.currencySupport.observedAt)));
   const loaded = yield* source.loadFresh(
     request,
     {
@@ -424,10 +423,7 @@ const attemptSourceScenario = Effect.fn('test.attemptSourceScenario')(function* 
   expect(loaded.attempt.startedAt).toBe(exactPrice.currencySupport.observedAt);
   expect(loaded.attempt.snapshot.requestedAt).toBe(loaded.attempt.startedAt);
   expect(loaded.attempt.completedAt).toBe(
-    DateTime.makeUnsafe(exactPrice.currencySupport.observedAt).pipe(
-      DateTime.add({ milliseconds: 1 }),
-      DateTime.formatIso,
-    ),
+    DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(exactPrice.currencySupport.observedAt), { milliseconds: 1 })),
   );
   expect(loaded.attempt.snapshot.capturedAt).toBe(loaded.attempt.completedAt);
   return {

@@ -24,9 +24,9 @@ export const D24PageScope = Context.Reference<Option.Option<D24PageValue>>(
 
 // Zero is a fully spent budget. Only a further attempt invalidates the response.
 export const spendFrom = ({ remaining }: D24PageValue): Effect.Effect<void, OwnerUnavailableError> =>
-  remaining.pipe(
-    Ref.modify((left): [boolean, number] => (left > 0 ? [true, left - 1] : [false, -1])),
-    Effect.flatMap((spent) =>
+  Effect.flatMap(
+    Ref.modify(remaining, (left): [boolean, number] => (left > 0 ? [true, left - 1] : [false, -1])),
+    (spent) =>
       spent
         ? Effect.void
         : Effect.fail(
@@ -35,7 +35,6 @@ export const spendFrom = ({ remaining }: D24PageValue): Effect.Effect<void, Owne
               reason: 'The page has no calls left for the Storefront API',
             }),
           ),
-    ),
   );
 
 export const pageBudgetExceeded = Effect.gen(function* exceeded() {
@@ -56,7 +55,7 @@ export const withD24Page =
 
 /** The same page as a layer, for a program that is run once. */
 export const d24PageLayer = (calls: number, pageCorrelation: string): Layer.Layer<never> =>
-  newPage(calls, pageCorrelation).pipe(Effect.map(Option.some), Layer.effect(D24PageScope));
+  Layer.effect(D24PageScope, Effect.map(newPage(calls, pageCorrelation), Option.some));
 
 const freshPage = Effect.fn('D24Page.withNewD24Page')(function* fresh<A, E, R>(
   calls: number,

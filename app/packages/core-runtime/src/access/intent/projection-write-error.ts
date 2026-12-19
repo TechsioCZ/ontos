@@ -30,7 +30,7 @@ export class AccessProjectionWriteError extends Schema.TaggedError<AccessProject
     code: AccessProjectionWriteErrorCodeSchema,
     reason: Schema.String,
     /** The compiler's own refusals, in its order; absent when the failure is not a plan violation. */
-    violations: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    violations: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 ) {
   // Promise/test-runner boundaries print Error.message, not Schema's structured fields.

@@ -389,7 +389,7 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
       const short = storageOn(configWith(), () => reply(new Response('abc', { headers: { 'content-length': '10' } })));
       const opened = yield* (yield* short.storage).get(key);
       expect(opened.stat.byteSize).toBe(10);
-      const failure = yield* opened.body.pipe(Stream.runDrain, Effect.flip);
+      const failure = yield* Effect.flip(Stream.runDrain(opened.body));
       expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
 
       const exact = storageOn(configWith(), () => reply(new Response('abc', { headers: { 'content-length': '3' } })));
@@ -410,7 +410,7 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
     Effect.gen(function* timeout() {
       const { storage } = storageOn(configWith({ requestTimeoutMillis: Option.some(1000) }), () => HANG);
       const service = yield* storage;
-      const fiber = yield* service.stat(key).pipe(failureOf, Effect.forkChild);
+      const fiber = yield* Effect.forkChild(failureOf(service.stat(key)));
       yield* TestClock.adjust(1000);
       expect(Schema.is(ObjectStorageTimeout)(yield* Fiber.join(fiber))).toBe(true);
     }),

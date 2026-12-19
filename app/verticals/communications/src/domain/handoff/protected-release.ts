@@ -68,7 +68,7 @@ const copiedEndpoint = ({
   contactRevision,
   snapshotRef,
 }: ReleasedEndpoint): ReleasedEndpoint => {
-  const endpoint = { address: address.pipe(Redacted.value, Redacted.make), channel, contactRef: copiedRef(contactRef) };
+  const endpoint = { address: Redacted.make(Redacted.value(address)), channel, contactRef: copiedRef(contactRef) };
   // an absent optional field stays absent
   const revised = contactRevision === undefined ? endpoint : { ...endpoint, contactRevision };
   return snapshotRef === undefined ? revised : { ...revised, snapshotRef: copiedRef(snapshotRef) };
@@ -91,7 +91,7 @@ export const releaseSnapshot = (answer: ProtectedReleaseCase): ProtectedReleaseC
       ProtectedReleaseAnswer.Released({
         binding: { attemptId, intentId, templateContentDigest },
         endpoint: copiedEndpoint(endpoint),
-        ownerSlots: new Map([...ownerSlots].map(([name, value]) => [name, value.pipe(Redacted.value, Redacted.make)])),
+        ownerSlots: new Map([...ownerSlots].map(([name, value]) => [name, Redacted.make(Redacted.value(value))])),
         ownerValues: Object.fromEntries(
           Object.entries(ownerValues).map(([name, value]) => [name, Redacted.make({ ...Redacted.value(value) })]),
         ),

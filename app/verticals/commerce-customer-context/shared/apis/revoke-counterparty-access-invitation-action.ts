@@ -32,7 +32,7 @@ export const RevokeCounterpartyAccessInvitationActionForbiddenProblemSchema = ma
       'counterparty_scope_mismatch',
       'principal_scope_mismatch',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const RevokeCounterpartyAccessInvitationActionNotFoundProblemSchema = makeProblemDetailsSchema(

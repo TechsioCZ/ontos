@@ -147,7 +147,7 @@ export const CustomerPriceGroupAssignmentSchema = Schema.Struct({
   effectiveTo: Schema.NullOr(PriceGroupInstantJsonSchema),
   priceGroupRef: PriceGroupRefSchema,
   profile: CommerceCustomerProfileTargetSchema,
-  reason: PriceGroupReasonSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  reason: Schema.toEncoded(Schema.OptionFromNullOr(PriceGroupReasonSchema)),
   recordedAt: PriceGroupInstantJsonSchema,
   revision: PriceGroupRevisionSchema,
   state: CustomerPriceGroupAssignmentStateSchema,

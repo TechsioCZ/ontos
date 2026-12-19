@@ -346,8 +346,8 @@ it.live(
           const harness = yield* startPublicPricingReadHarness({ nativeClock });
           const { p1, p2 } = harness.handoffs;
           const requested = yield* requestedInstant(harness);
-          const crossedBoundary = requested.pipe(DateTime.add({ milliseconds: 1 }), text);
-          const uncrossedBoundary = requested.pipe(DateTime.add({ hours: 1 }), text);
+          const crossedBoundary = text(DateTime.add(requested, { milliseconds: 1 }));
+          const uncrossedBoundary = text(DateTime.add(requested, { hours: 1 }));
           // P1: the Fee ends 1 ms after T, so the owner's observation (>= 1 s later) has crossed the next applicability
           // boundary and the owner can no longer prove the set Current as of T. P2: the same Fee ends an hour after T.
           yield* harness.produceCommercialFee({ amount: String(FEE), effectiveTo: crossedBoundary, handoff: p1 });

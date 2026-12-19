@@ -374,10 +374,7 @@ export const PublicDocumentsLive = Layer.effect(
         return { _tag: 'Unavailable' } satisfies PublicOutcome;
       }
       if (!serve) {
-        const refused = reasonOption.pipe(
-          Option.getOrElse(() => ''),
-          refusalOutcomeOf,
-        );
+        const refused = refusalOutcomeOf(Option.getOrElse(reasonOption, () => ''));
         return Predicate.isTagged(refused, 'NotFound') ? yield* notFoundHere(connection, request.publicKey) : refused;
       }
       const found = Option.all({ artifactId, byteLength, chunkCount, revisionId, sha256 });

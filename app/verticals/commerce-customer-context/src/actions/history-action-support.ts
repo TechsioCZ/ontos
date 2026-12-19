@@ -218,7 +218,7 @@ export const handleRepeatRetailOrder = Effect.fn('HistoryActions.handleRepeatRet
     orderRef: payload.sourceOrderRef,
     principalId: context.scope.principalId,
     subject: { kind: 'RETAIL_PROFILE', profileRef: payload.profileRef },
-  }).pipe(Effect.catchTag('HistoryOwnerUnavailable', (error) => error.pipe(ownerUnavailable, Effect.fail)));
+  }).pipe(Effect.catchTag('HistoryOwnerUnavailable', (error) => Effect.fail(ownerUnavailable(error))));
   const result = yield* createRepeatCart(
     prepared,
     undefined,
@@ -244,7 +244,7 @@ export const handleRepeatCounterpartyOrder = Effect.fn('HistoryActions.handleRep
     }
     const association = yield* context.services.history.counterpartyProfiles
       .current({ counterpartyRef: payload.counterpartyRef, profileRef: payload.profileRef })
-      .pipe(Effect.catchTag('HistoryOwnerUnavailable', (error) => error.pipe(ownerUnavailable, Effect.fail)));
+      .pipe(Effect.catchTag('HistoryOwnerUnavailable', (error) => Effect.fail(ownerUnavailable(error))));
     if (association === 'INDETERMINATE') {
       return yield* new HistoryActionUnavailable({
         code: 'history_action_unavailable',
@@ -268,7 +268,7 @@ export const handleRepeatCounterpartyOrder = Effect.fn('HistoryActions.handleRep
         kind: 'COUNTERPARTY',
         profileRef: payload.profileRef,
       },
-    }).pipe(Effect.catchTag('HistoryOwnerUnavailable', (error) => error.pipe(ownerUnavailable, Effect.fail)));
+    }).pipe(Effect.catchTag('HistoryOwnerUnavailable', (error) => Effect.fail(ownerUnavailable(error))));
     const result = yield* createRepeatCart(
       prepared,
       payload.storefrontId,

@@ -840,9 +840,14 @@ const settle = <A, E>(fiber: Fiber.Fiber<A, E>, state: CostState, deadline: numb
  * they schedule inherit it.
  */
 const forkRecorded = <A, E, R>(execution: Effect.Effect<A, E, R>, tally: SqlTally) =>
-  Effect.sync(() => {
-    writingContext.enterWith(tally);
-  }).pipe(Effect.andThen(execution), Effect.forkChild);
+  Effect.forkChild(
+    Effect.andThen(
+      Effect.sync(() => {
+        writingContext.enterWith(tally);
+      }),
+      execution,
+    ),
+  );
 
 /** The execution lives only as long as its recording: however the driver ends, it is interrupted and awaited. */
 const runExecution = <A, E, R>(execution: Effect.Effect<A, E, R>, state: CostState, deadline: number) =>

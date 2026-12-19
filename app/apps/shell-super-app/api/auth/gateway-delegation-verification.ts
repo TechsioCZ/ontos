@@ -8,7 +8,7 @@ const verificationKey = Schema.Struct({
   alg: Schema.Literal('EdDSA'),
   crv: Schema.Literal('Ed25519'),
   d: Schema.optionalKey(Schema.Never),
-  key_ops: Schema.Literal('verify').pipe(Schema.Array, Schema.optionalKey),
+  key_ops: Schema.optionalKey(Schema.Array(Schema.Literal('verify'))),
   kid: Schema.String,
   kty: Schema.Literal('OKP'),
   use: Schema.Literal('sig'),

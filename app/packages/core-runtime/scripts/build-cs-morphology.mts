@@ -367,11 +367,8 @@ export const buildCsMorphologyCommand = Command.make(
 
 const [, invokedPath] = process.argv;
 if (invokedPath !== undefined && import.meta.url === pathToFileURL(invokedPath).href) {
-  const mainLayer = buildCsMorphologyCommand.pipe(
-    Command.run({ version: '1.0.0' }),
-    Layer.effectDiscard,
+  const mainLayer = Layer.effectDiscard(Command.run(buildCsMorphologyCommand, { version: '1.0.0' })).pipe(
     Layer.provide(NodeServices.layer),
   );
-  const program = mainLayer.pipe(Layer.build, Effect.scoped, Effect.asVoid);
-  NodeRuntime.runMain(program);
+  NodeRuntime.runMain(Effect.scoped(Layer.build(mainLayer)).pipe(Effect.asVoid));
 }

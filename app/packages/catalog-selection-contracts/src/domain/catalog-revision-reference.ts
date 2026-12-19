@@ -112,7 +112,7 @@ export const sameCatalogRevisionReference = (
  */
 export const CatalogRevisionEvidenceSchema = Schema.Struct({
   capturedAt: CatalogRevisionInstantSchema,
-  evidenceRefs: nonEmptyText.pipe(Schema.Array, Schema.optionalKey),
+  evidenceRefs: Schema.optionalKey(Schema.Array(nonEmptyText)),
   historical: Schema.Literal(true),
   reference: CatalogRevisionReferenceSchema,
   retained: CatalogRetainedResourceSchema,

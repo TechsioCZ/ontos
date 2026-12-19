@@ -79,7 +79,7 @@
   },
   "dependencies": {
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.2.1",
+    "effect": "4.1.4",
     "@app/core-runtime": "workspace:*"
   },
   "devDependencies": {

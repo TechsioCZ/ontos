@@ -284,7 +284,7 @@ export const makeInventorySourceConflictOutcomeFinalizer = (
           failure.reason === 'POSITION_NOT_CURRENT' ||
           failure.reason === 'ASSERTION_AUTHORITY_MISMATCH'
             ? Effect.succeedNone
-            : failure.pipe(unavailable, Effect.fail),
+            : Effect.fail(unavailable(failure)),
         ),
         Effect.mapError(unavailable),
       );

@@ -33,9 +33,9 @@ export const SourcePartySearchRequestSchema = Schema.Struct({
 });
 export type SourcePartySearchRequest = typeof SourcePartySearchRequestSchema.Type;
 export const SourcePartySearchResponseSchema = Schema.Struct({
-  matches: PartyRefSchema.fields.resourceId
-    .pipe(Schema.Array, Schema.Array)
-    .check(Schema.isMaxLength(SOURCE_PARTY_SEARCH_MAX_TERMS)),
+  matches: Schema.Array(Schema.Array(PartyRefSchema.fields.resourceId)).check(
+    Schema.isMaxLength(SOURCE_PARTY_SEARCH_MAX_TERMS),
+  ),
 });
 export type SourcePartySearchResponse = typeof SourcePartySearchResponseSchema.Type;
 

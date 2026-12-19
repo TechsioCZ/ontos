@@ -364,7 +364,7 @@ const CompleteAssignmentRowSchema = Schema.Struct({
   price_group_module_id: Schema.String,
   price_group_resource_id: Schema.String,
   price_group_resource_type: Schema.String,
-  reason: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  reason: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   recorded_at: Schema.Union([Schema.Date, Schema.String]),
   revision: Schema.Int,
 });

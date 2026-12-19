@@ -29,7 +29,7 @@ export const DefinePriceActionForbiddenProblemSchema = makeProblemDetailsSchema(
       'operation_context_invalid',
       'define_price_scope_mismatch',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const DefinePriceActionNotFoundProblemSchema = makeProblemDetailsSchema(

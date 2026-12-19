@@ -76,11 +76,10 @@ const activeBan = (record: CommercePortalAuthAuthoritativeSession, now: number):
 const absoluteExpiry = (record: Pick<CommercePortalAuthAuthoritativeSession, 'createdAt'>): number => {
   const createdAt = DateTime.make(record.createdAt);
   return Option.isSome(createdAt)
-    ? createdAt.value.pipe(
-        DateTime.add({
+    ? DateTime.toEpochMillis(
+        DateTime.add(createdAt.value, {
           seconds: COMMERCE_PORTAL_AUTH_POLICY.session.absoluteLifetimeSeconds,
         }),
-        DateTime.toEpochMillis,
       )
     : Number.NaN;
 };
@@ -110,11 +109,10 @@ const challengeExpiresAt = (record: CommercePortalAuthAuthoritativeSession, now:
   const nowMillis = epochMillis(now);
   const providerExpiry = epochMillis(record.expiresAt);
   const absoluteSessionExpiry = absoluteExpiry(record);
-  const maximumAgeExpiry = DateTime.makeUnsafe(now).pipe(
-    DateTime.add({
+  const maximumAgeExpiry = DateTime.toEpochMillis(
+    DateTime.add(DateTime.makeUnsafe(now), {
       seconds: COMMERCE_PORTAL_AUTH_POLICY.mfa.challengeMaxAgeSeconds,
     }),
-    DateTime.toEpochMillis,
   );
   const expiresAt = Math.min(providerExpiry, absoluteSessionExpiry, maximumAgeExpiry);
   return Number.isFinite(nowMillis) && Number.isFinite(expiresAt) && expiresAt > nowMillis

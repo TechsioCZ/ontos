@@ -335,9 +335,9 @@ const fixture = Effect.fn('TaxHistoricalAccess.fixture')(function* fixtureEffect
     resolver,
     accessGate.layer,
   );
-  const compositionSource = Effect.succeed(snapshot).pipe(
-    makeActiveApplicationCompositionService,
-    Layer.succeed(ActiveApplicationCompositionService),
+  const compositionSource = Layer.succeed(
+    ActiveApplicationCompositionService,
+    makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
   );
   const runtimes = Layer.mergeAll(
     makeReadRuntimeLive(deployment, taxRegistration).pipe(

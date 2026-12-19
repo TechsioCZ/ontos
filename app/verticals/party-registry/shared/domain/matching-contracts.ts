@@ -68,7 +68,7 @@ export const PartyMatchPreviewResponseSchema = Schema.Struct({
 });
 export const PartyMatchResponseSchema = Schema.Struct({
   candidateParties: Schema.Array(PartyRefSchema),
-  caseRef: DuplicateCandidateCaseRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  caseRef: Schema.toEncoded(Schema.OptionFromNullOr(DuplicateCandidateCaseRefSchema)),
   decisionRef: PartyMatchDecisionRefSchema,
   evidenceExplanation: Schema.Array(MatchEvidenceExplanationSchema),
   matchRuleVersion: Schema.String,
@@ -83,7 +83,7 @@ export const DuplicateCaseResolutionPayloadSchema = Schema.Struct({
 
 export const DuplicateCaseResolutionResultSchema = Schema.Struct({
   caseRef: DuplicateCandidateCaseRefSchema,
-  decisionRef: PartyMatchDecisionRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  decisionRef: Schema.toEncoded(Schema.OptionFromNullOr(PartyMatchDecisionRefSchema)),
   lifecycleState: Schema.Literals(['NEEDS_EVIDENCE', 'RESOLVED', 'DISMISSED']),
   outcome: Schema.Literals([
     'MATCH_EXISTING',
@@ -92,7 +92,7 @@ export const DuplicateCaseResolutionResultSchema = Schema.Struct({
     'DISMISSED_AS_NON_SUBJECT',
     'CONFIRMED_DUPLICATE_PARTIES',
   ]),
-  partyRef: PartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  partyRef: Schema.toEncoded(Schema.OptionFromNullOr(PartyRefSchema)),
 });
 export type DuplicateCaseResolutionResult = typeof DuplicateCaseResolutionResultSchema.Type;
 
@@ -107,7 +107,7 @@ const PartyDecisionOperationSchema = Schema.Literals([
 const CommittedCreateOutcomeSchema = Schema.Literals(['CREATED', 'MATCHED_EXISTING', 'AMBIGUOUS']);
 
 const PartyMatchDecisionRecordFieldsSchema = Schema.Struct({
-  caseRef: DuplicateCandidateCaseRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  caseRef: Schema.toEncoded(Schema.OptionFromNullOr(DuplicateCandidateCaseRefSchema)),
   committedCreateOutcome: Schema.toEncoded(
     Schema.OptionFromOptionalNullOr(CommittedCreateOutcomeSchema, {
       onNoneEncoding: null,
@@ -124,7 +124,7 @@ const PartyMatchDecisionRecordFieldsSchema = Schema.Struct({
   matchRuleVersion: Schema.String,
   operation: Schema.optionalKey(PartyDecisionOperationSchema),
   outcome: Schema.Literals(['CREATED', 'MATCHED', 'NO_MATCH', 'AMBIGUOUS']),
-  partyRef: PartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  partyRef: Schema.toEncoded(Schema.OptionFromNullOr(PartyRefSchema)),
 });
 type DecisionRecord = typeof PartyMatchDecisionRecordFieldsSchema.Type;
 /** The reference and outcome facts both the record and its read view must keep consistent. */
@@ -179,10 +179,10 @@ export const DuplicateCandidateDetailSchema = Schema.Struct({
   evaluatedEvidence: Schema.Array(MatchEvidenceExplanationSchema),
   lifecycleState: Schema.Literals(['OPEN', 'NEEDS_EVIDENCE', 'RESOLVED', 'DISMISSED']),
   matchRuleVersion: Schema.String,
-  priorCaseRef: DuplicateCandidateCaseRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  resolutionOutcome: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  resolutionReason: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  resolvedAt: UtcTimestampStringSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  priorCaseRef: Schema.toEncoded(Schema.OptionFromNullOr(DuplicateCandidateCaseRefSchema)),
+  resolutionOutcome: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  resolutionReason: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  resolvedAt: Schema.toEncoded(Schema.OptionFromNullOr(UtcTimestampStringSchema)),
   revision: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThan(0)),
 });
 /**

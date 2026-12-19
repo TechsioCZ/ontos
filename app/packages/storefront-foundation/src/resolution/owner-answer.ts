@@ -1,6 +1,5 @@
 import { Schema } from 'effect';
 
-import type { OwnerUnavailableRetryError } from '../d24/owner-unavailable-retry-error.ts';
 import type { OwnerCapabilityMissingError } from './owner-capability-missing-error.ts';
 import type { OwnerConfigurationError } from './owner-configuration-error.ts';
 import { ownerEvidenceFields } from './owner-evidence.ts';
@@ -42,5 +41,4 @@ export type OwnerFactsError =
   | OwnerIndeterminateError
   | OwnerRateLimitedError
   | OwnerResponseMismatchError
-  | OwnerUnavailableError
-  | OwnerUnavailableRetryError;
+  | OwnerUnavailableError;

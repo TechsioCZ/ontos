@@ -100,7 +100,7 @@ const claimLost = (): OutboxClaimLostError =>
   });
 const streamKeyFor = (producerModuleKey: string, topic: string): string => `${producerModuleKey}:${topic}`;
 const addMilliseconds = (date: Date, milliseconds: number): Date =>
-  DateTime.makeUnsafe(date).pipe(DateTime.addDuration(milliseconds), DateTime.toDateUtc);
+  DateTime.toDateUtc(DateTime.addDuration(DateTime.makeUnsafe(date), milliseconds));
 const loadClaimInvocationEvidence = Effect.fnUntraced(function* loadClaimInvocationEvidence(
   transaction: CoreTransaction,
   actionInvocationId: string | null,

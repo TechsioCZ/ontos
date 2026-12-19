@@ -605,20 +605,10 @@ export const rule = defineRule({
       const initializer = constantInitializer(value);
       return initializer ? configKey(initializer, depth + 1) : null;
     };
-    const isRedaction = (node: AnyNode, index: number, stages: readonly AnyNode[]): boolean => {
+    const isRedaction = (node: AnyNode): boolean => {
       const expression = unwrap(node);
       const member = resolveMember(expression.type === 'CallExpression' ? (expression.callee as AnyNode) : expression);
-      return (
-        member?.namespace === 'Schema' &&
-        (member.member === 'Redacted' ||
-          member.member === 'RedactedFromSelf' ||
-          (expression.type !== 'CallExpression' &&
-            member.member === 'RedactedFromValue' &&
-            stages.slice(index + 1).every((stage) => {
-              const wrapper = resolveMember(stage);
-              return wrapper?.namespace === SCHEMA_NAMESPACE && ['Array', 'NonEmptyArray'].includes(wrapper.member);
-            })))
-      );
+      return member?.namespace === 'Schema' && (member.member === 'Redacted' || member.member === 'RedactedFromSelf');
     };
 
     const isPipeIdentifier = (node: AnyNode): boolean => {
@@ -644,7 +634,7 @@ export const rule = defineRule({
     ): boolean | null => {
       const method = memberName(callee);
       if (method === null || !SCHEMA_CHAIN_METHODS.has(method)) return null;
-      if (method === 'pipe' && call.arguments.some(isRedaction)) return false;
+      if (method === 'pipe' && call.arguments.some((argument) => isRedaction(argument as AnyNode))) return false;
       return isStringSchema(callee.object as AnyNode, depth + 1);
     };
 
@@ -662,7 +652,7 @@ export const rule = defineRule({
       }
       return (
         isPipeIdentifier(callee) &&
-        !expression.arguments.slice(1).some(isRedaction) &&
+        !expression.arguments.slice(1).some((argument) => isRedaction(argument as AnyNode)) &&
         stringSchemaArgument(expression, depth)
       );
     };

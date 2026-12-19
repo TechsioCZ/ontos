@@ -56,7 +56,7 @@ export const ResponsibilityAssignmentsResponseSchema = Schema.Struct({
 });
 
 export const ApplicabilityDecisionsRequestSchema = Schema.Struct({
-  operation: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  operation: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   processingScopeRefs: Refs,
 });
 export const ApplicabilityDecisionsResponseSchema = Schema.Struct({

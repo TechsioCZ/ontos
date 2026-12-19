@@ -34,7 +34,7 @@ const HoldEntrySchema = Schema.Struct({
   reconciliationRef: Schema.optionalKey(ReconciliationRefSchema),
   tenantId: Schema.Union([Schema.Literal(ALL_TENANTS), TenantUuidSchema]),
 });
-const HoldDocumentSchema = HoldEntrySchema.pipe(Schema.Array, Schema.fromJsonString);
+const HoldDocumentSchema = Schema.fromJsonString(Schema.Array(HoldEntrySchema));
 
 /** `held`, or the reference of the reconciliation that lifted the hold. */
 type HoldState = { readonly kind: 'held' } | { readonly kind: 'lifted'; readonly reconciliationRef: string };
@@ -155,7 +155,7 @@ export const restoreHoldLiveOver = (provider: ConfigProvider.ConfigProvider): La
     statedConfig(RESTORE_HOLD_VARIABLE)
       .parse(provider)
       .pipe(
-        Effect.map((text) => text.pipe(Option.getOrUndefined, parseRestoreHold)),
+        Effect.map((text) => parseRestoreHold(Option.getOrUndefined(text))),
         Effect.orElseSucceed((): RestoreHoldPolicy => ({ kind: 'invalid' })),
         Effect.map(restoreHoldLayerOver),
       ),

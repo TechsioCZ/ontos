@@ -34,7 +34,7 @@ const ProcessingStateSchema = ProviderNotificationStateSchema.pick([
   'SUBMISSION_DENIED',
 ]);
 
-const ProviderRefsJsonSchema = ProviderObjectRefSchema.pipe(Schema.Array, Schema.toCodecJson);
+const ProviderRefsJsonSchema = Schema.toCodecJson(Schema.Array(ProviderObjectRefSchema));
 /** The signed object of a signed event envelope (Stripe `data.object`), as the provider MAP lane routes it. */
 const SignedEnvelopeSchema = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ object: Schema.Json }) }));
 

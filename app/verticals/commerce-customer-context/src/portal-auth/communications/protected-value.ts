@@ -41,7 +41,7 @@ const CIPHER_TIMEOUT = '5 seconds';
 const ProtectedValueSchema = Schema.fromJsonString(
   Schema.Struct({
     endpoint: Schema.RedactedFromValue(Schema.String),
-    ledgerToken: Schema.String.pipe(Schema.RedactedFromValue, Schema.optionalKey),
+    ledgerToken: Schema.optionalKey(Schema.RedactedFromValue(Schema.String)),
     secret: Schema.RedactedFromValue(Schema.String),
   }),
 );
@@ -67,7 +67,7 @@ const cipherCall = <Value>(call: () => Promise<Value>) =>
 const deriveKey = (secret: Redacted.Redacted) => {
   const { subtle } = globalThis.crypto;
   return cipherCall(
-    subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
+    subtle.importKey.bind(subtle, 'raw', utf8(Redacted.value(secret)), 'HKDF', false, ['deriveKey']),
   ).pipe(
     Effect.flatMap((base) =>
       cipherCall(
@@ -168,7 +168,7 @@ const makeProtectedValueSealer = Effect.fn('CommercePortalAuthProtectedValueSeal
 
 /** The sealer over a given realm secret (a test or a composition that already holds the secret). */
 export const protectedValueSealerLayer = (secret: Redacted.Redacted) =>
-  secret.pipe(makeProtectedValueSealer, Layer.effect(CommercePortalAuthProtectedValueSealer));
+  Layer.effect(CommercePortalAuthProtectedValueSealer, makeProtectedValueSealer(secret));
 
 /** The sealer over the realm secret of this deployment: every Auth process of the deployment opens the same values (D2). */
 export const CommercePortalAuthProtectedValueSealerLive = Layer.effect(

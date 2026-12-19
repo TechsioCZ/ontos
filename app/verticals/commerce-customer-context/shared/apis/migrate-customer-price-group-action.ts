@@ -31,7 +31,7 @@ export const MigrateCustomerPriceGroupActionForbiddenProblemSchema = makeProblem
       'operation_context_invalid',
       'customer_price_group_scope_mismatch',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const MigrateCustomerPriceGroupActionNotFoundProblemSchema = makeProblemDetailsSchema(

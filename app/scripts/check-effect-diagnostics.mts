@@ -14,8 +14,6 @@ const encodeRequest = Schema.encodeEffect(
     Schema.Struct({
       cwd: Schema.String,
       format: Schema.Literal('text'),
-      listFiles: Schema.Literal(false),
-      progress: Schema.Literal(false),
       project: Schema.String,
       severity: Schema.Literal('error,warning'),
       strict: Schema.Literal(true),
@@ -36,8 +34,6 @@ const cli = Command.make(
       const request = yield* encodeRequest({
         cwd,
         format: 'text',
-        listFiles: false,
-        progress: false,
         project: path.resolve(cwd, project),
         severity: 'error,warning',
         strict: true,

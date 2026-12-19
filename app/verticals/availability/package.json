@@ -34,8 +34,8 @@
     "@app/inventory": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
-    "@effect/opentelemetry": "4.2.1",
-    "@effect/sql-pg": "4.2.1",
+    "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
+    "@effect/sql-pg": "4.1.4",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",
     "@modern-js/bff-effect": "catalog:ultramodern",
     "@modern-js/federation-runtime": "catalog:ultramodern",
@@ -44,7 +44,7 @@
     "@module-federation/modern-js-v3": "npm:@bleedingdev/mf-modern-js-v3@2.9.6",
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
-    "effect": "4.2.1",
+    "effect": "4.1.4",
     "pg": "8.22.0"
   },
   "devDependencies": {
@@ -53,7 +53,7 @@
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
     "@types/node": "^26.4.1",
-    "typescript": "7.1.2",
+    "typescript": "7.0.2",
     "wrangler": "4.137.0",
     "effect-rstest": "1.0.0",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",

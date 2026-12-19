@@ -107,7 +107,7 @@ export const readPublicOfferPrice = Effect.fn('PublicOfferPriceRead.handle')(fun
     { sellingLegalEntityId: legalEntityId, tenantId },
     effectiveAt,
     services,
-  ).pipe(Effect.catchTag('SchemaError', (cause) => cause.pipe(unavailable, Effect.fail)));
+  ).pipe(Effect.catchTag('SchemaError', (cause) => Effect.fail(unavailable(cause))));
   return { evidence: { resultCount: result.outcome === 'PRICED' ? 1 : 0 }, result };
 });
 

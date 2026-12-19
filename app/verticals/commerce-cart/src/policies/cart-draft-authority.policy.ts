@@ -195,7 +195,7 @@ const authorizeCartOwner = Effect.fn('CartDraftAuthorityPolicy.authorizeCartOwne
     }
     return 'allowed' as const;
   },
-  Effect.catchTag('CartDraftRejected', (failure) => failure.pipe(deniedOwnerDecision, Effect.succeed)),
+  Effect.catchTag('CartDraftRejected', (failure) => Effect.succeed(deniedOwnerDecision(failure))),
 );
 
 /**

@@ -9,7 +9,7 @@ import type { SqlError } from 'effect/sql/SqlError';
  * Test double of the `PgClient` service over scripted in-memory connections.
  *
  * Statements, transactions, and savepoints run through Effect's own `SqlClient` with the PostgreSQL
- * compiler, so Drizzle executes exactly as it does against the native driver. Notifications and raw text results are
+ * compiler, so Drizzle executes exactly as it does against the native driver. Notifications are
  * outside the scripted protocol and die when used.
  */
 export const scriptedPgClientLayer = (
@@ -35,8 +35,7 @@ export const scriptedPgClientLayer = (
           listen: () => notificationsUnavailable,
           notify: () => notificationsUnavailable,
           [PgClient.TypeId]: PgClient.TypeId,
-          poolStats: Effect.succeed({ acquiring: 0, idle: 0, max: 1, min: 1, pending: 0, used: 1 }),
-          queryTextValues: () => Effect.die('Raw text results are unavailable on a scripted PostgreSQL client'),
+          poolStats: Effect.succeed({ idle: 0, max: 1, min: 1, pending: 0, used: 1 }),
         }),
       );
     }),

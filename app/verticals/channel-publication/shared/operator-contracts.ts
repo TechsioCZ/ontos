@@ -72,10 +72,10 @@ const SelectionListSchema = Schema.Array(OfferSelectionSchema).check(Schema.isMa
 export const UpdateConfigurationPayloadSchema = Schema.Struct({
   ...configurationBasis,
   /** The recipient categories a mapping is checked against; `null` removes the list, and then no category is published. */
-  categoryList: RecipientCategoryListSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  categoryList: Schema.optionalKey(Schema.OptionFromNullOr(RecipientCategoryListSchema)),
   deselectConfigurations: Schema.optionalKey(SelectionListSchema),
   /** `null` removes the name. */
-  displayName: DisplayNameSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  displayName: Schema.optionalKey(Schema.OptionFromNullOr(DisplayNameSchema)),
   /** Only for a target that never held another registration: a different recipient is a different target. */
   registration: Schema.optionalKey(RecipientRegistrationSchema),
   selectConfigurations: Schema.optionalKey(SelectionListSchema),

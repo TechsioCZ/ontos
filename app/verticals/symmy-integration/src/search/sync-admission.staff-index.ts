@@ -158,15 +158,18 @@ const staffIndexCodes = (
  */
 const syncAdmissionStaffIndexUpsert = (entry: SyncAdmissionStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.all(
-    [
-      staffIndexCodes('admission-id', fields.admissionId, entry.resourceId, version),
-      staffIndexCodes('partner', fields.partner, entry.resourceId, version),
-    ],
-    { concurrency: 1 },
-  ).pipe(
-    Effect.map((kinds) => kinds.flat()),
-    Effect.map((codes): StaffIndexUpsert => {
+  return Effect.map(
+    Effect.map(
+      Effect.all(
+        [
+          staffIndexCodes('admission-id', fields.admissionId, entry.resourceId, version),
+          staffIndexCodes('partner', fields.partner, entry.resourceId, version),
+        ],
+        { concurrency: 1 },
+      ),
+      (kinds) => kinds.flat(),
+    ),
+    (codes): StaffIndexUpsert => {
       const listAccessBase = {
         recordKey: listAccess.recordKey,
         teamIds: [],
@@ -195,7 +198,7 @@ const syncAdmissionStaffIndexUpsert = (entry: SyncAdmissionStaffIndexEntry) => {
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    }),
+    },
   );
 };
 

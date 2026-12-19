@@ -40,7 +40,7 @@ export const SymmyPriceListRowSchema = Schema.Struct({
   description: group.description,
   effectiveFrom: group.effectiveFrom,
   name: group.displayName,
-  prices: SymmyPriceListPriceSchema.pipe(Schema.Array, Schema.optionalKey),
+  prices: Schema.optionalKey(Schema.Array(SymmyPriceListPriceSchema)),
   purpose: group.classificationPurpose,
 });
 export type SymmyPriceListRow = typeof SymmyPriceListRowSchema.Type;

@@ -117,7 +117,7 @@ export type CustomerGroupDefinitionRevision = typeof CustomerGroupDefinitionRevi
 
 const CustomerGroupLifecyclePeriodSchema = Schema.Struct({
   activeFrom: CustomerGroupIsoTimestampSchema,
-  archivedAt: CustomerGroupInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  archivedAt: Schema.toEncoded(Schema.OptionFromNullOr(CustomerGroupInstantSchema)),
   reason: CustomerGroupTextSchema,
   recordedAt: CustomerGroupIsoTimestampSchema,
 });
@@ -153,12 +153,12 @@ export const CommerceCustomerGroupMembershipSchema = Schema.Struct({
   assignedAt: CustomerGroupIsoTimestampSchema,
   assignmentReason: CustomerGroupTextSchema,
   effectiveFrom: CustomerGroupIsoTimestampSchema,
-  effectiveTo: CustomerGroupInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerGroupInstantSchema)),
   groupRef: CustomerGroupRefSchema,
   management: Schema.optionalKey(CustomerGroupMembershipManagementSchema),
   membershipRef: CustomerGroupMembershipRefSchema,
   profile: CommerceCustomerProfileSubjectSchema,
-  removal: CustomerGroupMembershipRemovalSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  removal: Schema.toEncoded(Schema.OptionFromNullOr(CustomerGroupMembershipRemovalSchema)),
   revision: CustomerGroupRevisionSchema,
   state: Schema.Literals(['VALID', 'CANCELLED']),
 }).check(checkMembershipInterval);
@@ -183,7 +183,7 @@ const MembershipManagementReadSchema = Schema.Union([
 export const CommerceCustomerGroupMembershipReadSchema = Schema.Struct({
   ...CommerceCustomerGroupMembershipSchema.fields,
   management: Schema.optionalKey(MembershipManagementReadSchema),
-  removal: MembershipRemovalReadSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  removal: Schema.toEncoded(Schema.OptionFromNullOr(MembershipRemovalReadSchema)),
 }).check(checkMembershipInterval);
 export type CommerceCustomerGroupMembershipRead = typeof CommerceCustomerGroupMembershipReadSchema.Type;
 
@@ -217,5 +217,5 @@ export const CustomerGroupActionAuditEvidenceSchema = Schema.Struct({
 // oxlint-disable-next-line eslint/no-unused-vars -- Reserved private schema retained as part of the customer-group contract structure.
 const CustomerGroupPageSchema = Schema.Struct({
   items: Schema.Array(CommerceCustomerGroupMembershipSchema),
-  nextCursor: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  nextCursor: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
 });

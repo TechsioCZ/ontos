@@ -15,7 +15,7 @@ import type { Respond } from '../support/resend-fixture.ts';
  */
 
 const failureOf = <Value, Failure>(result: Result.Result<Value, Failure>) =>
-  result.pipe(Result.getFailure, Option.getOrThrow);
+  Option.getOrThrow(Result.getFailure(result));
 
 /** The declared fields an error carries, so a test also proves which optional ones it does NOT carry. */
 const fieldsOf = (failure: EmailDeliveryError) =>
@@ -62,7 +62,7 @@ describe('one submission and its receipt (#1613)', () => {
 
 const SentBodySchema = Schema.fromJsonString(
   Schema.Struct({
-    tags: Schema.Struct({ name: Schema.String, value: Schema.String }).pipe(Schema.Array, Schema.optionalKey),
+    tags: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String }))),
   }),
 );
 

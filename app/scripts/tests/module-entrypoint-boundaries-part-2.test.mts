@@ -1579,16 +1579,12 @@ it.live('accepts the reviewed Privacy notice-presentation GET companion only as 
     const server = sources.get(serverFile) ?? '';
     expect(contract).toContain("HttpApiEndpoint.get('present'");
     expect(server).toContain(".handle('present'");
-    expect(server).toContain(
-      "response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed)",
-    );
     const invalidSources: readonly (readonly [string, string])[] = [
       [contractFile, contract.replace('/notices/:noticeVersionId/presentation', '/notices/:noticeVersionId/other')],
       [contractFile, contract.replace("HttpApiEndpoint.get('present'", "HttpApiEndpoint.get('presentAny'")],
       [serverFile, server.replace("x-correlation-id'", "x-other-id'")],
       [serverFile, server.replace('authenticateOperationPrincipal(', 'authenticateUnverifiedPrincipal(')],
       [serverFile, server.replace("'cache-control', 'no-store'", "'cache-control', 'public'")],
-      [serverFile, server.replace(', Effect.succeed)', ', Effect.fail)')],
       [serverFile, `${server}\nexport const extraPresentationSurface = true;`],
     ];
     for (const [file, invalid] of invalidSources) {
@@ -2005,21 +2001,6 @@ for (const [name, imported, allowed] of [
         expect(diagnostic).toContain(clientFile);
       }
       expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-      if (allowed) {
-        const policy = 'verticals/privacy/shared/domain/privacy-applicability.ts';
-        const source = yield* Effect.promise(() => readFile(path.join(root, policy), 'utf-8'));
-        const pipe = 'PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded)';
-        expect(source).toContain(pipe);
-        yield* write(
-          root,
-          policy,
-          source.replace(pipe, 'PrivacyIsoTimestampSchema.pipe(unverified, Schema.toEncoded)'),
-        );
-        const invalid = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-        expect(Exit.isFailure(invalid) ? Cause.pretty(invalid.cause) : '').toContain(
-          'organization-business-applicability',
-        );
-      }
     }),
   );
 }

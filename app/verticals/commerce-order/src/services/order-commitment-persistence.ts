@@ -416,7 +416,7 @@ const finalPricingTaxEvidenceUnbound = (
       pricing.pricingResultRef,
     ) ||
     DateTime.toEpochMillis(cart.orderCommitmentTime) !==
-      taxIntent.request.orderCommitmentTime.pipe(DateTime.makeUnsafe, DateTime.toEpochMillis) ||
+      DateTime.toEpochMillis(DateTime.makeUnsafe(taxIntent.request.orderCommitmentTime)) ||
     !Predicate.isTagged(tax.result, 'FINALIZED') ||
     tax.result.handoff.submissionRef !== taxIntent.request.submissionRef ||
     DateTime.toEpochMillis(tax.result.handoff.orderCommitmentTime) !==
@@ -1310,7 +1310,7 @@ export const makeOrderCommitmentPersistence = (
       orderRef: state.order?.orderRef ?? null,
       provenance: 'commerce.order.durable-commitment.v1',
       revalidationRef: state.order?.approvalProof.revalidationRef ?? null,
-      validUntil: now.pipe(DateTime.add({ seconds: 5 }), DateTime.formatIso),
+      validUntil: DateTime.formatIso(DateTime.add(now, { seconds: 5 })),
     }).pipe(Effect.mapError(unavailable));
   });
   const intentWhere = (id: string) =>

@@ -195,7 +195,7 @@ export const makePricingPromotionOwnerFinalFenceGateway = (
         if (!installsPromotion(snapshot)) {
           return {
             confirmations: [],
-            verifiedThrough: snapshot.validUntil.pipe(DateTime.subtract({ milliseconds: 1 }), DateTime.formatIso),
+            verifiedThrough: DateTime.formatIso(DateTime.subtract(snapshot.validUntil, { milliseconds: 1 })),
           };
         }
         const absence = yield* confirmNoApplicableOffer(replayFor, request);

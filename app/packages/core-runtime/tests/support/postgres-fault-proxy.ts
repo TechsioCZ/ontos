@@ -7,7 +7,7 @@ import { Effect, Predicate } from 'effect';
  * of it). It reads the plain wire protocol, so it serves only the local server, which speaks no TLS.
  */
 
-const net = process.getBuiltinModule('node:net');
+const net = process.getBuiltinModule('net');
 type Socket = InstanceType<typeof net.Socket>;
 
 export interface PostgresFaultProxy {

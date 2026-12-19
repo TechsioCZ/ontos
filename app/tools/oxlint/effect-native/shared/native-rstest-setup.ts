@@ -287,77 +287,29 @@ const directNamespace = (context: Context, node: ESTree.Node, namespace: string)
   );
 };
 
-const directMember = (context: Context, node: ESTree.Node | undefined, namespace: string, name: string): boolean =>
-  node?.type === 'MemberExpression' &&
-  !node.computed &&
-  !node.optional &&
-  node.property.type === 'Identifier' &&
-  node.property.name === name &&
-  directNamespace(context, node.object, namespace);
-
 const directCall = (
   context: Context,
   node: ESTree.Node | undefined,
   namespace: string,
   name: string,
-): ESTree.CallExpression | null =>
-  node?.type === 'CallExpression' &&
-  !node.optional &&
-  node.arguments.length === 1 &&
-  directMember(context, node.callee, namespace, name)
+): ESTree.CallExpression | null => {
+  if (node?.type !== 'CallExpression' || node.optional || node.arguments.length !== 1) {
+    return null;
+  }
+  const { callee } = node;
+  return callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    !callee.optional &&
+    callee.property.type === 'Identifier' &&
+    callee.property.name === name &&
+    directNamespace(context, callee.object, namespace)
     ? node
-    : null;
-
-const pipeCall = (
-  node: ESTree.Node | null | undefined,
-): node is ESTree.CallExpression & { callee: ESTree.MemberExpression } =>
-  node?.type === 'CallExpression' &&
-  !node.optional &&
-  node.callee.type === 'MemberExpression' &&
-  !node.callee.computed &&
-  !node.callee.optional &&
-  node.callee.property.type === 'Identifier' &&
-  node.callee.property.name === 'pipe';
-
-const nativeLayer = (context: Context, receiver: ESTree.Node): boolean => {
-  if (directMember(context, receiver, 'Layer', 'empty')) return true;
-  if (receiver.type !== 'Identifier') return false;
-  const variable = lookupVariable(context, receiver);
-  const definition = variable?.defs[0];
-  if (
-    variable?.defs.length !== 1 ||
-    definition?.node.type !== 'VariableDeclarator' ||
-    definition.parent?.type !== 'VariableDeclaration' ||
-    definition.parent.kind !== 'const' ||
-    definition.node.id.type !== 'Identifier'
-  )
-    return false;
-  const layer = definition.node.init;
-  return (
-    pipeCall(layer) &&
-    directCall(context, layer.callee.object, 'Layer', 'effectDiscard') !== null &&
-    layer.arguments.length === 1 &&
-    directCall(context, layer.arguments[0], 'Layer', 'provide') !== null
-  );
-};
-
-const pipedRun = (context: Context, member: ESTree.Node): ESTree.CallExpression | null => {
-  const run = parentOf(member);
-  return pipeCall(run) &&
-    run.arguments.length === 3 &&
-    run.arguments[2] === member &&
-    directMember(context, member, 'Effect', 'runPromise') &&
-    directMember(context, run.arguments[1], 'Effect', 'scoped') &&
-    directMember(context, run.arguments[0], 'Layer', 'build') &&
-    nativeLayer(context, run.callee.object)
-    ? run
     : null;
 };
 
 /** Rstest awaits module evaluation; only this single scoped native Layer root crosses into Promise. */
 export const isNativeRstestSetupRun = (context: Context, member: ESTree.Node): boolean => {
-  const piped = pipedRun(context, member);
-  const run = piped ?? directCall(context, parentOf(member) ?? undefined, 'Effect', 'runPromise');
+  const run = directCall(context, parentOf(member) ?? undefined, 'Effect', 'runPromise');
   const awaitExpression = parentOf(run);
   const statement = parentOf(awaitExpression);
   if (
@@ -368,7 +320,6 @@ export const isNativeRstestSetupRun = (context: Context, member: ESTree.Node): b
   ) {
     return false;
   }
-  if (piped !== null) return registeredSetup(context.filename);
   const scoped = directCall(context, run.arguments[0], 'Effect', 'scoped');
   return (
     scoped !== null &&

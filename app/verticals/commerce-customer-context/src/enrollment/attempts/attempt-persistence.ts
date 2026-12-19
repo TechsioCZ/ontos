@@ -1454,7 +1454,7 @@ export const commerceEnrollmentDueWorkForExecution = (
   listDue: (input) =>
     execute(listDueStatement(input)).pipe(
       Effect.flatMap((rows) =>
-        Schema.decodeUnknownEffect(DueAttemptRoutineRowSchema.pipe(Schema.toType, Schema.Array))(rows).pipe(
+        Schema.decodeUnknownEffect(Schema.Array(Schema.toType(DueAttemptRoutineRowSchema)))(rows).pipe(
           Effect.mapError((cause) =>
             invalidWithCause('The Enrollment Attempt due-work listing returned an invalid row', cause),
           ),

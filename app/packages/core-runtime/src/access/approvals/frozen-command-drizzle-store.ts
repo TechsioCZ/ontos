@@ -114,7 +114,7 @@ const appendInTransaction: FrozenCommandStore['appendInTransaction'] = Effect.fn
       })
       .pipe(
         Effect.asVoid,
-        Effect.catchTag('EffectDrizzleQueryError', (failure) => failure.pipe(sqlFailure, Effect.fail)),
+        Effect.catchTag('EffectDrizzleQueryError', (failure) => Effect.fail(sqlFailure(failure))),
       );
   },
 );
@@ -156,7 +156,7 @@ export const makeDrizzleFrozenCommandStore = (database: FrozenCommandDatabase): 
   const append: FrozenCommandStore['append'] = (scope, record) =>
     database.executor
       .transaction((transaction) => appendInTransaction(scope, record, transaction))
-      .pipe(Effect.catchTag('SqlError', (failure) => failure.pipe(sqlFailure, Effect.fail)));
+      .pipe(Effect.catchTag('SqlError', (failure) => Effect.fail(sqlFailure(failure))));
 
   const load: FrozenCommandStore['load'] = (scope, input) =>
     database.executor

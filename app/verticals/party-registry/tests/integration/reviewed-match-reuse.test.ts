@@ -407,11 +407,9 @@ it.layer(
       const rollbackEvidence = yield* fixture.evidence(coreEvidenceExecutor);
       const rollbackOptions = yield* options;
       fixture.faultNextTransaction('rollback');
-      const rollbackError = yield* createPartyWithAuthorization(
-        { candidate: weak },
-        yield* authorization(),
-        rollbackOptions,
-      ).pipe(runHttp, Effect.flip);
+      const rollbackError = yield* Effect.flip(
+        runHttp(createPartyWithAuthorization({ candidate: weak }, yield* authorization(), rollbackOptions)),
+      );
       expect(Predicate.isTagged(rollbackError, 'PartyCommandUnavailableProblem')).toBe(true);
       expect(yield* ownerSnapshot()).toEqual(beforeRollback);
       const afterRollbackEvidence = yield* fixture.evidence(coreEvidenceExecutor);
@@ -477,11 +475,15 @@ it.layer(
       };
       expect(
         Predicate.isTagged(
-          yield* resolveDuplicateCandidateMatchWithAuthorization(
-            resolutionPayload,
-            yield* authorization(),
-            yield* options,
-          ).pipe(runHttp, Effect.flip),
+          yield* Effect.flip(
+            runHttp(
+              resolveDuplicateCandidateMatchWithAuthorization(
+                resolutionPayload,
+                yield* authorization(),
+                yield* options,
+              ),
+            ),
+          ),
           'PartyCommandConflictProblem',
         ),
       ).toBe(true);
@@ -492,11 +494,15 @@ it.layer(
       deniedAccess.deny(fixture.denied.principalId);
       expect(
         Predicate.isTagged(
-          yield* resolveDuplicateCandidateMatchWithAuthorization(
-            { ...resolutionPayload, expectedRevision: 1 },
-            yield* authorization({ ...fixture.denied, legalEntityId: fixture.legalEntityId }),
-            yield* options,
-          ).pipe(runHttp, Effect.flip),
+          yield* Effect.flip(
+            runHttp(
+              resolveDuplicateCandidateMatchWithAuthorization(
+                { ...resolutionPayload, expectedRevision: 1 },
+                yield* authorization({ ...fixture.denied, legalEntityId: fixture.legalEntityId }),
+                yield* options,
+              ),
+            ),
+          ),
           'PartyCommandForbiddenProblem',
         ),
       ).toBe(true);
@@ -524,43 +530,59 @@ it.layer(
       expect(foreignCreated.partyRef).not.toEqual(seed.partyRef);
       expect(
         Predicate.isTagged(
-          yield* executePartyMatchDecisionWithAuthorization(
-            { decisionRef: created.decisionRef },
-            yield* authorization(foreignActor),
-            yield* nextId,
-            { baseUrl, compositionRevision: composition.composition.revision },
-          ).pipe(runHttp, Effect.flip),
+          yield* Effect.flip(
+            runHttp(
+              executePartyMatchDecisionWithAuthorization(
+                { decisionRef: created.decisionRef },
+                yield* authorization(foreignActor),
+                yield* nextId,
+                { baseUrl, compositionRevision: composition.composition.revision },
+              ),
+            ),
+          ),
           'PartyMatchDecisionNotFoundProblem',
         ),
       ).toBe(true);
       expect(
         Predicate.isTagged(
-          yield* executeDuplicateCandidateDetailWithAuthorization(
-            { caseRef: opened.caseRef },
-            yield* authorization(foreignActor),
-            yield* nextId,
-            { baseUrl, compositionRevision: composition.composition.revision },
-          ).pipe(runHttp, Effect.flip),
+          yield* Effect.flip(
+            runHttp(
+              executeDuplicateCandidateDetailWithAuthorization(
+                { caseRef: opened.caseRef },
+                yield* authorization(foreignActor),
+                yield* nextId,
+                { baseUrl, compositionRevision: composition.composition.revision },
+              ),
+            ),
+          ),
           'DuplicateCandidateDetailNotFoundProblem',
         ),
       ).toBe(true);
       expect(
         Predicate.isTagged(
-          yield* matchPartyWithAuthorization(
-            { candidate: weak, priorCaseRef: opened.caseRef },
-            yield* authorization(foreignActor),
-            yield* options,
-          ).pipe(runHttp, Effect.flip),
+          yield* Effect.flip(
+            runHttp(
+              matchPartyWithAuthorization(
+                { candidate: weak, priorCaseRef: opened.caseRef },
+                yield* authorization(foreignActor),
+                yield* options,
+              ),
+            ),
+          ),
           'PartyCommandUnprocessableProblem',
         ),
       ).toBe(true);
       expect(
         Predicate.isTagged(
-          yield* resolveDuplicateCandidateMatchWithAuthorization(
-            { ...resolutionPayload, expectedRevision: 1, selectedPartyRef: foreignCreated.partyRef },
-            yield* authorization(),
-            yield* options,
-          ).pipe(runHttp, Effect.flip),
+          yield* Effect.flip(
+            runHttp(
+              resolveDuplicateCandidateMatchWithAuthorization(
+                { ...resolutionPayload, expectedRevision: 1, selectedPartyRef: foreignCreated.partyRef },
+                yield* authorization(),
+                yield* options,
+              ),
+            ),
+          ),
           'PartyCommandConflictProblem',
         ),
       ).toBe(true);

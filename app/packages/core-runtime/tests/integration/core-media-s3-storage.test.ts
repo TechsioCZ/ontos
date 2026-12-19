@@ -494,7 +494,7 @@ for (const provider of s3Providers) {
                 });
                 proxy.setRules([{ fault: { after: MIB, kind: 'truncate-body' }, method: 'GET' }]);
                 const opened = yield* storage.get(key);
-                const failure = yield* opened.body.pipe(Stream.runDrain, Effect.flip);
+                const failure = yield* Effect.flip(Stream.runDrain(opened.body));
                 expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
                 // Read-back verification must report this as unverifiable, not as a mismatch of the stored object.
                 proxy.setRules([{ fault: { after: MIB, kind: 'truncate-body' }, method: 'GET' }]);

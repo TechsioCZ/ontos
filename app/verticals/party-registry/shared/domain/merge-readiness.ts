@@ -37,7 +37,7 @@ export const MergeReadinessResultSchema = Schema.Struct({
   analysis: Schema.Struct({
     collisionCodes: Schema.Array(MergeReadinessBlockerCodeSchema),
     referencePlanStatus: Schema.Literals(['BLOCKED', 'PLANNED']),
-    selectedSurvivorPartyRef: PartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    selectedSurvivorPartyRef: Schema.toEncoded(Schema.OptionFromNullOr(PartyRefSchema)),
     selectionStatus: Schema.Literals(['BLOCKED', 'SELECTED']),
   }),
   blockers: Schema.Array(MergeReadinessBlockerSchema).check(Schema.isMinLength(1)),

@@ -1,4 +1,3 @@
-import workspacePackage from '../../package.json' with { type: 'json' };
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -101,7 +100,7 @@ const fixture = () =>
       yield* stringify({
         dependencies: {
           'drizzle-orm': '1.0.0-rc.4',
-          effect: workspacePackage.devDependencies.effect,
+          effect: '4.0.0-beta.107',
           jose: '6.2.5',
         },
         name: 'knip-consumer-controls',
@@ -153,7 +152,7 @@ const fixture = () =>
       root,
       'verticals/remote/package.json',
       yield* stringify({
-        dependencies: { 'drizzle-orm': '1.0.0-rc.4', effect: workspacePackage.devDependencies.effect },
+        dependencies: { 'drizzle-orm': '1.0.0-rc.4', effect: '4.0.0-beta.107' },
         exports: {
           './outbox/commerce-remote-published-v1': './shared/outbox/commerce-remote-published-v1.ts',
         },
@@ -1949,13 +1948,9 @@ it.live(
     const root = yield* fixture();
     const child = 'verticals/compiler';
     const consumerPath = path.join(root, auditConsumersFile);
-    const build = 'ultramodern-create ultramodern typecheck --build tsconfig.json';
+    const prepare = 'ultramodern-create ultramodern compiler-prepare';
     const typecheck = 'ultramodern-create ultramodern typecheck --project tsconfig.json';
-    const compilerDependencies = {
-      '@effect/tsgo': workspacePackage.devDependencies['@effect/tsgo'],
-      tsrs: workspacePackage.devDependencies.tsrs,
-      yaml: '2.9.1',
-    };
+    const compilerDependencies = { '@effect/tsgo': '0.67.0', tsrs: '0.21.0-ts7.1.0-beta', yaml: '2.9.1' };
     const manifests = (rootCommand: string, childCommand: string, withProvider = true) =>
       Effect.gen(function* writeCompilerManifests() {
         const devDependencies = withProvider
@@ -1968,7 +1963,7 @@ it.live(
             devDependencies,
             name: 'compiler-consumer-controls',
             private: true,
-            scripts: { typecheck: rootCommand },
+            scripts: { prepare: rootCommand },
             type: 'module',
             workspaces: ['verticals/*'],
           }),
@@ -2001,7 +1996,7 @@ it.live(
         const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(run.stdout);
         return { model, report };
       });
-    yield* manifests(build, typecheck);
+    yield* manifests(prepare, typecheck);
     const consumed = yield* analyze();
     expect(consumed.model.evidence.filter((fact) => fact.target === 'tsrs')).toEqual([
       expect.objectContaining({ kind: 'dependency', source: packageFile, workspace: '.' }),
@@ -2014,10 +2009,10 @@ it.live(
     for (const { childCommand, rootCommand, withProvider } of [
       {
         childCommand: 'ultramodern-create ultramodern skills install',
-        rootCommand: `echo '${build}'`,
+        rootCommand: `echo '${prepare}'`,
         withProvider: true,
       },
-      { childCommand: typecheck, rootCommand: build, withProvider: false },
+      { childCommand: typecheck, rootCommand: prepare, withProvider: false },
     ]) {
       yield* manifests(rootCommand, childCommand, withProvider);
       const unused = yield* analyze();

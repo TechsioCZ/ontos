@@ -110,13 +110,13 @@ export const FailureDetailSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   detail: Schema.optionalKey(Schema.String),
   /** Where the public gate found what it refused: the document and the item, never the refused value. */
-  findings: Schema.JsonObject.pipe(Schema.Array, Schema.optionalKey),
+  findings: Schema.optionalKey(Schema.Array(Schema.JsonObject)),
   /**
    * Every entry of the report, those its lists cut included, was recorded item by item. `problem-groups` lists them
    * while the rows are kept: the newest, the last compared and the published attempt.
    */
   itemsListed: Schema.optionalKey(Schema.Boolean),
-  leaks: Schema.Struct({ count: Count, kind: Schema.String }).pipe(Schema.Array, Schema.optionalKey),
+  leaks: Schema.optionalKey(Schema.Array(Schema.Struct({ count: Count, kind: Schema.String }))),
   report: Schema.optionalKey(BuildReportSchema),
   reportTruncated: Schema.optionalKey(Count),
 });
@@ -187,7 +187,7 @@ const BackgroundHoldSchema = Schema.Literals([
 export const StatusSummaryResponseContract = Schema.Struct({
   history: HistorySchema,
   /** Present when something holds the work; absent says that none of the listed causes was seen, not that all is well. */
-  holds: BackgroundHoldSchema.pipe(Schema.Array, Schema.optionalKey),
+  holds: Schema.optionalKey(Schema.Array(BackgroundHoldSchema)),
   invalidationSequence: Count,
   itemProblems: CoverageSchema,
   /** The newest issuance, also after a withdrawal removed the published revision. */

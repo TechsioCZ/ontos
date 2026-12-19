@@ -542,19 +542,16 @@ const forwardSetCookieHeaders = (headers: readonly string[]) =>
       );
 
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(
-    HttpServerResponse.setHeader('www-authenticate', 'Bearer realm="ontos-gateway", error="invalid_token"'),
-    Effect.succeed,
+  Effect.succeed(
+    HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer realm="ontos-gateway", error="invalid_token"'),
   ),
 );
 const apiKeyChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'ApiKey realm="ontos-gateway"'), Effect.succeed),
+  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'ApiKey realm="ontos-gateway"')),
 );
 export const noStoreResponse = (response: Parameters<typeof HttpServerResponse.setHeader>[0]) =>
   HttpServerResponse.setHeader(response, 'cache-control', 'no-store');
-const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(noStoreResponse, Effect.succeed),
-);
+const noStore = HttpEffect.appendPreResponseHandler((_request, response) => Effect.succeed(noStoreResponse(response)));
 
 const failGatewayProblem = <Failure extends GatewayContextProblem>(gatewayProblem: Failure) =>
   (Predicate.isTagged(gatewayProblem, 'GatewayAuthenticationRequiredProblem') ? bearerChallenge : Effect.void).pipe(
@@ -1744,12 +1741,12 @@ const safeIdentity = <Value, Error, Requirements>(
 const keyIssuanceResponse = <Value extends object, Requirements>(
   effect: Effect.Effect<Value, IdentityLifecycleError, Requirements>,
 ) =>
-  effect.pipe(
-    Effect.tap(() => noStore),
-    Effect.matchEffect({
+  Effect.matchEffect(
+    Effect.tap(effect, () => noStore),
+    {
       onFailure: (error) => pipe(error, identityProblem, failIdentityProblem),
       onSuccess: (response) => decodeResponse(ApiKeyIssueResponseSchema, response, shellInternalProblem),
-    }),
+    },
   );
 
 const identityGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'identity', (handlers) => {
@@ -3635,7 +3632,7 @@ const mediaUploadProblem = (error: IdentityRuntimeError | MediaFailure): MediaUp
 
 /** Every answer of the upload edge, the failures too, is private, never cached and never sniffed. */
 const privateUploadResponse = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(HttpServerResponse.setHeaders(uploadResponseHeaders), Effect.succeed),
+  Effect.succeed(HttpServerResponse.setHeaders(response, uploadResponseHeaders)),
 );
 
 /**

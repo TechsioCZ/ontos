@@ -385,6 +385,6 @@ export const runGatewayReconciliationLoop = (sweep: Effect.Effect<GatewayReconci
 /** The driver fiber, started and interrupted with the Payment Outbox Worker entry's layer scope. */
 export const GatewayReconciliationDriverLive = Layer.effectDiscard(
   makeGatewayReconciliationSweep(ultramodernApiMarker).pipe(
-    Effect.flatMap(({ sweep }) => sweep.pipe(runGatewayReconciliationLoop, Effect.forkScoped)),
+    Effect.flatMap(({ sweep }) => Effect.forkScoped(runGatewayReconciliationLoop(sweep))),
   ),
 );

@@ -173,11 +173,11 @@ export const aresRegisteredAddressMatches = (
     line.length > 0 &&
     countryCode !== null &&
     normalizeText(current.addressLine1) === normalizeText(line) &&
-    normalizeText(current.addressLine2) === address.municipalityPart.pipe(Option.getOrNull, normalizeText) &&
-    normalizeText(current.city) === address.municipality.pipe(Option.getOrNull, normalizeText) &&
+    normalizeText(current.addressLine2) === normalizeText(Option.getOrNull(address.municipalityPart)) &&
+    normalizeText(current.city) === normalizeText(Option.getOrNull(address.municipality)) &&
     normalizeText(current.countryCode) === normalizeText(countryCode) &&
     normalizeText(current.postalCode).replaceAll(' ', '') ===
-      address.postalCode.pipe(Option.getOrNull, normalizeText).replaceAll(' ', '') &&
+      normalizeText(Option.getOrNull(address.postalCode)).replaceAll(' ', '') &&
     normalizeText(current.region) === ''
   );
 };

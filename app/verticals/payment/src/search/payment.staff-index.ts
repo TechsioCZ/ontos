@@ -205,16 +205,19 @@ const staffIndexCodes = (
  */
 const paymentStaffIndexUpsert = (entry: PaymentStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.all(
-    [
-      staffIndexCodes('payment-id', fields.paymentId, entry.resourceId, version),
-      staffIndexCodes('purchase-correlation', fields.purchaseCorrelation, entry.resourceId, version),
-      staffIndexCodes('intent-key', fields.intentKey, entry.resourceId, version),
-    ],
-    { concurrency: 1 },
-  ).pipe(
-    Effect.map((kinds) => kinds.flat()),
-    Effect.map((codes): StaffIndexUpsert => {
+  return Effect.map(
+    Effect.map(
+      Effect.all(
+        [
+          staffIndexCodes('payment-id', fields.paymentId, entry.resourceId, version),
+          staffIndexCodes('purchase-correlation', fields.purchaseCorrelation, entry.resourceId, version),
+          staffIndexCodes('intent-key', fields.intentKey, entry.resourceId, version),
+        ],
+        { concurrency: 1 },
+      ),
+      (kinds) => kinds.flat(),
+    ),
+    (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           legalEntityId: entry.legalEntityId,
@@ -244,7 +247,7 @@ const paymentStaffIndexUpsert = (entry: PaymentStaffIndexEntry) => {
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    }),
+    },
   );
 };
 

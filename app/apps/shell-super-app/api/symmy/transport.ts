@@ -292,10 +292,10 @@ const authenticationRequired = GatewayAuthenticationRequiredProblemSchema.make({
 });
 
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
+  Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
 );
 const apiKeyChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'ApiKey realm="ontos-gateway"'), Effect.succeed),
+  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'ApiKey realm="ontos-gateway"')),
 );
 const requireAuthentication = apiKeyChallenge.pipe(Effect.andThen(Effect.fail(authenticationRequired)));
 
@@ -345,7 +345,7 @@ const queryRepeatsCredential = Effect.fn('SymmyIngress.queryRepeatsCredential')(
   read: FixtureRead,
   raw: string,
 ) {
-  const encoded = yield* Schema.encodeEffect(SymmyInternalReadQuerySchema.pipe(Schema.toType, Schema.fromJsonString))(
+  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.toType(SymmyInternalReadQuerySchema)))(
     read.query ?? {},
   ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
   return encoded.includes(raw) || (read.query?.q ?? '').includes(raw);

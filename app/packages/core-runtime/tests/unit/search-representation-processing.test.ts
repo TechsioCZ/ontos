@@ -335,7 +335,7 @@ it.effect('after an outage only a distinct generation can become ready through a
     const release = yield* Deferred.make<Uint8Array>();
     const reader = readerFor(
       next,
-      readStarted.pipe(Deferred.succeed(true), Effect.andThen(Deferred.await(release)), Stream.fromEffect),
+      Stream.fromEffect(Deferred.succeed(readStarted, true).pipe(Effect.andThen(Deferred.await(release)))),
     );
     const fiber = yield* Effect.forkChild(processRepresentation({ ...input, identity: next, reader }));
     yield* Deferred.await(readStarted);
@@ -389,7 +389,7 @@ it.effect('settles an unanswered byte stream at the extraction deadline', () =>
     const started = yield* Deferred.make<boolean>();
     const reader = readerFor(
       identity,
-      started.pipe(Deferred.succeed(true), Effect.andThen(Effect.never), Stream.fromEffect),
+      Stream.fromEffect(Deferred.succeed(started, true).pipe(Effect.andThen(Effect.never))),
     );
     const fiber = yield* Effect.forkChild(processRepresentation(inputFor(identity, store, reader)));
     yield* Deferred.await(started);
@@ -409,7 +409,7 @@ it.effect('does not extend the owner response deadline when wall time moves back
     const observing = yield* Deferred.make<boolean>();
     const reader = readerFor(
       identity,
-      reading.pipe(Deferred.succeed(true), Effect.andThen(Deferred.await(bytesReady)), Stream.fromEffect),
+      Stream.fromEffect(Deferred.succeed(reading, true).pipe(Effect.andThen(Deferred.await(bytesReady)))),
     );
     let decisions = 0;
     const fiber = yield* Effect.forkChild(
@@ -545,7 +545,7 @@ it.effect('reserves only the remaining elapsed budget for the final owner respon
       const response = yield* Deferred.make<RepresentationUseObservation>();
       const reader = readerFor(
         identity,
-        reading.pipe(Deferred.succeed(true), Effect.andThen(Deferred.await(bytesReady)), Stream.fromEffect),
+        Stream.fromEffect(Deferred.succeed(reading, true).pipe(Effect.andThen(Deferred.await(bytesReady)))),
       );
       let decisions = 0;
       const fiber = yield* Effect.forkChild(

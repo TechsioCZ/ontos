@@ -73,12 +73,16 @@ it.effect('rejects remote, mismatched and non-isolated fixture URLs before datab
           connections(safe, `postgres://runtime:unit@localhost:5432/ontos_test_party_gateway_unit?${query}`),
         ]),
       ]) {
-        const error = yield* makeNativeReadTestContext({
-          connections: pair,
-          contextPermissions: [],
-          moduleId: 'privacy.core',
-          ownerFixtureRetention: 'retain-complete-context',
-        }).pipe(Effect.provideContext(context), Effect.scoped, Effect.flip);
+        const error = yield* Effect.flip(
+          Effect.scoped(
+            makeNativeReadTestContext({
+              connections: pair,
+              contextPermissions: [],
+              moduleId: 'privacy.core',
+              ownerFixtureRetention: 'retain-complete-context',
+            }).pipe(Effect.provideContext(context)),
+          ),
+        );
         expect(error).toMatchObject({
           code: 'native_read_test_failed',
           reason: 'Native Read fixture overrides require one isolated localhost database',
@@ -141,15 +145,19 @@ it.effect('reparses administrative identity instead of trusting supplied connect
   Effect.scoped(
     Effect.gen(function* rejectsAdministrativeRuntimeIdentity() {
       const context = yield* Layer.build(NodeCrypto.layer);
-      const error = yield* makeNativeReadTestContext({
-        connections: connections(
-          'postgres://same:unit@localhost:5432/ontos_test_party_gateway_unit',
-          'postgres://same:other@localhost:5432/ontos_test_party_gateway_unit',
+      const error = yield* Effect.flip(
+        Effect.scoped(
+          makeNativeReadTestContext({
+            connections: connections(
+              'postgres://same:unit@localhost:5432/ontos_test_party_gateway_unit',
+              'postgres://same:other@localhost:5432/ontos_test_party_gateway_unit',
+            ),
+            contextPermissions: [],
+            moduleId: 'privacy.core',
+            ownerFixtureRetention: 'retain-complete-context',
+          }).pipe(Effect.provideContext(context)),
         ),
-        contextPermissions: [],
-        moduleId: 'privacy.core',
-        ownerFixtureRetention: 'retain-complete-context',
-      }).pipe(Effect.provideContext(context), Effect.scoped, Effect.flip);
+      );
       expect(error).toMatchObject({
         code: 'native_read_test_failed',
         reason: 'Native Read isolated database configuration failed',
@@ -163,9 +171,8 @@ it.effect(
   () =>
     Effect.scoped(
       Effect.gen(function* rejectInvalidVerifiedNativeAdmission() {
-        const context = yield* NodeCrypto.layer.pipe(
-          Layer.merge(staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context'])),
-          Layer.build,
+        const context = yield* Layer.build(
+          Layer.merge(NodeCrypto.layer, staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context'])),
         );
         const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
           authBindingId: '10000000-0000-4000-8000-000000000001',

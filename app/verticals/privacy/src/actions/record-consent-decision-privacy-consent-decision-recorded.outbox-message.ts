@@ -17,9 +17,8 @@ const decodeEnvelope = Schema.decodeUnknownResult(Schema.Struct({ payloadJson: S
 export const createRecordConsentDecisionPrivacyConsentDecisionRecordedOutboxMessage = (
   payload: OutboxPayload,
 ): OutboxMessage => ({
-  payloadJson: encodePayload(payload).pipe(
-    Result.flatMap((payloadJson) => decodeEnvelope({ payloadJson })),
-    Result.getOrThrow,
+  payloadJson: Result.getOrThrow(
+    Result.flatMap(encodePayload(payload), (payloadJson) => decodeEnvelope({ payloadJson })),
   ).payloadJson,
   producerModuleKey: outboxProducerModuleKey,
   topic: outboxTopic,

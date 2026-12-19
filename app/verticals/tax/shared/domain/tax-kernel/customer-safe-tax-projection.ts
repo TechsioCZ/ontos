@@ -28,7 +28,7 @@ const CustomerSafeTaxComponentSchema = Schema.Struct({
  * (#940 F18-F24). No rule revision, source/provider, currentness, commitment or evidence identities (#940 F25-F30).
  */
 export const CustomerSafeTaxAmountSchema = Schema.TaggedStruct('TAX_AMOUNT', {
-  components: CustomerSafeTaxComponentSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
+  components: Schema.optionalKey(Schema.NonEmptyArray(CustomerSafeTaxComponentSchema)),
   contractVersion: Schema.Literal(CUSTOMER_SAFE_TAX_PROJECTION_VERSION),
   purchaseTaxTotal: TaxMonetaryAmountSchema,
 });

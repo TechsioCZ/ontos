@@ -32,7 +32,7 @@ const publicTarget = Schema.Union([
     contentId: Schema.toEncoded(identifier.pipe(Schema.brand('ContentId'))),
     contentScope: Schema.Literals(['TENANT', 'CHANNEL', 'STOREFRONT']),
     kind: Schema.Literal('CONTENT'),
-    productId: identifier.pipe(Schema.brand('ProductId'), Schema.toEncoded, Schema.optionalKey),
+    productId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('ProductId')))),
     useKey: Schema.toEncoded(Schema.NonEmptyString.check(Schema.isMaxLength(120)).pipe(Schema.brand('ContentUseKey'))),
   }),
 ]);

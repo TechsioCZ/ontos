@@ -122,11 +122,10 @@ const activeBan = (record: CommercePortalAuthSessionRecord, now: number): boolea
 const absoluteExpiry = (record: Pick<CommercePortalAuthSessionRecord, 'createdAt'>): number => {
   const createdAt = DateTime.make(record.createdAt);
   return Option.isSome(createdAt)
-    ? createdAt.value.pipe(
-        DateTime.add({
+    ? DateTime.toEpochMillis(
+        DateTime.add(createdAt.value, {
           seconds: COMMERCE_PORTAL_AUTH_SESSION_ABSOLUTE_LIFETIME_SECONDS,
         }),
-        DateTime.toEpochMillis,
       )
     : Number.NaN;
 };
@@ -158,11 +157,10 @@ const safeExpiry = (record: CommercePortalAuthSessionRecord, now: Date): Date =>
         absoluteExpiry(record),
         Math.max(
           epochMillis(record.expiresAt),
-          DateTime.makeUnsafe(now).pipe(
-            DateTime.add({
+          DateTime.toEpochMillis(
+            DateTime.add(DateTime.makeUnsafe(now), {
               seconds: COMMERCE_PORTAL_AUTH_SESSION_INACTIVITY_LIFETIME_SECONDS,
             }),
-            DateTime.toEpochMillis,
           ),
         ),
       ),

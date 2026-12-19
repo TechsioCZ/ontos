@@ -32,7 +32,7 @@ export const CreateApprovalHierarchyActionForbiddenProblemSchema = makeProblemDe
       'BUYER_PERMISSION_DENIED',
       'PERMISSION_DENIED',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const CreateApprovalHierarchyActionNotFoundProblemSchema = makeProblemDetailsSchema(

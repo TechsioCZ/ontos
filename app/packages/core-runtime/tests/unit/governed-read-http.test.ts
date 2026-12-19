@@ -549,11 +549,15 @@ it.effect('records what became of every Read under its correlation, without any 
       );
     }
     const records = yield* Schema.decodeUnknownEffect(
-      Schema.Struct({
-        annotations: Schema.Record(Schema.String, Schema.Unknown),
-        level: Schema.String,
-        message: Schema.Unknown,
-      }).pipe(Schema.fromJsonString, Schema.Array),
+      Schema.Array(
+        Schema.fromJsonString(
+          Schema.Struct({
+            annotations: Schema.Record(Schema.String, Schema.Unknown),
+            level: Schema.String,
+            message: Schema.Unknown,
+          }),
+        ),
+      ),
     )(logEntries);
     const { readKey } = registration.descriptor;
     expect(records).toEqual([
@@ -616,11 +620,15 @@ it.effect(
       expect(answers).toEqual([problems.authentication(), problems.unavailable()]);
       expect(runtimeCalls).toBe(0);
       const records = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({
-          annotations: Schema.Record(Schema.String, Schema.Unknown),
-          level: Schema.String,
-          message: Schema.Unknown,
-        }).pipe(Schema.fromJsonString, Schema.Array),
+        Schema.Array(
+          Schema.fromJsonString(
+            Schema.Struct({
+              annotations: Schema.Record(Schema.String, Schema.Unknown),
+              level: Schema.String,
+              message: Schema.Unknown,
+            }),
+          ),
+        ),
       )(logEntries);
       const { owningModuleKey, readKey } = registration.descriptor;
       const annotations = { correlationId: 'correlation-refused', traceId: 'trace-refused' };

@@ -101,9 +101,9 @@ export const coreIdentityTransportConfigured: Effect.Effect<boolean> = optionalC
   ),
 );
 
-export const CommerceCoreIdentityClientConfigLive = ConfigProvider.fromEnv({ preserveEmptyStrings: true }).pipe(
-  parseFromProvider,
-  Layer.effect(CommerceCoreIdentityClientConfig),
+export const CommerceCoreIdentityClientConfigLive = Layer.effect(
+  CommerceCoreIdentityClientConfig,
+  parseFromProvider(ConfigProvider.fromEnv({ preserveEmptyStrings: true })),
 );
 
 /**

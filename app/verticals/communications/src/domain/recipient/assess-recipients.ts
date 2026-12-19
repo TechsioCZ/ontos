@@ -101,29 +101,26 @@ export const checkBoundRecipient = (
   input: RecipientEvaluationInput,
   bound: BoundRecipient,
 ): Effect.Effect<RecipientAssessmentCase, never, RecipientCurrentGate> =>
-  RecipientCurrentGate.pipe(
-    Effect.service,
-    Effect.flatMap((gate) =>
-      Effect.suspend(() => gate.check(queryOf(input, bound))).pipe(
-        Effect.map((verdict) =>
-          RecipientGateVerdict.$match(verdict, {
-            Unusable: ({ reason }) => RecipientAssessment.RecipientNotAllowed({ reason, subject: bound.subject }),
-            Usable: ({ endpoint }) => assessEndpoint(endpoint, bound),
-          }),
-        ),
-        Effect.catchTag('RecipientAuthorityUnavailable', ({ authority }) =>
-          Effect.succeed(RecipientAssessment.SourceUnavailable({ authority, subject: bound.subject })),
-        ),
-        Effect.timeoutOption(gate.checkTimeout),
-        Effect.map(Option.getOrElse(() => sourceUnavailable(bound))),
-        // Anything left is a defect of the owner adapter: it is logged by its safe kind only, kept out of this recipient's result and
-        // turned into the same fail-closed outcome as an unavailable owner.
-        Effect.tapCause((cause) =>
-          Effect.logError('Recipient gate check failed unexpectedly; failing closed', safeCauseSummaryOf(cause)),
-        ),
-        Effect.exit,
-        Effect.map(Exit.match({ onFailure: () => sourceUnavailable(bound), onSuccess: identity })),
+  Effect.flatMap(Effect.service(RecipientCurrentGate), (gate) =>
+    Effect.suspend(() => gate.check(queryOf(input, bound))).pipe(
+      Effect.map((verdict) =>
+        RecipientGateVerdict.$match(verdict, {
+          Unusable: ({ reason }) => RecipientAssessment.RecipientNotAllowed({ reason, subject: bound.subject }),
+          Usable: ({ endpoint }) => assessEndpoint(endpoint, bound),
+        }),
       ),
+      Effect.catchTag('RecipientAuthorityUnavailable', ({ authority }) =>
+        Effect.succeed(RecipientAssessment.SourceUnavailable({ authority, subject: bound.subject })),
+      ),
+      Effect.timeoutOption(gate.checkTimeout),
+      Effect.map(Option.getOrElse(() => sourceUnavailable(bound))),
+      // Anything left is a defect of the owner adapter: it is logged by its safe kind only, kept out of this recipient's result and
+      // turned into the same fail-closed outcome as an unavailable owner.
+      Effect.tapCause((cause) =>
+        Effect.logError('Recipient gate check failed unexpectedly; failing closed', safeCauseSummaryOf(cause)),
+      ),
+      Effect.exit,
+      Effect.map(Exit.match({ onFailure: () => sourceUnavailable(bound), onSuccess: identity })),
     ),
   );
 

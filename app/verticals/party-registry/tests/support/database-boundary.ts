@@ -17,9 +17,7 @@ import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests
 
 /** A native client whose pool outlives every cleanup finalizer registered after it in the same scope. */
 const acquireBoundaryPgClient = (connectionString: string, maxConnections?: number) =>
-  PgClient.layer({ maxConnections, url: Redacted.make(connectionString) }).pipe(
-    Layer.build,
-    acquireOutlivingCleanup,
+  acquireOutlivingCleanup(Layer.build(PgClient.layer({ maxConnections, url: Redacted.make(connectionString) }))).pipe(
     Effect.map(Context.get(PgClient.PgClient)),
   );
 

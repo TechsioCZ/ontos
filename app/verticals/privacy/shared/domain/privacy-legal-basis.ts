@@ -51,7 +51,7 @@ export const PrivacyLegalBasisAssignmentSchema = Schema.Struct({
   basisVersion: Ref,
   decision: PrivacyLegalBasisDecisionSchema,
   effectiveFrom: PrivacyIsoTimestampSchema,
-  effectiveTo: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
   provenance: PrivacyLegalBasisProvenanceSchema,
   scope: PrivacyLegalBasisScopeSchema,
 });
@@ -65,7 +65,7 @@ export const PrivacyLegalBasisAssignmentInputSchema = Schema.Struct({
   basisVersion: Ref,
   decision: PrivacyLegalBasisDecisionSchema,
   effectiveFrom: PrivacyIsoTimestampSchema,
-  effectiveTo: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
   provenance: PrivacyLegalBasisProvenanceSchema,
   scope: PrivacyLegalBasisScopeSchema,
 });

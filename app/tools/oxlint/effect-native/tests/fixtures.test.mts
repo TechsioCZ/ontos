@@ -15,7 +15,7 @@ import {
 } from './rule-tester.mts';
 
 /**
- * Each rule owns `fixtures/<rule>/{valid,invalid}/**`. Each file is checked at its
+ * Each rule owns `fixtures/<rule>/{valid,invalid}/**`. Every file becomes one RuleTester case at its
  * real absolute path, linted with the options its `.oxlintrc.json` selects for that path.
  * An invalid file states its exact diagnostic count in a leading `// expect-count: N` comment, or,
  * where a leading comment would change the input (shebangs, BOMs, suppression headers), in
@@ -87,34 +87,11 @@ for (const rule of rules) {
     name: path.relative(fixtureDirectory, filename),
     ...withOptions(fixtureOptions(rule, filename)),
   });
-  // Oxlint 1.97 RuleTester reads missing TSModuleDeclaration.attributes while locating
-  // diagnostics. Use the native CLI for these declarations until its range lookup is fixed.
-  const namespaceFiles = new Set(
-    invalid.filter((filename) =>
-      /^[ \t]*(?:export\s+)?(?:declare\s+)?(?:namespace|module|global)\s+/mu.test(readFileSync(filename, 'utf-8')),
-    ),
-  );
-  for (const filename of namespaceFiles) {
-    const relative = path.relative(fixtureDirectory, filename);
-    it(`effect-native/${rule} fixtures > invalid > ${relative}`, () => {
-      const run = runOxlint(fixtureConfigPath(rule), [relative], fixtureDirectory);
-      expect(run.numberOfFiles).toBe(1);
-      expect(run.exitCode).toBe(1);
-      expect(run.diagnostics).toHaveLength(expectedCount(filename));
-      for (const diagnostic of run.diagnostics) {
-        expect(diagnostic.code).toBe(`effect-native(${rule})`);
-        expect(diagnostic.severity).toBe('error');
-        expect(path.resolve(fixtureDirectory, diagnostic.filename)).toBe(filename);
-      }
-    });
-  }
   testEffectNativeRule(
     rule,
     {
       invalid: [
-        ...invalid
-          .filter((filename) => !namespaceFiles.has(filename))
-          .map((filename) => ({ ...fixtureCase(filename), errors: expectedCount(filename) })),
+        ...invalid.map((filename) => ({ ...fixtureCase(filename), errors: expectedCount(filename) })),
         ...suppressed.map((filename) => ({
           ...fixtureCase(filename),
           errors: [{ messageId: 'ungovernedSuppression' }],

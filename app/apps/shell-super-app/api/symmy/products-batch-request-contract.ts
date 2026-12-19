@@ -45,7 +45,7 @@ const AttributeValueSchema = Schema.Union([
 ]);
 const AttributeSchema = Schema.Struct({
   attributeDefinitionId: AttributeDefinitionRefSchema.fields.resourceId,
-  values: AttributeValueSchema.pipe(Schema.Array, Schema.optionalKey),
+  values: Schema.optionalKey(Schema.Array(AttributeValueSchema)),
 });
 
 /** `brandId` exists only for kind `brand`. */
@@ -93,34 +93,34 @@ const PriceSchema = Schema.Struct({
 });
 
 const VariantSchema = Schema.Struct({
-  attributes: AttributeSchema.pipe(Schema.Array, Schema.optionalKey),
+  attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
   /** Exact Variant trade-item GTIN. Catalog requires an active Product and Variant and a company-scoped route. */
   gtin: Schema.optionalKey(GtinSchema),
   identifier: Schema.optionalKey(
     Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: text(300) }),
   ),
   lifecycle: Schema.optionalKey(Schema.Literals(['WORK_IN_PROGRESS', 'ACTIVE', 'RETIRED'])),
-  localized: LocalizedSchema.pipe(Schema.Array, Schema.optionalKey),
-  prices: PriceSchema.pipe(Schema.Array, Schema.optionalKey),
+  localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
+  prices: Schema.optionalKey(Schema.Array(PriceSchema)),
   sku: Schema.optionalKey(text(300)),
 });
 
 const SymmyProductSchema = Schema.Struct({
-  attributes: AttributeSchema.pipe(Schema.Array, Schema.optionalKey),
+  attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
   brand: Schema.optionalKey(BrandSchema),
-  categoryIds: ProductCategoryRefSchema.fields.resourceId.pipe(Schema.Array, Schema.optionalKey),
+  categoryIds: Schema.optionalKey(Schema.Array(ProductCategoryRefSchema.fields.resourceId)),
   description: Schema.optionalKey(ProductDescriptionSchema),
   /** Unsupported: Catalog has no Product GTIN target. Put an exact trade-item GTIN on its Variant instead. */
   gtin: Schema.optionalKey(GtinSchema),
   identifier: Schema.optionalKey(Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: text(300) })),
   lifecycle: Schema.optionalKey(Schema.Literals(['DRAFT', 'ACTIVE', 'RETIRED'])),
-  localized: LocalizedSchema.pipe(Schema.Array, Schema.optionalKey),
+  localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
   manufacturer: Schema.optionalKey(ManufacturerSchema),
-  media: MediaSchema.pipe(Schema.Array, Schema.optionalKey),
+  media: Schema.optionalKey(Schema.Array(MediaSchema)),
   name: ProductNameSchema,
   productTypeId: Schema.optionalKey(ProductTypeRefSchema.fields.resourceId),
-  relationships: RelationshipSchema.pipe(Schema.Array, Schema.optionalKey),
-  sizeIds: text(300).pipe(Schema.Array, Schema.optionalKey),
+  relationships: Schema.optionalKey(Schema.Array(RelationshipSchema)),
+  sizeIds: Schema.optionalKey(Schema.Array(text(300))),
   sku: Schema.optionalKey(text(300)),
   /** The first variant is the initial variant, created together with the product. */
   variants: Schema.NonEmptyArray(VariantSchema),

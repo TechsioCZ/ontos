@@ -49,9 +49,9 @@
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/payment-term-catalog-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
-    "@effect/opentelemetry": "4.2.1",
-    "@effect/platform-node": "4.2.1",
-    "@effect/sql-pg": "4.2.1",
+    "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
+    "@effect/platform-node": "4.1.4",
+    "@effect/sql-pg": "4.1.4",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",
     "@modern-js/bff-effect": "catalog:ultramodern",
     "@modern-js/plugin-bff": "catalog:ultramodern",
@@ -59,7 +59,7 @@
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
     "@noble/hashes": "2.2.0",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
-    "effect": "4.2.1"
+    "effect": "4.1.4"
   },
   "devDependencies": {
     "@modern-js/app-tools": "catalog:ultramodern",
@@ -72,7 +72,7 @@
     "effect-rstest": "1.0.0",
     "pg": "8.22.0",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
-    "typescript": "7.1.2",
+    "typescript": "7.0.2",
     "wrangler": "4.137.0"
   },
   "modernjs": {

@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/commerce-market-catalog",
     "version": "0.1.0",
-    "buildMarker": "88750b39ddb7670e",
-    "build": "88750b39ddb7670e"
+    "buildMarker": "fabda984825d2c66",
+    "build": "fabda984825d2c66"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/commerce-market-catalog",
       "version": "0.1.0",
-      "buildMarker": "88750b39ddb7670e",
-      "build": "88750b39ddb7670e",
+      "buildMarker": "fabda984825d2c66",
+      "build": "fabda984825d2c66",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/commerce-market-catalog",
       "version": "0.1.0",
-      "buildMarker": "88750b39ddb7670e",
-      "build": "88750b39ddb7670e",
+      "buildMarker": "fabda984825d2c66",
+      "build": "fabda984825d2c66",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "commerce-market-catalog",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "88750b39ddb7670e"
+        "buildId": "fabda984825d2c66"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.5",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "8.5.5"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {

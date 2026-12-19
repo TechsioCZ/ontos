@@ -8,7 +8,7 @@ const RoutineTimestampSchema = Schema.Union([Schema.Date, Schema.String]);
 
 const RetentionEvaluationRoutineRowSchema = Schema.Struct({
   blocker_refs: Schema.Array(Schema.String),
-  evaluated_at: RoutineTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  evaluated_at: Schema.toEncoded(Schema.OptionFromNullOr(RoutineTimestampSchema)),
   outcome: Schema.Literals([
     'EVALUATED',
     'INVALID_INPUT',
@@ -19,11 +19,11 @@ const RetentionEvaluationRoutineRowSchema = Schema.Struct({
     'STATE_AMBIGUOUS',
     'STATE_UNAVAILABLE',
   ]),
-  owner_outcome_ref: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  owner_outcome_ref: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   reason: Schema.String,
-  status: RetentionWorkStatusSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  work_record: Schema.Unknown.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  work_ref: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  status: Schema.toEncoded(Schema.OptionFromNullOr(RetentionWorkStatusSchema)),
+  work_record: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Unknown)),
+  work_ref: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
 });
 export type RetentionEvaluationRoutineRow = typeof RetentionEvaluationRoutineRowSchema.Type;
 

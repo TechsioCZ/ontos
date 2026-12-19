@@ -33,7 +33,7 @@ export const ProcessingActivityLifecycleEventSchema = Schema.Struct({
   actor: PrincipalRefSchema,
   decisionEvidenceRefs: Schema.Array(Text).check(Schema.isMaxLength(32)),
   effectiveAt: PrivacyIsoTimestampSchema,
-  from: ProcessingActivityLifecycleSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  from: Schema.toEncoded(Schema.OptionFromNullOr(ProcessingActivityLifecycleSchema)),
   reason: Text,
   recordedAt: PrivacyIsoTimestampSchema,
   to: ProcessingActivityLifecycleSchema,

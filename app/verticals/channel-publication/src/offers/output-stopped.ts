@@ -26,7 +26,7 @@ const StopCodeSchema = Schema.Literals([
 export class OutputStopped extends Schema.TaggedError<OutputStopped>()('OutputStopped', {
   cause: Schema.String,
   code: Schema.optionalKey(StopCodeSchema),
-  evidence: OwnerEvidenceSchema.pipe(Schema.Array, Schema.optionalKey),
+  evidence: Schema.optionalKey(Schema.Array(OwnerEvidenceSchema)),
   items: Schema.optionalKey(ItemRecordsSchema),
   reason: NotBuiltReasonSchema,
   report: Schema.optionalKey(BuildReportSchema),

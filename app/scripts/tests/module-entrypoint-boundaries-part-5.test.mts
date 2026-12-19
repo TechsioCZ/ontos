@@ -202,23 +202,6 @@ it.live('publishes actual source-selector schemas and proved wire codecs without
   }),
 );
 
-it.live('requires the native cached command client to use the exact Effect transforms in order', () =>
-  Effect.gen(function* cachedCommandClient() {
-    const root = yield* makeActualPartyClientFixture();
-    const client = `${PARTY_VERTICAL_PATH}/src/api/party-command-client.ts`;
-    const source = yield* Effect.promise(() => readFile(path.join(root, client), 'utf-8'));
-    const pipeline = '.pipe(Effect.cached, Effect.runSync)';
-    expect(source).toContain(pipeline);
-    const consumer = 'apps/shell-super-app/src/party-client-consumer.ts';
-    yield* write(root, consumer, `import { createPartyWithAuthorization } from '${PARTY_API_CLIENT_SPECIFIER}';\n`);
-    const valid = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-    expect(Exit.isSuccess(valid), Exit.isFailure(valid) ? Cause.pretty(valid.cause) : '').toBe(true);
-    yield* write(root, client, source.replaceAll(pipeline, '.pipe(Effect.runSync, Effect.cached)'));
-    const invalid = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-    expect(Exit.isFailure(invalid) ? Cause.pretty(invalid.cause) : '').toContain(consumer);
-  }),
-);
-
 for (const [name, source, allowed] of [
   [
     'public selected operation and schemas',

@@ -262,7 +262,7 @@ export const loadS3ObjectStorageConfig = (
       ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
       : ConfigProvider.fromUnknown(options.environment, { preserveEmptyStrings: true });
   return loadDotEnvProvider(options.envPath ?? APP_ENV_PATH, failureWithCause).pipe(
-    Effect.flatMap((fileProvider) => environmentProvider.pipe(ConfigProvider.orElse(fileProvider), parseWith)),
+    Effect.flatMap((fileProvider) => parseWith(ConfigProvider.orElse(environmentProvider, fileProvider))),
   );
 };
 
@@ -296,10 +296,14 @@ export const mediaDigestStepTimeoutLayer = (
   Layer.unwrap(
     loadDotEnvProvider(options.envPath ?? APP_ENV_PATH, failureWithCause).pipe(
       Effect.flatMap((fileProvider) =>
-        (options.environment === undefined
-          ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
-          : ConfigProvider.fromUnknown(options.environment, { preserveEmptyStrings: true })
-        ).pipe(ConfigProvider.orElse(fileProvider), parseDigestStepTimeout),
+        parseDigestStepTimeout(
+          ConfigProvider.orElse(
+            options.environment === undefined
+              ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
+              : ConfigProvider.fromUnknown(options.environment, { preserveEmptyStrings: true }),
+            fileProvider,
+          ),
+        ),
       ),
       Effect.map(
         Option.match({

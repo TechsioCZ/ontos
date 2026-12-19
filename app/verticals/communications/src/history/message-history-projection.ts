@@ -63,9 +63,12 @@ const reasonCodesOf = (intent: IntentHistoryRecord, { reasonCode }: Diagnosis): 
 const byRecordedAt = Order.mapInput(Order.Number, (entry: HistoryEntry) => entry.recordedAt.epochMilliseconds);
 
 const lastEventAtOf = (intent: IntentHistoryRecord): DateTime.Utc =>
-  EffectArray.last(EffectArray.sort(intent.history.entries, byRecordedAt)).pipe(
-    Option.map(({ recordedAt }) => recordedAt),
-    Option.getOrElse(() => intent.decidedAt),
+  Option.getOrElse(
+    Option.map(
+      EffectArray.last(EffectArray.sort(intent.history.entries, byRecordedAt)),
+      ({ recordedAt }) => recordedAt,
+    ),
+    () => intent.decidedAt,
   );
 
 export interface ProjectionOptions {

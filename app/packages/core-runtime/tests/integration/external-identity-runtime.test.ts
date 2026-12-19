@@ -722,7 +722,7 @@ const runGeneratedReservationThroughActionRuntime = Effect.scoped(
     );
     expect(
       Exit.isFailure(rollback) &&
-        rollback.cause.pipe(Cause.findErrorOption, Option.exists(Predicate.isTagged('ActionTransactionError'))),
+        Option.exists(Cause.findErrorOption(rollback.cause), Predicate.isTagged('ActionTransactionError')),
       Exit.isFailure(rollback) ? Cause.pretty(rollback.cause) : 'success',
     ).toBe(true);
     const [rollbackInvocation] = yield* database.executor

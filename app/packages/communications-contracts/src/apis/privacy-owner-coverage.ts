@@ -199,7 +199,7 @@ export const PrivacyOwnerCoverageResponseSchema = Schema.Struct({
   externalCopies: Schema.Array(
     Schema.Struct({
       accountRef: Schema.optionalKey(Schema.String),
-      disclosures: ExternalDisclosureSchema.pipe(Schema.Array, Schema.optionalKey),
+      disclosures: Schema.optionalKey(Schema.Array(ExternalDisclosureSchema)),
       environment: Schema.optionalKey(Schema.String),
       firstObservedAt: Schema.DateTimeUtcFromString,
       holderRef: Schema.String,

@@ -345,7 +345,7 @@ it.effect('a transaction admitted between the settlement of another and its call
           ),
           Effect.orDie,
         );
-      const second = yield* firstBodyEnded.pipe(Deferred.await, Effect.andThen(admitSecond), Effect.forkChild);
+      const second = yield* Effect.forkChild(Deferred.await(firstBodyEnded).pipe(Effect.andThen(admitSecond)));
       const firstSettled = yield* session.capabilities
         .transaction(() => Deferred.succeed(firstBodyEnded, null))
         .pipe(Effect.andThen(Deferred.isDone(secondAdmitted)), Effect.provideService(References.MaxOpsBeforeYield, 4));
@@ -622,14 +622,12 @@ it.effect('a body that fails interrupts the children it left running and answers
       // A failed body that waited for its child would never answer here.
       const exit = yield* Effect.exit(
         session.capabilities.transaction(() =>
-          started.pipe(
-            Deferred.succeed(null),
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() => Deferred.succeed(childInterrupted, null)),
-            Effect.forkChild,
-            Effect.andThen(Deferred.await(started)),
-            Effect.andThen(Effect.fail('body failed' as const)),
-          ),
+          Effect.forkChild(
+            Deferred.succeed(started, null).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(childInterrupted, null)),
+            ),
+          ).pipe(Effect.andThen(Deferred.await(started)), Effect.andThen(Effect.fail('body failed' as const))),
         ),
       );
       expect(Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()).toStrictEqual(

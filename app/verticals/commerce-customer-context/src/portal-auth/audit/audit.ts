@@ -42,7 +42,7 @@ export const unauditedCommercePortalAuthRecorder: CommercePortalAuthAuditRecorde
  * audit trail becoming a readable list of the portal's customers.
  */
 export const commercePortalAuthSubjectDigest = (email: string, secret: Redacted.Redacted): string =>
-  Base64Url.encode(hmac(sha256, secret.pipe(Redacted.value, utf8ToBytes), utf8ToBytes(email.trim().toLowerCase())));
+  Base64Url.encode(hmac(sha256, utf8ToBytes(Redacted.value(secret)), utf8ToBytes(email.trim().toLowerCase())));
 
 /**
  * The lenient recorder, for read-side and decision-only events: a refused sign-in, a rate-limited

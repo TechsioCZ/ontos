@@ -34,7 +34,7 @@ export const EndReconciliationAddressFactsActionForbiddenProblemSchema = makePro
       'operation_context_invalid',
       'CROSS_LEGAL_ENTITY_RECONCILIATION_FORBIDDEN',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const EndReconciliationAddressFactsActionNotFoundProblemSchema = makeProblemDetailsSchema(

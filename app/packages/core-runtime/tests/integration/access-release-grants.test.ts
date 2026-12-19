@@ -47,7 +47,7 @@ it.layer(nativeServices)('the runtime role reads access catalog releases and can
            values (gen_random_uuid(), repeat('a', 64), now())`,
         ),
         {
-          onFailure: (failure) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code ?? 'none',
+          onFailure: (failure) => Option.getOrUndefined(findPostgresFailure(failure))?.code ?? 'none',
           onSuccess: (rows) => `accepted:${rows.length}`,
         },
       );

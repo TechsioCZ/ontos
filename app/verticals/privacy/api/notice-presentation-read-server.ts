@@ -40,7 +40,7 @@ export const noticePresentationReadApiLive = HttpApiBuilder.group(privacyApi, 'n
     .handle('execute', (request) =>
       execute(request).pipe(
         HttpEffect.withPreResponseHandler((_request, response) =>
-          response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
+          Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
         ),
       ),
     )
@@ -76,7 +76,7 @@ export const noticePresentationReadApiLive = HttpApiBuilder.group(privacyApi, 'n
         });
       }).pipe(
         HttpEffect.withPreResponseHandler((_request, response) =>
-          response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
+          Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
         ),
       ),
     ),

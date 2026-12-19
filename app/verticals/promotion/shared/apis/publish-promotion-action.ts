@@ -30,7 +30,7 @@ export const PublishPromotionActionForbiddenProblemSchema = makeProblemDetailsSc
       'operation_context_denied',
       'operation_context_invalid',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const PublishPromotionActionNotFoundProblemSchema = makeProblemDetailsSchema(

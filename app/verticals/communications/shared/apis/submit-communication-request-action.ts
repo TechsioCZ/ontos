@@ -33,7 +33,7 @@ export const SubmitCommunicationRequestActionForbiddenProblemSchema = makeProble
       'communication_request_scope_mismatch',
       'communication_request_source_mismatch',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const SubmitCommunicationRequestActionNotFoundProblemSchema = makeProblemDetailsSchema(

@@ -211,7 +211,7 @@ export const symmyReadLimitSchema = Schema.NumberFromString.check(
 );
 export const symmyReadOffsetSchema = Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
 export const SymmyInternalReadQuerySchema = Schema.Struct({
-  afterRecordId: SymmySourceRecordKeySchema.fields.sourceRecordId.pipe(Schema.toEncoded, Schema.optionalKey),
+  afterRecordId: Schema.optionalKey(Schema.toEncoded(SymmySourceRecordKeySchema.fields.sourceRecordId)),
   code: Schema.optionalKey(
     Schema.Union([
       Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
@@ -223,7 +223,7 @@ export const SymmyInternalReadQuerySchema = Schema.Struct({
   offset: Schema.optionalKey(symmyReadOffsetSchema),
   priceLimit: Schema.optionalKey(symmyReadLimitSchema),
   priceOffset: Schema.optionalKey(symmyReadOffsetSchema),
-  sourceRecordId: SymmySourceRecordKeySchema.fields.sourceRecordId.pipe(Schema.toEncoded, Schema.optionalKey),
+  sourceRecordId: Schema.optionalKey(Schema.toEncoded(SymmySourceRecordKeySchema.fields.sourceRecordId)),
 });
 /** The public `GET /price-lists` query. Neither `code` nor `contractVersion` is a parameter. */
 export const SymmyPriceListsReadQuerySchema = Schema.Struct({
@@ -341,7 +341,7 @@ export const SymmyFixtureAdmissionSchema = Schema.Struct({
 });
 export const SymmyFixtureJobStatusSchema = Schema.Union([
   Schema.Struct({
-    items: fixtureItemResult.pipe(Schema.Array, Schema.optionalKey),
+    items: Schema.optionalKey(Schema.Array(fixtureItemResult)),
     jobId: SymmyFixtureJobIdSchema,
     status: Schema.Literals(['queued', 'running', 'blocked']),
   }),

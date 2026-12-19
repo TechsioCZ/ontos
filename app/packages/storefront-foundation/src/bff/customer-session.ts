@@ -17,7 +17,7 @@ export const isSessionReference = (value: string): boolean => SESSION_VALUE.test
 /** The session a request's own cookie carries, if it carries exactly one valid one; anything else is no session. */
 export const sessionOfCookie = (header: string | null): Option.Option<Redacted.Redacted> => {
   const read = readCookie(header, CUSTOMER_SESSION_COOKIE);
-  return read.outcome === 'PRESENT' && read.value.pipe(Redacted.value, isSessionReference)
+  return read.outcome === 'PRESENT' && isSessionReference(Redacted.value(read.value))
     ? Option.some(read.value)
     : Option.none();
 };

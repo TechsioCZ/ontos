@@ -126,7 +126,7 @@ const fixtures = Effect.gen(function* relationshipFixtures() {
       return Schema.decodeUnknownEffect(Schema.toType(RelationshipReadRequestSchema))(args[0]).pipe(
         Effect.flatMap(read),
         Effect.flatMap((value) =>
-          Schema.decodeUnknownEffect(RelationshipReadResponseSchema.pipe(Schema.toType, callOkSchema))({
+          Schema.decodeUnknownEffect(callOkSchema(Schema.toType(RelationshipReadResponseSchema)))({
             _tag: 'Ok',
             value,
           }),

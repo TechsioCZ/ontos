@@ -127,7 +127,7 @@ export const isShownDiscount = (
   { inclusive, least, most }: { readonly inclusive: boolean; readonly least: string; readonly most: string },
 ): boolean => {
   const full = amountOf(reference);
-  const saved = full.pipe(BigDecimal.subtract(amountOf(price)), BigDecimal.multiply(amountOf('100')));
+  const saved = BigDecimal.multiply(BigDecimal.subtract(full, amountOf(price)), amountOf('100'));
   const [low, high] = [BigDecimal.multiply(full, amountOf(least)), BigDecimal.multiply(full, amountOf(most))];
   return inclusive
     ? BigDecimal.isGreaterThanOrEqualTo(saved, low) && BigDecimal.isLessThanOrEqualTo(saved, high)

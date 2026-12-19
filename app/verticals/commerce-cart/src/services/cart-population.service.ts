@@ -667,7 +667,7 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
     );
     const entries = entriesWithEmpty.flatMap((entry) => (Option.isSome(entry) ? [entry.value] : []));
     const canonical = yield* Schema.encodeEffect(
-      OpenSelectionPopulationEntrySchema.pipe(Schema.Array, Schema.fromJsonString),
+      Schema.fromJsonString(Schema.Array(OpenSelectionPopulationEntrySchema)),
     )(entries).pipe(Effect.mapError(unavailable));
     const bytes = new TextEncoder().encode(canonical);
     if (bytes.length > 2_097_152) {

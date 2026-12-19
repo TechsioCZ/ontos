@@ -89,11 +89,10 @@ const epochMillis = (value: Date): number => {
 const absoluteSessionExpiryMillis = (createdAt: Date): number => {
   const date = DateTime.make(createdAt);
   return Option.isSome(date)
-    ? date.value.pipe(
-        DateTime.add({
+    ? DateTime.toEpochMillis(
+        DateTime.add(date.value, {
           seconds: COMMERCE_PORTAL_AUTH_POLICY.session.absoluteLifetimeSeconds,
         }),
-        DateTime.toEpochMillis,
       )
     : Number.NaN;
 };

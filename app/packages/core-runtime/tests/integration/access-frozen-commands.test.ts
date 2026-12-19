@@ -58,7 +58,7 @@ const urlFor = (connection: string, database: string) => {
 const refusal = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.gen(function* refusalEffect() {
     const exit = yield* Effect.exit(effect);
-    return Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+    return Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
   });
 
 const seed = (admin: PgClient.PgClient) =>

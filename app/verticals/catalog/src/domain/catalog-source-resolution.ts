@@ -95,7 +95,7 @@ const hasUsableScope = (scope: CatalogFactScope): boolean =>
 
 /** Safe epoch conversion: an unusable Date yields `undefined` instead of throwing. */
 const epochOf = (date: Date): number | undefined =>
-  DateTime.make(date).pipe(Option.map(DateTime.toEpochMillis), Option.getOrUndefined);
+  Option.getOrUndefined(Option.map(DateTime.make(date), DateTime.toEpochMillis));
 
 const effectiveWindow = (assertion: CatalogSourceAssertion<unknown>): EffectiveWindow | undefined => {
   const from = epochOf(assertion.effectiveFrom);

@@ -1,4 +1,3 @@
-import workspacePackage from '../../package.json' with { type: 'json' };
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1550,7 +1549,7 @@ it.live('rejects a resolvable native spelling whose installed package has a fake
       writeFile(
         path.join(root, PACKAGE_MANIFEST_NAME),
         JSON.stringify({
-          dependencies: { '@effect/sql-pg': workspacePackage.dependencies['@effect/sql-pg'] },
+          dependencies: { '@effect/sql-pg': '4.0.7' },
           name: 'registry-origin-control',
         }),
       ),
@@ -1561,7 +1560,7 @@ it.live('rejects a resolvable native spelling whose installed package has a fake
         JSON.stringify({
           exports: './index.js',
           name: 'fake-sql-pg',
-          version: workspacePackage.dependencies['@effect/sql-pg'],
+          version: '4.0.7',
         }),
       ),
     );

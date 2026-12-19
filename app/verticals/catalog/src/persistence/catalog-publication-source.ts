@@ -757,7 +757,7 @@ const resolveConfiguration = Effect.fn('CatalogPublicationSource.resolveConfigur
   const persistence = productConfigurationPersistenceForScope(transaction, scope);
   const read = (instant: Date) =>
     currentDefinition(persistence, { at: instant, definitionId: named.definitionId, productId });
-  const current = yield* at.pipe(DateTime.toDateUtc, read);
+  const current = yield* read(DateTime.toDateUtc(at));
   // No definition is in force: nothing can be configured under it now.
   if (Option.isNone(current)) {
     return { kind: 'not_sellable' as const };

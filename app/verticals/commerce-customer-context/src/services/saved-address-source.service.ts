@@ -139,9 +139,9 @@ const readRoutine = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     outcome: Schema.Literals(['AVAILABLE', 'SOURCE_AUTHORITY_DENIED', 'NOT_FOUND']),
-    recorded_action_key: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-    recorded_auth_context_ref: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-    recorded_principal_id: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    recorded_action_key: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+    recorded_auth_context_ref: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+    recorded_principal_id: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
     result: Schema.Unknown,
   }),
   routineKey: 'saved-address-source.read',

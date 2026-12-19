@@ -95,7 +95,7 @@ const runRead = (runtime: Effect.Success<ReturnType<typeof makeRuntime>>, input:
   });
 
 const failureOf = (exit: Exit.Exit<unknown, unknown>) =>
-  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
 
 it.effect('reads the requested company when the caller holds the declaration (O84)', () =>
   Effect.gen(function* allowed() {

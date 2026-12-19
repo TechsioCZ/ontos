@@ -209,7 +209,7 @@ it.effect('Add retains ARES evidence separately from the accepting actor without
 
 it.effect('ending an identifier preserves its fact and acceptance', () =>
   Effect.gen(function* verifyCase4() {
-    yield* DateTime.makeUnsafe('2026-09-07T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-07T00:00:00.000Z')));
     const db = harness({
       claimOwner: partyId,
       current: row({}),
@@ -230,7 +230,7 @@ it.effect('ending an identifier preserves its fact and acceptance', () =>
 
 it.effect('a future end does not end a presently valid identifier', () =>
   Effect.gen(function* verifyCase5() {
-    yield* DateTime.makeUnsafe('2026-09-07T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-07T00:00:00.000Z')));
     const db = harness();
     const result = yield* endOfficialIdentifierRecord(
       db.transaction,

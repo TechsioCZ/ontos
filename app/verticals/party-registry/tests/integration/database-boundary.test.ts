@@ -534,10 +534,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           return relationships.length;
         });
       expect(
-        yield* DateTime.makeUnsafe('2026-06-01T00:00:00.000Z').pipe(DateTime.toDateUtc, effectiveRelationshipCount),
+        yield* effectiveRelationshipCount(DateTime.toDateUtc(DateTime.makeUnsafe('2026-06-01T00:00:00.000Z'))),
       ).toBe(1);
       expect(
-        yield* DateTime.makeUnsafe('2027-01-01T00:00:00.000Z').pipe(DateTime.toDateUtc, effectiveRelationshipCount),
+        yield* effectiveRelationshipCount(DateTime.toDateUtc(DateTime.makeUnsafe('2027-01-01T00:00:00.000Z'))),
       ).toBe(1);
       const [unknownStart] = yield* admin
         .insert(partyRelationships)

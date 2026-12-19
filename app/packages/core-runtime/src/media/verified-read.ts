@@ -213,7 +213,7 @@ const openRecordedObject = Effect.fn('MediaVerifiedRead.open')(function* openRec
   const refusal = options.refuseStatMismatch ? statRefusalOf(opened.stat, recorded) : undefined;
   if (refusal !== undefined) {
     // Nothing of it is delivered; taking at most its first chunk ends the stream, which releases the provider response.
-    yield* opened.body.pipe(Stream.take(1), Stream.runDrain, Effect.ignore);
+    yield* Stream.runDrain(Stream.take(opened.body, 1)).pipe(Effect.ignore);
     return yield* interrupted({ outcome: 'inconsistent_metadata', reason: refusal });
   }
   return { body: opened.body, key: recorded.storageKey, recorded, stat: opened.stat } satisfies OpenedObject;

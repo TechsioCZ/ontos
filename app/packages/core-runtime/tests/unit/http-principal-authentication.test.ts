@@ -77,7 +77,7 @@ it.live(
     });
 
     return Effect.gen(function* mountedAuthenticationHandler() {
-      const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
+      const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
         host: '127.0.0.1',
         port: 0,
       });

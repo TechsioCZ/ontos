@@ -31,15 +31,12 @@ const layerOver = (registry: MessageTypeRegistry) =>
 
 /** Catalog and decision evaluator over one registry: an invalid approved list fails the layer, never an empty one. */
 export const approvedCatalogLayer = (types: readonly TransactionalMessageType[]) =>
-  buildMessageTypeRegistry(types).pipe(Effect.fromResult, Effect.map(layerOver), Layer.unwrap);
+  Layer.unwrap(Effect.fromResult(buildMessageTypeRegistry(types)).pipe(Effect.map(layerOver)));
 
 /**
  * The production composition: the explicit approved registry (the three Portal Auth e-mails). An invalid approved
  * list is a defect of the build itself and never becomes an empty registry that silently drops approved types.
  */
-export const productionCatalogLayer = buildMessageTypeRegistry(approvedMessageTypes).pipe(
-  Effect.fromResult,
-  Effect.orDie,
-  Effect.map(layerOver),
-  Layer.unwrap,
+export const productionCatalogLayer = Layer.unwrap(
+  Effect.fromResult(buildMessageTypeRegistry(approvedMessageTypes)).pipe(Effect.orDie, Effect.map(layerOver)),
 );

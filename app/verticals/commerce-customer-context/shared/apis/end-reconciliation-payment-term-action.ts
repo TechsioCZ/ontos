@@ -34,7 +34,7 @@ export const EndReconciliationPaymentTermActionForbiddenProblemSchema = makeProb
       'operation_context_invalid',
       'SCOPE_MISMATCH',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const EndReconciliationPaymentTermActionNotFoundProblemSchema = makeProblemDetailsSchema(

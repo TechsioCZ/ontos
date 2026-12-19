@@ -447,7 +447,7 @@ const forwardMfaOutcome = <Body>(
     Effect.flatMap((outcome) =>
       Result.isFailure(outcome)
         ? forwardSetCookieHeaders(outcome.failure.setCookieHeaders).pipe(
-            Effect.andThen(outcome.failure.pipe(commercePortalAuthMfaProblemForFailure, Effect.fail)),
+            Effect.andThen(Effect.fail(commercePortalAuthMfaProblemForFailure(outcome.failure))),
           )
         : forwardSetCookieHeaders(outcome.success.setCookieHeaders).pipe(Effect.as(outcome.success.body)),
     ),

@@ -80,21 +80,21 @@ const OwnerExternalDisclosureSchema = Schema.Struct({
   attemptRef: Text,
   certainty: Schema.Literals(['ACCEPTED', 'POSSIBLE', 'TRANSMITTED_NOT_ACCEPTED']),
   configurationRef: Schema.optionalKey(Text),
-  dataCategoryRefs: Text.pipe(Schema.Array, Schema.optionalKey),
+  dataCategoryRefs: Schema.optionalKey(Schema.Array(Text)),
   dataKinds: Schema.Array(
     Schema.Literals(['DOCUMENT_LINK', 'MESSAGE_CONTENT', 'PROVIDER_CORRELATION', 'RECIPIENT_ENDPOINT']),
   ),
-  documentPinRefs: Text.pipe(Schema.Array, Schema.optionalKey),
+  documentPinRefs: Schema.optionalKey(Schema.Array(Text)),
   intendedUse: Schema.optionalKey(Schema.Struct({ ref: Text, version: Text })),
   intentRef: Text,
-  legalEntityId: LegalEntityRefSchema.fields.resourceId.pipe(Schema.toEncoded, Schema.optionalKey),
+  legalEntityId: Schema.optionalKey(Schema.toEncoded(LegalEntityRefSchema.fields.resourceId)),
   preparedAt: Timestamp,
   providerRef: Schema.optionalKey(Text),
 });
 /** `holderRef` is a technical reference to a transport account, never a legal role holder (#1670). */
 const OwnerExternalCopySchema = Schema.Struct({
   accountRef: Schema.optionalKey(Text),
-  disclosures: OwnerExternalDisclosureSchema.pipe(Schema.Array, Schema.optionalKey),
+  disclosures: Schema.optionalKey(Schema.Array(OwnerExternalDisclosureSchema)),
   environment: Schema.optionalKey(Text),
   firstObservedAt: Timestamp,
   holderRef: Text,
@@ -128,9 +128,9 @@ const OwnerExternalCopySchema = Schema.Struct({
   unresolvedHolder: Schema.optionalKey(Schema.Boolean),
 });
 const OwnerAnswerDetailFields = {
-  configuration: OwnerConfigurationSchema.pipe(Schema.Array, Schema.optionalKey),
+  configuration: Schema.optionalKey(Schema.Array(OwnerConfigurationSchema)),
   contribution: Schema.optionalKey(OwnerContributionSummarySchema),
-  externalCopies: OwnerExternalCopySchema.pipe(Schema.Array, Schema.optionalKey),
+  externalCopies: Schema.optionalKey(Schema.Array(OwnerExternalCopySchema)),
 } as const;
 const OwnerAnswerDetailSchema = Schema.Struct(OwnerAnswerDetailFields);
 export type PrivacyOwnerAnswerDetail = typeof OwnerAnswerDetailSchema.Type;
@@ -161,8 +161,8 @@ export type PrivacyOwnerInventoryStatus = typeof PrivacyOwnerInventoryStatusSche
 export const PrivacyOwnerInventoryEntrySchema = Schema.Struct({
   ...OwnerAnswerDetailFields,
   moduleId: Schema.toEncoded(Text.pipe(Schema.brand('PrivacyModuleId'))),
-  observedAt: Timestamp.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  reason: Text.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  observedAt: Schema.toEncoded(Schema.OptionFromNullOr(Timestamp)),
+  reason: Schema.toEncoded(Schema.OptionFromNullOr(Text)),
   requiredByCoverageRefs: Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(128)),
   resourceRefs: Schema.Array(Text).check(Schema.isMaxLength(128)),
   status: PrivacyOwnerInventoryStatusSchema,

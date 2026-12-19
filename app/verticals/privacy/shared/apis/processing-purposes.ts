@@ -14,7 +14,7 @@ export const ProcessingPurposesRequestSchema = Schema.Struct({
 export type ProcessingPurposesRequest = typeof ProcessingPurposesRequestSchema.Type;
 
 const ProcessingPurposeReadItemSchema = Schema.Struct({
-  effectiveVersion: PurposeVersionSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveVersion: Schema.toEncoded(Schema.OptionFromNullOr(PurposeVersionSchema)),
   purpose: ProcessingPurposeSchema,
 });
 export type ProcessingPurposeReadItem = typeof ProcessingPurposeReadItemSchema.Type;

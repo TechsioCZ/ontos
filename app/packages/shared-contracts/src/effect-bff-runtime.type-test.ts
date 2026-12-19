@@ -61,9 +61,14 @@ const failingFixtureHandlers = HttpApiBuilder.group(fixtureApi, 'fixture', (hand
   handlers.handle('read', () => Effect.succeed({ value: 'unreachable' })),
 ).pipe(
   Layer.provide(
-    new FixtureStartupError({
-      reason: 'must be resolved at the runtime root',
-    }).pipe(Effect.fail, Layer.effect(FixtureDependency)),
+    Layer.effect(
+      FixtureDependency,
+      Effect.fail(
+        new FixtureStartupError({
+          reason: 'must be resolved at the runtime root',
+        }),
+      ),
+    ),
   ),
 );
 

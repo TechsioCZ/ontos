@@ -38,7 +38,7 @@ const inventoryRoutine = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     result: Schema.Struct({
-      authorityRevision: Schema.Int.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      authorityRevision: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int))),
       targets: Schema.Array(CustomerProfileIcoMigrationTargetSchema),
       version: Schema.String,
     }),
@@ -66,7 +66,7 @@ const applyResultSchema = Schema.Struct({
   ledgerReads: Schema.Array(
     Schema.Struct({ profileRef: CustomerProfileIcoMigrationTargetSchema.fields.profileRef, resultCount: Schema.Int }),
   ),
-  partyFenceId: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  partyFenceId: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   phase: Schema.Literals(['STAGING', 'COMMERCE']),
   plan: OrganizationProfileIcoMigrationPreparedPlanSchema,
   replayed: Schema.Boolean,

@@ -80,10 +80,7 @@ export const assetPublicUseRead = defineRead<
         )
         .pipe(Effect.mapError(unavailable));
       const entries = asked.map(({ mediaAssetId, ref }) => {
-        const publicId = mediaAssetId.pipe(
-          Option.flatMapNullishOr((id) => published.get(id)),
-          Option.getOrUndefined,
-        );
+        const publicId = Option.getOrUndefined(Option.flatMapNullishOr(mediaAssetId, (id) => published.get(id)));
         return publicId === undefined
           ? { resourceRef: ref }
           : { publicId: PublicMediaIdSchema.make(publicId), resourceRef: ref };

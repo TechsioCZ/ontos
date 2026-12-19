@@ -101,9 +101,8 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer), { excludeTestS
 
     suite.effect('the fault proxy forwards in plain HTTP, so it refuses an upstream that is not on loopback', () =>
       Effect.gen(function* proxyRefusal() {
-        const exit = yield* startS3FaultProxy(new URL('https://0123456789abcdef.r2.cloudflarestorage.com')).pipe(
-          Effect.scoped,
-          Effect.exit,
+        const exit = yield* Effect.exit(
+          Effect.scoped(startS3FaultProxy(new URL('https://0123456789abcdef.r2.cloudflarestorage.com'))),
         );
         expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
       }),

@@ -128,7 +128,7 @@ export const verifyComgatePush: (
       concurrency: 1,
     });
 
-    if (!sameSecret(push.secret.pipe(Redacted.value, utf8ToBytes), input.secret.pipe(Redacted.value, utf8ToBytes))) {
+    if (!sameSecret(utf8ToBytes(Redacted.value(push.secret)), utf8ToBytes(Redacted.value(input.secret)))) {
       return yield* Effect.fail(rejected('SECRET_MISMATCH'));
     }
     if (push.merchant !== binding.merchantId) {

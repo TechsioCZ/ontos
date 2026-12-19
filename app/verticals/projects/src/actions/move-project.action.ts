@@ -71,7 +71,7 @@ export const moveProjectAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'projects.core.move-project.access.v1',
     },
-    accessOwnerFacts: (payload) => payload.parentProjectId.pipe(Option.getOrNull, projectDestinationParentFacts),
+    accessOwnerFacts: (payload) => projectDestinationParentFacts(Option.getOrNull(payload.parentProjectId)),
     accessTarget: (payload) => ({ moduleKey: projectModuleKey, recordKey: payload.projectId }),
     actionKey: 'projects.core.move-project',
     auditProfile: 'standard',

@@ -24,9 +24,10 @@ export const canonicalFingerprintJson = (value: Schema.Json): Schema.Json => {
   return value;
 };
 export const fingerprintPartySourceEffect = (value: Schema.Json) =>
-  Schema.encodeResult(Schema.fromJsonString(Schema.Json))(canonicalFingerprintJson(value)).pipe(
-    Result.getOrThrow,
-    utf8ToBytes,
-    sha256,
-    Hex.encode,
+  Hex.encode(
+    sha256(
+      utf8ToBytes(
+        Result.getOrThrow(Schema.encodeResult(Schema.fromJsonString(Schema.Json))(canonicalFingerprintJson(value))),
+      ),
+    ),
   );

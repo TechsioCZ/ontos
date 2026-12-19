@@ -41,9 +41,11 @@ export const storefrontLinksDouble = ({
       return Effect.succeed(xDefaultCandidate === undefined ? { candidates } : { candidates, xDefaultCandidate });
     },
     canonicalUrl: (target, language) =>
-      Option.fromUndefinedOr(linksOf(target).find((entry) => entry.language === language)).pipe(
-        Option.map(({ revision, url }) => ({ revision: revision ?? firstRevision, url })),
-        Effect.succeed,
+      Effect.succeed(
+        Option.map(
+          Option.fromUndefinedOr(linksOf(target).find((entry) => entry.language === language)),
+          ({ revision, url }) => ({ revision: revision ?? firstRevision, url }),
+        ),
       ),
   });
 };

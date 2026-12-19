@@ -12,7 +12,7 @@
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
-    "effect": "4.2.1"
+    "effect": "4.1.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.6"

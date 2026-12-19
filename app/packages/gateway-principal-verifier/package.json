@@ -14,11 +14,11 @@
   "dependencies": {
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.2.1",
+    "effect": "4.1.4",
     "jose": "6.2.5"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node": "4.1.4",
     "@types/node": "^26.4.1",
     "effect-rstest": "1.0.0",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz"

@@ -11,10 +11,8 @@ it.effect('opens no engine connection and reads no configuration until the first
   Effect.scoped(
     Effect.gen(function* deferredUntilFirstCall() {
       const loads = yield* Ref.make(0);
-      const transport = yield* loads.pipe(
-        Ref.update((count) => count + 1),
-        Effect.andThen(Effect.fail(missingConfiguration)),
-        makeDeferredAccessProjectionTransport,
+      const transport = yield* makeDeferredAccessProjectionTransport(
+        Ref.update(loads, (count) => count + 1).pipe(Effect.andThen(Effect.fail(missingConfiguration))),
       );
       // Building the transport is what a backend does at start-up: it must not need SpiceDB yet.
       expect(yield* Ref.get(loads)).toBe(0);

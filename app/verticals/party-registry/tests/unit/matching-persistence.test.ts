@@ -1276,7 +1276,7 @@ it('Guest candidate fingerprint survives nested JSON object reordering without a
 
 it.effect('accepted Guest binding remains in the immutable matching snapshot and decision evaluation', () =>
   Effect.gen(function* retainedGuestBinding() {
-    yield* DateTime.makeUnsafe('2026-09-01T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-01T00:00:00.000Z')));
     const subject = ambiguousHarness(false);
     const bound = guestCandidate();
     const result = yield* matchParty(subject.transaction, {
@@ -1308,7 +1308,7 @@ it.effect('accepted Guest binding remains in the immutable matching snapshot and
 
 it.effect('reviewed Guest binding is restored from the immutable case and cannot change trusted LE', () =>
   Effect.gen(function* rejectReviewGuestScope() {
-    yield* DateTime.makeUnsafe('2026-09-01T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-01T00:00:00.000Z')));
     const row = caseRow();
     for (const operation of ['MATCH', 'CREATE'] as const) {
       const subject = harness(
@@ -1376,7 +1376,7 @@ const sourceCaseHarness = () =>
   harness(new Map<unknown, readonly Rows[]>([[duplicateCandidateCases, [[sourceCaseRow()]]]]));
 
 const sourceAmbiguityInput = Effect.gen(function* sourceAmbiguityFixture() {
-  yield* DateTime.makeUnsafe('2026-09-01T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+  yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-01T00:00:00.000Z')));
   const sourceScope = { authMethod: 'api_key' as const, principalId, tenantId };
   const [assertion] = storedClientSourceEvidence;
   const sourceConfig = ConfigProvider.fromUnknown({

@@ -190,7 +190,7 @@ export const AccessDeclarationFactsSchema = Schema.Struct({
   capabilityKey: AccessCapabilityKeySchema,
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(text),
-  fields: text.pipe(Schema.Array, Schema.optionalKey),
+  fields: Schema.optionalKey(Schema.Array(text)),
   kind: AccessCatalogEntrySchema.fields.kind,
   meaningVersion: Schema.optionalKey(text),
   modes: Schema.NonEmptyArray(accessMode),
@@ -498,7 +498,7 @@ export const AccessPeopleMutationResponseSchema = Schema.Struct({
   teamMembership: Schema.optionalKey(
     Schema.Struct({ active: Schema.Boolean, principalId: AccessHumanIdSchema, teamId: AccessTeamIdSchema }),
   ),
-  transferredScopes: AccessScopeTargetSchema.pipe(Schema.Array, Schema.optionalKey),
+  transferredScopes: Schema.optionalKey(Schema.Array(AccessScopeTargetSchema)),
 });
 export const accessAdminPeopleGroup = HttpApiGroup.make('accessAdminPeople')
   .add(
@@ -608,12 +608,16 @@ export const AccessChangeSchema = Schema.Struct({
     before: Schema.optionalKey(AccessDeclarationFactsSchema),
   }),
   entry: Schema.optionalKey(AccessCatalogEntrySchema),
-  history: Schema.Struct({
-    decision: Schema.Literals(['adopt', 'decline', 'undo']),
-    id: AccessChangeDecisionIdSchema,
-    roles: Schema.Array(Schema.Struct({ revisionId: AccessRoleRevisionIdSchema, roleId: AccessRoleIdSchema })),
-    selection: Schema.optionalKey(Schema.Struct(changeSelectionFields)),
-  }).pipe(Schema.Array, Schema.optionalKey),
+  history: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        decision: Schema.Literals(['adopt', 'decline', 'undo']),
+        id: AccessChangeDecisionIdSchema,
+        roles: Schema.Array(Schema.Struct({ revisionId: AccessRoleRevisionIdSchema, roleId: AccessRoleIdSchema })),
+        selection: Schema.optionalKey(Schema.Struct(changeSelectionFields)),
+      }),
+    ),
+  ),
   holders: Schema.Array(AccessChangeHolderSchema),
   id: AccessChangeItemIdSchema,
   kind: Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed']),
@@ -648,7 +652,7 @@ export const PreviewAccessChangesPayloadSchema = Schema.Struct({
   decision: changePreviewDecision,
   itemIds: Schema.NonEmptyArray(AccessChangeItemIdSchema),
   legalEntityId: AccessCompanyTargetSchema,
-  roleChoices: AccessChangeRoleChoiceSchema.pipe(Schema.Array, Schema.optionalKey),
+  roleChoices: Schema.optionalKey(Schema.Array(AccessChangeRoleChoiceSchema)),
 });
 export const AccessChangeSkipSchema = Schema.Struct({
   capabilityKey: AccessCapabilityKeySchema,
@@ -679,7 +683,7 @@ export const PreviewAccessChangesResponseSchema = Schema.Struct({
       roleId: AccessRoleIdSchema,
     }),
   ),
-  selections: AccessChangeSelectionSchema.pipe(Schema.Array, Schema.optionalKey),
+  selections: Schema.optionalKey(Schema.Array(AccessChangeSelectionSchema)),
   skipped: Schema.Array(AccessChangeSkipSchema),
 });
 export const DecideAccessChangesPayloadSchema = Schema.Union([
@@ -690,7 +694,7 @@ export const DecideAccessChangesPayloadSchema = Schema.Union([
     legalEntityId: AccessCompanyTargetSchema,
     namedEffect: Schema.optionalKey(namedEffect),
     previewToken,
-    roleChoices: AccessChangeRoleChoiceSchema.pipe(Schema.Array, Schema.optionalKey),
+    roleChoices: Schema.optionalKey(Schema.Array(AccessChangeRoleChoiceSchema)),
   }),
   Schema.Struct({
     catalogSnapshotId: AccessCatalogSnapshotIdSchema,
@@ -710,7 +714,7 @@ export const DecideAccessChangesResponseSchema = Schema.Struct({
       unproven: Schema.Array(Schema.Literals(['catalog_release', 'request_payload', 'skipped_cells'])),
     }),
   ),
-  selections: AccessChangeSelectionSchema.pipe(Schema.Array, Schema.optionalKey),
+  selections: Schema.optionalKey(Schema.Array(AccessChangeSelectionSchema)),
   skipped: Schema.Array(AccessChangeSkipSchema),
 });
 export const accessAdminChangesGroup = HttpApiGroup.make('accessAdminChanges')

@@ -89,7 +89,7 @@ export const StorefrontClientAdmissionLive = Layer.effect(
             LegalEntityContextInactiveError: notActive,
             LegalEntityContextInvalidError: notActive,
             LegalEntityContextMissingError: notActive,
-            LegalEntityContextUnavailableError: (error) => error.pipe(storefrontClientUnavailable, Effect.fail),
+            LegalEntityContextUnavailableError: (error) => Effect.fail(storefrontClientUnavailable(error)),
           }),
         ),
       credential: Effect.fn('StorefrontClientAdmission.credential')(function* credential(providerKeyId, now) {

@@ -70,7 +70,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/party-registry",
-        "buildMarker": "630b2a1fd758a02d"
+        "buildMarker": "19c1c4375b709fbd"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -112,7 +112,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/party-registry",
-          "buildMarker": "630b2a1fd758a02d"
+          "buildMarker": "19c1c4375b709fbd"
         }
       }
     },
@@ -233,7 +233,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/commerce-market-catalog",
-        "buildMarker": "88750b39ddb7670e"
+        "buildMarker": "fabda984825d2c66"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -275,7 +275,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/commerce-market-catalog",
-          "buildMarker": "88750b39ddb7670e"
+          "buildMarker": "fabda984825d2c66"
         }
       }
     },
@@ -284,7 +284,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/catalog",
-        "buildMarker": "bcab59aa51dbdda7"
+        "buildMarker": "04e081c896c7c0f0"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -326,7 +326,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/catalog",
-          "buildMarker": "bcab59aa51dbdda7"
+          "buildMarker": "04e081c896c7c0f0"
         }
       }
     },
@@ -479,7 +479,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/inventory",
-        "buildMarker": "9423a6f2cf9439d7"
+        "buildMarker": "39aaf12c98058ad9"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -521,7 +521,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/inventory",
-          "buildMarker": "9423a6f2cf9439d7"
+          "buildMarker": "39aaf12c98058ad9"
         }
       }
     },
@@ -530,7 +530,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/assortment",
-        "buildMarker": "1cc6abc33a2c96ea"
+        "buildMarker": "a6595e1d48e6edfd"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -572,7 +572,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/assortment",
-          "buildMarker": "1cc6abc33a2c96ea"
+          "buildMarker": "a6595e1d48e6edfd"
         }
       }
     },
@@ -677,7 +677,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/privacy",
-        "buildMarker": "ef3a272cf328939c"
+        "buildMarker": "403e7ec6d8b58d6b"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -719,7 +719,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/privacy",
-          "buildMarker": "ef3a272cf328939c"
+          "buildMarker": "403e7ec6d8b58d6b"
         }
       }
     },
@@ -728,7 +728,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/projects",
-        "buildMarker": "a139fc804f5af8c7"
+        "buildMarker": "2ee91c84d7315283"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -770,7 +770,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/projects",
-          "buildMarker": "a139fc804f5af8c7"
+          "buildMarker": "2ee91c84d7315283"
         }
       }
     },

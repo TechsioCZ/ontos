@@ -34,12 +34,10 @@ const claimSchema = Schema.Struct({
   ),
   wireDigest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
 });
-const provenance = claimSchema.pipe(
-  Schema.Array,
-  Schema.fromJsonString,
-  (schema) => Config.schema(schema, 'ONTOS_SYMMY_CUSTOMER_RECORD_PROVENANCE'),
-  Config.withDefault([]),
-);
+const provenance = Config.schema(
+  Schema.fromJsonString(Schema.Array(claimSchema)),
+  'ONTOS_SYMMY_CUSTOMER_RECORD_PROVENANCE',
+).pipe(Config.withDefault([]));
 
 /** Main's literal and derived id ranges overlap only here. No observation of a prefix is proof of its origin.
  * An exact source-owned identity is required on both intake and lookup; an absent or contradictory claim admits neither.

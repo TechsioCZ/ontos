@@ -194,10 +194,7 @@ const run = Effect.scoped(
       return yield* new PrivacyCompletionWorkerFailure({ reason: 'Worker fixture connection was refused' });
     }
     const reactivity = yield* Reactivity.make;
-    const native = yield* PgClient.make({
-      url: connection.pipe(Redacted.value, Redacted.make),
-      maxConnections: 1,
-    }).pipe(
+    const native = yield* PgClient.make({ url: Redacted.make(Redacted.value(connection)), maxConnections: 1 }).pipe(
       Effect.provideService(Reactivity.Reactivity, reactivity),
       Effect.mapError(
         () => new PrivacyCompletionWorkerFailure({ reason: 'Fixture native identity connection is unavailable' }),
@@ -366,7 +363,7 @@ const run = Effect.scoped(
           const matched = yield* actualRuntime.matchMessages({ compositionRevision: cycleInput.compositionRevision });
           const cycle = yield* actualRuntime.runCycle({
             ...cycleInput,
-            now: (yield* DateTime.now).pipe(DateTime.addDuration(advance), DateTime.toDateUtc),
+            now: DateTime.toDateUtc(DateTime.addDuration(yield* DateTime.now, advance)),
           });
           yield* writeWorkerMessage({ type: 'cycle', matched, cycle }).pipe(
             Effect.mapError(
@@ -405,7 +402,7 @@ const run = Effect.scoped(
       claimOwnerPrefix: 'privacy-completion-test',
       expectedDeployment: ultramodernApiMarker,
       layer: Layer.mergeAll(
-        context.pipe(Context.add(OutboxRuntime, observedRuntime), Layer.succeedContext),
+        Layer.succeedContext(Context.add(context, OutboxRuntime, observedRuntime)),
         Layer.succeed(PrivacyMeasureOwnerGateway, gateway),
         authority,
       ),

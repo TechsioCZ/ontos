@@ -43,5 +43,5 @@ export const CounterpartyCustomerOnboardResultSchema = Schema.Struct({
   rolePeriodRef: CounterpartyRolePeriodRefSchema,
   roleType: Schema.Literal('CUSTOMER'),
   validFrom: CounterpartyIsoTimestampSchema,
-  validTo: CounterpartyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  validTo: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyIsoTimestampSchema)),
 });

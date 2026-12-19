@@ -137,13 +137,13 @@ const fixtureConfigurationFields = {
     Schema.Union([fixtureAccessOutcomeSchema, Schema.Record(Schema.String, fixtureAccessOutcomeSchema)]),
   ),
   actionExecutor: Schema.optionalKey(Schema.Literals([managerOnlyExecution, tenantMembershipExecution])),
-  actionKeys: ActionKeySchema.pipe(Schema.Array, Schema.optional),
+  actionKeys: Schema.optional(Schema.Array(ActionKeySchema)),
   /**
    * Seeds Core tenancy rows. Defaults to the configured `DATABASE_ADMIN_URL`: dedicated runtime roles
    * cannot insert tenants, Legal Entities or principals.
    */
   additionalLegalEntity: Schema.optionalKey(Schema.Literal(sameTenantEntity)),
-  allowedAudiences: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.Array, Schema.optionalKey),
+  allowedAudiences: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   authenticationNamespaceId: AuthenticationNamespaceIdSchema,
   authenticationSubjectTypes: Schema.optionalKey(Schema.Array(BindingSubjectTypeSchema).check(Schema.isMinLength(1))),
   compositionRevision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
@@ -161,15 +161,19 @@ const fixtureConfigurationFields = {
    * default is none, so a workload request is refused unless a suite names its key: a suite never
    * inherits a binding it did not state.
    */
-  workloads: Schema.Struct({
-    principalId: PrincipalIdSchema,
-    workloadKey: WorkloadKeySchema,
-  }).pipe(Schema.Array, Schema.optionalKey),
+  workloads: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        principalId: PrincipalIdSchema,
+        workloadKey: WorkloadKeySchema,
+      }),
+    ),
+  ),
 } as const;
 const RuntimeFixtureConfigurationSchema = Schema.Struct(fixtureConfigurationFields);
 const LiveOperationFixtureConfigurationSchema = Schema.Struct({
   ...fixtureConfigurationFields,
-  adminConnectionString: Schema.String.pipe(Schema.Redacted, Schema.optional),
+  adminConnectionString: Schema.optional(Schema.Redacted(Schema.String)),
   runtimeConnectionString: Schema.Redacted(Schema.String),
 });
 
@@ -355,10 +359,7 @@ export const LiveOperationFixtureRuntimeHandoffSchema = Schema.Struct({
   }),
   manager: FixtureActorSchema,
   reader: FixtureActorSchema,
-  secondaryLegalEntityId: TrustedPrincipalContextSchema.fields.legalEntityId.pipe(
-    Schema.requiredKey,
-    Schema.optionalKey,
-  ),
+  secondaryLegalEntityId: Schema.optionalKey(Schema.requiredKey(TrustedPrincipalContextSchema.fields.legalEntityId)),
   target: Schema.Struct({ database: Schema.String, host: Schema.String, port: Schema.Int, user: Schema.String }),
   tenantId: TrustedPrincipalContextSchema.fields.tenantId,
 });
@@ -994,9 +995,7 @@ const makeFixtureConfiguredModuleStateSetter = (
   });
 
 const decodeDatabaseAddress = (connectionString: Redacted.Redacted) =>
-  connectionString.pipe(
-    Redacted.value,
-    Schema.decodeEffect(Schema.URLFromString),
+  Schema.decodeEffect(Schema.URLFromString)(Redacted.value(connectionString)).pipe(
     Effect.mapError((cause) => fixtureFailure('Invalid live operation database URL', cause)),
   );
 
@@ -1337,9 +1336,7 @@ const makeLiveOperationRuntime = Effect.fn('LiveOperations.makeRuntime')(functio
           faultState.active = fault;
           faultState.invocationId = null;
           faultState.next = null;
-          const actionExit = yield* baseActionRuntime.runAction(actionInput).pipe(
-            withFixtureStaffWriters,
-            Effect.exit,
+          const actionExit = yield* Effect.exit(withFixtureStaffWriters(baseActionRuntime.runAction(actionInput))).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 faultState.active = null;

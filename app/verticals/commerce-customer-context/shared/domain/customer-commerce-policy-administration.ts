@@ -78,7 +78,7 @@ const makeRevisionPayloadSchema = <
 }) =>
   Schema.Struct({
     effectiveFrom: CustomerCommercePolicyInstantSchema,
-    effectiveTo: CustomerCommercePolicyInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerCommercePolicyInstantSchema)),
     field: Schema.Literal(field),
     idempotencyKey: CustomerCommercePolicyIdempotencyKeySchema,
     lifecycle: policyLifecycleSchema,
@@ -874,7 +874,7 @@ const makeCurrentPolicyCandidateSchema = <Scope extends Schema.Top, Value extend
 }) =>
   Schema.Struct({
     effectiveFrom: CustomerCommercePolicyInstantSchema,
-    effectiveTo: CustomerCommercePolicyInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerCommercePolicyInstantSchema)),
     policyRevisionId: CustomerCommercePolicyRevisionIdSchema,
     scope,
     value,
@@ -1085,7 +1085,7 @@ export const CommerceQuantityRuleAssignmentSchema = Schema.Struct({
   actorPrincipalId: CustomerCommercePolicyActorPrincipalIdSchema,
   assignmentId: assignmentIdSchema,
   effectiveFrom: CustomerCommercePolicyInstantSchema,
-  effectiveTo: CustomerCommercePolicyInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerCommercePolicyInstantSchema)),
   idempotencyKey: CustomerCommercePolicyIdempotencyKeySchema,
   lifecycle: policyLifecycleSchema,
   profile: CommerceQuantityAssignmentProfileSchema,
@@ -1110,7 +1110,7 @@ type CommerceQuantityRuleAssignment = typeof CommerceQuantityRuleAssignmentSchem
 const CommerceQuantityRuleAssignmentPayloadValueSchema = Schema.Struct({
   assignmentId: assignmentIdSchema,
   effectiveFrom: CustomerCommercePolicyInstantSchema,
-  effectiveTo: CustomerCommercePolicyInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerCommercePolicyInstantSchema)),
   idempotencyKey: CustomerCommercePolicyIdempotencyKeySchema,
   lifecycle: policyLifecycleSchema,
   profile: CommerceQuantityAssignmentProfileSchema,
@@ -1504,7 +1504,7 @@ export const assignCommerceQuantityRule = (
 export const CurrentCommerceQuantityAssignmentSchema = Schema.Struct({
   assignmentId: assignmentIdSchema,
   effectiveFrom: CustomerCommercePolicyInstantSchema,
-  effectiveTo: CustomerCommercePolicyInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(CustomerCommercePolicyInstantSchema)),
   profile: CommerceQuantityAssignmentProfileSchema,
   ruleRevisionRef: CommerceQuantityRuleRefSchema,
   sellingLegalEntityId: CustomerCommercePolicySellingLegalEntityIdSchema,

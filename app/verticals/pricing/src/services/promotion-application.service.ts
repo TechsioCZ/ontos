@@ -153,7 +153,7 @@ export const pricingPromotionBasis = (input: {
     pricingCompositionRef: compositionRefOf(candidate.candidateRef),
     pricingCompositionRevision: computeCanonicalValueHash(lines),
     purchaseRef,
-    validUntil: observedAt.pipe(DateTime.add({ seconds: PRICING_PROMOTION_BASIS_WINDOW_SECONDS }), DateTime.formatIso),
+    validUntil: DateTime.formatIso(DateTime.add(observedAt, { seconds: PRICING_PROMOTION_BASIS_WINDOW_SECONDS })),
   });
 };
 

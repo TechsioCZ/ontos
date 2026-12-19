@@ -416,9 +416,7 @@ export const handleRevisePrice = Effect.fn('RevisePriceAction.handle')(function*
     },
     context.services,
   ).pipe(
-    Effect.catchTag('RevisePriceAcknowledgementRequired', (warning) =>
-      warning.pipe(commitActionThenReject, Effect.succeed),
-    ),
+    Effect.catchTag('RevisePriceAcknowledgementRequired', (warning) => Effect.succeed(commitActionThenReject(warning))),
   );
   yield* context.recordAuditEvidence({ intent: payload.intent, priceRef: payload.priceRef, reason: payload.reason });
   yield* context.recordDataAccess({

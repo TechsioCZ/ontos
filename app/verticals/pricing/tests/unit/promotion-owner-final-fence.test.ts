@@ -194,9 +194,11 @@ describe('Promotion owner final fence without selected material (#790)', () => {
   it.effect('fails closed for unavailable, future-observed, and expired composition authority', () =>
     Effect.gen(function* rejectsUntrustedCompositionEvidence() {
       const verifyRequest = yield* makeVerifyRequest;
-      const unavailableGateway = new ActiveApplicationCompositionUnavailableError({
-        reason: 'Active revision source is unavailable',
-      }).pipe(Effect.fail, absentGateway);
+      const unavailableGateway = absentGateway(
+        Effect.fail(
+          new ActiveApplicationCompositionUnavailableError({ reason: 'Active revision source is unavailable' }),
+        ),
+      );
       const unavailableFailure = yield* unavailableGateway
         .verifyOpaqueProofsAgainstCurrentState(verifyRequest)
         .pipe(Effect.flip);

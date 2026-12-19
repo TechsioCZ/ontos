@@ -89,10 +89,7 @@ const subjectMismatch = (check: PaymentApplicabilityCheck) =>
 const selectionMissing = failed('METHOD_SELECTION', 'MISSING_REQUIRED_INPUT', 'SELECTION_MISSING');
 
 const findingsOf = <Value>(result: CheckResult<Value>): readonly PaymentApplicabilityFinding[] =>
-  result.pipe(
-    Result.getFailure,
-    Option.getOrElse(() => []),
-  );
+  Option.getOrElse(Result.getFailure(result), () => []);
 
 /** Both checks must pass; every failing check contributes its findings. */
 const zip = <Left, Right>(left: CheckResult<Left>, right: CheckResult<Right>): CheckResult<readonly [Left, Right]> =>

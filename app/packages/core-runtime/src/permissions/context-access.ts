@@ -130,7 +130,7 @@ interface BatchItem {
   readonly resourceType: string;
 }
 
-const ContextAccessObjectIdParts = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
+const ContextAccessObjectIdParts = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeContextAccessObjectIdParts = Schema.encodeResult(ContextAccessObjectIdParts);
 const principalReference = (principalId: string) =>
   v1.SubjectReference.create({

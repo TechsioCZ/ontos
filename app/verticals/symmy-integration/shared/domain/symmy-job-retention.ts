@@ -21,10 +21,8 @@ export const SymmyJobLifecycleMetadataSchema = Schema.Struct({
   admittedAt: Schema.DateTimeUtcFromString,
   jobId: SymmyJobIdSchema,
   legalEntityId: Schema.OptionFromNullOr(LegalEntityIdSchema),
-  originalAdmissionInvocationId: Schema.String.check(Schema.isUUID()).pipe(
-    Schema.brand('ActionInvocationId'),
-    Schema.OptionFromNullOr,
-    Schema.optionalKey,
+  originalAdmissionInvocationId: Schema.optionalKey(
+    Schema.OptionFromNullOr(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ActionInvocationId'))),
   ),
   policy: Schema.OptionFromNullOr(SymmyJobLifecyclePolicyRefSchema),
   purged: Schema.Boolean,

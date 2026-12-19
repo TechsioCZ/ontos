@@ -26,10 +26,7 @@ type PublishedSpans = readonly (
 )[];
 
 const hrefOf = (index: LinkIndex, target: PublishedLinkTarget): string | undefined =>
-  linkKey(target).pipe(
-    Option.flatMap((key) => Option.fromUndefinedOr(index.get(key))),
-    Option.getOrUndefined,
-  );
+  Option.getOrUndefined(Option.flatMap(linkKey(target), (key) => Option.fromUndefinedOr(index.get(key))));
 
 /**
  * Inline text, in its own order. A link whose target has no usable address is its text and nothing more: the words the

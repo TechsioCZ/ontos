@@ -255,7 +255,7 @@ interface HarnessProbe {
 }
 
 const failureOf = <A, E>(exit: Exit.Exit<A, E>): E | undefined =>
-  Exit.isSuccess(exit) ? undefined : exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
+  Exit.isSuccess(exit) ? undefined : Option.getOrUndefined(Cause.findErrorOption(exit.cause));
 
 /** Every transaction the kernel opened: the owner check, each module transaction, the evidence. */
 const timedTransactions = (statements: readonly string[]) =>

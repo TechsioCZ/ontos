@@ -84,13 +84,12 @@ const runContentChanges = Effect.fn('ContentChangesRead.run')(function* run(
   // The committed position bounds the page: positions commit in order and changes are only appended, so what is read
   // up to it has no gap and never changes.
   const { rows, upTo } = yield* context.transaction((services) =>
-    services.position().pipe(
-      Effect.flatMap((committed) =>
+    answerableOrUnavailable(
+      Effect.flatMap(services.position(), (committed) =>
         services
           .changes(admitted, after, committed, limit + 1)
           .pipe(Effect.map((found) => ({ rows: found, upTo: committed }))),
       ),
-      answerableOrUnavailable,
     ),
   );
   if (after > upTo) {

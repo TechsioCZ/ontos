@@ -165,7 +165,7 @@ export const PaymentGatewayHostMountLive = HttpRouter.middleware(
  * key, so a notification reply never names an authentication scheme.
  */
 const dropApiKeyChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(HttpServerResponse.removeHeader('www-authenticate'), Effect.succeed),
+  Effect.succeed(HttpServerResponse.removeHeader(response, 'www-authenticate')),
 );
 
 /** Logs only the failure class: failure values can carry assertions, provider data or request bytes. */
@@ -209,7 +209,7 @@ const concatenateBody = Effect.fn('PaymentNotificationRelay.concatenateBody')(fu
 
 /** The PSP body exactly as received, never decoded or re-encoded. */
 const collectBody = <Failure>(body: Stream.Stream<Uint8Array, Failure>) =>
-  body.pipe(Stream.mapError(classifyBodyFailure), Stream.runCollect, Effect.flatMap(concatenateBody));
+  Stream.runCollect(Stream.mapError(body, classifyBodyFailure)).pipe(Effect.flatMap(concatenateBody));
 
 const isPresent = Schema.is(Schema.NonEmptyString);
 type CapturedHeaders = CaptureProviderNotificationPayload['headers'];

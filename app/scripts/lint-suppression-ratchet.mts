@@ -109,8 +109,14 @@ const collectSources = Effect.fn('lintSuppressionRatchet.collectSources')(functi
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const scope = yield* Schema.decodeEffect(Scope)(yield* fs.readFileString(path.join(root, SCOPE)));
-  const selection = [...scope.patterns, ...scope.exclude.map((pattern) => `!${pattern}`)];
-  const files = EffectArray.sort(yield* fs.glob(selection, { root }), Order.String);
+  const groups = yield* Effect.forEach(
+    scope.patterns,
+    (pattern) => fs.glob(pattern, { exclude: scope.exclude, root }),
+    {
+      concurrency: 'unbounded',
+    },
+  );
+  const files = EffectArray.sort([...new Set(groups.flat())], Order.String);
   return yield* Effect.forEach(
     files,
     (file) => Effect.map(fs.readFileString(path.join(root, file)), (source) => ({ path: file, source })),

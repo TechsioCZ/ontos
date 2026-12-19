@@ -338,7 +338,7 @@ const evidenceTransaction = (statements: readonly string[]) => {
 };
 
 const failureOf = <A, E>(exit: Exit.Exit<A, E>): E | undefined =>
-  Exit.isSuccess(exit) ? undefined : exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
+  Exit.isSuccess(exit) ? undefined : Option.getOrUndefined(Cause.findErrorOption(exit.cause));
 
 it.effect('writes the read row and every nested call outcome, failures included, as one statement', () =>
   Effect.scoped(

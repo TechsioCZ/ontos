@@ -191,7 +191,7 @@ it.layer(nativeServices, { excludeTestServices: true })('retained owner change h
         .pipe(Effect.exit);
       expect(Exit.isFailure(denied)).toBe(true);
       if (Exit.isFailure(denied)) {
-        expect(denied.cause.pipe(findPostgresFailure, Option.getOrThrow).code).toBe('42501');
+        expect(Option.getOrThrow(findPostgresFailure(denied.cause)).code).toBe('42501');
       }
     }),
   );
@@ -212,7 +212,7 @@ it.layer(nativeServices, { excludeTestServices: true })('retained owner change h
         const failure = yield* f.read('overflow', options).pipe(Effect.exit);
         expect(Exit.isFailure(failure)).toBe(true);
         if (Exit.isFailure(failure)) {
-          expect(failure.cause.pipe(findPostgresFailure, Option.getOrThrow).code).toBe('42501');
+          expect(Option.getOrThrow(findPostgresFailure(failure.cause)).code).toBe('42501');
         }
       }
       expect(Exit.isFailure(yield* f.read('overflow', { limit: 257 }).pipe(Effect.exit))).toBe(true);

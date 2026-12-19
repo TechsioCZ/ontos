@@ -490,15 +490,15 @@ export const rule = defineRule({
       },
 
       'Program:exit'() {
-        const candidate = callSites[0] ?? referenceSites[0];
         const setupRoot =
-          callSites.length + referenceSites.length === 1 &&
+          callSites.length === 1 &&
+          referenceSites.length === 0 &&
           importSites.length === 0 &&
           reexportSites.length === 0 &&
           dynamicSites.length === 0 &&
-          candidate !== undefined &&
-          isNativeRstestSetupRun(context, candidate.node)
-            ? candidate.node
+          callSites[0] !== undefined &&
+          isNativeRstestSetupRun(context, callSites[0].node)
+            ? callSites[0].node
             : null;
         for (const site of importSites) {
           context.report({
@@ -534,7 +534,6 @@ export const rule = defineRule({
           });
         }
         for (const site of referenceSites) {
-          if (site.node === setupRoot) continue;
           if (isNested(site.node)) continue;
           context.report({
             node: site.node,

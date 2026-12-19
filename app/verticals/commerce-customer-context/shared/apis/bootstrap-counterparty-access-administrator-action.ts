@@ -32,7 +32,7 @@ export const BootstrapCounterpartyAccessAdministratorActionForbiddenProblemSchem
       'counterparty_scope_mismatch',
       'principal_scope_mismatch',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const BootstrapCounterpartyAccessAdministratorActionNotFoundProblemSchema = makeProblemDetailsSchema(

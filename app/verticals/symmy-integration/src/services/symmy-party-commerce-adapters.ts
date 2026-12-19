@@ -1218,11 +1218,9 @@ const dependencyReceipt = Effect.fn('SymmyPartyCommerceAdapters.dependencyReceip
   ) {
     return yield* symmyJobWorkerUnavailable();
   }
-  const receipt = yield* (parent.ownerReceipt ?? Option.none()).pipe(
-    Option.getOrUndefined,
-    Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema),
-    Effect.mapError(symmyJobWorkerUnavailable),
-  );
+  const receipt = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema)(
+    Option.getOrUndefined(parent.ownerReceipt ?? Option.none()),
+  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
   const expectedOperation = Match.value(receipt).pipe(
     Match.tags({
       CounterpartyCustomerOnboarded: () => 'party.registry.counterparty-customer-onboard',

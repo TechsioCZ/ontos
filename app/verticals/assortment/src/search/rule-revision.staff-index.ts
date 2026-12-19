@@ -154,9 +154,11 @@ const staffIndexCodes = (
  */
 const ruleRevisionStaffIndexUpsert = (entry: RuleRevisionStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.all([staffIndexCodes('rule-code', fields.ruleCode, entry.resourceId, version)]).pipe(
-    Effect.map((kinds) => kinds.flat()),
-    Effect.map((codes): StaffIndexUpsert => {
+  return Effect.map(
+    Effect.map(Effect.all([staffIndexCodes('rule-code', fields.ruleCode, entry.resourceId, version)]), (kinds) =>
+      kinds.flat(),
+    ),
+    (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           listAccess: {
@@ -184,7 +186,7 @@ const ruleRevisionStaffIndexUpsert = (entry: RuleRevisionStaffIndexEntry) => {
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    }),
+    },
   );
 };
 

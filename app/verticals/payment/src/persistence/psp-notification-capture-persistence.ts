@@ -53,7 +53,7 @@ export interface PspNotificationCapturePersistence {
   ) => Effect.Effect<CaptureProviderNotificationOutcome, PaymentUnavailable>;
 }
 
-const ProviderRefsJsonSchema = ProviderObjectRefSchema.pipe(Schema.Array, Schema.toCodecJson);
+const ProviderRefsJsonSchema = Schema.toCodecJson(Schema.Array(ProviderObjectRefSchema));
 const encodeProviderRefs = Schema.encodeEffect(ProviderRefsJsonSchema);
 const encodeBase64 = Schema.encodeEffect(Schema.Uint8ArrayFromBase64);
 const decodeOutcome = Schema.decodeUnknownEffect(CaptureProviderNotificationOutcomeSchema);

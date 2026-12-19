@@ -203,9 +203,9 @@ const execute = Effect.fn('AcceptCounterpartyAccessInvitationServer.execute')(fu
     },
   ).pipe(
     Effect.catchTags({
-      CounterpartyAccessContractViolation: (failure) => failure.pipe(ownerFailureProblem, Effect.fail),
-      CounterpartyAccessUnavailable: (failure) => failure.pipe(ownerFailureProblem, Effect.fail),
-      InvitationAcceptanceRefused: (failure) => failure.pipe(ownerFailureProblem, Effect.fail),
+      CounterpartyAccessContractViolation: (failure) => Effect.fail(ownerFailureProblem(failure)),
+      CounterpartyAccessUnavailable: (failure) => Effect.fail(ownerFailureProblem(failure)),
+      InvitationAcceptanceRefused: (failure) => Effect.fail(ownerFailureProblem(failure)),
     }),
   );
   return {

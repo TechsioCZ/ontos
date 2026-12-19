@@ -368,10 +368,8 @@ export const makePortalAuthCommunicationRelayLive = (admitted: Effect.Effect<boo
  * Only the sweep, for a host that declares its route and has no relay: protected values of expired issuances are still
  * cleared, and nothing is relayed (#1681).
  */
-export const portalAuthProtectedValueSweepLive = sweepExpiredProtectedValues.pipe(
-  Effect.repeat(Schedule.spaced(RELAY_INTERVAL)),
-  Effect.forkScoped,
-  Layer.effectDiscard,
+export const portalAuthProtectedValueSweepLive = Layer.effectDiscard(
+  Effect.forkScoped(sweepExpiredProtectedValues.pipe(Effect.repeat(Schedule.spaced(RELAY_INTERVAL)))),
 );
 
 /** The relay loop admitted by the worker entry's active Application Composition: it relays only for this approved build. */

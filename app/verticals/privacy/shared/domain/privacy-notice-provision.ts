@@ -13,15 +13,15 @@ const Outcome = Schema.Literals([
 
 /** Proof emitted by the trusted owner of the concrete delivery channel. */
 const PrivacyNoticeChannelProofSchema = Schema.Struct({
-  anonymousContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  anonymousContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   authorityRef: Ref,
-  businessInteractionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  businessInteractionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   channel: Ref,
   controllerRef: Ref,
   evidenceRef: Ref,
   noticeVersionRef: Ref,
   observedAt: Timestamp,
-  privacySubjectRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  privacySubjectRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   processingPurposeRef: Ref,
   processingScopeRef: Ref,
   proofKind: Schema.Literals(['DELIVERY_CONFIRMED', 'INTERACTIVE_ACKNOWLEDGEMENT', 'IN_PERSON_ACKNOWLEDGEMENT']),
@@ -31,24 +31,24 @@ export type PrivacyNoticeChannelProof = typeof PrivacyNoticeChannelProofSchema.T
 
 /** A minimal, immutable fact about one notice information step. Raw page or transport payloads are deliberately absent. */
 const privacyNoticeProvisionFields = {
-  actionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  anonymousContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  businessInteractionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  channel: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  channelProof: PrivacyNoticeChannelProofSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optional),
+  actionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  anonymousContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  businessInteractionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  channel: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  channelProof: Schema.optional(Schema.toEncoded(Schema.OptionFromNullOr(PrivacyNoticeChannelProofSchema))),
   controllerRef: Ref,
-  evidenceRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  failureReason: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  evidenceRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  failureReason: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   noticeVersionRef: Ref,
   outcome: Outcome,
-  privacySubjectRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  privacySubjectRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   processingPurposeRef: Ref,
   processingScopeRef: Ref,
   providedLanguage: Ref,
   provisionedAt: Timestamp,
   provisionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyProvisionId'))),
   recordedAt: Timestamp,
-  supersedesProvisionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  supersedesProvisionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
 } as const;
 
 export const PrivacyNoticeProvisionSchema = Schema.Struct(privacyNoticeProvisionFields);

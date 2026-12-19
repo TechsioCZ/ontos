@@ -214,8 +214,8 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
       })
       .pipe(
         Effect.catchTags({
-          StorefrontClientRefused: (cause) => cause.pipe(delegationForbidden, Effect.fail),
-          StorefrontClientUnavailable: (cause) => cause.pipe(delegationUnavailable, Effect.fail),
+          StorefrontClientRefused: (cause) => Effect.fail(delegationForbidden(cause)),
+          StorefrontClientUnavailable: (cause) => Effect.fail(delegationUnavailable(cause)),
         }),
       );
     const resolver = yield* PrincipalResolver;

@@ -390,7 +390,7 @@ export const verifyGuestCoverage = Effect.fn('GuestCoverageVerification.verify')
           }),
         { concurrency: 1 },
       ),
-      Schema.decodeUnknownEffect(GuestCoverageProductRefSchema.pipe(Schema.toType, Schema.Array))(input.productRefs),
+      Schema.decodeUnknownEffect(Schema.Array(Schema.toType(GuestCoverageProductRefSchema)))(input.productRefs),
       decodePresented(input.seal, GUEST_COVERAGE_PARSE_OPTIONS),
     ],
     { concurrency: 1 },

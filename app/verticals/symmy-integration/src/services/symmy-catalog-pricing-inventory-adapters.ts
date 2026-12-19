@@ -729,12 +729,9 @@ const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreated
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  const receipt = yield* Option.fromUndefinedOr(parent.ownerReceipt).pipe(
-    Option.flatten,
-    Option.getOrUndefined,
-    Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[0]),
-    Effect.mapError(symmyJobWorkerInvalid),
-  );
+  const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[0])(
+    Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(parent.ownerReceipt))),
+  ).pipe(Effect.mapError(symmyJobWorkerInvalid));
   if (receipt.productRef.tenantId !== input.effect.ref.occurrence.record.route.tenantId) {
     return yield* symmyJobWorkerInvalid();
   }
@@ -766,12 +763,9 @@ const readinessReceipt = Effect.fn('SymmyOwnerAdapters.readinessReceipt')(functi
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  return yield* Option.fromUndefinedOr(candidate.ownerReceipt).pipe(
-    Option.flatten,
-    Option.getOrUndefined,
-    Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema),
-    Effect.mapError(symmyJobWorkerInvalid),
-  );
+  return yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema)(
+    Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(candidate.ownerReceipt))),
+  ).pipe(Effect.mapError(symmyJobWorkerInvalid));
 });
 
 /**
@@ -804,12 +798,9 @@ const requireCreatedVariant = Effect.fn('SymmyOwnerAdapters.requireCreatedVarian
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  const receipt = yield* Option.fromUndefinedOr(parent.ownerReceipt).pipe(
-    Option.flatten,
-    Option.getOrUndefined,
-    Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[1]),
-    Effect.mapError(symmyJobWorkerInvalid),
-  );
+  const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[1])(
+    Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(parent.ownerReceipt))),
+  ).pipe(Effect.mapError(symmyJobWorkerInvalid));
   if (!sameRef(receipt.productRef, product.productRef) || receipt.variantRef.tenantId !== product.productRef.tenantId) {
     return yield* symmyJobWorkerInvalid();
   }
@@ -2546,15 +2537,11 @@ const requireCreatedGroupDependency = Effect.fn('SymmyOwnerAdapters.requireCreat
         SymmyCatalogPricingInventoryIntentSchema.members[14],
       ]),
     )(parent.effect.intent).pipe(Effect.mapError(symmyJobWorkerInvalid));
-    const receipt = yield* Option.fromUndefinedOr(parent.ownerReceipt).pipe(
-      Option.flatten,
-      Option.getOrUndefined,
-      Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[2]),
-      Effect.mapError(symmyJobWorkerInvalid),
-    );
-    const originalInvocationId = Option.fromUndefinedOr(parent.ownerInvocationId).pipe(
-      Option.flatten,
-      Option.getOrUndefined,
+    const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[2])(
+      Option.getOrUndefined(Option.flatten(Option.fromUndefinedOr(parent.ownerReceipt))),
+    ).pipe(Effect.mapError(symmyJobWorkerInvalid));
+    const originalInvocationId = Option.getOrUndefined(
+      Option.flatten(Option.fromUndefinedOr(parent.ownerInvocationId)),
     );
     if (
       receipt.actionInvocationId !== originalInvocationId ||

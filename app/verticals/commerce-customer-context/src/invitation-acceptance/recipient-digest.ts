@@ -34,11 +34,9 @@ export const invitationRecipientDigest = (
 ): Effect.Effect<string, CounterpartyAccessUnavailable> =>
   digest
     .hash(
-      [
-        RECIPIENT_DIGEST_PURPOSE,
-        Redacted.value(proof),
-        address.pipe(Redacted.value, normalizeCommercePortalAuthEmail),
-      ].join('\u0000'),
+      [RECIPIENT_DIGEST_PURPOSE, Redacted.value(proof), normalizeCommercePortalAuthEmail(Redacted.value(address))].join(
+        '\u0000',
+      ),
     )
     .pipe(Effect.mapError(unavailable), Effect.map(hex));
 

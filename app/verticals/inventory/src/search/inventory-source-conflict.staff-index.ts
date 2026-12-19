@@ -161,16 +161,19 @@ const staffIndexCodes = (
  */
 const inventorySourceConflictStaffIndexUpsert = (entry: InventorySourceConflictStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.all(
-    [
-      staffIndexCodes('backend-id', fields.backendId, entry.resourceId, version),
-      staffIndexCodes('customer-configuration-id', fields.customerConfigurationId, entry.resourceId, version),
-      staffIndexCodes('external-value', fields.externalValue, entry.resourceId, version),
-    ],
-    { concurrency: 1 },
-  ).pipe(
-    Effect.map((kinds) => kinds.flat()),
-    Effect.map((codes): StaffIndexUpsert => {
+  return Effect.map(
+    Effect.map(
+      Effect.all(
+        [
+          staffIndexCodes('backend-id', fields.backendId, entry.resourceId, version),
+          staffIndexCodes('customer-configuration-id', fields.customerConfigurationId, entry.resourceId, version),
+          staffIndexCodes('external-value', fields.externalValue, entry.resourceId, version),
+        ],
+        { concurrency: 1 },
+      ),
+      (kinds) => kinds.flat(),
+    ),
+    (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           listAccess: {
@@ -198,7 +201,7 @@ const inventorySourceConflictStaffIndexUpsert = (entry: InventorySourceConflictS
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    }),
+    },
   );
 };
 

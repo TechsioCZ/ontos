@@ -25,7 +25,7 @@ it.effect('never relabels an admitted gateway request after membership changes w
     expect(first.composition.shell.deployment).toEqual(replacement.composition.shell.deployment);
     const active = yield* Ref.make(first);
     const resolve = makeActionCompositionRevisionResolver(
-      active.pipe(Ref.get, makeActiveApplicationCompositionService),
+      makeActiveApplicationCompositionService(Ref.get(active)),
       first.composition.shell.deployment,
     );
     const admitted = trustVerifiedGatewayPrincipalContext(principal, first.composition.revision);

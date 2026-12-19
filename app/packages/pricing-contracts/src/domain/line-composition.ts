@@ -77,12 +77,12 @@ export const PricingLineCompositionRequestSchema: Schema.Codec<PricingLineCompos
   candidateRef: stableReference,
   decision: Schema.toType(PricingDecisionSchema),
   discountComposition: Schema.toType(PricingDiscountCompositionReadySchema),
-  feeResults: PricingCommercialFeeCalculationResultSchema.pipe(Schema.toType, Schema.Array).check(
+  feeResults: Schema.Array(Schema.toType(PricingCommercialFeeCalculationResultSchema)).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(500),
   ),
   promotionComposition: Schema.toType(PricingPromotionCompositionSelectionSchema),
-  unitPrices: PricingUnitPriceCalculationSuccessSchema.pipe(Schema.toType, Schema.Array).check(
+  unitPrices: Schema.Array(Schema.toType(PricingUnitPriceCalculationSuccessSchema)).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(500),
   ),
@@ -109,17 +109,17 @@ export interface PricingRawCompositionLine {
 export const PricingRawCompositionLineSchema: Schema.Codec<PricingRawCompositionLine, unknown> = Schema.Struct({
   feeCalculation: Schema.toType(PricingAppliedCommercialFeeCalculationSchema),
   line: Schema.toType(PricingLineSchema),
-  lineDiscountContributions: PricingDiscountLineContributionSchema.pipe(Schema.toType, Schema.Array).check(
+  lineDiscountContributions: Schema.Array(Schema.toType(PricingDiscountLineContributionSchema)).check(
     Schema.isMaxLength(500),
   ),
   negativeOrigin: Schema.Literals(['NONE', 'LINE_NATIVE_COMPOSITION']),
   occurrenceId: PricingPurchaseDemandOccurrenceIdSchema,
   prePromotionValue: PricingExactMoneySchema,
-  promotionAllocation: PricingPromotionMerchandiseAllocationSchema.pipe(Schema.toType, Schema.optionalKey),
+  promotionAllocation: Schema.optionalKey(Schema.toType(PricingPromotionMerchandiseAllocationSchema)),
   promotionOwnerDecisionRevision: Schema.optionalKey(stableReference),
   rawPostCompositionValue: PricingExactMoneySchema,
   unitPriceCalculation: Schema.toType(PricingUnitPriceCalculationSuccessSchema),
-  wholePurchaseAllocation: PricingAllocationLineSchema.pipe(Schema.toType, Schema.optionalKey),
+  wholePurchaseAllocation: Schema.optionalKey(Schema.toType(PricingAllocationLineSchema)),
   wholePurchaseAllocationRevisionRef: Schema.optionalKey(stableReference),
 });
 export const PricingLineComposedLineSchema: typeof PricingRawCompositionLineSchema =

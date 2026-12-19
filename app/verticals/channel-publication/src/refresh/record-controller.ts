@@ -12,10 +12,9 @@ import { statedConfig } from './stated-config.ts';
 
 export const RECORD_CONTROLLERS_VARIABLE = 'ONTOS_CHANNEL_PUBLICATION_RECORD_CONTROLLERS';
 
-const ControllersSchema = Schema.Struct({
-  legalEntityId: SellingLegalEntityIdSchema,
-  tenantId: PublicationTenantIdSchema,
-}).pipe(Schema.Array, Schema.fromJsonString);
+const ControllersSchema = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ legalEntityId: SellingLegalEntityIdSchema, tenantId: PublicationTenantIdSchema })),
+);
 
 const decodeControllers = Schema.decodeOption(ControllersSchema);
 

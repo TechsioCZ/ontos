@@ -822,8 +822,8 @@ it.layer(NodeCrypto.layer)('Action repository failure causes', (suite) => {
     'repository constructors retain original causes across Effect Cause propagation',
     Effect.fn(function* testProgram2() {
       const { cause, persistenceFailure, transactionFailure } = yield* makeRepositoryFailures();
-      const propagatedTransaction = yield* transactionFailure.pipe(Cause.fail, Effect.failCause, Effect.flip);
-      const propagatedPersistence = yield* persistenceFailure.pipe(Cause.fail, Effect.failCause, Effect.flip);
+      const propagatedTransaction = yield* Effect.flip(Effect.failCause(Cause.fail(transactionFailure)));
+      const propagatedPersistence = yield* Effect.flip(Effect.failCause(Cause.fail(persistenceFailure)));
       expect(propagatedTransaction).toBe(transactionFailure);
       expect(propagatedPersistence).toBe(persistenceFailure);
       expect(getActionTransactionFailureCause(propagatedTransaction)).toEqual(Cause.die(cause));
@@ -1070,7 +1070,7 @@ it.effect('runs the decoded-success hook before evidence flush and rolls back it
     });
     const rejectionAction = defineAction(
       { ...descriptor, domainErrorSchema: SnapshotRejected },
-      () => new SnapshotRejected({ reason: 'stale' }).pipe(commitActionThenReject, Effect.succeed),
+      () => Effect.succeed(commitActionThenReject(new SnapshotRejected({ reason: 'stale' }))),
       () => Effect.succeed({ marker: 'scoped-service' }),
       () =>
         Effect.sync(() => {

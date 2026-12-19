@@ -28,7 +28,7 @@ export const ConsentSelfServiceActionForbiddenProblemSchema = makeProblemDetails
       'operation_context_invalid',
       'privacy_own_consent_denied',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const ConsentSelfServiceActionNotFoundProblemSchema = makeProblemDetailsSchema(

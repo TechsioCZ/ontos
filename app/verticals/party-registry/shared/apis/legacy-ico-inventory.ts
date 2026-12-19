@@ -40,7 +40,7 @@ export const LegacyIcoInventoryAssertionSchema = Schema.Struct({
   state: Schema.Literals(['ACTIVE', 'ENDED', 'SUPERSEDED', 'RETRACTED', 'DISPUTED']),
   isCurrent: Schema.Boolean,
   validFrom: Schema.toEncoded(Schema.DateTimeUtcFromString),
-  validTo: Schema.DateTimeUtcFromString.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  validTo: Schema.toEncoded(Schema.OptionFromNullOr(Schema.DateTimeUtcFromString)),
   recordedAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
   provenance: Schema.Union([
     Schema.Struct({ ownerReceiptRef: PartyOfficialIdentifierRefSchema }),
@@ -50,17 +50,16 @@ export const LegacyIcoInventoryAssertionSchema = Schema.Struct({
       policyVersion: Schema.String,
       acceptedByActionInvocationId: Schema.String,
       acceptedByPrincipalId: Schema.String,
-      supersedesAssertionId: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-      retractsAssertionId: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+      supersedesAssertionId: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+      retractsAssertionId: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
     }),
   ]),
 });
 export type LegacyIcoInventoryAssertion = typeof LegacyIcoInventoryAssertionSchema.Type;
 export const IcoCorrelationCoverageSchema = Schema.Struct({
   epoch: IcoCorrelationEpochSchema,
-  foreignMatchCounts: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })).pipe(
-    Schema.Array,
-    Schema.optionalKey,
+  foreignMatchCounts: Schema.optionalKey(
+    Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }))),
   ),
 });
 export const LegacyIcoInventoryResponseSchema = Schema.Struct({

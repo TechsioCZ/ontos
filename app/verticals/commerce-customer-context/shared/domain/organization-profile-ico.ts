@@ -34,16 +34,16 @@ export const OrganizationProfileIcoOwnerReceiptRefSchema = Schema.Union([
 ]);
 export const OrganizationProfileIcoAssertionSchema = Schema.Struct({
   effectiveAt: ProfileInstantSchema,
-  effectiveTo: ProfileInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(ProfileInstantSchema)),
   isCurrent: Schema.Boolean,
-  normalizedValue: NormalizedSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  normalizerVersion: Schema.Literal('CZ:ICO:party-v1').pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  normalizedValue: Schema.toEncoded(Schema.OptionFromNullOr(NormalizedSchema)),
+  normalizerVersion: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Literal('CZ:ICO:party-v1'))),
   operation: Schema.Literals(['SET', 'CORRECT', 'END']),
   originalInput: Schema.Union([
     Schema.Struct({ digits: DigitsSchema, kind: Schema.Literal('KNOWN') }),
     Schema.Struct({ kind: Schema.Literal('UNKNOWN') }),
   ]),
-  partyRef: PartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  partyRef: Schema.toEncoded(Schema.OptionFromNullOr(PartyRefSchema)),
   profileRef: CounterpartyPurchasingProfileRefSchema,
   provenance: Schema.Struct({ ownerReceiptRef: OrganizationProfileIcoOwnerReceiptRefSchema }),
   recordedAt: ProfileInstantSchema,

@@ -32,7 +32,7 @@ export interface RenderGuardOptions {
 const isErrorLog = Schema.is(
   Schema.Struct({
     payload: Schema.Struct({
-      args: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
+      args: Schema.optionalKey(Schema.Array(Schema.Unknown)),
       level: Schema.Literal('error'),
     }),
     type: Schema.Literal('log'),

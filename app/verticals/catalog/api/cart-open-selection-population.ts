@@ -38,9 +38,9 @@ export const verifyCartPopulation = Effect.fn('CatalogCartOpenSelectionPopulatio
   if (population.tenantId !== tenantId) {
     return yield* unavailable('The Cart owner returned a population for a different Tenant');
   }
-  const canonical = yield* Schema.encodeEffect(
-    OpenSelectionPopulationEntrySchema.pipe(Schema.Array, Schema.fromJsonString),
-  )(population.entries).pipe(Effect.mapError(unavailableBecause('The Cart population material is invalid')));
+  const canonical = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(OpenSelectionPopulationEntrySchema)))(
+    population.entries,
+  ).pipe(Effect.mapError(unavailableBecause('The Cart population material is invalid')));
   const bytes = new TextEncoder().encode(canonical);
   if (bytes.length > 2_097_152) {
     return yield* unavailable('The Cart population exceeds its declared V1 material limit');

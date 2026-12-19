@@ -41,7 +41,7 @@ const EligibilityEvidenceSchema = Schema.Struct({
     Schema.Struct({
       bindingRef: Schema.String,
       channel: Schema.String,
-      dataCategoryRefs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+      dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
       intendedUse: PrivacyIntendedUseRefSchema,
       recipient: CommunicationResourceRefSchema,
       sourcePurposeRef: Schema.String,

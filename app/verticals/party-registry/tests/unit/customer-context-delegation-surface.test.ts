@@ -116,7 +116,7 @@ const reachable = (key: string) =>
         handler({}, { readKey: read.descriptor.readKey, scope: relayedCustomer, services: deadServices }),
       );
       const refused =
-        Exit.isFailure(exit) && exit.cause.pipe(Cause.findErrorOption, Option.exists(Schema.is(ReadPermissionDenied)));
+        Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), Schema.is(ReadPermissionDenied));
       return !refused;
     }
     const action = actions.find(({ descriptor }) => descriptor.entrypoint.entrypointKey === key);

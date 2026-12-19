@@ -68,10 +68,7 @@ const effectiveEnd = (revision: TaxRuleRevisionState): Option.Option<DateTime.Ut
   Option.match(revision.endedEffectiveTo, {
     onNone: () => revision.effectiveTo,
     onSome: (ended) =>
-      revision.effectiveTo.pipe(
-        Option.match({ onNone: () => ended, onSome: (to) => DateTime.min(to, ended) }),
-        Option.some,
-      ),
+      Option.some(Option.match(revision.effectiveTo, { onNone: () => ended, onSome: (to) => DateTime.min(to, ended) })),
   });
 
 /** Half-open membership `[effective_from, effective_to)` with the end fact applied (#929 F4-F10). */

@@ -240,9 +240,11 @@ const CloudflareDeploymentEnvironmentSchema = OptionFromUndefinedOr(Literals(['s
 /** The Workers Logs setting for the deployment environment this Worker build is for. */
 const resolveCloudflareWorkerObservability = (envValue: BuildEnvironmentReader) =>
   CLOUDFLARE_WORKER_OBSERVABILITY[
-    decodeUnknownResult(CloudflareDeploymentEnvironmentSchema)(envValue('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT')).pipe(
-      getResultOrThrow,
-      getOptionOrElse(() => 'development' as const),
+    getOptionOrElse(
+      getResultOrThrow(
+        decodeUnknownResult(CloudflareDeploymentEnvironmentSchema)(envValue('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT')),
+      ),
+      () => 'development' as const,
     )
   ];
 

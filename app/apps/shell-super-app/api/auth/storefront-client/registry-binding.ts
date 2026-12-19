@@ -28,7 +28,7 @@ const isForbidden = Schema.is(ResolveStorefrontClientBindingForbiddenProblemSche
 const credentialFailure = (error: PrincipalResolutionError) =>
   Match.value(error).pipe(
     Match.tag('PrincipalResolverUnavailableError', 'PrincipalBindingAmbiguousError', (unavailable) =>
-      unavailable.pipe(storefrontClientUnavailable, Effect.fail),
+      Effect.fail(storefrontClientUnavailable(unavailable)),
     ),
     Match.orElse(() => Effect.succeed([])),
   );

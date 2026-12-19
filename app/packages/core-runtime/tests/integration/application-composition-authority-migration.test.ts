@@ -44,7 +44,7 @@ const authorityMigrationProgram = Effect.gen(function* authorityMigrationEffect(
     `truncate table ${table}`,
   ]) {
     const failure = yield* Effect.flip(runtime.unsafe(statement));
-    expect(failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('42501');
+    expect(Option.getOrUndefined(findPostgresFailure(failure))?.code).toBe('42501');
   }
   const privileges = yield* runtime.unsafe<{ operation: string; permitted: boolean }>(
     `select operation, has_table_privilege(current_user, $1, operation) as permitted
@@ -81,7 +81,7 @@ const authorityMigrationProgram = Effect.gen(function* authorityMigrationEffect(
       ['b'.repeat(64)],
     ),
   );
-  expect(insertFailure.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('42501');
+  expect(Option.getOrUndefined(findPostgresFailure(insertFailure))?.code).toBe('42501');
   expect(yield* admin.unsafe<{ phase: string; revision: string }>(`select phase, revision from ${table}`)).toEqual([
     { phase: 'active', revision: originalRevision },
   ]);

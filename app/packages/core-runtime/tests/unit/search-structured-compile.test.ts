@@ -915,10 +915,7 @@ it.effect('fails instead of matching without the morphology the policy asks for'
 );
 
 const invalidRequest = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
-  effect.pipe(
-    failure,
-    Effect.map((failed) => Schema.is(LexicalInvalid)(failed) && failed.code),
-  );
+  Effect.map(failure(effect), (failed) => Schema.is(LexicalInvalid)(failed) && failed.code);
 
 const englishProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({ ...plainProfileInput, language: 'en' });
 const ruleIn = (ruleScope: LexicalRequestInput['scope']) => ({ ...tvRule, scope: ruleScope });
@@ -1237,9 +1234,11 @@ it.effect('refuses lexical slot tokens PostgreSQL cannot hold', () =>
   Effect.gen(function* invalidSlotText() {
     // URL tokens keep everything up to the next whitespace, including NUL and lone surrogates.
     yield* Effect.forEach(['\u0000', '\uD800', '\uDC00'], (invalidText) =>
-      compile({ lexical: lexicalOf('shop', { slots: wordSlots(`http://shop.example/a${invalidText}b`) }) }).pipe(
-        invalidRequest,
-        Effect.map((code) => expect(code).toBe('request')),
+      Effect.map(
+        invalidRequest(
+          compile({ lexical: lexicalOf('shop', { slots: wordSlots(`http://shop.example/a${invalidText}b`) }) }),
+        ),
+        (code) => expect(code).toBe('request'),
       ),
     );
     const split = yield* compile({

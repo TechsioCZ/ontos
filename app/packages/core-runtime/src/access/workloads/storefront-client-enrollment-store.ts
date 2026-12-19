@@ -100,7 +100,7 @@ export const previewStorefrontClientRegistration = Effect.fn('StorefrontClientEn
     )
     .pipe(
       recoverSqlTransactionError,
-      Effect.catchTag('SqlError', (cause) => cause.pipe(unavailable, Effect.fail)),
+      Effect.catchTag('SqlError', (cause) => Effect.fail(unavailable(cause))),
     );
 });
 
@@ -134,7 +134,7 @@ export const changeStorefrontClientEnrollment = Effect.fn('StorefrontClientEnrol
     )
     .pipe(
       recoverSqlTransactionError,
-      Effect.catchTag('SqlError', (cause) => cause.pipe(unavailable, Effect.fail)),
+      Effect.catchTag('SqlError', (cause) => Effect.fail(unavailable(cause))),
     );
 });
 
@@ -178,7 +178,7 @@ const dedicatedEnrollment = (
       )
       .pipe(
         recoverSqlTransactionError,
-        Effect.catchTag('SqlError', (cause) => cause.pipe(unavailable, Effect.fail)),
+        Effect.catchTag('SqlError', (cause) => Effect.fail(unavailable(cause))),
       );
   });
 

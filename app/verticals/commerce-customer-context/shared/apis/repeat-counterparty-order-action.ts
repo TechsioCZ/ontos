@@ -31,7 +31,7 @@ export const RepeatCounterpartyOrderActionForbiddenProblemSchema = makeProblemDe
       'operation_context_invalid',
       'history_access_denied',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const RepeatCounterpartyOrderActionNotFoundProblemSchema = makeProblemDetailsSchema(

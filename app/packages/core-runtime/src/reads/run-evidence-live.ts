@@ -110,7 +110,7 @@ const settle = Effect.fn('ReadRunEvidence.settle')(function* settle(database: Ev
     })
     .pipe(
       recoverSqlTransactionError,
-      Effect.catchIf(isSqlError, (failure) => failure.pipe(persistenceFailure, Effect.fail)),
+      Effect.catchIf(isSqlError, (failure) => Effect.fail(persistenceFailure(failure))),
     );
 });
 

@@ -395,7 +395,7 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
       return yield* Effect.die('TEST fixture requires one line');
     }
     const effectiveAt = input.request.decision.operationTime;
-    const observedAt = DateTime.makeUnsafe(effectiveAt).pipe(DateTime.add({ milliseconds: 500 }), DateTime.formatIso);
+    const observedAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(effectiveAt), { milliseconds: 500 }));
     const freshLine = yield* Schema.decodeEffect(PricingLineSchema)({
       ...line,
       catalog: {

@@ -263,7 +263,7 @@ const countingRecorder = (count: Ref.Ref<number>): typeof MediaIntegrityRecorder
 });
 
 const failureOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>) =>
-  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
 
 /** The download of a stored object through the REAL S3 adapter: the byte half of the governed download. */
 for (const provider of s3Providers) {
@@ -310,7 +310,7 @@ for (const provider of s3Providers) {
                 // CONTROLLED FAULT: a connection cut mid-body is an aborted body and proves nothing.
                 proxy.setRules([{ fault: { after: MIB, kind: 'truncate-body' }, method: 'GET' }]);
                 const cut = yield* download();
-                const cutExit = yield* cut.body.pipe(Stream.runDrain, Effect.exit);
+                const cutExit = yield* Effect.exit(Stream.runDrain(cut.body));
                 expect(Schema.is(MediaDownloadAborted)(failureOf(cutExit))).toBe(true);
                 expect(failureOf(cutExit)).toMatchObject({ reason: 'unavailable' });
                 // CONTROLLED FAULT: the provider is unreachable before the first byte: an unavailable request.
@@ -332,7 +332,7 @@ for (const provider of s3Providers) {
                   key,
                 });
                 const corrupt = yield* download();
-                const corruptExit = yield* corrupt.body.pipe(Stream.runDrain, Effect.exit);
+                const corruptExit = yield* Effect.exit(Stream.runDrain(corrupt.body));
                 expect(Schema.is(MediaDownloadAborted)(failureOf(corruptExit))).toBe(true);
                 expect(failureOf(corruptExit)).toMatchObject({ reason: 'integrity_failed' });
                 expect(yield* Ref.get(recorded)).toBe(1);

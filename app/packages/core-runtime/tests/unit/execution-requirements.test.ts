@@ -574,10 +574,8 @@ it.effect('resolves the requirement in the lease with its callers and refuses a 
     // The caller source holds the very principal the lease was opened for: its verified provenance is
     // bound to that object, so a schema-made copy would not resolve (and could not be delegated).
     const source: CallerSource = { _tag: 'RequestPrincipal', principal };
-    const { resolve } = yield* CallRequirementsLive.pipe(
-      Layer.build,
-      Effect.map((context) => Context.get(context, CallRequirements)),
-      Effect.scoped,
+    const { resolve } = yield* Effect.scoped(
+      Layer.build(CallRequirementsLive).pipe(Effect.map((context) => Context.get(context, CallRequirements))),
     );
     const inLease = <A, E>(effect: Effect.Effect<A, E>) => withModuleOperationExecution(lease, effect);
     const resolved = yield* inLease(resolve(requirementKey, providerRead, source));
@@ -599,15 +597,9 @@ it.effect('resolves the requirement in the lease with its callers and refuses a 
       providerAppId: SHELL_HOST_APP_ID,
       requirementKey: hostedRequirementKey,
     });
-    const mismatch = yield* resolve(requirementKey, coreOperations.legalEntityDetail, source).pipe(
-      Effect.flip,
-      inLease,
-    );
+    const mismatch = yield* inLease(Effect.flip(resolve(requirementKey, coreOperations.legalEntityDetail, source)));
     expect(mismatch.reason).toBe('provider_mismatch');
-    const missing = yield* resolve(`${consumerModule}.requirement.unknown`, providerRead, source).pipe(
-      Effect.flip,
-      inLease,
-    );
+    const missing = yield* inLease(Effect.flip(resolve(`${consumerModule}.requirement.unknown`, providerRead, source)));
     expect(missing.reason).toBe('not_declared');
     const outsideLease = yield* Effect.flip(resolve(requirementKey, providerRead, source));
     expect(outsideLease.reason).toBe('lease_mismatch');

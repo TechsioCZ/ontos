@@ -104,7 +104,7 @@ const endedRow = (outcome: Option.Option<string>, state: string, now: Date) => (
 
 /** Clears the issuance's protected value: nothing can complete its slot any more. */
 const clearProtectedValue = (
-  transaction: Pick<CommercePortalAuthDatabaseExecutor, 'update'>,
+  transaction: CommercePortalAuthDatabaseExecutor,
   issuanceRef: PortalAuthIssuanceRef,
   now: Date,
 ) =>
@@ -310,7 +310,7 @@ export const makeCommercePortalAuthCommunicationStore = (
 
   const claimDue: PortalAuthCommunicationStoreService['claimDue'] = (input) => {
     const now = dateOf(input.now);
-    const leaseExpiresAt = input.now.pipe(DateTime.add({ milliseconds: input.leaseMillis }), dateOf);
+    const leaseExpiresAt = dateOf(DateTime.add(input.now, { milliseconds: input.leaseMillis }));
     return database
       .transaction(
         Effect.fn('CommercePortalAuthCommunicationStore.claimDue.transaction')(function* claimTransaction(transaction) {

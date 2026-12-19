@@ -35,9 +35,8 @@ export const AccessConfigureBasisSchema = Schema.Union([
     legalEntityIds: Schema.Array(LegalEntityIdSchema).check(Schema.isUnique()),
     tenantContext: Schema.Boolean,
     /** The earliest end of the admin assignment and its required tenant/company memberships. */
-    deadlines: Schema.Struct({ legalEntityId: LegalEntityIdSchema, until: Schema.Date }).pipe(
-      Schema.Array,
-      Schema.optionalKey,
+    deadlines: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ legalEntityId: LegalEntityIdSchema, until: Schema.Date })),
     ),
   }),
   Schema.TaggedStruct('DelegatedManager', {

@@ -348,7 +348,7 @@ const evidenceCapture = (): CapturedEvidence => ({ parameterRows: [] });
 
 /** The typed failure of one read run, or undefined when the read answered. */
 const failureOf = (exit: Exit.Exit<unknown, unknown>) =>
-  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
 
 it.effect('filters a selectors-bearing list read with the predicate the gate resolved (O25)', () =>
   Effect.gen(function* predicateChannel() {
@@ -593,7 +593,7 @@ it.effect('answers a retryable 503 when the published field groups cannot be rea
     );
     const exit = yield* Effect.exit(runRead(runtime, personRead({ withFieldGroup: true })));
     expect(Exit.isFailure(exit)).toBe(true);
-    expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.squash, Schema.is(ReadPermissionUnavailable))).toBe(true);
+    expect(Exit.isFailure(exit) && Schema.is(ReadPermissionUnavailable)(Cause.squash(exit.cause))).toBe(true);
   }),
 );
 

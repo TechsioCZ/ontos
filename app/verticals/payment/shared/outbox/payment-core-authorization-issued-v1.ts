@@ -6,9 +6,8 @@ import { Schema } from 'effect';
 import { PaymentAuthorizationProofSchema } from '../domain/authorization-proof.ts';
 
 /** The JSON wire form of the proof (canonical ISO instants), as it travels in the Outbox. */
-export const PaymentAuthorizationProofJsonSchema = PaymentAuthorizationProofSchema.pipe(
-  Schema.toCodecJson,
-  Schema.toEncoded,
+export const PaymentAuthorizationProofJsonSchema = Schema.toEncoded(
+  Schema.toCodecJson(PaymentAuthorizationProofSchema),
 );
 
 /** One newly issued immutable Payment Authorization (never emitted for an issuance replay). */

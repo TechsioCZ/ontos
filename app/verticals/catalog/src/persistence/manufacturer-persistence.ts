@@ -208,7 +208,7 @@ export const manufacturerPersistenceForScope = (
       Effect.catchTags({
         ManufacturerTargetAbsent: () => Effect.succeed({ _tag: 'not_found' as const }),
         ManufacturerTargetInvalid: () => Effect.succeed({ _tag: 'invalid_change' as const }),
-        ManufacturerTargetUnavailable: (failure) => failure.pipe(unavailable, Effect.fail),
+        ManufacturerTargetUnavailable: (failure) => Effect.fail(unavailable(failure)),
       }),
     );
   const append = (row: RelationRow, evidence: MutationEvidence) =>

@@ -115,13 +115,21 @@ const applyPartyCommandRequestContext = (request: HttpClientRequest.HttpClientRe
 
 const transformPartyCommandClient = HttpClient.mapRequestEffect(applyPartyCommandRequestContext);
 
-const partyCommandClient = makeEffectHttpApiClient(partyRegistryCommandsApi, {
-  transformClient: transformPartyCommandClient,
-}).pipe(Effect.cached, Effect.runSync);
+const partyCommandClient = Effect.runSync(
+  Effect.cached(
+    makeEffectHttpApiClient(partyRegistryCommandsApi, {
+      transformClient: transformPartyCommandClient,
+    }),
+  ),
+);
 
-const partyCommandRecoveryClient = makeEffectHttpApiClient(partyRegistryCommandRecoveryApi, {
-  transformClient: transformPartyCommandClient,
-}).pipe(Effect.cached, Effect.runSync);
+const partyCommandRecoveryClient = Effect.runSync(
+  Effect.cached(
+    makeEffectHttpApiClient(partyRegistryCommandRecoveryApi, {
+      transformClient: transformPartyCommandClient,
+    }),
+  ),
+);
 
 const providePartyCommandRequestContext = <Success, Failure, Requirements>(
   effect: Effect.Effect<Success, Failure, Requirements>,

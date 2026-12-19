@@ -3,9 +3,9 @@ import { Schema } from 'effect';
 const Ref = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 
 export const RecordNoticeProvisionPayloadSchema = Schema.Struct({
-  actionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  anonymousContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  businessInteractionRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  actionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  anonymousContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  businessInteractionRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   channel: Ref,
   channelProof: Schema.optional(Schema.Never),
   claimRef: Ref,
@@ -14,7 +14,7 @@ export const RecordNoticeProvisionPayloadSchema = Schema.Struct({
   failureReason: Schema.optional(Schema.Never),
   noticeVersionRef: Ref,
   outcome: Schema.optional(Schema.Never),
-  privacySubjectRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  privacySubjectRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
   processingPurposeRef: Ref,
   processingScopeRef: Ref,
   providedLanguage: Ref,

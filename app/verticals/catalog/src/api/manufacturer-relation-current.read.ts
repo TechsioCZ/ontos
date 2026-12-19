@@ -68,7 +68,7 @@ export type ManufacturerRelationCurrentRunContext = ReadRunContext<
 
 const persistenceUnavailable = {
   ManufacturerPersistenceUnavailable: (failure: ManufacturerPersistenceUnavailable) =>
-    failure.pipe(unavailable, Effect.fail),
+    Effect.fail(unavailable(failure)),
 };
 
 /**
@@ -116,8 +116,8 @@ export const runManufacturerRelationCurrent = Effect.fn('ManufacturerRelationCur
       Effect.catchTags({
         ManufacturerTargetAbsent: () => Effect.fail(notFound()),
         ManufacturerTargetForbidden: () => Effect.fail(forbidden()),
-        ManufacturerTargetInvalid: (failure) => failure.pipe(unavailable, Effect.fail),
-        ManufacturerTargetUnavailable: (failure) => failure.pipe(unavailable, Effect.fail),
+        ManufacturerTargetInvalid: (failure) => Effect.fail(unavailable(failure)),
+        ManufacturerTargetUnavailable: (failure) => Effect.fail(unavailable(failure)),
       }),
       Effect.exit,
     );

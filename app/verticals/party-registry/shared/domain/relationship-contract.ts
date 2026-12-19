@@ -79,7 +79,7 @@ export const UpdatePartyRelationshipPayloadSchema = Schema.Struct({
   provenance: PartyRelationshipProvenanceSchema,
   relationshipRef: PartyRelationshipRefSchema,
   validFrom: Schema.optionalKey(RelationshipIsoTimestampSchema),
-  validTo: RelationshipIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  validTo: Schema.optionalKey(Schema.OptionFromNullOr(RelationshipIsoTimestampSchema)),
 });
 export type UpdatePartyRelationshipPayload = typeof UpdatePartyRelationshipPayloadSchema.Type;
 

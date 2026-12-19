@@ -98,7 +98,7 @@ export function runOxlint(configPath: string, paths: readonly string[], cwd: str
     process.execPath,
     [
       effectTsgoEntryPoint,
-      '--tsrs-lint=7.1.0-rc.3',
+      '--tsrs-lint=7.1.0-beta.tsrs3',
       'oxlint',
       '-c',
       configPath,

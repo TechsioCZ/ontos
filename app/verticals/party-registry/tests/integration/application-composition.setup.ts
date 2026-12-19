@@ -321,4 +321,4 @@ const partyAuthorityBootstrap = Layer.effectDiscard(
     preparedComposition = snapshot.composition;
   }),
 ).pipe(Layer.provide(Layer.mergeAll(adminDatabaseLive, NodeServices.layer, NodeCrypto.layer)));
-await partyAuthorityBootstrap.pipe(Layer.build, Effect.scoped, Effect.runPromise);
+await Effect.runPromise(Effect.scoped(Layer.build(partyAuthorityBootstrap)));

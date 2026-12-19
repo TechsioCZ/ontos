@@ -471,9 +471,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('module state gate con
         yield* Fiber.join(transition);
         const result = yield* Fiber.join(writer);
         expect(Exit.isFailure(result)).toBe(true);
-        const failure = Exit.isFailure(result)
-          ? result.cause.pipe(Cause.findErrorOption, Option.getOrThrow)
-          : undefined;
+        const failure = Exit.isFailure(result) ? Option.getOrThrow(Cause.findErrorOption(result.cause)) : undefined;
         expect(Predicate.isTagged(failure, 'ModuleStateDeniedError')).toBe(true);
         expect(handlerCalls).toBe(0);
         const rows = yield* fixture.observer.executor

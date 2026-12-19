@@ -70,7 +70,7 @@ it.layer(nativeServices, { excludeTestServices: true })('Application Composition
         const forged = yield* Effect.flip(
           runtime.unsafe(`select ${routine}($1, $2, $3, true)`, ['commerce-customer-context', revision, 'forged']),
         );
-        expect(forged.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('42501');
+        expect(Option.getOrUndefined(findPostgresFailure(forged))?.code).toBe('42501');
         const triggerForgery = yield* Effect.flip(
           Effect.gen(function* runtimeOwnedTriggerForgery() {
             yield* runtime.unsafe('create temporary table durable_work_forgery (id text)');
@@ -86,15 +86,15 @@ it.layer(nativeServices, { excludeTestServices: true })('Application Composition
             yield* runtime.unsafe("insert into durable_work_forgery values ('forged')");
           }).pipe(runtime.withTransaction),
         );
-        expect(triggerForgery.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('42501');
+        expect(Option.getOrUndefined(findPostgresFailure(triggerForgery))?.code).toBe('42501');
         const truncate = yield* Effect.flip(runtime.unsafe(`truncate ${ledger}`));
-        expect(truncate.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('42501');
+        expect(Option.getOrUndefined(findPostgresFailure(truncate))?.code).toBe('42501');
         const stale = yield* Effect.flip(call(false, 'b'.repeat(64)));
-        expect(stale.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('55000');
+        expect(Option.getOrUndefined(findPostgresFailure(stale))?.code).toBe('55000');
         yield* admin.unsafe(`update ${authority} set durable_work_admission = 'closed'`);
         yield* call(true);
         const closedInsert = yield* Effect.flip(call(true, revision, 'new-after-close'));
-        expect(closedInsert.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('55000');
+        expect(Option.getOrUndefined(findPostgresFailure(closedInsert))?.code).toBe('55000');
         yield* call(false);
         expect(yield* runtime.unsafe(`select work_id from ${ledger}`)).toEqual([]);
         yield* admin.unsafe(`update ${authority} set durable_work_admission = 'open'`);
@@ -102,7 +102,7 @@ it.layer(nativeServices, { excludeTestServices: true })('Application Composition
         yield* admin.unsafe(`update ${authority} set phase = 'draining'`);
         yield* call(true);
         const drainingInsert = yield* Effect.flip(call(true, revision, 'new-after-draining'));
-        expect(drainingInsert.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('55000');
+        expect(Option.getOrUndefined(findPostgresFailure(drainingInsert))?.code).toBe('55000');
         yield* call(false);
         expect(yield* runtime.unsafe(`select work_id from ${ledger}`)).toEqual([]);
         for (const phase of ['sealed', 'migrated']) {
@@ -111,7 +111,7 @@ it.layer(nativeServices, { excludeTestServices: true })('Application Composition
           yield* admin.unsafe(`update ${authority} set phase = $1`, [phase]);
           for (const pending of [true, false]) {
             const blocked = yield* Effect.flip(call(pending));
-            expect(blocked.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('55000');
+            expect(Option.getOrUndefined(findPostgresFailure(blocked))?.code).toBe('55000');
           }
           expect(yield* runtime.unsafe<{ work_id: string }>(`select work_id from ${ledger}`)).toEqual([
             { work_id: 'work-1' },
@@ -122,14 +122,14 @@ it.layer(nativeServices, { excludeTestServices: true })('Application Composition
         }
         yield* admin.unsafe(`update ${authority} set phase = 'active', valid_until = now() - interval '1 second'`);
         const expired = yield* Effect.flip(call(true));
-        expect(expired.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('55000');
+        expect(Option.getOrUndefined(findPostgresFailure(expired))?.code).toBe('55000');
         const unsafeIsolation = yield* Effect.flip(
           Effect.gen(function* repeatableReadAdmission() {
             yield* admin.unsafe('set transaction isolation level repeatable read');
             yield* call(true);
           }).pipe(admin.withTransaction),
         );
-        expect(unsafeIsolation.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('55000');
+        expect(Option.getOrUndefined(findPostgresFailure(unsafeIsolation))?.code).toBe('55000');
       }).pipe(Effect.scoped),
   );
 });

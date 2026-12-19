@@ -249,42 +249,13 @@ const isExportedReadTestHarness = (context: Context, wrapped: ESTree.Node): bool
   return variable !== null && !variable.references.some((reference) => reference.isWrite() && !reference.init);
 };
 
-const layerMethod = (context: Context, node: ESTree.Node | undefined, method: string): boolean =>
-  node?.type === 'MemberExpression' &&
-  !node.optional &&
-  !node.computed &&
-  node.property.type === 'Identifier' &&
-  node.property.name === method &&
-  node.object.type === 'Identifier' &&
-  importedName(context, node.object, 'effect', true) === 'Layer';
-
-const pipedDriver = (context: Context, node: ESTree.CallExpression): boolean => {
-  const [driver, provide, build] = node.arguments;
-  return (
-    !node.optional &&
-    node.callee.type === 'MemberExpression' &&
-    !node.callee.optional &&
-    !node.callee.computed &&
-    node.callee.property.type === 'Identifier' &&
-    node.callee.property.name === 'pipe' &&
-    node.arguments.length === 3 &&
-    driver?.type === 'Identifier' &&
-    importedName(context, driver, './scripted-pg-client.ts', true) === 'scriptedPgClientLayer' &&
-    provide?.type === 'CallExpression' &&
-    !provide.optional &&
-    provide.arguments.length === 1 &&
-    layerMethod(context, provide.callee, 'provide') &&
-    layerMethod(context, build, 'build')
-  );
-};
-
 const hasReadTestComposition = (context: Context, body: ESTree.Node): boolean => {
   let runtime = false;
   let driver = false;
   walk(body, context.sourceCode.visitorKeys, (node) => {
-    if (node.type !== 'CallExpression') return;
-    driver ||= pipedDriver(context, node);
-    if (node.callee.type !== 'Identifier') return;
+    if (node.type !== 'CallExpression' || node.callee.type !== 'Identifier') {
+      return;
+    }
     runtime ||= importedName(context, node.callee, '../reads/runtime.ts', true) === 'makeReadRuntime';
     driver ||= importedName(context, node.callee, './scripted-pg-client.ts', true) === 'scriptedPgClientLayer';
   });

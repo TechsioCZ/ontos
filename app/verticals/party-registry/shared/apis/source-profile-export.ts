@@ -13,7 +13,7 @@ export const SourceProfileExportContactSchema = Schema.Struct({
   contactPointRef: PartyContactPointRefSchema,
   type: Schema.Literals(['EMAIL', 'PHONE']),
   normalizedValue: Schema.String,
-  displayValue: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  displayValue: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   purposes: Schema.Array(Schema.String).check(Schema.isMaxLength(256)),
 });
 export const SourceProfileExportResponseSchema = Schema.Union([
@@ -23,9 +23,9 @@ export const SourceProfileExportResponseSchema = Schema.Union([
     partyRef: PartyRefSchema,
     revision: Schema.Int.check(Schema.isGreaterThan(0)),
     partyType: Schema.Literals(['PERSON', 'ORGANIZATION', 'UNRESOLVED']),
-    firstName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-    lastName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-    businessName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    firstName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+    lastName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+    businessName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
     contactPoints: Schema.Array(SourceProfileExportContactSchema).check(Schema.isMaxLength(256)),
     unsupported: Schema.Tuple([Schema.Literal('ADDRESSES')]),
   }),

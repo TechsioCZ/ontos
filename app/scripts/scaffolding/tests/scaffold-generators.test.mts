@@ -1,4 +1,3 @@
-import workspacePackage from '../../../package.json' with { type: 'json' };
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -491,7 +490,7 @@ const preservedFixtureValue = 'preserve-me';
 const topologyFile = 'topology/reference-topology.json';
 const inventoryPackageName = `@app/${inventorySlug}`;
 const workspaceVersion = 'workspace:*';
-const effectReleaseVersion = workspacePackage.devDependencies.effect;
+const effectReleaseVersion = '4.1.4';
 const fixtureGatewayJti = '60000000-0000-4000-8000-000000000001';
 const actionInvokeUrl = 'https://inventory.example.test/actions/invoke';
 const generatedOutboxContractPath = './shared/outbox/orders-created.ts';
@@ -6411,14 +6410,10 @@ const typecheckGeneratedWorkspace = (fixture: Fixture): Effect.Effect<void, unkn
       ),
     );
 
-    const result = spawnSync(
-      effectCompilerPath,
-      [`tsrs@${workspacePackage.devDependencies.tsrs}`, '-p', fixtureTsconfig],
-      {
-        cwd: fixture.root,
-        encoding: 'utf-8',
-      },
-    );
+    const result = spawnSync(effectCompilerPath, ['tsrs@7.1.0-beta.tsrs3', '-p', fixtureTsconfig], {
+      cwd: fixture.root,
+      encoding: 'utf-8',
+    });
     expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
   });
 

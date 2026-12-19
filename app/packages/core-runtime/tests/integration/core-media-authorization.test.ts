@@ -191,7 +191,7 @@ const content = encoder.encode('the bytes of one governed media asset');
 const digestOf = (bytes: Uint8Array) => Hex.encode(sha256(bytes));
 
 const failureOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>): Failure | undefined =>
-  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
 
 /** Whatever typed failure an effect ended with, or none when it succeeded. */
 const failedWith = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
@@ -879,11 +879,7 @@ const gatedStorage = (inner: ObjectStorageService, gate: Deferred.Deferred<true>
         ...opened,
         body: Stream.concat(
           Stream.fromIterable([content.slice(0, 12), content.slice(12, 24)]),
-          gate.pipe(
-            Deferred.await,
-            Stream.fromEffect,
-            Stream.map(() => content.slice(24)),
-          ),
+          Stream.fromEffect(Deferred.await(gate)).pipe(Stream.map(() => content.slice(24))),
         ),
       })),
     ),
@@ -1025,9 +1021,7 @@ const currentAs = (
 
 /** The whole body of a download, collected, and whether it ended cleanly. */
 const bodyOf = (download: Effect.Success<ReturnType<typeof downloadAs>>) =>
-  download.body.pipe(
-    Stream.runCollect,
-    Effect.exit,
+  Effect.exit(Stream.runCollect(download.body)).pipe(
     Effect.map((exit) => (Exit.isSuccess(exit) ? Buffer.concat(exit.value) : exit)),
   );
 
@@ -2150,7 +2144,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             expect(tampered.byteLength).toBe(content.byteLength);
             yield* world.storage.service.put({ body: Stream.make(tampered), contentType: 'application/pdf', key });
             const download = yield* downloadAs(world, DOWNLOAD_HOLDER, ref, { recorder });
-            const exit = yield* download.body.pipe(Stream.runCollect, Effect.exit);
+            const exit = yield* Effect.exit(Stream.runCollect(download.body));
             expect(Exit.isFailure(exit)).toBe(true);
             expect(Schema.is(MediaDownloadAborted)(failureOf(exit))).toBe(true);
             // The finding went through the integrity Action under the bound workload: closed as failed, identity kept.

@@ -316,7 +316,7 @@ const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')
   }
   const configured = yield* Config.option(
     Config.schema(
-      SymmyJobRetentionPolicySchema.pipe(Schema.Array, Schema.fromJsonString),
+      Schema.fromJsonString(Schema.Array(SymmyJobRetentionPolicySchema)),
       'ONTOS_SYMMY_JOB_RETENTION_POLICIES',
     ),
   ).pipe(

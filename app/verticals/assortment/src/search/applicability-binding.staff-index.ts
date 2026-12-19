@@ -160,9 +160,12 @@ const staffIndexCodes = (
  */
 const applicabilityBindingStaffIndexUpsert = (entry: ApplicabilityBindingStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.all([staffIndexCodes('bound-rule-code', fields.boundRuleCode, entry.resourceId, version)]).pipe(
-    Effect.map((kinds) => kinds.flat()),
-    Effect.map((codes): StaffIndexUpsert => {
+  return Effect.map(
+    Effect.map(
+      Effect.all([staffIndexCodes('bound-rule-code', fields.boundRuleCode, entry.resourceId, version)]),
+      (kinds) => kinds.flat(),
+    ),
+    (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           legalEntityId: entry.legalEntityId,
@@ -198,7 +201,7 @@ const applicabilityBindingStaffIndexUpsert = (entry: ApplicabilityBindingStaffIn
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    }),
+    },
   );
 };
 

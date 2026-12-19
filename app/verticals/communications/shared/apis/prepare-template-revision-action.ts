@@ -34,7 +34,7 @@ export const PrepareTemplateRevisionActionForbiddenProblemSchema = makeProblemDe
       'operation_context_invalid',
       'template_scope_mismatch',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const PrepareTemplateRevisionActionNotFoundProblemSchema = makeProblemDetailsSchema(

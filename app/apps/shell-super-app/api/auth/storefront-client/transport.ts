@@ -17,10 +17,12 @@ const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
 
 /** Tokens and refusals alike are never stored (RFC 6749 5.1). */
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(
-    HttpServerResponse.setHeader('cache-control', 'no-store'),
-    HttpServerResponse.setHeader('pragma', 'no-cache'),
-    Effect.succeed,
+  Effect.succeed(
+    HttpServerResponse.setHeader(
+      HttpServerResponse.setHeader(response, 'cache-control', 'no-store'),
+      'pragma',
+      'no-cache',
+    ),
   ),
 );
 

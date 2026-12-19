@@ -974,14 +974,12 @@ export const symmySourceOrganizationFactsServices: ReadServiceFactory<SymmySourc
         outcome: 'CURRENT_SOURCE_ASSERTED_ORGANIZATION',
         routeRevision: effect.ref.routeRevision,
       };
-      return yield* materialization.value.pipe(
-        Option.match({
+      return yield* Schema.decodeUnknownEffect(SymmySourceOrganizationFactsResponseSchema)(
+        Option.match(materialization.value, {
           onNone: () => response,
           onSome: (value) => ({ ...response, materialization: value }),
         }),
-        Schema.decodeUnknownEffect(SymmySourceOrganizationFactsResponseSchema),
-        Effect.mapError(unavailable),
-      );
+      ).pipe(Effect.mapError(unavailable));
     }),
   });
 });

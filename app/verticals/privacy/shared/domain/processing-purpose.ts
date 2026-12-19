@@ -16,11 +16,8 @@ const MaterialScopeRefSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.i
 export const PurposeVersionMaterialScopeSchema = Schema.Struct({
   applicabilityKey: Schema.toEncoded(MaterialScopeRefSchema.pipe(Schema.brand('PrivacyApplicabilityKey'))),
   consentRequired: Schema.Boolean,
-  consentScopeKey: MaterialScopeRefSchema.pipe(
-    Schema.OptionFromNullOr,
-    Schema.toEncoded,
-    Schema.brand('PrivacyConsentScopeKey'),
-    Schema.toEncoded,
+  consentScopeKey: Schema.toEncoded(
+    Schema.toEncoded(Schema.OptionFromNullOr(MaterialScopeRefSchema)).pipe(Schema.brand('PrivacyConsentScopeKey')),
   ),
   controllerRef: MaterialScopeRefSchema,
   dataCategoryRefs: Schema.Array(MaterialScopeRefSchema),
@@ -43,11 +40,11 @@ const RequiredConsentDimensionsSchema = Schema.Array(ConsentMaterialDimensionKin
 
 export const PurposeVersionSchema = Schema.Struct({
   effectiveFrom: PrivacyIsoTimestampSchema,
-  effectiveTo: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
   /** Immutable governance evidence retained with the version that it authorized. */
-  materialChangeAssessment: PrivacyMaterialChangeAssessmentSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  materialChangeAssessment: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyMaterialChangeAssessmentSchema)),
   /** Absent only on legacy versions; a later revision then fails closed. */
-  materialScope: PurposeVersionMaterialScopeSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+  materialScope: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(PurposeVersionMaterialScopeSchema))),
   meaning: PurposeTextSchema,
   recordedAt: PrivacyIsoTimestampSchema,
   /** Material dimensions required by this authoritative catalog version. */
@@ -108,7 +105,7 @@ export const ProcessingPurposeSchema = Schema.Struct({
   legalEntityId: Schema.toEncoded(UuidSchema.pipe(Schema.brand('PrivacyLegalEntityId'))),
   lifecycle: ProcessingPurposeLifecycleSchema,
   purposeRef: ProcessingPurposeRefSchema,
-  retiredAt: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  retiredAt: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
   versions: Schema.Array(PurposeVersionSchema).check(Schema.isMinLength(1)),
 });
 export type ProcessingPurpose = typeof ProcessingPurposeSchema.Type;

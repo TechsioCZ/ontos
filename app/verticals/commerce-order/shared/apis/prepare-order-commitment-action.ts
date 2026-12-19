@@ -31,7 +31,7 @@ export const PrepareOrderCommitmentActionForbiddenProblemSchema = makeProblemDet
       'operation_context_invalid',
       'order_commitment_permission_denied',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const PrepareOrderCommitmentActionNotFoundProblemSchema = makeProblemDetailsSchema(

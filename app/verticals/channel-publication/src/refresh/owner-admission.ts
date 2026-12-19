@@ -49,10 +49,14 @@ export const OwnerAdmission = Context.Reference<Option.Option<OwnerAdmissionCont
   { defaultValue: () => Option.none() },
 );
 
-const CredentialsSchema = Schema.Struct({
-  apiKey: Schema.RedactedFromValue(Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed())),
-  tenantId: PublicationTenantIdSchema,
-}).pipe(Schema.Array, Schema.fromJsonString);
+const CredentialsSchema = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      apiKey: Schema.RedactedFromValue(Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed())),
+      tenantId: PublicationTenantIdSchema,
+    }),
+  ),
+);
 
 const refused = (failure: string) =>
   new SystemActionUnavailable({ failure, refused: true, workload: ownerReadsWorkload });
@@ -65,9 +69,7 @@ const keyOf = Effect.fn('OwnerAdmission.key')(function* keyOf(tenantId: string) 
   const configured = yield* Config.Redacted(OWNER_CREDENTIALS_VARIABLE).pipe(
     Effect.catchTag('ConfigError', () => Effect.fail(refused('IntegrationCredentialsMissing'))),
   );
-  const entries = yield* configured.pipe(
-    Redacted.value,
-    Schema.decodeEffect(CredentialsSchema),
+  const entries = yield* Schema.decodeEffect(CredentialsSchema)(Redacted.value(configured)).pipe(
     // the decode failure is not kept: it can repeat the keys it could not read
     Effect.catchTag('SchemaError', () => Effect.fail(refused('IntegrationCredentialsInvalid'))),
   );
@@ -111,7 +113,7 @@ export const OwnerAdmissionLive = Layer.effect(
     const bounded = (run: OwnerAdmissionRun, targetId: PublicationTargetId) =>
       admit(run, targetId).pipe(
         Effect.timeout(ADMISSION_TIMEOUT),
-        Effect.catchTag('TimeoutError', (failure) => failure.pipe(unanswered, Effect.fail)),
+        Effect.catchTag('TimeoutError', (failure) => Effect.fail(unanswered(failure))),
       );
     const onceForAnInterval = Effect.fn('OwnerAdmission.signalCheck')(function* onceForAnInterval(
       run: OwnerAdmissionRun,

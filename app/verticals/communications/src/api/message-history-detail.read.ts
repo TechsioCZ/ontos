@@ -45,7 +45,7 @@ export const runMessageHistoryDetail = Effect.fn('MessageHistoryDetailRead.run')
         listAccess: context.listAccess,
       }),
     )
-    .pipe(Effect.catchTag('TransactionAborted', (aborted) => aborted.pipe(historyUnavailable, Effect.fail)));
+    .pipe(Effect.catchTag('TransactionAborted', (aborted) => Effect.fail(historyUnavailable(aborted))));
   if (!('message' in found)) {
     return readAnswer(found, { resultCount: 1 });
   }

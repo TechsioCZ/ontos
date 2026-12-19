@@ -20,7 +20,7 @@ export const CustomerGroupMembersResponseSchema = Schema.Struct({
   effectiveAt: CustomerGroupIsoTimestampSchema,
   groupRef: CustomerGroupRefSchema,
   items: Schema.Array(CommerceCustomerGroupMembershipReadSchema),
-  nextCursor: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  nextCursor: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
 });
 export type CustomerGroupMembersResponse = typeof CustomerGroupMembersResponseSchema.Type;
 

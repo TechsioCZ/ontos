@@ -127,9 +127,7 @@ it.effect('refuses a tenant that does not exist before reading a module state or
     const exit = yield* Effect.exit(
       executor.transaction((transaction) => reconcileTenantStaffSearch(transaction, { composition, tenantId })),
     );
-    expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.squash, Schema.is(TenantModuleStateTenantMissingError))).toBe(
-      true,
-    );
+    expect(Exit.isFailure(exit) && Schema.is(TenantModuleStateTenantMissingError)(Cause.squash(exit.cause))).toBe(true);
     expect(statements.some(({ statement }) => statement.includes(MODULE_STATES) || statement.includes(UNITS))).toBe(
       false,
     );

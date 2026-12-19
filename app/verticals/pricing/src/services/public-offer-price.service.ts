@@ -205,7 +205,7 @@ const reductionOf = Effect.fnUntraced(function* reductionOf(
   const declared = yield* Effect.option(
     sources.priceReduction(price.priceRef.resourceId, price.priceRevision.revisionId),
   );
-  const statement = declared.pipe(Option.flatten, Option.getOrUndefined);
+  const statement = Option.getOrUndefined(Option.flatten(declared));
   if (statement === undefined) {
     return {};
   }
@@ -217,10 +217,7 @@ const reductionOf = Effect.fnUntraced(function* reductionOf(
     return {};
   }
   const bounded = endsAt === undefined ? {} : { boundary: endsAt };
-  const from = DateTime.makeUnsafe(startsAt).pipe(
-    DateTime.subtract({ days: REFERENCE_PERIOD_DAYS }),
-    DateTime.formatIso,
-  );
+  const from = DateTime.formatIso(DateTime.subtract(DateTime.makeUnsafe(startsAt), { days: REFERENCE_PERIOD_DAYS }));
   const history = yield* Effect.option(
     sources.priceHistory({
       channelId: input.channelId,
@@ -237,7 +234,7 @@ const reductionOf = Effect.fnUntraced(function* reductionOf(
   }
   const chargedBetween = (since: string, until: string) =>
     Effect.option(chargesBetween(input, history.value, since, until)).pipe(
-      Effect.map((charges) => charges.pipe(Option.flatten, Option.getOrUndefined)),
+      Effect.map((charges) => Option.getOrUndefined(Option.flatten(charges))),
     );
   const since = yield* chargedBetween(startsAt, effectiveAt);
   if (since?.every((charge) => priceDecimalValuesEqual(charge.netAmount, netAmount)) !== true) {

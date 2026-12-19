@@ -115,7 +115,7 @@ const problem = <Tag extends string, Status extends number>(
 
 const CORRELATION_ID_HEADER = 'x-correlation-id';
 const IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
-const missingAuthorization = Option.none<string>().pipe(Option.getOrUndefined, Redacted.make);
+const missingAuthorization = Redacted.make(Option.getOrUndefined(Option.none<string>()));
 const missingTraceId = Option.getOrUndefined(Option.none<string>());
 const ExternalIdentityHttpHeadersSchema = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Undefined]));
 type ExternalIdentityHttpHeaders = Schema.Schema.Type<typeof ExternalIdentityHttpHeadersSchema>;

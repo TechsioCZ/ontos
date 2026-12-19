@@ -180,7 +180,7 @@ const onboardInput = (overrides: Readonly<Record<string, unknown>> = {}) => ({
 
 it.effect('keeps a future-ended role active until its exclusive effective end', () =>
   Effect.gen(function* testScenario1() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const futureEnd = '2099-01-01T00:00:00.000Z';
     const updated = roleRow({
       endEvidenceRefs: ['contract:end'],
@@ -214,7 +214,7 @@ it.effect('keeps a future-ended role active until its exclusive effective end', 
 
 it.effect('records a retrospective end as historical without deleting the role period', () =>
   Effect.gen(function* testScenario2() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const pastEnd = '2021-01-01T00:00:00.000Z';
     const updated = roleRow({
       endEvidenceRefs: ['contract:end'],
@@ -235,7 +235,7 @@ it.effect('records a retrospective end as historical without deleting the role p
 
 it.effect('rejects inactivity evidence before persisting a CUSTOMER end', () =>
   Effect.gen(function* testScenario3() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const harness = transactionHarness([[counterpartyRow], [roleRow()]]);
 
     const result = yield* endCounterpartyRoleRecord(
@@ -254,7 +254,7 @@ it.effect('rejects inactivity evidence before persisting a CUSTOMER end', () =>
 
 it.effect('reuses an exactly repeated end without another write', () =>
   Effect.gen(function* testScenario4() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const validTo = '2025-01-01T00:00:00.000Z';
     const ended = roleRow({
       endEvidenceRefs: ['contract:end'],
@@ -282,7 +282,7 @@ it.effect('reuses an exactly repeated end without another write', () =>
 
 it.effect('reads end provenance independently from the role-add provenance', () =>
   Effect.gen(function* testScenario5() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const ended = roleRow({
       endEvidenceRefs: ['contract:end'],
       endProvenanceMethod: 'CONFIRMED_CUSTOMER_RELATIONSHIP_END',
@@ -310,7 +310,7 @@ it.effect('reads end provenance independently from the role-add provenance', () 
 
 it.effect('allows the authorized tenant-admin path to read history without payload Legal Entity data', () =>
   Effect.gen(function* testScenario6() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const harness = transactionHarness([[{ ...counterpartyRow, storedPartyId: partyId }], [roleRow()]]);
 
     const result = yield* listCounterpartyRoleHistory(harness.transaction, tenantId, undefined, counterpartyId);
@@ -326,7 +326,7 @@ it.effect('allows the authorized tenant-admin path to read history without paylo
 
 it.effect('rejects an alias Party create target with canonical survivor guidance', () =>
   Effect.gen(function* testScenario7() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const survivorId = '40000000-0000-4000-8000-000000000002';
     const harness = transactionHarness([
       [{ aliasPartyId: partyId, canonicalPartyId: survivorId, tenantId }],
@@ -360,7 +360,7 @@ it.effect('rejects an alias Party create target with canonical survivor guidance
 
 it.effect('admin detail follows a complete Party alias chain while retaining the stored reference', () =>
   Effect.gen(function* testScenario8() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const middleId = '40000000-0000-4000-8000-000000000002';
     const survivorId = '40000000-0000-4000-8000-000000000003';
     const harness = transactionHarness([
@@ -397,7 +397,7 @@ it.effect('admin detail follows a complete Party alias chain while retaining the
 
 it.effect('creates the tenant-admin snapshot atomically without creating an implicit role', () =>
   Effect.gen(function* testScenario9() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const party = { archivedAt: null, partyId, tenantId };
     const harness = transactionHarness([[], [{ partyId }], [], [{ partyId }], [party]], [], [[counterpartyRow]]);
 
@@ -427,7 +427,7 @@ it.effect('creates the tenant-admin snapshot atomically without creating an impl
 
 it.effect('adds a future role and its admin history projection in the same transaction seam', () =>
   Effect.gen(function* testScenario10() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const futureStart = '2099-01-01T00:00:00.000Z';
     const futureRole = roleRow({
       isCurrent: false,
@@ -471,7 +471,7 @@ it.effect('adds a future role and its admin history projection in the same trans
 
 it.effect('onboards a fresh Counterparty and CUSTOMER period in one persistence composition', () =>
   Effect.gen(function* freshOnboarding() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const createdCounterparty = { ...counterpartyRow, createdAt: date('2026-09-03T00:00:00.000Z') };
     const party = { archivedAt: null, partyId, tenantId };
     const createdRole = roleRow({
@@ -506,7 +506,7 @@ it.effect('onboards a fresh Counterparty and CUSTOMER period in one persistence 
 
 it.effect('reuses an existing Counterparty while creating its first CUSTOMER period', () =>
   Effect.gen(function* existingCounterparty() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const existingCounterpartyRow = { ...counterpartyRow, createdAt: date('2025-01-01T00:00:00.000Z') };
     const party = { archivedAt: null, partyId, tenantId };
     const harness = transactionHarness(
@@ -542,7 +542,7 @@ it.effect('reuses an existing Counterparty while creating its first CUSTOMER per
 
 it.effect('reuses an exact empty CUSTOMER period without a duplicate role write or event input', () =>
   Effect.gen(function* exactRoleReplay() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const existingCounterpartyRow = { ...counterpartyRow, createdAt: date('2025-01-01T00:00:00.000Z') };
     const party = { archivedAt: null, partyId, tenantId };
     const existingRole = roleRow({
@@ -590,7 +590,7 @@ it.effect('reuses an exact empty CUSTOMER period without a duplicate role write 
 
 it.effect('rejects a non-equivalent overlapping CUSTOMER period', () =>
   Effect.gen(function* overlappingRole() {
-    yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
     const existingCounterpartyRow = { ...counterpartyRow, createdAt: date('2025-01-01T00:00:00.000Z') };
     const party = { archivedAt: null, partyId, tenantId };
     const existingRole = roleRow({
@@ -630,7 +630,7 @@ it.effect(
   'returns persistence failure after a role write failure so the Action transaction can roll back context creation',
   () =>
     Effect.gen(function* roleWriteFailure() {
-      yield* DateTime.makeUnsafe('2026-09-03T00:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-03T00:00:00.000Z')));
       const createdCounterparty = { ...counterpartyRow, createdAt: date('2026-09-03T00:00:00.000Z') };
       const party = { archivedAt: null, partyId, tenantId };
       const harness = transactionHarness(

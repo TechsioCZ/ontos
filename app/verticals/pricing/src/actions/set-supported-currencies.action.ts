@@ -190,8 +190,7 @@ export const handleSetSupportedCurrencies = Effect.fn('SetSupportedCurrenciesAct
   ).pipe(
     Effect.catchTags({
       PersistenceFailure: ({ reason }) => Effect.fail(new CurrencySupportPersistenceUnavailable({ reason })),
-      SupportedCurrenciesScheduleAcknowledgementRequired: (warning) =>
-        warning.pipe(commitActionThenReject, Effect.succeed),
+      SupportedCurrenciesScheduleAcknowledgementRequired: (warning) => Effect.succeed(commitActionThenReject(warning)),
     }),
   );
   yield* context.recordAuditEvidence({

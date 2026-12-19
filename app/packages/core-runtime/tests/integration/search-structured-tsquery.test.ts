@@ -448,9 +448,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search structured tsq
       const refused = yield* Effect.exit(
         queryEffect<NodeCountRow>(runtime, NODE_COUNT_STATEMENT, [renderTsQuery(oversizedQuery)]),
       );
-      const error = Exit.isFailure(refused)
-        ? refused.cause.pipe(Cause.findErrorOption, Option.getOrUndefined)
-        : undefined;
+      const error = Exit.isFailure(refused) ? Option.getOrUndefined(Cause.findErrorOption(refused.cause)) : undefined;
       expect(error?.reason.cause).toMatchObject({ message: expect.stringContaining('value is too big in tsquery') });
     }),
   );

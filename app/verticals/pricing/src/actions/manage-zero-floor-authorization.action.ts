@@ -366,7 +366,7 @@ export const handleManageZeroFloorAuthorization = Effect.fn('ManageZeroFloorAuth
       context.services,
     ).pipe(
       Effect.catchTag('ManageZeroFloorAuthorizationAcknowledgementRequired', (warning) =>
-        warning.pipe(commitActionThenReject, Effect.succeed),
+        Effect.succeed(commitActionThenReject(warning)),
       ),
     );
     yield* context.recordAuditEvidence({

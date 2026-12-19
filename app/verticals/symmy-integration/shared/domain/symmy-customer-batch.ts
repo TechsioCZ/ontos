@@ -159,8 +159,8 @@ export const symmyCustomerBatchLimit = (customers: readonly SizedCustomer[]): st
  */
 export const SymmyCustomerPlanSizeSchema = Schema.Array(
   Schema.Struct({
-    addresses: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
-    contacts: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
+    addresses: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+    contacts: Schema.optionalKey(Schema.Array(Schema.Unknown)),
     kind: Schema.Literals(['PERSON', 'ORGANIZATION']),
   }),
 ).check(Schema.makeFilter((customers) => symmyCustomerBatchLimit(customers)));

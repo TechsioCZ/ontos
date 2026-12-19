@@ -154,7 +154,7 @@ export const verifyResendCallback = ({
       return Effect.fail(rejected('SIGNATURE_INVALID'));
     }
     // whole seconds on both sides, as the signed time is
-    const received = receivedAt.pipe(DateTime.startOf('second'), DateTime.toEpochMillis);
+    const received = DateTime.toEpochMillis(DateTime.startOf(receivedAt, 'second'));
     return Math.abs(received - Number(timestamp) * 1000) > Duration.toMillis(TIMESTAMP_TOLERANCE)
       ? Effect.fail(rejected('TIMESTAMP_OUTSIDE_TOLERANCE'))
       : Effect.succeed({ eventId: id, rawBody });

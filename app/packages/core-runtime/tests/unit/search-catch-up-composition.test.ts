@@ -174,7 +174,7 @@ const liveDeployment = Effect.fn('CatchUpCompositionTest.liveDeployment')(functi
     makeCoreSearchStructuredStoreLive(registrations),
     makeCoreSearchCatchUpLive(registrations),
   ).pipe(Layer.provide(database));
-  const services = yield* layer.pipe(Layer.build, Effect.scoped);
+  const services = yield* Effect.scoped(Layer.build(layer));
   return {
     attempts,
     catchUpStore: Context.get(services, CoreSearchCatchUpStore),
@@ -235,7 +235,7 @@ describe('Core Search catch-up composition', () => {
             validCommands,
             Effect.fn('CatchUpCompositionTest.oneAttempt')(function* oneAttempt(command) {
               const before = registered.attempts.length;
-              const failure = yield* command(registered.catchUpStore).pipe(Effect.asVoid, Effect.flip);
+              const failure = yield* Effect.flip(Effect.asVoid(command(registered.catchUpStore)));
               expect(failure).toBeInstanceOf(CoreSearchProjectionUnavailable);
               expect(registered.attempts.length - before).toBe(1);
             }),

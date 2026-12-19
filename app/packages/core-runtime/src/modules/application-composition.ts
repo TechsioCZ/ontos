@@ -159,7 +159,7 @@ const observedContractSchema = Schema.Struct({
   /** Module Federation boundary named by the declared components; absent when the contract declares none. */
   mfBoundaryId: Schema.optionalKey(OntosComponentContractSchema.fields.mfBoundaryId),
   moduleId: OntosModuleIdSchema,
-  operationContracts: OntosOperationContractSchema.pipe(Schema.Array, Schema.optionalKey),
+  operationContracts: Schema.optionalKey(Schema.Array(OntosOperationContractSchema)),
   publicContract: ApplicationCompositionModuleSchema.fields.publicContract,
   requirements: Schema.optionalKey(OntosModuleRequirementsSchema),
   sha256,

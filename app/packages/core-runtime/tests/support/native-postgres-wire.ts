@@ -131,7 +131,7 @@ const encodeValue = (
 ): Effect.Effect<Option.Option<Uint8Array>, PostgresWireStatementError> =>
   value === null
     ? Effect.succeedNone
-    : PgTypes.encode(value, oid).pipe(Result.mapError(unencodable), Effect.fromResult, Effect.map(Option.some));
+    : Effect.fromResult(Result.mapError(PgTypes.encode(value, oid), unencodable)).pipe(Effect.map(Option.some));
 
 /** A cursor over one frontend message body. */
 interface MessageReader {

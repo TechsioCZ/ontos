@@ -254,7 +254,7 @@ const InvitationClaimPreflightRowSchema = Schema.Struct({
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when the routine finds no invitation proof to verify; tracked in: #1663; expires: 2027-03-31.
   counterparty_resource_id: Schema.NullOr(Schema.String),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when no intended permission projection exists; verification fails closed without changing the external codec; expires: 2027-03-31.
-  intended_permission_codes: CounterpartyPermissionCodeSchema.pipe(Schema.Array, Schema.NullOr),
+  intended_permission_codes: Schema.NullOr(Schema.Array(CounterpartyPermissionCodeSchema)),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when the routine finds no invitation proof to verify; tracked in: #1663; expires: 2027-03-31.
   inviter_principal_id: Schema.NullOr(Schema.String),
   operation_outcome: Schema.Literals(['CONSUMED', 'EXPIRED', 'INVALID', 'REVOKED', 'VERIFIED']),

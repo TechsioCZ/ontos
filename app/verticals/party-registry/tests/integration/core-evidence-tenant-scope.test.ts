@@ -37,7 +37,7 @@ const query = (client: Client, statement: string, parameters: readonly unknown[]
 const isDenied = (client: Client, statement: string, parameters: readonly unknown[] = []) =>
   query(client, statement, parameters).pipe(
     Effect.matchEffect({
-      onFailure: (error: SqlError) => error.pipe(hasPostgreSqlCode('42501'), Effect.succeed),
+      onFailure: (error: SqlError) => Effect.succeed(hasPostgreSqlCode('42501')(error)),
       onSuccess: () => Effect.succeed(false),
     }),
   );

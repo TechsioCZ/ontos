@@ -315,7 +315,7 @@ const sessionState = Effect.fn('StripeEvidence.sessionState')(function* sessionS
   const status = Option.getOrUndefined(session.status);
   const sessionUrl =
     status === 'open'
-      ? session.url.pipe(Option.getOrUndefined, Schema.decodeUnknownOption(GatewayHttpsUrlSchema))
+      ? Schema.decodeUnknownOption(GatewayHttpsUrlSchema)(Option.getOrUndefined(session.url))
       : Option.none<GatewayHttpsUrl>();
   const awaiting: CollectionState = { _tag: 'AWAITING_CUSTOMER', redirectUrl: sessionUrl };
   const expired: CollectionState = {

@@ -206,10 +206,7 @@ export interface ActionChangeCommitReadServices {
 
 /** The service factory of that Read. */
 export const actionChangeCommitReadServices = () =>
-  ActionCommitLookup.pipe(
-    Effect.serviceOption,
-    Effect.map((lookup): ActionChangeCommitReadServices => ({ lookup })),
-  );
+  Effect.map(Effect.serviceOption(ActionCommitLookup), (lookup): ActionChangeCommitReadServices => ({ lookup }));
 
 const unreadableCommit = () =>
   new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'The change state cannot be read now' });

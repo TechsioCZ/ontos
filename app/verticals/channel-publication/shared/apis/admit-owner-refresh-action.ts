@@ -28,7 +28,7 @@ export const AdmitOwnerRefreshActionForbiddenProblemSchema = makeProblemDetailsS
       'operation_context_denied',
       'operation_context_invalid',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const AdmitOwnerRefreshActionNotFoundProblemSchema = makeProblemDetailsSchema(

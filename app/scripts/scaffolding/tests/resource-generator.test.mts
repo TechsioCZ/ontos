@@ -1,4 +1,3 @@
-import workspacePackage from '../../../package.json' with { type: 'json' };
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -380,14 +379,10 @@ it.live(
             include: ['verticals/property-registry/shared/resources/**/*.ts', verticalManifestPath],
           }),
         );
-        const compilation = spawnSync(
-          effectCompilerPath,
-          [`tsrs@${workspacePackage.devDependencies.tsrs}`, '-p', fixtureTsconfig],
-          {
-            cwd: root,
-            encoding: 'utf-8',
-          },
-        );
+        const compilation = spawnSync(effectCompilerPath, ['tsrs@7.1.0-beta.tsrs3', '-p', fixtureTsconfig], {
+          cwd: root,
+          encoding: 'utf-8',
+        });
         expect(compilation.status, `${compilation.stdout}${compilation.stderr}`).toBe(0);
       }),
     );

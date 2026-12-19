@@ -86,7 +86,7 @@ const ChangeSystemWorkloadEnrollmentResultSchema = Schema.Union([
      * operator, never a confirmation that any of them stopped. A synchronous call's executor is chosen by its route,
      * independently of this enrollment. Absent when the module is no longer installed or its catalog is unavailable.
      */
-    declaredCalls: Schema.Struct(declaredCall).pipe(Schema.Array, Schema.optionalKey),
+    declaredCalls: Schema.optionalKey(Schema.Array(Schema.Struct(declaredCall))),
     moduleKey,
     /**
      * Work the module has already queued or started is its own state, which Core cannot see. An effect pinned to the
@@ -109,10 +109,10 @@ const ChangeSystemWorkloadEnrollmentAuditEvidenceSchema = Schema.Struct({
   moduleKey,
   reason,
   /** The system Principals not enrolled for this workload whose binding of its key this change revoked. */
-  reclaimedFrom: PrincipalIdSchema.pipe(Schema.Array, Schema.optionalKey),
+  reclaimedFrom: Schema.optionalKey(Schema.Array(PrincipalIdSchema)),
   systemPrincipalId: Schema.optionalKey(PrincipalIdSchema),
   workloadKey,
-  workloads: workloadKey.pipe(Schema.Array, Schema.optionalKey),
+  workloads: Schema.optionalKey(Schema.Array(workloadKey)),
 });
 
 interface ChangeSystemWorkloadEnrollmentServices {

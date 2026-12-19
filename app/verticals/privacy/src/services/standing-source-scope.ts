@@ -42,7 +42,7 @@ export const standingApplicabilityAuthority = (authorization: SourceProcessingAu
   receiptRef: authorization.applicability.receiptRef,
   scope: sourceProcessingApplicabilityScope(authorization.scopeTemplate),
   status: 'CURRENT' as const,
-  validUntil: DateTime.makeUnsafe(evaluatedAt).pipe(DateTime.add(applicabilityReceiptLifetime), DateTime.formatIso),
+  validUntil: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(evaluatedAt), applicabilityReceiptLifetime)),
 });
 
 /** The authorization's Controller assignment is still the one Controller of its processing scope. */

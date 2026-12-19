@@ -157,9 +157,11 @@ const staffIndexCodes = (
  */
 const dsrCaseStaffIndexUpsert = (entry: DsrCaseStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.all([staffIndexCodes('case-code', fields.caseCode, entry.resourceId, version)]).pipe(
-    Effect.map((kinds) => kinds.flat()),
-    Effect.map((codes): StaffIndexUpsert => {
+  return Effect.map(
+    Effect.map(Effect.all([staffIndexCodes('case-code', fields.caseCode, entry.resourceId, version)]), (kinds) =>
+      kinds.flat(),
+    ),
+    (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           legalEntityId: entry.legalEntityId,
@@ -189,7 +191,7 @@ const dsrCaseStaffIndexUpsert = (entry: DsrCaseStaffIndexEntry) => {
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    }),
+    },
   );
 };
 

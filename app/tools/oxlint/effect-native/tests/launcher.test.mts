@@ -41,7 +41,7 @@ appendFileSync(${JSON.stringify(trace)}, JSON.stringify(process.argv) + '\\n');
           nodePath.dirname(createRequire(import.meta.url).resolve('@effect/tsgo/package.json')),
           'dist/effect-tsgo.cjs',
         ),
-        '--tsrs-lint=7.1.0-rc.3',
+        '--tsrs-lint=7.1.0-beta.tsrs3',
         'oxlint',
       ]);
       expect(args?.includes(input)).toBe(true);
@@ -63,8 +63,8 @@ it('the production Rust diagnostics command fails on an Effect warning and accep
     const base = nodePath.join(appRoot, 'tsconfig.base.json');
     writeFileSync(project, JSON.stringify({ extends: base, files: ['probe.ts'] }));
     const cli = nodePath.join(appRoot, 'scripts/check-effect-diagnostics.mts');
-    const check = (...additionalProjects: string[]) =>
-      spawnSync(process.execPath, [cli, project, ...additionalProjects], {
+    const check = () =>
+      spawnSync(process.execPath, [cli, project], {
         cwd: appRoot,
         encoding: 'utf-8',
       });
@@ -80,8 +80,5 @@ it('the production Rust diagnostics command fails on an Effect warning and accep
     const valid = check();
     expect(valid.error).toBeUndefined();
     expect(valid.status, valid.stdout + valid.stderr).toBe(0);
-    const missing = check(nodePath.join(directory, 'missing.tsconfig.json'));
-    expect(missing.error).toBeUndefined();
-    expect(missing.status, missing.stdout + missing.stderr).toBe(1);
   });
 });

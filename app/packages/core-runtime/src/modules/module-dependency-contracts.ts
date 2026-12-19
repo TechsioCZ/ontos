@@ -50,7 +50,7 @@ export const OntosCoreCapabilityRequirementSchema = Schema.Struct({
  * in-process with the execution's own principal.
  */
 export const OntosOperationRequirementSchema = Schema.Struct({
-  callers: RequirementCallerSchema.pipe(Schema.Array, Schema.optionalKey),
+  callers: Schema.optionalKey(Schema.Array(RequirementCallerSchema)),
   condition: OntosModuleIdSchema,
   entrypointKey: OntosModuleIdSchema,
   evidence: boundedIdentities,

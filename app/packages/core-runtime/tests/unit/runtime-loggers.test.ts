@@ -10,7 +10,7 @@ class OwnerRefused extends Schema.TaggedError<OwnerRefused>()('OwnerRefused', {
   reason: Schema.String,
 }) {}
 
-const printed = <Failure>(cause: Cause.Cause<Failure>) => cause.pipe(redactDiagnosticCause, Cause.pretty);
+const printed = <Failure>(cause: Cause.Cause<Failure>) => Cause.pretty(redactDiagnosticCause(cause));
 
 it.effect('keeps the type, identifiers, frames and wrapped failures of a cause and none of their content', () =>
   Effect.sync(() => {
@@ -43,10 +43,7 @@ it.effect('writes nothing of a thrown value, a typed failure text or a value in 
     expect(thrown).toContain('Defect: a thrown value that is not an object');
     expect(thrown).not.toContain('secret');
 
-    const typed = new OwnerRefused({ code: 'owner_refused', reason: 'Jana Nováková, Dlouhá 1' }).pipe(
-      Cause.fail,
-      printed,
-    );
+    const typed = printed(Cause.fail(new OwnerRefused({ code: 'owner_refused', reason: 'Jana Nováková, Dlouhá 1' })));
     expect(typed).toContain('OwnerRefused: code=owner_refused');
     expect(typed).not.toContain('Jana');
 

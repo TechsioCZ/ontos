@@ -596,7 +596,7 @@ const makeRegistration = ({
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const hasFailure = <Error>(exit: Exit.Exit<unknown, Error>, tag: string): boolean =>
-  Exit.isFailure(exit) && exit.cause.pipe(Cause.findErrorOption, Option.exists(Predicate.isTagged(tag)));
+  Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), Predicate.isTagged(tag));
 
 const testProgram1 = () =>
   withDatabase(
@@ -659,14 +659,16 @@ const testProgram1 = () =>
         testOperationalScopeResolver,
         liveModuleStateOptions(database),
       );
-      const firstAttempt = yield* runtime
-        .runAction({
-          payload: undefined,
-          principal,
-          registration: action,
-          transport: transport('business-module-concurrent-gate'),
-        })
-        .pipe(Effect.exit, Effect.forkScoped);
+      const firstAttempt = yield* Effect.forkScoped(
+        Effect.exit(
+          runtime.runAction({
+            payload: undefined,
+            principal,
+            registration: action,
+            transport: transport('business-module-concurrent-gate'),
+          }),
+        ),
+      );
       yield* Deferred.await(policyReached);
       yield* runtime
         .runAction({
@@ -1050,7 +1052,7 @@ const testProgram4 = Effect.fn(function* integrationProgram8() {
           });
           const exit = yield* Effect.exit(actionEffect);
           const failure = Exit.isFailure(exit)
-            ? exit.cause.pipe(Cause.findErrorOption, Option.flatMap(decodeActionPolicyDeniedFailure))
+            ? Option.flatMap(Cause.findErrorOption(exit.cause), decodeActionPolicyDeniedFailure)
             : Option.none();
           expect(hasFailure(exit, 'ActionPolicyDenied')).toBe(true);
           if (Option.isSome(failure)) {
@@ -1487,9 +1489,9 @@ const testProgram9 = () =>
 
       const success = yield* Effect.forkScoped(allowedRuntime.runAction({ ...sharedInput, registration: allowed }));
       yield* Deferred.await(handlerStarted);
-      const rejected = yield* deniedRuntime
-        .runAction({ ...sharedInput, registration: denied })
-        .pipe(Effect.exit, Effect.forkScoped);
+      const rejected = yield* Effect.forkScoped(
+        Effect.exit(deniedRuntime.runAction({ ...sharedInput, registration: denied })),
+      );
       const [successResult, rejectedExit] = yield* Effect.all([Fiber.join(success), Fiber.join(rejected)], {
         concurrency: 'unbounded',
       });

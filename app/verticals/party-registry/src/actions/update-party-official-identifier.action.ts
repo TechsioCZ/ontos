@@ -74,7 +74,7 @@ const ErrorSchema = Schema.Union([
 ]);
 const MetadataSnapshotSchema = Schema.Struct({
   state: OfficialIdentifierAssertionStateSchema,
-  validTo: IsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  validTo: Schema.toEncoded(Schema.OptionFromNullOr(IsoTimestampSchema)),
 });
 type MetadataSnapshot = typeof MetadataSnapshotSchema.Type;
 export const OfficialIdentifierUpdatedEventSchema = Schema.Struct({

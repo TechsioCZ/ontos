@@ -117,7 +117,7 @@ export const PrincipalAttributionSchema = Schema.Struct({
   actor: PrincipalRefSchema,
   attributedAt: PrivacyIsoTimestampSchema,
   authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation']),
-  impersonatedBy: PrincipalRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  impersonatedBy: Schema.toEncoded(Schema.OptionFromNullOr(PrincipalRefSchema)),
 });
 export type PrincipalAttribution = typeof PrincipalAttributionSchema.Type;
 
@@ -147,7 +147,7 @@ export const PrivacySubjectOwnerEvidenceSchema = Schema.Struct({
     Schema.Struct({
       assertionId: NonEmptyText.pipe(Schema.brand('PartyOwnerAssertionId')),
       validFrom: PrivacyIsoTimestampSchema,
-      validTo: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+      validTo: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
     }),
   ),
 }).check(

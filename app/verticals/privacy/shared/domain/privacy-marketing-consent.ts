@@ -77,7 +77,7 @@ export const ContactPointVerificationFactSchema = Schema.Struct({
   contactPointRef: Ref,
   evidenceRefs: Schema.Array(Ref).check(Schema.isMaxLength(32)),
   status: ContactPointVerificationStatusSchema,
-  verifiedAt: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  verifiedAt: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
 });
 export type ContactPointVerificationFact = typeof ContactPointVerificationFactSchema.Type;
 
@@ -133,14 +133,11 @@ export type CommunicationPreferenceChange = typeof CommunicationPreferenceChange
 
 /** Explicitly carries independent owner transitions; no change is inferred from another fact. */
 export const MarketingCommunicationTransitionSchema = Schema.Struct({
-  consentDecisionId: Ref.pipe(
-    Schema.OptionFromNullOr,
-    Schema.toEncoded,
-    Schema.brand('PrivacyConsentDecisionId'),
-    Schema.toEncoded,
+  consentDecisionId: Schema.toEncoded(
+    Schema.toEncoded(Schema.OptionFromNullOr(Ref)).pipe(Schema.brand('PrivacyConsentDecisionId')),
   ),
-  preferenceChange: CommunicationPreferenceChangeSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  subscriptionChange: CommunicationsSubscriptionChangeSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  preferenceChange: Schema.toEncoded(Schema.OptionFromNullOr(CommunicationPreferenceChangeSchema)),
+  subscriptionChange: Schema.toEncoded(Schema.OptionFromNullOr(CommunicationsSubscriptionChangeSchema)),
   transitionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyTransitionId'))),
 });
 export type MarketingCommunicationTransition = typeof MarketingCommunicationTransitionSchema.Type;

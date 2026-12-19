@@ -31,7 +31,7 @@ export const RemoveCustomerPaymentTermActionForbiddenProblemSchema = makeProblem
       'operation_context_invalid',
       'SCOPE_MISMATCH',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const RemoveCustomerPaymentTermActionNotFoundProblemSchema = makeProblemDetailsSchema(

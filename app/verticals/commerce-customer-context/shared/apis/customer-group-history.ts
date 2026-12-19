@@ -18,10 +18,10 @@ export const CustomerGroupHistoryRequestSchema = Schema.Struct({
 });
 export type CustomerGroupHistoryRequest = typeof CustomerGroupHistoryRequestSchema.Type;
 export const CustomerGroupHistoryResponseSchema = Schema.Struct({
-  asOf: CustomerGroupIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  asOf: Schema.toEncoded(Schema.OptionFromNullOr(CustomerGroupIsoTimestampSchema)),
   group: CommerceCustomerGroupSchema,
   memberships: Schema.Array(CommerceCustomerGroupMembershipReadSchema),
-  nextCursor: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  nextCursor: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
 });
 export type CustomerGroupHistoryResponse = typeof CustomerGroupHistoryResponseSchema.Type;
 

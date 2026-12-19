@@ -406,7 +406,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('access lifecycle jour
         ),
         {
           onFailure: (failure) =>
-            failure.pipe(findPostgresFailure, Option.match({ onNone: () => 'unknown', onSome: ({ code }) => code })),
+            Option.match(findPostgresFailure(failure), { onNone: () => 'unknown', onSome: ({ code }) => code }),
           onSuccess: () => 'accepted',
         },
       );

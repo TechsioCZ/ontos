@@ -165,7 +165,7 @@ export const makeInvitationClaimActionAuthorizationPreflight = (
         Effect.catch((error: InvitationClaimPreflightFailure) =>
           isContractDenial(error)
             ? Effect.succeed({ outcome: 'denied' } as const)
-            : error.pipe(actionPermissionCheckUnavailable, Effect.fail),
+            : Effect.fail(actionPermissionCheckUnavailable(error)),
         ),
       );
     },

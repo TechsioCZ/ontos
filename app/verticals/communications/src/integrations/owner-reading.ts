@@ -40,9 +40,7 @@ export const withOwnerReading =
   <Value, Failure, Requirements>(program: Effect.Effect<Value, Failure, Requirements>) =>
     program.pipe(
       Effect.updateService(CurrentOwnerReading, () => Option.some(reading)),
-      Effect.updateService(CurrentAskedQuestions, () =>
-        HashMap.empty<string, Effect.Effect<unknown, OwnerAnswerUnavailable>>().pipe(Ref.makeUnsafe, Option.some),
-      ),
+      Effect.updateService(CurrentAskedQuestions, () => Option.some<AskedQuestions>(Ref.makeUnsafe(HashMap.empty()))),
     );
 
 /**
@@ -80,13 +78,10 @@ export const askOncePerReading = Effect.fn('CommunicationsOwnerReading.askOnce')
   const once = yield* Effect.cached(ask);
   // looked up and recorded in one atomic step, so two concurrent askers can never both become the first
   const answer = yield* Ref.modify(questions.value, (asked) =>
-    asked.pipe(
-      HashMap.get(question),
-      Option.match({
-        onNone: () => [once, HashMap.set(asked, question, once)] as const,
-        onSome: (known) => [known, asked] as const,
-      }),
-    ),
+    Option.match(HashMap.get(asked, question), {
+      onNone: () => [once, HashMap.set(asked, question, once)] as const,
+      onSome: (known) => [known, asked] as const,
+    }),
   );
   return yield* answer;
 });

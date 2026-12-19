@@ -56,10 +56,7 @@ const enrollmentDiagnostic = (cause: Cause.Cause<unknown>) => {
     Option.filter(
       (diagnostic) =>
         diagnostic.code === '55000' &&
-        queryFailure.pipe(
-          findPostgresFailure,
-          Option.exists(({ code }) => code === diagnostic.code),
-        ) &&
+        Option.exists(findPostgresFailure(queryFailure), ({ code }) => code === diagnostic.code) &&
         triggerContext.test(diagnostic.where),
     ),
   );
@@ -189,7 +186,7 @@ it('decodes only the installed typed enrollment cause and rejects unrelated fail
     expect(Option.isNone(enrollmentDiagnostic(cause))).toBe(true);
   }
   const otherMessage = wrapped(new UnknownError({ cause: { ...driver, message: admissionFailure } }));
-  expect(otherMessage.pipe(enrollmentDiagnostic, Option.getOrThrow).message).not.toBe(receiverFailure);
+  expect(Option.getOrThrow(enrollmentDiagnostic(otherMessage)).message).not.toBe(receiverFailure);
 });
 
 it.layer(nativeServices, { excludeTestServices: true })('exact outbox admission rollback', (suite) => {

@@ -269,10 +269,8 @@ export const candidateFingerprint = (candidate: PartyCandidate): string =>
             ...evaluatePartySubjectEvidence(candidate),
             evidence: (candidate.subjectEvidence ?? [])
               .map((item) =>
-                Schema.encodeResult(PartySubjectEvidenceSchema)(item).pipe(
-                  Result.getOrThrow,
-                  canonicalFingerprintJson,
-                  encodeJson,
+                encodeJson(
+                  canonicalFingerprintJson(Result.getOrThrow(Schema.encodeResult(PartySubjectEvidenceSchema)(item))),
                 ),
               )
               .toSorted(),
@@ -1326,7 +1324,7 @@ const insertOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
   ) {
     const evaluation = yield* requirePartySubjectEvidence(input.candidate).pipe(
       Effect.flatMap(Schema.encodeEffect(PartyEvidenceEvaluationSchema)),
-      Effect.catchTag('SchemaError', (cause) => cause.pipe(unavailable, Effect.fail)),
+      Effect.catchTag('SchemaError', (cause) => Effect.fail(unavailable(cause))),
     );
     const [party] = yield* transaction
       .insert(parties)
@@ -1355,7 +1353,7 @@ const insertOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
           policyVersion: MATCH_RULE_VERSION,
           provenanceMethod: input.candidate.provenance.method,
           provenanceSource: input.candidate.provenance.source,
-          validFrom: input.candidate.validFrom.pipe(candidateInstant, DateTime.toDateUtc),
+          validFrom: DateTime.toDateUtc(candidateInstant(input.candidate.validFrom)),
         })),
       )
       .pipe(Effect.mapError(unavailable));
@@ -1484,7 +1482,7 @@ const matchOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService.
       input.priorCandidateCaseId !== undefined ||
       input.priorCaseTenantId !== undefined ||
       candidate.businessName === undefined ||
-      candidate.validFrom.pipe(candidateInstant, DateTime.toDateUtc) > now
+      DateTime.toDateUtc(candidateInstant(candidate.validFrom)) > now
     ) {
       return yield* organizationReviewRequired();
     }
@@ -1620,7 +1618,7 @@ export const createOrMatchParty: CreateOrMatchPartyOperation = Effect.fn(
   );
   yield* lockTenantIdentityWrites(transaction, input.tenantId);
   const now = yield* DateTime.nowAsDate;
-  if (input.candidate.validFrom.pipe(candidateInstant, DateTime.toDateUtc) > now) {
+  if (DateTime.toDateUtc(candidateInstant(input.candidate.validFrom)) > now) {
     return yield* new PartyEvidenceInsufficient({
       code: 'party_evidence_insufficient',
       reason: 'Future-effective identity acceptance is not supported in V1',
@@ -1903,7 +1901,7 @@ export const matchParty = Effect.fn('PartyMatchingPersistenceService.matchParty'
   yield* requireMatchingGuestScope(input);
   yield* requirePartySubjectEvidence(input.candidate);
   const now = yield* DateTime.nowAsDate;
-  if (input.candidate.validFrom.pipe(candidateInstant, DateTime.toDateUtc) > now) {
+  if (DateTime.toDateUtc(candidateInstant(input.candidate.validFrom)) > now) {
     return yield* new PartyEvidenceInsufficient({
       code: 'party_evidence_insufficient',
       reason: 'Future-effective evidence cannot establish a current identity decision',

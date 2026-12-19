@@ -52,14 +52,14 @@ export const PrivacyNoticeVersionSchema = Schema.Struct({
   applicableScope: PrivacyApplicabilityScopeSchema,
   contentIdentity: ContentIdentitySchema,
   effectiveFrom: PrivacyNoticeIsoTimestampSchema,
-  effectiveTo: PrivacyNoticeIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-  evidenceArtifactRef: ArtifactRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyNoticeIsoTimestampSchema)),
+  evidenceArtifactRef: Schema.toEncoded(Schema.OptionFromNullOr(ArtifactRefSchema)),
   language: LanguageTagSchema,
   noticeRef: PrivacyNoticeVersionRefSchema,
   recordedAt: PrivacyIsoTimestampSchema,
   versionId: Schema.toEncoded(UuidSchema.pipe(Schema.brand('PrivacyVersionId'))),
   versionNumber: Schema.Int.check(Schema.isGreaterThan(0)),
-  wording: TextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  wording: Schema.toEncoded(Schema.OptionFromNullOr(TextSchema)),
 });
 export type PrivacyNoticeVersion = typeof PrivacyNoticeVersionSchema.Type;
 
@@ -67,10 +67,10 @@ export const CreatePrivacyNoticeVersionInputSchema = Schema.Struct({
   applicableScope: PrivacyApplicabilityScopeSchema,
   contentIdentity: ContentIdentitySchema,
   effectiveFrom: Schema.optionalKey(PrivacyNoticeIsoTimestampSchema),
-  effectiveTo: PrivacyNoticeIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
-  evidenceArtifactRef: ArtifactRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  effectiveTo: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(PrivacyNoticeIsoTimestampSchema))),
+  evidenceArtifactRef: Schema.toEncoded(Schema.OptionFromNullOr(ArtifactRefSchema)),
   language: LanguageTagSchema,
-  wording: TextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  wording: Schema.toEncoded(Schema.OptionFromNullOr(TextSchema)),
 });
 export type CreatePrivacyNoticeVersionInput = typeof CreatePrivacyNoticeVersionInputSchema.Type;
 

@@ -74,13 +74,15 @@ const redispatchId = (context: OutboxWorkerHandlerContext, request: OutboxPayloa
 };
 
 const occurredAt = (effect: typeof ReservationReleaseEffectSchema.Type) =>
-  Match.value(effect).pipe(
-    Match.tag('REQUESTED', ({ request }) => request.requestedAt),
-    Match.tag('RELEASED', ({ releasedAt }) => releasedAt),
-    Match.tag('NOT_RELEASABLE', 'INDETERMINATE', ({ observedAt }) => observedAt),
-    Match.exhaustive,
-    DateTime.makeUnsafe,
-    DateTime.toDateUtc,
+  DateTime.toDateUtc(
+    DateTime.makeUnsafe(
+      Match.value(effect).pipe(
+        Match.tag('REQUESTED', ({ request }) => request.requestedAt),
+        Match.tag('RELEASED', ({ releasedAt }) => releasedAt),
+        Match.tag('NOT_RELEASABLE', 'INDETERMINATE', ({ observedAt }) => observedAt),
+        Match.exhaustive,
+      ),
+    ),
   );
 
 const scopeRejected = (request: OutboxPayload['request']) =>

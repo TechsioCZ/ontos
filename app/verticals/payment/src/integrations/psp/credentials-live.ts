@@ -85,9 +85,7 @@ const loadCredentialEntry = (
       Option.match({
         onNone: () => Effect.fail(credentialFailure('credentials_unavailable')),
         onSome: (raw) =>
-          raw.pipe(
-            Redacted.value,
-            decodeDocument,
+          decodeDocument(Redacted.value(raw)).pipe(
             Effect.catchTag('SchemaError', () => Effect.fail(credentialFailure('credentials_malformed'))),
           ),
       }),

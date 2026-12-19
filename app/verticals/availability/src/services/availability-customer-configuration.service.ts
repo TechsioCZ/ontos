@@ -4,9 +4,8 @@ import { Config, Effect, Option, Schema } from 'effect';
 
 const TenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId'));
 const customerConfigurations = Config.schema(
-  Schema.Struct({ customerConfigurationId: CustomerConfigurationIdSchema, tenantId: TenantIdSchema }).pipe(
-    Schema.Array,
-    Schema.fromJsonString,
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ customerConfigurationId: CustomerConfigurationIdSchema, tenantId: TenantIdSchema })),
   ),
   'ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS',
 );

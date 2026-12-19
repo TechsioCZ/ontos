@@ -254,7 +254,7 @@ const resolveStripeCredential = Effect.fn('StripePayment.resolveStripeCredential
 ) {
   const material = yield* credentials.resolve({ family: 'STRIPE', secretRef: target.credentialSecretRef });
   const credential = yield* stripeMaterialOf(material);
-  if (!credential.secretKey.pipe(Redacted.value, keyEnvironmentOf, Option.contains(environment))) {
+  if (!Option.contains(keyEnvironmentOf(Redacted.value(credential.secretKey)), environment)) {
     return yield* Effect.fail(unavailable('credential_environment_mismatch'));
   }
   return credential;

@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
  * whatever it is, does not count. What a child printed is kept, so a deployment that fails to start says why.
  */
 
-const net = process.getBuiltinModule('node:net');
+const net = process.getBuiltinModule('net');
 
 export const APPLICATION_DIRECTORY = fileURLToPath(new URL('../../../../storefront-reference/', import.meta.url));
 const BUILD_OUTPUT = 'dist/server/modern.server.js';

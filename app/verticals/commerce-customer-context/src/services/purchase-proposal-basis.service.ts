@@ -498,7 +498,7 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
               expiresAt: DateTime.makeUnsafe(
                 Math.min(
                   DateTime.toEpochMillis(proposed.expiresAt),
-                  now.pipe(DateTime.add({ minutes: 30 }), DateTime.toEpochMillis),
+                  DateTime.toEpochMillis(DateTime.add(now, { minutes: 30 })),
                 ),
               ),
               proposalRevisionRef: revisionRef,

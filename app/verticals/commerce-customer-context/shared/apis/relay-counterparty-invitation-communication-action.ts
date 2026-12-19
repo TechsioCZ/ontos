@@ -32,7 +32,7 @@ export const RelayCounterpartyInvitationCommunicationActionForbiddenProblemSchem
       'operation_context_invalid',
       'invitation_communication_scope_mismatch',
     ]),
-    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 );
 export const RelayCounterpartyInvitationCommunicationActionNotFoundProblemSchema = makeProblemDetailsSchema(

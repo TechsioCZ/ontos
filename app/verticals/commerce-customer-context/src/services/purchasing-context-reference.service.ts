@@ -74,7 +74,7 @@ const keyUnavailable = (cause?: unknown) => {
 
 /** Required deployment configuration, 32 random bytes in base64: there is no default and no unsealed context. */
 export const purchasingContextKey = Config.Redacted('ONTOS_PURCHASING_CONTEXT_KEY').pipe(
-  Effect.flatMap((encoded) => encoded.pipe(Redacted.value, Base64.decode, Effect.fromResult)),
+  Effect.flatMap((encoded) => Effect.fromResult(Base64.decode(Redacted.value(encoded)))),
   Effect.mapError(keyUnavailable),
   Effect.filterOrFail(
     (bytes) => bytes.length === KEY_BYTES,

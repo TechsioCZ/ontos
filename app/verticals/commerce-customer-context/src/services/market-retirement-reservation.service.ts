@@ -56,7 +56,7 @@ type MarketRetirementAssessmentValidationFailure =
   | MarketRetirementLiveReferenceConflict
   | MarketRetirementAssessmentUnavailable;
 
-const sourceEvidenceJsonSchema = MarketAffectedUseSourceEvidenceSchema.pipe(Schema.Array, Schema.fromJsonString);
+const sourceEvidenceJsonSchema = Schema.fromJsonString(Schema.Array(MarketAffectedUseSourceEvidenceSchema));
 
 const canonicalSourceEvidence = (sourceEvidence: readonly MarketAffectedUseSourceEvidence[]) =>
   Schema.encodeEffect(sourceEvidenceJsonSchema)(

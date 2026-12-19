@@ -84,16 +84,20 @@ const AccessGrantRowSchema = Schema.Struct({
   granted_by: Schema.String,
   // `access_grant_row` projects its `p_operation_outcome` argument, which a plain listing or lock
   // leaves NULL: only a mutation routine has an outcome to report through the shared row shape.
-  operation_outcome: Schema.Literals([
-    'ALREADY_ACTIVE',
-    'ALREADY_REVOKED',
-    'APPLIED',
-    'CONFLICT',
-    'LAST_ADMIN_PROTECTED',
-    'PROFILE_NOT_FOUND',
-    'REVOKED',
-    'SCOPE_MISMATCH',
-  ]).pipe(Schema.NullOr, Schema.optionalKey),
+  operation_outcome: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Literals([
+        'ALREADY_ACTIVE',
+        'ALREADY_REVOKED',
+        'APPLIED',
+        'CONFLICT',
+        'LAST_ADMIN_PROTECTED',
+        'PROFILE_NOT_FOUND',
+        'REVOKED',
+        'SCOPE_MISMATCH',
+      ]),
+    ),
+  ),
   permission_code: CounterpartyPermissionCodeSchema,
   principal_id: Schema.String,
   reason: Schema.NullOr(Schema.String),
@@ -121,20 +125,24 @@ const InvitationRowFieldsSchema = Schema.Struct({
   invited_by: Schema.String,
   // `read_access_invitation` projects `NULL::text` into this column: a plain read has no mutation
   // outcome, while `create_access_invitation` and `mutate_access_invitation` alias their own here.
-  operation_outcome: Schema.Literals([
-    'ALREADY_CLAIMED',
-    'ALREADY_PENDING',
-    'ALREADY_REVOKED',
-    'ALREADY_SENT',
-    'CLAIM_REJECTED',
-    'CLAIMING',
-    'CREATED',
-    'EXPIRED',
-    'INVALID',
-    'RESENT',
-    'REVOKED',
-    'REVISION_CONFLICT',
-  ]).pipe(Schema.NullOr, Schema.optionalKey),
+  operation_outcome: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Literals([
+        'ALREADY_CLAIMED',
+        'ALREADY_PENDING',
+        'ALREADY_REVOKED',
+        'ALREADY_SENT',
+        'CLAIM_REJECTED',
+        'CLAIMING',
+        'CREATED',
+        'EXPIRED',
+        'INVALID',
+        'RESENT',
+        'REVOKED',
+        'REVISION_CONFLICT',
+      ]),
+    ),
+  ),
   reason: Schema.String,
   requested_permission_codes: Schema.Array(CounterpartyPermissionCodeSchema),
   revision: Schema.Int,
@@ -356,10 +364,10 @@ const readAccessInvitationRoutine = defineScopedRoutine({
 
 /* oxlint-disable effect-native/no-nullable-schema-field -- The routine projects SQL NULL for every invitation fact an unknown or unclaimed invitation has none of; the mapping below turns each absence into an omitted public field. */
 const InvitationClaimabilityRowSchema = Schema.Struct({
-  claim_proof_reference: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
+  claim_proof_reference: Schema.optionalKey(Schema.NullOr(Schema.String)),
   claimable: Schema.Boolean,
-  claimed_by_principal_id: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
-  lifecycle: InvitationLifecycleSchema.pipe(Schema.NullOr, Schema.optionalKey),
+  claimed_by_principal_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  lifecycle: Schema.optionalKey(Schema.NullOr(InvitationLifecycleSchema)),
 });
 /* oxlint-enable effect-native/no-nullable-schema-field */
 type InvitationClaimabilityRow = typeof InvitationClaimabilityRowSchema.Type;

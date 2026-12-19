@@ -137,17 +137,19 @@ const ReadCurrentPayloadSchema = Schema.Struct({
   ...readEvidence,
   activeRevisionCount: Schema.Literal(1),
   current: StoredRevisionSummarySchema,
-  nextApplicabilityBoundary: PricingInstantSchema.pipe(Schema.NullOr, Schema.optionalKey),
+  nextApplicabilityBoundary: Schema.optionalKey(Schema.NullOr(PricingInstantSchema)),
   outcome: Schema.Literal('CURRENCY_SUPPORT_CURRENT'),
   schedule: StoredScheduleSchema,
   scheduleRevision: PricingCurrencySupportScheduleRevisionSchema,
   supportId: PricingCurrencySupportRootIdSchema,
 }).check(
   Schema.makeFilter((value) => {
-    if (!(
-      (value.evaluationMode === 'CURRENT_WITH_REVALIDATION' && value.revalidatedAt !== undefined) ||
-      (value.evaluationMode === 'HISTORICAL_AS_OF' && value.revalidatedAt === undefined)
-    )) {
+    if (
+      !(
+        (value.evaluationMode === 'CURRENT_WITH_REVALIDATION' && value.revalidatedAt !== undefined) ||
+        (value.evaluationMode === 'HISTORICAL_AS_OF' && value.revalidatedAt === undefined)
+      )
+    ) {
       return 'Currency Support read evidence does not match its evaluation mode';
     }
     return storedRevisionSummaryMatches(value.current, value.schedule.current) &&
@@ -164,7 +166,7 @@ const ReadAbsentPayloadSchema = Schema.Struct({
 const ReadConflictPayloadSchema = Schema.Struct({
   ...readEvidence,
   activeRevisionCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  candidateRevisionIds: PricingCurrencySupportRevisionIdSchema.pipe(Schema.Array, Schema.optionalKey),
+  candidateRevisionIds: Schema.optionalKey(Schema.Array(PricingCurrencySupportRevisionIdSchema)),
   outcome: Schema.Literal('CURRENCY_SUPPORT_CONFLICT'),
 });
 const ReadGapPayloadSchema = Schema.Struct({
@@ -207,7 +209,7 @@ export type StoredCurrencySupport = typeof StoredCurrencySupportSchema.Type;
 const CurrencySupportReadOutcomeSchema = Schema.Union([
   Schema.TaggedStruct('absent', { observedAt: PricingInstantSchema }),
   Schema.TaggedStruct('conflict', {
-    candidateRevisionIds: PricingCurrencySupportRevisionIdSchema.pipe(Schema.Array, Schema.optionalKey),
+    candidateRevisionIds: Schema.optionalKey(Schema.Array(PricingCurrencySupportRevisionIdSchema)),
     observedAt: PricingInstantSchema,
   }),
   Schema.TaggedStruct('gap', {

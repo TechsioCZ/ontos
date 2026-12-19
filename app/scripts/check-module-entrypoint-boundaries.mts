@@ -1818,7 +1818,12 @@ const ownSchemaOrigin = (module: SourceModule, node: SchemaNode): NativeSchemaOr
   return undefined;
 };
 
-const uniqueSchemaOrigin = (values: readonly GraphValue[]): NativeSchemaOrigin | undefined => {
+const nativeSchemaUnionOrigin = (
+  state: BoundaryCheckState,
+  module: SourceModule,
+  node: SchemaNode,
+): NativeSchemaOrigin | undefined => {
+  const values = state.graph.evaluate(module, node);
   const origins = values.flatMap((value) =>
     value.kind === 'node' || value.kind === 'unresolved'
       ? [ownSchemaOrigin(value.module, value.node)].filter((origin) => origin !== undefined)
@@ -1834,18 +1839,6 @@ const uniqueSchemaOrigin = (values: readonly GraphValue[]): NativeSchemaOrigin |
         (value.node === origin.id || value.node === origin.expression),
     )
   ) {
-    return undefined;
-  }
-  return origin;
-};
-
-const nativeSchemaUnionOrigin = (
-  state: BoundaryCheckState,
-  module: SourceModule,
-  node: SchemaNode,
-): NativeSchemaOrigin | undefined => {
-  const origin = uniqueSchemaOrigin(state.graph.evaluate(module, node));
-  if (origin === undefined) {
     return undefined;
   }
   const { expression } = origin;
@@ -2277,59 +2270,6 @@ const isSchemaAnnotationCall = (state: BoundaryCheckState, module: SourceModule,
     );
 };
 
-// In modules with unrelated writes the graph also reports the reference itself
-// as unresolved. Require a proven binding and reject every other possible origin.
-const isPipeBinding = (bindings: readonly GraphValue[], provider: string, namespace: string, member: string): boolean =>
-  bindings.length > 0 &&
-  bindings.every(
-    (binding) =>
-      binding.kind === 'external' &&
-      binding.specifier === provider &&
-      binding.name === namespace &&
-      binding.members.length === 1 &&
-      binding.members[0] === member,
-  );
-
-const hasEncodedOptionalSchemaPipe = (
-  state: BoundaryCheckState,
-  module: SourceModule,
-  node: Extract<SchemaNode, { type: 'CallExpression' }>,
-  checkSource: ImmutableContractCheck,
-): boolean => {
-  const { arguments: transforms, callee } = node;
-  if (
-    callee.type !== 'MemberExpression' ||
-    callee.computed ||
-    callee.property.type !== 'Identifier' ||
-    callee.property.name !== 'pipe' ||
-    callee.object.type !== 'Identifier' ||
-    transforms.length !== 2 ||
-    !transforms.every((transform, index) => {
-      if (transform.type !== 'MemberExpression') {
-        return false;
-      }
-      const bindings = state.graph
-        .evaluate(module, transform)
-        .filter(
-          (value) => !(value.kind === 'unresolved' && value.module === module && value.node === transform.object),
-        );
-      return isPipeBinding(bindings, 'effect', 'Schema', index === 0 ? 'OptionFromNullOr' : 'toEncoded');
-    })
-  ) {
-    return false;
-  }
-  const origin = uniqueSchemaOrigin(
-    state.graph
-      .evaluate(module, callee.object)
-      .filter((value) => !(value.kind === 'unresolved' && value.module === module && value.node === callee.object)),
-  );
-  return (
-    origin !== undefined &&
-    hasCanonicalSchemaConstructor(state, origin.module, origin.expression) &&
-    hasImmutableSchemaOrigin(state, module, origin, checkSource)
-  );
-};
-
 const hasImmutableRuntimeCall = (
   state: BoundaryCheckState,
   module: SourceModule,
@@ -2350,7 +2290,6 @@ const hasImmutableRuntimeCall = (
     dormantFactories.has(node) ||
     callees.some(isProblemDetailsFactory) ||
     hasCanonicalSchemaConstructor(state, module, node) ||
-    hasEncodedOptionalSchemaPipe(state, module, node, checkSource) ||
     hasSchemaFieldsProjectionCall(state, module, node, checkSource) ||
     hasSchemaFieldsOmitCall(state, module, node, checkSource) ||
     isNativeNominalBrandFactoryCall(state, module, node)
@@ -2761,37 +2700,6 @@ const isCanonicalGovernedWrapperCall = (
   return contained;
 };
 
-// The module graph leaves a factory used as a pipe receiver unresolved. Prove the
-// factory and both Effect transforms before inspecting all reachable API arguments.
-const isCachedNativeClient = (state: BoundaryCheckState, value: GraphValue): boolean => {
-  if (value.kind !== 'unresolved' || value.node.type !== 'CallExpression') {
-    return false;
-  }
-  const { arguments: transforms, callee } = value.node;
-  if (
-    callee.type !== 'MemberExpression' ||
-    callee.computed ||
-    callee.property.type !== 'Identifier' ||
-    callee.property.name !== 'pipe' ||
-    callee.object.type !== 'CallExpression' ||
-    transforms.length !== 2
-  ) {
-    return false;
-  }
-  const factories = state.graph.evaluate(value.module, callee.object.callee);
-  return (
-    factories.length > 0 &&
-    factories.every(isNativeEffectClientConstructor) &&
-    transforms.every((transform, index) => {
-      if (transform.type !== 'MemberExpression') {
-        return false;
-      }
-      const bindings = state.graph.evaluate(value.module, transform);
-      return isPipeBinding(bindings, EFFECT_CLIENT_PROVIDER, 'Effect', index === 0 ? 'cached' : 'runSync');
-    })
-  );
-};
-
 const hasNativeClientApi = (
   state: BoundaryCheckState,
   binding: { readonly expression: SchemaNode; readonly module: SourceModule },
@@ -2813,10 +2721,7 @@ const hasNativeClientApi = (
   const nodes: { readonly module: SourceModule; readonly node: SchemaNode }[] = [
     { module: binding.module, node: binding.expression },
   ];
-  if (
-    reachable.some(isNativeEffectClientConstructor) ||
-    reachable.some((value) => isCachedNativeClient(state, value))
-  ) {
+  if (reachable.some(isNativeEffectClientConstructor)) {
     for (const value of reachable) {
       if (value.kind === 'node' || value.kind === 'unresolved') {
         nodes.push({ module: value.module, node: value.node });

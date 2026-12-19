@@ -7,7 +7,7 @@ import { Schema } from 'effect';
 import { StorefrontApplicationRefSchema } from '../resources/storefront-application.ts';
 
 /** `null` is the withdrawn statement on the wire. */
-const statedDays = StorefrontDispatchDaysSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded);
+const statedDays = Schema.toEncoded(Schema.OptionFromNullOr(StorefrontDispatchDaysSchema));
 const reason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), Schema.isTrimmed());
 
 /**

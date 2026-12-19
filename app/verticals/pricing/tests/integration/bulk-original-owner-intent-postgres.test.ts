@@ -1855,11 +1855,10 @@ const makeRegisteredBulkFixture = Effect.fn('BulkOriginalIntent.makeRegisteredFi
         Effect.flatMap((line) => Queue.offer(commands, new TextEncoder().encode(`${line}\n`))),
       );
     const receive = () =>
-      Queue.take(responses).pipe(
-        Effect.raceFirst(Deferred.await(protocolFailure)),
-        Effect.raceFirst(
-          child.exitCode.pipe(Effect.flatMap(() => Effect.fail(bulkInfrastructureUnavailable('child-protocol')))),
-        ),
+      Effect.raceFirst(
+        Effect.raceFirst(Queue.take(responses), Deferred.await(protocolFailure)),
+        child.exitCode.pipe(Effect.flatMap(() => Effect.fail(bulkInfrastructureUnavailable('child-protocol')))),
+      ).pipe(
         Effect.flatMap((response) => (response.type === 'failed' ? Effect.fail(response) : Effect.succeed(response))),
       );
     yield* send({
@@ -2008,8 +2007,8 @@ const registeredPriceOriginalIntentTest = Effect.fnUntraced(function* registered
   expect(snapshot.targets).toHaveLength(2);
   const now = DateTime.makeUnsafe(yield* nativeClock.currentTimeMillis);
   const recordedAt = DateTime.formatIso(now);
-  const initialFrom = now.pipe(DateTime.add({ seconds: -1 }), DateTime.formatIso);
-  const scheduledFrom = now.pipe(DateTime.add({ minutes: 10 }), DateTime.formatIso);
+  const initialFrom = DateTime.formatIso(DateTime.add(now, { seconds: -1 }));
+  const scheduledFrom = DateTime.formatIso(DateTime.add(now, { minutes: 10 }));
   const prepared = yield* fixture
     .prepareOwner(
       Effect.fn('BulkOriginalIntent.prepareRegisteredPrices')(function* prepareRegisteredPrices(transaction, scope) {
@@ -2269,7 +2268,7 @@ const registeredPriceOriginalIntentTest = Effect.fnUntraced(function* registered
         payload: {
           ...target.operation.payload,
           effectivePeriod: {
-            effectiveFrom: now.pipe(DateTime.add({ minutes: 11 }), DateTime.formatIso),
+            effectiveFrom: DateTime.formatIso(DateTime.add(now, { minutes: 11 })),
             effectiveTo: null,
           },
         },
@@ -2283,7 +2282,7 @@ const registeredPriceOriginalIntentTest = Effect.fnUntraced(function* registered
           ...target.operation.payload,
           effectivePeriod: {
             effectiveFrom: scheduledFrom,
-            effectiveTo: now.pipe(DateTime.add({ minutes: 30 }), DateTime.formatIso),
+            effectiveTo: DateTime.formatIso(DateTime.add(now, { minutes: 30 })),
           },
         },
       },
@@ -2501,7 +2500,7 @@ const registeredPriceOriginalIntentTest = Effect.fnUntraced(function* registered
             if (first === undefined) {
               return yield* Effect.die('Owner schedule requires its original exact identity');
             }
-            const at = now.pipe(DateTime.add({ minutes }), DateTime.formatIso);
+            const at = DateTime.formatIso(DateTime.add(now, { minutes }));
             return {
               ...target,
               intentId: `TEST:1278:distinct:${yield* nextId}`,
@@ -2751,7 +2750,7 @@ const registeredFeeOriginalIntentTest = Effect.fnUntraced(function* registeredFe
   // All process/server/migration setup has completed before starting this bounded real chronology.
   const t0 = DateTime.makeUnsafe(yield* nativeClock.currentTimeMillis);
   const tB = DateTime.add(t0, { seconds: 1 });
-  const initialFrom = t0.pipe(DateTime.add({ seconds: -1 }), DateTime.formatIso);
+  const initialFrom = DateTime.formatIso(DateTime.add(t0, { seconds: -1 }));
   const initialTo = DateTime.formatIso(tB);
   const ownerSetupStartedAt = yield* nativeClock.currentTimeMillis;
   const preparedTargets = yield* fixture
@@ -3001,9 +3000,8 @@ const registeredFeeOriginalIntentTest = Effect.fnUntraced(function* registeredFe
   expect(wire).not.toContain('"requestPayload"');
   expect(wire).not.toContain('"sourceEvidence"');
   expect(yield* observe()).toEqual(committed);
-  const retireAt = DateTime.makeUnsafe(yield* nativeClock.currentTimeMillis).pipe(
-    DateTime.add({ seconds: 10 }),
-    DateTime.formatIso,
+  const retireAt = DateTime.formatIso(
+    DateTime.add(DateTime.makeUnsafe(yield* nativeClock.currentTimeMillis), { seconds: 10 }),
   );
   expect(scheduledFrom < retireAt && retireAt < scheduledTo).toBe(true);
   const retirementTargets = yield* Effect.forEach(
@@ -3050,7 +3048,7 @@ const registeredFeeOriginalIntentTest = Effect.fnUntraced(function* registeredFe
         payload: {
           ...target.operation.payload,
           effectivePeriod: {
-            effectiveFrom: tC.pipe(DateTime.add({ seconds: 1 }), DateTime.formatIso),
+            effectiveFrom: DateTime.formatIso(DateTime.add(tC, { seconds: 1 })),
             effectiveTo: scheduledTo,
           },
         },
@@ -3064,7 +3062,7 @@ const registeredFeeOriginalIntentTest = Effect.fnUntraced(function* registeredFe
           ...target.operation.payload,
           effectivePeriod: {
             effectiveFrom: scheduledFrom,
-            effectiveTo: tD.pipe(DateTime.add({ seconds: 1 }), DateTime.formatIso),
+            effectiveTo: DateTime.formatIso(DateTime.add(tD, { seconds: 1 })),
           },
         },
       },
@@ -3157,8 +3155,8 @@ const registeredFeeOriginalIntentTest = Effect.fnUntraced(function* registeredFe
               payload: {
                 ...target.operation.payload,
                 effectivePeriod: {
-                  effectiveFrom: tD.pipe(DateTime.add({ seconds: 10 }), DateTime.formatIso),
-                  effectiveTo: tD.pipe(DateTime.add({ seconds: 20 }), DateTime.formatIso),
+                  effectiveFrom: DateTime.formatIso(DateTime.add(tD, { seconds: 10 })),
+                  effectiveTo: DateTime.formatIso(DateTime.add(tD, { seconds: 20 })),
                 },
                 expectedScheduleRevision: basis.scheduleRevision,
                 reason: 'Distinct I equal-amount future Fee schedule',
@@ -3227,8 +3225,8 @@ const registeredFeeOriginalIntentTest = Effect.fnUntraced(function* registeredFe
               payload: {
                 ...target.operation.payload,
                 effectivePeriod: {
-                  effectiveFrom: tD.pipe(DateTime.add({ seconds: 30 }), DateTime.formatIso),
-                  effectiveTo: tD.pipe(DateTime.add({ seconds: 40 }), DateTime.formatIso),
+                  effectiveFrom: DateTime.formatIso(DateTime.add(tD, { seconds: 30 })),
+                  effectiveTo: DateTime.formatIso(DateTime.add(tD, { seconds: 40 })),
                 },
                 expectedScheduleRevision: basis.scheduleRevision,
                 reason: 'Competing original Fee reason A',
@@ -3306,8 +3304,8 @@ const registeredFeeOriginalIntentTest = Effect.fnUntraced(function* registeredFe
               payload: {
                 ...target.operation.payload,
                 effectivePeriod: {
-                  effectiveFrom: tD.pipe(DateTime.add({ seconds: 50 }), DateTime.formatIso),
-                  effectiveTo: tD.pipe(DateTime.add({ seconds: 60 }), DateTime.formatIso),
+                  effectiveFrom: DateTime.formatIso(DateTime.add(tD, { seconds: 50 })),
+                  effectiveTo: DateTime.formatIso(DateTime.add(tD, { seconds: 60 })),
                 },
                 expectedScheduleRevision: stale.scheduleRevision,
                 reason: 'Fresh I with genuinely stale Fee schedule CAS',

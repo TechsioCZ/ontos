@@ -173,9 +173,11 @@ const staffIndexCodes = (
  */
 const orderStaffIndexUpsert = (entry: OrderStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.all([staffIndexCodes('order-id', fields.orderId, entry.resourceId, version)]).pipe(
-    Effect.map((kinds) => kinds.flat()),
-    Effect.map((codes): StaffIndexUpsert => {
+  return Effect.map(
+    Effect.map(Effect.all([staffIndexCodes('order-id', fields.orderId, entry.resourceId, version)]), (kinds) =>
+      kinds.flat(),
+    ),
+    (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           legalEntityId: entry.legalEntityId,
@@ -226,7 +228,7 @@ const orderStaffIndexUpsert = (entry: OrderStaffIndexEntry) => {
           ? []
           : [{ recordKey: entry.related.buyer, unit: orderStaffIndexRelated.buyer }];
       return related.length === 0 ? expiring : { ...expiring, columns: { ...expiring.columns, related } };
-    }),
+    },
   );
 };
 

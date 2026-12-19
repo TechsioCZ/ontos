@@ -329,7 +329,7 @@ it.effect('resolves a scope administrator from the configure basis AND the canon
     // The access-admin window itself ends: a deadline at this instant is no longer live.
     expect(administers({ bases: adminBases(AT) })).toBe(false);
     expect(
-      administers({ bases: DateTime.makeUnsafe('2099-03-01T00:00:00.000Z').pipe(DateTime.toDateUtc, adminBases) }),
+      administers({ bases: adminBases(DateTime.toDateUtc(DateTime.makeUnsafe('2099-03-01T00:00:00.000Z'))) }),
     ).toBe(true);
     // A basis naming another company never covers this scope.
     expect(

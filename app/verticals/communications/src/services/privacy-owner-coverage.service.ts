@@ -457,13 +457,12 @@ const observationOf = (
     ],
     foundContentRefs: sortedFound,
     // a part never looks fresher than the oldest evidence it rests on
-    observedAt: backup.pipe(
-      Option.match({
+    observedAt: DateTime.formatIso(
+      Option.match(backup, {
         onNone: () => evidenceInput.observedAt,
         onSome: ({ observedAt }) =>
           DateTime.isLessThan(observedAt, evidenceInput.observedAt) ? observedAt : evidenceInput.observedAt,
       }),
-      DateTime.formatIso,
     ),
   };
   return unresolvedReason === undefined

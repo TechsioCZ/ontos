@@ -160,11 +160,7 @@ const owner = (decide: OwnerBinding<Services, never>['decide'] = allow) => {
 };
 
 const postgresCode = (failure: EffectDrizzleQueryError | TransactionAborted) =>
-  failure.pipe(
-    findPostgresFailure,
-    Option.map(({ code }) => code),
-    Option.getOrNull,
-  );
+  Option.getOrNull(Option.map(findPostgresFailure(failure), ({ code }) => code));
 
 /** An owner rule that writes a marker row: it decides allowed, and the owner check rolls the row back. */
 const writingDecide =
@@ -459,7 +455,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('kernel transaction', 
       // The refusal is PostgreSQL's foreign-key violation on the third row, not an earlier fence or
       // scope failure that would have written nothing anyway.
       const mixedFailure = Exit.isFailure(mixed)
-        ? mixed.cause.pipe(Cause.findErrorOption, Option.getOrUndefined)
+        ? Option.getOrUndefined(Cause.findErrorOption(mixed.cause))
         : undefined;
       expect(Schema.is(ReadEvidencePersistenceError)(mixedFailure)).toBe(true);
       // The persistence error carries its own lower-case `code`; the SQLSTATE is the five-character one beneath it.

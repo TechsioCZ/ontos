@@ -25,7 +25,7 @@ import { PaymentReconciliationBoundary } from './reconciliation-boundary.ts';
 
 /** Every relay reply, schema refusals and the off-mount 404 included, is never cached. */
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
+  Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
 );
 
 /** Shell's one defect seam (`recoverUnexpectedDefect` in `api/index.ts`), bound to the relay's sanitizer. */

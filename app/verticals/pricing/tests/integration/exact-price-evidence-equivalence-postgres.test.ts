@@ -1473,13 +1473,17 @@ const nativeWhole1279 = Effect.fn('test.1279.nativeWhole')(function* nativeWhole
 it.live(
   'publishes stable native FOUND and preserves bounded no-money native ABSENT/change through the whole Pricing pipeline (#1279)',
   () =>
-    Effect.gen(function* nativeWholePricing1279() {
-      const fixture = yield* makeNativeReadTestContext({
-        contextPermissions: [],
-        moduleId: 'commerce.pricing',
-        ownerFixtureRetention: 'retain-complete-context',
-      });
-      const fixtureContext = yield* Layer.build(fixture.layer);
-      yield* fixture.prepareOwner(nativeWhole1279).pipe(Effect.provideContext(fixtureContext));
-    }).pipe(Effect.scoped, withNativeCrypto),
+    withNativeCrypto(
+      Effect.scoped(
+        Effect.gen(function* nativeWholePricing1279() {
+          const fixture = yield* makeNativeReadTestContext({
+            contextPermissions: [],
+            moduleId: 'commerce.pricing',
+            ownerFixtureRetention: 'retain-complete-context',
+          });
+          const fixtureContext = yield* Layer.build(fixture.layer);
+          yield* fixture.prepareOwner(nativeWhole1279).pipe(Effect.provideContext(fixtureContext));
+        }),
+      ),
+    ),
 );

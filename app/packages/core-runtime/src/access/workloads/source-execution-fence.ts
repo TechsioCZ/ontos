@@ -73,7 +73,7 @@ const snapshotRoutine = defineScopedRoutine({
     action_key: Schema.NonEmptyString,
     admission_invocation_id: uuid,
     fence_state: Schema.Literals(['open', 'cancelled']),
-    legal_entity_id: uuid.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    legal_entity_id: Schema.toEncoded(Schema.OptionFromNullOr(uuid)),
     original_principal_id: uuid,
   }),
   routineKey: 'core.source-execution.read-snapshot',

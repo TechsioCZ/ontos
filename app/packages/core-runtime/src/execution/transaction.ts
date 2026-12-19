@@ -121,17 +121,6 @@ const lifetimeBoundExecutor = Effect.fn('KernelTransactions.lifetimeBoundExecuto
       notify: driverClient.notify,
       [PgClient.TypeId]: PgClient.TypeId,
       poolStats: driverClient.poolStats,
-      queryTextValues: (sql: string, params?: readonly unknown[]) =>
-        Effect.suspend(() => {
-          lifetime.assertLive();
-          return driverClient
-            .queryTextValues(sql, params)
-            .pipe(
-              Effect.updateContext((context: Context.Context<never>) =>
-                Context.add(context, driverClient.transactionService, open.value),
-              ),
-            );
-        }),
     }),
   );
   return yield* makeWithDefaults({ relations: coreRelations }).pipe(
@@ -220,10 +209,10 @@ const openOwnerScope = Effect.fn('KernelTransactions.openOwnerScope')(function* 
   const bound = yield* lifetimeBoundExecutor(database, frame.lifetime);
   const opened = yield* openGovernedTransaction(bound, request.execution.scope, governedFence(request)).pipe(
     Effect.catchIf(Schema.is(ApplicationCompositionAuthorityError), (failure) =>
-      failure.pipe(abortedBy('composition_changed'), Effect.fail),
+      Effect.fail(abortedBy('composition_changed')(failure)),
     ),
     Effect.catchIf(Schema.is(OperationContextUnavailable), (failure) =>
-      failure.pipe(abortedBy('database_unavailable'), Effect.fail),
+      Effect.fail(abortedBy('database_unavailable')(failure)),
     ),
   );
   const sealed = owner.seal(opened.executor);
@@ -251,15 +240,10 @@ const runJoined = Effect.fn('KernelTransactions.runJoined')(function* runJoined<
   body: Effect.Effect<A, E, R>,
 ): Effect.fn.Return<A, E, R> {
   const failed = yield* Deferred.make<never, E>();
-  const fiber = yield* body.pipe(
-    Effect.onError((cause) => Deferred.failCause(failed, cause)),
-    Effect.awaitAllChildren,
-    Effect.scoped,
-    Effect.forkChild,
+  const fiber = yield* Effect.forkChild(
+    Effect.scoped(Effect.awaitAllChildren(body.pipe(Effect.onError((cause) => Deferred.failCause(failed, cause))))),
   );
-  return yield* fiber.pipe(
-    Fiber.join,
-    Effect.raceFirst(Deferred.await(failed)),
+  return yield* Effect.raceFirst(Fiber.join(fiber), Deferred.await(failed)).pipe(
     Effect.onExit(() => Fiber.interrupt(fiber)),
   );
 });
@@ -291,10 +275,8 @@ const ownerTransaction = Effect.fn('KernelTransactions.ownerTransaction')(functi
   const services = yield* owner
     .build(opened.transaction, request.execution.scope, request.execution.facts.compositionRevision, opening)
     .pipe(Effect.mapError(abortedBy('database_unavailable')));
-  const exit = yield* Effect.suspend(() => body(services, opened.facts)).pipe(
-    runJoined,
-    Effect.ensuring(endFrame(frame)),
-    Effect.exit,
+  const exit = yield* Effect.exit(
+    runJoined(Effect.suspend(() => body(services, opened.facts))).pipe(Effect.ensuring(endFrame(frame))),
   );
   // Kept apart from the driver's exit: a body failure is passed on unchanged, never mistaken for (or
   // replaced by) a failure of the opener or of the rollback.
@@ -335,7 +317,7 @@ const openTransaction = Effect.fn('KernelTransactions.open')(function* openTrans
   if (Exit.isSuccess(driverExit)) {
     return driverExit.value;
   }
-  return yield* driverExit.cause.pipe(openerCause, Effect.failCause);
+  return yield* Effect.failCause(openerCause(driverExit.cause));
 });
 
 const onlyRollbackRequested = (cause: Cause.Cause<unknown>) =>
@@ -361,7 +343,7 @@ const checkOwnerTransaction = Effect.fn('KernelTransactions.checkOwner')(functio
   );
   // Success is impossible (the check always ends in RollbackRequested); anything else is the answer.
   return yield* Exit.isFailure(exit) && !onlyRollbackRequested(exit.cause)
-    ? exit.cause.pipe(openerCause, Effect.failCause)
+    ? Effect.failCause(openerCause(exit.cause))
     : Effect.void;
 });
 

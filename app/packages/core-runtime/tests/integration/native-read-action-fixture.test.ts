@@ -107,9 +107,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
             Effect.provideService(OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay),
           );
           const actionRuntime = yield* Effect.fromOption(Option.fromUndefinedOr(fixture.actionRuntime));
-          const fixtureContext = yield* fixture.layer.pipe(
-            Layer.merge(Layer.succeed(ActionRuntime, actionRuntime)),
-            Layer.build,
+          const fixtureContext = yield* Layer.build(
+            Layer.merge(fixture.layer, Layer.succeed(ActionRuntime, actionRuntime)),
           );
           const positive = yield* runAction({
             audience: owner.expectedDeployment.appId,

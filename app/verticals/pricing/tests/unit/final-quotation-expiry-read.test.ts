@@ -124,9 +124,8 @@ describe('Pricing final Quotation verification expiry', () => {
         pricing: {
           decision: {
             ...quotation.quotedResult.decision,
-            operationTime: DateTime.makeUnsafe(quotation.quotedResult.decision.operationTime).pipe(
-              DateTime.subtract({ minutes: 1 }),
-              DateTime.formatIso,
+            operationTime: DateTime.formatIso(
+              DateTime.subtract(DateTime.makeUnsafe(quotation.quotedResult.decision.operationTime), { minutes: 1 }),
             ),
           },
         },

@@ -51,9 +51,8 @@ export const portalAuthEmailRouteDeclaration: Effect.Effect<PortalAuthEmailRoute
     Option.match({
       onNone: () => undeclared,
       onSome: (value) =>
-        decodeRoute(value).pipe(
-          Option.getOrElse(() => 'ROUTE_INVALID' as const),
-          Effect.succeed<PortalAuthEmailRouteDeclaration>,
+        Effect.succeed<PortalAuthEmailRouteDeclaration>(
+          Option.getOrElse(decodeRoute(value), () => 'ROUTE_INVALID' as const),
         ),
     }),
   ),

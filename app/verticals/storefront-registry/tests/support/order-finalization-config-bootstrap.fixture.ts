@@ -192,9 +192,11 @@ const main = Effect.scoped(
   Effect.mapError(unavailable),
 );
 NodeRuntime.runMain(
-  Effect.gen(function* runOwnerProducer() {
-    const services = yield* Layer.build(Layer.mergeAll(NodeServices.layer, Logger.layer([])));
-    return yield* main.pipe(Effect.provideContext(services));
-  }).pipe(Effect.scoped),
+  Effect.scoped(
+    Effect.gen(function* runOwnerProducer() {
+      const services = yield* Layer.build(Layer.mergeAll(NodeServices.layer, Logger.layer([])));
+      return yield* main.pipe(Effect.provideContext(services));
+    }),
+  ),
   { disableErrorReporting: true },
 );

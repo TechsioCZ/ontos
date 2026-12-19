@@ -126,7 +126,7 @@ const axisAllowanceProofSchema = Schema.Struct({
 });
 
 export const CatalogSelectionBasisSchema = Schema.Struct({
-  axisAllowances: axisAllowanceProofSchema.pipe(Schema.Array, Schema.optionalKey),
+  axisAllowances: Schema.optionalKey(Schema.Array(axisAllowanceProofSchema)),
   provenance: Schema.optionalKey(Schema.Literal('CATALOG_OWNER_CONFIRMED_UNTYPED_DECISION')),
   role: Schema.Literals([...CatalogSelectionBasisRoles]),
   source: CatalogSelectionRevisionSchema,

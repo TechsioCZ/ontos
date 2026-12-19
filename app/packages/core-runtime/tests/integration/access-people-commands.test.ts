@@ -814,10 +814,7 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         const assigning = yield* tenant.peopleStore
           .applyPeopleChange(tenant.owner, { writes: [{ _tag: 'RecordAssignment', assignment }] })
           .pipe(Effect.forkChild);
-        yield* blockedBackends(tenant).pipe(
-          Effect.map((blocked) => blocked === 1),
-          eventually,
-        );
+        yield* eventually(Effect.map(blockedBackends(tenant), (blocked) => blocked === 1));
 
         // The edit queues behind the assignment's role lock; without that lock it would commit right away.
         const edited = yield* Deferred.make<null>();
@@ -836,9 +833,8 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             scope: tenant.owner,
           })
           .pipe(Effect.ensuring(Deferred.succeed(edited, null)), Effect.forkChild);
-        yield* blockedBackends(tenant).pipe(
-          Effect.zipWith(Deferred.isDone(edited), (blocked, done) => blocked === 2 || done),
-          eventually,
+        yield* eventually(
+          Effect.zipWith(blockedBackends(tenant), Deferred.isDone(edited), (blocked, done) => blocked === 2 || done),
         );
         yield* Deferred.succeed(released, null);
         yield* Fiber.join(claim);
@@ -985,15 +981,18 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         const granting = yield* tenant.peopleStore
           .applyPeopleChange(manager, { writes: [{ _tag: 'RecordAssignment', assignment }] })
           .pipe(Effect.ensuring(Deferred.succeed(done, null)), Effect.forkChild);
-        yield* blockedBackends(tenant).pipe(
-          Effect.zipWith(Deferred.isDone(done), (blocked, completed) => blocked === 1 || completed),
-          eventually,
+        yield* eventually(
+          Effect.zipWith(
+            blockedBackends(tenant),
+            Deferred.isDone(done),
+            (blocked, completed) => blocked === 1 || completed,
+          ),
         );
         const completedBeforePublication = yield* Deferred.isDone(done);
         yield* Deferred.succeed(release, null);
         yield* Fiber.join(publisher);
         expect(completedBeforePublication).toBe(false);
-        const refused = yield* granting.pipe(Fiber.join, Effect.flip);
+        const refused = yield* Effect.flip(Fiber.join(granting));
         expect(refused.code).toBe('access_intent_record_conflict');
         expect(yield* incarnationsOf(tenant, role.roleId)).toEqual([]);
         const people = yield* tenant.peopleStore.loadTenantPeople(tenant.owner);

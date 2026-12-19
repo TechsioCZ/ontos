@@ -1332,10 +1332,13 @@ describe('Current Pricing Decision production owner final-fence adapters #790', 
         const context = yield* Layer.build(
           pricingCurrentDecisionOwnerFinalFenceGatewaysLive.pipe(
             Layer.provide(
-              new ActiveApplicationCompositionUnavailableError({ reason: 'Composition unavailable in test' }).pipe(
-                Effect.fail,
-                makeActiveApplicationCompositionService,
-                Layer.succeed(ActiveApplicationCompositionService),
+              Layer.succeed(
+                ActiveApplicationCompositionService,
+                makeActiveApplicationCompositionService(
+                  Effect.fail(
+                    new ActiveApplicationCompositionUnavailableError({ reason: 'Composition unavailable in test' }),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1385,10 +1388,11 @@ describe('Current Pricing Decision production owner final-fence adapters #790', 
         const context = yield* Layer.build(
           live.pipe(
             Layer.provide(
-              new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' }).pipe(
-                Effect.fail,
-                makeActiveApplicationCompositionService,
-                Layer.succeed(ActiveApplicationCompositionService),
+              Layer.succeed(
+                ActiveApplicationCompositionService,
+                makeActiveApplicationCompositionService(
+                  Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' })),
+                ),
               ),
             ),
           ),
@@ -1430,10 +1434,11 @@ describe('Current Pricing Decision production owner final-fence adapters #790', 
         const context = yield* Layer.build(
           live.pipe(
             Layer.provide(
-              new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' }).pipe(
-                Effect.fail,
-                makeActiveApplicationCompositionService,
-                Layer.succeed(ActiveApplicationCompositionService),
+              Layer.succeed(
+                ActiveApplicationCompositionService,
+                makeActiveApplicationCompositionService(
+                  Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' })),
+                ),
               ),
             ),
           ),

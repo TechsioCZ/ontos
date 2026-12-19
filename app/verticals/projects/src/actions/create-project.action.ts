@@ -127,7 +127,7 @@ export const createProjectAction = defineAction(
     },
     // A parented create attaches the new Project under an existing one, which edits that parent (O11).
     accessOwnerFacts: (payload) =>
-      (payload.parentProjectId ?? Option.none()).pipe(Option.getOrNull, projectDestinationParentFacts),
+      projectDestinationParentFacts(Option.getOrNull(payload.parentProjectId ?? Option.none())),
     actionKey: 'projects.core.create-project',
     auditProfile: 'standard',
     domainErrorSchema: CreateProjectErrorSchema,

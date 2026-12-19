@@ -1,4 +1,3 @@
-import workspacePackage from '../../package.json' with { type: 'json' };
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -138,7 +137,7 @@ it.live('admits the pinned native crypto entry without admitting neighboring Eff
     yield* Effect.tryPromise(() =>
       writeFile(
         path.join(root, 'packages/core-runtime/package.json'),
-        JSON.stringify({ dependencies: { effect: workspacePackage.devDependencies.effect } }),
+        JSON.stringify({ dependencies: { effect: '4.1.4' } }),
       ),
     );
     const file = path.join(sourceDirectory, 'crypto.ts');
@@ -577,10 +576,7 @@ for (const control of hostGraphControls) {
         (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
       );
       const manifest = {
-        dependencies: {
-          '@effect/platform-node': workspacePackage.devDependencies['@effect/platform-node'],
-          effect: workspacePackage.devDependencies.effect,
-        },
+        dependencies: { '@effect/platform-node': '4.0.0-rc.117', effect: '4.0.0-rc.117' },
         exports: control.exports ?? hostExports,
         imports: control.imports ?? hostImports,
       };
@@ -2079,7 +2075,7 @@ const trackedRepository = (files: FreezeFiles) =>
 const committedTree = {
   ...freezeBaseline([]),
   'packages/core-runtime/package.json': JSON.stringify({
-    dependencies: { effect: workspacePackage.devDependencies.effect },
+    dependencies: { effect: '4.0.7' },
     name: '@app/core-runtime',
   }),
   'packages/core-runtime/src/index.ts': "export { Effect } from 'effect';\n",

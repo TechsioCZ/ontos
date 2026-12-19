@@ -189,12 +189,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           const deniedAccess = makePartyDeniedAccess();
           // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
           const staffWritersLive = UnrecordedPartyStaffWritersLive;
-          const fixtureContext = yield* fixture.layer.pipe(
-            Layer.provide(deniedAccess.layer),
-            Layer.merge(staffWritersLive),
-            Layer.build,
+          const fixtureContext = yield* Layer.build(
+            Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), staffWritersLive),
           );
-          const otherContext = yield* other.layer.pipe(Layer.merge(staffWritersLive), Layer.build);
+          const otherContext = yield* Layer.build(Layer.merge(other.layer, staffWritersLive));
           // Each principal carries a registered gateway grant for its own tenant and Legal Entity, as a
           // redeemed Shell assertion would.
           const withGatewayScope = Effect.fn('GovernedIdentityTest.withGatewayScope')(function* withGatewayScope(

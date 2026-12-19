@@ -38,7 +38,7 @@ const RouteEntrySchema = Schema.Struct({
   /** The opaque path segment of the endpoint: the same closed alphabet and length as an account reference. */
   routeKey: AccountRefSchema,
   /** The current secret and, while it is rotated, the previous one (#1651 GOLD F7): never an open list of old secrets. */
-  signingSecrets: Schema.String.pipe(Schema.RedactedFromValue, Schema.NonEmptyArray).check(
+  signingSecrets: Schema.NonEmptyArray(Schema.RedactedFromValue(Schema.String)).check(
     Schema.isMaxLength(MAXIMUM_SIGNING_SECRETS),
   ),
   tenantId: ObservationTenantIdSchema,
@@ -85,7 +85,7 @@ export const resendWebhookConfigurationIn = Effect.fnUntraced(function* configur
   if (isUnsetReference(variable)) {
     return NO_ROUTES;
   }
-  const document = variable.pipe(Redacted.value, decodeDocument);
+  const document = decodeDocument(Redacted.value(variable));
   if (Option.isNone(document)) {
     yield* report('PROVIDER_WEBHOOKS_UNREADABLE');
     return NO_ROUTES;

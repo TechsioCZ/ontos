@@ -160,7 +160,7 @@ const liveNow = Effect.fn('accessIntentLoaderTest.liveNow')(function* liveNowEff
 });
 
 const daysAfter = (instant: Date, days: number): Date =>
-  DateTime.makeUnsafe(instant).pipe(DateTime.add({ days }), DateTime.toDateUtc);
+  DateTime.toDateUtc(DateTime.add(DateTime.makeUnsafe(instant), { days }));
 
 const person = (principalId: string) => ({
   _tag: 'Principal' as const,
@@ -301,7 +301,7 @@ const onLiveClock = (loader: TenantIntentLoaderService): TenantIntentLoaderServi
 const failureOf = <Value>(effect: Effect.Effect<Value, AccessIntentError>) =>
   Effect.gen(function* loaderFailureOf() {
     const exit = yield* Effect.exit(effect);
-    return Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
+    return Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
   });
 
 /**

@@ -119,7 +119,7 @@ export const OntosModuleActivationSchema = Schema.Struct({
 export const OntosActionContractSchema = Schema.Struct({
   accessActor: Schema.optionalKey(AccessActorSchema),
   accessDeclaration: Schema.optionalKey(AccessDeclarationSchema),
-  accessFieldGroups: AccessFieldGroupSchema.pipe(Schema.Array, Schema.optionalKey),
+  accessFieldGroups: Schema.optionalKey(Schema.Array(AccessFieldGroupSchema)),
   accessWorkload: Schema.optionalKey(AccessWorkloadSchema),
   actionKey: OntosModuleIdSchema,
   auditProfile: Schema.Literals(['minimal', 'sensitive', 'standard']),
@@ -182,7 +182,7 @@ export const OntosSearchDescriptorSchema = Schema.Struct({
    */
   legalEntityScope: Schema.optionalKey(Schema.Literals(LEGAL_ENTITY_SCOPES)),
   owningModuleId: OntosModuleIdSchema,
-  requestFilters: Schema.Literals(['includeArchived', 'role']).pipe(Schema.Array, Schema.optionalKey),
+  requestFilters: Schema.optionalKey(Schema.Array(Schema.Literals(['includeArchived', 'role']))),
   resourceType: OntosModuleIdSchema,
   tenantPermission: Schema.optionalKey(Schema.Literals(TENANT_PERMISSION_KEYS)),
 });
@@ -511,7 +511,7 @@ const staffSearchRegistrationsIssue = (
 export const OntosSerializedPublicSurfaceSchema = Schema.Struct({
   actions: Schema.Array(OntosActionContractSchema),
   api: Schema.Array(OntosApiContractSchema),
-  businessPermissions: BusinessPermissionDescriptorSchema.pipe(Schema.Array, Schema.optionalKey),
+  businessPermissions: Schema.optionalKey(Schema.Array(BusinessPermissionDescriptorSchema)),
   components: Schema.Array(OntosComponentContractSchema),
   events: Schema.Array(OntosPublicEventContractSchema),
   /** MCP tools the module offers to agents (absent: none). */
@@ -522,7 +522,7 @@ export const OntosSerializedPublicSurfaceSchema = Schema.Struct({
   search: Schema.Array(OntosSearchDescriptorSchema),
   shellContributions: OntosShellContributionsSchema,
   /** Staff search registrations (absent: the module declares no staff search participation). */
-  staffSearch: OntosStaffSearchRegistrationSchema.pipe(Schema.Array, Schema.optionalKey),
+  staffSearch: Schema.optionalKey(Schema.Array(OntosStaffSearchRegistrationSchema)),
 });
 
 export const OntosSerializedModuleManifestSchema = Schema.Struct({
@@ -532,7 +532,7 @@ export const OntosSerializedModuleManifestSchema = Schema.Struct({
    * The Action keys whose recorded invocations this module may act for when it delegates an Originator
    * subject. Absent means none: the Shell refuses every Originator delegation this module makes.
    */
-  originatorActions: OntosModuleIdSchema.pipe(Schema.Array, Schema.optionalKey),
+  originatorActions: Schema.optionalKey(Schema.Array(OntosModuleIdSchema)),
   publicSurface: OntosSerializedPublicSurfaceSchema,
   /**
    * The registered-workload calls this module's credential makes (absent: none, so the Shell refuses every one with

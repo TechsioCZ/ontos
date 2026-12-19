@@ -294,7 +294,7 @@ const localComposition = Effect.fn('WorkerRestartWitness.composition')(function*
 
 const ListeningAddressSchema = Schema.Struct({ port: Schema.Number });
 const freePort = Effect.callback<number>((resume) => {
-  const server = process.getBuiltinModule('node:net').createServer();
+  const server = process.getBuiltinModule('net').createServer();
   server.listen(0, '127.0.0.1', () => {
     const address = server.address();
     server.close(() => resume(Effect.succeed(Schema.is(ListeningAddressSchema)(address) ? address.port : 0)));

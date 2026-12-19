@@ -178,9 +178,11 @@ interface DraftStored {
 
 /** The object as a `jsonb` stores it, keys and texts alike. One that is not JSON at all is not stored. */
 const storableObject = (value: DraftStored): Schema.JsonObject =>
-  writeAnyJson(value).pipe(
-    Result.flatMap((text) => readJsonObject(text.replaceAll(UNSTORABLE_ESCAPE, String.raw`$<backslashes>\ufffd`))),
-    Result.getOrElse(() => ({})),
+  Result.getOrElse(
+    Result.flatMap(writeAnyJson(value), (text) =>
+      readJsonObject(text.replaceAll(UNSTORABLE_ESCAPE, String.raw`$<backslashes>\ufffd`)),
+    ),
+    () => ({}),
   );
 
 /** The bounds of the port for the two texts of a stop; a longer one is cut here rather than refused by the column. */

@@ -1821,7 +1821,7 @@ const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 
 /** Read evidence wraps the native INSERT failure; never print its query, parameters or driver message. */
 export const readEvidenceFailureMetadata = (failure: ReadEvidencePersistenceError) => {
-  const driver = failure.pipe(decodeDatabaseDriverFailure, Option.getOrUndefined);
+  const driver = Option.getOrUndefined(decodeDatabaseDriverFailure(failure));
   const socketCode = driver?.kind === 'socket' ? driver.code : undefined;
   const postgres = Option.getOrUndefined(
     findPostgresFailure(failure, ({ code }) => POSTGRES_SQLSTATE.test(code) && code !== socketCode),
@@ -2099,11 +2099,10 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         Effect.flatMap((line) => Queue.offer(commands, new TextEncoder().encode(`${line}\n`))),
       );
     const receive = () =>
-      Queue.take(protocolResponses).pipe(
-        Effect.raceFirst(Deferred.await(protocolFailure)),
-        Effect.raceFirst(
-          child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
-        ),
+      Effect.raceFirst(
+        Effect.raceFirst(Queue.take(protocolResponses), Deferred.await(protocolFailure)),
+        child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
+      ).pipe(
         Effect.flatMap((response) =>
           response.type === 'failed'
             ? Effect.fail(unavailable(`catalog-child:${response.reasonCode}:${response.stage}`))
@@ -2166,9 +2165,8 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     // The owner stamps its observation with the DATABASE clock and answers CONFLICT for a Currency support that takes
     // effect after it. The host and database container clocks can differ by milliseconds (minutes after a VM sleep),
     // so the Currency support starts safely in the past; it still covers every instant at or after `operationTime`.
-    const currencyEffectiveFrom = DateTime.makeUnsafe(operationTime).pipe(
-      DateTime.subtract({ seconds: HARNESS_CLOCK_SKEW_SECONDS }),
-      DateTime.formatIso,
+    const currencyEffectiveFrom = DateTime.formatIso(
+      DateTime.subtract(DateTime.makeUnsafe(operationTime), { seconds: HARNESS_CLOCK_SKEW_SECONDS }),
     );
     yield* fixture.prepareOwner(
       Effect.fn('WholeCandidate.establishCurrency')(function* establishCurrency(transaction, scope) {
@@ -2420,9 +2418,8 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     /** A value-only Fee revision effective `operationTime` plus one millisecond per harness revision. */
     const reviseCommercialFee = (input: Parameters<PublicPricingReadHarness['reviseCommercialFee']>[0]) => {
       feeRevisions += 1;
-      const effectiveFrom = DateTime.makeUnsafe(operationTime).pipe(
-        DateTime.add({ milliseconds: feeRevisions }),
-        DateTime.formatIso,
+      const effectiveFrom = DateTime.formatIso(
+        DateTime.add(DateTime.makeUnsafe(operationTime), { milliseconds: feeRevisions }),
       );
       return fixture
         .prepareOwner(
@@ -2477,7 +2474,7 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         query: Schema.fromJsonString(
           Schema.Struct({
             exactPredicateRef: Schema.optionalKey(Schema.String),
-            materialRevisionRefs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+            materialRevisionRefs: Schema.optionalKey(Schema.Array(Schema.String)),
           }),
         ),
       }),

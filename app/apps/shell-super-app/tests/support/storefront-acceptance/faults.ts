@@ -79,8 +79,7 @@ export const deliveredSignals = <Signal>(signals: readonly Signal[], faults: Sig
     const a = order.indexOf(first);
     const b = order.indexOf(second);
     if (a !== -1 && b !== -1) {
-      order[a] = second;
-      order[b] = first;
+      [order[a], order[b]] = [second, first];
     }
   }
   const dropped = new Set(faults.drop);

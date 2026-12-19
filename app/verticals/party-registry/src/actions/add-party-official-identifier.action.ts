@@ -143,7 +143,7 @@ export const addPartyOfficialIdentifierAction = defineAction(
         actionInvocationId: string,
       ) {
         const now = yield* DateTime.nowAsDate;
-        if (payload.validFrom.pipe(DateTime.makeUnsafe, DateTime.toDateUtc) > now) {
+        if (DateTime.toDateUtc(DateTime.makeUnsafe(payload.validFrom)) > now) {
           return yield* new OfficialIdentifierInvalid({
             code: 'party_official_identifier_invalid',
             reason: 'Future identifier acceptance requires a scheduled lifecycle operation',
@@ -191,7 +191,7 @@ export const addPartyOfficialIdentifierAction = defineAction(
             principalId: scope.principalId,
             provenanceMethod: payload.provenanceMethod,
             provenanceSource: payload.provenanceSource,
-            validFrom: payload.validFrom.pipe(DateTime.makeUnsafe, DateTime.formatIso),
+            validFrom: DateTime.formatIso(DateTime.makeUnsafe(payload.validFrom)),
           },
         );
         return {

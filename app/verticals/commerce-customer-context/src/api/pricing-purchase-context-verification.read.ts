@@ -234,22 +234,22 @@ export const pricingPurchaseContextVerificationRead = defineRead(
             .pipe(
               Effect.matchEffect({
                 onFailure: (failure) =>
-                  failure.pipe(
-                    Match.value,
-                    Match.tag('PricingPurchaseContextOwnerUnavailable', ({ reason }) => ({
-                      outcome: 'PURCHASE_CONTEXT_UNAVAILABLE' as const,
-                      reason,
-                      request,
-                      retryable: true as const,
-                    })),
-                    Match.tag('PricingPurchaseContextOwnerUnverifiable', ({ reason }) => ({
-                      outcome: 'PURCHASE_CONTEXT_UNVERIFIABLE' as const,
-                      reason,
-                      request,
-                      retryable: true as const,
-                    })),
-                    Match.exhaustive,
-                    Effect.succeed,
+                  Effect.succeed(
+                    Match.value(failure).pipe(
+                      Match.tag('PricingPurchaseContextOwnerUnavailable', ({ reason }) => ({
+                        outcome: 'PURCHASE_CONTEXT_UNAVAILABLE' as const,
+                        reason,
+                        request,
+                        retryable: true as const,
+                      })),
+                      Match.tag('PricingPurchaseContextOwnerUnverifiable', ({ reason }) => ({
+                        outcome: 'PURCHASE_CONTEXT_UNVERIFIABLE' as const,
+                        reason,
+                        request,
+                        retryable: true as const,
+                      })),
+                      Match.exhaustive,
+                    ),
                   ),
                 onSuccess: (observation) =>
                   Option.isNone(observation)

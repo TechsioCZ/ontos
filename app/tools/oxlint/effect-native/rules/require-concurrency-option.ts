@@ -252,7 +252,7 @@ function literalLength(node: ESTree.Node | undefined): number | null {
   return null;
 }
 
-function propertyName(property: ESTree.ObjectMethodProperty | ESTree.ObjectProperty): string | null {
+function propertyName(property: ESTree.ObjectProperty): string | null {
   const key = property.key;
   if (!property.computed && key.type === 'Identifier') return key.name;
   return staticString(key);

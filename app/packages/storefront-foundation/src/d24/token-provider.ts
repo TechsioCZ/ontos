@@ -112,7 +112,7 @@ const make = Effect.fn('StorefrontTokenProvider.make')(function* makeProvider<R>
     capacity: MAXIMUM_SELLERS,
     timeToLive: (exit) =>
       Exit.isSuccess(exit)
-        ? exit.value.lifetime.pipe(Duration.subtract(RENEW_BEFORE_EXPIRY), Duration.max(Duration.seconds(1)))
+        ? Duration.max(Duration.subtract(exit.value.lifetime, RENEW_BEFORE_EXPIRY), Duration.seconds(1))
         : REMEMBER_FAILURE,
   });
 
@@ -130,10 +130,6 @@ const make = Effect.fn('StorefrontTokenProvider.make')(function* makeProvider<R>
 export class StorefrontTokenProvider extends Context.Service<StorefrontTokenProvider, StorefrontTokenProviderService>()(
   '@app/storefront-foundation/d24/token-provider/StorefrontTokenProvider',
 ) {
-  static readonly connectionLayer = StorefrontConnection.pipe(
-    Effect.service,
-    make,
-    Layer.effect(StorefrontTokenProvider),
-  );
-  static readonly layer = StorefrontDeployment.pipe(Effect.service, make, Layer.effect(StorefrontTokenProvider));
+  static readonly connectionLayer = Layer.effect(StorefrontTokenProvider, make(Effect.service(StorefrontConnection)));
+  static readonly layer = Layer.effect(StorefrontTokenProvider, make(Effect.service(StorefrontDeployment)));
 }

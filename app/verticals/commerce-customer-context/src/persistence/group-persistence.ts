@@ -62,7 +62,7 @@ export interface CustomerGroupScopedRoutineInvoker {
 const GroupRowSchema = Schema.Struct({
   actual_revision: Schema.Int,
   changed: Schema.Boolean,
-  group_json: JsonObjectSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  group_json: Schema.toEncoded(Schema.OptionFromNullOr(JsonObjectSchema)),
   outcome: Schema.String,
 });
 type GroupRow = typeof GroupRowSchema.Type;
@@ -72,21 +72,21 @@ const ArchiveRowSchema = Schema.Struct({
   cancelled_count: Schema.Int,
   changed: Schema.Boolean,
   ended_count: Schema.Int,
-  group_json: JsonObjectSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  group_json: Schema.toEncoded(Schema.OptionFromNullOr(JsonObjectSchema)),
   outcome: Schema.String,
 });
 
 const MembershipRowSchema = Schema.Struct({
   changed: Schema.Boolean,
-  membership_json: JsonObjectSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  membership_json: Schema.toEncoded(Schema.OptionFromNullOr(JsonObjectSchema)),
   outcome: Schema.String,
-  profile_state: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  profile_state: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
 });
 
 const MembershipPageRowSchema = Schema.Struct({
-  group_json: JsonObjectSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  group_json: Schema.toEncoded(Schema.OptionFromNullOr(JsonObjectSchema)),
   items_json: Schema.Array(JsonObjectSchema),
-  next_cursor: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  next_cursor: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   outcome: Schema.String,
 });
 
@@ -153,7 +153,7 @@ const definitionSourceReadRoutine = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     outcome: Schema.Literals(['FOUND', 'NOT_FOUND', 'SOURCE_AUTHORITY_DENIED', 'SOURCE_CONFLICT']),
-    result: JsonObjectSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    result: Schema.toEncoded(Schema.OptionFromNullOr(JsonObjectSchema)),
   }),
   routineKey: 'customer-group.read-definition-source',
   schema: 'commerce_customer_context',

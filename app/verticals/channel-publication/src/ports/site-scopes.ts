@@ -32,7 +32,7 @@ export const SiteScopeSchema = Schema.Struct({
   languages: Schema.NonEmptyArray(LanguageTagSchema),
   pathPrefix: SitePathPrefixSchema,
   /** Languages served there that the owner does not tell this consumer: what the scope publishes cannot be stated. */
-  ungrantedLanguages: Schema.String.pipe(Schema.NonEmptyArray, Schema.optionalKey),
+  ungrantedLanguages: Schema.optionalKey(Schema.NonEmptyArray(Schema.String)),
 });
 type SiteScope = typeof SiteScopeSchema.Type;
 /** One site scope as one Channel of the application serves it. */
@@ -58,7 +58,7 @@ const OfferAddressSchema = Schema.Struct({
   url: PublicHttpsUrlSchema,
 });
 
-const SiteScopesOutcomeSchema = SiteScopeSchema.pipe(Schema.Array, ownerOutcome);
+const SiteScopesOutcomeSchema = ownerOutcome(Schema.Array(SiteScopeSchema));
 type SiteScopesOutcome = typeof SiteScopesOutcomeSchema.Type;
 
 const CanonicalAddressOutcomeSchema = ownerOutcome(CanonicalAddressSchema);

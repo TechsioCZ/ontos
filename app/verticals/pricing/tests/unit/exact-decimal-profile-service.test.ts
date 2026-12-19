@@ -36,7 +36,7 @@ describe('Pricing exact-decimal profile runtime', () => {
   it.effect('resolves the CZK Launch profiles and preserves canonical decimal adapter values losslessly', () =>
     Effect.gen(function* preservesAdapterValues() {
       const result = yield* validatePricingArithmeticContext(context());
-      const adapterSchema = PricingExactMoneySchema.pipe(Schema.Array, Schema.fromJsonString);
+      const adapterSchema = Schema.fromJsonString(Schema.Array(PricingExactMoneySchema));
       const encoded = yield* Schema.encodeEffect(adapterSchema)(result.sourceAmounts);
       const transported = yield* Schema.decodeEffect(adapterSchema)(encoded);
 

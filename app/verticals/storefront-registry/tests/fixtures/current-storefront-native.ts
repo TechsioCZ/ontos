@@ -71,7 +71,7 @@ import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.t
 
 export class CurrentStorefrontNativeFixtureError extends Schema.TaggedError<CurrentStorefrontNativeFixtureError>()(
   'CurrentStorefrontNativeFixtureError',
-  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
+  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
 ) {}
 
 const unavailable = (cause?: unknown) =>

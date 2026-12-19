@@ -369,7 +369,7 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
             {
               phase: 'active' as const,
               revision,
-              validUntil: now.pipe(DateTime.subtract({ seconds: 1 }), DateTime.toDateUtc),
+              validUntil: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
             },
           ];
           for (const values of authorityCases) {

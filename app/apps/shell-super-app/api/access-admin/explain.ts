@@ -993,7 +993,7 @@ export const noStoreExplain = (response: Parameters<typeof HttpServerResponse.se
  * the success payload and the problem bodies alike, since a 403 or a 503 here is as personal as a 200.
  */
 const registerNoStore = HttpEffect.appendPreResponseHandler((_request, response) =>
-  response.pipe(noStoreExplain, Effect.succeed),
+  Effect.succeed(noStoreExplain(response)),
 );
 
 export const accessAdminExplainGroupLive = HttpApiBuilder.group(

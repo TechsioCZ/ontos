@@ -31,10 +31,18 @@ export const parseOwnerResourceRef = (value: string): OwnerResourceRef | undefin
 const encodeHandoff = Schema.encodeResult(Schema.fromJsonString(PrivacyMeasureHandoffSchema));
 
 export const fingerprintPrivacyMeasureHandoff = (handoff: PrivacyMeasureHandoff): string =>
-  encodeHandoff({
-    ...handoff,
-    contentScopeRefs: handoff.contentScopeRefs.toSorted(),
-    expectedEvidenceRefs: handoff.expectedEvidenceRefs.toSorted(),
-    preconditionRefs: handoff.preconditionRefs.toSorted(),
-    resourceRefs: handoff.resourceRefs.toSorted(),
-  }).pipe(Result.getOrThrow, utf8ToBytes, sha256, Hex.encode);
+  Hex.encode(
+    sha256(
+      utf8ToBytes(
+        Result.getOrThrow(
+          encodeHandoff({
+            ...handoff,
+            contentScopeRefs: handoff.contentScopeRefs.toSorted(),
+            expectedEvidenceRefs: handoff.expectedEvidenceRefs.toSorted(),
+            preconditionRefs: handoff.preconditionRefs.toSorted(),
+            resourceRefs: handoff.resourceRefs.toSorted(),
+          }),
+        ),
+      ),
+    ),
+  );

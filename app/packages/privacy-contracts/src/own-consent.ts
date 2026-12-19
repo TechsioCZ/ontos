@@ -65,7 +65,7 @@ export const OwnConsentChangeViewApi = HttpApi.make('ConsentSelfServiceActionApi
             'operation_context_invalid',
             OWN_CONSENT_DENIED,
           ]),
-          reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+          reasons: Schema.optionalKey(Schema.Array(Schema.String)),
         }),
         makeProblemDetailsSchema('ConsentSelfServiceActionNotFoundProblem', 404, {
           code: Schema.Literals(['action_invocation_not_found', OWN_CONSENT_NOT_FOUND]),

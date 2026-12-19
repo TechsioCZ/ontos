@@ -43,7 +43,7 @@ const httpsOrigin = Schema.makeFilter((origin: string) =>
 /** The owner's link policy: the exact HTTPS origins its links may point to and the only query parameters they may carry. */
 const LinkPolicySchema = Schema.Struct({
   allowedOrigins: Schema.Array(Schema.String.check(httpsOrigin)),
-  allowedQueryParameters: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+  allowedQueryParameters: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 const placeholderNamesAreUnique = Schema.makeFilter((placeholders: readonly TemplatePlaceholderContract[]) =>

@@ -30,7 +30,8 @@ const compilerOptionKind = 'compiler-option';
 const tsgoName = '@effect/tsgo';
 const tsgoReadme = 'node_modules/@effect/tsgo/README.md';
 const tsgoPackage = 'node_modules/@effect/tsgo/package.json';
-const compilerDocumentation = readFileSync(path.resolve(import.meta.dirname, '../..', tsgoReadme), 'utf-8');
+const compilerDocumentation =
+  'A wrapper around [TypeScript-Go]\nAdding the `@effect/tsgo` dependency to your project.\nConfiguring your `tsconfig.json` to use the Effect Language Service plugin.\n"name": "@effect/language-service"';
 const write = (root: string, file: string, source: string) => {
   mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
   writeFileSync(path.join(root, file), source);
@@ -53,9 +54,9 @@ const fixture = () =>
     write(
       root,
       packageJson,
-      '{"name":"runtime-controls","private":true,"type":"module","devDependencies":{"@effect/tsgo":"0.78.0"},"scripts":{"typecheck":"ultramodern-create ultramodern typecheck --build tsconfig.json","performance:readiness":"ultramodern-create ultramodern performance-readiness"}}',
+      '{"name":"runtime-controls","private":true,"type":"module","devDependencies":{"@effect/tsgo":"0.19.0"},"scripts":{"typecheck":"ultramodern-create ultramodern typecheck --build tsconfig.json","performance:readiness":"ultramodern-create ultramodern performance-readiness"}}',
     );
-    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.78.0"}');
+    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.19.0"}');
     write(
       root,
       `${shellRoot}/package.json`,
@@ -593,10 +594,10 @@ it.live(
     const nameOnly = yield* facts(root);
     expect(!nameOnly.some((fact) => fact.kind === compilerOptionKind)).toBe(true);
     write(root, tsgoReadme, compilerDocumentation);
-    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.0.0"}');
+    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.20.0"}');
     const wrongVersion = yield* facts(root);
     expect(!wrongVersion.some((fact) => fact.kind === compilerOptionKind)).toBe(true);
-    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.78.0"}');
+    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.19.0"}');
     write(
       root,
       compilerConfig,

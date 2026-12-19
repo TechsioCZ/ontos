@@ -79,7 +79,7 @@ export type PublishedLinkTarget = typeof PublishedLinkTargetSchema.Type;
 
 const linkSchema = Schema.Struct({ target: PublishedLinkTargetSchema, text: LinkTextSchema });
 const spans = spansOf(linkSchema);
-const source = linkSchema.pipe(sourceFields, Schema.Struct);
+const source = Schema.Struct(sourceFields(linkSchema));
 const column = Schema.Struct({ ...comparisonColumnFields, subjects });
 const row = Schema.Struct({ ...comparisonRowFields(spans), subjects });
 

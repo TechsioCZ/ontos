@@ -66,10 +66,8 @@ const nativeGuestEvidenceAuthority = Effect.fn('GuestEvidenceTest.nativeGuestEvi
     );
     const deniedAccess = makePartyDeniedAccess();
     // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-    const context = yield* fixture.layer.pipe(
-      Layer.provide(deniedAccess.layer),
-      Layer.merge(UnrecordedPartyStaffWritersLive),
-      Layer.build,
+    const context = yield* Layer.build(
+      Layer.merge(fixture.layer.pipe(Layer.provide(deniedAccess.layer)), UnrecordedPartyStaffWritersLive),
     );
     const runtime = yield* ActionRuntime.pipe(Effect.provideContext(context));
     const reads = yield* ReadRuntime.pipe(Effect.provideContext(context));

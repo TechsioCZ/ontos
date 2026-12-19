@@ -21,7 +21,7 @@ const paginationInput = {
 const bindingMetadata = Schema.Struct({
   authBindingId: Schema.optionalKey(AuthBindingIdSchema),
   createdAt: Schema.optionalKey(Schema.DateTimeUtc),
-  revokedAt: Schema.DateTimeUtc.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  revokedAt: Schema.optionalKey(Schema.OptionFromNullOr(Schema.DateTimeUtc)),
   status: Schema.optionalKey(BindingStatusSchema),
 });
 const PaginationInput = Schema.Struct(paginationInput);
@@ -30,10 +30,10 @@ const SelfResult = Schema.Struct({
   nextOffset: Schema.OptionFromNullOr(Schema.Finite),
 });
 const ManagedItem = Schema.Struct({
-  authBindingId: AuthBindingIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
-  bindingCreatedAt: Schema.DateTimeUtc.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
-  bindingRevokedAt: Schema.DateTimeUtc.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
-  bindingStatus: BindingStatusSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  authBindingId: Schema.optionalKey(Schema.OptionFromNullOr(AuthBindingIdSchema)),
+  bindingCreatedAt: Schema.optionalKey(Schema.OptionFromNullOr(Schema.DateTimeUtc)),
+  bindingRevokedAt: Schema.optionalKey(Schema.OptionFromNullOr(Schema.DateTimeUtc)),
+  bindingStatus: Schema.optionalKey(Schema.OptionFromNullOr(BindingStatusSchema)),
   displayName: Schema.optionalKey(Schema.String),
   kind: Schema.Literals(['service', 'integration']),
   principalId: PrincipalIdSchema,

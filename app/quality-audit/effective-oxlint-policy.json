@@ -119,7 +119,7 @@
         "globals": null,
         "plugins": null,
         "rules": {
-          "sonarjs/no-empty-test-file": "allow"
+          "sonarjs/no-empty-test-file": "deny"
         }
       },
       {
@@ -2657,7 +2657,9 @@
       "sonarjs/class-prototype": "deny",
       "sonarjs/code-eval": "deny",
       "sonarjs/comma-or-logical-or-case": "deny",
+      "sonarjs/comment-regex": "deny",
       "sonarjs/composite-assertions": "deny",
+      "sonarjs/concise-regex": "deny",
       "sonarjs/constructor-for-side-effects": "deny",
       "sonarjs/content-length": "deny",
       "sonarjs/content-security-policy": "deny",
@@ -2743,6 +2745,7 @@
       "sonarjs/no-incomplete-assertions": "deny",
       "sonarjs/no-internal-api-use": "deny",
       "sonarjs/no-interpolation-in-inline-snapshots": "deny",
+      "sonarjs/no-invalid-regexp": "deny",
       "sonarjs/no-invariant-returns": "deny",
       "sonarjs/no-inverted-boolean-check": "deny",
       "sonarjs/no-labels": "deny",
@@ -2768,6 +2771,7 @@
       "sonarjs/no-redundant-assignments": "deny",
       "sonarjs/no-redundant-boolean": "deny",
       "sonarjs/no-referrer-policy": "deny",
+      "sonarjs/no-regex-spaces": "deny",
       "sonarjs/no-require-or-define": "deny",
       "sonarjs/no-same-argument-assert": "deny",
       "sonarjs/no-same-line-conditional": "deny",
@@ -2925,7 +2929,6 @@
       "typescript/no-unsafe-argument": "deny",
       "typescript/no-unsafe-assignment": "deny",
       "typescript/no-unsafe-call": "deny",
-      "typescript/no-unsafe-class-instance-assignment": "deny",
       "typescript/no-unsafe-declaration-merging": "deny",
       "typescript/no-unsafe-enum-assignment": "deny",
       "typescript/no-unsafe-enum-comparison": "deny",
@@ -5840,7 +5843,15 @@
     "sonarjs/class-prototype": [],
     "sonarjs/code-eval": [],
     "sonarjs/comma-or-logical-or-case": [],
+    "sonarjs/comment-regex": [
+      {
+        "flags": "",
+        "message": "The regular expression matches this comment.",
+        "regularExpression": ""
+      }
+    ],
     "sonarjs/composite-assertions": [],
+    "sonarjs/concise-regex": [],
     "sonarjs/constructor-for-side-effects": [],
     "sonarjs/content-length": [
       {
@@ -5916,6 +5927,7 @@
     "sonarjs/no-empty-collection": [],
     "sonarjs/no-empty-group": [],
     "sonarjs/no-empty-parameterized-test-dataset": [],
+    "sonarjs/no-empty-test-file": [],
     "sonarjs/no-empty-test-title": [],
     "sonarjs/no-equals-in-for-termination": [],
     "sonarjs/no-exclusive-tests": [],
@@ -5956,6 +5968,7 @@
     "sonarjs/no-incomplete-assertions": [],
     "sonarjs/no-internal-api-use": [],
     "sonarjs/no-interpolation-in-inline-snapshots": [],
+    "sonarjs/no-invalid-regexp": [],
     "sonarjs/no-invariant-returns": [],
     "sonarjs/no-inverted-boolean-check": [],
     "sonarjs/no-labels": [],
@@ -5980,6 +5993,7 @@
     "sonarjs/no-redundant-assignments": [],
     "sonarjs/no-redundant-boolean": [],
     "sonarjs/no-referrer-policy": [],
+    "sonarjs/no-regex-spaces": [],
     "sonarjs/no-require-or-define": [],
     "sonarjs/no-same-argument-assert": [],
     "sonarjs/no-same-line-conditional": [],
@@ -6077,6 +6091,7 @@
     "sonarjs/function-name": "error",
     "sonarjs/max-union-size": "error",
     "sonarjs/no-debug-commands-in-ui-tests": "error",
+    "sonarjs/no-empty-test-file": "error",
     "sonarjs/no-fixed-wait-in-tests": "error",
     "sonarjs/no-inconsistent-returns": "error",
     "sonarjs/no-redundant-jump": "error",
@@ -6085,15 +6100,15 @@
     "sonarjs/shorthand-property-grouping": "error"
   },
   "versions": {
-    "@effect/tsgo": "0.78.0",
+    "@effect/tsgo": "0.73.2",
     "@nkzw/eslint-plugin": "2.0.0",
-    "@oxlint/plugins": "1.97.0",
+    "@oxlint/plugins": "1.94.0",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-perfectionist": "5.12.1",
     "eslint-plugin-sonarjs": "4.2.3",
-    "oxlint": "1.97.0",
+    "oxlint": "1.94.0",
     "oxlint-plugin-react-doctor": "0.9.23",
-    "tsrs": "7.1.0-rc.3",
-    "ultracite": "8.3.2"
+    "tsrs": "7.1.0-beta.tsrs3",
+    "ultracite": "8.3.1"
   }
 }

@@ -327,15 +327,15 @@ it.effect('turns missing live configuration into a fail-closed permission servic
 it.effect('finalizes an acquired client even when its scoped use fails', () =>
   Effect.gen(function* finalizesAnAcquiredClientEvenWhenItsScoped() {
     let finalized = false;
-    const failure = yield* acquirePermissionClientResource(() => ({
-      checkPermission: () => Effect.fail(spiceDbPermissionClientError(new Error('unavailable'))),
-      close: () => {
-        finalized = true;
-      },
-    })).pipe(
-      Effect.flatMap(() => Effect.fail('test-failure')),
-      Effect.scoped,
-      Effect.flip,
+    const failure = yield* Effect.flip(
+      Effect.scoped(
+        acquirePermissionClientResource(() => ({
+          checkPermission: () => Effect.fail(spiceDbPermissionClientError(new Error('unavailable'))),
+          close: () => {
+            finalized = true;
+          },
+        })).pipe(Effect.flatMap(() => Effect.fail('test-failure'))),
+      ),
     );
 
     expect(failure).toBe('test-failure');

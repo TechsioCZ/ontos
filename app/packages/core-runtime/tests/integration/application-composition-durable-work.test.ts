@@ -168,7 +168,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
           expect(blocked).toBe(true);
         }),
       );
-      expect(Schema.is(ApplicationCompositionAuthorityError)(yield* draining.pipe(Fiber.join, Effect.flip))).toBe(true);
+      expect(Schema.is(ApplicationCompositionAuthorityError)(yield* Effect.flip(Fiber.join(draining)))).toBe(true);
       yield* adminDatabase.execute(
         sql`select core.track_application_composition_durable_work(${ownerModuleKey}, ${revision}, ${workId}, false)`,
         'objects',

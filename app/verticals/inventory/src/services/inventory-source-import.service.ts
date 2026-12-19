@@ -198,7 +198,7 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
                     reason: failure.reason,
                     status: 'REJECTED',
                   })
-                : failure.pipe(unavailable, Effect.fail),
+                : Effect.fail(unavailable(failure)),
             onSuccess: (evaluation) => Effect.succeed(outcomeForEvaluation(evaluation)),
           }),
         ),

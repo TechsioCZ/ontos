@@ -100,7 +100,7 @@ const handleClaimPortalEnrollmentTransition = Effect.fn('ClaimPortalEnrollmentTr
       // The routine fenced an expired owner transition in this very transaction; the rejection
       // must commit it rather than roll it back.
       Effect.catchTag('CommerceEnrollmentAttemptIndeterminate', (fenced) =>
-        fenced.pipe(commitActionThenReject, Effect.succeed),
+        Effect.succeed(commitActionThenReject(fenced)),
       ),
     );
   },

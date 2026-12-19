@@ -119,7 +119,7 @@ const scopeIdentity = (tenantId: string) =>
   );
 
 const shiftInstant = (instant: string, duration: Parameters<typeof DateTime.add>[1]) =>
-  DateTime.makeUnsafe(instant).pipe(DateTime.add(duration), DateTime.formatIso);
+  DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(instant), duration));
 
 const scoped = <Value, Failure>(
   database: PricingTestDatabase,

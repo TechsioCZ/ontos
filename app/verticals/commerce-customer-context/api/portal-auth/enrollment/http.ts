@@ -132,7 +132,7 @@ const runActionHttpAs = (principal: TrustedPrincipalContext) =>
  * than a readable list of the addresses people are enrolling with.
  */
 const enrollmentSubjectKey = (subject: string, secret: Redacted.Redacted): string =>
-  Base64Url.encode(hmac(sha256, secret.pipe(Redacted.value, utf8ToBytes), utf8ToBytes(subject)));
+  Base64Url.encode(hmac(sha256, utf8ToBytes(Redacted.value(secret)), utf8ToBytes(subject)));
 
 /**
  * Keys are scoped to the verified Principal and this route, not the unattributable

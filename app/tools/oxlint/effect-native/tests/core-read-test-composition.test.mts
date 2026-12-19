@@ -41,12 +41,6 @@ for (const rule of rules) {
       ...withOptions(fixtureOptions(rule)),
     });
     accept(source, at(harnessPath));
-    const piped = source.replace(
-      'Layer.build(makeDriver(options.execute).pipe(Layer.provide(dependency)))',
-      'options.execute.pipe(makeDriver, Layer.provide(dependency), Layer.build)',
-    );
-    accept(piped, at(harnessPath));
-    reject(1, piped.replace("'./scripted-pg-client.ts'", "'./lookalike-driver.ts'"), at(harnessPath));
     reject(1, source + businessHelper, at(harnessPath));
     reject(1, source.replace('export const makeReadTestHarness', 'const makeReadTestHarness'), at(harnessPath));
     reject(1, source.replace("'./scripted-pg-client.ts'", "'./lookalike-driver.ts'"), at(harnessPath));

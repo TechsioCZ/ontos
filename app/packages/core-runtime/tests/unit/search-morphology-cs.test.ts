@@ -189,11 +189,7 @@ const identityOf = Schema.decodeUnknownSync(MorphologyIdentitySchema);
 const readinessOf = Schema.decodeUnknownSync(MorphologyReadinessSchema);
 const attested = (lexeme: string) => ({ kind: 'attested', lexemeIds: [lexeme] });
 const analysisOf = Schema.decodeUnknownSync(MorphologyAnalysisSchema);
-const loadFailure = (candidate: CsLexiconData) =>
-  loadCsLexicon(candidate).pipe(
-    Effect.flip,
-    Effect.map(({ code }) => code),
-  );
+const loadFailure = (candidate: CsLexiconData) => Effect.map(Effect.flip(loadCsLexicon(candidate)), ({ code }) => code);
 const sourceFailure = (source: string, sourceDate = '2026-01-01') =>
   Effect.flip(buildCsLexiconData({ coverage: 'full', sourceDate, sources: [source] }));
 /** `count` lexemes that all list the form "společný". */
@@ -823,9 +819,8 @@ it.layer(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]))('Czech morphology
 const isBuildFailure = Schema.is(CsMorphologyBuildFailed);
 const runBuild = Command.runWith(buildCsMorphologyCommand, { renderErrors: false, version: '1.0.0' });
 const buildFailure = (argv: readonly string[]) =>
-  runBuild(argv).pipe(
-    Effect.flip,
-    Effect.map((failure) => (isBuildFailure(failure) ? failure.reason : 'not a build failure')),
+  Effect.map(Effect.flip(runBuild(argv)), (failure) =>
+    isBuildFailure(failure) ? failure.reason : 'not a build failure',
   );
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology build script', (suite) => {

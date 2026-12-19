@@ -35,7 +35,7 @@ const ADMISSIONS_PER_TICK = 20;
 /** The Tenants to schedule, as a JSON array of their ids. It names no secret. */
 const TENANTS_VARIABLE = 'ONTOS_CHANNEL_PUBLICATION_SCHEDULER_TENANTS';
 
-const TenantsSchema = PublicationTenantIdSchema.pipe(Schema.Array, Schema.fromJsonString);
+const TenantsSchema = Schema.fromJsonString(Schema.Array(PublicationTenantIdSchema));
 
 interface Deployment {
   readonly appId: string;

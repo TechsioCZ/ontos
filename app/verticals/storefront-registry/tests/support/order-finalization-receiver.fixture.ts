@@ -8,7 +8,7 @@ import { storefrontRegistryMarkerSchema } from '../../shared/api.ts';
 
 class StorefrontRegistryFinalizationReceiverFailure extends Schema.TaggedError<StorefrontRegistryFinalizationReceiverFailure>()(
   'StorefrontRegistryFinalizationReceiverFailure',
-  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
+  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
 ) {}
 
 const describe = Schema.encodeEffect(Schema.fromJsonString(storefrontRegistryMarkerSchema))(ultramodernApiMarker).pipe(

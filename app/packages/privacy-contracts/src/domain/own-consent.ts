@@ -57,7 +57,7 @@ export type OwnConsentState = typeof OwnConsentStateSchema.Type;
 export const OwnConsentSchema = Schema.Struct({
   channel: Schema.optionalKey(OwnConsentChannelSchema),
   consentId: OwnConsentIdSchema,
-  decisionId: Ref.pipe(Schema.brand('PrivacyDecisionId'), Schema.toEncoded, Schema.optionalKey),
+  decisionId: Schema.optionalKey(Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyDecisionId')))),
   effectiveAt: Schema.optionalKey(PrivacyIsoTimestampSchema),
   notice: Schema.optionalKey(OwnConsentNoticeSchema),
   purposeMeaning: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),

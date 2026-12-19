@@ -17,7 +17,7 @@ import {
 export class InternalC14PricingSourceBootstrapUnavailable extends Schema.TaggedError<InternalC14PricingSourceBootstrapUnavailable>()(
   'InternalC14PricingSourceBootstrapUnavailable',
   {
-    cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey),
+    cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
     reason: Schema.String,
     stage: Schema.Literals(['bootstrap', 'owned-database', 'owned-database-purpose']),
   },

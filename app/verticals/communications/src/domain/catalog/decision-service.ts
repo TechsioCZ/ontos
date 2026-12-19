@@ -34,10 +34,9 @@ export const communicationDecisionLayer = (registry: MessageTypeRegistry) =>
 
 /** Composition from an approved type list: an invalid list fails the layer with MessageTypeRegistryInvalid. */
 export const approvedTypesDecisionLayer = (types: readonly TransactionalMessageType[]) =>
-  buildMessageTypeRegistry(types).pipe(
-    Effect.fromResult,
-    Effect.map(evaluatorOver),
-    Layer.effect(CommunicationDecisionService),
+  Layer.effect(
+    CommunicationDecisionService,
+    Effect.fromResult(buildMessageTypeRegistry(types)).pipe(Effect.map(evaluatorOver)),
   );
 
 /** A decision evaluator over the explicit approved registry (the three Portal Auth e-mails). The production composition reaches it through `productionCatalogLayer`. */

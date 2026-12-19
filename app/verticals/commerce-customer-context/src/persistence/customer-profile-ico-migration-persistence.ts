@@ -40,7 +40,7 @@ const inventoryRoutine = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({
     result: Schema.Struct({
-      authorityRevision: Schema.Int.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      authorityRevision: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int))),
       targets: Schema.Array(CustomerProfileIcoMigrationTargetSchema),
       version: Schema.String,
     }),

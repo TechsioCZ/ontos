@@ -186,7 +186,7 @@ export const SystemWorkloadEnrollmentResponseSchema = Schema.Union([
   Schema.TaggedStruct('ENDED', {
     bindingIncarnation: Schema.String,
     /** The calls the module's installed contract declares for this identity; absent when it is no longer installed. */
-    declaredCalls: Schema.Struct(systemWorkloadCall).pipe(Schema.Array, Schema.optionalKey),
+    declaredCalls: Schema.optionalKey(Schema.Array(Schema.Struct(systemWorkloadCall))),
     moduleKey: SystemWorkloadModuleKeySchema,
     pendingWork: Schema.Literal('not_visible_to_core'),
     principalId: PrincipalIdSchema,

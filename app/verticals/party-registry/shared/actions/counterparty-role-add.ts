@@ -29,5 +29,5 @@ export const CounterpartyRoleAddResultSchema = Schema.Struct({
   rolePeriodRef: CounterpartyRolePeriodRefSchema,
   roleType: CounterpartyRoleTypeSchema,
   validFrom: CounterpartyIsoTimestampSchema,
-  validTo: CounterpartyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  validTo: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyIsoTimestampSchema)),
 });

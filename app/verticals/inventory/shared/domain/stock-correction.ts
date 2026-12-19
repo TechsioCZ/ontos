@@ -157,7 +157,7 @@ const correctionCommon = {
 export const AppliedStockCorrectionSchema = Schema.TaggedStruct('APPLIED', {
   ...correctionCommon,
   correctedQuantity: StockQuantitySchema,
-  explanatoryDelta: SignedStockQuantityDeltaSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  explanatoryDelta: Schema.toEncoded(Schema.OptionFromNullOr(SignedStockQuantityDeltaSchema)),
   materialChange: Schema.Literals(['DECREASE', 'INCREASE', 'UNCHANGED', 'UNRESOLVED_BASELINE']),
 });
 
