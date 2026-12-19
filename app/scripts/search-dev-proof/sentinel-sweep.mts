@@ -182,20 +182,23 @@ const cli = Command.make(
       }
     }),
 );
+
+// Redact the shared proof's question before either console or JSON output: it contains the token.
+export const sweepRecorderLayer = Layer.effect(
+  ProofRecorder,
+  Effect.gen(function* sweepRecorder() {
+    const recorder = yield* ProofRecorder;
+    return ProofRecorder.of({
+      ...recorder,
+      add: (proof) => recorder.add('question' in proof.fields ? { ...proof, fields: {} } : proof),
+    });
+  }),
+).pipe(Layer.provide(ProofRecorderLive));
+
 if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
   const services = Layer.mergeAll(
     NodeServices.layer,
-    // Redact the shared proof's question before either console or JSON output: it contains the token.
-    Layer.effect(
-      ProofRecorder,
-      Effect.gen(function* sweepRecorder() {
-        const recorder = yield* ProofRecorder;
-        return ProofRecorder.of({
-          ...recorder,
-          add: (proof) => recorder.add('question' in proof.fields ? { ...proof, fields: {} } : proof),
-        });
-      }),
-    ).pipe(Layer.provide(ProofRecorderLive)),
+    sweepRecorderLayer,
     SecureRandom.layerWebCrypto,
     FetchHttpClient.layer,
     // A redirect is reported with its status, never followed: it could carry a session or a secret off the origin.
