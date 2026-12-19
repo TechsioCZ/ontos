@@ -10,8 +10,9 @@ import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { buildCoreQuery, discoveryRequestBinding } from '../../src/query/core-query.ts';
 import type { BuildCoreQueryInput } from '../../src/query/core-query.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
-import { resolveDiscoveryOrder } from '../../src/query/order.ts';
+import { resolveDiscoveryOrder, unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import {
   QUERY_PARSE_OPTIONS,
   QueryInvalid,
@@ -137,6 +138,30 @@ describe('Commerce structured query', () => {
       expect(Schema.is(QueryInvalid)(unsupported)).toBe(true);
       const outage = yield* resolveDiscoveryOrder({ ...input, explicitSort: 'PRICE_ASC' }).pipe(Effect.flip);
       expect(Schema.is(QueryUnavailable)(outage)).toBe(true);
+    }),
+  );
+
+  it.effect('names the refused sort site on the Guest timing record without changing the public failure', () =>
+    Effect.gen(function* refusedSort() {
+      const options = { ...discoveryDefaultsV1.options, allowedSorts: sorts, defaultSort: 'TITLE_DESC' } as const;
+      const priceRefusal = yield* observeGuestRefusal(
+        resolveDiscoveryOrder({ explicitSort: 'PRICE_ASC', hasTextEvidence: true, metrics: {}, options }),
+      );
+      expect(priceRefusal.refusal).toBe('PriceSortUnbound');
+      expect(priceRefusal.failure).toEqual(unavailableCoreQuery());
+      expect(JSON.stringify(priceRefusal.failure)).toBe(JSON.stringify(unavailableCoreQuery()));
+      const availabilityOptions = { ...options, allowedSorts: [...sorts, 'AVAILABLE_FIRST'] } as const;
+      const availabilityRefusal = yield* observeGuestRefusal(
+        resolveDiscoveryOrder({
+          explicitSort: 'AVAILABLE_FIRST',
+          hasTextEvidence: true,
+          metrics: {},
+          options: availabilityOptions,
+        }),
+      );
+      expect(availabilityRefusal.refusal).toBe('AvailabilitySortUnsupported');
+      expect(availabilityRefusal.failure).toEqual(unavailableCoreQuery());
+      expect(JSON.stringify(availabilityRefusal.failure)).toBe(JSON.stringify(unavailableCoreQuery()));
     }),
   );
 
