@@ -37,8 +37,9 @@ import {
 } from '../../../shared/configuration/policy.ts';
 import type { OptionsSection, SearchSort } from '../../../shared/configuration/policy.ts';
 import { StorefrontSortKeySchema } from '@app/commerce-search-contracts/domain/storefront-search';
-import { CommerceSearchCapabilities, commerceSearchCapabilityKeys } from '../../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
+import { commerceSearchCapabilityKeys } from '../../../shared/configuration/capabilities.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import {
   configurationActivations,
   configurationHeads,

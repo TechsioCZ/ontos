@@ -48,7 +48,7 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import {
   CommerceSearchCategoryHitSchema,
   CommerceSearchContentHitSchema,

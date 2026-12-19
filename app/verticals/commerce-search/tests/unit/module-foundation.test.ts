@@ -46,7 +46,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import { ConfigurationPersistenceUnavailable } from '../../src/configuration/lifecycle/errors.ts';
 import { configurationCommandsForContext } from '../../src/configuration/lifecycle/operations.ts';
 import type { ConfigurationCommandContext } from '../../src/configuration/lifecycle/operations.ts';

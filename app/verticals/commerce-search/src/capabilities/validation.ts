@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
-import { CapabilityKeySchema } from './registry.ts';
-import type { CommerceSearchCapabilityStates } from './registry.ts';
+import { CapabilityKeySchema } from '../../shared/configuration/capabilities.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 
 /** One effective value (addressed by its leaf path) that needs an installed capability. */
 export const CapabilityRequirementSchema = Schema.Struct({

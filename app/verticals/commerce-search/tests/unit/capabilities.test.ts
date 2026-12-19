@@ -4,21 +4,23 @@ import { describe, expect, it } from 'effect-rstest';
 import { ConfigProvider, Context, Effect, Option, Result, Schema } from 'effect';
 
 import {
-  CapabilityKeySchema,
-  CapabilityStateSchema,
   CommerceSearchCapabilities,
   CommerceSearchCapabilitiesLive,
-  CommerceSearchCapabilityStatesSchema,
   capabilitiesRevisionOf,
   catalogSearchSourceAttestation,
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilitiesRevision,
-  commerceSearchCapabilityKeys,
   commerceSearchCapabilityStates,
   commerceSearchRequestContext,
   withGuestPreview,
 } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import {
+  CapabilityKeySchema,
+  CapabilityStateSchema,
+  CommerceSearchCapabilityStatesSchema,
+  commerceSearchCapabilityKeys,
+} from '../../shared/configuration/capabilities.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import { validateCapabilityRequirements } from '../../src/capabilities/validation.ts';
 import type { CapabilityRequirement } from '../../src/capabilities/validation.ts';
 import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
