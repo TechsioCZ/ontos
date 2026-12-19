@@ -58,6 +58,12 @@ const actionRegistrations = [
   attributeGuestRetailCustomerAction,
 ] as const;
 
+const profileTestLayer = Layer.mergeAll(
+  profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(nodeCryptoLayer)),
+  profileReactivationEligibilityEvaluatorFactoryLive.pipe(Layer.provide(profileReconfirmationPolicyUnavailableLive)),
+  partyRegistryGuestResolverFactoryLive,
+  partyRegistryRetailPartyResolverFactoryLive,
+);
 describe('customer profile Actions', () => {
   it('retains generated registration identity and fail-closed execution metadata', () => {
     expect(actionRegistrations.map(({ descriptor }) => descriptor.actionKey)).toHaveLength(11);
@@ -416,6 +422,91 @@ describe('customer profile Actions', () => {
             const result = services[transition.service].transition(payload, context);
             if (wire.accepted) {
               expect(yield* result).toEqual(nativeResult);
+              const expectLifecycleMessages = (
+                messages: readonly {
+                  readonly domainEventIndex: number;
+                  readonly message: { readonly payloadJson: unknown; readonly topic: string };
+                }[],
+                topic: string,
+              ) => {
+                const expected = [[0, topic]];
+                if (kind === 'COUNTERPARTY') {
+                  expected.push([0, 'commerce.customer-context.b2b-discovery-enrolment.changed']);
+                  expect(messages[1]?.message.payloadJson).toEqual({ changed: true });
+                }
+                expect(messages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic])).toEqual(
+                  expected,
+                );
+              };
+              if (transition.service === 'archiveCustomerProfile') {
+                const registration = archiveCustomerProfileAction.descriptor;
+                const collector = createActionCollector(
+                  registration.domainEvents,
+                  'commerce.customer-context',
+                  registration.accessEvidencePolicy,
+                  registration.auditEvidenceSchema,
+                );
+                yield* getActionHandler(archiveCustomerProfileAction)(payload, {
+                  actionInvocationId: context.actionInvocationId,
+                  addDomainEvent: collector.addDomainEvent,
+                  addOutboxMessage: collector.addOutboxMessage,
+                  compositionRevision: originalCompositionRevision,
+                  recordAuditEvidence: collector.recordAuditEvidence,
+                  recordDataAccess: collector.recordDataAccess,
+                  scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
+                  services: services.archiveCustomerProfile,
+                });
+                expectLifecycleMessages(
+                  collector.snapshot().outboxMessages,
+                  'commerce.customer-context.customer-profile-archived.v1',
+                );
+              }
+              if (transition.service === 'suspendCustomerProfile') {
+                const registration = suspendCustomerProfileAction.descriptor;
+                const collector = createActionCollector(
+                  registration.domainEvents,
+                  'commerce.customer-context',
+                  registration.accessEvidencePolicy,
+                  registration.auditEvidenceSchema,
+                );
+                yield* getActionHandler(suspendCustomerProfileAction)(payload, {
+                  actionInvocationId: context.actionInvocationId,
+                  addDomainEvent: collector.addDomainEvent,
+                  addOutboxMessage: collector.addOutboxMessage,
+                  compositionRevision: originalCompositionRevision,
+                  recordAuditEvidence: collector.recordAuditEvidence,
+                  recordDataAccess: collector.recordDataAccess,
+                  scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
+                  services: services.suspendCustomerProfile,
+                });
+                expectLifecycleMessages(
+                  collector.snapshot().outboxMessages,
+                  'commerce.customer-context.customer-profile-suspended.v1',
+                );
+              }
+              if (transition.service === 'reactivateCustomerProfile') {
+                const registration = reactivateCustomerProfileAction.descriptor;
+                const collector = createActionCollector(
+                  registration.domainEvents,
+                  'commerce.customer-context',
+                  registration.accessEvidencePolicy,
+                  registration.auditEvidenceSchema,
+                );
+                yield* getActionHandler(reactivateCustomerProfileAction)(payload, {
+                  actionInvocationId: context.actionInvocationId,
+                  addDomainEvent: collector.addDomainEvent,
+                  addOutboxMessage: collector.addOutboxMessage,
+                  compositionRevision: originalCompositionRevision,
+                  recordAuditEvidence: collector.recordAuditEvidence,
+                  recordDataAccess: collector.recordDataAccess,
+                  scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
+                  services: services.reactivateCustomerProfile,
+                });
+                expectLifecycleMessages(
+                  collector.snapshot().outboxMessages,
+                  'commerce.customer-context.customer-profile-reactivated.v1',
+                );
+              }
             } else {
               const failure = yield* result.pipe(Effect.flip);
               expect(yield* Schema.decodeUnknownEffect(ProfileLifecycleActionRejected)(failure)).toMatchObject({
@@ -426,7 +517,7 @@ describe('customer profile Actions', () => {
           }
         }
       }
-    }),
+    }).pipe(Effect.provide(profileTestLayer), Effect.provide(nodeCryptoLayer)),
   );
 });
 
@@ -514,16 +605,7 @@ it.live('observes the original profile handler cause before mapping while public
       ),
       Effect.mapError(mapCreateCounterpartyPurchasingProfileActionProblem),
       Effect.mapError(Schema.decodeUnknownSync(CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema)),
-      Effect.provide(
-        Layer.mergeAll(
-          profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(nodeCryptoLayer)),
-          profileReactivationEligibilityEvaluatorFactoryLive.pipe(
-            Layer.provide(profileReconfirmationPolicyUnavailableLive),
-          ),
-          partyRegistryGuestResolverFactoryLive,
-          partyRegistryRetailPartyResolverFactoryLive,
-        ),
-      ),
+      Effect.provide(profileTestLayer),
     );
     const api = HttpApi.make('ProfileFailureObservation').add(
       HttpApiGroup.make('profile').add(
