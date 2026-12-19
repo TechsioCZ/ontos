@@ -559,6 +559,16 @@ only through its fact sources, as every reason does.
   a decision at another generation than the one Search observed, or `UNVERIFIABLE`, sends the request to the full
   path. The release must end before the policy's next scheduled boundary.
 
+### The storefront client (reference storefront)
+
+The header and `GET /search` page ask only the storefront BFF. Its guard handles `POST /search` and calls the Commerce Storefront API.
+
+Request identity includes the text, language, question kind, filters, sort, cursor, signed-in state, company and market. The client interrupts superseded requests. On arrival it checks both the request number and the identity echoed by the BFF. A mismatch cannot replace the current answer.
+
+The client renders only the contract (#1685). It takes Products from `search.list` and Categories and Content from `search.full`. It never merges the two Product sets. It uses returned links as given and shows the reason for an unavailable link. It labels exact Variant and Package targets. Product hits stay at Product level.
+
+See `apps/storefront-reference/src/search/` for the wire, state and views, and `apps/storefront-reference/src/bff/search-*.ts` for the audience, questions, responses and page loader.
+
 ### What each public surface may show
 
 This is the one map of the storefront answers ([#1628](https://github.com/TechsioCZ/ontos/issues/1628)): every

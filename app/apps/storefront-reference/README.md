@@ -17,6 +17,16 @@ Remove `profileVersion`, `queryClasses.variantParameter`, `approvedHosts`, `lang
 
 Set `ONTOS_STOREFRONT_NOT_FOUND_FLOOR` above the slowest read of a hidden target. The default is two seconds.
 
+## Search
+
+The app owns `GET /search` and `POST /search`. Do not use `search` for a Registry address or language segment. The app refuses or shadows it.
+
+The first HTML contains the form. After hydration the browser posts questions to `/search` with `Accept: application/vnd.ontos.search+json`. The guard calls the Commerce Storefront API for `search.suggestions`, `search.full` and `search.list`.
+
+The app reads `__Host-ontos-session` for sign-in and `ontos-market` for the market. The account area selects the company. This app only reads its `ontos-company` cookie. B2B search requires a session, a company and a market.
+
+B2C uses Guest discovery. The app never requests Retail prices, so it shows no prices. The contract has no stock facet.
+
 ## Publishing
 
 Use `change-storefront-language` to create, prepare, enable or disable a language. Use the Registry address Actions to publish paths. A new language needs its own addresses and published representations. An alias names a target and follows its current canonical address in one hop. A disabled language stops serving its aliases as well.
