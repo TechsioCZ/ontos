@@ -190,13 +190,13 @@ const seedTenant = Effect.fn('PrivacyAdmissionTest.seedTenant')(function* seed(r
   const personWithKey = principal([], personId(), randomUUID());
   const unbound = principal([]);
   const principals = [
-    { ...askSystem, kind: 'system', subjectType: '' },
-    { ...bindSystem, kind: 'system', subjectType: '' },
+    { ...askSystem, kind: 'system', subjectType: '', systemWorkloadKey: operations.ask.jobKey },
+    { ...bindSystem, kind: 'system', subjectType: '', systemWorkloadKey: operations.bind.jobKey },
     { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     { ...sourceRelay, kind: 'integration', subjectType: 'api_key' },
     { ...person, kind: 'human', subjectType: 'user' },
     { ...personWithKey, kind: 'human', subjectType: 'api_key' },
-    { ...unbound, kind: 'system', subjectType: '' },
+    { ...unbound, kind: 'system', subjectType: '', systemWorkloadKey: 'fixture.unbound-job' },
   ] as const;
   const slug = `privacy-admission-${tenantId}`;
   yield* sql`insert into core.tenants (tenant_id, slug, name, status, default_locale)
@@ -204,8 +204,9 @@ const seedTenant = Effect.fn('PrivacyAdmissionTest.seedTenant')(function* seed(r
   yield* sql`insert into core.tenant_module_states (tenant_id, module_key, state)
     values (${tenantId}::uuid, 'privacy.core', 'active')`;
   for (const seeded of principals) {
-    yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-      values (${seeded.principalId}::uuid, ${tenantId}::uuid, ${seeded.kind}, 'FICTIONAL', 'active')`;
+    const systemWorkloadKey = seeded.kind === 'system' ? seeded.systemWorkloadKey : null;
+    yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+      values (${seeded.principalId}::uuid, ${tenantId}::uuid, ${seeded.kind}, 'FICTIONAL', 'active', ${systemWorkloadKey})`;
     if (seeded.subjectType !== '') {
       yield* sql`insert into core.principal_auth_bindings
         (principal_auth_binding_id, tenant_id, principal_id, provider, subject_type, provider_subject_id, status, authentication_namespace_id)

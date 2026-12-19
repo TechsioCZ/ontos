@@ -20,7 +20,7 @@ import {
   MediaDisposalBlocked,
   MediaUnavailable,
 } from '../../media/errors.ts';
-import { CORE_MEDIA_ASSET_RESOURCE_TYPE, CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
+import { CORE_MEDIA_ASSET_RESOURCE_TYPE, resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { mediaPublicUseStoreFromTransaction } from '../../media/public-use-store.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
@@ -137,7 +137,7 @@ export const requestAssetDisposalAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.request-asset-disposal.access.v1',
     },
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.request-asset-disposal',
     auditEvidenceSchema: RequestAssetDisposalAuditEvidenceSchema,
     auditProfile: 'standard',

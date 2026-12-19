@@ -266,3 +266,40 @@ it.effect('answers an approval requirement with action_approval_required and exe
     expect(snapshot.stages).not.toContain('handler_executed');
   }),
 );
+
+it.effect('lets a handler ask the gate about its own request only, never about a scope it names', () =>
+  Effect.gen(function* pinsOwnerQuestions() {
+    const asked: Parameters<BoundAccessGate['decide']>[] = [];
+    const bound = boundGate();
+    const askingAction = defineAction(
+      { ...fixtureDescriptor(DECLARED), accessDeclaration: declarationOf(DECLARED) },
+      Effect.fn('AskingAction.handle')(function* handle(payload, context) {
+        // A wider object than the question: what else it carries never reaches the gate.
+        const question = {
+          carrier: declaredAction.descriptor,
+          legalEntityScope: 'optional' as const,
+          scope: { ...context.scope, principalId: legalEntityId, tenantId: legalEntityId },
+        };
+        yield* context.decideOwnAccess?.(question) ?? Effect.void;
+        return { total: payload.amount };
+      }),
+      noServices,
+    );
+    const { exit } = yield* runFixture({
+      accessDecision: {
+        ...bound,
+        decide: (...input) => {
+          asked.push(input);
+          return bound.decide(...input);
+        },
+      },
+      registration: askingAction,
+    });
+
+    expect(Exit.isSuccess(exit)).toBe(true);
+    // The runner's preflight, its recheck in the owner transaction, then the handler's own question.
+    const [question, transaction] = asked.at(-1) ?? [];
+    expect(question?.scope).toMatchObject({ principalId: person, tenantId: tenant });
+    expect(transaction).toBeDefined();
+  }),
+);

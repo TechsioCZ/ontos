@@ -15,16 +15,18 @@ import {
   MediaUnavailable,
   mediaAssetNotFound,
 } from '../../media/errors.ts';
-import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
+import { resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { MediaRestoreHold } from '../../media/restore-hold.ts';
 import type { MediaRestoreHoldService } from '../../media/restore-hold.ts';
+import { requireLinkDownload } from '../core-media-link-disclosure.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
 /*
  * Names which document of a document owner one Media Asset is, or ends that (#1791). The link is the per-asset
  * condition of the owner workload's download (`media/owner-link.ts`), so it is its own critical capability held
  * by a person: no workload carrier, so the owner workload cannot widen what it may read, and an agent only proposes.
+ * A new link discloses the bytes to that owner, so its person must also be allowed to download the asset.
  */
 
 const domainEvents = {};
@@ -55,6 +57,10 @@ const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(fu
   // A document of another Tenant is the very answer a missing asset gets.
   if (payload.documentRef.tenantId !== context.scope.tenantId) {
     return yield* mediaAssetNotFound();
+  }
+  // Before the row is looked up, so an existing and a missing asset are refused alike. An END discloses nothing.
+  if (payload.change === 'LINK') {
+    yield* requireLinkDownload(context.decideOwnAccess, mediaAssetId);
   }
   // A new link holds the row until commit, so none lands after a disposal; an END stays possible afterwards.
   const asset = yield* payload.change === 'LINK'
@@ -97,7 +103,7 @@ export const changeDocumentLinkAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.change-document-link.access.v1',
     },
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.change-document-link',
     auditProfile: 'standard',
     domainErrorSchema: ChangeDocumentLinkFailureSchema,

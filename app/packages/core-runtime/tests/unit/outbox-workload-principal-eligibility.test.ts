@@ -26,6 +26,9 @@ it.effect('binds native eligibility to the scoped Tenant, exact actor kind and a
       tenantId,
       principalId,
       'integration',
+      // A system Principal is eligible only for the workload it records.
+      'system',
+      query.workloadKey,
       'active',
       'active',
       query.workloadKey,

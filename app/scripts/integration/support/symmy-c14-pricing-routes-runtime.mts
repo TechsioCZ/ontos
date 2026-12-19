@@ -183,8 +183,8 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       shell.relaySourceProviderUserId,
     );
     const systemId = randomUUID();
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-      values(${systemId},${tenantId},'system','active','INTERNAL_C14 actual Pricing route worker')`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+      values(${systemId},${tenantId},'system','active','INTERNAL_C14 actual Pricing route worker',${workerKey})`;
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
         values(${tenantId},${module.moduleId},'active')`;

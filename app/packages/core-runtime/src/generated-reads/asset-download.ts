@@ -12,7 +12,7 @@ import {
   mediaUnavailable,
 } from '../media/errors.ts';
 import type { MediaAssetNotFound, MediaUnavailable } from '../media/errors.ts';
-import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../media/identity.ts';
+import { resolveMediaAssetRef, mediaAssetTarget } from '../media/identity.ts';
 import {
   AssetDownloadAuthorizationSchema,
   AssetDownloadRequestSchema,
@@ -92,7 +92,7 @@ export const assetDownloadRead = defineRead<
       selectors: ['all'],
     },
     accessKind: 'download',
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     accessWorkload: {
       reason: 'A registered business owner reads the exact bytes of a Media Asset a person linked for it',
       workloads: [CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD],

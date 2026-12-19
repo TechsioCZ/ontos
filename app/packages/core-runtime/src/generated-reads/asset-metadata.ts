@@ -2,7 +2,7 @@
 import { Effect, Match, Option, Schema } from 'effect';
 import { mediaDisposalRepositoryFromTransaction } from '../media/disposal-repository.ts';
 import type { MediaAssetNotFound, MediaUnavailable } from '../media/errors.ts';
-import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../media/identity.ts';
+import { resolveMediaAssetRef, mediaAssetTarget } from '../media/identity.ts';
 import { MediaAssetMetadataSchema, toMediaAssetMetadata } from '../media/public-contract.ts';
 import { mediaAssetRepositoryFromTransaction } from '../media/repository.ts';
 import { MediaRestoreHold } from '../media/restore-hold.ts';
@@ -66,7 +66,7 @@ export const assetMetadataRead = defineRead<
       selectors: ['all'],
     },
     accessKind: 'detail',
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     entrypoint: defineSystemModuleEntrypoint({
       access: 'read',
       authorization: { kind: 'protected' },

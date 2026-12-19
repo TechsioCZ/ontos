@@ -2738,6 +2738,37 @@ it.layer(suiteLayer, { excludeTestServices: true })(
         ),
     );
     suite.effect(
+      'a new document link needs the download permission of the linking person on that asset; ending one does not',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* linkNeedsDownload() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [LINK], principalId: RENAME_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: [LINK, DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 2 });
+            yield* reconcile(scenario);
+            const asset = yield* seedAsset(world);
+
+            // An existing and a missing asset are refused alike, and nothing is recorded.
+            for (const [ref, key] of [
+              [asset, 'link-without-download'],
+              [refOf(scenario.tenantId, uid(999)), 'link-missing-without-download'],
+            ] as const) {
+              expect(Schema.is(MediaForbidden)(yield* failedWith(linkAs(world, RENAME_HOLDER, ref, 'LINK', key)))).toBe(
+                true,
+              );
+            }
+            expect(yield* activeLinkCount(world, asset)).toBe(0);
+
+            yield* linkAs(world, DOWNLOAD_HOLDER, asset, 'LINK', 'link-with-download');
+            expect(yield* activeLinkCount(world, asset)).toBe(1);
+            // Ending a link discloses nothing.
+            yield* linkAs(world, RENAME_HOLDER, asset, 'END', 'end-without-download');
+            expect(yield* activeLinkCount(world, asset)).toBe(0);
+          }),
+        ),
+    );
+    suite.effect(
       'a restore hold refuses a new document link only: a link restored from the backup can still be ended while the tenant is held',
       () =>
         withMediaWorld((world) =>

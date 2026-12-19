@@ -10,6 +10,7 @@ import { Effect, Option, Schema } from 'effect';
 
 import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
 import {
+  gatewayExecutorJobKey,
   gatewayPublishedOperationAccess,
   gatewayRegisteredOperationContractAllows,
 } from './gateway-delegation-policy.ts';
@@ -255,7 +256,7 @@ export const admitRegisteredAssertionWorkload = Effect.fn('GatewayDelegation.adm
               sql`
         select receiver.principal_id as "principalId", receiver.incarnation as "bindingIncarnation", ${ownerBindingExpression} as "ownerBindingIncarnation"
         from core.access_workload_bindings receiver
-        join core.principals receiver_principal on receiver_principal.tenant_id=receiver.tenant_id and receiver_principal.principal_id=receiver.principal_id and receiver_principal.kind='system' and receiver_principal.status='active'
+        join core.principals receiver_principal on receiver_principal.tenant_id=receiver.tenant_id and receiver_principal.principal_id=receiver.principal_id and receiver_principal.kind='system' and receiver_principal.status='active' and receiver_principal.system_workload_key=coalesce(${gatewayExecutorJobKey(installed, rule.jobKey)}::text, receiver_principal.system_workload_key)
         join core.tenants t on t.tenant_id=receiver.tenant_id and t.status='active'
         ${originalAuthority}
         join core.principals source_principal on source_principal.tenant_id=t.tenant_id and source_principal.principal_id=${sourcePrincipal.principalId}::uuid and source_principal.kind='system' and source_principal.status='active'

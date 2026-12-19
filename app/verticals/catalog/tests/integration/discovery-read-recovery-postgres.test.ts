@@ -118,6 +118,7 @@ it.live(
               kind: 'system',
               principalId: systemId,
               status: 'active',
+              systemWorkloadKey: 'commerce.catalog.fixture-build-job',
               tenantId,
             },
             {

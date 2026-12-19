@@ -106,6 +106,7 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* readRuntime2() {
             yield* admin.unsafe('delete from core.data_access_events where tenant_id = $1', [tenantId]);
+            yield* admin.unsafe('delete from core.access_workload_bindings where tenant_id = $1', [tenantId]);
             yield* admin.unsafe('delete from core.principals where tenant_id = $1', [tenantId]);
             yield* admin.unsafe('delete from core.tenants where tenant_id = $1', [tenantId]);
           }).pipe(Effect.orDie),
@@ -116,8 +117,13 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
           [tenantId, `read-runtime-${tenantId}`],
         );
         yield* admin.unsafe(
-          `insert into core.principals (principal_id, tenant_id, kind, display_name, status) values ($1, $2, 'system', 'Read runtime principal', 'active')`,
+          `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key) values ($1, $2, 'system', 'Read runtime principal', 'active', 'core.shell.read-runtime-job')`,
           [principalId, tenantId],
+        );
+        yield* admin.unsafe(
+          `insert into core.access_workload_bindings (binding_id, incarnation, principal_id, tenant_id, workload_key, status)
+           values ($1, $2, $3, $4, 'core.shell.read-runtime-job', 'active')`,
+          [yield* nextUuid, yield* nextUuid, principalId, tenantId],
         );
         const contextAccess = {
           legalEntities: () => Effect.succeed([]),
@@ -127,10 +133,9 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
         };
         const principal = yield* makeSystemPrincipalContextResolver({
           executor: runtimeDatabase,
-        }).resolve({
-          principalId,
+        }).resolveEnrolled({
           registration: registerSystemWorkload({
-            jobKey: 'read-runtime-integration',
+            jobKey: 'core.shell.read-runtime-job',
           }),
           runReference: readKey,
           tenantId,

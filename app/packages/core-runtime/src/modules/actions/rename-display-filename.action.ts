@@ -5,7 +5,7 @@ import { Effect, Schema } from 'effect';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
 import { MediaAssetNotFound, MediaContentErased, MediaUnavailable } from '../../media/errors.ts';
-import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
+import { resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { MediaRestoreHold } from '../../media/restore-hold.ts';
 import type { MediaRestoreHoldService } from '../../media/restore-hold.ts';
@@ -60,7 +60,7 @@ export const renameDisplayFilenameAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.rename-display-filename.access.v1',
     },
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.rename-display-filename',
     auditProfile: 'standard',
     domainErrorSchema: RenameDisplayFilenameFailureSchema,

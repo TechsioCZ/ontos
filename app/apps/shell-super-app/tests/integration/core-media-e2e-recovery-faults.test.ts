@@ -378,9 +378,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               expect(Exit.isFailure(yield* corruptDownload())).toBe(true);
               expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
 
-              // Two enrolments in this tenant are ambiguous, and an ambiguous workload is never guessed.
-              yield* world.enrolSystemWorkload('core.media.integrity', world.tenantId);
-              yield* world.enrolSystemWorkload('core.media.integrity', world.tenantId);
+              // A principal enrolled for another job holds the workload here: it is no integrity enrolment.
+              yield* world.enrolSystemWorkload('core.media.integrity', world.tenantId, {
+                systemWorkloadKey: 'core.media.fixture-other-job',
+              });
               expect(Exit.isFailure(yield* corruptDownload())).toBe(true);
               expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
               expect(yield* integrityInvocationCount(world)).toBe(invocationsBefore);

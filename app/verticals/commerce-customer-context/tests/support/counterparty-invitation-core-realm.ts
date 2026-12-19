@@ -103,6 +103,7 @@ export const seedCounterpartyInvitationCoreRealm = Effect.fnUntraced(function* s
       kind: 'system',
       principalId: realm.storefrontPrincipalId,
       status: 'active',
+      systemWorkloadKey: 'commerce.customer-context.fixture-storefront-client',
       tenantId: realm.tenantId,
     },
     {
