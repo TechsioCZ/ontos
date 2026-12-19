@@ -18,14 +18,16 @@ jq -e '
     ["owner-integration", "integrationOwners"],
     ["browser-integration", "integrationBrowser"],
     ["node-topology-proof", "integrationTopology"],
-    ["stage-units", "stageUnits"]
+    ["stage-units", "stageUnits"],
+    ["stage-runtime", "stageUnits"]
   ] as $planned |
   # Test matrices an affected plan may leave without rows; every other gate always runs outside a no-op plan.
   ["workspace-unit", "workspace-unit-artifacts", "service-integration"] as $optional |
   ($proof.result == "success" or $proof.result == "skipped") and
   $plan.result == "success" and
   (($expected | keys | sort) == ($gates | sort)) and
-  (($needs | keys | sort) == (["queue-proof", "ci-plan"] + [$planned[][0]] + $gates | sort)) and
+  (($needs | keys | sort) == (["queue-proof", "ci-plan", "storefront-build"] + [$planned[][0]] + $gates | sort)) and
+  $needs["storefront-build"].result == $expected["workspace-gate"] and
   all($planned[]; . as [$job, $output] |
     ($plan.outputs[$output] | fromjson) as $rows |
     ($rows | type) == "array" and

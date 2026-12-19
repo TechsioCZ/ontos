@@ -173,8 +173,10 @@ const SCRATCH_WORKFLOW = '.github/workflows/x.yml';
 const APP_PACKAGE_JSON = 'app/package.json';
 const STABLE_TESTS_GLOB = "node --test 'ops/zerops-stable/*.test.mjs'";
 const GATES_WORKFLOW_FILE = '.github/workflows/ultramodern-workspace-gates.yml';
-/** The stage scripts the gates' stage-units job runs, only in a full plan a release can accept, which no scope narrows. */
-const STAGE_UNITS_READS = new Set([
+/** Deploy scripts run outside the scoped source and test matrices. */
+const DEPLOY_GATE_READS = new Set([
+  PROVE_APP_RUNTIME,
+  'app/scripts/zerops/build-storefront.sh',
   'app/scripts/zerops/build-shard-units.mts',
   'app/scripts/zerops/reuse-shard-units.sh',
 ]);
@@ -201,8 +203,8 @@ const exempt = (referrer: string, file: string) =>
   // The app runtime manifest names the whole app/scripts tree for the migrator artifact that the gates workflow's
   // migrator job assembles; that job is no ci-matrices row, so no scope skips it.
   referrer === 'app/scripts/zerops/app-runtime-paths.txt' ||
-  // A scoped plan never runs the gates' stage-units job.
-  (referrer === GATES_WORKFLOW_FILE && STAGE_UNITS_READS.has(file)) ||
+  // No scope narrows the storefront or STABLE runtime jobs on demo pushes.
+  (referrer === GATES_WORKFLOW_FILE && DEPLOY_GATE_READS.has(file)) ||
   // The operator's stable catalogue copy runs by hand against stable, never in a gate or a stage delivery; it reuses
   // the stable bootstrap's readers.
   (referrer === 'app/scripts/demo/copy-stage-catalog-to-stable.mts' && file.startsWith('ops/zerops-stable/'));
@@ -478,11 +480,6 @@ const skippedCommandInputs = new Map<string, readonly string[]>([
   ['pnpm --filter ./n1-storefront run test run', ['n1-storefront/']],
   ['pnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts', ['akros-storefront/']],
   ['pnpm --filter ./packages/shared-contracts test:types', ['packages/shared-contracts/']],
-  // Each storefront's tsconfig.typecheck.json also references workspace packages and verticals.
-  [
-    'pnpm --filter akros-storefront --filter n1-storefront run typecheck',
-    [...programInputs('akros-storefront'), ...programInputs('n1-storefront'), PACKAGES, VERTICALS],
-  ],
   ['pnpm api:check:ontos', [...WORKSPACE, 'package.json']],
   ['pnpm handler-services:check', WORKSPACE],
   [
