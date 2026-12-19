@@ -232,6 +232,8 @@ const verifyPausedCustomerIntake = Effect.fn('SymmyC14CustomerFixture.verifyPaus
 
 const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptions, 'initializeScopes'>) => ({
   allowedOwnerOperations: [
+    // Every customers route enrolls the name update: the plan aligns a matched Party with the ERP's names.
+    { entrypointKey: 'party.registry.update-party', moduleId: partyModuleId, schemaVersion: '1' },
     ...(options.includePriceGroup === true
       ? [{ entrypointKey: assignmentAction, moduleId: commerceModuleId, schemaVersion: '1' }]
       : []),
@@ -244,7 +246,8 @@ const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptio
     ...(options.includePriceGroup === true ? ([priceGroupApp] as const) : []),
     symmyAppId,
   ] as const,
-  expectedEffects: 2,
+  // The Party create, its name update (no owner call for a new Party) and the Retail profile.
+  expectedEffects: 3,
   includePriceGroup: options.includePriceGroup === true,
   workloads: [
     ...customerFixtureWorkloads,

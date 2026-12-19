@@ -614,7 +614,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       dataCategoryRefs: ['INTERNAL_C14_CUSTOMER_RECORD'],
       governancePrincipalId,
       grants: [
-        ...['CREATE', 'EVIDENCE_READ', 'ADD_CONTACT_POINT', 'PROFILE_EXPORT'].map(
+        ...['CREATE', 'UPDATE', 'EVIDENCE_READ', 'ADD_CONTACT_POINT', 'PROFILE_EXPORT'].map(
           (operation) =>
             ({
               allowTargetless: false,
@@ -1139,7 +1139,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         (offset) => {
           const customers = pageCustomers.slice(offset, offset + 16);
           return submitFor(`${pageKey}_${offset}`, customersBody(...customers)).pipe(
-            Effect.map((job) => ({ ...job, expected: customers.length * 2 })),
+            Effect.map((job) => ({ ...job, expected: customers.length * 3 })),
           );
         },
         { concurrency: 1 },
