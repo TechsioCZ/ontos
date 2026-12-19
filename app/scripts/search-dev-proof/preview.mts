@@ -8,10 +8,10 @@ import type { SettingsInput } from './settings.mts';
 /*
  * Preview readiness on DEV (#1772 I9), read-only. The Search host offers Guest preview exactly when it holds its
  * preview key (COMMERCE_SEARCH_PREVIEW_KEYS): its capabilities read then states `preview.guest-test-scope` installed
- * and usable for the Demo storefront. Preview as a signed-in Retail or business customer is not built: no owner offers
- * a test customer yet (lane C09, owner decision DEC-PREVIEW), so the read must offer no other preview scope, and the
- * preview contract takes no customer. A customer scope appearing means this check must now test it, so it FAILs.
- * The Guest comparison itself is asked in the configuration lifecycle (`configuration.mts`).
+ * and usable for the Demo storefront. Preview as a real signed-in Retail shopper or business buyer uses the same
+ * Customer Context and Assortment owner contracts as storefront search (D4), never a synthetic customer test scope:
+ * the read must offer no other preview scope. A customer preview scope appearing means this check must now test it,
+ * so it FAILs. The Guest comparison itself is asked in the configuration lifecycle (`configuration.mts`).
  */
 
 const GUEST_SCOPE = 'preview.guest-test-scope';
@@ -48,9 +48,9 @@ export const runPreviewCheck = (input: SettingsInput) =>
       ]),
     ].filter((key) => key.startsWith(PREVIEW_PREFIX) && key !== GUEST_SCOPE);
     yield* note(
-      'preview: as a signed-in Retail or business customer answers unavailable',
+      'preview: no synthetic customer preview scope is offered',
       ours && offered.length === 0 ? 'PASS' : 'FAIL',
-      'no customer preview scope offered: preview is Guest-only until an owner offers test customers (DEC-PREVIEW)',
+      'no synthetic customer preview scope offered: real signed-in Retail and B2B previews use the owner contracts',
       { customerScopes: offered.join(',') || 'none', scope: ours ? 'demo storefront' : 'other' },
     );
   });

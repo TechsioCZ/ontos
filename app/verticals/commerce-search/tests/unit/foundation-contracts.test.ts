@@ -483,7 +483,14 @@ describe('storefront read calls', () => {
       const calls = getReadCalls(read);
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
       const expected = {
-        'commerce.search.api.guest-preview': ['coverage', 'decideNow', 'guest'],
+        'commerce.search.api.guest-preview': [
+          'companyCoverage',
+          'coverage',
+          'decideNow',
+          'disclosure',
+          'guest',
+          'signedIn',
+        ],
         'commerce.search.api.storefront-product-search': [
           'catalogPricing',
           'companyCoverage',

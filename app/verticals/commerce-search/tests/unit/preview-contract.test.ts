@@ -48,6 +48,26 @@ describe('governed preview contracts', () => {
     ).toBe(true);
   });
 
+  it('accepts one real signed-in Retail or B2B selection, never both or a made-up subject id', () => {
+    const discoveryProof = `ccc:discovery:v1:${'a'.repeat(16)}.${'q'.repeat(24)}`;
+    const retail = { discoveryProof, marketId: 'online-cz' };
+    const b2b = { counterpartyId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', discoveryProof, marketId: 'online-cz' };
+    for (const selection of [{ retail }, { b2b }]) {
+      const selected = { ...request, ...selection };
+      expect(Option.getOrThrow(staff(selected))).toEqual(selected);
+      expect(Option.getOrThrow(guest({ proof, request: selected })).request).toEqual(selected);
+    }
+    expect(Option.isNone(staff({ ...request, ...retail, ...b2b }))).toBe(true);
+    expect(Option.isNone(guest({ proof, request: { ...request, ...retail, ...b2b } }))).toBe(true);
+    // A raw customer selector is refused: only the owner's opaque proof may name the signed-in context.
+    expect(
+      Option.isNone(
+        staff({ ...request, retail: { ...retail, retailProfileId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } }),
+      ),
+    ).toBe(true);
+    expect(Option.isNone(staff({ ...request, b2b: { ...b2b, discoveryProof: 'not-a-proof' } }))).toBe(true);
+  });
+
   it('releases only an empty outcome or two complete comparison sides', () => {
     const live = { groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'], productRefs: [], total: 0 };
     const comparison = { kind: 'comparison', live, proposed: live };

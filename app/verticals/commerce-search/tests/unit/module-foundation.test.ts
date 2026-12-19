@@ -169,7 +169,10 @@ const storefrontActor = {
 const companyRelay =
   'The Commerce Storefront API edge relays an anonymous visitor of its B2C storefront, or a business buyer whose company only Customer Context can admit.';
 const storefrontActorReasons = new Map<string, string>([
-  ['guest-preview', storefrontActor.reason],
+  [
+    'guest-preview',
+    'The Commerce Storefront API edge relays a Guest or a real signed-in Retail shopper or business buyer; Customer Context admits the person for that stored selection, not staff authority.',
+  ],
   [
     'storefront-product-search',
     'The Commerce Storefront API edge relays a B2C or B2B listing; only Customer Context can admit a Retail subject or a business buyer of one company.',

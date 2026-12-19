@@ -113,6 +113,35 @@ describe('Search preview authorization', () => {
       );
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
+  it.effect('binds the single-use receipt to the exact real signed-in selection', () =>
+    Effect.gen(function* selection() {
+      const { guest, request, ring, staff } = yield* fixture();
+      const discoveryProof = `ccc:discovery:v1:${'a'.repeat(16)}.${'q'.repeat(24)}`;
+      const retail = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+        ...request,
+        retail: { discoveryProof, marketId: 'online-cz' },
+      });
+      const issued = yield* issuePreviewAuthorization(retail, staff, false).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+      );
+      expect(Redacted.value(issued)).not.toContain(discoveryProof);
+      const changed = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+        ...retail,
+        retail: { ...retail.retail, marketId: 'other-market' },
+      });
+      const ledger = GatewayAssertionRedemptionService.of({ consume: () => Effect.void });
+      yield* verifyPreviewAuthorization(retail, guest, issued).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+        Effect.provideService(GatewayAssertionRedemptionService, ledger),
+      );
+      const refused = yield* verifyPreviewAuthorization(changed, guest, issued).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+        Effect.provideService(GatewayAssertionRedemptionService, ledger),
+        Effect.flip,
+      );
+      expect(refused).toMatchObject({ code: 'read_permission_denied' });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
   it.effect('hides ledger outages and refuses completion at the exclusive deadline', () =>
     Effect.gen(function* redemptionFailure() {
       const { guest, proof, request, ring } = yield* fixture();

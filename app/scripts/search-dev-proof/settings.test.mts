@@ -73,7 +73,7 @@ interface StoredRevision {
 }
 
 const Scenario = {
-  /** A host that states a customer preview scope besides the Guest one. */
+  /** A host that states a synthetic customer preview scope besides the Guest one. */
   CustomerPreview: 'customer preview',
   /** The active revision carries Merchandising: its storefront layer alone cannot reproduce it. */
   Merchandised: 'merchandised',
@@ -426,7 +426,7 @@ const PIN = 'pin';
 const PIN_STEPS = stepsOf(PIN);
 const PIN_SAVE = `${PIN}: save a draft that pins Product 3 of 3 first for one question`;
 const PREVIEW_READY = 'preview: Guest preview offered on the Demo storefront';
-const PREVIEW_CUSTOMER = 'preview: as a signed-in Retail or business customer answers unavailable';
+const PREVIEW_CUSTOMER = 'preview: no synthetic customer preview scope is offered';
 
 it.live('I5: turns the default sort and the Brand facet, sees both live, rolls back and leaves all as found', () =>
   Effect.gen(function* sortWellBehaved() {
@@ -539,7 +539,7 @@ it.live('I7: is BLOCKED without a Demo question whose listing has two Products, 
   }),
 );
 
-it.live('I9: passes when the host offers Guest preview and no customer preview, and changes nothing', () =>
+it.live('I9: passes when the host offers Guest preview and no synthetic customer preview, and changes nothing', () =>
   Effect.gen(function* previewOffered() {
     const result = yield* runAgainst(Scenario.WellBehaved, runPreviewCheck);
     expect(result.steps).toEqual([
@@ -564,7 +564,7 @@ it.live('I9: fails Guest preview and names the missing preview key when the host
   }),
 );
 
-it.live('I9: fails when the host offers a customer preview scope this check does not test', () =>
+it.live('I9: fails when the host offers a synthetic customer preview scope this check does not test', () =>
   Effect.gen(function* previewCustomer() {
     const result = yield* runAgainst(Scenario.CustomerPreview, runPreviewCheck);
     expect(result.steps).toEqual([

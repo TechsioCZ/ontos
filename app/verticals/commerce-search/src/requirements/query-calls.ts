@@ -52,27 +52,18 @@ const signedInQueryCalls = (entrypointKey: DiscoveryQueryEntrypointKey) => ({
 
 export type DiscoveryQueryCallSet = ReturnType<typeof guestQueryCalls> & ReturnType<typeof signedInQueryCalls>;
 
-/** The staff Guest preview serves no signed-in shopper: it declares the Guest calls only. */
-export function discoveryQueryCalls(
-  entrypointKey: 'commerce.search.api.guest-preview',
-): ReturnType<typeof guestQueryCalls>;
+/** Every preview and storefront discovery read declares both the Guest and the signed-in owner calls. */
 export function discoveryQueryCalls(entrypointKey: typeof listingKey): DiscoveryQueryCallSet & typeof retailPricingCall;
 export function discoveryQueryCalls(entrypointKey: DiscoveryQueryEntrypointKey): DiscoveryQueryCallSet;
 export function discoveryQueryCalls(entrypointKey: DiscoveryQueryEntrypointKey) {
-  if (entrypointKey === 'commerce.search.api.guest-preview') {
-    return guestQueryCalls(entrypointKey);
-  }
   const calls = { ...guestQueryCalls(entrypointKey), ...signedInQueryCalls(entrypointKey) };
   return entrypointKey === listingKey ? { ...calls, ...retailPricingCall } : calls;
 }
 
 const storefrontCaller = [{ kind: 'person', legalEntityScope: 'subject' }] as const;
 
-/** A storefront read serves signed-in Retail shoppers and business buyers; the staff Guest preview never does. */
+/** Preview and every storefront read serve signed-in Retail shoppers and business buyers through the same owners. */
 const signedInRequirements = (entrypointKey: DiscoveryQueryEntrypointKey) => {
-  if (entrypointKey === 'commerce.search.api.guest-preview') {
-    return [];
-  }
   const calls = signedInQueryCalls(entrypointKey);
   const requirements = [
     {

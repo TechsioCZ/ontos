@@ -78,7 +78,7 @@ const guestSubjectClass: GuestStorefrontDiscoveryContext['subject']['kind'] = 'G
 const companySubjectClass = 'COUNTERPARTY';
 
 /** The slices of exactly the key's audience: the Guest slice, or the one company's slice. */
-const sameAudience = (key: DiscoveryLaneKey) =>
+const sameAudience = (key: Pick<DiscoveryLaneKey, 'counterpartyId'>) =>
   key.counterpartyId === undefined
     ? and(eq(discoverySlices.subjectClass, guestSubjectClass), isNull(discoverySlices.counterpartyId))
     : and(
@@ -604,7 +604,7 @@ export const readPreviewProfile = Effect.fnUntraced(function* readPreviewProfile
         eq(discoverySlices.marketId, guest.marketId),
         eq(discoverySlices.languageTag, guest.languageTag),
         eq(discoverySlices.channel, guest.channel),
-        eq(discoverySlices.subjectClass, guestSubjectClass),
+        sameAudience(guest),
       ),
     )
     .pipe(Effect.catch((error) => queryUnavailable(scope, 'QueryProjectionUnavailable', error)));
