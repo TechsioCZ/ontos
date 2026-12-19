@@ -127,13 +127,9 @@ const effectiveIntentFor = (intent: PreviewRequest['intent'], admitted: PreviewA
 const admitPreviewAudience = Effect.fnUntraced(function* admitPreviewAudience(
   request: PreviewRequest,
   context: QueryContext,
-  capabilities: CommerceSearchCapabilityStates,
 ): Effect.fn.Return<PreviewAudience, InstanceType<typeof QueryUnavailable> | ReadPermissionDenied> {
   const { languageTag } = request.intent;
   if (request.retail !== undefined) {
-    if (capabilities['customer.retail-discovery'].kind === 'not_installed') {
-      return yield* unavailable();
-    }
     const retail = yield* admitStorefrontRetail(languageTag, request.retail, context).pipe(
       Effect.catchTag('SignedInSelectionDenied', () => Effect.fail(denied())),
     );
@@ -144,9 +140,6 @@ const admitPreviewAudience = Effect.fnUntraced(function* admitPreviewAudience(
     };
   }
   if (request.b2b !== undefined) {
-    if (capabilities['customer.b2b-discovery'].kind === 'not_installed') {
-      return yield* unavailable();
-    }
     const company = yield* admitStorefrontCompany(languageTag, request.b2b, context);
     return {
       boundary: company.context.nextApplicabilityBoundary,
@@ -274,7 +267,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   const { scope } = context;
   const { allowsReleaseAt, namesMerchandisingRules } = yield* verifyPreviewAuthorization(request, scope, receipt);
   const { intent, revisionId } = request;
-  const admitted = yield* admitPreviewAudience(request, context, capabilities);
+  const admitted = yield* admitPreviewAudience(request, context);
   if (intent.purpose === emptyQuery) {
     if (!allowsReleaseAt(yield* DateTime.now)) {
       return yield* denied();

@@ -634,12 +634,14 @@ describe('signed-in real-customer configuration preview', () => {
 
   it.effect('refuses a denied or revoked real customer proof without a Guest answer or query plan', () =>
     Effect.gen(function* denied() {
-      const test = yield* fixture({ denied: true });
-      const failure = yield* Effect.flip(test.run());
-      expect(failure).toBeInstanceOf(ReadPermissionDenied);
-      expect(test.requests).toEqual([]);
-      expect(test.lookups).toEqual([]);
-      expect(test.steps).toEqual(['signedIn']);
+      for (const audience of ['retail', 'b2b'] as const) {
+        const test = yield* fixture({ audience, denied: true });
+        const failure = yield* Effect.flip(test.run());
+        expect(failure).toBeInstanceOf(ReadPermissionDenied);
+        expect(test.requests).toEqual([]);
+        expect(test.lookups).toEqual([]);
+        expect(test.steps).toEqual(['signedIn']);
+      }
     }),
   );
 

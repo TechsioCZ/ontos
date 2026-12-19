@@ -57,8 +57,8 @@ describe('governed preview contracts', () => {
       expect(Option.getOrThrow(staff(selected))).toEqual(selected);
       expect(Option.getOrThrow(guest({ proof, request: selected })).request).toEqual(selected);
     }
-    expect(Option.isNone(staff({ ...request, ...retail, ...b2b }))).toBe(true);
-    expect(Option.isNone(guest({ proof, request: { ...request, ...retail, ...b2b } }))).toBe(true);
+    expect(Option.isNone(staff({ ...request, b2b, retail }))).toBe(true);
+    expect(Option.isNone(guest({ proof, request: { ...request, b2b, retail } }))).toBe(true);
     // A raw customer selector is refused: only the owner's opaque proof may name the signed-in context.
     expect(
       Option.isNone(
