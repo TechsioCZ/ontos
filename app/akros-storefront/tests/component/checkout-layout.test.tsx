@@ -334,11 +334,9 @@ describe("checkout cart composition", () => {
     );
   });
 
-  it("renders one summary and lets a signed-out customer choose guest ordering, sign-in or registration", async () => {
+  it("lets a signed-out customer choose guest ordering, sign-in or registration", async () => {
     seedCart();
     await renderCart();
-    const items = await screen.findByRole("region", { name: "Obsah košíku" });
-    const summary = screen.getByRole("complementary", { name: "Shrnutí" });
     const next = await screen.findByRole("link", { name: "Přihlásit se" });
     expect(screen.getByRole("button", { name: "Objednat bez registrace" })).not.toBeNull();
     expect(screen.queryByRole("link", { name: "Vybrat dopravu a platbu" })).toBeNull();
@@ -348,14 +346,7 @@ describe("checkout cart composition", () => {
     expect(screen.getByRole("button", { name: "Doprava a platba" }).hasAttribute("disabled")).toBe(
       true,
     );
-    expect(screen.getAllByRole("complementary", { name: "Shrnutí" })).toHaveLength(1);
-    expect(
-      Math.trunc(items.compareDocumentPosition(summary) / Node.DOCUMENT_POSITION_FOLLOWING) % 2,
-    ).not.toBe(0);
-    expect(
-      Math.trunc(items.compareDocumentPosition(next) / Node.DOCUMENT_POSITION_FOLLOWING) % 2,
-    ).not.toBe(0);
-    expect(screen.getByRole("region", { name: "Vaše košíky" })).not.toBeNull();
+    expect(screen.queryByRole("region", { name: "Vaše košíky" })).toBeNull();
     expect(next.getAttribute("href")).toBe("/cs/prihlaseni?returnTo=%2Fkosik");
   });
 

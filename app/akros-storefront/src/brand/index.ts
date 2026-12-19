@@ -4,23 +4,12 @@
 import "server-only";
 import { akros } from "./akros";
 import { sroubshop } from "./sroubshop";
-import { BRAND_IDS } from "./types";
+import { getBrandId } from "./market-policy";
 import type { Brand, BrandId, BrandLocale, ClientBrand } from "./types";
 
 const brands = { akros, sroubshop } satisfies Readonly<Record<BrandId, Brand>>;
 
-/** The brand of this instance; unset means AKROS, an unknown value fails loudly instead of falling back. */
-export const getBrand = (): Brand => {
-  const value = process.env.STOREFRONT_BRAND?.trim() ?? "";
-  const configured = value === "" ? "akros" : value;
-  const brand = BRAND_IDS.find((id) => id === configured);
-  if (brand === undefined) {
-    throw new Error(
-      `STOREFRONT_BRAND=${JSON.stringify(configured)} is not a storefront brand (${BRAND_IDS.join(", ")})`,
-    );
-  }
-  return brands[brand];
-};
+export const getBrand = (): Brand => brands[getBrandId()];
 
 /** Brand copy language of a market locale (`cs`, `sk`); every other locale reads English. */
 export const brandLocale = (locale: string | undefined): BrandLocale =>

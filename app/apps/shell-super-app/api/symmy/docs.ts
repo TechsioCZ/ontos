@@ -221,7 +221,7 @@ and \`/orders/{id}/erp-import\`. \`number\` is unique within the company and nev
   \`productId\` and \`variantId\` are OntOS ids, only for the link back.
 - Pieces and packs of one variant without a cut come as one line. A metre variant can also appear on further lines,
   one per \`cut\` (\`cutLengthMm\` × \`pieceCount\`); do not merge lines with different \`cut\` values. Such a line's net
-  is the material net (\`cut.materialNetMinor\` when present, else quantity × \`unitPriceMinor\`) plus a cutting
+  is the material net (\`cut.materialNetMinor\` when present, else the line net less cutting) plus a cutting
   service net (\`cut.cuttingGrossMinor\` − \`cut.cuttingVatMinor\`) at the line's \`vatRate\`; write the cutting as its
   own non-stock row and check the two against the line's \`totalNetMinor\`.
 - OntOS checks each line against the variant's order multiple. Send ABRA's \`x_indivisiblequantity\` in
@@ -229,15 +229,18 @@ and \`/orders/{id}/erp-import\`. \`number\` is unique within the company and nev
   and pack staff entered. When ABRA refuses a line, report the order \`rejected\` with \`erp-import\`, naming the
   line's \`sku\`.
 
-**No discounts.** Orders carry no discount amounts and no discount rows: \`unitPriceMinor\` is the final unit price the
-buyer was charged. Keep ABRA's discounts at 0 (\`documentdiscount\`, \`dealerdiscount\`, row \`rowdiscount\`) and apply
-no ABRA price list or dealer discount on top. A line with \`customerGroupPrice\` (\`catalogVariantId\`, \`netMinor\`,
-\`priceGroupId\`) was priced from the buyer's own price group: that is a price list, not a discount, and on
-\`NET_FIRST\` orders \`unitPriceMinor\` equals \`customerGroupPrice.netMinor\`. A quantity price, for example on a staff
-order, is likewise already inside \`unitPriceMinor\`.
+**No discounts to apply in ABRA.** Keep \`documentdiscount\`, \`dealerdiscount\`, \`rowdiscount\` and quantity discounts
+at zero. Never reprice. On \`NET_FIRST\` lines the buyer's fixed \`customerGroupPrice.netMinor\` (when present) replaces
+the public quantity schedule. Otherwise use the highest applicable quantity break, else the base price. This selects
+the net **before** the individual discount. On eligible cards \`dealerDiscount.baseNetMinor\` records that selected
+unit net; \`dealerDiscount.bps\` is the applied firm percentage in hundredths of a percent. Both are audit data.
+\`unitPriceMinor\` already includes the discount rounded to haléře. **Use \`totalNetMinor\` as the final row net**:
+round quantity × baseNetMinor × (10000 − bps) / 10000 half-up once, not quantity × rounded unit price. For example,
+5 × 2.85 CZK less 10% = 12.83 CZK, despite the displayed 2.57 CZK. Cutting, shipping and payment are not discounted.
+V ABRA už žádnou slevu neuplatňujte. \`unitPriceMinor\` je po slevě, závazná cena řádku bez DPH je \`totalNetMinor\`.
 
 Each order names the rule of its amounts in \`amountRule\`. \`NET_FIRST\`: \`unitPriceMinor\` is the net unit price and
-a line's \`totalNetMinor\` is quantity × net unit price, rounded once. \`shipping.priceMinor\` is the gross tariff and
+without a cut or dealer discount \`totalNetMinor\` is quantity × net unit price, rounded once. \`shipping.priceMinor\` is the gross tariff and
 \`shipping.netMinor\` the net in it, \`priceMinor\` / (1 + \`vatRate\` / 100) rounded half-up; every order with
 shipping carries it. A payment fee is a net at 0 % VAT. VAT is computed once per rate on the sum of every net of the
 document at that rate, goods and shipping together, rounded half-up: what ABRA computes for a document with net
@@ -257,7 +260,7 @@ order from \`amountRule\` (or \`pricesIncludeVat\`), never from a date or a chan
 
 | \`amountRule\` | ABRA received order |
 | --- | --- |
-| \`NET_FIRST\` | \`priceswithvat\` = false. One stock row (\`rowtype\` 3) per line: \`quantity\`, \`unitprice\` = \`unitPriceMinor\` / 100 (net), the line's \`vatRate\`. One shipping row (\`rowtype\` 2, quantity 1): \`unitprice\` = \`shipping.netMinor\` / 100, rate \`shipping.vatRate\`. A payment fee row at 0 % VAT only when \`payment.priceMinor\` is not 0. No total rounding. |
+| \`NET_FIRST\` | \`priceswithvat\` = false. One stock row (\`rowtype\` 3) per line: \`quantity\`, \`unitprice\` = \`unitPriceMinor\` / 100 (net) unless discounted (then set the final row net as above), the line's \`vatRate\`. One shipping row (\`rowtype\` 2, quantity 1): \`unitprice\` = \`shipping.netMinor\` / 100, rate \`shipping.vatRate\`. A payment fee row at 0 % VAT only when \`payment.priceMinor\` is not 0. No total rounding. |
 | \`NET_PER_LINE_STORED\` | \`priceswithvat\` = false, goods rows as for \`NET_FIRST\`; the stored totals are the only amounts. |
 | \`GROSS_FIRST_STORED\` | \`priceswithvat\` = true, \`unitprice\` = \`unitPriceMinor\` / 100 (gross), shipping row at its gross \`shipping.priceMinor\` / 100. |
 
@@ -439,6 +442,11 @@ at most 16 groups per request. The answer is \`200\` with one result per group.`
   customersBatch: {
     description: `Import 1 to 16 customers within the owner execution-plan budget. Use stable ERP \`customerId\` values.
 \`kind: "ORGANIZATION"\` requires \`businessName\`; \`kind: "PERSON"\` requires \`firstName\` and \`lastName\`.
+v1.1: Optional \`customers[].dealerDiscountBps\` is the effective firm discount in hundredths of a percent
+(integer 0–9999; 1250 = 12.50%). Send the ABRA dealer discount applicable to a new e-shop order, not a price list,
+quantity break or an inactive default. Zero clears the rate; omission removes this profile’s assertion. B2C uses the signed-in personal profile; B2B uses the single authorized company profile used to price the page.
+Volitelné \`dealerDiscountBps\` je účinná dealerská sleva firmy v setinách procenta (1250 = 12,50 %).
+Nula slevu ruší, vynechání odstraní údaj profilu. B2C používá osobní profil, B2B profil jediné oprávněné firmy. Nepřičítejte množstevní slevy ani rozdíl proti běžnému ceníku.
 Contacts, official identifiers and saved addresses use the owners' validated schemas.
 Personal-data writes require real source-processing authority; the API does not invent consent or a legal basis.
 The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,
@@ -446,7 +454,14 @@ The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,
       organization: {
         summary: 'One organization identified by the ERP',
         value: {
-          customers: [{ businessName: 'AKROS partner', customerId: exampleCustomerId, kind: 'ORGANIZATION' }],
+          customers: [
+            {
+              businessName: 'AKROS partner',
+              customerId: exampleCustomerId,
+              dealerDiscountBps: 1250,
+              kind: 'ORGANIZATION',
+            },
+          ],
         },
       },
     },
@@ -769,8 +784,7 @@ Optional filters, combined with AND; without them the list is every order of the
 
 An unknown filter value answers 400 and names the allowed values. Example: \`GET /orders?erpImport=pending&limit=100\`.
 Order IDs, lines, customer references, currency and monetary totals come from the owner. A line's \`quantity\` is in its
-\`unit\` (packs already converted to pieces) and its \`sku\` is the ERP item number. Prices are final; there are no
-discount fields.
+\`unit\` (packs already converted to pieces) and its \`sku\` is the ERP item number. Prices are final. Optional \`dealerDiscount\` is already applied; use the exported row totals.
 This is a read-only export, not invoice creation or an ABRA push.`,
     summary: 'Export orders',
     tag: 'Orders',
@@ -967,6 +981,9 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
 - For UAT-AKROS-A send all three net prices of the variant's base price table: \`CZK\`, no \`priceGroupCode\`, the
   route's default commercial scope and unit basis, with \`prices\`
   \`[{"amount":"1.00","currencyCode":"CZK","minimumQuantity":"1"},{"amount":"0.50","currencyCode":"CZK","minimumQuantity":"100"},{"amount":"0.20","currencyCode":"CZK","minimumQuantity":"500"}]\`.
+- v1.1: \`variants[].packaging.discountsExcluded\`: boolean from ABRA \`storecards.discountsexcluded\`. Only explicit
+  \`false\` permits individual discounts. Omission retains the last flag; send it for all cards before sending discounts.
+  Před importem slev pošlete u všech karet příznak vyloučení ze slev. Bez potvrzeného \`false\` se sleva neuplatní.
 - \`variants[].packaging.orderMultiple\`: the ABRA \`storeunits.x_indivisiblequantity\` of the card's main unit, as a
   decimal text in that unit, for example \`"10"\`. The shop then sells the variant only in multiples of it, and it is
   also the minimum: with \`"10"\` a shopper can order 10, 20 or 30 pieces, never 2. Send \`null\` when ABRA holds 0 or
@@ -1237,7 +1254,7 @@ const describeDocument = (generated: OpenApi.OpenAPISpec) => ({
 const SymmyRoutesApi = HttpApi.make('symmyRoutesApi')
   .add(SymmyIngressGroup.annotate(OpenApi.Exclude, false))
   .annotate(OpenApi.Title, 'Symmy → OntOS API (Akros demo)')
-  .annotate(OpenApi.Version, '1')
+  .annotate(OpenApi.Version, '1.1')
   .annotate(OpenApi.Description, guide);
 
 /**

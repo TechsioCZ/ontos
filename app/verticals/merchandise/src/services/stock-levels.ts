@@ -144,8 +144,13 @@ const toVariantRecord = (
   const stockOnHand = normalizeQuantity(stock.variants.get(variant.id) ?? 0);
   const active = product.active && variant.active !== false;
   const grossPriceMinor = shownGrossOf(variant, variant.priceMinor, rate);
-  // The Symmy mapping stays on product.variants; a variant record (strictly decoded by every read) has no such key.
-  const { catalogVariantId: _catalogVariant, ...fields } = variant;
+  // Staff edit the raw variants. Their ERP ownership flags are not fields of a derived variant record.
+  const {
+    catalogVariantId: _catalogVariant,
+    sourcePriceTiers: _tierOwnership,
+    sourceUnitOwned: _unitOwnership,
+    ...fields
+  } = variant;
   const record: VariantRecord = {
     ...fields,
     active: variant.active !== false,

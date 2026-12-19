@@ -1,3 +1,5 @@
+import { channelFor, inChannel } from "@/ontos/channel";
+import { b2bGate } from "@/ontos/b2b";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import {
@@ -30,6 +32,7 @@ const passThrough = (pathname: string, locale: string | undefined) =>
   (locale === undefined && /^\/[^/]*\.[A-Za-z0-9]+$/u.test(pathname));
 
 const ITEM_PATH = /^\/(?:produkt|kategorie)\/[^/]+\/?$/u;
+const PRIVATE = "private, no-store";
 const CACHE_CONTROL = "cache-control";
 
 const ShownSlugSchema = Schema.Struct({ slug: Schema.String });
@@ -47,10 +50,12 @@ type ItemProbe =
  */
 const probeItem = async (
   internal: string,
+  b2b: boolean,
   headers: Headers,
   signal: AbortSignal,
 ): Promise<ItemProbe> => {
-  if (!ITEM_PATH.test(internal) || internal.startsWith("/kategorie/akroscz-vyroba")) {
+  // A loopback probe has no customer session and addresses the retail host.
+  if (b2b || !ITEM_PATH.test(internal) || internal.startsWith("/kategorie/akroscz-vyroba")) {
     return undefined;
   }
   if (headers.has("rsc") || headers.has("next-router-prefetch")) {
@@ -108,7 +113,7 @@ const intoCzechMarket = (request: NextRequest, pathname: string, search: string)
  * request header (a browser-sent header of the same name is overwritten). Legacy URLs without a locale
  * redirect permanently (308) into the Czech market, keeping the query.
  */
-export const proxy = async (request: NextRequest) => {
+const route = async (request: NextRequest, b2b: boolean) => {
   const { pathname, search } = request.nextUrl;
   const { locale, rest } = splitLocale(pathname);
   if (hasCredentialQuery(request.nextUrl)) {
@@ -131,7 +136,7 @@ export const proxy = async (request: NextRequest) => {
   );
   if (themeChoice.kind === "invalid") {
     const response = new NextResponse("Unknown or ambiguous DEV preview theme.", { status: 400 });
-    response.headers.set(CACHE_CONTROL, "private, no-store");
+    response.headers.set(CACHE_CONTROL, PRIVATE);
     response.cookies.delete(THEME_COOKIE);
     return response;
   }
@@ -161,7 +166,8 @@ export const proxy = async (request: NextRequest) => {
   headers.set(MARKET_LOCALE_HEADER, locale);
   headers.set(STORE_PATH_HEADER, internal);
   // The loading shell streams a 200 before the page can call notFound(): decide existence first for documents.
-  const item = kind === "live" ? await probeItem(internal, headers, request.signal) : undefined;
+  const item =
+    kind === "live" ? await probeItem(internal, b2b, headers, request.signal) : undefined;
   if (item?.kind === "missing") {
     target.pathname = UNKNOWN_MARKET_PATH;
   }
@@ -178,7 +184,7 @@ export const proxy = async (request: NextRequest) => {
   }
   const response = NextResponse.rewrite(target, { request: { headers } });
   if (themeChoice.kind === "selected") {
-    response.headers.set(CACHE_CONTROL, "private, no-store");
+    response.headers.set(CACHE_CONTROL, PRIVATE);
     if (themeChoice.remember) {
       response.cookies.set(THEME_COOKIE, themeChoice.theme, {
         httpOnly: true,
@@ -189,4 +195,17 @@ export const proxy = async (request: NextRequest) => {
     }
   }
   return response;
+};
+
+export const proxy = async (request: NextRequest) => {
+  const channel = channelFor(request.headers.get("host") ?? request.nextUrl.host);
+  return await inChannel(channel, async () => {
+    if (channel === "B2C") {
+      return await route(request, false);
+    }
+    const response = (await b2bGate(request)) ?? (await route(request, true));
+    response.headers.set(CACHE_CONTROL, PRIVATE);
+    response.headers.set("x-robots-tag", "noindex, nofollow, noarchive");
+    return response;
+  });
 };

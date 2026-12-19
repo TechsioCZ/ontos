@@ -106,6 +106,7 @@ export const SymmyOrderQuantityTextSchema = Schema.String.check(
  * shop keeps what it has.
  */
 export const SymmyVariantSalesTermsSchema = Schema.Struct({
+  discountsExcluded: Schema.optionalKey(Schema.Boolean),
   // An external codec on purpose: `null` (the ERP holds none) and a left-out key (not stated) mean different things.
   orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
   packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),

@@ -1,12 +1,13 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { ProductVariantSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { ProductRecordSchema, ProductVariantSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
+import { toStorefrontProduct } from '../../src/services/storefront-catalog.ts';
 import { TEST_PRICING, TEST_TAX } from '../support/tax-fixtures.ts';
 
 // The ERP (Abra's main unit code of a card, mapped to the shop unit by Symmy) owns the unit once it sends one: a staff
@@ -162,6 +163,38 @@ it.effect(
         ['ks', 'ks'],
       ]);
     }),
+);
+
+it.effect('a Symmy variant with an ERP unit and tiers passes strict staff and storefront detail reads', () =>
+  Effect.gen(function* variantDetail() {
+    const imported = yield* apply(
+      empty,
+      {
+        ...source,
+        variants: [
+          { ...sourceVariant, priceTiers: [{ minimumQuantity: 100, priceNetMinor: 150 }], unit: 'bal' },
+          { ...sourceVariant, catalogVariantId: 'catalog-variant-2', sku: '10799100060012' },
+        ],
+      },
+      'import',
+    );
+    const product = EffectArray.getUnsafe(imported.state.products, 0);
+    const record = toProductRecord(
+      product,
+      stockLevelsOf(imported.state.movements, product.id),
+      TEST_PRICING.rates,
+      TEST_PRICING.held,
+    );
+    const read = Schema.decodeUnknownEffect(Schema.toType(ProductRecordSchema), { onExcessProperty: 'error' });
+    const detail = yield* read(toStorefrontProduct(record, 'full'));
+    expect(detail.variantRecords?.[0]).toMatchObject({
+      catalogVariantId: sourceVariant.catalogVariantId,
+      priceTiers: [{ minimumQuantity: 100, priceExcludingVatMinor: 150 }],
+      unit: 'bal',
+    });
+    const staff = yield* read(record);
+    expect(staff.variants?.[0]).toMatchObject({ sourcePriceTiers: true, sourceUnitOwned: true });
+  }),
 );
 
 const order = (quantity: number): typeof MerchandiseCommandSchema.Encoded => ({

@@ -24,6 +24,11 @@ export const en: Dictionary = {
       openOrders: "Open orders",
       pageTitle: "Complaints in your account",
     },
+    invoices: {
+      empty: "You have no invoices yet.",
+      newer: "Newer invoices",
+      older: "Older invoices",
+    },
     newsletter: {
       acknowledgement:
         "By ticking the box I confirm that I have read the information above. Consent is voluntary and can be withdrawn here at any time by unticking the box. It is not related to accepting the terms and conditions.",
@@ -637,6 +642,8 @@ export const en: Dictionary = {
       cartUnverifiable: (issues: string) =>
         `The cart cannot be verified right now. ${issues} Go back to the cart and check availability and quantities.`,
       enableStorage: "Allow storage for this website.",
+      invalidVatId:
+        "VIES did not confirm registration for intra-EU trade. Correct or remove the VAT number.",
       marketClosed:
         "This market is not accepting orders right now. Your cart has been kept; please try again later.",
       methodsNoLongerOffered:
@@ -767,14 +774,21 @@ export const en: Dictionary = {
       active: "Active cart",
       add: "Add a cart",
       cancel: "Cancel",
+      copy: "Copy",
+      move: "Move",
       name: "Cart name",
+
       nameMissing: "Enter a cart name.",
       nameTaken: "A cart with this name already exists.",
       remove: "Delete the cart",
       removeAria: (name: string) => `Delete the cart ${name}`,
       removeDescription: (name: string) => `The cart “${name}” and its items will be deleted.`,
       removeTitle: "Delete the cart?",
+      rename: "Rename",
+      syncFailed: "Could not sync carts. Reload and check your latest changes.",
+      target: "To cart",
       title: "Your carts",
+      transferFailed: "Cannot add the entire quantity. Check availability and the target cart.",
     },
     steps: {
       address: "Delivery details",
@@ -822,6 +836,7 @@ export const en: Dictionary = {
       postalCode: (example: string) =>
         example === "" ? "Enter a valid postcode." : `Enter the postcode in the format ${example}.`,
       required: "Please fill in this field.",
+      vatId: "Enter CZ followed by 8 to 10 digits.",
     },
     verifyingLogin: "Verifying your sign-in…",
   },

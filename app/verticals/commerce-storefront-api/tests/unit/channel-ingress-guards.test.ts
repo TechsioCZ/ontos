@@ -119,8 +119,15 @@ describe('Commerce Storefront route table', () => {
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('customer-enrollment') ||
-        // Demo divergence: the demo storefronts' Commerce Portal realm routes serve B2C storefronts only.
-        routeKey.startsWith('portal-account')
+        // Demo divergence: the demo storefronts' Commerce Portal realm routes serve B2C storefronts only, except the
+        // session, its sign-in and sign-out and the signed-in prices, which the AKROS B2B storefront also uses.
+        (routeKey.startsWith('portal-account') &&
+          ![
+            'portal-account-changes.sign-in',
+            'portal-account-changes.sign-out',
+            'portal-account.prices',
+            'portal-account.session',
+          ].includes(routeKey))
       ) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {

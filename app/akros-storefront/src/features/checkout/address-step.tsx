@@ -71,8 +71,24 @@ const OrderNoteField = ({ error }: { error?: string }) => {
   );
 };
 
+const VatIdField = ({ error: formatError }: { error: string | undefined }) => {
+  const { draft, updateDraft, vatIdError } = useCheckout();
+  const error = formatError ?? vatIdError;
+  return (
+    <FormInput
+      helpText={error}
+      id="checkout-vat-id"
+      label={useDictionary().checkout.address.vatId}
+      onChange={(event) => updateDraft((current) => ({ ...current, vatId: event.target.value }))}
+      size="sm"
+      validateStatus={error === undefined ? "default" : "error"}
+      value={draft.vatId}
+    />
+  );
+};
+
 export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedAddress[] }) => {
-  const { accountEmail, draft, updateDraft } = useCheckout();
+  const { accountEmail, draft, updateDraft, vatIdError } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
   const { checkout } = useDictionary();
@@ -83,6 +99,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
   const formRef = useRef<HTMLFormElement>(null);
   const [editing, setEditing] = useState(
     () =>
+      vatIdError !== undefined ||
       !signedIn ||
       Object.keys(
         validateAddresses(
@@ -127,7 +144,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
         }
         setAttempted(true);
         const invalid = validateAddresses(draft, countries, checkout.validation);
-        if (Object.keys(invalid).length) {
+        if (vatIdError !== undefined || Object.keys(invalid).length) {
           if (Object.keys(invalid).some((key) => !key.startsWith("delivery."))) {
             setEditing(true);
           }
@@ -186,15 +203,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
                 validateStatus={errors.companyId ? "error" : "default"}
                 value={draft.companyId}
               />
-              <FormInput
-                id="checkout-vat-id"
-                label={copy.vatId}
-                onChange={(event) =>
-                  updateDraft((current) => ({ ...current, vatId: event.target.value }))
-                }
-                size="sm"
-                value={draft.vatId}
-              />
+              <VatIdField error={errors.vatId} />
             </div>
           ) : (
             <div className="sf-checkout-address-copy">

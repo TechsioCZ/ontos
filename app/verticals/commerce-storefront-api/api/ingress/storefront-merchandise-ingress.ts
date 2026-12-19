@@ -1,3 +1,4 @@
+import { CartLookupSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import type { StorefrontCustomerOrdersQuery } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
@@ -10,6 +11,7 @@ import type {
   StorefrontProductMediaRequest,
 } from '@app/merchandise-storefront-contracts/storefront-media';
 import {
+  CartRecordsAnswerSchema,
   StorefrontCustomerOrdersLookupSchema,
   StorefrontRecordsAnswerSchema,
 } from '@app/merchandise-storefront-contracts/storefront-records';
@@ -120,11 +122,47 @@ const customerOrders = Effect.fn('StorefrontMerchandiseIngress.customerOrders')(
   return answer;
 });
 
+const customerCarts = Effect.fn('StorefrontMerchandiseIngress.customerCarts')(function* customerCarts(
+  {
+    query,
+    request,
+  }: {
+    readonly query: Pick<typeof CartLookupSchema.Type, 'marketId'>;
+    readonly request: HttpServerRequest.HttpServerRequest;
+  },
+  channel: StorefrontChannelRequestContext,
+) {
+  const account = yield* shopperAccount(channel, request);
+  const lookup = yield* Schema.decodeUnknownEffect(CartLookupSchema)({
+    customerAccountId: account.id,
+    marketId: query.marketId,
+  }).pipe(Effect.catchTag('SchemaError', () => channel.refuse(unavailable)));
+  const { customerCarts: carts } = yield* callStorefrontOwner(
+    channel,
+    ownerJson(channel, {
+      answer: CartRecordsAnswerSchema,
+      body: { view: { storefront: true, storefrontCustomerCarts: lookup } },
+      method: 'POST',
+      owner: MERCHANDISE,
+      path: '/reads/records',
+    }),
+    readCause({ code: 'STOREFRONT_NOT_PERMITTED' }),
+  );
+  if (carts.customerAccountId !== lookup.customerAccountId || carts.marketId !== lookup.marketId) {
+    return yield* channel.refuse(unavailable);
+  }
+  return carts;
+});
+
 export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'storefront-merchandise',
   (handlers) =>
     handlers
+      .handle(
+        'customer-carts',
+        publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-carts' }, customerCarts),
+      )
       .handle('records', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.records' }, records))
       .handle('media', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.media' }, media))
       .handle(

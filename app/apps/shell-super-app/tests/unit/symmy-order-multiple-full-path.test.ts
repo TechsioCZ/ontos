@@ -61,7 +61,13 @@ const body = {
       identifier: { type: 'erpId', value: 'OC60000101' },
       lifecycle: 'ACTIVE',
       name: 'Sold only by ten',
-      variants: [{ identifier: { type: 'variantId', value: 'OC60000101' }, packaging: { orderMultiple: '10' }, sku }],
+      variants: [
+        {
+          identifier: { type: 'variantId', value: 'OC60000101' },
+          packaging: { discountsExcluded: false, orderMultiple: '10' },
+          sku,
+        },
+      ],
     },
   ],
 };
@@ -99,7 +105,10 @@ const nativeShopRow: typeof MerchandiseCommandSchema.Encoded = {
   taxClassificationCode: 'cz.vat.standard',
   unit: 'ks',
 };
-const storefrontOrder = (quantity: number, dryRun: boolean): typeof MerchandiseCommandSchema.Encoded => ({
+const storefrontOrder = (
+  quantity: number,
+  dryRun: boolean,
+): Extract<typeof MerchandiseCommandSchema.Encoded, { _tag: 'PlaceStorefrontOrder' }> => ({
   _tag: 'PlaceStorefrontOrder',
   clientRequestId: `full-path-${String(quantity)}-${String(dryRun)}`,
   contact: { email: 'akros-e2e@example.com', name: 'AKROS-E2E full path' },
@@ -127,7 +136,7 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     const kept = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows, tenantId });
     const [term] = kept;
     assert.isDefined(term);
-    expect(term.salesTerms).toEqual({ orderMultiple: '10' });
+    expect(term.salesTerms).toEqual({ discountsExcluded: false, orderMultiple: '10' });
     const { variantId } = term;
 
     // 3. The copy into the shop reads Catalog's product and the kept terms, and writes the shop row it links by SKU.
@@ -226,11 +235,14 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     const command = Schema.encodeSync(ApplyUpsertSourceProductCommandSchema)(
       Schema.decodeUnknownSync(UpsertWriteSchema)(writes[0]).command,
     );
-    expect(command.variants).toEqual([{ catalogVariantId: variantId, orderMultiple: 10, sku }]);
+    expect(command.variants).toEqual([
+      { catalogVariantId: variantId, discountsExcluded: false, orderMultiple: 10, sku },
+    ]);
     const written = yield* apply(before, command, 'copy');
     expect(written.sourceUpsert?.outcome).toBe('UPDATED');
     const shop = written.state;
     expect(shop.products[0]).toMatchObject({
+      discountsExcluded: false,
       id: 'native',
       minimumQuantity: 10,
       orderQuantityMode: 'MINIMUM_MULTIPLE',
@@ -238,6 +250,17 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     });
 
     // 4. The storefront: the cart check (dry run) and the order itself refuse 2 pieces and take 10.
+    const buyer = storefrontOrder(10, false);
+    const discounted = yield* apply(
+      shop,
+      {
+        ...buyer,
+        customerAccountId: 'customer-1',
+        lines: buyer.lines.map((line) => ({ ...line, dealerDiscountBps: 1000, expectedUnitPriceMinor: 277 })),
+      },
+      'buyer-10',
+    );
+    expect(discounted.state.orders[0]?.lines[0]?.dealerDiscount).toEqual({ baseNetMinor: 308, bps: 1000 });
     const cartTwo = yield* apply(shop, storefrontOrder(2, true), 'cart-2');
     expect(cartTwo.storefrontOrder?.outcome).toBe('REJECTED');
     expect(cartTwo.storefrontOrder?.issues.map(({ code }) => code)).toEqual(['MINIMUM_QUANTITY']);

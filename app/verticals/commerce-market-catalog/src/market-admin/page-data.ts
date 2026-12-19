@@ -301,3 +301,16 @@ const REFRESH_CONCURRENCY = 4;
 export const refreshAll = (...refreshes: readonly Effect.Effect<void>[]): void => {
   browserRuntime.runFork(Effect.all(refreshes, { concurrency: REFRESH_CONCURRENCY, discard: true }));
 };
+
+export const saveFeed = (
+  target: { readonly feed: string; readonly marketId?: string; readonly storefrontAppId: string },
+  tokenDigest: string | null,
+  revision: number,
+) =>
+  marketActionEffect(
+    Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
+      command: { _tag: 'ConfigureFeed', ...target, access: tokenDigest ?? 'public' },
+      expectedRevision: revision,
+    }),
+    executeManageCatalog,
+  );

@@ -39,6 +39,13 @@ const reject = (code: string, message = "Owner text") =>
   );
 
 describe("connected checkout response boundary", () => {
+  it("returns a definitive VAT field refusal, not an uncertain submission", async () => {
+    const error = await readOrderError(
+      Response.json({ issues: [{ code: "INVALID_VAT_ID" }] }, { status: 409 }),
+    );
+    expect(error).toBeInstanceOf(CheckoutRejectionError);
+    expect(error).toMatchObject({ field: "vatId", message: cs.checkout.errors.invalidVatId });
+  });
   it.each([
     [503, { error: "unavailable" }],
     [422, { message: "English error" }],

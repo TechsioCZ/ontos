@@ -254,6 +254,7 @@ beforeEach(async () => {
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
+  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", AKROS_STOREFRONT.appId);
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", AKROS_STOREFRONT.legalEntityId);
   market$ = await import("@/ontos/market");
@@ -468,6 +469,12 @@ describe("configured storefront identity", () => {
 });
 
 describe("market resolution", () => {
+  it("only advertises Czech to the AKROS switcher, alternates and sitemap", async () => {
+    vi.stubEnv("STOREFRONT_BRAND", "akros");
+    const { live } = await market$.resolveStorefrontMarket("cs");
+    expect(live).toEqual([{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" }]);
+  });
+
   it("resolves a live market with its merchandise currency and offer state", async () => {
     const startedAt = Date.now();
     const resolution = await market$.resolveStorefrontMarket("sk");

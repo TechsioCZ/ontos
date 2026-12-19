@@ -199,10 +199,10 @@ const projectPrice = (price: CatalogPagePrice) =>
 const projectPrices = (priced: CatalogPagePricesResponse): StorefrontPortalPrices =>
   Match.value(priced).pipe(
     Match.tagsExhaustive({
-      CATALOG_PAGE_PRICED: ({ prices }): StorefrontPortalPrices => ({
-        outcome: 'PRICED',
-        prices: prices.map(projectPrice),
-      }),
+      CATALOG_PAGE_PRICED: ({ dealerDiscountBps, prices }): StorefrontPortalPrices => {
+        const page = { outcome: 'PRICED', prices: prices.map(projectPrice) } as const;
+        return dealerDiscountBps === undefined ? page : { ...page, dealerDiscountBps };
+      },
       CURRENCY_SUPPORT_NOT_CURRENT: (): StorefrontPortalPrices => ({ outcome: 'CURRENCY_NOT_CURRENT' }),
     }),
   );
@@ -228,7 +228,7 @@ export const portalAccountChannelIngressLive = HttpApiBuilder.group(
   'portal-account',
   (handlers) =>
     handlers
-      .handle('session', publicRead({ channels: ['B2C'], routeKey: 'portal-account.session' }, readSession))
+      .handle('session', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'portal-account.session' }, readSession))
       .handle(
         'enrollment',
         publicRead(
@@ -251,7 +251,7 @@ export const portalAccountChannelIngressLive = HttpApiBuilder.group(
         ),
       )
       .handle('addresses', publicRead({ channels: ['B2C'], routeKey: 'portal-account.addresses' }, readAddresses))
-      .handle('prices', publicRead({ channels: ['B2C'], routeKey: 'portal-account.prices' }, askPrices)),
+      .handle('prices', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'portal-account.prices' }, askPrices)),
 ).pipe(
   Layer.provide(storefrontChannelBoundaryLive(portalAccountChannelEntrypoint)),
   Layer.provide(FetchHttpClient.layer),

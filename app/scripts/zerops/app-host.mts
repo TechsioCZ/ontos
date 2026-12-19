@@ -446,6 +446,7 @@ const ownerRuntimeEnvironment = (ports: ReadonlyMap<string, number>) =>
  * stored owner secrets, whose URL values name whatever hostnames the bundle was written for.
  */
 export const derivedEnvironment = ({
+  b2bOrigin,
   controlPort,
   demoFixturesEnabled: admitsLocalN1,
   n1StorefrontOrigin: n1Origin,
@@ -454,9 +455,10 @@ export const derivedEnvironment = ({
   shopStorefrontOrigin,
   storefrontOrigin,
 }: {
+  /** Explicit deployment configuration; never inferred from an incoming request. */
+  readonly b2bOrigin?: string;
   readonly controlPort: number;
   readonly demoFixturesEnabled: boolean;
-  /** Explicit deployment configuration; never inferred from an incoming request. */
   readonly n1StorefrontOrigin: Option.Option<string>;
   readonly origin: string;
   readonly ports: ReadonlyMap<string, number>;
@@ -470,6 +472,7 @@ export const derivedEnvironment = ({
     origin,
     storefrontOrigin,
     shopStorefrontOrigin,
+    ...(b2bOrigin === undefined ? [] : [b2bOrigin]),
     ...Option.toArray(n1Origin),
     ...(admitsLocalN1 ? [N1_LOCAL_DEVELOPMENT_ORIGIN] : []),
   ].join(',');
@@ -2403,6 +2406,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     ...derivedEnvironment({
       controlPort: CONTROL_PORT,
       demoFixturesEnabled: demoFixtures.demoFixturesEnabled,
+      ...Option.match(yield* Config.option(Config.schema(PublicOriginSchema, 'AKROS_B2B_ORIGIN')), {
+        onNone: () => ({}),
+        onSome: ({ origin }) => ({ b2bOrigin: origin }),
+      }),
       n1StorefrontOrigin: yield* n1StorefrontOrigin,
       origin: publicOrigin,
       ports,

@@ -372,6 +372,7 @@ beforeEach(async () => {
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
+  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   ({ nextRequest: requestContext } = await import("../support/next-request"));

@@ -19,6 +19,17 @@ const withContacts = (contacts: Body) => withCustomer({ ...person, contacts });
 const withAddresses = (addresses: Body) => withCustomer({ ...organization, addresses });
 
 describe('Symmy customers batch request: customers', () => {
+  it('takes exact hundredths of a percent for either profile, never a free or negative price', () => {
+    for (const customer of [person, organization]) {
+      for (const dealerDiscountBps of [0, 1250, 9999]) {
+        expect(accepts(withCustomer({ ...customer, dealerDiscountBps }))).toBe(true);
+      }
+      for (const dealerDiscountBps of [-1, 12.5, 10_000, '10', null]) {
+        expect(accepts(withCustomer({ ...customer, dealerDiscountBps }))).toBe(false);
+      }
+    }
+  });
+
   it('accepts people and organizations within the sixteen-item plan budget', () => {
     expect(accepts(withCustomer(person))).toBe(true);
     expect(accepts(withCustomer(organization))).toBe(true);

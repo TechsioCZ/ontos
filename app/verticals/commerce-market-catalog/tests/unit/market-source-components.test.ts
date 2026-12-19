@@ -45,6 +45,11 @@ it.layer(NodeServices.layer)('Market source component contracts', (suite) => {
           mfBoundaryId: 'verticalCommerceMarketCatalog',
         },
         {
+          expose: './PageFeeds',
+          key: 'commerce.market-catalog.page-feeds',
+          mfBoundaryId: 'verticalCommerceMarketCatalog',
+        },
+        {
           expose: './PageMarketDetail',
           key: 'commerce.market-catalog.page-market-detail',
           mfBoundaryId: 'verticalCommerceMarketCatalog',

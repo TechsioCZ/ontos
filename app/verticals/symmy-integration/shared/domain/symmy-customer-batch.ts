@@ -1,3 +1,4 @@
+import { EnsureRetailCustomerProfilePayloadSchema } from '@app/commerce-customer-context/api/ensure-retail-customer-profile-action';
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
 import { AddContactPointPayloadSchema, CreatePartyPayloadSchema } from '@app/party-registry/api';
@@ -104,6 +105,7 @@ const shared = {
   addresses: Schema.Array(SymmyCustomerAddressSchema).check(Schema.isMaxLength(10)),
   contacts: Schema.Array(Schema.Union([emailContact, phoneContact])).check(Schema.isMaxLength(10)),
   customerId,
+  dealerDiscountBps: EnsureRetailCustomerProfilePayloadSchema.fields.dealerDiscountBps,
   officialIdentifiers: Schema.Array(OfficialIdentifierInputSchema).check(Schema.isMaxLength(20)),
 } as const;
 

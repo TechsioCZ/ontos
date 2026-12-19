@@ -3,7 +3,8 @@
  * recaps, placed and staff-edited orders, the back office, e-mails and the ERP export all compute through it.
  *
  * 1. The net unit price is the source of truth.
- * 2. Line net = quantity × net unit price, rounded half-up to the minor unit once per line.
+ * 2. Line net = quantity × selected net unit price × (1 − dealer discount), rounded half-up once per line.
+ *    A discounted line keeps the original base in dealerDiscount; unitPriceMinor is its rounded display price.
  * 3. Shipping is a gross tariff: it enters the order as the net contained in it ({@link netOfGrossMinor}) at its rate.
  *    A payment fee carries no VAT: it enters as a net at 0 %.
  * 4. VAT is computed once per VAT rate on the sum of every net at that rate (goods lines and shipping), rounded half-up
@@ -99,6 +100,18 @@ export const unitNetForQuantity = (
 
 const QUANTITY_SCALE = 1_000_000n;
 
+/** ABRA discounts the extended net, not the rounded display unit. Apply once before VAT, never to cutting. */
+export const discountedNetMinor = (baseNetMinor: number, bps: number, quantity = 1): number => {
+  const numerator = BigInt(Math.round(quantity * Number(QUANTITY_SCALE))) * BigInt(baseNetMinor) * BigInt(10_000 - bps);
+  const denominator = QUANTITY_SCALE * 10_000n;
+  return Number((numerator + denominator / 2n) / denominator);
+};
+
+export const DealerDiscountSchema = Schema.Struct({
+  baseNetMinor: Schema.Int.check(Schema.isGreaterThan(0)),
+  bps: Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 1 })),
+});
+
 /**
  * Line net: quantity × net unit price, rounded half-up once. Exact for quantities with up to six decimals (metres).
  * lineNetMinor(1003, 114) === 114_342 (1 003 × 1,14 Kč = 1 143,42 Kč)
@@ -165,6 +178,7 @@ export interface PricedOrderLine {
         readonly materialNetMinor?: number | undefined;
       }
     | undefined;
+  readonly dealerDiscount?: typeof DealerDiscountSchema.Type | undefined;
   readonly quantity: number;
   readonly unitPriceMinor: number;
   readonly vatRate: number;
@@ -174,7 +188,10 @@ export interface PricedOrderLine {
  * One line's net: quantity × net unit price (or a cut's material net, priced by length) plus its cutting service net.
  */
 export const orderLineNetMinor = (line: PricedOrderLine): number =>
-  (line.cut?.materialNetMinor ?? lineNetMinor(line.quantity, line.unitPriceMinor)) +
+  (line.cut?.materialNetMinor ??
+    (line.dealerDiscount === undefined
+      ? lineNetMinor(line.quantity, line.unitPriceMinor)
+      : discountedNetMinor(line.dealerDiscount.baseNetMinor, line.dealerDiscount.bps, line.quantity))) +
   (line.cut === undefined ? 0 : line.cut.cuttingGrossMinor - line.cut.cuttingVatMinor);
 
 /**

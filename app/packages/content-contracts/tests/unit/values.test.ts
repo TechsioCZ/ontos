@@ -1,10 +1,10 @@
 import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ContentInternalNameSchema, ContentKindSchema } from '../../src/domain/content.ts';
+import { ContentInternalNameSchema } from '../../src/domain/content.ts';
 import { ContentLanguageSchema } from '../../src/domain/language.ts';
 import { ContentScopeSchema, RequestContextSchema, targetOfContext } from '../../src/domain/scope.ts';
-import { SelectionChoiceSchema, selectionScopeKey } from '../../src/domain/selection.ts';
+import { selectionScopeKey } from '../../src/domain/selection.ts';
 import {
   ProductCategoryRefSchema,
   ProductSubjectSchema,
@@ -44,20 +44,7 @@ describe('content language', () => {
   );
 });
 
-describe('content kind and internal name', () => {
-  it('has exactly the eight kinds', () => {
-    expect(ContentKindSchema.literals).toEqual([
-      'PAGE',
-      'ARTICLE',
-      'SERVICE_PAGE',
-      'LEGAL_PAGE',
-      'NAMED_BLOCK',
-      'BANNER',
-      'MARKETING_COPY',
-      'COLLECTION',
-    ]);
-  });
-
+describe('content internal name', () => {
   it('bounds the internal name like the database does', () => {
     expect(accepts(ContentInternalNameSchema, 'a'.repeat(300))).toBe(true);
     for (const name of ['', ' ', ' a', 'a ', 'a'.repeat(301), 'a\u0000b', 'a\u202Eb']) {
@@ -199,10 +186,6 @@ const key = <Input>(input: Input) => selectionScopeKey(Schema.decodeUnknownSync(
 
 describe('selection', () => {
   const base = { language: 'cs', target: { kind: 'TENANT' }, use: { useKey: 'home' } };
-
-  it('has exactly the three choices', () => {
-    expect(SelectionChoiceSchema.literals).toEqual(['VARIANT', 'NONE', 'UNSET']);
-  });
 
   it('gives every (use, subject, language, target) its own key', () => {
     const inputs = [

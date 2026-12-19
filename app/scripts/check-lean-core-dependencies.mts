@@ -754,6 +754,17 @@ interface AllowedCompositionSeam {
 
 const orderApprovalOwnerGateway = 'verticals/commerce-order/src/services/approval-owner-gateway.ts';
 const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
+  ...[
+    'counterparty-commerce-access-list',
+    'create-counterparty-access-invitation-action',
+    'create-counterparty-purchasing-profile-action',
+    'revoke-counterparty-commerce-access-action',
+  ].map((operation) => ({
+    importer: 'verticals/party-registry/src/routes/[lang]/prodej/zakaznici/company-access.tsx',
+    reason:
+      'The B2B customer screen composes generated Customer Context clients; Commerce owns profile creation, invitations and access grants.',
+    specifier: `${commercePackageSpecifierPrefix}/api/${operation}/client`,
+  })),
   {
     importer: 'apps/shell-super-app/api/symmy/membership-customer-facts.ts',
     reason:

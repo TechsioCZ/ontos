@@ -1,6 +1,8 @@
 "use client";
 
-import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { CartDraftLineSchema } from "@app/merchandise-storefront-contracts/storefront-order";
+import { useHeaderSession } from "@/features/account/header-session";
+import { loadAccountCarts } from "./account-carts";
 
 import { Result, Schema } from "effect";
 
@@ -16,7 +18,6 @@ import {
 import type { Dispatch, ReactNode } from "react";
 
 import {
-  CartCutRequestSchema,
   cartLineKey,
   cartReducer,
   createEmptyCart,
@@ -30,23 +31,23 @@ import { marketRequestHeaders } from "@/ontos/market-locale";
 import { useDictionary } from "@/ontos/market-context";
 import type { CatalogPriceTier } from "@/ontos/catalog-types";
 import {
-  createCartCollection,
-  parseCartCollection,
+  createGuestCart,
+  combineCarts,
   snapshotCartCollection,
-  cartCollectionStorageKey,
 } from "@/features/cart/cart-collection";
-import type { CartCollection, DefaultCartNames } from "@/features/cart/cart-collection";
+import type { CartCollection } from "@/features/cart/cart-collection";
 import { onCustomerDataReset } from "@/features/cart/reset-customer-data";
 
 const selectCartAction = "select-cart";
 const clearCartAction = "clear-cart";
 
 const storageKey = "akros-demo-cart-v3";
-/** Browser storage key of one market's carts (`akros-demo-carts-v1:AKROS-SK`); unscoped outside a market. */
+/** Browser storage key of one market's guest cart; unscoped outside a market. */
 const marketStorageKey = (key: string, scope: string | undefined) =>
   scope === undefined || scope === "" ? key : `${key}:${scope}`;
 
 interface CartContextValue {
+  accountBacked: boolean;
   activeCartId: string;
   addCart: (name: string) => void;
   adding: boolean;
@@ -66,9 +67,11 @@ interface CartContextValue {
   ready: boolean;
   removeCart: (id: string) => void;
   removedItem: RemovedCartItem | null;
+  renameCart: (id: string, name: string) => void;
   selectCart: (id: string) => void;
   /** Market whose carts these are (scopes checkout storage too); "" outside a market. */
   storageScope: string;
+  transfer: (line: CartLine, id: string, move: boolean) => boolean;
   undoRemove: (id: number) => void;
 }
 
@@ -107,6 +110,8 @@ type CartProviderAction =
   | { collection: CartCollection; type: "reset-customer" }
   | { id: string; type: typeof selectCartAction }
   | { id: string; name: string; type: "add-cart" }
+  | { id: string; name: string; type: "rename-cart" }
+  | { id: string; line: CartLine; move: boolean; type: "transfer" }
   | { id: string; type: "remove-cart" }
   | { id: string; type: typeof clearCartAction }
   | { id: number; type: "undo-remove" }
@@ -254,7 +259,7 @@ const resetCustomerCarts = (
 
 const reduceCartAction = (
   state: CartProviderState,
-  action: Exclude<CartProviderAction, { type: "reset-customer" }>,
+  action: Exclude<CartProviderAction, { type: "reset-customer" | "transfer" | "rename-cart" }>,
 ): CartProviderState => {
   if (action.type === "verified-add") {
     return applyVerifiedAddition(state, action);
@@ -332,37 +337,45 @@ const reduceCartAction = (
   return { ...state, cart: cartReducer(state.cart, action) };
 };
 
-const providerReducer = (state: CartProviderState, action: CartProviderAction): CartProviderState =>
-  action.type === "reset-customer"
+const providerReducer = (
+  state: CartProviderState,
+  action: CartProviderAction,
+): CartProviderState => {
+  if (action.type === "rename-cart") {
+    return {
+      ...state,
+      carts: state.carts.map((entry) =>
+        entry.id === action.id ? { ...entry, name: action.name.trim() } : entry,
+      ),
+    };
+  }
+  if (action.type === "transfer") {
+    const target = state.carts.find((entry) => entry.id === action.id);
+    if (!target || target.id === state.activeCartId || !state.cart.lines.includes(action.line)) {
+      return state;
+    }
+    const combined = combineCarts(target.cart, [action.line]);
+    if (!combined) {
+      return state;
+    }
+    return {
+      ...state,
+      cart: action.move
+        ? cartReducer(state.cart, { lineKey: cartLineKey(action.line), type: "remove" })
+        : state.cart,
+      carts: state.carts.map((entry) => (entry === target ? { ...entry, cart: combined } : entry)),
+      feedback: null,
+      removedItem: null,
+    };
+  }
+  return action.type === "reset-customer"
     ? resetCustomerCarts(state, action.collection)
     : reduceCartAction(state, action);
+};
 
-const cartLineSchema = Schema.Struct({
-  cut: Schema.optionalKey(CartCutRequestSchema),
-  cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
-  imageAlt: Schema.String,
-  imageSrc: Schema.String,
-  minimumQuantity: Schema.Number,
-  name: Schema.String,
-  priceExcludingVatMinor: Schema.optionalKey(Schema.Number),
-  priceMinor: Schema.Number,
-  productId: Schema.String,
-  quantity: Schema.Number,
-  quantityPriceFrom: Schema.optionalKey(Schema.Number),
-  quantityStep: Schema.optionalKey(Schema.Number),
-  sku: Schema.String,
-  slug: Schema.String,
-  stockCount: Schema.Number,
-  unit: Schema.String,
-  unitWeightKg: Schema.optionalKey(Schema.Number),
-  variantId: Schema.optionalKey(Schema.String),
-  variantLabel: Schema.optionalKey(Schema.String),
-  vatRate: Schema.optionalKey(Schema.Number),
-  yourPrice: Schema.optionalKey(Schema.Literal(true)),
-});
 const cartQuoteSchema = Schema.Struct({
   canCheckout: Schema.Boolean,
-  cart: Schema.Struct({ lines: Schema.Array(cartLineSchema), version: Schema.Literal(3) }),
+  cart: Schema.Struct({ lines: Schema.Array(CartDraftLineSchema), version: Schema.Literal(3) }),
   issues: Schema.Array(Schema.String),
   priceChanged: Schema.Boolean,
 });
@@ -422,14 +435,15 @@ const requestCartAddition = async (
 const useCartContextValue = (
   storage: Storage | null | undefined,
   storageScope: string,
+  accountBacked: boolean | null,
 ): CartContextValue => {
   const cartKey = marketStorageKey(storageKey, storageScope);
-  const collectionKey = marketStorageKey(cartCollectionStorageKey, storageScope);
+
   const cs = useDictionary();
   const { commission, default: defaultName } = cs.cart.defaultCarts;
-  const defaultCartNames: DefaultCartNames = { commission, default: defaultName };
+
   const [state, providerDispatch] = useReducer(providerReducer, {
-    ...createCartCollection(createEmptyCart(), defaultCartNames),
+    ...createGuestCart(createEmptyCart(), defaultName),
     cart: createEmptyCart(),
     feedback: null,
     ready: false,
@@ -497,51 +511,108 @@ const useCartContextValue = (
   };
 
   const selectCart = (id: string) => providerDispatch({ id, type: selectCartAction });
-  const addCart = (name: string) =>
-    providerDispatch({ id: crypto.randomUUID(), name, type: "add-cart" });
-  const removeCart = (id: string) => providerDispatch({ id, type: "remove-cart" });
+  const addCart = (name: string) => {
+    if (accountBacked === true) {
+      providerDispatch({ id: crypto.randomUUID(), name, type: "add-cart" });
+    }
+  };
+  const removeCart = (id: string) => {
+    if (accountBacked === true) {
+      providerDispatch({ id, type: "remove-cart" });
+    }
+  };
   const clearCart = (id: string) => providerDispatch({ id, type: clearCartAction });
   const dispatch: Dispatch<CartAction> = providerDispatch;
   const undoRemove = (id: number) => providerDispatch({ id, type: "undo-remove" });
   const dismissRemove = (id: number) => providerDispatch({ id, type: "dismiss-remove" });
+  const [syncFailed, setSyncFailed] = useState(false);
+  const writer = useRef<((collection: CartCollection) => Promise<boolean>) | null>(null);
+  const previous = useRef<CartCollection | null>(null);
   useEffect(() => {
-    const resolvedStorage = storage === undefined ? window.localStorage : storage;
-    const names: DefaultCartNames = { commission, default: defaultName };
-    if (resolvedStorage) {
-      const restored = parseStoredCart(resolvedStorage.getItem(cartKey));
-      providerDispatch({
-        collection: parseCartCollection(resolvedStorage.getItem(collectionKey), restored, names),
-        type: "hydrate",
-      });
-    } else {
-      providerDispatch({
-        collection: createCartCollection(createEmptyCart(), names),
-        type: "hydrate",
-      });
+    const controller = new AbortController();
+    const local = storage === undefined ? window.localStorage : storage;
+    const guest = parseStoredCart(local?.getItem(cartKey) ?? null);
+    writer.current = null;
+    previous.current = null;
+
+    if (accountBacked === false) {
+      providerDispatch({ collection: createGuestCart(guest, defaultName), type: "hydrate" });
+    } else if (accountBacked) {
+      const fail = () => {
+        if (!controller.signal.aborted) {
+          setSyncFailed(true);
+        }
+      };
+      const load = async () => {
+        try {
+          const result = await loadAccountCarts(
+            controller.signal,
+            guest,
+            { commission, default: defaultName },
+            fail,
+            local,
+            cartKey,
+          );
+          if (controller.signal.aborted) {
+            return;
+          }
+          if (!result) {
+            fail();
+            return;
+          }
+          local?.removeItem(cartKey);
+          writer.current = result.write;
+          previous.current = result.collection;
+          providerDispatch({ collection: result.collection, type: "hydrate" });
+        } catch {
+          fail();
+        }
+      };
+      void load();
     }
-  }, [storage, cartKey, collectionKey, commission, defaultName]);
+    return () => controller.abort();
+  }, [accountBacked, storage, cartKey, commission, defaultName]);
 
   useEffect(
     () =>
-      onCustomerDataReset(() =>
+      onCustomerDataReset(() => {
+        writer.current = null;
         providerDispatch({
-          collection: createCartCollection(createEmptyCart(), { commission, default: defaultName }),
+          collection: createGuestCart(createEmptyCart(), defaultName),
           type: "reset-customer",
-        }),
-      ),
-    [commission, defaultName],
+        });
+      }),
+    [defaultName],
   );
 
   useEffect(() => {
-    const resolvedStorage = storage === undefined ? window.localStorage : storage;
-    const { carts } = snapshotCartCollection(state, cart);
-    if (ready && resolvedStorage) {
-      resolvedStorage.setItem(cartKey, JSON.stringify(cart));
-      resolvedStorage.setItem(collectionKey, JSON.stringify({ activeCartId, carts, version: 1 }));
+    if (!ready || accountBacked === null) {
+      return;
     }
-  }, [state, cart, activeCartId, ready, storage, cartKey, collectionKey]);
+    if (!accountBacked) {
+      const local = storage === undefined ? window.localStorage : storage;
+      local?.setItem(cartKey, JSON.stringify(cart));
+      return;
+    }
+    const snapshot = snapshotCartCollection({ activeCartId, carts: state.carts }, cart);
+    const last = previous.current;
+    if (
+      last &&
+      last.activeCartId === activeCartId &&
+      last.carts.length === snapshot.carts.length &&
+      last.carts.every((entry, index) => {
+        const next = snapshot.carts[index];
+        return entry.id === next.id && entry.name === next.name && entry.cart === next.cart;
+      })
+    ) {
+      return;
+    }
+    previous.current = snapshot;
+    void writer.current?.(snapshot);
+  }, [activeCartId, cart, state.carts, accountBacked, ready, storage, cartKey]);
 
   const value: CartContextValue = {
+    accountBacked: accountBacked === true,
     activeCartId,
     addCart,
     adding,
@@ -553,12 +624,25 @@ const useCartContextValue = (
     dispatch,
     feedback,
     itemCount: getCartItemCount(cart),
-    purchaseError,
-    ready,
+    purchaseError: syncFailed ? cs.checkout.selector.syncFailed : purchaseError,
+    ready: ready && !syncFailed,
     removeCart,
     removedItem,
+    renameCart: (id, name) => {
+      if (accountBacked === true) {
+        providerDispatch({ id, name, type: "rename-cart" });
+      }
+    },
     selectCart,
     storageScope,
+    transfer: (line, id, move) => {
+      const target = state.carts.find((entry) => entry.id === id);
+      if (!target || accountBacked !== true || !combineCarts(target.cart, [line])) {
+        return false;
+      }
+      providerDispatch({ id, line, move, type: "transfer" });
+      return true;
+    },
     undoRemove,
   };
 
@@ -566,16 +650,18 @@ const useCartContextValue = (
 };
 
 export const CartProvider = ({
+  accountBacked = false,
   children,
   storage,
   storageScope = "",
 }: {
+  accountBacked?: boolean | null;
   children: ReactNode;
   storage?: Storage | null;
   /** Market code: carts are stored per market, because prices and currency differ between markets. */
   storageScope?: string;
 }) => {
-  const value = useCartContextValue(storage, storageScope);
+  const value = useCartContextValue(storage, storageScope, accountBacked);
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 };
 
@@ -585,4 +671,24 @@ export const useCart = () => {
     throw new Error("useCart must be used inside CartProvider");
   }
   return context;
+};
+
+export const SessionCartProvider = ({
+  children,
+  storageScope,
+}: {
+  children: ReactNode;
+  storageScope: string;
+}) => {
+  const session = useHeaderSession();
+  const accountBacked = session === null ? null : session === "authenticated";
+  return (
+    <CartProvider
+      accountBacked={accountBacked}
+      key={`${storageScope}:${accountBacked === true ? "customer" : "guest"}`}
+      storageScope={storageScope}
+    >
+      {children}
+    </CartProvider>
+  );
 };

@@ -273,6 +273,7 @@ export const CUSTOMER_REGISTER_TENANT_CAPABILITIES: readonly string[] = [
   // customer-create-dialog.tsx: "Nový zákazník" and its ARES prefill.
   'party.registry.party.create',
   'party.registry.ares-subject.lookup',
+  'party.registry.vies-lookup.read',
   // customer-identity-review-panel.tsx: "Kontrola identit".
   'party.registry.duplicate-candidate.list',
   'party.registry.duplicate-candidate.read',

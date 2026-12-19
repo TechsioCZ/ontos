@@ -1,0 +1,76 @@
+import { Effect, Fiber, Layer } from 'effect';
+import { HttpClient, HttpClientResponse } from 'effect/http';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+import { ViesCheckService, ViesCheckServiceLive } from '../../src/integrations/vies/vies-check.service.ts';
+import { prepareVies } from '../../src/services/vies-observations.ts';
+
+const dic = 'CZ01234567';
+const identity = { countryCode: 'CZ', vatNumber: '01234567' };
+const mock = (run: Parameters<typeof HttpClient.make>[0]) =>
+  ViesCheckServiceLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, HttpClient.make(run))));
+
+{
+  let calls = 0;
+  const layer = mock((request) => {
+    calls += 1;
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe('https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number');
+    expect(request.headers['authorization']).toBeUndefined();
+    return Effect.succeed(
+      HttpClientResponse.fromWeb(request, Response.json({ ...identity, address: 'Praha', name: 'Firma', valid: true })),
+    );
+  });
+  it.layer(layer)('VIES positive response', (suite) => {
+    suite.effect('a valid lookup coalesces with the company write and retains only status and the original time', () =>
+      Effect.gen(function* checkCompany() {
+        const service = yield* ViesCheckService;
+        const [preview, saved] = yield* Effect.all(
+          [service.check(dic), prepareVies([{ identifierType: 'CZ_DIC', value: 'cz01234567' }])],
+          { concurrency: 2 },
+        );
+        expect(preview).toMatchObject({ address: 'Praha', dic, name: 'Firma', status: 'VALID' });
+        expect(saved.get(dic)).toEqual({ checkedAt: preview.checkedAt, status: 'VALID' });
+        yield* TestClock.adjust('4 minutes');
+        expect(yield* service.check(dic)).toEqual(preview);
+        expect(calls).toBe(1);
+      }),
+    );
+  });
+}
+{
+  const replies = [
+    Response.json({}, { status: 429 }),
+    Response.json({}, { status: 503 }),
+    Response.json({ ...identity, valid: false, userError: 'MS_UNAVAILABLE' }),
+    Response.json({ ...identity, valid: false, errorWrappers: [{ error: 'MS_MAX_CONCURRENT_REQ' }] }),
+    Response.json({ ...identity, valid: false, vatNumber: '99999999' }),
+    Response.json({ ...identity, valid: false, name: '---' }),
+  ];
+  const layer = mock((request) =>
+    Effect.succeed(HttpClientResponse.fromWeb(request, replies.shift() ?? Response.error())),
+  );
+  it.layer(layer)('VIES failure classification', (suite) => {
+    suite.effect('only a matching negative response invalidates the DIČ; outages are not cached or retried', () =>
+      Effect.gen(function* checkFailures() {
+        const service = yield* ViesCheckService;
+        for (const status of ['UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE', 'INVALID']) {
+          const result = yield* service.check(dic);
+          expect(result.status).toBe(status);
+          expect(result.name).toBeUndefined();
+        }
+        expect(replies).toHaveLength(0);
+      }),
+    );
+  });
+}
+it.layer(mock(() => Effect.never))('VIES timeout', (suite) => {
+  suite.effect('a stalled member state returns UNAVAILABLE within the checkout budget', () =>
+    Effect.gen(function* timeout() {
+      const service = yield* ViesCheckService;
+      const fiber = yield* service.check(dic).pipe(Effect.forkChild);
+      yield* TestClock.adjust('7 seconds');
+      expect((yield* Fiber.join(fiber)).status).toBe('UNAVAILABLE');
+    }),
+  );
+});

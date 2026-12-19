@@ -694,6 +694,7 @@ describe('Commerce Market public contracts', () => {
     expect(commerceMarketCatalogRegistration.moduleId).toBe(commerceMarketCatalogManifest.module.id);
     expect(Object.keys(commerceMarketCatalogManifest.publicSurface.components)).toEqual([
       'page-eshops',
+      'page-feeds',
       'page-market-detail',
     ]);
     expect(commerceMarketCatalogManifest.publicSurface.shellContributions.publicComponents).toEqual([]);

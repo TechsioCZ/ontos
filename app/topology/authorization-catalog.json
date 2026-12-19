@@ -8931,6 +8931,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.content.navigation-system.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "content",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.content.page.system",
+            "moduleKey": "commerce.content",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.content.page-content-home.read",
             "kind": "read",
             "modes": [
@@ -9232,6 +9258,84 @@
             "entrypointKey": "commerce.content.api.content-selection-list",
             "moduleKey": "commerce.content",
             "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.content.system-editor.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "content",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.content.page.system-editor",
+            "moduleKey": "commerce.content",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.content.system-new.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "content",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.content.page.system-new",
+            "moduleKey": "commerce.content",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.content.system.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "content",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.content.page.system",
+            "moduleKey": "commerce.content",
+            "role": "page",
             "scope": "tenant"
           }
         },
@@ -15598,6 +15702,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.market-catalog.feeds.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "markets",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.market-catalog.page.feeds",
+            "moduleKey": "commerce.market-catalog",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.market-catalog.guest-projection-market-tuple.read",
             "kind": "read",
             "modes": [
@@ -16105,6 +16235,32 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.market-catalog.page.eshops",
+            "moduleKey": "commerce.market-catalog",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.market-catalog.navigation-feeds.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "markets",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.market-catalog.page.feeds",
             "moduleKey": "commerce.market-catalog",
             "role": "page",
             "scope": "tenant"
@@ -27123,7 +27279,8 @@
               "fields": [
                 "normalizedValue",
                 "originalInputDigits",
-                "externalEvidence"
+                "externalEvidence",
+                "vies"
               ],
               "key": "party.registry.official-identifier-value.read",
               "kind": "field_read",
@@ -27171,7 +27328,8 @@
               "fields": [
                 "items.normalizedValue",
                 "items.originalInputDigits",
-                "items.externalEvidence"
+                "items.externalEvidence",
+                "items.vies"
               ],
               "key": "party.registry.official-identifier-value.read-history",
               "kind": "field_read",
@@ -28541,6 +28699,42 @@
             "moduleKey": "party.registry",
             "role": "api",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "party.registry.vies-lookup.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "party-identity",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.vies-lookup",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "merchandise"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client",
+              "demo.storefront-client"
+            ]
           }
         }
       ],

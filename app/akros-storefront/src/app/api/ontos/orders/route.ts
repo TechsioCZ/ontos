@@ -24,7 +24,7 @@ import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
 import { ownerIssueText } from "@/ontos/owner-issues";
 import type { OwnerIssue } from "@/ontos/owner-issues";
-import { groupPriceClaimOf } from "@/ontos/customer-prices";
+import { dealerDiscountOf, groupPriceClaimOf } from "@/ontos/customer-prices";
 import { storefrontRuntime } from "@/ontos/runtime";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import {
@@ -223,6 +223,7 @@ export const POST = async (request: Request) => {
           // The group price claim follows the browser's expected price.
           customerGroupPrice,
           cut: l.cut,
+          dealerDiscountBps: priced === undefined ? undefined : dealerDiscountOf(priced, l),
           expectedCutGrossMinor: l.cutQuote?.cuttingGrossMinor,
           expectedCutMaterialNetMinor: l.cutQuote?.materialNetMinor,
           expectedCutProfile: l.cutQuote?.profile,
@@ -273,6 +274,9 @@ export const POST = async (request: Request) => {
           })
         : undefined;
       const issues = ownerIssues.map((issue) => {
+        if (issue.code === "NOT_FOUND" && issue.field === "billingCompany.dic") {
+          return { code: "INVALID_VAT_ID", message: t.checkout.errors.invalidVatId };
+        }
         const context = parseOwnerIssue(issue);
         const line = cart.lines.find(
           (l) =>

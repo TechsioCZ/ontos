@@ -28,6 +28,7 @@ import {
   runRemote,
   workloadsScript,
 } from '../zerops-stable/gha-bootstrap.mjs';
+import { demoId, runStorefrontLauncher } from './demo-storefront.mjs';
 import { createSecretStore } from '../zerops-stable/secret-store.mjs';
 
 const APP_ROOT = fileURLToPath(new URL('../../app/', import.meta.url));
@@ -173,7 +174,11 @@ const shellPost = async (origin, route, body, headers) => {
     redirect: 'manual',
     signal: AbortSignal.timeout(20_000),
   });
-  if (response.status !== 200) fail(`POST ${SHELL_AUTH}${route} answered HTTP ${response.status}`);
+  if (response.status !== 200) {
+    const problem = await response.json().catch(() => ({}));
+    const tag = typeof problem?._tag === 'string' && /^[A-Za-z]{1,80}$/u.test(problem._tag) ? problem._tag : 'unknown';
+    fail(`POST ${SHELL_AUTH}${route} answered HTTP ${response.status} (${tag})`);
+  }
   return response.json();
 };
 
@@ -227,13 +232,32 @@ const storeSecret = async (store, serviceId, held, key, value) => {
   return 'written';
 };
 
+/** The second app has its own origin and workload, but never a second service or seller. */
+export const akrosB2b = (storefront, origin) => {
+  const url = new URL(origin);
+  if (url.protocol !== 'https:' || url.origin !== origin || origin === storefront.origin || !storefront.serviceId) fail('Expected a separate HTTPS B2B origin and an existing AKROS service');
+  return { ...storefront, channel: 'B2B', origin, service: 'akros-b2b', storefrontAppId: 'akros-b2b' };
+};
+
+const proveB2b = async (shell, token, origin) => {
+  const response = await fetch(`${shell}${EDGE}/storefront/v1/markets`, {
+    headers: { authorization: `Bearer ${token}`, 'ontos-channel': 'B2B', origin },
+    signal: AbortSignal.timeout(30_000), redirect: 'error',
+  });
+  const body = await response.json();
+  return { status: response.status, code: body.code, active: body.channel === 'B2B' && body.markets?.some((market) => market.marketCode === 'AKROS-B2B-CZ' && market.state === 'ACTIVE') };
+};
+
 export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, storefront, store }) => {
   const origin = config.origins.shell;
   const { owner } = storefront;
+  const b2b = storefront.channel === 'B2B';
+  const idKey = b2b ? 'AKROS_B2B_CLIENT_ID' : CLIENT_ID;
+  const secretKey = b2b ? 'AKROS_B2B_CLIENT_SECRET' : CLIENT_SECRET;
   const step = { origin: storefront.origin, service: storefront.service, storefrontAppId: storefront.storefrontAppId };
   remote(modulesScript({ email: owner.email, moduleKeys: ACCESS_MODULES, password: owner.password, tenantId: storefront.tenantId }, true));
   log(`${storefront.service}: ${ACCESS_MODULES.join(', ')} active`);
-  step.application = runRegistry({
+  const input = {
     email: owner.email,
     legalEntityId: storefront.legalEntityId,
     origin: storefront.origin,
@@ -242,9 +266,18 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
     shellUrl: origin,
     storefrontAppId: storefront.storefrontAppId,
     tenantId: storefront.tenantId,
-  });
-  log(`${storefront.service}: application ${storefront.storefrontAppId} ${step.application.outcome}, origins ${step.application.allowedOrigins.join(', ')}`);
-
+  };
+  if (b2b) {
+    step.application = runStorefrontLauncher({
+      ...input, channel: 'B2B', marketCode: 'AKROS-B2B-CZ', purpose: 'Firemní prodej AKROS v Česku',
+      marketId: demoId(input.tenantId, 'market:AKROS-B2B-CZ'),
+      associationId: demoId(input.tenantId, 'association:AKROS-B2B-CZ:akros-b2b'),
+    });
+    log(`AKROS-B2B-CZ: ${step.application.report.join('; ') || 'unchanged'}`);
+  } else {
+    step.application = runRegistry(input);
+    log(`${storefront.service}: application ${storefront.storefrontAppId} ${step.application.outcome}, origins ${step.application.allowedOrigins.join(', ')}`);
+  }
   const clientName = `${storefront.storefrontAppId}-client`;
   const shell = makeShellIdentityClient({ origin });
   const cookie = await shell.signIn(owner.email, owner.password);
@@ -255,8 +288,8 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
       fail(`${clientName} is not an active service principal`);
     }
     const entries = storefront.serviceId === undefined ? [] : await store.list(storefront.serviceId);
-    const heldId = single(entries, CLIENT_ID, storefront.service);
-    const heldSecret = single(entries, CLIENT_SECRET, storefront.service);
+    const heldId = single(entries, idKey, storefront.service);
+    const heldSecret = single(entries, secretKey, storefront.service);
     const principalId =
       found[0]?.principalId ?? (await shell.createServicePrincipal(cookie, clientName, `dev-storefront-client-${storefront.storefrontAppId}`));
     let secret;
@@ -327,14 +360,31 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
       storefront.serviceId === undefined
         ? 'no DEV runtime: not stored'
         : {
-            [CLIENT_ID]: await storeSecret(store, storefront.serviceId, heldId, CLIENT_ID, principalId),
-            [CLIENT_SECRET]: await storeSecret(store, storefront.serviceId, heldSecret, CLIENT_SECRET, secret),
+            [idKey]: await storeSecret(store, storefront.serviceId, heldId, idKey, principalId),
+            [secretKey]: await storeSecret(store, storefront.serviceId, heldSecret, secretKey, secret),
           };
     const token = await requestToken(origin, principalId, secret);
     step.token = token.status;
     if (token.status !== 200 || token.token === undefined) fail(`${clientName} client_credentials answered HTTP ${token.status}`);
-    step.registeredOrigin = await relayFrom(origin, token.token, storefront.origin);
-    step.unregisteredOrigin = await relayFrom(origin, token.token, UNREGISTERED_ORIGIN);
+    if (b2b) {
+      // Inventory only: a human operator owns the proof key, relay bindings and sending policy.
+      const appEntries = await store.list(config.services.app);
+      const owners = single(appEntries, 'ONTOS_OWNER_SECRETS_JSON', 'app');
+      let settings;
+      try {
+        settings = owners === undefined ? {} : JSON.parse(owners.content)['commerce-customer-context'] ?? {};
+      } catch {
+        fail('Invalid Commerce owner configuration');
+      }
+      for (const name of ['COMMERCE_INVITATION_PROOF_SEAL_KEY', 'ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS',
+        'ONTOS_COMMERCE_INVITATION_COMPANY_NAMES', 'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES']) {
+        const value = settings[name] ?? single(appEntries, name, 'app')?.content;
+        log(`${storefront.service}: ${name} ${typeof value === 'string' && value.trim() ? 'present (not verified)' : 'absent'}`);
+      }
+    }
+    const prove = b2b ? proveB2b : relayFrom;
+    step.registeredOrigin = await prove(origin, token.token, storefront.origin);
+    step.unregisteredOrigin = await prove(origin, token.token, UNREGISTERED_ORIGIN);
     log(`${storefront.service}: token 200; ${storefront.origin} -> ${step.registeredOrigin.status}; ${UNREGISTERED_ORIGIN} -> ${step.unregisteredOrigin.status} ${step.unregisteredOrigin.code ?? ''}`);
   } finally {
     await fetch(`${origin}${SHELL_AUTH}/sign-out`, { body: '{}', headers: { 'content-type': 'application/json', cookie, origin }, method: 'POST' }).catch(() => undefined);
@@ -343,8 +393,8 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
 };
 
 const main = async () => {
-  const { values } = parseArgs({ options: { config: { type: 'string' }, only: { type: 'string' } } });
-  if (values.config === undefined) fail('Usage: storefront-access.mjs --config DEV.json [--only storefront,shop,n1]');
+  const { values } = parseArgs({ options: { config: { type: 'string' }, only: { type: 'string' }, 'b2b-origin': { type: 'string' } } });
+  if (values.config === undefined) fail('Usage: storefront-access.mjs --config DEV.json [--only storefront,shop,n1 | --only akros-b2b --b2b-origin https://host]');
   const config = await loadStableConfig(values.config);
   const bundle = readBundle(process.env.STABLE_BOOTSTRAP_JSON, config);
   const declared = bundle.spec.tenants.flatMap(({ storefronts }) => storefronts.map(({ service }) => service));
@@ -355,10 +405,19 @@ const main = async () => {
   const only = values.only === undefined || values.only === '' ? undefined : values.only.split(',');
   const log = (line) => process.stderr.write(`${line}\n`);
   const results = [];
-  for (const storefront of storefrontsOf(bundle, config).filter(({ service }) => only === undefined || only.includes(service))) {
+  const storefronts = storefrontsOf(bundle, config);
+  const selected = only?.length === 1 && only[0] === 'akros-b2b'
+    ? [akrosB2b(storefronts.find(({ service }) => service === 'storefront') ?? fail('Missing AKROS storefront'), values['b2b-origin'])]
+    : storefronts.filter(({ service }) => only === undefined || only.includes(service));
+  if (selected.length === 0) fail('No storefront selected');
+  for (const storefront of selected) {
     try {
       results.push(await ensureStorefrontAccess({ config, log, storefront, store }));
     } catch (error) {
+      // The step summary is not available through the Actions logs API. Only publish known, value-free diagnostics.
+      if (/^POST \/shell-super-app-api\/auth\/identity\/[a-z/-]+ answered HTTP \d{3} \([A-Za-z]+\)$/u.test(error.message)) {
+        log(`${storefront.service}: ${error.message}`);
+      }
       results.push({ error: error.message, service: storefront.service, storefrontAppId: storefront.storefrontAppId });
     }
   }
@@ -366,10 +425,9 @@ const main = async () => {
   const proven = (result) =>
     result.token === 200 &&
     result.registeredOrigin?.status === 200 &&
-    result.registeredOrigin.ownerStatus === '200' &&
-    result.registeredOrigin.allowOrigin === result.origin &&
     result.unregisteredOrigin?.status === 403 &&
-    result.unregisteredOrigin.allowOrigin === null;
+    (result.service === 'akros-b2b' ? result.registeredOrigin.active && result.unregisteredOrigin.code === 'ORIGIN_NOT_ALLOWED' :
+      result.registeredOrigin.ownerStatus === '200' && result.registeredOrigin.allowOrigin === result.origin && result.unregisteredOrigin.allowOrigin === null);
   if (!results.every(proven)) process.exitCode = 1;
 };
 

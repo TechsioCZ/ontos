@@ -17,9 +17,11 @@ const mapCustomer = (customer: Customer): CustomerRow => {
       value,
     })),
   };
+  const profile =
+    customer.dealerDiscountBps === undefined ? shared : { ...shared, dealerDiscountBps: customer.dealerDiscountBps };
   return customer.kind === 'PERSON'
-    ? { ...shared, firstName: customer.firstName, kind: customer.kind, lastName: customer.lastName }
-    : { ...shared, businessName: customer.businessName, kind: customer.kind };
+    ? { ...profile, firstName: customer.firstName, kind: customer.kind, lastName: customer.lastName }
+    : { ...profile, businessName: customer.businessName, kind: customer.kind };
 };
 
 /**

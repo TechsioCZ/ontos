@@ -1,0 +1,276 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { nextRequest } from "../support/next-request";
+import { serveHttp } from "../support/http";
+import { TOKEN_PATH, tokenAnswer, stubStorefrontClient } from "../support/owner-relay";
+import { proxy } from "@/proxy";
+import { POST } from "@/app/api/ontos/account/route";
+
+const host = "wholesale.test";
+const cookie = "commerce-portal.session_token=test";
+const run = async (path: string, headers: Record<string, string> = {}) => {
+  const context = nextRequest(`https://${host}${path}`, { headers: { host, ...headers } });
+  try {
+    return await context.run(() => proxy(context.request));
+  } finally {
+    await context.close();
+  }
+};
+beforeEach(() => {
+  vi.stubEnv("AKROS_B2B_HOSTS", "partner.test, wholesale.test");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+it.each([
+  "/",
+  "/cs",
+  "/cs/produkt/sroub",
+  "/cs/kategorie/matice",
+  "/cs/vyhledavani",
+  "/cs/registrace",
+  "/cs/kontakty/produkt",
+  "/cs/pokladna",
+  "/cs/muj-ucet",
+  "/cs/kosik",
+  "/obrazky/clanky/blog-kontakty/cs/a/b/c/full",
+  "/obrazky/item/image",
+  "/_next/image",
+])("gates %s before routing", async (path) => {
+  const response = await run(path, {
+    host: "WHOLESALE.test.:443",
+    "x-forwarded-host": "retail.test",
+  });
+  expect(response.status).toBe(303);
+  expect(response.headers.get("location")).toContain("/cs/prihlaseni");
+  expect(response.headers.get("x-robots-tag")).toContain("noindex");
+});
+it.each([
+  "/api/ontos/search",
+  "/api/ontos/cart",
+  "/api/ontos/exists",
+  "/api/ontos/product-variants/abc",
+  "/api/ontos/checkout",
+  "/api/ontos/account",
+  "/api/ontos/enrollment",
+])("rejects anonymous API %s", async (path) => {
+  const result = await run(path);
+  expect(result.status).toBe(401);
+});
+it("does not expose feeds, sitemaps, enrollment or catalog chrome at login", async () => {
+  const feed = await run("/api/feeds/cs/google.xml");
+  expect(feed.status).toBe(404);
+  const sitemap = await run("/sitemap.xml");
+  expect(sitemap.status).toBe(404);
+  const robots = await run("/robots.txt");
+  expect(await robots.text()).toContain("Disallow: /");
+  const login = await run("/cs/prihlaseni");
+  const html = await login.text();
+  expect(html).toContain("Přihlášení do B2B");
+  expect(html).toContain("akros@akros.cz");
+  expect(html).not.toContain("registrace");
+  const response = await POST(
+    new Request(`https://${host}/api/ontos/account`, {
+      body: '{"operation":"register"}',
+      headers: { "content-type": "application/json", host, origin: `https://${host}` },
+      method: "POST",
+    }),
+  );
+  expect(response.status).toBe(403);
+});
+it("keeps retail public and rechecks the live company grant on every B2B request", async () => {
+  const subject = {
+    counterpartyId: crypto.randomUUID(),
+    permissions: ["counterparty.profile.read"],
+    profileId: crypto.randomUUID(),
+    state: "ACTIVE",
+  };
+  let approved = false;
+  const network = await serveHttp((request) => {
+    if (new URL(request.url).pathname === TOKEN_PATH) {
+      return tokenAnswer();
+    }
+    if (
+      request.headers.get("ontos-channel") !== "B2B" ||
+      request.headers.get("ontos-customer-session") !== cookie ||
+      !request.url.endsWith("/me")
+    ) {
+      return new Response(null, { status: 400 });
+    }
+    return Response.json({ counterparties: approved ? [subject] : [] });
+  });
+  try {
+    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    stubStorefrontClient();
+    vi.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    vi.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    const search = "/api/ontos/search";
+    const retail = await run(search, { host: "retail.test", "x-forwarded-host": host });
+    expect(retail.headers.get("x-middleware-next")).toBe("1");
+    const refused = await run("/cs", { cookie });
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain("nemá schválený přístup");
+    approved = true;
+    const allowed = await run(search, { cookie });
+    expect(allowed.headers.get("x-middleware-next")).toBe("1");
+    approved = false;
+    const revoked = await run(search, { cookie });
+    expect(revoked.status).toBe(403);
+  } finally {
+    await network.close();
+  }
+});
+
+it("resolves simultaneous Czech requests with separate applications, tokens and directories", async () => {
+  vi.resetModules();
+  const { createMarketReadOperation } = await import("@/ontos/market");
+  const seller = crypto.randomUUID();
+  const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
+  const sellingLegalEntityRef = { resourceId: seller };
+  const markets = ["B2C", "B2B"].map((marketCode) => ({
+    effectivePeriod,
+    lifecycle: "ACTIVE",
+    marketCode,
+    marketRef: { resourceId: crypto.randomUUID() },
+    sellingLegalEntityRef,
+    supportedLocales: ["cs"],
+  }));
+  const associations = markets.map(({ marketCode: channel, marketRef }) => ({
+    channel,
+    effectivePeriod,
+    marketRef,
+    sellingLegalEntityRef,
+    storefrontRef: { appId: channel === "B2B" ? "business-cz" : "akros-storefront" },
+  }));
+  const network = await serveHttp((request) => {
+    const auth = request.headers.get("authorization");
+    if (new URL(request.url).pathname === TOKEN_PATH) {
+      return tokenAnswer(
+        auth === `Basic ${Buffer.from("business:test-only").toString("base64")}` ? "B2B" : "B2C",
+      );
+    }
+    if (auth !== `Bearer ${request.headers.get("ontos-channel")}`) {
+      return new Response(null, { status: 403 });
+    }
+    return Response.json({ associations, markets });
+  });
+  try {
+    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
+    stubStorefrontClient();
+    vi.stubEnv("AKROS_B2B_APP_ID", "business-cz");
+    vi.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    vi.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    const directory = async (name: string) => {
+      const context = nextRequest(`https://${name}/cs`, { headers: { host: name } });
+      const operation = createMarketReadOperation();
+      try {
+        const result = await context.run(operation.directory);
+        return result.entries.map(({ marketCode }) => marketCode);
+      } finally {
+        operation.dispose();
+        await context.close();
+      }
+    };
+    expect(await Promise.all([directory(host), directory("retail.test")])).toEqual([
+      ["B2B"],
+      ["B2C"],
+    ]);
+  } finally {
+    await network.close();
+  }
+});
+
+it.each(["kontakty", "doprava-a-platba", "obchodni-podminky", "gdpr"])(
+  "opens the public %s page without a company session",
+  async (slug) => {
+    const direct = await run(`/${slug}`);
+    expect(direct.headers.get("location")).toBe(`https://${host}/cs/${slug}`);
+    const page = await run(`/cs/${slug}`);
+    expect(page.headers.get("x-middleware-rewrite")).toContain(`/${slug}`);
+  },
+);
+
+it("allows only the invitation page and its static assets before approval", async () => {
+  const id = crypto.randomUUID();
+  const page = await run(`/cs/pozvanka/${id}`);
+  expect(page.headers.get("x-middleware-rewrite")).toContain(`/pozvanka/${id}`);
+  const nested = await run(`/cs/pozvanka/${id}/produkt`);
+  expect(nested.status).toBe(303);
+  const asset = await run("/_next/static/chunks/app.js");
+  expect(asset.headers.get("x-middleware-next")).toBe("1");
+});
+
+it("reads only the current company’s active colleagues, never a selector in the account URL", async () => {
+  const company = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const colleague = crypto.randomUUID();
+  const paths: string[] = [];
+  const network = await serveHttp((request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === TOKEN_PATH) {
+      return tokenAnswer();
+    }
+    paths.push(pathname);
+    if (request.headers.get("ontos-customer-session") !== cookie) {
+      return new Response(null, { status: 401 });
+    }
+    if (pathname.endsWith("/me")) {
+      return Response.json({
+        counterparties: [
+          {
+            counterpartyId: company,
+            permissions: ["counterparty.profile.read", "counterparty.access.read"],
+            profileId: crypto.randomUUID(),
+            state: "ACTIVE",
+          },
+        ],
+      });
+    }
+    if (pathname.endsWith(`/counterparties/${company}/access-grants`)) {
+      return Response.json({
+        grants: [
+          {
+            grantId: crypto.randomUUID(),
+            permission: "counterparty.profile.read",
+            principalId: colleague,
+            scope: "COUNTERPARTY",
+            state: "ACTIVE",
+          },
+          {
+            grantId: crypto.randomUUID(),
+            permission: "counterparty.access.read",
+            principalId: colleague,
+            scope: "COUNTERPARTY",
+            state: "ACTIVE",
+          },
+          {
+            grantId: crypto.randomUUID(),
+            permission: "counterparty.profile.read",
+            principalId: crypto.randomUUID(),
+            scope: "COUNTERPARTY",
+            state: "REVOKED",
+          },
+        ],
+      });
+    }
+    return new Response(null, { status: 403 });
+  });
+  const context = nextRequest(`https://${host}/cs/muj-ucet?counterpartyId=${other}`, {
+    headers: { cookie, host },
+  });
+  try {
+    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    vi.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    vi.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    const { readCompanies } = await import("@/ontos/company-account");
+    expect(await context.run(readCompanies)).toEqual([
+      { counterpartyId: company, users: [colleague] },
+    ]);
+    expect(paths.some((path) => path.includes(other))).toBe(false);
+  } finally {
+    await context.close();
+    await network.close();
+  }
+});

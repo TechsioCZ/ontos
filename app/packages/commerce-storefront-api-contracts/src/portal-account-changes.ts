@@ -183,13 +183,14 @@ const PERMISSION =
   'the commerce.storefront-client workload relayed by this edge (accessActor); the Commerce Portal realm proves the shopper’s portal session and trusts the shopper’s Origin itself';
 
 const change = (entry: {
+  readonly b2b?: boolean;
   readonly errorCodes: readonly StorefrontProblemCode[];
   readonly operation: string;
   readonly purpose: string;
   readonly row: string;
 }) =>
   publicAction({
-    audience: portalShopper,
+    audience: entry.b2b === true ? { actors: ['portal'], channels: ['B2C', 'B2B'] } : portalShopper,
     errorCodes: entry.errorCodes,
     negative: [portalRoutesTest('ID-03', 'RD-08')],
     ownerOperations: [entry.operation],
@@ -292,6 +293,7 @@ export const PortalAccountChangesChannelApi = HttpApi.make('PortalAccountChanges
           row: 'ACT-94',
         }),
         'sign-in': change({
+          b2b: true,
           errorCodes: signInCodes,
           operation: portalOperations.signIn,
           purpose:
@@ -299,6 +301,7 @@ export const PortalAccountChangesChannelApi = HttpApi.make('PortalAccountChanges
           row: 'ACT-88',
         }),
         'sign-out': change({
+          b2b: true,
           errorCodes: portalChangeCodes,
           operation: portalOperations.signOut,
           purpose: 'Signs the presented portal session out; answers `204` with the cookies that clear it.',

@@ -205,6 +205,26 @@ it('exports a net-first order so an integrator can rebuild it: net unit prices, 
   assert.equal(earlier.vatSummary, undefined);
 });
 
+it('exports an already discounted group price rounded once for all five units and preserves the VAT allocation', () => {
+  const dealerDiscount = { baseNetMinor: 285, bps: 1000 };
+  const customerGroupPrice = { catalogVariantId: 'variant-a', netMinor: 285, priceGroupId: 'group-a' };
+  const order = mapSymmyDemoOrder(
+    decodeOrder({
+      ...stored,
+      lines: [{ ...stored.lines[0], customerGroupPrice, dealerDiscount, quantity: 5, unitPriceMinor: 257 }],
+      pricesIncludeVat: false,
+      totalMinor: 2762,
+      totalVatMinor: 479,
+    }),
+  );
+  const encoded = Schema.encodeSync(SymmyDemoOrderSchema)(order);
+  assert.deepEqual(encoded.lines[0]?.dealerDiscount, dealerDiscount);
+  assert.deepEqual(encoded.lines[0]?.customerGroupPrice, customerGroupPrice);
+  assert.equal(encoded.lines[0]?.totalNetMinor, 1283);
+  assert.equal(encoded.lines[0]?.unitPriceMinor, 257);
+  assert.equal((encoded.lines[0]?.totalMinor ?? 0) + (encoded.shipping?.priceMinor ?? 0), encoded.totalMinor);
+});
+
 /**
  * OBJ-2026-0084 (the AKROS e2e guest order, 3 × 2,55 Kč net and PPL 129 Kč, total 138,25 Kč): the ERP connector summed
  * its rows to 138,26 Kč and refused it. The export's rows are now 7,65 + 1,60 and 106,61 + 22,39.

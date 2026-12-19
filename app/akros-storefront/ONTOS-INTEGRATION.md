@@ -143,8 +143,11 @@ a category whose slug changes in OntOS drops out of that curated sidebar but sta
 Outage shows a Czech error, never prototype stock. Header search shows a failed OntOS search as an
 error with **Zkusit znovu**, never as „0 produktů“; pages use the error boundary with a retry button.
 
-Cart remains Kai's browser-local named cart storage, labelled **Demonstrační košík – nejde o skutečný
-nákup**. `POST /api/ontos/cart` (`{cart, deliveryId?}`) reads fresh owner records, then asks OntOS itself to validate
+Guests keep one local cart per market. On sign-in, its lines merge into the active account cart.
+`GET` and `POST /api/ontos/carts` read and save the named collection through the Storefront API
+(`/merchandise/customer-carts`), scoped by the portal session and market. Merchandise compares
+revisions before replacing a collection. Stored prices do not authorize a purchase.
+`POST /api/ontos/cart` (`{cart, deliveryId?}`) reads fresh owner records, then asks OntOS itself to validate
 the lines without saving (`PlaceStorefrontOrder` with `dryRun:true`) by the rule in
 [Pravidlo kontroly ceny a dostupnosti](#pravidlo-kontroly-ceny-a-dostupnosti-t03-t11). The response is
 `{cart, priceChanged, issues, lineIssues[{productId,variantId,code,message}], canCheckout, totals}`;
@@ -228,7 +231,10 @@ operator binds it.
 
 ## Product feeds and sitemap
 
-Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`, `sk`, `en`); an unknown one answers
+Read-only, no sign-in. Feeds start public. In **Feedy**, catalogue managers can lock a single feed for one
+storefront and market, copy its private `?token=…` URL once, rotate it, or publish again. Only a SHA-256 digest
+is stored. Missing or invalid tokens on locked feeds return 404. Both GET and HEAD check the current Merchandise
+setting before serving even a conditional request. `<locale>` is a live market's path segment (`cs`, `sk`, `en`); an unknown one answers
 404, a suspended one 409.
 
 | URL                               | Format                                                                                                                                                                                  |
@@ -243,14 +249,20 @@ Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`,
   There is no per-product feed opt-out yet: publishing is the switch.
 - Prices are the public gross prices of the market in its currency (no customer group prices). Links are the
   market's own page words; a variant links to `/produkt/<slug>?variantDetail=<id>`.
+- An ID outside an engine's allowed length or alphabet (e.g. a 42-character Symmy ID on Heureka) is represented
+  by `h_` and the first 32 hex digits of its SHA-256. This prefix is reserved. Links always use the original ID.
+- Descriptions use plain variant or full product copy, then SEO copy; where prose is absent they describe the
+  actual item and its minimum order. Zboží recommends up to 1,024 characters; Google allows 5,000.
+- Both [Heureka](https://sluzby.heureka.cz/napoveda/xml-feed/) and [Zboží](https://napoveda.zbozi.cz/xml-feed/specifikace/)
+  use 0 for in stock. The catalog has no restock lead time: unknown delivery is empty for Heureka, -1 for Zboží.
 - OntOS holds no EAN/GTIN, so Google items say `identifier_exists` no. Categories are the shop's own path
   (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
 - Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
   (about 1–2 MB each). Each owner read returns products up to the variant budget (200 variants, at most 250 products)
-  with `productsNextOffset`; a walk reads the pages one after another, so a market's whole catalogue is tens of
-  reads, not one read per product. Walks of up to four markets share the gateway's four owner slots. The first
+  with `productsNextOffset`; a walk reads the pages one after another, so the read count follows variant-budget
+  pages, not individual products. Walks of up to four markets share the gateway's four owner slots. The first
   request streams the build as it goes (`cache-control: no-store`); later requests get the stored copy at once with
-  ETag/Last-Modified and `s-maxage=3600`; after an hour the next request refreshes it in the background. The sitemap
+  ETag/Last-Modified and `private, no-store`; after an hour the next request refreshes it in the background. The sitemap
   reads only the tree and listing cards, shared for an hour.
 - Cold build cost: one sequential walk per market over its variant-budget pages; the time follows the owner read
   latency and the catalogue's variant count (the sitemap shares the owner slots). The copy lives only in process

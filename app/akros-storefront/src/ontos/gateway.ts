@@ -1,4 +1,6 @@
 import { hasRenderLifetime, renderOperation } from "./render-operation";
+import { requestChannel } from "./channel";
+import type { Channel } from "./channel";
 import "server-only";
 import { Effect, Option, Schedule, Schema, SchemaGetter } from "effect";
 import {
@@ -101,9 +103,10 @@ const parseJson = (bytes: Uint8Array) =>
 /** The native owner transport runs one scoped admission/permit chain, including body consumption. */
 const ownerWork = async <A, E>(
   options: OperationOptions,
-  work: (operation: Operation) => Effect.Effect<A, E>,
-): Promise<A> =>
-  await storefrontRuntime.runPromise(
+  work: (operation: Operation, channel: Channel) => Effect.Effect<A, E>,
+): Promise<A> => {
+  const channel = await requestChannel();
+  return await storefrontRuntime.runPromise(
     Effect.scoped(
       Effect.gen(function* ownerLifetime() {
         const standalone = options.operation === undefined && !hasRenderLifetime();
@@ -123,10 +126,11 @@ const ownerWork = async <A, E>(
         }
         yield* admission.acquire(operation);
         yield* workPool.acquire(operation);
-        return yield* operation.run(work(operation));
+        return yield* operation.run(work(operation, channel));
       }),
     ),
   );
+};
 
 /** The Web fetch Promise enters Effect only at this native transport boundary. */
 const reach = (
@@ -193,13 +197,13 @@ interface HeldToken {
   readonly expiresAt: number;
   readonly token: string;
 }
-let heldToken: HeldToken | null = null;
-let pendingToken: Promise<HeldToken> | null = null;
+const tokens = new Map<Channel, HeldToken>();
+const pending = new Map<Channel, Promise<HeldToken>>();
 /** A held token is renewed this long before it expires. */
 const TOKEN_MARGIN_MS = 30_000;
 
-const issueToken = async (): Promise<HeldToken> => {
-  const { clientId, clientSecret, shellUrl } = getConfig();
+const issueToken = async (channel: Channel): Promise<HeldToken> => {
+  const { clientId, clientSecret, shellUrl } = getConfig(channel);
   if (clientId === undefined || clientSecret === undefined) {
     throw new OntosError(
       "ONTOS_STOREFRONT_CLIENT_ID and ONTOS_STOREFRONT_CLIENT_SECRET are not configured",
@@ -239,34 +243,36 @@ const issueToken = async (): Promise<HeldToken> => {
 };
 
 /** One token request at a time: every request that finds no usable token waits for the same one. */
-const renewToken = async (): Promise<HeldToken> => {
+const renewToken = async (channel: Channel): Promise<HeldToken> => {
   try {
-    const renewed = await issueToken();
-    heldToken = renewed;
+    const renewed = await issueToken(channel);
+    tokens.set(channel, renewed);
     return renewed;
   } finally {
-    pendingToken = null;
+    pending.delete(channel);
   }
 };
 
-const currentToken = async (): Promise<string> => {
-  if (heldToken !== null && heldToken.expiresAt > Date.now()) {
+const currentToken = async (channel: Channel = "B2C"): Promise<string> => {
+  const heldToken = tokens.get(channel);
+  if (heldToken !== undefined && heldToken.expiresAt > Date.now()) {
     return heldToken.token;
   }
-  pendingToken ??= renewToken();
+  const pendingToken = pending.get(channel) ?? renewToken(channel);
+  pending.set(channel, pendingToken);
   const renewed = await pendingToken;
   return renewed.token;
 };
 
 /** The storefront's access token: one per process, never handed to a browser. */
-const accessToken = (operation: Operation) =>
+const accessToken = (operation: Operation, channel: Channel) =>
   operation.run(
     Effect.tryPromise({
       catch: (cause) =>
         OntosError.is(cause)
           ? cause
           : new OntosError("OntOS is unreachable", 503, "backend_unreachable"),
-      try: currentToken,
+      try: async () => await currentToken(channel),
     }),
   );
 
@@ -275,8 +281,10 @@ export const storefrontAccessToken = currentToken;
 
 /** An edge refusal of the token itself: the next attempt takes a fresh one. */
 export const forgetToken = (token: string) => {
-  if (heldToken?.token === token) {
-    heldToken = null;
+  for (const [channel, held] of tokens) {
+    if (held.token === token) {
+      tokens.delete(channel);
+    }
   }
 };
 
@@ -296,11 +304,11 @@ export interface ShopperOptions extends OperationOptions {
 }
 const noBodyStatus = (status: number) => [204, 205, 304].includes(status);
 
-const relayHeaders = (token: string, shopper: Shopper) => {
+const relayHeaders = (token: string, shopper: Shopper, channel: Channel) => {
   const headers = new Headers({
     authorization: `Bearer ${token}`,
     "content-type": "application/json",
-    "ontos-channel": "B2C",
+    "ontos-channel": channel,
   });
   if (shopper.cookie !== null && shopper.cookie !== "") {
     headers.set("ontos-customer-session", shopper.cookie);
@@ -322,8 +330,13 @@ interface StorefrontRouteRequest {
   readonly path: string;
 }
 
-const storefrontHeaders = (token: string, shopper: Shopper, idempotencyKey: string | null) => {
-  const headers = relayHeaders(token, shopper);
+const storefrontHeaders = (
+  token: string,
+  shopper: Shopper,
+  idempotencyKey: string | null,
+  channel: Channel,
+) => {
+  const headers = relayHeaders(token, shopper, channel);
   if (idempotencyKey !== null) {
     headers.set("idempotency-key", idempotencyKey);
   }
@@ -335,12 +348,13 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
   request: StorefrontRouteRequest,
   shopper: Shopper,
   operation: Operation,
+  channel: Channel,
 ) {
   const path = `${STOREFRONT_API_PATH}${request.path}`;
   const init = (token: string): RequestInit => {
     const sent: RequestInit = {
       cache: "no-store",
-      headers: storefrontHeaders(token, shopper, request.idempotencyKey),
+      headers: storefrontHeaders(token, shopper, request.idempotencyKey, channel),
       method: request.method,
       redirect: "manual",
     };
@@ -351,12 +365,12 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
   };
   const send = (token: string) =>
     reach(`${getConfig().shellUrl}${path}`, init(token), operation, OWNER_REQUEST);
-  const token = yield* accessToken(operation);
+  const token = yield* accessToken(operation, channel);
   let response = yield* send(token);
   if (response.status === 401) {
     yield* readBytes(response, { maxBytes: ERROR_BYTES, operation }).pipe(Effect.ignore);
     forgetToken(token);
-    response = yield* send(yield* accessToken(operation));
+    response = yield* send(yield* accessToken(operation, channel));
   }
   const bytes = yield* readBytes(response, {
     maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES,
@@ -376,8 +390,8 @@ export const storefrontAction = async <Payload>(
   idempotencyKey: string,
   { shopper = noShopper, ...options }: ShopperOptions = {},
 ): Promise<Schema.Json> =>
-  await ownerWork(options, (operation) =>
-    storefrontRoute({ body, idempotencyKey, method: "POST", path }, shopper, operation),
+  await ownerWork(options, (operation, channel) =>
+    storefrontRoute({ body, idempotencyKey, method: "POST", path }, shopper, operation, channel),
   );
 
 /** A governed read (a question sent as `POST`, or a `GET`), retried while the refusal is recoverable. */
@@ -386,13 +400,14 @@ export const storefrontRead = async <Query>(
   body: (Query & GatewayRequest<Query>) | undefined,
   { shopper = noShopper, ...options }: ShopperOptions = {},
 ): Promise<Schema.Json> =>
-  await ownerWork(options, (operation) =>
+  await ownerWork(options, (operation, channel) =>
     retryRead(
       operation,
       storefrontRoute(
         { body, idempotencyKey: null, method: body === undefined ? "GET" : "POST", path },
         shopper,
         operation,
+        channel,
       ),
     ),
   );
@@ -422,8 +437,8 @@ export interface PortalRouteRequest {
   readonly path: `/${string}`;
 }
 
-const routeHeaders = (token: string, request: PortalRouteRequest) => {
-  const headers = relayHeaders(token, { cookie: request.cookie, origin: request.origin });
+const routeHeaders = (token: string, request: PortalRouteRequest, channel: Channel) => {
+  const headers = relayHeaders(token, { cookie: request.cookie, origin: request.origin }, channel);
   if (request.idempotencyKey !== null) {
     headers.set("idempotency-key", request.idempotencyKey);
   }
@@ -490,14 +505,14 @@ export const portalRoute = async (
   options: OwnerRequestOptions = {},
 ): Promise<Response> => {
   const read = request.method === "GET";
-  return await ownerWork(options, (operation) => {
+  return await ownerWork(options, (operation, channel) => {
     const send = (token: string) =>
       reach(
         `${getConfig().shellUrl}${STOREFRONT_API_PATH}${request.path}`,
         {
           body: request.body === null ? null : JSON.stringify(request.body),
           cache: "no-store",
-          headers: routeHeaders(token, request),
+          headers: routeHeaders(token, request, channel),
           method: request.method,
           redirect: "manual",
         },
@@ -507,14 +522,14 @@ export const portalRoute = async (
     const bodyOf = (response: Response) =>
       readBytes(response, { maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES, operation });
     const attempt = Effect.gen(function* routeAttempt() {
-      const token = yield* accessToken(operation);
+      const token = yield* accessToken(operation, channel);
       let response = yield* send(token);
       let read401: Uint8Array<ArrayBuffer> | null = null;
       if (response.status === 401) {
         read401 = yield* bodyOf(response);
         if (tokenRefused(response, read401)) {
           forgetToken(token);
-          response = yield* send(yield* accessToken(operation));
+          response = yield* send(yield* accessToken(operation, channel));
           read401 = null;
         }
       }

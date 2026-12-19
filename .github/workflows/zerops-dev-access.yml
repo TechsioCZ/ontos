@@ -94,8 +94,9 @@ jobs:
           only=""
           ONLY="$(head -n 1 ops/zerops-dev/storefront-access.request | tr -d '[:space:]')"
           if [[ "$ONLY" =~ ^(storefront|shop|n1)(,(storefront|shop|n1))*$ ]]; then only="$ONLY"; fi
+          if [[ "$ONLY" == akros-b2b ]]; then only="$ONLY"; fi
           status=0
-          node ops/zerops-dev/storefront-access.mjs --config "$STABLE_CONFIG" --only "$only" >"$RUNNER_TEMP/storefront-access.json" || status=$?
+          node ops/zerops-dev/storefront-access.mjs --config "$STABLE_CONFIG" --only "$only" --b2b-origin https://ontos-akros-b2b.web-revolution.cz >"$RUNNER_TEMP/storefront-access.json" || status=$?
           { echo '### DEV storefront access'; echo '~~~json'; cat "$RUNNER_TEMP/storefront-access.json"; echo '~~~'; } >>"$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Clear this runner's VPN key and configuration

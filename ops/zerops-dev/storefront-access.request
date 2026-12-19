@@ -1,3 +1,4 @@
-all
+akros-b2b
+# Verify the AKROS B2B client and report missing invitation prerequisites without their values.
 # Change this file on demo/sales-crm to register the DEV storefronts again (.github/workflows/zerops-dev-access.yml).
 # 2026-12-11: first registration of storefront, shop and n1 (ŠroubShop and N1 registered and proven without a DEV runtime; rerun after the cutover deploy).

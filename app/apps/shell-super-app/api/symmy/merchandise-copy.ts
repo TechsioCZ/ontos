@@ -85,6 +85,7 @@ export const symmySourceCode = (sourceRecordId: string): string =>
  * null price is one the shop cannot sell exactly (more than two decimals): the upsert takes the product off sale.
  */
 export interface SymmyVariantFigures {
+  readonly discountsExcluded?: boolean;
   /** The ERP's order multiple (decimal text), or null when it states none; absent when it stated nothing. */
   readonly orderMultiple?: string | null;
   /** The ERP's pieces per pack (decimal text), or null when it states none; absent when it stated nothing. */
@@ -252,13 +253,22 @@ const priceTiersOf = (priceTiers: readonly SymmyKeptPriceTier[]) =>
 /** The sales terms an UpsertSourceProduct Variant carries. */
 type SalesTermsFields = {
   -readonly [
-    Term in 'orderMultiple' | 'packageQuantity' | 'priceTiers' | 'unit'
+    Term in 'discountsExcluded' | 'orderMultiple' | 'packageQuantity' | 'priceTiers' | 'unit'
   ]?: UpsertCommand['variants'][number][Term];
 };
 
 /** The ERP's sales terms of one Variant as the command carries them; a term never stated is left out (kept). */
-const salesTermsFieldsOf = ({ orderMultiple, packageQuantity, priceTiers, unit }: SymmyVariantFigures) => {
+const salesTermsFieldsOf = ({
+  discountsExcluded,
+  orderMultiple,
+  packageQuantity,
+  priceTiers,
+  unit,
+}: SymmyVariantFigures) => {
   const fields: SalesTermsFields = {};
+  if (discountsExcluded !== undefined) {
+    fields.discountsExcluded = discountsExcluded;
+  }
   if (orderMultiple !== undefined) {
     fields.orderMultiple = termNumber(orderMultiple);
   }

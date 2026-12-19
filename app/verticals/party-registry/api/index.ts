@@ -70,6 +70,8 @@ import { sourcePartySearchReadApiLive } from './source-party-search-read-server.
 import { sourcePersonAdmissionReadApiLive } from './source-person-admission-read-server.ts';
 import { sourceProfileExportReadApiLive } from './source-profile-export-read-server.ts';
 import { updateRetailCustomerProfileActionApiLive } from './update-retail-customer-profile-action-server.ts';
+import { ViesCheckServiceLive } from '../src/integrations/vies/vies-check.service.ts';
+import { viesLookupReadApiLive } from './vies-lookup-read-server.ts';
 // </generated-governed-http-handler-imports>
 import { engagementProfileApiHandlersLive } from './engagement-profile-server.ts';
 import { organizationEngagementProfileReadApiLive } from './organization-engagement-profile-read-server.ts';
@@ -277,10 +279,16 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     sourcePersonAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProfileExportReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     updateRetailCustomerProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    viesLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(
-      Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption, partyRegistryStaffWritersLive),
+      Layer.mergeAll(
+        ViesCheckServiceLive.pipe(Layer.provide(FetchHttpClient.layer)),
+        actionPrincipalVerifierLive,
+        gatewayAssertionRedemption,
+        partyRegistryStaffWritersLive,
+      ),
     ),
   );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(

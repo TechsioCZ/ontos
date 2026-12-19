@@ -8,7 +8,13 @@ export const CartCutRequestSchema = Schema.Struct({
   pieceCount: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
+export const CartDealerDiscountSchema = Schema.Struct({
+  baseNetMinor: Schema.Int.check(Schema.isGreaterThan(0)),
+  bps: Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 1 })),
+});
+
 export interface CartItemSnapshot {
+  dealerDiscount?: typeof CartDealerDiscountSchema.Type;
   imageAlt: string;
   imageSrc: string;
   minimumQuantity: number;
@@ -296,6 +302,7 @@ const pricedLine = (line: CartLine) =>
     ? null
     : {
         cut: line.cutQuote,
+        dealerDiscount: line.dealerDiscount,
         quantity: line.quantity,
         unitPriceMinor: line.priceExcludingVatMinor,
         vatRate: line.vatRate,

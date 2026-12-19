@@ -3,7 +3,7 @@
 // @ontos-action-slug place-storefront-order
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { ApplyCommandResultSchema, MerchandiseErrorSchema } from '../../shared/actions/apply-command.ts';
-import { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import { PlaceStorefrontOrderPayloadSchema } from '../../shared/actions/place-storefront-order.ts';
 import { withCommandGuard } from '../../shared/actions/command-guard.ts';
 import { handleApplyCommand, prepareApplyCommandServices, domainEvents } from './command-execution.ts';
 import { persistenceService } from '../services/persistence.service.ts';

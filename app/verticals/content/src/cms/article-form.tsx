@@ -21,12 +21,14 @@ const HeadFields = ({
   languages,
   onDraftChange,
   onLanguageChange,
+  pages,
 }: IssueText & {
   readonly draft: ArticleDraft;
   readonly language: string;
   readonly languages: readonly string[];
   readonly onDraftChange: (next: ArticleDraft) => void;
   readonly onLanguageChange: (next: string) => void;
+  readonly pages: boolean;
 }) => {
   const { t } = useModernI18n();
   const slugIssues = issuesFor('slug');
@@ -44,7 +46,7 @@ const HeadFields = ({
         />
         <SelectTemplate
           items={languages.map((value) => ({ label: t(`content.languages.${value}`, { defaultValue: value }), value }))}
-          label={t(editorKey('language'))}
+          label={t(pages ? 'content.pages.articleEditor.metadata.language' : editorKey('language'))}
           name="article-language"
           onValueChange={(details) => {
             const [next = language] = details.value;
@@ -54,9 +56,13 @@ const HeadFields = ({
         />
       </div>
       <FormInput
-        helpText={slugIssues === '' ? t(editorKey('help.slug'), { slug: draft.slug.trim() || '...' }) : slugIssues}
+        helpText={
+          slugIssues === ''
+            ? t(pages ? 'content.pages.system.slugHelp' : editorKey('help.slug'), { slug: draft.slug.trim() || '...' })
+            : slugIssues
+        }
         id="article-slug"
-        label={t(editorKey('fields.slug'))}
+        label={t(pages ? 'content.pages.system.slug' : editorKey('fields.slug'))}
         maxLength={ARTICLE_SLUG_MAX_LENGTH}
         onChange={(event) => onDraftChange({ ...draft, slug: event.target.value })}
         placeholder={t(editorKey('placeholders.slug'))}
@@ -64,16 +70,20 @@ const HeadFields = ({
         value={draft.slug}
         {...(slugIssues === '' ? {} : { validateStatus: 'error' as const })}
       />
-      <ArticleBodyEditor
-        blocks={[draft.perex]}
-        compact
-        key={language}
-        label={t(editorKey('fields.perex'))}
-        onChange={([first]) =>
-          onDraftChange({ ...draft, perex: first?.type === 'paragraph' ? first : { ...draft.perex, spans: [] } })
-        }
-      />
-      {issuesFor('perex') && <p role="alert">{issuesFor('perex')}</p>}
+      {!pages && (
+        <>
+          <ArticleBodyEditor
+            blocks={[draft.perex]}
+            compact
+            key={language}
+            label={t(editorKey('fields.perex'))}
+            onChange={([first]) =>
+              onDraftChange({ ...draft, perex: first?.type === 'paragraph' ? first : { ...draft.perex, spans: [] } })
+            }
+          />
+          {issuesFor('perex') && <p role="alert">{issuesFor('perex')}</p>}
+        </>
+      )}
     </section>
   );
 };
@@ -121,23 +131,26 @@ export interface ArticleFormProps {
   readonly languages: readonly string[];
   readonly onDraftChange: (next: ArticleDraft) => void;
   readonly onLanguageChange: (next: string) => void;
+  readonly pages: boolean;
 }
 
 /** The article's title, address, perex, body and search texts in one language. */
 export const ArticleForm = ({ draft, issuesShown, onDraftChange: handleDraftChange, ...rest }: ArticleFormProps) => {
   const { t } = useModernI18n();
-  const issues: readonly ArticleDraftIssue[] = issuesShown ? articleDraftIssues(draft) : [];
+  const issues: readonly ArticleDraftIssue[] = issuesShown ? articleDraftIssues(draft, rest.pages) : [];
   const issuesFor = (field: string): string =>
     issues.flatMap((issue) => (issue.field === field ? [t(editorKey(`validation.${issue.code}`))] : [])).join(' ');
   return (
     <div className="flex min-w-0 flex-col gap-400 lg:col-span-2">
       <HeadFields draft={draft} issuesFor={issuesFor} onDraftChange={handleDraftChange} {...rest} />
       <section className="flex flex-col gap-200">
-        <h2 className="font-semibold text-md">{t(editorKey('body.title'))}</h2>
+        <h2 className="font-semibold text-md">
+          {t(rest.pages ? 'content.pages.system.body' : editorKey('body.title'))}
+        </h2>
         <ArticleBodyEditor
           blocks={draft.body}
           key={rest.language}
-          label={t(editorKey('body.title'))}
+          label={t(rest.pages ? 'content.pages.system.body' : editorKey('body.title'))}
           onChange={(body) => handleDraftChange({ ...draft, body })}
         />
         {draft.body.map(

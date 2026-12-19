@@ -332,6 +332,7 @@ beforeEach(async () => {
     return await owners(request);
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
@@ -694,6 +695,12 @@ describe("real order boundary", () => {
       );
     },
   );
+  it("maps a missing VAT registration to the DIČ field, not a missing product", async () => {
+    ownerRefusal = [{ code: "NOT_FOUND", field: "billingCompany.dic" }];
+    const response = await submit("Company", "PPL", { vatId: "CZ01234567" });
+    expect(response.status).toBe(409);
+    await expect(readOrderResponse(response)).rejects.toMatchObject({ field: "vatId" });
+  });
   it("refuses an order without the shown terms", async () => {
     shownTerms = null;
     const response = await submit();

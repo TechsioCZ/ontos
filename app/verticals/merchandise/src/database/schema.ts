@@ -257,6 +257,22 @@ export const abandonedSubmissions = merchandiseSchema.table.withRLS(
   ],
 );
 
+/** One versioned set of drafts per shopper and market. Not a catalog revision or an order. */
+export const customerCarts = merchandiseSchema.table.withRLS(
+  'customer_carts',
+  {
+    ...scopeColumns,
+    collection: jsonb('collection').notNull(),
+    customerAccountId: text('customer_account_id').notNull(),
+    marketId: uuid('market_id').notNull(),
+    revision: integer('revision').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.legalEntityId, table.customerAccountId, table.marketId] }),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_cart_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 /** One order; `document` is the full encoded order (lines are immutable snapshots, history is bounded). */
 export const orders = merchandiseSchema.table.withRLS(
   'orders',
@@ -367,6 +383,7 @@ export const merchandiseRelations = defineRelations({
   abandonedSubmissions,
   catalogHeads,
   categories,
+  customerCarts,
   gatewayAssertionRedemptions,
   marketProductOffers,
   marketSettings,

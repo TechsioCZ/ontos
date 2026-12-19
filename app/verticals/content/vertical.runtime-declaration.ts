@@ -79,6 +79,7 @@ const storefrontCurrentRequirement = (entrypointKey: string, name: string) => ({
 /** The Content module: its manifest identity and the writer of its staff search units. */
 const contentModuleId = 'commerce.content';
 const articlesPageKey = 'commerce.content.page.articles';
+const systemPageKey = 'commerce.content.page.system';
 
 /**
  * The published reads Channel Publication's build is admitted to (D27, #2230). The build is a registered workload, so
@@ -204,6 +205,30 @@ export const contentRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
           order: 510,
           pageKey: articlesPageKey,
         }),
+        navigationContribution({
+          accessDeclaration: {
+            key: 'commerce.content.navigation-system.view',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'content', level: 'basic' },
+            risk: 'routine',
+            selectors: [],
+          },
+          contributionKey: 'commerce.content.navigation.system',
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: systemPageKey,
+            moduleKey: contentModuleId,
+            role: 'page',
+            scope: 'tenant',
+          },
+          groupKey: 'shell.navigation.commerce',
+          icon: 'icon-[mdi--file-multiple-outline]',
+          label: { cs: 'Stránky', en: 'Pages' },
+          order: 511,
+          pageKey: systemPageKey,
+        }),
         // </generated-module-shell-navigation>
       ],
       pages: [
@@ -276,6 +301,75 @@ export const contentRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
           expose: './PageArticles',
           legalEntityScope: 'optional',
           routePath: '/obsah/clanky',
+        }),
+        pageContribution({
+          accessDeclaration: {
+            key: 'commerce.content.system-editor.view',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'content', level: 'basic' },
+            risk: 'routine',
+            selectors: [],
+          },
+          componentKey: 'commerce.content.page-system-editor',
+          contributionKey: 'commerce.content.page.system-editor',
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: 'commerce.content.page.system-editor',
+            moduleKey: contentModuleId,
+            role: 'page',
+            scope: 'tenant',
+          },
+          expose: './PageSystemEditor',
+          legalEntityScope: 'optional',
+          routePath: '/obsah/stranky/:id',
+        }),
+        pageContribution({
+          accessDeclaration: {
+            key: 'commerce.content.system-new.view',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'content', level: 'basic' },
+            risk: 'routine',
+            selectors: [],
+          },
+          componentKey: 'commerce.content.page-system-new',
+          contributionKey: 'commerce.content.page.system-new',
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: 'commerce.content.page.system-new',
+            moduleKey: contentModuleId,
+            role: 'page',
+            scope: 'tenant',
+          },
+          expose: './PageSystemNew',
+          legalEntityScope: 'optional',
+          routePath: '/obsah/stranky/nova',
+        }),
+        pageContribution({
+          accessDeclaration: {
+            key: 'commerce.content.system.view',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'content', level: 'basic' },
+            risk: 'routine',
+            selectors: [],
+          },
+          componentKey: 'commerce.content.page-system',
+          contributionKey: systemPageKey,
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: systemPageKey,
+            moduleKey: contentModuleId,
+            role: 'page',
+            scope: 'tenant',
+          },
+          expose: './PageSystem',
+          legalEntityScope: 'optional',
+          routePath: '/obsah/stranky',
         }),
         // </generated-module-shell-pages>
       ],

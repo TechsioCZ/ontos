@@ -61,6 +61,7 @@ const navigationContribution = (value: NavigationContributionInput) =>
 const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 const moduleKey = 'commerce.market-catalog';
+const feedsPageKey = 'commerce.market-catalog.page.feeds';
 const eshopsPageKey = 'commerce.market-catalog.page.eshops';
 const marketDetailPageKey = 'commerce.market-catalog.page.market-detail';
 const subjectQualifiedEligibilityCondition = 'commerce.market-catalog.condition.subject-qualified-market-eligibility';
@@ -220,6 +221,30 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
           order: 520,
           pageKey: eshopsPageKey,
         }),
+        navigationContribution({
+          accessDeclaration: {
+            key: 'commerce.market-catalog.navigation-feeds.read',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'markets', level: 'basic' },
+            risk: 'sensitive',
+            selectors: [],
+          },
+          contributionKey: 'commerce.market-catalog.navigation.feeds',
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: feedsPageKey,
+            moduleKey,
+            role: 'page',
+            scope: 'tenant',
+          },
+          groupKey: 'shell.navigation.commerce',
+          icon: 'icon-[mdi--rss-box]',
+          label: { cs: 'Feedy', en: 'Feeds' },
+          order: 521,
+          pageKey: feedsPageKey,
+        }),
         // </generated-module-shell-navigation>
       ],
       pages: [
@@ -245,6 +270,28 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
           },
           expose: './PageEshops',
           routePath: '/prodej/eshopy',
+        }),
+        pageContribution({
+          accessDeclaration: {
+            key: 'commerce.market-catalog.feeds.read',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'markets', level: 'basic' },
+            risk: 'sensitive',
+            selectors: [],
+          },
+          componentKey: 'commerce.market-catalog.page-feeds',
+          contributionKey: feedsPageKey,
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: feedsPageKey,
+            moduleKey: 'commerce.market-catalog',
+            role: 'page',
+            scope: 'tenant',
+          },
+          expose: './PageFeeds',
+          routePath: '/prodej/feedy',
         }),
         pageContribution({
           accessDeclaration: {

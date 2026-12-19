@@ -33,6 +33,7 @@ export const commerceMarketCatalogRegistration = defineVerticalRuntimeRegistrati
     pages: {
       // <generated-module-registration-pages>
       'page-eshops': () => import('./src/routes/[lang]/prodej/eshopy/page.tsx'),
+      'page-feeds': () => import('./src/routes/[lang]/prodej/feedy/page.tsx'),
       'page-market-detail': () => import('./src/routes/[lang]/prodej/eshopy/trhy/[marketId]/page.tsx'),
       // </generated-module-registration-pages>
     },

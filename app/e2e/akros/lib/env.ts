@@ -13,6 +13,7 @@ export const STABLE_STAFF_URL = 'https://ontos-stage.web-revolution.cz';
 export const STABLE_N1_URL = 'https://ontos-stage-n1.web-revolution.cz';
 
 export const shopUrl = (): string => process.env.AKROS_URL ?? STABLE_SHOP_URL;
+export const b2bUrl = (): string => required('AKROS_B2B_URL');
 export const staffUrl = (): string => process.env.AKROS_STAFF_URL ?? STABLE_STAFF_URL;
 export const n1Url = (): string => process.env.AKROS_N1_URL ?? STABLE_N1_URL;
 export const staffEmail = (): string => process.env.AKROS_STAFF_EMAIL ?? 'eshop@akros.demo';

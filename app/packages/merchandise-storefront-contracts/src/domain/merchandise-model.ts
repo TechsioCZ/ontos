@@ -1,6 +1,7 @@
 // Merchandise catalog, pricing, inventory and order domain model.
 // Money is integer CZK minor units. Order lines snapshot name, sku, price and VAT at creation and never
 // re-read the current product afterwards (brief requirement 7d).
+import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { Option, Schema, SchemaGetter } from 'effect';
@@ -10,7 +11,7 @@ import {
   LocalizedVariantNamesSchema,
   TranslatedLocaleSchema,
 } from './localized-names.ts';
-import { currencyOf, MarketCurrencySchema, OrderMarketSchema } from './market-offers.ts';
+import { currencyOf, MarketCurrencySchema, MarketIdSchema, OrderMarketSchema } from './market-offers.ts';
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
 import { StorefrontVisibilitySchema } from './storefront-visibility.ts';
@@ -195,6 +196,8 @@ export const ProductVariantSchema = Schema.Struct({
    * and a staff edit keeps both. A value a client sends is ignored.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
+  /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
+  discountsExcluded: Schema.optionalKey(Schema.Boolean),
   /** Server-owned: `packageQuantity` is the ERP's pack; a staff edit keeps it. A client value is ignored. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
   /** Server-owned: the ERP owns `unit` (and the storefront unit is cleared); a staff edit keeps both. A client value is ignored. */
@@ -283,10 +286,19 @@ export const StorefrontAppIdSchema = Schema.String.check(
   Schema.isMaxLength(120),
   Schema.isPattern(/^[a-z][a-z0-9-]*$/u),
 ).pipe(Schema.brand('MerchandiseStorefrontAppId'));
+export const FeedNameSchema = Schema.Literals(['google.xml', 'heureka.xml', 'zbozi.xml']);
+export const FeedTokenDigestSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const FeedAccessSchema = Schema.Union([Schema.Literal('public'), FeedTokenDigestSchema]);
+export const FeedLockSchema = Schema.Struct({
+  feed: FeedNameSchema,
+  marketId: Schema.optionalKey(MarketIdSchema),
+  tokenDigest: FeedTokenDigestSchema,
+});
 /** Catalog presentation settings, scoped to this company and keyed by registered storefront application id. */
 export const StorefrontCatalogSettingsSchema = Schema.Record(
   StorefrontAppIdSchema,
   Schema.Struct({
+    feedLocks: Schema.optionalKey(Schema.Array(FeedLockSchema)),
     mainSourceProductsOnly: Schema.Boolean,
   }),
 );
@@ -398,6 +410,8 @@ export const ProductSchema = Schema.Struct({
    * the step (`MINIMUM_MULTIPLE`), and a staff edit keeps both. Only UpsertSourceProduct writes it.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
+  /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
+  discountsExcluded: Schema.optionalKey(Schema.Boolean),
   /** Server-owned: `packageQuantity` of a product sold without variants is the ERP's pack; a staff edit keeps it. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
   /** Server-owned: the ERP owns the unit of a product sold without variants (`unit`); a staff edit keeps it. */
@@ -450,7 +464,11 @@ export const sameSku = (left: string, right: string): boolean =>
   left.trim().toLowerCase() === right.trim().toLowerCase();
 
 /** Unit price including VAT shown next to the net one (information only, never multiplied by a quantity). */
-export { grossUnitPriceMinor, quantityTierForQuantity } from '@app/shared-contracts/order-line-amounts';
+export {
+  discountedNetMinor,
+  grossUnitPriceMinor,
+  quantityTierForQuantity,
+} from '@app/shared-contracts/order-line-amounts';
 
 /** Variant plus derived stock, availability and gross price. */
 export const VariantRecordSchema = Schema.Struct({
@@ -476,6 +494,8 @@ export const VariantRecordSchema = Schema.Struct({
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /** The ERP's order multiple when the ERP owns the variant's order rule (see ProductVariantSchema). */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
+  /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
+  discountsExcluded: Schema.optionalKey(Schema.Boolean),
   /** The ERP owns the variant's pack (see ProductVariantSchema). */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
 });
@@ -654,6 +674,7 @@ export const OrderLineSchema = Schema.Struct({
   taxRuleRevisionId: Schema.optionalKey(TaxRuleRevisionIdSchema),
   /** A storefront line charged at the customer's own Price Group price: that price (its net) and the group. */
   customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
+  dealerDiscount: Schema.optionalKey(DealerDiscountSchema),
 });
 export type OrderLine = typeof OrderLineSchema.Type;
 
@@ -983,6 +1004,12 @@ export type OrderChannel = typeof OrderChannelSchema.Type;
 export const OrderSchema = Schema.Struct({
   billingAddress: Schema.optionalKey(OrderAddressSchema),
   billingCompany: Schema.optionalKey(OrderBillingCompanySchema),
+  vies: Schema.optionalKey(
+    Schema.Struct({
+      checkedAt: Schema.DateTimeUtcFromString,
+      status: Schema.Literals(['VALID', 'UNAVAILABLE']),
+    }),
+  ),
   /** Verified commerce-portal subject, supplied only by the trusted storefront server. */
   channel: Schema.optionalKey(OrderChannelSchema),
   customerAccountId: Schema.optionalKey(TextSchema(300)),

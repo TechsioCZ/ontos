@@ -3,7 +3,12 @@ import { createOperation } from "@ontos/storefront-runtime";
 import { Layer, ManagedRuntime } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProducts } from "@/ontos/catalog-projection";
-import { createCustomerPriceReader } from "@/ontos/customer-prices";
+import { inChannel } from "@/ontos/channel";
+import {
+  createCustomerPriceReader,
+  dealerDiscountOf,
+  groupPriceClaimOf,
+} from "@/ontos/customer-prices";
 import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
 
 const portalRequest = vi.fn<CustomerPriceAccountPort["portalRequest"]>();
@@ -18,7 +23,7 @@ const productId = "11111111-1111-4111-8111-111111111111";
 const variantId = "22222222-2222-4222-8222-222222222222";
 const unitId = "44444444-4444-4444-8444-444444444444";
 const groupId = "33333333-3333-4333-8333-333333333333";
-const sharedPage = () =>
+const sharedPage = (eligibility: { discountsExcluded?: boolean } = {}) =>
   projectProducts({
     products: [
       {
@@ -26,6 +31,7 @@ const sharedPage = () =>
         availability: "IN_STOCK",
         catalogProductId: productId,
         catalogVariantId: variantId,
+        ...eligibility,
         currentPriceMinor: 100,
         grossPriceMinor: 121,
         id: "fixture-product",
@@ -149,6 +155,53 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     );
   });
 
+  it("discounts eligible group prices after list selection and sends the original list price separately", async () => {
+    portalRequest.mockResolvedValue(
+      Response.json({
+        dealerDiscountBps: 1000,
+        outcome: "PRICED",
+        prices: [{ ...groupPrice, netAmount: "2.85" }],
+      }),
+    );
+    const page = await readPrices(sharedPage({ discountsExcluded: false }), true);
+    const line = { productId: "fixture-product" };
+    expect(page.products[0]?.customerPrice?.netMinor).toBe(257);
+    expect(groupPriceClaimOf(page, line)?.netMinor).toBe(285);
+    expect(dealerDiscountOf(page, line)).toBe(1000);
+  });
+
+  it("keeps quantity breaks when discounting the public schedule and does not fabricate a group", async () => {
+    portalRequest.mockResolvedValue(
+      Response.json({ dealerDiscountBps: 1250, outcome: "PRICED", prices: [noGroupPrice] }),
+    );
+    const shared = sharedPage({ discountsExcluded: false });
+    shared.products[0]?.detail.priceTiers.push({
+      minimumQuantity: 5,
+      priceExcludingVatMinor: 80,
+      priceMinor: 97,
+    });
+    const page = await readPrices(shared, true);
+    expect(page.products[0]?.detail.priceTiers.map((tier) => tier.priceExcludingVatMinor)).toEqual([
+      88, 70,
+    ]);
+    expect(groupPriceClaimOf(page, { productId: "fixture-product" })).toBeUndefined();
+    expect(shared.products[0]?.detail.priceTiers[1]?.priceExcludingVatMinor).toBe(80);
+  });
+
+  it.each([true, undefined])(
+    "does not discount cards excluded or not yet confirmed: %s",
+    async (excluded) => {
+      portalRequest.mockResolvedValue(
+        Response.json({ dealerDiscountBps: 1000, outcome: "PRICED", prices: [noGroupPrice] }),
+      );
+      const page = await readPrices(
+        sharedPage(excluded === undefined ? {} : { discountsExcluded: excluded }),
+        true,
+      );
+      expect(page.products[0]?.customerPrice).toBeUndefined();
+    },
+  );
+
   it("keeps an own-group price without mutating the shared page", async () => {
     answer([groupPrice]);
     const page = sharedPage();
@@ -194,4 +247,29 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     await expect(readPrices(page, true)).resolves.toBe(page);
     expect(portalRequest).not.toHaveBeenCalled();
   });
+});
+
+it("uses the B2B session's ERP amount and group for the quote claim without changing the shared catalog", async () => {
+  vi.stubEnv(
+    "AKROS_B2B_ERP_OFFERS",
+    `{"${legalEntityId}":{"channelId":"B2B","currencyCode":"CZK","marketId":"wholesale","unitId":"${unitId}","unitQuantity":"1"}}`,
+  );
+  const original = sharedPage();
+  answer([{ ...groupPrice, netAmount: "0.750000000" }]);
+  const priced = await inChannel("B2B", () => readPrices(original, true));
+  const line = { productId: "fixture-product" };
+  expect(groupPriceClaimOf(priced, line)).toEqual({
+    catalogVariantId: variantId,
+    netMinor: 75,
+    priceGroupId: groupId,
+  });
+  expect(groupPriceClaimOf(original, line)).toBeUndefined();
+  expect(portalRequest).toHaveBeenCalledWith(
+    "prices",
+    fixtureOrigin,
+    "commerce-portal.session_token=fixture-only",
+    expect.objectContaining({ marketId: "wholesale" }),
+    undefined,
+    expect.anything(),
+  );
 });

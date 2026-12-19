@@ -225,3 +225,27 @@ describe('Storefront orders (demo)', () => {
       }),
   );
 });
+
+it.live('ACT-10 saves two carts only under the proven account', () =>
+  Effect.gen(function* carts() {
+    const marketId = '50000000-0000-4000-8000-000000000001';
+    const collection = {
+      activeCartId: 'second',
+      carts: ['first', 'second'].map((id) => ({ cart: { lines: [], version: 3 }, id, name: id })),
+    };
+    const save = (customerAccountId: string): Sent => ({
+      ...place({}, { 'ontos-customer-session': SESSION }),
+      body: { command: { _tag: 'SaveCustomerCarts', collection, customerAccountId, marketId }, expectedRevision: 0 },
+      path: '/merchandise/customer-carts',
+    });
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) =>
+      request.pathname === ACTION_PATH ? json(200, { entityIds: [], revision: 1 }) : owners(request),
+    );
+    const wrong = yield* wire.send(save('other-account'));
+    expect(decodeJson(wrong.text)).toMatchObject({ code: 'CUSTOMER_SESSION_INVALID' });
+    expect(wire.calls.some((call) => call.pathname === ACTION_PATH)).toBe(false);
+    const saved = yield* wire.send(save(account.id));
+    expect(decodeJson(saved.text)).toStrictEqual({ revision: 1 });
+    expect(wire.calls.at(-1)?.body).toStrictEqual(save(account.id).body);
+  }),
+);

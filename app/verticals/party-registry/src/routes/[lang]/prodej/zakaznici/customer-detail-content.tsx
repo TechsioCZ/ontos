@@ -1,3 +1,4 @@
+import { ViesStatus } from './vies-status.tsx';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import { DetailList, SaveBar, UnsavedChangesDialog, formatDate, requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
@@ -23,6 +24,7 @@ import { EndContactPointPayloadSchema } from '../../../../../shared/actions/end-
 import { UpdatePartyPayloadSchema } from '../../../../../shared/actions/update-party.ts';
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
+import { CompanyAccess } from './company-access.tsx';
 import { NAME_KEY, contactDraftKey, contactFieldNames, identifierDraftKey } from './customer-detail-draft.ts';
 import type { CustomerDetailSnapshot, useCustomerDetail } from './customers-data.ts';
 import {
@@ -226,6 +228,8 @@ const CustomerFacts = ({
 }) => {
   const { t } = useModernI18n();
   const hasParty = detail.party !== undefined;
+  const ico = detail.identifierRows.find((row) => row.type === 'ICO');
+  const compareIco = ico === undefined ? undefined : shown[identifierDraftKey(ico.id)]?.trim();
   return (
     <>
       <h3 className="font-semibold">{t(`${CUSTOMER_DETAIL_KEY}.identifiers`)}</h3>
@@ -240,6 +244,13 @@ const CustomerFacts = ({
                 id={key}
                 label={t(`${CUSTOMER_DETAIL_KEY}.${type === 'ICO' ? 'companyId' : 'vatId'}`)}
               />
+              {type === 'CZ_DIC' && (
+                <ViesStatus
+                  compareIco={compareIco}
+                  saved={existing?.normalizedValue === shown[key] ? existing?.vies : undefined}
+                  value={shown[key] ?? ''}
+                />
+              )}
               {existing !== undefined && (
                 <Button
                   appearance="outline"
@@ -331,6 +342,26 @@ export const CustomerDetailSaveBar = ({ detail }: { readonly detail: CustomerDet
 };
 
 /** The complete customer detail body. The side panel and the full page render this one component. */
+const CustomerCompanyAccess = ({
+  archived,
+  detail,
+  snapshot,
+  subject,
+}: {
+  readonly archived: boolean;
+  readonly detail: CustomerDetailModel;
+  readonly snapshot: CustomerDetailSnapshot;
+  readonly subject: CustomerDetailSubject;
+}) =>
+  archived || snapshot.counterparty.party.partyType !== 'ORGANIZATION' ? null : (
+    <CompanyAccess
+      contacts={detail.contactRows}
+      counterpartyRef={subject.counterpartyRef}
+      disabled={detail.busy || detail.stale || detail.dirty}
+      key={`${subject.counterpartyRef.tenantId}:${subject.counterpartyId}`}
+    />
+  );
+
 export const CustomerDetailContent = ({
   detail,
   failure,
@@ -432,6 +463,7 @@ export const CustomerDetailContent = ({
             )}
             <CustomerFacts detail={detail} shown={shown} snapshot={snapshot} />
             {saveBar}
+            <CustomerCompanyAccess archived={archived} detail={detail} snapshot={snapshot} subject={subject} />
             {/* A dated list only: with no ended fact the panel and the page render no empty section title. */}
             {history.length > 0 && (
               <>

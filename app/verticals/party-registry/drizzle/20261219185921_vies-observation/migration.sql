@@ -1,0 +1,1 @@
+ALTER TABLE "party"."party_official_identifiers" ADD COLUMN "vies" jsonb;

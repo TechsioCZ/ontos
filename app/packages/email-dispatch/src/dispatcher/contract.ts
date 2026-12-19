@@ -1,6 +1,7 @@
 // Platform after-commit e-mail receipts. Shell staff reads are scoped to the authenticated company;
 // storefront buyer reads require both the order number and its recipient. No content or address is exposed.
 
+import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { CalendarDateSchema } from '@app/shared-contracts';
 import { Schema } from 'effect';
 
@@ -253,6 +254,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
           pieceCount: Schema.Int,
         }),
       ),
+      dealerDiscount: Schema.optionalKey(DealerDiscountSchema),
       productName: Schema.String,
       quantity: Schema.Finite,
       sku: Schema.String,

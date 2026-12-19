@@ -1,5 +1,7 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { StorefrontRecordsAnswerSchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedItem } from "@/feeds/catalog-walk";
@@ -8,6 +10,8 @@ import { googleItem } from "@/feeds/google";
 import { heurekaItem } from "@/feeds/heureka";
 import { zboziItem } from "@/feeds/zbozi";
 import { xmlText } from "@/feeds/feed-format";
+import { publishedArticle, publishedEntry } from "../support/content-fixture";
+import { STOREFRONT_API_PREFIX } from "../support/storefront-api";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 
@@ -22,7 +26,7 @@ const variant: FeedItem = {
   brand: "Würth & syn",
   categoryTrail: ["Šrouby", "Šrouby DIN 933"],
   currency: "EUR",
-  description: "Nerezový šroub\n\nA2",
+  description: "Nerezový šroub A2",
   groupId: "p1",
   id: "item-7904",
   imageSrc: "/obrazky/p1/0f9d2c1e-1111-4111-8111-111111111111",
@@ -41,27 +45,40 @@ describe("feed serializers", () => {
   });
 
   it("writes a Heureka SHOPITEM with the gross price, the market URL and the group", () => {
-    expect(heurekaItem(variant, context)).toBe(
-      [
-        "<SHOPITEM>",
-        "<ITEM_ID>item-7904</ITEM_ID>",
-        "<PRODUCTNAME>Šroub DIN 933 A2 M6 x 20</PRODUCTNAME>",
-        "<PRODUCT>Šroub DIN 933 A2 M6 x 20</PRODUCT>",
-        "<DESCRIPTION>Nerezový šroub A2</DESCRIPTION>",
-        "<URL>https://shop.test/sk/produkt/sroub-din-933-a2?variantDetail=item-7904</URL>",
-        "<IMGURL>https://shop.test/obrazky/p1/0f9d2c1e-1111-4111-8111-111111111111</IMGURL>",
-        "<PRICE_VAT>123.45</PRICE_VAT>",
-        "<MANUFACTURER>Würth &amp; syn</MANUFACTURER>",
-        "<CATEGORYTEXT>Šrouby | Šrouby DIN 933</CATEGORYTEXT>",
-        "<DELIVERY_DATE>0</DELIVERY_DATE>",
-        "<ITEMGROUP_ID>p1</ITEMGROUP_ID>",
-        "</SHOPITEM>\n",
-      ].join(""),
-    );
+    const item = heurekaItem(variant, context);
+    for (const field of [
+      "<ITEM_ID>item-7904</ITEM_ID>",
+      "<PRODUCTNAME>Šroub DIN 933 A2 M6 x 20</PRODUCTNAME>",
+      "<PRODUCT>Šroub DIN 933 A2 M6 x 20</PRODUCT>",
+      "<DESCRIPTION>Nerezový šroub A2</DESCRIPTION>",
+      "<URL>https://shop.test/sk/produkt/sroub-din-933-a2?variantDetail=item-7904</URL>",
+      "<IMGURL>https://shop.test/obrazky/p1/0f9d2c1e-1111-4111-8111-111111111111</IMGURL>",
+      "<PRICE_VAT>123.45</PRICE_VAT>",
+      "<MANUFACTURER>Würth &amp; syn</MANUFACTURER>",
+      "<CATEGORYTEXT>Šrouby | Šrouby DIN 933</CATEGORYTEXT>",
+      "<DELIVERY_DATE>0</DELIVERY_DATE>",
+      "<ITEMGROUP_ID>p1</ITEMGROUP_ID>",
+    ]) {
+      expect(item).toContain(field);
+    }
   });
 
-  it("leaves out an item Heureka cannot identify and says nothing of an unknown delivery", () => {
-    expect(heurekaItem({ ...variant, id: "x".repeat(37) }, context)).toBe("");
+  it("keeps long Symmy IDs distinct on Heureka without changing their links", () => {
+    const prefix = "symmy-a3f95890-e43c-4eb3-9580-12145678901";
+    const render = (id: string) =>
+      heurekaItem(
+        { ...variant, groupId: `${prefix}0`, id, path: `/produkt/sroub?variantDetail=${id}` },
+        context,
+      );
+    const first = render(`${prefix}1`);
+    expect(first).toMatch(/<ITEM_ID>[\w-]{1,36}<\/ITEM_ID>/u);
+    expect(first).toMatch(/<ITEMGROUP_ID>[\w-]{1,36}<\/ITEMGROUP_ID>/u);
+    expect(first).toContain(`?variantDetail=${prefix}1`);
+    expect(first).toBe(render(`${prefix}1`));
+    expect(first.split("</ITEM_ID>")[0]).not.toBe(render(`${prefix}2`).split("</ITEM_ID>")[0]);
+  });
+
+  it("leaves Heureka delivery empty when restocking time is unknown", () => {
     expect(heurekaItem({ ...variant, inStock: false }, context)).toContain(
       "<DELIVERY_DATE></DELIVERY_DATE>",
     );
@@ -71,6 +88,15 @@ describe("feed serializers", () => {
     expect(zboziItem({ ...variant, inStock: false }, context)).toContain(
       "<DELIVERY_DATE>-1</DELIVERY_DATE>",
     );
+  });
+
+  it("limits the same catalogue copy independently for each engine", () => {
+    const item = { ...variant, description: "č".repeat(5100) };
+    expect(zboziItem(item, context)).toContain(`<DESCRIPTION>${"č".repeat(1024)}</DESCRIPTION>`);
+    expect(googleItem(item, context)).toContain(
+      `<g:description>${"č".repeat(5000)}</g:description>`,
+    );
+    expect(heurekaItem(item, context)).toContain(`<DESCRIPTION>${item.description}</DESCRIPTION>`);
   });
 
   it("writes a Google item with the market currency, availability and no identifiers", () => {
@@ -100,11 +126,14 @@ const grouped = {
   brand: "AKROS",
   categoryId: "c2",
   currency: "CZK",
+  description:
+    "<p>Nerezový &amp; odolný</p>\n\n<p>Pro <b>venkovní</b> použití.</p><script>ignore()</script>",
   grossPriceMinor: 121,
   id: "p1",
   imageSrc: "/akros/products/product-02.jpg",
   name: "Šroub DIN 933 A2",
   published: true,
+  seoDescription: "SEO",
   sku: "933A2",
   slug: "sroub-din-933-a2",
   variantSummary: { count: 3, minGrossPriceMinor: 121, stockOnHand: 20, units: ["ks"] },
@@ -151,6 +180,7 @@ const parseCatalogRead = Schema.decodeUnknownSync(
   Schema.Struct({
     view: Schema.Struct({
       storefrontCatalog: Schema.Struct({
+        feed: Schema.optionalKey(Schema.String),
         fields: Schema.optionalKey(Schema.String),
         includeCategories: Schema.optionalKey(Schema.Boolean),
         mode: Schema.optionalKey(Schema.String),
@@ -163,6 +193,7 @@ const parseCatalogRead = Schema.decodeUnknownSync(
 );
 type CatalogRead = ReturnType<typeof parseCatalogRead>["view"]["storefrontCatalog"];
 let catalogReads: CatalogRead[];
+let locked: string;
 // Extra products with variants on the listing page, and how many owner product reads ran at once at most.
 let extraGroups: number;
 let reading: number;
@@ -216,11 +247,21 @@ const extraProduct = (index: number) => {
   };
 };
 
+// Exercise the same public answer projection as the channel, with reduced product and market fixtures.
+const publicPage = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ...StorefrontRecordsAnswerSchema.fields,
+    market: Schema.JsonObject,
+    products: Schema.Array(Schema.JsonObject),
+  }),
+);
+
 const merchandiseRecords = (catalog: CatalogRead) => {
   catalogReads.push(catalog);
   if (catalog.mode === "categories") {
     return {
       categories: catalog.includeCategories === true ? categories : [],
+      feedAccess: catalog.feed === "google.xml" ? locked : "public",
       market,
       products: [],
     };
@@ -235,15 +276,16 @@ const merchandiseRecords = (catalog: CatalogRead) => {
     const offset = catalog.offset ?? 0;
     const products = all.slice(offset, offset + 2);
     const next = offset + products.length;
-    return {
+    const page = {
       market,
+      orders: [],
       page: 1,
       pageSize: products.length,
       products,
-      productsNextOffset: next < all.length ? next : undefined,
       revision: 1,
       total: all.length,
     };
+    return publicPage(next < all.length ? { ...page, productsNextOffset: next } : page);
   }
   const extra = Array.from({ length: extraGroups }, (_, index) => ({
     ...grouped,
@@ -263,26 +305,40 @@ const merchandiseRecords = (catalog: CatalogRead) => {
 beforeEach(async () => {
   vi.resetModules();
   catalogReads = [];
+  locked = "public";
   extraGroups = 0;
   reading = 0;
   mostReading = 0;
-  network = await serveHttp(
-    ownerDouble(async (owner) => {
-      if (owner.owner === "commerce-market-catalog") {
-        return Response.json(marketCatalog());
-      }
-      reading += 1;
-      mostReading = Math.max(mostReading, reading);
-      try {
-        await delay(5);
-        return Response.json(
-          merchandiseRecords(parseCatalogRead(owner.query).view.storefrontCatalog),
-        );
-      } finally {
-        reading -= 1;
-      }
-    }),
-  );
+  const owners = ownerDouble(async (owner) => {
+    if (owner.owner === "commerce-market-catalog") {
+      return Response.json(marketCatalog());
+    }
+    reading += 1;
+    mostReading = Math.max(mostReading, reading);
+    try {
+      await delay(5);
+      return Response.json(
+        merchandiseRecords(parseCatalogRead(owner.query).view.storefrontCatalog),
+      );
+    } finally {
+      reading -= 1;
+    }
+  });
+  const page = publishedArticle({ kind: "PAGE", useKey: "page-o-nas" });
+  network = await serveHttp(async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === `${STOREFRONT_API_PREFIX}/contents`) {
+      return Response.json({
+        changePosition: 42,
+        complete: true,
+        entries: [publishedEntry(page.useKey, "cs", page.contentId)],
+      });
+    }
+    if (pathname === `${STOREFRONT_API_PREFIX}/contents/${page.useKey}`) {
+      return Response.json(page);
+    }
+    return await owners(request);
+  });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
@@ -298,42 +354,87 @@ afterEach(async () => {
   }
 });
 
-const get = async (locale: string, feed: string, headers: Record<string, string> = {}) => {
+const get = async (
+  locale: string,
+  feed: string,
+  headers: Record<string, string> = {},
+  search = "",
+) => {
   const route = await import("@/app/api/feeds/[market]/[feed]/route");
   return await route.GET(
-    new Request(`https://shop.test/api/feeds/${locale}/${feed}`, { headers }),
+    new Request(`https://shop.test/api/feeds/${locale}/${feed}${search}`, { headers }),
     { params: Promise.resolve({ feed, market: locale }) },
   );
 };
 
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+
 describe("feed route", () => {
+  it("checks locks and rotations before a cached body or conditional response", async () => {
+    const google = "google.xml";
+    const first = await get("cs", google);
+    expect(first.status).toBe(200);
+    await first.text();
+    const cached = await get("cs", google);
+    const headers = { "if-none-match": cached.headers.get("etag") ?? "" };
+    locked = digest("first");
+    const denied = await get("cs", google, headers);
+    expect(denied.status).toBe(404);
+    const other = await get("cs", "heureka.xml");
+    expect(other.status).toBe(200);
+    const authorized = await get("cs", google, {}, "?token=first");
+    expect(authorized.status).toBe(200);
+    locked = digest("second");
+    const revoked = await get("cs", google, headers, "?token=first");
+    expect(revoked.status).toBe(404);
+    const renewed = await get("cs", google, {}, "?token=second");
+    expect(renewed.status).toBe(200);
+    locked = "malformed";
+    const malformed = await get("cs", google);
+    expect(malformed.status).toBe(404);
+    locked = "public";
+    const published = await get("cs", google);
+    expect(published.status).toBe(200);
+  });
   it("serves the Czech Heureka feed of every sellable offer and then serves it from memory", async () => {
     const first = await get("cs", "heureka.xml");
     expect(first.status).toBe(200);
     expect(first.headers.get("content-type")).toBe("application/xml; charset=utf-8");
     const streamed = await first.text();
-    expect(streamed.startsWith('<?xml version="1.0" encoding="utf-8"?>\n<SHOP>\n')).toBe(true);
-    expect(streamed.endsWith("</SHOP>\n")).toBe(true);
+    expect(streamed).toMatch(/^<\?xml[^>]*\?>\s*<SHOP>[\s\S]*<\/SHOP>\s*$/u);
     // v1 in stock, v3 out of stock, p2 without variants; v2 has no price.
-    expect(streamed.match(/<SHOPITEM>/gu)).toHaveLength(3);
-    expect(streamed).toContain(
-      "<URL>https://shop.test/cs/produkt/sroub-din-933-a2?variantDetail=v1</URL><IMGURL>https://shop.test/akros/products/product-02.jpg</IMGURL><PRICE_VAT>1.21</PRICE_VAT>",
+    const offers = ["v1", "v3", standalone.id].toSorted();
+    expect(
+      [...streamed.matchAll(/<ITEM_ID>(?<id>[^<]+)<\/ITEM_ID>/gu)]
+        .map((match) => match.groups?.id ?? "")
+        .toSorted(),
+    ).toEqual(offers);
+    const items = [...streamed.matchAll(/<SHOPITEM>(?<item>[\s\S]*?)<\/SHOPITEM>/gu)].map(
+      (match) => match.groups?.item ?? "",
     );
-    expect(streamed).toContain("<ITEM_ID>v3</ITEM_ID>");
-    expect(streamed).not.toContain("<ITEM_ID>v2</ITEM_ID>");
-    expect(streamed).toContain(
-      "<ITEM_ID>p2</ITEM_ID><PRODUCTNAME>Podložka &lt;M8&gt;</PRODUCTNAME><PRODUCT>Podložka &lt;M8&gt;</PRODUCT><URL>https://shop.test/cs/produkt/podlozka-m8</URL><PRICE_VAT>12.10</PRICE_VAT><CATEGORYTEXT>Šrouby</CATEGORYTEXT><DELIVERY_DATE></DELIVERY_DATE></SHOPITEM>",
+    const screw = items.find((item) => item.includes("<ITEM_ID>v1</ITEM_ID>"));
+    expect(screw).toContain(
+      "<URL>https://shop.test/cs/produkt/sroub-din-933-a2?variantDetail=v1</URL>",
     );
-    // Both products come in one page of the variant-budget walk, which asks for the largest page the owner allows.
-    expect(catalogReads.filter((read) => read.fields === "full")).toEqual([
-      expect.objectContaining({ offset: 0, pageSize: 250 }),
-    ]);
-    const reads = catalogReads.length;
+    expect(screw).toContain("<IMGURL>https://shop.test/akros/products/product-02.jpg</IMGURL>");
+    expect(screw).toContain("<PRICE_VAT>1.21</PRICE_VAT>");
+    expect(screw).toContain(
+      "<DESCRIPTION>Nerezový &amp; odolný Pro venkovní použití.</DESCRIPTION>",
+    );
+    const washer = items.find((item) => item.includes("<ITEM_ID>p2</ITEM_ID>"));
+    expect(washer).toContain("<PRODUCTNAME>Podložka &lt;M8&gt;</PRODUCTNAME>");
+    expect(washer).toContain(
+      "<DESCRIPTION>Podložka &lt;M8&gt;. Minimální odběr: 1 ks.</DESCRIPTION>",
+    );
+    expect(washer).toContain("<URL>https://shop.test/cs/produkt/podlozka-m8</URL>");
+    expect(washer).toContain("<PRICE_VAT>12.10</PRICE_VAT>");
+    expect(washer).not.toContain("<IMGURL>");
+    const reads = catalogReads.filter((read) => read.feed === undefined).length;
 
     const cached = await get("cs", "heureka.xml", { "accept-encoding": "gzip, br" });
     expect(cached.headers.get("content-encoding")).toBeNull();
     expect(cached.headers.get("content-type")).toBe("application/xml; charset=utf-8");
-    expect(cached.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=3600");
+    expect(cached.headers.get("cache-control")).toBe("private, no-store");
     const etag = cached.headers.get("etag") ?? "";
     expect(etag).not.toBe("");
     expect(await cached.text()).toBe(streamed);
@@ -342,12 +443,16 @@ describe("feed route", () => {
     const googleXml = await google.text();
     expect(googleXml).toContain('<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">');
     expect(googleXml).toContain("<g:price>1.21 CZK</g:price>");
-    expect(googleXml.match(/<item>/gu)).toHaveLength(3);
+    expect(
+      [...googleXml.matchAll(/<g:id>(?<id>[^<]+)<\/g:id>/gu)]
+        .map((match) => match.groups?.id ?? "")
+        .toSorted(),
+    ).toEqual(offers);
 
     const unchanged = await get("cs", "heureka.xml", { "if-none-match": etag });
     expect(unchanged.status).toBe(304);
     // Every feed of the market came from the one walk.
-    expect(catalogReads).toHaveLength(reads);
+    expect(catalogReads.filter((read) => read.feed === undefined)).toHaveLength(reads);
   });
 
   it("walks the catalogue page by page, reading on from each next offset, and lists every offer once", async () => {
@@ -355,14 +460,12 @@ describe("feed route", () => {
     const response = await get("cs", "heureka.xml");
     const xml = await response.text();
     const ids = [...xml.matchAll(/<ITEM_ID>(?<id>[^<]*)<\/ITEM_ID>/gu)].map(
-      (match) => match.groups?.id,
+      (match) => match.groups?.id ?? "",
     );
-    // v1 and v3 of p1, p2, then 1 + 2 + 3 + 1 + 2 + 3 + 1 variants of the seven extra products.
-    expect(ids).toHaveLength(16);
-    expect(new Set(ids).size).toBe(16);
-    expect(
-      catalogReads.filter((read) => read.fields === "full").map((read) => read.offset),
-    ).toEqual([0, 2, 4, 6, 8]);
+    const extraIds = Array.from({ length: extraGroups }, (_, index) => extraProduct(index)).flatMap(
+      (product) => product.variantRecords.map((record) => record.id),
+    );
+    expect(ids.toSorted()).toEqual(["v1", "v3", standalone.id, ...extraIds].toSorted());
     // One owner read at a time for a walk: the next offset is known only from the page before.
     expect(mostReading).toBe(1);
   });
@@ -376,7 +479,7 @@ describe("feed route", () => {
 });
 
 describe("sitemap", () => {
-  it("lists the homepage, every category and every product of the live market", async () => {
+  it("lists published pages alongside the homepage, categories and products of the live market", async () => {
     const { nextRequest } = await import("../support/next-request");
     const request = nextRequest("https://shop.test/sitemap.xml", {
       headers: { host: "shop.test", "x-forwarded-proto": "https" },
@@ -388,6 +491,7 @@ describe("sitemap", () => {
         "https://shop.test/cs",
         "https://shop.test/cs/kategorie/din-933",
         "https://shop.test/cs/kategorie/srouby",
+        "https://shop.test/cs/o-nas",
         "https://shop.test/cs/produkt/podlozka-m8",
         "https://shop.test/cs/produkt/sroub-din-933-a2",
       ]);

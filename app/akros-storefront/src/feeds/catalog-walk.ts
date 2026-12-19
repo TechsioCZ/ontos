@@ -1,12 +1,15 @@
 import "server-only";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
+import { dictionaryFor } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
+import { getProductDescriptionParagraphs } from "@/lib/product-description";
 import { projectCategories, projectProducts } from "@/ontos/catalog-projection";
 import { readCatalog } from "@/ontos/catalog-server";
 import type { CatalogCategory, CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 import { isImagePlaceholder } from "@/ontos/media-path";
 import { storefrontRuntime } from "@/ontos/runtime";
+import { plainText } from "./feed-format";
 
 /** The market a feed is built for (resolved through market.ts from the path segment). */
 export interface FeedMarket {
@@ -141,13 +144,27 @@ type SharedFields = Pick<
   "brand" | "categoryTrail" | "currency" | "description" | "productName"
 >;
 
+/** Where the catalogue has no prose, describe the actual unit of sale shown on the detail page. */
+const saleDescription = (locale: string) => {
+  const { minimumOrder } = dictionaryFor(locale).product;
+  const quantity = new Intl.NumberFormat(locale);
+  return (name: string, offer: CatalogProduct | CatalogProductVariant) =>
+    `${name}. ${minimumOrder}: ${quantity.format(offer.minimumQuantity)} ${offer.unit}.`;
+};
+
+type DescribeSale = ReturnType<typeof saleDescription>;
+
 const variantItem = (
   product: CatalogProduct,
   variant: CatalogProductVariant,
   shared: SharedFields,
+  describe: DescribeSale,
 ): FeedItem => ({
   ...shared,
-  description: filled(variant.description) ?? shared.description,
+  description:
+    plainText(variant.description) ??
+    shared.description ??
+    describe(filled(variant.label) ?? product.name, variant),
   groupId: product.id,
   id: variant.id,
   imageSrc: realImage(variant.imageSrc) ?? realImage(product.imageSrc),
@@ -163,15 +180,22 @@ const variantItem = (
 });
 
 /** The feed items of one projected product: its sellable variants, or the product itself without variants. */
-export const feedItemsOf = (
+const feedItemsOf = (
   product: CatalogProduct,
   trailOf: (categoryId: string) => string[],
+  describe: DescribeSale,
 ): FeedItem[] => {
+  const { descriptionParagraphs } = product.detail;
+  const paragraphs =
+    descriptionParagraphs.length > 0 ? descriptionParagraphs : [product.description];
+  const description =
+    plainText(getProductDescriptionParagraphs(paragraphs).join(" ")) ??
+    plainText(product.seoDescription);
   const shared: SharedFields = {
     brand: filled(product.brand),
     categoryTrail: trailOf(product.categoryId),
     currency: product.currency,
-    description: filled(product.seoDescription) ?? filled(product.description),
+    description,
     productName: product.name,
   };
   if (product.variantSummary.count === 0) {
@@ -179,6 +203,7 @@ export const feedItemsOf = (
       ? [
           {
             ...shared,
+            description: description ?? describe(product.name, product),
             id: product.id,
             imageSrc: realImage(product.imageSrc),
             inStock: product.stockCount > 0,
@@ -192,7 +217,7 @@ export const feedItemsOf = (
       : [];
   }
   return product.detail.variants.flatMap((variant) =>
-    sellable(variant) ? [variantItem(product, variant, shared)] : [],
+    sellable(variant) ? [variantItem(product, variant, shared, describe)] : [],
   );
 };
 
@@ -266,6 +291,7 @@ export const walkCatalog = async (
   // Offset pages read while staff edit can repeat a product: every offer is listed once.
   const seen = new Set<string>();
   const totals: WalkTotals = { items: 0, products: 0, variants: 0 };
+  const describe = saleDescription(locale);
   const trailOf = trailsOf(await readCategories(market));
   let offset: number | undefined = 0;
   while (offset !== undefined) {
@@ -282,12 +308,20 @@ export const walkCatalog = async (
       );
     const read = projectProducts(page, locale);
     const next = read.nextOffset;
-    if (next !== undefined && next <= from) {
-      throw new Error("A feed walk page did not advance");
+    // A lost cursor must fail the build, not publish and cache a partial catalogue for an hour.
+    if (
+      next === undefined &&
+      Array.isArray(page.products) &&
+      from + page.products.length < read.total
+    ) {
+      throw new Error("A feed walk ended before the catalogue total");
+    }
+    if (next !== undefined && (next <= from || next >= read.total)) {
+      throw new Error("Invalid feed walk offset");
     }
     const fresh: FeedItem[] = [];
     for (const product of read.products) {
-      for (const item of feedItemsOf(product, trailOf)) {
+      for (const item of feedItemsOf(product, trailOf, describe)) {
         if (!seen.has(item.id)) {
           seen.add(item.id);
           fresh.push(item);

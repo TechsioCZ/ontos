@@ -17,6 +17,7 @@ import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../shared/doma
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
 import {
+  CatalogVariantIdReferenceSchema,
   MediaAssetIdSchema,
   OrderErpImportedSchema,
   OrderErpRejectedSchema,
@@ -119,6 +120,45 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
   ...overrides,
 });
 
+it.effect('the owner applies the dealer rate after the group net only for eligible ERP variants', () =>
+  Effect.gen(function* dealerPrice() {
+    const state = yield* seeded;
+    const command = guestOrder({
+      customerAccountId: 'customer-1',
+      lines: [
+        {
+          customerGroupPrice: { catalogVariantId: 'catalog-1', netMinor: 285, priceGroupId: 'group-1' },
+          dealerDiscountBps: 1000,
+          expectedUnitPriceMinor: 257,
+          productId: 'p1',
+          quantity: 5,
+          variantId: 'u1-v1',
+        },
+      ],
+    });
+    for (const discountsExcluded of [false, true]) {
+      const products = state.products.map((product) => ({
+        ...product,
+        variants: (product.variants ?? []).map((variant) => ({
+          ...variant,
+          catalogVariantId: Schema.decodeSync(CatalogVariantIdReferenceSchema)('catalog-1'),
+          discountsExcluded,
+        })),
+      }));
+      const result = yield* apply({ ...state, products }, command, 'inv-dealer');
+      if (discountsExcluded) {
+        expect(result.storefrontOrder?.issues[0]?.currentUnitPriceMinor).toBe(285);
+      } else {
+        expect(result.state.orders[0]?.lines[0]).toMatchObject({
+          dealerDiscount: { baseNetMinor: 285, bps: 1000 },
+          unitPriceMinor: 257,
+        });
+        expect(result.storefrontOrder?.lines[0]?.lineTotalMinor).toBe(1437);
+      }
+    }
+  }),
+);
+
 it.effect('variants get identities, gross prices and their own availability', () =>
   Effect.gen(function* variantRecords() {
     const state = yield* seeded;
@@ -214,6 +254,41 @@ it.effect("a customer's order is answered only to that customer", () =>
       'inv-own',
     );
     expect(own.storefrontOrder?.outcome).toBe('REPLAYED');
+  }),
+);
+
+it.effect('VIES rejects only a negative answer, preserves VAT and never overrides an order replay', () =>
+  Effect.gen(function* verifyBilling() {
+    const state = yield* seeded;
+    const command = decodeCommand(guestOrder({ billingCompany: { dic: 'CZ01234567' } }));
+    const place = (current: MerchandiseState, status: 'VALID' | 'INVALID' | 'UNAVAILABLE') =>
+      evolveMerchandiseState(current, command, {
+        actor,
+        demoCardGateway: true,
+        now: t0,
+        resourceId: 'inv-company',
+        tax: TEST_TAX,
+        vies: { checkedAt: t0, status },
+      });
+    const rejected = yield* place(state, 'INVALID');
+    expect(rejected.state).toBe(state);
+    expect(rejected.storefrontOrder).toMatchObject({
+      issues: [{ code: 'NOT_FOUND', field: 'billingCompany.dic' }],
+      outcome: 'REJECTED',
+    });
+    const verified = yield* place(state, 'VALID');
+    const pending = yield* place(state, 'UNAVAILABLE');
+    expect(verified.storefrontOrder?.totalVatMinor).toBeGreaterThan(0);
+    expect(pending.storefrontOrder?.totalVatMinor).toBe(verified.storefrontOrder?.totalVatMinor);
+    const row = yield* orderRowOf(
+      { legalEntityId: 'company', tenantId: actor.tenantId },
+      EffectArray.getUnsafe(pending.state.orders, 0),
+    );
+    expect((yield* decodeOrderDocument(row.document)).vies).toEqual({
+      checkedAt: t0,
+      status: 'UNAVAILABLE',
+    });
+    expect((yield* place(pending.state, 'INVALID')).storefrontOrder?.outcome).toBe('REPLAYED');
   }),
 );
 

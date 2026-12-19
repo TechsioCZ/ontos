@@ -26,7 +26,7 @@ import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { storefrontAction } from "./gateway";
 import { ownerIssueText } from "./owner-issues";
 import type { OwnerIssue } from "./owner-issues";
-import { groupPriceClaimOf } from "./customer-prices";
+import { dealerDiscountOf, groupPriceClaimOf } from "./customer-prices";
 import type { ProductPage } from "./catalog-projection";
 import type { CatalogProduct, CatalogProductVariant, CatalogPriceTier } from "./catalog-types";
 import { storefrontRuntime } from "./runtime";
@@ -222,6 +222,7 @@ class QuoteVerdictError extends Schema.TaggedError<QuoteVerdictError>()("QuoteVe
 interface OwnerQuoteLine {
   customerGroupPrice?: NonNullable<ReturnType<typeof groupPriceClaimOf>>;
   cut?: CartLine["cut"];
+  dealerDiscountBps?: number;
   expectedUnitPriceMinor: number;
   productId: string;
   quantity: number;
@@ -261,6 +262,10 @@ const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
   };
   if (line.variantId !== undefined && line.variantId !== "") {
     result.variantId = line.variantId;
+  }
+  const bps = dealerDiscountOf(snapshot, line);
+  if (bps !== undefined) {
+    result.dealerDiscountBps = bps;
   }
   if (customerGroupPrice !== undefined) {
     result.customerGroupPrice = customerGroupPrice;
@@ -429,6 +434,7 @@ const verifiedCartLine = (
 ): CartLine => {
   const item = variant ?? product;
   const {
+    dealerDiscount: _clientDiscount,
     quantityPriceFrom: _clientBreak,
     unitWeightKg: _clientWeight,
     yourPrice: _clientYours,
@@ -453,6 +459,10 @@ const verifiedCartLine = (
   }
   if (item.customerPrice !== undefined) {
     result.yourPrice = true;
+    const bps = item.customerPrice.dealerDiscountBps;
+    if (bps !== undefined && tier?.beforeDiscountMinor !== undefined) {
+      result.dealerDiscount = { baseNetMinor: tier.beforeDiscountMinor, bps };
+    }
   }
   const breakFrom = quantityBreakOf(tier, tiers);
   if (breakFrom !== undefined) {

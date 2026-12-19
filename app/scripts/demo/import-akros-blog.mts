@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 /** From app: node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --dry-run
+ * For system pages add --pages and use akros-pages.json as posts.json. Save each URL as html/<slug>.html,
+ * except FAQ: use fixtures/akros-faq.html (the former Czech shop FAQ; the source site has none).
+ * Then run with --download-covers before publishing.
  * Remove --dry-run to publish on DEV with ONTOS_STAFF_PASSWORD. Inventory is posts.json + html/<slug>.html.
  * Other environments must explicitly supply all three of origin, tenant and company.
  */
@@ -15,11 +18,7 @@ import { MediaAssetRefSchema } from '../../packages/core-runtime/src/resources/m
 import { Command, Flag } from 'effect/cli';
 import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
-import {
-  IssueApiKeyPayloadSchema,
-  SignInPayloadSchema,
-  SwitchTenantPayloadSchema,
-} from '../../apps/shell-super-app/shared/browser-api.ts';
+import { SignInPayloadSchema, SwitchTenantPayloadSchema } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import {
   ContentManagementDetailRequestSchema,
@@ -40,7 +39,10 @@ import {
   ContentRevisionPreviewResponseSchema,
 } from '../../packages/content-contracts/src/apis/content-revision-preview.ts';
 import type { ContentLinkTarget } from '../../packages/content-contracts/src/document/inline.ts';
-import { issueApiKeyGatewayContext } from '../../packages/shared-contracts/src/gateway-context-api-key.ts';
+import {
+  GatewayContextRequestSchema,
+  GatewayContextResponseSchema,
+} from '../../packages/shared-contracts/src/gateway-context.ts';
 import {
   ChangeSelectionPayloadSchema,
   ChangeSelectionResultSchema,
@@ -62,7 +64,6 @@ import { blogCatalog } from './akros-blog-catalog.mts';
 import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 
 const TENANT_SCOPE = { kind: 'TENANT' } as const;
-const KEY_NAME = 'akros-blog-import';
 
 const transportFailure = (e: DemoSeedError) => e.reason.endsWith('HttpClientError');
 const fail = (reason: string) => new DemoSeedError({ reason });
@@ -70,18 +71,6 @@ const fail = (reason: string) => new DemoSeedError({ reason });
 const tagOf = (problem: { readonly _tag: string }) => problem._tag;
 const failedAt = (where: string) => (problem: { readonly _tag: string }) =>
   Schema.is(DemoSeedError)(problem) ? problem : fail(`${where}: ${tagOf(problem)}`);
-
-const AuthBindingIdSchema = Schema.String.pipe(Schema.brand('AuthBindingId'));
-const IssuedKeySchema = Schema.Struct({
-  authBindingId: AuthBindingIdSchema,
-  secret: Schema.RedactedFromValue(Schema.String),
-});
-const RevokeKeySchema = Schema.Struct({
-  authBindingId: AuthBindingIdSchema,
-  expectedStatus: Schema.Literal('active'),
-  newStatus: Schema.Literal('revoked'),
-  reason: Schema.String,
-});
 
 /** One Content route: an Action (`write`, with an Idempotency-Key) or a read. */
 type ContentCall = <P extends Schema.Top, R extends Schema.Top>(
@@ -110,7 +99,7 @@ const sendWith =
       return response;
     });
 
-/** Signs in, enters the tenant context and opens a Content caller under the person's own short-lived API key. */
+/** Signs in, enters the tenant context and opens a Content caller under the staff session's tenant scope. */
 const openContent = (origin: string, tenantId: string, email: string, password: Redacted.Redacted) =>
   Effect.gen(function* openContentCaller() {
     const shellApi = `${origin}/shell-super-app-api`;
@@ -127,32 +116,26 @@ const openContent = (origin: string, tenantId: string, email: string, password: 
     yield* Effect.addFinalizer(() => post('/auth/sign-out', Schema.Struct({}), {}).pipe(Effect.ignore));
     yield* post('/auth/tenant/switch', SwitchTenantPayloadSchema, { tenantId: TenantIdSchema.make(tenantId) });
     // Content is a Tenant-level module: no company is selected.
-    const issued = yield* post(
-      '/auth/identity/api-keys/self',
-      IssueApiKeyPayloadSchema,
-      { name: KEY_NAME },
-      randomUUID(),
-    ).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(IssuedKeySchema)), Effect.mapError(failedAt('api key')));
-    yield* Effect.addFinalizer(() =>
-      post(
-        '/auth/identity/api-keys/self/status',
-        RevokeKeySchema,
-        {
-          authBindingId: issued.authBindingId,
-          expectedStatus: 'active',
-          newStatus: 'revoked',
-          reason: 'AKROS blog import finished',
-        },
-        randomUUID(),
-      ).pipe(Effect.ignore),
+    const { compositionRevision } = yield* send(HttpClientRequest.get(`${shellApi}/shell/composition`)).pipe(
+      Effect.flatMap(
+        HttpClientResponse.schemaBodyJson(
+          Schema.Struct({
+            compositionRevision: GatewayContextRequestSchema.fields.compositionRevision,
+            state: Schema.Literal('available'),
+          }),
+        ),
+      ),
+      Effect.mapError(failedAt('composition')),
     );
-
     const call: ContentCall = (route, input, payload, output, key) =>
       Effect.gen(function* callContent() {
-        const assertion = yield* issueApiKeyGatewayContext(
-          { audience: 'content' },
-          { apiKey: issued.secret, baseUrl: shellApi, requestCorrelation: randomUUID() },
-        ).pipe(Effect.retry({ schedule: Schedule.spaced(1000), times: 2 }));
+        const assertion = yield* post('/auth/gateway-context', GatewayContextRequestSchema, {
+          audience: 'content',
+          compositionRevision,
+        }).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(GatewayContextResponseSchema)),
+          Effect.mapError(failedAt('content context')),
+        );
         const asserted = {
           authorization: `Bearer ${assertion.token}`,
           'x-ontos-composition-revision': assertion.compositionRevision,
@@ -184,11 +167,11 @@ const PUBLISH_REVISION = actionRoute('publish-revision');
 const SAVE_REVISION = actionRoute('save-revision');
 
 /** Every Tenant-scope determination of one article's use, whatever it names; one per language at most. */
-const determinationsOf = (call: ContentCall, slug: string) =>
+const determinationsOf = (call: ContentCall, slug: string, pages: boolean) =>
   call(
     '/reads/content-selection-list',
     ContentSelectionListRequestSchema,
-    { subjectKey: '', target: TENANT_SCOPE, useKey: articleUseKey(slug) },
+    { subjectKey: '', target: TENANT_SCOPE, useKey: articleUseKey(slug, pages) },
     ContentSelectionListResponseSchema,
   ).pipe(Effect.map(({ selections }) => selections));
 
@@ -213,7 +196,7 @@ const existingArticles = (call: ContentCall) =>
         ContentManagementListResponseSchema,
       );
       for (const content of page.contents) {
-        if (content.kind === 'ARTICLE' && content.subject === undefined) {
+        if (content.subject === undefined) {
           byName.set(content.internalName, content.contentId);
         }
       }
@@ -236,11 +219,24 @@ const command = Command.make(
     email: Flag.String('email').pipe(Flag.withDefault('eshop@akros.demo')),
     inventory: Flag.String('inventory'),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
+    pages: Flag.Boolean('pages').pipe(Flag.withDefault(false)),
     tenant: Flag.String('tenant').pipe(Flag.withDefault('a9de836a-96c4-446b-9473-310186b906bb')),
   },
   (options) =>
     Effect.scoped(
       Effect.gen(function* run() {
+        const { pages } = options;
+        const kindOf = (slug: string) => {
+          if (!pages) {
+            return 'ARTICLE' as const;
+          }
+          if (['obchodni-podminky', 'formular-pro-odstoupeni', 'gdpr'].includes(slug)) {
+            return 'LEGAL_PAGE' as const;
+          }
+          return ['kontakty', 'doprava-a-platba', 'reklamace', 'moznosti-vyroby'].includes(slug)
+            ? ('SERVICE_PAGE' as const)
+            : ('PAGE' as const);
+        };
         const fs = yield* FileSystem.FileSystem;
         const entries = yield* Schema.decodeUnknownEffect(inventorySchema)(
           yield* fs.readFileString(`${options.inventory}/posts.json`),
@@ -260,7 +256,7 @@ const command = Command.make(
             resourceType: 'commerce.content.content',
             tenantId,
           } as const;
-          targets.set(slug, { contentRef, type: 'content', useKey: articleUseKey(slug) });
+          targets.set(slug, { contentRef, type: 'content', useKey: articleUseKey(slug, pages) });
           posts.push({ html, slug });
         }
         const placeholder = {
@@ -272,13 +268,19 @@ const command = Command.make(
 
         const covers: string[] = [];
         for (const post of posts) {
-          const { document, warnings } = yield* convertArticle(post.html, post.slug, targets, (url) => {
-            covers.push(url);
-            return placeholder;
-          });
+          const { document, warnings } = yield* convertArticle(
+            post.html,
+            post.slug,
+            targets,
+            (url) => {
+              covers.push(url);
+              return placeholder;
+            },
+            pages,
+          );
           if (options.dryRun) {
             yield* Console.log(
-              `${post.slug}: ${document.blocks.length} blocks, 1 cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
+              `${post.slug}: ${document.blocks.length} blocks, ${document.coverImage ? 1 : 0} cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
             );
           }
         }
@@ -291,20 +293,41 @@ const command = Command.make(
         const receipts = `${options.inventory}/uploads`;
         yield* fs.makeDirectory(receipts, { recursive: true });
         const password = yield* Config.Redacted('ONTOS_STAFF_PASSWORD');
-        const client = yield* connectSeedClient(
-          { legalEntityId: options.company, shellUrl: options.origin, tenantId },
-          options.email,
-          password,
-        );
-        const catalog = yield* blogCatalog(client, tenantId, options.company).pipe(
-          Effect.ensuring(client.signOut.pipe(Effect.ignore)),
-        );
-        for (const [slug, target] of catalog) {
-          if (!targets.has(slug)) {
-            targets.set(slug, target);
+        if (!pages) {
+          const client = yield* connectSeedClient(
+            { legalEntityId: options.company, shellUrl: options.origin, tenantId },
+            options.email,
+            password,
+          );
+          const catalog = yield* blogCatalog(client, tenantId, options.company).pipe(
+            Effect.ensuring(client.signOut.pipe(Effect.ignore)),
+          );
+          for (const [slug, target] of catalog) {
+            if (!targets.has(slug)) {
+              targets.set(slug, target);
+            }
           }
         }
         const call = yield* openContent(options.origin, tenantId, options.email, password);
+        const verifyPublication = Effect.fn('AKROS.verifyPublication')(function* verify(
+          slug: string,
+          contentId: string,
+          variantId: string,
+          revisionId: string,
+        ) {
+          const confirmed = (yield* detailOf(call, contentId)).variants.find((v) => v.variantId === variantId);
+          const active = (yield* determinationsOf(call, slug, pages)).find((s) => s.language === 'cs');
+          if (
+            confirmed?.publication.state !== 'PUBLISHED' ||
+            confirmed.publication.publishedRevisionId !== revisionId ||
+            active?.variantId !== variantId ||
+            active.contentId !== contentId
+          ) {
+            return yield* fail(`${slug}: publication verification failed`);
+          }
+          return yield* Effect.void;
+        });
+
         const withImages = Effect.fn('AKROS.withImages')(function* withImages(
           post: (typeof posts)[number],
           contentId: string,
@@ -313,10 +336,16 @@ const command = Command.make(
           const { slug } = post;
           const assets = new Map<string, typeof MediaAssetRefSchema.Type>();
           const urls = new Set<string>();
-          yield* convertArticle(post.html, slug, targets, (url) => {
-            urls.add(url);
-            return placeholder;
-          });
+          yield* convertArticle(
+            post.html,
+            slug,
+            targets,
+            (url) => {
+              urls.add(url);
+              return placeholder;
+            },
+            pages,
+          );
           for (const url of urls) {
             const { bytes, filename } = yield* readCover(options.inventory, url);
             const key = createHash('sha256')
@@ -348,8 +377,12 @@ const command = Command.make(
             yield* fs.rename(`${receipt}.part`, receipt);
             assets.set(url, mediaAssetRef);
           }
-          return yield* convertArticle(post.html, slug, targets, (url) =>
-            Option.getOrThrow(Option.fromNullishOr(assets.get(url))),
+          return yield* convertArticle(
+            post.html,
+            slug,
+            targets,
+            (url) => Option.getOrThrow(Option.fromNullishOr(assets.get(url))),
+            pages,
           );
         });
         const byName = yield* existingArticles(call);
@@ -361,15 +394,15 @@ const command = Command.make(
         // Allocate identities first: even forward links and cycles must name real Content, never guessed ids.
         for (const post of posts) {
           const { slug } = post;
-          const internalName = `AKROS blog: ${slug}`;
-          const selection = (yield* determinationsOf(call, slug)).find((s) => s.language === 'cs');
+          const internalName = `AKROS ${pages ? 'page' : 'blog'}: ${slug}`;
+          const selection = (yield* determinationsOf(call, slug, pages)).find((s) => s.language === 'cs');
           const found = Option.fromNullishOr(selection?.contentId ?? byName.get(internalName));
           const contentId = Option.isSome(found)
             ? found.value
             : (yield* call(
                 actionRoute('create-content'),
                 CreateContentPayloadSchema,
-                { internalName, kind: 'ARTICLE' },
+                { internalName, kind: kindOf(slug) },
                 CreateContentResultSchema,
               )).contentId;
           targets.set(slug, {
@@ -380,7 +413,7 @@ const command = Command.make(
               tenantId,
             },
             type: 'content',
-            useKey: articleUseKey(slug),
+            useKey: articleUseKey(slug, pages),
           });
           articles.push({ contentId, post, selection });
           yield* Console.log(`${slug}: ${contentId}`);
@@ -390,7 +423,7 @@ const command = Command.make(
           Effect.fn('AKROS.publish')(function* publish({ contentId, post, selection }: (typeof articles)[number]) {
             const { slug } = post;
             const detail = yield* detailOf(call, contentId);
-            if (detail.kind !== 'ARTICLE' || detail.subject !== undefined) {
+            if (detail.kind !== kindOf(slug) || detail.subject !== undefined) {
               return yield* fail(`${slug}: conflicting selection`);
             }
             const variant = detail.variants.find((v) => v.language === 'cs' && v.scope.kind === 'TENANT');
@@ -444,14 +477,15 @@ const command = Command.make(
                   expectedVersion: selection?.version ?? 0,
                   language: 'cs',
                   target: TENANT_SCOPE,
-                  use: { useKey: articleUseKey(slug) },
+                  use: { useKey: articleUseKey(slug, pages) },
                   variantId,
                 },
                 ChangeSelectionResultSchema,
               );
             }
+            yield* verifyPublication(slug, contentId, variantId, revisionId);
             return yield* Console.log(
-              `${slug}: published ${document.blocks.length} blocks, 1 cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
+              `${slug}: published revision ${revisionId}, ${document.blocks.length} blocks, ${document.coverImage ? 1 : 0} cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
             );
           }),
           { discard: true },

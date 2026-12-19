@@ -5,8 +5,11 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { ArticleEditorPage } from './src/routes/[lang]/obsah/clanky/[id]/page.tsx';
+import { SystemEditorPage } from './src/routes/[lang]/obsah/stranky/[id]/page.tsx';
 import { ArticlesPage } from './src/routes/[lang]/obsah/clanky/page.tsx';
+import { SystemPage } from './src/routes/[lang]/obsah/stranky/page.tsx';
 import { NewArticlePage } from './src/routes/[lang]/obsah/clanky/novy/page.tsx';
+import { NewSystemPage } from './src/routes/[lang]/obsah/stranky/nova/page.tsx';
 import { contentResourceDescriptor } from './shared/resources/content.ts';
 import { contentRevisionResourceDescriptor } from './shared/resources/content-revision.ts';
 import { contentStaffSearchRegistrations } from './src/staff-search.registrations.ts';
@@ -36,6 +39,9 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
       'page-article-editor': ArticleEditorPage,
       'page-article-new': NewArticlePage,
       'page-articles': ArticlesPage,
+      'page-system': SystemPage,
+      'page-system-editor': SystemEditorPage,
+      'page-system-new': NewSystemPage,
       // </generated-module-manifest-components>
     },
     events: [],

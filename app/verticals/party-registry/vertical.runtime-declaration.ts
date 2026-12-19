@@ -127,6 +127,8 @@ import { updatePartyAction } from './src/actions/update-party.action.ts';
 import { updatePartyOfficialIdentifierAction } from './src/actions/update-party-official-identifier.action.ts';
 import { updatePartyRelationshipAction } from './src/actions/update-party-relationship.action.ts';
 import { updateRetailCustomerProfileAction } from './src/actions/update-retail-customer-profile.action.ts';
+import { ViesLookupApi } from './shared/apis/vies-lookup.ts';
+import { viesLookupRead } from './src/api/vies-lookup.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
@@ -285,6 +287,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'source-party-search': SourcePartySearchApi,
       'source-person-admission': SourcePersonAdmissionApi,
       'source-profile-export': SourceProfileExportApi,
+      'vies-lookup': ViesLookupApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -430,6 +433,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         operationKey: 'sourceProfileExport.execute',
         registration: sourceProfileExportRead,
       },
+      { apiKey: 'vies-lookup', operationKey: 'viesLookup.execute', registration: viesLookupRead },
       // </generated-module-manifest-operation-contracts>
     ],
     shellContributions: {
@@ -978,6 +982,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     sourcePartySearchRead,
     sourcePersonAdmissionRead,
     sourceProfileExportRead,
+    viesLookupRead,
     // </generated-module-registration-reads>
   ],
 };

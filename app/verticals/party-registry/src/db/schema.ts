@@ -1,3 +1,4 @@
+import type { ViesObservation } from '../../shared/domain/vies.ts';
 import type { Schema } from 'effect';
 import {
   PARTY_REGISTRY_REQUEST_IDENTITY,
@@ -386,6 +387,7 @@ export const partyOfficialIdentifiers = enableGovernedRls(
       namespace: text('namespace').notNull(),
       jurisdiction: text('jurisdiction').default('CZ').notNull(),
       normalizedValue: text('normalized_value').notNull(),
+      vies: jsonb('vies').$type<ViesObservation>(),
       originalInputDigits: text('original_input_digits'),
       ...activePeriodColumns(),
       provenanceSource: text('provenance_source').notNull(),

@@ -8,6 +8,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
+import { StorefrontCustomerEnrollmentStateSchema } from './customer-enrollments.ts';
 import { publicRead } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import { StorefrontCurrencyCodeSchema } from './price.ts';
@@ -89,7 +90,7 @@ export type StorefrontPortalAccount = typeof StorefrontPortalAccountSchema.Type;
 /** Where the account's own enrollment stands; its Attempt, Party and provider identifiers stay with the realm. */
 export const StorefrontPortalEnrollmentSchema = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  state: Schema.Literals(['IN_PROGRESS', 'VERIFICATION_REQUIRED', 'COMPLETE', 'RECONCILIATION_REQUIRED', 'TERMINATED']),
+  state: StorefrontCustomerEnrollmentStateSchema,
 });
 export type StorefrontPortalEnrollment = typeof StorefrontPortalEnrollmentSchema.Type;
 
@@ -149,7 +150,11 @@ export const StorefrontPortalPriceSchema = Schema.Union([
   }),
 ]);
 export const StorefrontPortalPricesSchema = Schema.Union([
-  Schema.Struct({ outcome: Schema.Literal('PRICED'), prices: Schema.Array(StorefrontPortalPriceSchema) }),
+  Schema.Struct({
+    dealerDiscountBps: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 0 }))),
+    outcome: Schema.Literal('PRICED'),
+    prices: Schema.Array(StorefrontPortalPriceSchema),
+  }),
   /** The Tenant's currency support is not Current: nothing on the page can be priced now. */
   Schema.Struct({ outcome: Schema.Literal('CURRENCY_NOT_CURRENT') }),
 ]);
@@ -189,13 +194,14 @@ const portalAccountEndpoints = [
 ] as const;
 
 const read = (entry: {
+  readonly b2b?: boolean;
   readonly errorCodes?: readonly StorefrontProblemCode[];
   readonly operation: string;
   readonly purpose: string;
   readonly row: string;
 }) =>
   publicRead({
-    audience: portalShopper,
+    audience: entry.b2b === true ? { actors: ['portal'], channels: ['B2C', 'B2B'] } : portalShopper,
     errorCodes: entry.errorCodes ?? portalReadCodes,
     negative: [portalRoutesTest('ID-03', 'RD-08')],
     ownerOperations: [entry.operation],
@@ -231,6 +237,7 @@ export const PortalAccountChannelApi = HttpApi.make('PortalAccountChannelApi').a
           row: 'RD-92',
         }),
         prices: read({
+          b2b: true,
           operation: portalOperations.catalogPagePrices,
           purpose:
             'The prices of up to 100 Catalog variants for the signed-in customer: the Price of the customer’s own Price Group where it has one, the no-group Price otherwise. A question: the page is the body of a `POST`, answered `200`.',
@@ -242,6 +249,7 @@ export const PortalAccountChannelApi = HttpApi.make('PortalAccountChannelApi').a
           row: 'RD-93',
         }),
         session: read({
+          b2b: true,
           errorCodes: portalReadCodes.filter((code) => !code.startsWith('CUSTOMER_SESSION_')),
           operation: portalOperations.customerAccount,
           purpose:

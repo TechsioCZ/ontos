@@ -5,7 +5,10 @@ import {
   StartStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
-import type { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import type {
+  SaveCustomerCartsPayloadSchema,
+  PlaceStorefrontOrderPayloadSchema,
+} from '@app/merchandise-storefront-contracts/storefront-order';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Schema } from 'effect';
@@ -132,14 +135,52 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
   return answer.storefrontOrder;
 });
 
+const saveCarts = Effect.fn('StorefrontOrdersIngress.saveCarts')(function* saveCarts(
+  {
+    payload,
+    request,
+  }: {
+    readonly payload: typeof SaveCustomerCartsPayloadSchema.Type;
+    readonly request: HttpServerRequest.HttpServerRequest;
+  },
+  channel: StorefrontPublicChangeChannelContext,
+) {
+  const account = yield* shopperAccount(channel, request);
+  const subject: string = account.id;
+  if (subject !== payload.command.customerAccountId) {
+    return yield* channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' });
+  }
+  const answer = yield* forwardCustomerChange(
+    channel,
+    ownerJson(channel, {
+      answer: Schema.Union([Schema.Struct({ revision: Schema.Int }), ProposalAnswerSchema]),
+      body: payload,
+      idempotencyKey: channel.change.idempotencyKey,
+      method: 'POST',
+      owner: 'merchandise',
+      path: '/merchandise/actions/place-storefront-order',
+    }),
+    ownerChangeCause,
+  );
+  if (Schema.is(ProposalAnswerSchema)(answer)) {
+    return yield* channel.refuse({ code: 'ACTION_APPROVAL_REQUIRED' });
+  }
+  if (answer.revision !== payload.expectedRevision + 1) {
+    return yield* channel.refuse({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+  }
+  return answer;
+});
+
 export const storefrontOrdersChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'storefront-orders',
   (handlers) =>
-    handlers.handle(
-      'place',
-      publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.place' }, placeOrder),
-    ),
+    handlers
+      .handle(
+        'save-carts',
+        publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.save-carts' }, saveCarts),
+      )
+      .handle('place', publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.place' }, placeOrder)),
 ).pipe(
   Layer.provide(storefrontChannelBoundaryLive(storefrontOrdersChannelEntrypoint)),
   Layer.provide(FetchHttpClient.layer),

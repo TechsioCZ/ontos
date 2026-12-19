@@ -4,6 +4,7 @@
  * receipt or status, and a signed-in customer's own orders. Merchandise answers them in its records read; the
  * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
  */
+import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
 import { MarketCurrencySchema, MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
@@ -23,6 +24,8 @@ import {
   ProductIdReferenceSchema,
   ProductRecordSchema,
   ShippingMethodSchema,
+  FeedNameSchema,
+  FeedAccessSchema,
   StorefrontAppIdSchema,
   StorefrontPaymentMethodSchema,
   StorefrontPaymentProviderSchema,
@@ -51,6 +54,7 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
   availability: Schema.optionalKey(Schema.Literals(['in-stock', 'out-of-stock'])),
   categorySlug: Schema.optionalKey(Schema.String),
   featured: Schema.optionalKey(Schema.Boolean),
+  feed: Schema.optionalKey(FeedNameSchema),
   fields: Schema.optionalKey(Schema.Literals(['card', 'full'])),
   label: Schema.optionalKey(Schema.Literals(['action', 'recommended', 'sale', 'new'])),
   marketId: Schema.optionalKey(MarketIdSchema),
@@ -168,6 +172,7 @@ const StorefrontCustomerOrdersViewSchema = Schema.Struct({
 
 /** The storefront views of the records read; any other field of the staff view is refused. */
 export const StorefrontRecordsViewSchema = Schema.Union([
+  Schema.Struct({ storefront: Schema.Literal(true), storefrontCustomerCarts: CartLookupSchema }),
   StorefrontCustomerOrdersViewSchema,
   StorefrontGuestReceiptViewSchema,
   StorefrontCatalogViewSchema,
@@ -217,11 +222,11 @@ const StorefrontOrderErpStateSchema = Schema.Struct({
 });
 
 /**
- * The order a storefront answers: every field but `erpImport`, which only staff and the ERP integrator see, with the
+ * The order a storefront answers: every field but `vies` and `erpImport`, which only staff and the ERP integrator see, with the
  * customer's part of `erpState`.
  */
 const StorefrontOrderSchema = Schema.Struct({
-  ...Struct.omit(OrderSchema.fields, ['erpImport', 'erpState']),
+  ...Struct.omit(OrderSchema.fields, ['erpImport', 'erpState', 'vies']),
   erpState: Schema.optionalKey(StorefrontOrderErpStateSchema),
 });
 
@@ -231,6 +236,8 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   checkout: Schema.optionalKey(StorefrontCheckoutOptionsSchema),
   hasCategoryTree: Schema.optionalKey(Schema.Boolean),
   homepageFeaturedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema)),
+  /** Only an explicit public decision permits anonymous access. An absent decision must never authorize a feed request. */
+  feedAccess: Schema.optionalKey(FeedAccessSchema),
   market: Schema.optionalKey(StorefrontMarketSchema),
   orders: Schema.Array(StorefrontOrderSchema),
   orderStatus: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontOrderStatusSchema)),
@@ -238,9 +245,11 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   pageSize: Schema.optionalKey(Schema.Int),
   paymentOrder: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontPaymentOrderSchema)),
   products: Schema.Array(ProductRecordSchema),
+  productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
 });
+export const CartRecordsAnswerSchema = Schema.Struct({ customerCarts: CartSnapshotSchema });
 export type StorefrontRecordsAnswer = typeof StorefrontRecordsAnswerSchema.Type;

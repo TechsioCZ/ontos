@@ -188,6 +188,7 @@ const grantedRoutines = [
   'read_price_group_assignments',
   'read_privacy_measure_execution',
   'read_profile_reconciliation',
+  'read_profile_dealer_discount',
   'read_profile_trading_gate',
   'read_purchase_limit_policies',
   'read_reconciliation_payment_terms',

@@ -3,6 +3,7 @@
 import StoreLink from "@/components/store-link";
 import { useId, useState } from "react";
 import type { CSSProperties } from "react";
+import { Button } from "@techsio/ui-kit/atoms/button";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Link } from "@techsio/ui-kit/atoms/link";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
@@ -277,6 +278,63 @@ const QuantityPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
   );
 };
 
+const CartTransfer = ({ line }: { line: CartLine }) => {
+  const { activeCartId, carts, ready, transfer } = useCart();
+  const copy = useDictionary().checkout.selector;
+  const [selected, setSelected] = useState("");
+  const [failed, setFailed] = useState(false);
+  const targets = carts.filter((entry) => entry.id !== activeCartId);
+  if (!targets.length) {
+    return null;
+  }
+  const target = targets.find((entry) => entry.id === selected) ?? targets[0];
+  const send = (move: boolean) => {
+    const ok = transfer(line, target.id, move);
+    setFailed(!ok);
+    if (ok) {
+      setSelected("");
+    }
+  };
+  return (
+    <div className="flex basis-full flex-wrap items-center gap-2 text-(length:--sf-cart-secondary-size)">
+      <select
+        aria-label={`${copy.target}: ${line.name}`}
+        className="max-w-full rounded-sm border p-1"
+        onChange={(event) => {
+          setSelected(event.target.value);
+          setFailed(false);
+        }}
+        value={selected}
+      >
+        <option value="">{copy.target}…</option>
+        {targets.map((entry) => (
+          <option key={entry.id} value={entry.id}>
+            {entry.name}
+          </option>
+        ))}
+      </select>
+      {selected === target.id && (
+        <>
+          <Button
+            appearance="outline"
+            disabled={!ready}
+            onClick={() => send(false)}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {copy.copy}
+          </Button>
+          <Button disabled={!ready} onClick={() => send(true)} size="sm" type="button">
+            {copy.move}
+          </Button>
+        </>
+      )}
+      {failed && <span role="alert">{copy.transferFailed}</span>}
+    </div>
+  );
+};
+
 export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean }) => {
   const cs = useDictionary();
   const money = useMoney();
@@ -380,6 +438,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                       <YourPrice confirmed={confirmedLine(line)} />
                     )}
                     {line.cut === undefined && <QuantityPrice confirmed={confirmedLine(line)} />}
+                    <CartTransfer line={line} />
                     {quote?.status === "ready" &&
                       quote.lineIssues(line.productId, line.variantId).map((issue) => (
                         <span

@@ -2,12 +2,15 @@ import { Schema } from 'effect';
 
 import { boundedText } from './text.ts';
 
+const specializedPageKinds = ['SERVICE_PAGE', 'LEGAL_PAGE'] as const;
+export const PAGE_KINDS = ['PAGE', ...specializedPageKinds] as const;
+export const EDITORIAL_KINDS = ['PAGE', 'ARTICLE', ...specializedPageKinds] as const;
+export type EditorialKind = (typeof EDITORIAL_KINDS)[number];
+export const isEditorialKind = Schema.is(Schema.Literals(EDITORIAL_KINDS));
+
 /** Immutable for a Content: it fixes which blocks its revisions may hold. */
 export const ContentKindSchema = Schema.Literals([
-  'PAGE',
-  'ARTICLE',
-  'SERVICE_PAGE',
-  'LEGAL_PAGE',
+  ...EDITORIAL_KINDS,
   'NAMED_BLOCK',
   'BANNER',
   'MARKETING_COPY',

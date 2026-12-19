@@ -89,13 +89,19 @@ const companyRole = (roleId: string, keys: readonly string[]) => ({
   scope: COMPANY,
 });
 const tenantRole = (roleId: string, keys: readonly string[]) => ({ ...roleBase(roleId, keys), scope: TENANT });
+const invite = 'commerce.customer-context.counterparty-access-invitation.create';
+const revoke = 'commerce.customer-context.counterparty-commerce-access.revoke';
+const bootstrap = 'commerce.customer-context.counterparty-access-administrator.bootstrap';
 const reviewedRoles = [
-  companyRole(ESHOP_ROLE, [ORDER_PAGE, ORDER_RECORDS, TASK_READ, ADMINISTRATION_READ]),
+  companyRole(ESHOP_ROLE, [ORDER_PAGE, ORDER_RECORDS, TASK_READ, ADMINISTRATION_READ, invite, revoke]),
   companyRole(EXPEDICE_ROLE, [ORDER_PAGE, ORDER_RECORDS, ORDER_STATUS]),
   tenantRole(ROUTING_ROLE, [ROUTING]),
   tenantRole(REGISTRY_ROLE, [REGISTRY_READ]),
 ];
 const catalog = [
+  entry(invite, 'admin', 'critical'),
+  entry(revoke, 'admin', 'critical'),
+  entry(bootstrap, 'admin', 'critical'),
   entry(ORDER_PAGE),
   entry(ORDER_RECORDS),
   entry(ORDER_STATUS, 'action'),
@@ -615,6 +621,11 @@ it.effect(
     Effect.gen(function* refuses() {
       const missing = yield* failureOf(fakeShell(), true, { roles: { ...chosen, routing: Option.some(id(999)) } });
       expect(missing.code).toBe('reviewed_role_missing');
+      const internal = fakeShell({
+        roles: [companyRole(ESHOP_ROLE, [ADMINISTRATION_READ, invite, revoke, bootstrap]), ...reviewedRoles.slice(1)],
+      });
+      expect((yield* failureOf(internal, true)).code).toBe('unsafe_permissions');
+      expect(internal.writes).toEqual([]);
       const administrative = fakeShell({
         roles: [
           companyRole(ESHOP_ROLE, [ORDER_PAGE, ORDER_RECORDS, 'core.access.people.manage']),

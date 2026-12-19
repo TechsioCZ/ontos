@@ -46,6 +46,11 @@
           "vatId": "DIČ"
         },
         "create": {
+          "viesLOADING": "VIES: checking VAT ID…",
+          "viesVALID": "VIES: intra-EU registration confirmed",
+          "viesINVALID": "VIES: intra-EU registration not confirmed",
+          "viesUNAVAILABLE": "VIES: VAT ID unverified – service unavailable",
+          "viesMismatch": "The VIES name differs from the ARES name: {{name}}.",
           "aresDone": "Details loaded from ARES.",
           "aresDuplicate": "A customer with this company ID is already on record. No new record will be created.",
           "aresDuplicateNamed": "The customer {{name}} with this company ID is already on record. No new record will be created.",
@@ -90,6 +95,20 @@
           "vatId": "VAT ID (DIČ)"
         },
         "description": "Customers with company ID, VAT ID and contacts. New customers get their details from ARES by company ID.",
+        "companyAccess": {
+          "title": "Company account access",
+          "load": "Load access",
+          "empty": "No active user.",
+          "invite": "Invite: {{email}}",
+          "revoke": "Revoke access",
+          "created": "Invitation created. Delivery has not been confirmed.",
+          "pending": "Invitation already pending.",
+          "revoked": "Access revoked.",
+          "unavailable": "Unable to load access. Check your permissions.",
+          "failed": "Change incomplete. Reload access.",
+          "noEmail": "Save a company contact email first.",
+          "inactive": "The purchasing profile is inactive or awaiting approval."
+        },
         "detail": {
           "cancel": "Close",
           "city": "City",
@@ -171,6 +190,7 @@
         },
         "filters": {
           "allSegments": "All segments",
+          "companies": "B2B companies",
           "allStatuses": "All statuses"
         },
         "identityReview": {

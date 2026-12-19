@@ -1,4 +1,5 @@
 import "server-only";
+import { publishedPages } from "@/ontos/articles";
 import { DEFAULT_MARKET_LOCALE, localizeHref } from "@/ontos/market-locale";
 import { resolveActiveStorefrontMarket, resolveStorefrontMarket } from "@/ontos/market";
 import { createSharedReader } from "@/ontos/shared-read";
@@ -44,6 +45,9 @@ export const sitemapPages = async (markets: readonly FeedMarket[]): Promise<Site
   const pages: Pages = new Map();
   const listMarket = async (market: FeedMarket) => {
     add(pages, "home", market.locale, "/");
+    for (const { contentId, slug } of await publishedPages(market.locale)) {
+      add(pages, `page:${contentId}`, market.locale, `/${slug}`);
+    }
     const categories = await readCategories(market);
     for (const category of categories) {
       add(

@@ -1,7 +1,12 @@
 import "server-only";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Schema } from "effect";
+import { FeedAccessSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { getConfig } from "@/ontos/config";
+import { storefrontRead } from "@/ontos/gateway";
+import type { FeedName, FeedBody } from "@/feeds/feed-cache";
 import { brandLocale, getBrand } from "@/brand";
 import { buildMarketFeeds, isFeedName, marketFeeds } from "@/feeds/feed-cache";
-import type { FeedBody } from "@/feeds/feed-cache";
 import type { FeedMarket } from "@/feeds/catalog-walk";
 import type { FeedContext } from "@/feeds/feed-format";
 import { localeDictionary, problem, requestOrigin, RequestError } from "@/ontos/http";
@@ -12,8 +17,38 @@ import { resolveActiveStorefrontMarket } from "@/ontos/market";
 export const dynamic = "force-dynamic";
 
 const XML = "application/xml; charset=utf-8";
-/** Comparison engines and caches may keep a built feed for an hour, as this process does. */
-const BUILT_CACHE_CONTROL = "public, max-age=0, s-maxage=3600";
+const decision = Schema.Struct({ feedAccess: FeedAccessSchema });
+
+/** Check every request before consulting even a warm body or its ETag. Only a positive owner answer grants access. */
+const allowed = async (request: Request, feed: FeedName, marketId: string | undefined) => {
+  const query = {
+    feed,
+    includeCategories: false,
+    mode: "categories",
+    storefrontAppId: getConfig().appId,
+  };
+  const answer = await storefrontRead("/merchandise/records", {
+    view: {
+      storefront: true,
+      storefrontCatalog: marketId === undefined ? query : { ...query, marketId },
+    },
+  });
+  if (!Schema.is(decision)(answer)) {
+    return false;
+  }
+  if (answer.feedAccess === "public") {
+    return true;
+  }
+  const tokens = new URL(request.url).searchParams.getAll("token");
+  return (
+    tokens.length === 1 &&
+    tokens[0] !== "" &&
+    timingSafeEqual(
+      createHash("sha256").update(tokens[0]).digest(),
+      Buffer.from(answer.feedAccess, "hex"),
+    )
+  );
+};
 
 /** Only the HTTP server negotiates compression. The gzip in the cache is a storage detail. */
 const respond = (request: Request, body: FeedBody): Response => {
@@ -22,7 +57,7 @@ const respond = (request: Request, body: FeedBody): Response => {
     // Still being built: streamed as the walk goes, never stored by a cache.
     headers.set("cache-control", "no-store");
   } else {
-    headers.set("cache-control", BUILT_CACHE_CONTROL);
+    headers.set("cache-control", "private, no-store");
     headers.set("etag", body.etag);
     headers.set("last-modified", new Date(body.builtAt).toUTCString());
     if (request.headers.get("if-none-match") === body.etag) {
@@ -69,6 +104,9 @@ export const GET = async (
       throw new RequestError(409, t.server.market.unavailable);
     }
     const { currency, locale, marketId } = resolution.market;
+    if (!(await allowed(request, feed, marketId))) {
+      throw new RequestError(404, t.server.market.unknown);
+    }
     const market: FeedMarket =
       marketId === undefined ? { currency, locale } : { currency, locale, marketId };
     const origin = requestOrigin(request);

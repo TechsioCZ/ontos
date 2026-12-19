@@ -994,6 +994,7 @@
     "party.registry.source-party-search.read",
     "party.registry.source-person-admission.read",
     "party.registry.source-profile-export.read",
+    "party.registry.vies-lookup.read",
     "pricing.price-group-catalog.price-group-source-associations.read",
     "pricing.price-group-catalog.price-group.read.definition",
     "privacy.core.pre-verification-binding.withdraw",

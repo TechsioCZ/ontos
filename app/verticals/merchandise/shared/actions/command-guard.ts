@@ -44,6 +44,7 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
   'CreateCategory',
   'UpdateCategory',
   'DeleteCategory',
+  'ConfigureFeed',
   'ConfigureStorefrontCatalog',
   // Market price lists and bulk market assortment change money and the whole offer of a market.
   'ConfigureMarket',
@@ -58,7 +59,11 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
  * submission fences an id a shopper's browser holds, and opening a payment answers an order to the shopper who proves
  * it, so no staff session may send them.
  */
-const storefrontRelayCommands: ReadonlySet<string> = new Set(['AbandonStorefrontSubmission', 'StartStorefrontPayment']);
+const storefrontRelayCommands: ReadonlySet<string> = new Set([
+  'SaveCustomerCarts',
+  'AbandonStorefrontSubmission',
+  'StartStorefrontPayment',
+]);
 
 /** Commands only the source-catalog import Action runs; they write server-owned provenance, so no person sends them. */
 const forbidsCommand = (commandTag: string): boolean => nonHumanForbiddenCommands.has(commandTag);

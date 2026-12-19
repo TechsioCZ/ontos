@@ -128,6 +128,21 @@ const occurrenceOf = (item: PlanItem) => item.sourceOccurrenceId;
 const withAddresses = (count: number) => person({ addresses: addressesOf(count) });
 
 describe('Symmy customer plan from the public rows', () => {
+  it.effect('delivers the effective discount only to the correct profile owner including an explicit reset', () =>
+    Effect.gen(function* discountPlan() {
+      const plan = Option.getOrThrow(
+        yield* build(rowsOf({ ...person(), dealerDiscountBps: 1250 }, { ...organization(), dealerDiscountBps: 0 })),
+      );
+      const effects = plan.items.flatMap((item) => item.effects);
+      expect(effects.find(({ effectKey }) => effectKey === 'retail-profile')?.intent).toMatchObject({
+        payload: { dealerDiscountBps: 1250 },
+      });
+      expect(effects.find(({ effectKey }) => effectKey === 'counterparty-profile')?.intent).toMatchObject({
+        payload: { dealerDiscountBps: 0 },
+      });
+    }),
+  );
+
   it.effect('the actual managed customer template admits and plans the governed organization-name path', () =>
     Effect.gen(function* managedOrganizationPlan() {
       const route = Result.getOrThrow(

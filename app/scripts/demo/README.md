@@ -630,6 +630,18 @@ node scripts/demo/activate-market-stage.mts --module commerce.tax --plan "$WORK/
 It refuses a module the active composition does not publish, a company-scoped or non-session operator, a changed
 composition, and any explicit lifecycle state other than inactive/active. A refusal prints its reason.
 
+### Import Czech AKROS information pages into Content
+
+Use `--pages` on each of the three commands below with a separate inventory. Copy `akros-pages.json` to
+`posts.json`, save each source page in `html/<slug>.html` respecting the site's crawl delay, and copy
+`fixtures/akros-faq.html` to `html/faq.html` instead of downloading the nonexistent source FAQ. This fixture is
+the previous storefront's Czech FAQ, not a runtime fallback. Review the legal texts with AKROS before release.
+
+The importer uses a staff session scoped to the tenant, without creating an API key. It checks the published
+revision and Czech `page-<slug>` selection after writing. Keep the upload receipts. Do not run against staff-edited
+pages: this is a migration, not a sync. Page mode needs Content permissions only. The STABLE tenant and company
+are **not** the DEV defaults: use `AKROS` from `akros-staff-scope.mts` and explicit approval for that target.
+
 ### Import the Czech AKROS blog into Content
 
 Run from `app`. Save `https://www.akros.cz/blog-text-100` and inventory its article links in `posts.json`

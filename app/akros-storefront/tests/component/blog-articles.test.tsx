@@ -33,7 +33,7 @@ const slovak = publishedArticle({
   title: "Ako vybrať správnu skrutku",
   useKey: "blog-venkovni-srouby",
 });
-const aboutUs = publishedArticle({ kind: "PAGE", title: "O nás", useKey: "about-us" });
+const aboutUs = publishedArticle({ kind: "PAGE", title: "O nás", useKey: "page-o-nas" });
 
 let published: ContentJson[];
 let refusal: Response | null;
@@ -162,7 +162,25 @@ const contentCalls = async () => {
   return calls.map((call) => call.route);
 };
 
+const props = (slug: string) => ({
+  params: Promise.resolve({ slug }),
+  searchParams: Promise.resolve({}),
+});
 describe("blog articles from OntOS Content", () => {
+  it("renders only published pages at root and excludes article selections from the page sitemap", async () => {
+    const { default: Page } = await import("@/app/[slug]/page");
+    const { publishedPages } = await import("@/ontos/articles");
+    published.push(publishedArticle({ useKey: "page-wrong-kind" }));
+    const { screen } = await runtime.renderPage(<Page {...props("o-nas")} />);
+    expect(screen.getByRole("heading", { level: 1, name: "O nás" })).toBeTruthy();
+    expect(await runtime.request.run(async () => await publishedPages("cs"))).toEqual([
+      { contentId: aboutUs.contentId, slug: "o-nas" },
+    ]);
+    published = [];
+    await expect(runtime.request.run(async () => await Page(props("o-nas")))).rejects.toMatchObject(
+      { digest: "NEXT_HTTP_ERROR_FALLBACK;404" },
+    );
+  });
   it("lists the articles published for this market's language and links each to its page", async () => {
     const BlogPage = runtime.listPage.default;
     const { container, screen } = await runtime.renderPage(

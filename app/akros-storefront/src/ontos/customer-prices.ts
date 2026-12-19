@@ -1,6 +1,10 @@
 import "server-only";
+import { requestChannel } from "./channel";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
-import { grossUnitPriceMinor } from "@app/merchandise-storefront-contracts/merchandise-model";
+import {
+  discountedNetMinor,
+  grossUnitPriceMinor,
+} from "@app/merchandise-storefront-contracts/merchandise-model";
 import { exactHundredthsOf } from "@app/pricing-contracts/domain/exact-decimal";
 // The signed-in customer's own Price Group prices of the products imported or linked through the ERP connector Symmy
 // (a product or variant carrying `catalogVariantId`). Merchandise holds only the no-group price every shopper sees;
@@ -35,7 +39,6 @@ export interface CustomerGroupPriceClaim {
   readonly priceGroupId: string;
 }
 
-const VARIABLE = "ONTOS_STOREFRONT_ERP_OFFERS";
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 /** Pricing answers at most 100 variants per page. */
 const PAGE = 100;
@@ -61,7 +64,7 @@ const scopeEntriesSchema = Schema.Union([
 
 const scopes = new Map<string, PriceScope | undefined>();
 /** This company's entry of the JSON object keyed by Legal Entity id; a malformed entry fails loudly. */
-const priceScope = (): PriceScope | undefined => {
+const priceScope = (VARIABLE: string): PriceScope | undefined => {
   const raw = process.env[VARIABLE]?.trim() ?? "";
   if (scopes.has(raw)) {
     return scopes.get(raw);
@@ -104,6 +107,9 @@ const grossOf = grossUnitPriceMinor;
 /** The edge's answer to a page of the customer's prices (`portal-account.prices`). */
 const priceAnswerSchema = Schema.Union([
   Schema.Struct({
+    dealerDiscountBps: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 0 })),
+    ),
     outcome: Schema.Literal("PRICED"),
     prices: Schema.Array(
       Schema.Union([
@@ -204,18 +210,23 @@ const collectGroupPrice = (
  * price stays). `charged` (cart quote and order): a read that fails or that Pricing could not decide fails the call,
  * so a customer is never charged a guest price in place of their own; otherwise the shared price is shown.
  */
+interface CustomerPrices {
+  bps: number;
+  groups: ReadonlyMap<string, CustomerGroupPriceClaim>;
+}
 const readGroupPrices = async (
   refs: readonly CatalogRefs[],
   scope: PriceScope,
   operation: Operation,
   charged: boolean,
   account: CustomerPriceAccountPort,
-): Promise<Map<string, CustomerGroupPriceClaim>> => {
+): Promise<CustomerPrices> => {
   const found = new Map<string, CustomerGroupPriceClaim>();
+  let bps = 0;
   // The visitor's own request (its headers make the render dynamic: a personal price is never prerendered).
   const portal = await account.requestPortal();
   if (portalCookie(portal.cookie) === "") {
-    return found;
+    return { bps, groups: found };
   }
   const fail = (reason: string) => {
     if (charged) {
@@ -226,9 +237,9 @@ const readGroupPrices = async (
     );
   };
   try {
-    const readPage = async (index: number): Promise<Map<string, CustomerGroupPriceClaim>> => {
+    const readPage = async (index: number): Promise<CustomerPrices> => {
       if (index >= refs.length) {
-        return found;
+        return { bps, groups: found };
       }
       operation.check();
       const page = {
@@ -250,13 +261,13 @@ const readGroupPrices = async (
       );
       // The portal no longer admits the session: the visitor is a guest.
       if (response.status === 401 || response.status === 403) {
-        return new Map();
+        return { bps: 0, groups: new Map() };
       }
       if (!response.ok) {
         fail(
           `HTTP ${response.status} ${/"code":"(?<code>[\w.-]+)"/u.exec(await response.text())?.groups?.code ?? ""}`,
         );
-        return found;
+        return { bps, groups: found };
       }
       const answer = decodePriceAnswer(await response.json());
       if (Option.isNone(answer) || answer.value.outcome !== "PRICED") {
@@ -266,8 +277,14 @@ const readGroupPrices = async (
             onSome: ({ outcome }) => outcome,
           }),
         );
-        return found;
+        return { bps, groups: found };
       }
+      const rate = answer.value.dealerDiscountBps ?? 0;
+      if (index !== 0 && rate !== bps) {
+        fail("Dealer discount changed between pages");
+        return { bps: 0, groups: new Map() };
+      }
+      bps = rate;
       for (const price of answer.value.prices) {
         collectGroupPrice(price, scope.currencyCode, found, fail);
       }
@@ -285,55 +302,91 @@ const readGroupPrices = async (
         `[ontos] customer group prices failed (${String(error)}); shown at the shared price`,
       ),
     );
-    return new Map();
+    return { bps: 0, groups: new Map() };
   }
 };
 
-const customerPriceOf = (
-  claim: CustomerGroupPriceClaim,
-  basePriceMinor: number,
-  baseTiers: readonly { priceExcludingVatMinor: number; priceMinor: number }[],
-): CatalogCustomerPrice => {
-  const baseNet = baseTiers.find(
-    (tier) => tier.priceMinor === basePriceMinor,
-  )?.priceExcludingVatMinor;
-  const price: CatalogCustomerPrice = { ...claim, basePriceMinor };
-  if (baseNet !== undefined) {
-    price.basePriceExcludingVatMinor = baseNet;
-  }
-  return price;
-};
-
-const personalizedProduct = (
-  product: CatalogProduct,
-  prices: ReadonlyMap<string, CustomerGroupPriceClaim>,
-): CatalogProduct => {
-  const claim =
-    product.catalogVariantId === undefined ? undefined : prices.get(product.catalogVariantId);
+/** Price list overrides public breaks. Otherwise keep each break, discounting its own net only once. */
+const offerOf = (
+  unit: CatalogProduct | CatalogProductVariant,
+  tiers: CatalogProductVariant["priceTiers"],
+  vatRate: number | undefined,
+  prices: CustomerPrices,
+):
+  | {
+      customerPrice: CatalogCustomerPrice;
+      priceMinor: number;
+      priceTiers: CatalogProductVariant["priceTiers"];
+    }
+  | undefined => {
+  const { catalogVariantId, minimumQuantity, priceMinor } = unit;
   if (
-    claim === undefined ||
-    product.vatRate === undefined ||
-    (product.priceUnavailableReason ?? "") !== "" ||
-    product.priceMinor <= 0
+    catalogVariantId === undefined ||
+    vatRate === undefined ||
+    (unit.priceUnavailableReason ?? "") !== "" ||
+    priceMinor <= 0
   ) {
+    return undefined;
+  }
+  const group = prices.groups.get(catalogVariantId);
+  const bps = unit.discountsExcluded === false ? prices.bps : 0;
+  if (group === undefined && bps === 0) {
+    return undefined;
+  }
+  const baseNet = tiers.find((tier) => tier.priceMinor === priceMinor)?.priceExcludingVatMinor;
+  const sourceNet = group?.netMinor ?? baseNet;
+  if (sourceNet === undefined) {
+    return undefined;
+  }
+  const netMinor = discountedNetMinor(sourceNet, bps);
+  const customerPrice: CatalogCustomerPrice = {
+    basePriceMinor: priceMinor,
+    catalogVariantId,
+    netMinor,
+  };
+  if (baseNet !== undefined) {
+    customerPrice.basePriceExcludingVatMinor = baseNet;
+  }
+  if (bps > 0) {
+    customerPrice.dealerDiscountBps = bps;
+  }
+  if (group !== undefined) {
+    customerPrice.priceGroupId = group.priceGroupId;
+    customerPrice.groupNetMinor = group.netMinor;
+  }
+  const gross = grossOf(netMinor, vatRate);
+  const priceTiers =
+    group === undefined
+      ? tiers.map((tier) => {
+          const net = discountedNetMinor(tier.priceExcludingVatMinor, bps);
+          return {
+            ...tier,
+            beforeDiscountMinor: tier.priceExcludingVatMinor,
+            priceExcludingVatMinor: net,
+            priceMinor: grossOf(net, vatRate),
+          };
+        })
+      : [
+          {
+            beforeDiscountMinor: group.netMinor,
+            minimumQuantity,
+            priceExcludingVatMinor: netMinor,
+            priceMinor: gross,
+          },
+        ];
+  return { customerPrice, priceMinor: gross, priceTiers };
+};
+
+const personalizedProduct = (product: CatalogProduct, prices: CustomerPrices): CatalogProduct => {
+  const offer = offerOf(product, product.detail.priceTiers, product.vatRate, prices);
+  if (offer === undefined) {
     return product;
   }
-  const gross = grossOf(claim.netMinor, product.vatRate);
-  const rest = Struct.omit(product, ["originalPriceMinor"]);
+  const { priceTiers, ...amounts } = offer;
   return {
-    ...rest,
-    customerPrice: customerPriceOf(claim, product.priceMinor, product.detail.priceTiers),
-    detail: {
-      ...product.detail,
-      priceTiers: [
-        {
-          minimumQuantity: product.minimumQuantity,
-          priceExcludingVatMinor: claim.netMinor,
-          priceMinor: gross,
-        },
-      ],
-    },
-    priceMinor: gross,
+    ...Struct.omit(product, ["originalPriceMinor"]),
+    ...amounts,
+    detail: { ...product.detail, priceTiers },
   };
 };
 
@@ -354,10 +407,7 @@ const cheapestVariant = (
 };
 
 /** The product (or its variants) at the customer's group prices; units without one are returned as they are. */
-const personalized = (
-  product: CatalogProduct,
-  prices: ReadonlyMap<string, CustomerGroupPriceClaim>,
-): CatalogProduct => {
+const personalized = (product: CatalogProduct, prices: CustomerPrices): CatalogProduct => {
   if (product.catalogProductId === undefined) {
     return product;
   }
@@ -366,32 +416,12 @@ const personalized = (
   }
   let changed = false;
   const variants = product.detail.variants.map((variant) => {
-    const claim =
-      variant.catalogVariantId === undefined ? undefined : prices.get(variant.catalogVariantId);
-    const vatRate = variant.vatRate ?? product.vatRate;
-    if (
-      claim === undefined ||
-      vatRate === undefined ||
-      (variant.priceUnavailableReason ?? "") !== "" ||
-      variant.priceMinor <= 0
-    ) {
+    const offer = offerOf(variant, variant.priceTiers, variant.vatRate ?? product.vatRate, prices);
+    if (offer === undefined) {
       return variant;
     }
     changed = true;
-    const gross = grossOf(claim.netMinor, vatRate);
-    const rest = Struct.omit(variant, ["originalPriceMinor"]);
-    return {
-      ...rest,
-      customerPrice: customerPriceOf(claim, variant.priceMinor, variant.priceTiers),
-      priceMinor: gross,
-      priceTiers: [
-        {
-          minimumQuantity: variant.minimumQuantity,
-          priceExcludingVatMinor: claim.netMinor,
-          priceMinor: gross,
-        },
-      ],
-    };
+    return { ...Struct.omit(variant, ["originalPriceMinor"]), ...offer };
   });
   if (!changed) {
     return product;
@@ -514,8 +544,15 @@ export const createCustomerPriceReader =
     if (!page.products.some((product) => product.catalogProductId !== undefined)) {
       return page;
     }
-    const scope = priceScope();
-    if (scope === undefined || currencyOf(page.market) !== scope.currencyCode) {
+    const channel = await requestChannel();
+    const scope = priceScope(
+      channel === "B2B" ? "AKROS_B2B_ERP_OFFERS" : "ONTOS_STOREFRONT_ERP_OFFERS",
+    );
+    if (
+      scope === undefined ||
+      scope.channelId !== channel ||
+      currencyOf(page.market) !== scope.currencyCode
+    ) {
       return page;
     }
     const products = await withVariantRecords(page.products, operation, account);
@@ -524,7 +561,7 @@ export const createCustomerPriceReader =
       return page;
     }
     const prices = await readGroupPrices(refs, scope, operation, charged, account);
-    if (prices.size === 0) {
+    if (prices.groups.size === 0 && prices.bps === 0) {
       return page;
     }
     // A card without a price of its own stays the shared card, without the variants read for it.
@@ -540,21 +577,33 @@ export const createCustomerPriceReader =
 export const withCustomerPrices = createCustomerPriceReader({ portalRequest, requestPortal });
 
 /** The group price claim of one cart line, from a page read with `withCustomerPrices` (charged). */
-export const groupPriceClaimOf = (
+const customerPriceOf = (
   page: ProductPage,
   line: { productId: string; variantId?: string },
-): CustomerGroupPriceClaim | undefined => {
+): CatalogCustomerPrice | undefined => {
   const product = page.products.find((candidate) => candidate.id === line.productId);
   const unit =
     (line.variantId ?? "") === ""
       ? product
       : product?.detail.variants.find((variant) => variant.id === line.variantId);
-  const price = unit?.customerPrice;
-  return price === undefined
+  return unit?.customerPrice;
+};
+
+export const dealerDiscountOf = (
+  page: ProductPage,
+  line: { productId: string; variantId?: string },
+) => customerPriceOf(page, line)?.dealerDiscountBps;
+
+export const groupPriceClaimOf = (
+  page: ProductPage,
+  line: { productId: string; variantId?: string },
+): CustomerGroupPriceClaim | undefined => {
+  const price = customerPriceOf(page, line);
+  return price?.priceGroupId === undefined
     ? undefined
     : {
         catalogVariantId: price.catalogVariantId,
-        netMinor: price.netMinor,
+        netMinor: price.groupNetMinor ?? price.netMinor,
         priceGroupId: price.priceGroupId,
       };
 };

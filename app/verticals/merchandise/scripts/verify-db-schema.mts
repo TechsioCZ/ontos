@@ -37,6 +37,7 @@ const TABLES = [
   'market_settings',
   'market_product_offers',
   'abandoned_submissions',
+  'customer_carts',
 ] as const;
 const CatalogSchema = Schema.Struct({
   bootstrap_checkpoint: Schema.Boolean,

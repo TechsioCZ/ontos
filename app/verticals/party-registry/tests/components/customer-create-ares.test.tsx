@@ -18,6 +18,7 @@ import { fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { Deferred, Effect, Schema } from 'effect';
 
+import { ViesLookupApi } from '../../shared/apis/vies-lookup.ts';
 import { AresLookupApi, AresLookupResponseSchema } from '../../shared/apis/ares-lookup.ts';
 import type { AresLookupRequest } from '../../shared/apis/ares-lookup.ts';
 import { partyRegistryI18nResources } from '../../src/i18n/resources.ts';
@@ -60,7 +61,21 @@ const evidence = Schema.decodeUnknownSync(AresLookupResponseSchema)({
 const requests: AresLookupRequest[] = [];
 let answer: Effect.Effect<typeof evidence> = Effect.succeed(evidence);
 const OwnerApi = AresLookupApi.prefix('/party-registry-api');
+const ViesApi = ViesLookupApi.prefix('/party-registry-api');
 const network = browserNetwork(
+  serveApi(
+    ViesApi,
+    HttpApiBuilder.group(ViesApi, 'viesLookup', (group) =>
+      group.handle('execute', ({ payload }) =>
+        Effect.succeed({
+          checkedAt: '2026-09-03T08:00:00.000Z',
+          dic: payload.dic,
+          name: 'Jiná firma',
+          status: 'VALID' as const,
+        }),
+      ),
+    ),
+  ),
   shellGatewayIssuer({ 'party-registry': '/party-registry-api' }).application,
   serveApi(
     OwnerApi,
@@ -132,6 +147,7 @@ it.layer(network, { excludeTestServices: true })('customer create ares', (suite)
       // Editing another field never repeats the lookup of the same IČO.
       yield* type('customer-email', 'obchod@priklad.cz');
       yield* passFakeTime('800 millis', { between: networkIdle });
+      yield* waitUntilOnFakeTimers(() => screen.queryByText(/Název ve VIES se liší/u) !== null);
       expect(requests).toHaveLength(1);
     }),
   );

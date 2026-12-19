@@ -83,6 +83,7 @@ const SUMMARY = '[aria-labelledby="checkout-summary-title"]';
 
 export class Shop {
   private submitted = false;
+  private customer = false;
 
   constructor(private readonly ctx: ShopCtx) {}
 
@@ -183,7 +184,36 @@ export class Shop {
       .toBe(before + n);
   }
 
+  async signOut(): Promise<void> {
+    const status = await this.ctx.browser.evaluate(
+      async () =>
+        (
+          await fetch('/api/ontos/account', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ operation: 'logout' }),
+          })
+        ).status,
+    );
+    expect(status).toBe(200);
+    this.customer = false;
+    await this.reload();
+  }
+
   async storedCart(): Promise<StoredCartLine[]> {
+    if (this.customer) {
+      return (await this.ctx.browser.evaluate(async () => {
+        const response = await fetch('/api/ontos/carts', {
+          cache: 'no-store',
+          headers: { 'x-akros-market-locale': 'cs' },
+        });
+        if (!response.ok) throw new Error(`Account carts: ${response.status}`);
+        const { collection } = await response.json();
+        return (
+          collection?.carts.find((entry: { id: string }) => entry.id === collection.activeCartId)?.cart.lines ?? []
+        );
+      })) as StoredCartLine[];
+    }
     return (await this.ctx.browser.evaluate((key: string) => {
       const raw = localStorage.getItem(key);
       return raw === null ? [] : (((JSON.parse(raw) as { lines?: unknown[] }).lines ?? []) as never);
@@ -514,5 +544,6 @@ export class Shop {
    */
   async waitForSignInDone(): Promise<void> {
     await this.ctx.browser.waitForURL(/^(?!.*\/cs\/prihlaseni(?:[/?#]|$))/u, { timeout: 30_000 });
+    this.customer = true;
   }
 }

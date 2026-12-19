@@ -22,6 +22,11 @@ export const cs = {
       openOrders: "Otevřít objednávky",
       pageTitle: "Reklamace v účtu",
     },
+    invoices: {
+      empty: "Zatím nemáte žádné faktury.",
+      newer: "Novější faktury",
+      older: "Starší faktury",
+    },
     newsletter: {
       acknowledgement:
         "Zaškrtnutím potvrzuji seznámení s uvedenými informacemi. Souhlas je dobrovolný a lze jej zde kdykoli odvolat odškrtnutím. Nesouvisí s přijetím obchodních podmínek.",
@@ -635,6 +640,7 @@ export const cs = {
       cartUnverifiable: (issues: string) =>
         `Košík nyní nelze ověřit. ${issues} Vraťte se do košíku a zkontrolujte dostupnost a množství.`,
       enableStorage: "Povolte úložiště pro tento web.",
+      invalidVatId: "VIES nepotvrdil registraci DIČ pro obchod v EU. Opravte DIČ nebo ho vynechte.",
       marketClosed:
         "Tento trh teď objednávky nepřijímá. Košík zůstává zachovaný, zkuste to prosím později.",
       methodsNoLongerOffered:
@@ -765,14 +771,23 @@ export const cs = {
       active: "Aktivní košík",
       add: "Přidat košík",
       cancel: "Zrušit",
+      copy: "Kopírovat",
+      move: "Přesunout",
       name: "Název košíku",
+
       nameMissing: "Zadejte název košíku.",
       nameTaken: "Košík s tímto názvem již existuje.",
       remove: "Odstranit košík",
       removeAria: (name: string) => `Odstranit košík ${name}`,
       removeDescription: (name: string) => `Košík „${name}“ a jeho položky budou odstraněny.`,
       removeTitle: "Odstranit košík?",
+      rename: "Přejmenovat",
+      syncFailed:
+        "Košíky se nepodařilo synchronizovat. Obnovte stránku a zkontrolujte poslední změny.",
+      target: "Do košíku",
       title: "Vaše košíky",
+      transferFailed:
+        "Položku nelze přidat v celém množství. Zkontrolujte dostupnost a obsah cílového košíku.",
     },
     steps: {
       address: "Dodací údaje",
@@ -820,6 +835,7 @@ export const cs = {
       postalCode: (example: string) =>
         example === "" ? "Zadejte platné PSČ." : `Zadejte PSČ ve tvaru ${example}.`,
       required: "Vyplňte toto pole.",
+      vatId: "DIČ musí obsahovat CZ a 8 až 10 číslic.",
     },
     verifyingLogin: "Ověřuji přihlášení…",
   },

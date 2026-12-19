@@ -22,6 +22,22 @@
         "title": "E-shops",
         "description": "Your e-shops and the markets they sell in."
       },
+      "feeds": {
+        "title": "Feeds",
+        "public": "Public",
+        "locked": "Locked",
+        "lock": "Lock",
+        "publish": "Publish",
+        "rotate": "Create new link",
+        "copy": "Copy URL",
+        "copied": "URL copied",
+        "copyFailed": "Unable to copy the URL.",
+        "once": "Save the private link now. It cannot be shown after leaving this page.",
+        "empty": "No feeds available for this shop.",
+        "saved": "Feed settings saved.",
+        "generationFailed": "Unable to generate a private link.",
+        "description": "Locked feeds require a private link. Creating a new link invalidates the previous one."
+      },
       "marketDetail": {
         "title": "Market",
         "description": "Definition, e-shops, assortment and price list of one market."

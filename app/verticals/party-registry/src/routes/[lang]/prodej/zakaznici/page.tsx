@@ -94,6 +94,7 @@ const defaultColumnVisibility = { status: false, vatId: false } satisfies Column
 const allSegments = 'all';
 /** Archived customers stay out of the list until the status filter asks for them. */
 const allStatuses = 'all';
+const activeCompanies = 'active-companies';
 const defaultStatusFilter = 'ACTIVE';
 
 /** The filters of the customer list: they narrow what the table shows and are never submitted. */
@@ -202,6 +203,7 @@ const CustomerFilterRow = ({
   const statusItems = [
     { label: t(`${key}.filters.allStatuses`), value: allStatuses },
     { label: t(`${key}.status.ACTIVE`), value: 'ACTIVE' },
+    { label: t(`${key}.filters.companies`), value: activeCompanies },
     { label: t(`${key}.status.ARCHIVED`), value: 'ARCHIVED' },
   ];
   return (
@@ -499,7 +501,9 @@ const CustomersContent = ({ context }: CustomersContentProps) => {
   const segmentsShown = segments !== null && !enrichment.segmentsFailed;
   const visible = items.filter(
     (item) =>
-      (statusFilter === allStatuses || item.status === statusFilter) &&
+      (statusFilter === allStatuses ||
+        item.status === statusFilter ||
+        (statusFilter === activeCompanies && item.status === 'ACTIVE' && item.companyId !== null)) &&
       matchesCustomerSearch(item, search) &&
       (tagFilter === null || (taggedIds?.has(item.partyId) ?? false)) &&
       (!segmentsShown || segmentFilter === allSegments || segments?.get(item.partyId)?.code === segmentFilter),

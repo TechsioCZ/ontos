@@ -53,6 +53,7 @@ export const partyRegistryRegistration = defineVerticalRuntimeRegistration({
       'source-party-search': () => import('./src/api/source-party-search-client.ts'),
       'source-person-admission': () => import('./src/api/source-person-admission-client.ts'),
       'source-profile-export': () => import('./src/api/source-profile-export-client.ts'),
+      'vies-lookup': () => import('./src/api/vies-lookup-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {

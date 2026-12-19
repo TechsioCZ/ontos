@@ -1,3 +1,4 @@
+import type { ViesObservations } from './vies-observations.ts';
 import { OrganizationBusinessSourceInputSchema } from '../../shared/apis/organization-record-facts.ts';
 import { PartySourceUpdateReceiptResultSchema } from '../../shared/apis/party-source-effect-receipt.ts';
 import { UpdatePartyPayloadSchema } from '../../shared/actions/update-party.ts';
@@ -701,6 +702,7 @@ type CreateOrMatchPartyOperation = (
   input: {
     readonly actionInvocationId: string;
     readonly candidate: PartyCandidate;
+    readonly vies?: ViesObservations | undefined;
     readonly createWithoutStrongIdentifierReviewed?: boolean;
     readonly operation?: 'CREATE' | 'REVIEW_CREATE';
     readonly principalId: string;
@@ -822,6 +824,7 @@ const acceptMatchingIdentifiers = (
       acceptMatchingOfficialIdentifierRecord(transaction, input.tenantId, partyId, identifier, {
         actionInvocationId: input.actionInvocationId,
         externalEvidence: input.candidate.provenance.externalEvidence,
+        vies: input.vies?.get(identifier.normalizedValue),
         principalId: input.principalId,
         provenanceMethod: input.candidate.provenance.method,
         provenanceSource: input.candidate.provenance.source,
@@ -1716,6 +1719,7 @@ export const createOrMatchParty: CreateOrMatchPartyOperation = Effect.fn(
       addOfficialIdentifierRecord(transaction, input.tenantId, party.partyRef.resourceId, identifier, {
         actionInvocationId: input.actionInvocationId,
         externalEvidence: input.candidate.provenance.externalEvidence,
+        vies: input.vies?.get(identifier.normalizedValue),
         principalId: input.principalId,
         provenanceMethod: input.candidate.provenance.method,
         provenanceSource: input.candidate.provenance.source,
@@ -2244,9 +2248,23 @@ export const resolveDuplicateCandidateMatch: ResolveDuplicateCandidateMatchOpera
   } as const;
 });
 
+export const reviewIdentifiers = Effect.fn('PartyRegistry.reviewIdentifiers')(function* reviewIdentifiers(
+  transaction: Pick<PartyTransaction, 'select'>,
+  tenantId: string,
+  candidateCaseId: string,
+  expectedRevision: number,
+) {
+  const row = yield* requireOpenCandidateCase(transaction, { tenantId, candidateCaseId, expectedRevision });
+  return (row.candidateSnapshot.officialIdentifiers ?? []).map((identifier) => ({
+    identifierType: identifier.identifierTypeKey,
+    value: identifier.normalizedValue,
+  }));
+});
+
 type ResolveDuplicateCandidateCreateOperation = (
   transaction: Pick<PartyTransaction, 'select' | 'update' | 'insert'>,
   input: {
+    readonly vies?: ViesObservations | undefined;
     readonly actionInvocationId: string;
     readonly candidateCaseId: string;
     readonly expectedRevision: number;
@@ -2296,6 +2314,7 @@ export const resolveDuplicateCandidateCreate: ResolveDuplicateCandidateCreateOpe
     actionInvocationId: input.actionInvocationId,
     candidate,
     createWithoutStrongIdentifierReviewed: true,
+    vies: input.vies,
     operation: 'REVIEW_CREATE',
     principalId: input.principalId,
     tenantId: input.tenantId,

@@ -165,7 +165,7 @@ describe("real customer forms", () => {
     responses.push(Response.json({ outcome: "SESSION_CREATED" }));
     // The header read this browser as a guest's: "Košík i rozpracované údaje zůstanou zachované".
     publishHeaderSession("anonymous");
-    localStorage.setItem("akros-demo-carts-v1:AKROS-CZ", '{"lines":2}');
+    localStorage.setItem("akros-demo-cart-v3:AKROS-CZ", '{"lines":2}');
     sessionStorage.setItem("sf-checkout-v2:AKROS-CZ:default", "{}");
     try {
       render(<LoginForm />);
@@ -175,7 +175,7 @@ describe("real customer forms", () => {
       await waitFor(() =>
         expect(getCurrentAppRouterState()?.canonicalUrl).toBe("/dokonceni-registrace"),
       );
-      expect(localStorage.getItem("akros-demo-carts-v1:AKROS-CZ")).toBe('{"lines":2}');
+      expect(localStorage.getItem("akros-demo-cart-v3:AKROS-CZ")).toBe('{"lines":2}');
       expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBe("{}");
     } finally {
       publishHeaderSession(null);

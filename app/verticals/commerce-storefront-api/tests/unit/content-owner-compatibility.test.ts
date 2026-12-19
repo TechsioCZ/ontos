@@ -447,6 +447,12 @@ describe('Content owner compatibility', () => {
     );
   });
 
+  it('accepts every kind the owner can publish', () => {
+    for (const kind of PublishedContentSchema.fields.kind.literals) {
+      expect(Schema.is(StorefrontContentSchema.fields.kind)(kind), kind).toBe(true);
+    }
+  });
+
   it.effect("answers a published text with the owner's units unchanged", () =>
     Effect.gen(function* publishedText() {
       const text = yield* answered(

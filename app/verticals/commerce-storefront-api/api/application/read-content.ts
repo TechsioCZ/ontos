@@ -17,6 +17,7 @@ import type {
   StorefrontContent,
 } from '@app/commerce-storefront-api-contracts/product-content';
 import { executeArticleImageWithAuthorization } from '@app/content-contracts/article-image/client';
+import { isEditorialKind } from '@app/content-contracts/content';
 import { ContentChangesRequestSchema } from '@app/content-contracts/content-changes';
 import type { ContentChangeEntry } from '@app/content-contracts/content-changes';
 import { executeContentChangesWithAuthorization } from '@app/content-contracts/content-changes/client';
@@ -253,8 +254,8 @@ export const answerRead = Effect.fn('ContentsIngress.read')(function* read(
 });
 
 /**
- * One linked image of the current publication of an article. The storefront's own projection of that article is read
- * again first: an image in a withheld unit, another revision or another variant is not public.
+ * One linked image of the current publication of an article or page. The storefront's own projection of that
+ * publication is read again first: an image in a withheld unit, another revision or another variant is not public.
  */
 export const answerArticleImage = Effect.fn('ContentsIngress.articleImage')(function* articleImage(
   { query }: { readonly query: ArticleImageQuery },
@@ -267,7 +268,12 @@ export const answerArticleImage = Effect.fn('ContentsIngress.articleImage')(func
     article.coverImage?.path === path ||
     article.ogImage?.path === path ||
     article.blocks.some((block) => block.type === 'mediaPlacement' && block.image?.path === path);
-  if (article.kind !== 'ARTICLE' || article.variantId !== variantId || article.revisionId !== revisionId || !visible) {
+  if (
+    !isEditorialKind(article.kind) ||
+    article.variantId !== variantId ||
+    article.revisionId !== revisionId ||
+    !visible
+  ) {
     return yield* channel.refuse(contentOutcomeRefusals.NOT_FOUND);
   }
   const target = contentTargetOf(channel);

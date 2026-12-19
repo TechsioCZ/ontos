@@ -1,3 +1,4 @@
+import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import {
@@ -317,6 +318,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
     };
     const services = Layer.mergeAll(
       Layer.succeed(ActionRuntime, actionRuntime),
+      Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {}),
       Layer.succeed(CommercePortalAuthService, { api: realm.api }),
       Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),
       Layer.succeed(CommerceCustomerAuthority, authority),

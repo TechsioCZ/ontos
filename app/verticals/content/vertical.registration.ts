@@ -33,6 +33,9 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
       'page-article-editor': () => import('./src/routes/[lang]/obsah/clanky/[id]/page.tsx'),
       'page-article-new': () => import('./src/routes/[lang]/obsah/clanky/novy/page.tsx'),
       'page-articles': () => import('./src/routes/[lang]/obsah/clanky/page.tsx'),
+      'page-system': () => import('./src/routes/[lang]/obsah/stranky/page.tsx'),
+      'page-system-editor': () => import('./src/routes/[lang]/obsah/stranky/[id]/page.tsx'),
+      'page-system-new': () => import('./src/routes/[lang]/obsah/stranky/nova/page.tsx'),
       // </generated-module-registration-pages>
     },
     reports: {

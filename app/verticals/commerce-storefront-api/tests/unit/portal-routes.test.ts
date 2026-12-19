@@ -107,6 +107,7 @@ const realmAnswers = {
   'POST /catalog-page-prices': () =>
     json(200, {
       _tag: 'CATALOG_PAGE_PRICED',
+      dealerDiscountBps: 1250,
       effectiveAt: '2026-12-13T08:00:00.000Z',
       prices: [{ ...selection, _tag: 'NO_APPLICABLE_PRICE', retryable: false }],
     }),
@@ -185,6 +186,16 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
+  it.live('RD-92: a failed enrollment is readable so the customer can explicitly restart it', () =>
+    Effect.gen(function* failedEnrollment() {
+      const owner = realm(new Map([['GET /enrollment/current', () => json(200, { ...enrollment, state: 'FAILED' })]]));
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
+      const answer = yield* wire.send(read('/portal-account/enrollment'));
+      expect(answer.status).toBe(200);
+      expect(decodeJson(answer.text)).toStrictEqual({ revision: 3, state: 'FAILED' });
+    }),
+  );
+
   it.live('RD-92 RD-93 RD-94: answers only the public fields of each read', () =>
     Effect.gen(function* reads() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
@@ -218,6 +229,7 @@ describe('demo portal routes: one fixed realm operation each', () => {
       });
       expect(answer.status).toBe(200);
       expect(decodeJson(answer.text)).toStrictEqual({
+        dealerDiscountBps: 1250,
         outcome: 'PRICED',
         prices: [{ outcome: 'NO_APPLICABLE_PRICE', variantId }],
       });

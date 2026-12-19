@@ -13,6 +13,7 @@ import { PasswordChange } from "./password-change";
 import { requestPasswordChange } from "./password-change-request";
 import type { CustomerAccount } from "@/ontos/account";
 import { isCustomerProfile } from "@/ontos/profile-model";
+import { publishHeaderSession } from "./header-session";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 import type { CustomerProfile } from "@/ontos/profile-model";
 
@@ -85,6 +86,7 @@ export const AccountProfilePage = ({
       });
       if (response.ok) {
         resetCustomerData();
+        publishHeaderSession("anonymous");
         router.replace(storeHref("/prihlaseni"));
         router.refresh();
       } else {

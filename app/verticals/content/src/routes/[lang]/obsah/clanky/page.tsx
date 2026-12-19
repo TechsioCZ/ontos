@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react';
 import { listArticles, toggleArticlePublication } from '../../../../cms/article-client.ts';
 import type { ArticleFailure, ArticleSummary } from '../../../../cms/article-client.ts';
 import { failureKey, listKey } from '../../../../cms/article-copy.ts';
-import { formatContentDate } from '../../../../cms/article-model.ts';
+import { formatContentDate, publicPath } from '../../../../cms/article-model.ts';
 import { ArticleStatusBadge } from '../../../../cms/article-status-badge.tsx';
 import { contentI18nResources } from '../../../../i18n/resources';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
@@ -39,7 +39,10 @@ const ArticleRow = ({
 }) => {
   const { language, t } = useModernI18n();
   const published = article.status === 'published';
-  const canPublish = published || article.variants.some((variant) => variant.headRevisionId !== null);
+  const canPublish =
+    published ||
+    ((article.kind === 'ARTICLE' || Option.isSome(article.slug)) &&
+      article.variants.some((variant) => variant.headRevisionId !== null));
   return (
     <Table.Row>
       <Table.Cell>
@@ -49,7 +52,10 @@ const ArticleRow = ({
         <ArticleStatusBadge status={article.status} />
       </Table.Cell>
       <Table.Cell className="text-fg-secondary">
-        {Option.match(article.slug, { onNone: () => t(listKey('noSlug')), onSome: (slug) => `/blog/${slug}` })}
+        {Option.match(article.slug, {
+          onNone: () => t(listKey('noSlug')),
+          onSome: (slug) => publicPath(article.kind, slug),
+        })}
       </Table.Cell>
       <Table.Cell className="text-fg-secondary">{formatContentDate(article.lastChange, language)}</Table.Cell>
       <Table.Cell>
@@ -116,10 +122,12 @@ const ArticleTable = ({
 const ArticleList = ({
   onNotice,
   onSettled,
+  pages,
 }: {
   readonly onNotice: (notice: Notice) => void;
   /** The list changed under the staff's hands, so the page reads it again. */
   readonly onSettled: () => void;
+  readonly pages: boolean;
 }) => {
   const { language, t } = useModernI18n();
   const navigate = useNavigate();
@@ -128,7 +136,7 @@ const ArticleList = ({
 
   useEffect(() => {
     const fiber = browserRuntime.runFork(
-      listArticles.pipe(
+      listArticles(pages).pipe(
         Effect.match({
           onFailure: (failure) => setLoad({ failure, status: 'failed' }),
           onSuccess: (articles) => setLoad({ articles, status: 'ready' }),
@@ -138,7 +146,7 @@ const ArticleList = ({
     return () => {
       browserRuntime.runFork(Fiber.interrupt(fiber));
     };
-  }, []);
+  }, [pages]);
 
   const toggle = (article: ArticleSummary) => {
     if (busyId !== null) {
@@ -155,7 +163,9 @@ const ArticleList = ({
           onSuccess: () => {
             onNotice({
               kind: 'success',
-              messageKey: listKey(article.status === 'published' ? 'withdrawn' : 'published'),
+              messageKey: pages
+                ? `content.pages.system.actions.${article.status === 'published' ? 'withdrawn' : 'published'}`
+                : listKey(article.status === 'published' ? 'withdrawn' : 'published'),
             });
             onSettled();
           },
@@ -165,11 +175,11 @@ const ArticleList = ({
   };
 
   if (load.status === 'loading') {
-    return <StatusText aria-live="polite">{t(listKey('loading'))}</StatusText>;
+    return <StatusText aria-live="polite">{t(pages ? 'content.pages.system.loading' : listKey('loading'))}</StatusText>;
   }
   if (load.status === 'failed') {
     return load.failure === 'forbidden' ? (
-      <EmptyState title={t(listKey('forbidden'))} />
+      <EmptyState title={t(pages ? 'content.pages.system.forbidden' : listKey('forbidden'))} />
     ) : (
       <EmptyState
         action={
@@ -177,26 +187,31 @@ const ArticleList = ({
             {t(listKey('retry'))}
           </Button>
         }
-        title={t(listKey('unavailable'))}
+        title={t(pages ? 'content.pages.system.unavailable' : listKey('unavailable'))}
       />
     );
   }
   if (load.articles.length === 0) {
-    return <EmptyState description={t(listKey('emptyDescription'))} title={t(listKey('emptyTitle'))} />;
+    return (
+      <EmptyState
+        description={t(pages ? 'content.pages.system.emptyDescription' : listKey('emptyDescription'))}
+        title={t(pages ? 'content.pages.system.emptyTitle' : listKey('emptyTitle'))}
+      />
+    );
   }
   return (
     <ArticleTable
       articles={load.articles}
       busyId={busyId}
       onEdit={(article) => {
-        void navigate({ to: `/${language}/obsah/clanky/${article.contentId}` });
+        void navigate({ to: `/${language}/obsah/${pages ? 'stranky' : 'clanky'}/${article.contentId}` });
       }}
       onToggle={toggle}
     />
   );
 };
 
-const ArticlesScreen = () => {
+const ArticlesScreen = ({ pages }: { readonly pages: boolean }) => {
   const { language, t } = useModernI18n();
   const navigate = useNavigate();
   const [generation, setGeneration] = useState(0);
@@ -208,29 +223,34 @@ const ArticlesScreen = () => {
           <Button
             icon="icon-[mdi--plus]"
             onClick={() => {
-              void navigate({ to: `/${language}/obsah/clanky/novy` });
+              void navigate({ to: `/${language}/obsah/${pages ? 'stranky/nova' : 'clanky/novy'}` });
             }}
             severity="primary"
             size="sm"
             type="button"
           >
-            {t(listKey('newArticle'))}
+            {t(pages ? 'content.pages.system.newArticle' : listKey('newArticle'))}
           </Button>
         }
-        description={t(listKey('description'))}
-        title={t(listKey('title'))}
+        description={t(pages ? 'content.pages.system.description' : listKey('description'))}
+        title={t(pages ? 'content.pages.system.title' : listKey('title'))}
       />
       {notice === null ? null : (
         <StatusText aria-live="polite" showIcon status={notice.kind}>
           {t(notice.messageKey)}
         </StatusText>
       )}
-      <ArticleList key={generation} onNotice={setNotice} onSettled={() => setGeneration((value) => value + 1)} />
+      <ArticleList
+        key={generation}
+        onNotice={setNotice}
+        onSettled={() => setGeneration((value) => value + 1)}
+        pages={pages}
+      />
     </div>
   );
 };
 
-export const ArticlesPage = () => (
+export const EditorialList = ({ pages }: { readonly pages: boolean }) => (
   <FederatedI18nBoundary
     defaultNamespace="content"
     fallbackLanguage="en"
@@ -238,8 +258,9 @@ export const ArticlesPage = () => (
     supportedLanguages={['en', 'cs']}
   >
     <UltramodernRouteHead />
-    <ArticlesScreen />
+    <ArticlesScreen pages={pages} />
   </FederatedI18nBoundary>
 );
 
+export const ArticlesPage = () => <EditorialList pages={false} />;
 export default ArticlesPage;

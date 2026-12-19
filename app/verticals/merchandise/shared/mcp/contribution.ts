@@ -36,6 +36,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
       title: { cs: 'Změnit cenu', en: 'Change a price' },
     },
     ChangeProductImages: 'hidden',
+    ConfigureFeed: 'hidden',
     ConfigureMarket: {
       agentProposalOnly: true,
       description: {
@@ -81,6 +82,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
       title: { cs: 'Odebrat sortiment a ceník trhu', en: 'Remove a market offer and price list' },
     },
     ResetDemoData: 'hidden',
+    SaveCustomerCarts: 'hidden',
     // The Symmy connector's source upsert: integration-only, never an agent tool.
     RestoreProduct: 'hidden',
     SetMarketProductOffers: {

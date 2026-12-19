@@ -1,3 +1,5 @@
+import { lookupAres } from './registry-lookups.ts';
+import { ViesStatus } from './vies-status.tsx';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { Effect, Fiber, Option, Schema } from 'effect';
@@ -35,7 +37,6 @@ import {
   createCustomerFromDraft,
   createFailureKey,
   isCustomerWriteForbidden,
-  lookupAres,
 } from './customers-data.ts';
 import {
   CreateDraftSchema,
@@ -150,13 +151,15 @@ const noticedFields = (notices: FieldNotices) => (['ico', 'name'] as const).filt
 interface CreateFormFieldsProps {
   /** An ARES lookup of the IČO runs: the IČO field says so instead of its notice. */
   readonly aresBusy: boolean;
+  readonly aresName: string | undefined;
   readonly fieldNotices: FieldNotices;
   readonly notice: Notice | null;
   readonly noticeRef: RefObject<HTMLDivElement | null>;
+  readonly vatId: string;
 }
 
 /** The notice and every input of the create form, in visual order. The dialog owns the notices about them. */
-const CreateFormFields = ({ aresBusy, fieldNotices, notice, noticeRef }: CreateFormFieldsProps) => {
+const CreateFormFields = ({ aresBusy, aresName, fieldNotices, notice, noticeRef, vatId }: CreateFormFieldsProps) => {
   const { language, t } = useModernI18n();
   return (
     <>
@@ -190,6 +193,7 @@ const CreateFormFields = ({ aresBusy, fieldNotices, notice, noticeRef }: CreateF
         <createForm.email autoComplete="off" id="customer-email" label={t(`${KEY}.email`)} type="email" />
         <createForm.phone autoComplete="off" id="customer-phone" label={t(`${KEY}.phone`)} type="tel" />
       </div>
+      <ViesStatus aresName={aresName} value={vatId} />
       <createForm.street autoComplete="off" id="customer-street" label={t(`${KEY}.street`)} />
       <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
         <createForm.city autoComplete="off" id="customer-city" label={t(`${KEY}.city`)} />
@@ -269,6 +273,7 @@ export const CustomerCreateDialog = ({
   const setValues = useAtomSet(createForm.setValues);
   const resetValues = useAtomSet(createForm.reset);
   const validate = useAtomSet(createForm.validate);
+  const [ares, setAres] = useState<{ ico: string; name: string | undefined }>();
   const [aresBusy, setAresBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   /** Messages about the IČO or name value, shown under that field. Each clears as soon as its field changes. */
@@ -302,6 +307,7 @@ export const CustomerCreateDialog = ({
     displayName === null ? t(`${KEY}.duplicate`) : t(`${KEY}.duplicateNamed`, { name: displayName });
 
   const applyPrefill = (prefill: AresPrefill, lookedUp: string) => {
+    setAres({ ico: lookedUp, name: prefill.name });
     const { current } = shown;
     const next = { ...current };
     for (const field of prefillFields) {
@@ -452,6 +458,7 @@ export const CustomerCreateDialog = ({
 
   /** Drops the draft and continues from an empty form: after a close, a discard or a successful create. */
   const resetForm = () => {
+    setAres(undefined);
     lookedUpIco.current = null;
     writeValues(() => resetValues());
     forgetTyping();
@@ -511,7 +518,14 @@ export const CustomerCreateDialog = ({
           form={createForm}
           translateMessage={(message) => t(message)}
         >
-          <CreateFormFields aresBusy={aresBusy} fieldNotices={fieldNotices} notice={notice} noticeRef={noticeRef} />
+          <CreateFormFields
+            aresBusy={aresBusy}
+            aresName={ares?.ico === ico ? ares.name : undefined}
+            fieldNotices={fieldNotices}
+            notice={notice}
+            noticeRef={noticeRef}
+            vatId={draft.vatId}
+          />
         </FormRoot>
       </SidePanel>
       <UnsavedChangesDialog labels={labels} prompt={guard.prompt} />

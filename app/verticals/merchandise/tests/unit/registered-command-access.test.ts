@@ -32,6 +32,7 @@ import { TEST_TAX_BOOK } from '../support/tax-fixtures.ts';
 
 const unusedRuntimeDependencies = Layer.mergeAll(
   unusedStaffWriters,
+  Layer.mock(AccessDecisionGate, {}),
   Layer.succeed(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
   Layer.succeed(
     ActiveApplicationCompositionService,
@@ -197,10 +198,42 @@ commandTests(applyCommandAction, {
 });
 commandTests(manageCatalogAction, { _tag: 'UpdateProduct', id: 'product-1', patch: { name: 'Bolt' } });
 commandTests(manageCatalogAction, {
+  _tag: 'ConfigureFeed',
+  access: 'a'.repeat(64),
+  feed: 'google.xml',
+  storefrontAppId: 'akros-storefront',
+});
+commandTests(manageCatalogAction, {
   _tag: 'ConfigureStorefrontCatalog',
   mainSourceProductsOnly: false,
   storefrontAppId: 'akros-storefront',
 });
+it.effect('a records-only staff member cannot change feed access', () =>
+  Effect.gen(function* noFeedWrite() {
+    const harness = yield* makeActionTestHarness({
+      access: { [recordsCarrier.accessDeclaration.key]: 'allowed' },
+      ownerRegistration: merchandiseRegistration,
+    });
+    const failure = yield* harness.runtime
+      .runAction({
+        payload: {
+          command: {
+            _tag: 'ConfigureFeed',
+            access: 'public',
+            feed: 'google.xml',
+            storefrontAppId: 'akros-storefront',
+          },
+          expectedRevision: 1,
+        },
+        principal,
+        registration: manageCatalogAction,
+        transport: { correlationId: 'no-feed-grant', idempotencyKey: 'no-feed-grant' },
+      })
+      .pipe(Effect.flip);
+    expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
+    expect(harness.snapshot().transactionCount).toBe(0);
+  }).pipe(Effect.provide(unusedRuntimeDependencies)),
+);
 commandTests(manageMarketsAction, { _tag: 'RemoveMarket', marketId: '50000000-0000-4000-8000-000000000001' });
 commandTests(cleanupDemoAction, { _tag: 'RemoveDemoOrder', id: 'order-1', reason: 'Remove demo fixture' });
 commandTests(manageCatalogAction, { _tag: 'ArchiveProduct', id: 'product-1', reason: 'Remove demo fixture' });

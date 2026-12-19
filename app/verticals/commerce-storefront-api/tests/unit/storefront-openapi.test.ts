@@ -1,4 +1,9 @@
 import { createHash } from 'node:crypto';
+import {
+  decodeOpenApiDocument,
+  describeStorefrontContract,
+  storefrontContractBreaks,
+} from '@app/commerce-storefront-api-contracts/contract-baseline';
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
 import {
   storefrontDocumentationPaths,
@@ -48,6 +53,16 @@ const committedDocument = Effect.gen(function* committedDocument() {
 const mounted = readStorefrontEndpoints(commerceStorefrontApiApi);
 
 describe('Storefront API OpenAPI document', () => {
+  it.effect('remains compatible with clients generated from the committed document', () =>
+    Effect.gen(function* committedCompatibility() {
+      const published = yield* decodeOpenApiDocument(yield* committedDocument);
+      const current = yield* decodeOpenApiDocument(generated);
+      expect(
+        storefrontContractBreaks(describeStorefrontContract(published, '1'), describeStorefrontContract(current, '1')),
+      ).toStrictEqual([]);
+    }),
+  );
+
   it.effect('is committed exactly as the mounted definition generates it', () =>
     Effect.gen(function* committedMatches() {
       expect(yield* committedDocument).toEqual(generated);

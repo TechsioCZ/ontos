@@ -90,6 +90,7 @@ export const pipelineWriterKeys = [
 /** Reviewed existing human Party reads. CRM workload-purpose reads are deliberately absent. */
 export const partyHumanReaderKeys = [
   'party.registry.ares-subject.lookup',
+  'party.registry.vies-lookup.read',
   'party.registry.contact-point-value.list',
   'party.registry.contact-point-value.read',
   'party.registry.contact-point.list',
@@ -135,6 +136,7 @@ export const partyHumanReaderKeys = [
 /** Reviewed existing human Party capabilities. The new CRM workload purposes are deliberately absent. */
 export const partyHumanWriterKeys = [
   'party.registry.ares-subject.lookup',
+  'party.registry.vies-lookup.read',
   'party.registry.contact-point-value.list',
   'party.registry.contact-point-value.read',
   'party.registry.contact-point.add',
@@ -641,11 +643,65 @@ export const commerceEnrollmentOperatorActionKeys: readonly string[] = [
   'commerce.customer-context.retail-portal-profile-binding.revoke',
 ];
 
+export const articleEditorCapabilities = [
+  'commerce.content.navigation-articles.view',
+  'commerce.content.navigation-system.view',
+  'commerce.content.system.view',
+  'commerce.content.system-new.view',
+  'commerce.content.system-editor.view',
+  'commerce.content.page-content-home.read',
+  'commerce.content.articles.view',
+  'commerce.content.article-new.view',
+  'commerce.content.article-editor.view',
+  'commerce.content.content.list',
+  'commerce.content.content.read',
+  'commerce.content.history.read',
+  'commerce.content.article-image.read',
+  'commerce.content.revision.preview',
+  'commerce.content.selection.read',
+  'commerce.content.content.create',
+  'commerce.content.content.rename',
+  'commerce.content.variant.create',
+  'commerce.content.revision.save',
+  'commerce.content.selection.change',
+  'commerce.content.publication.publish',
+  'commerce.content.publication.withdraw',
+] as const;
+
+/** Tenant preset, not a company assignment: Content rejects company-scoped access. */
+export const akrosSeoRole = {
+  capabilityKeys: {
+    'commerce.catalog': [
+      'commerce.catalog.products.view',
+      'commerce.catalog.product-page.read',
+      'commerce.catalog.product-detail.read',
+    ],
+    'commerce.content': [...articleEditorCapabilities, 'commerce.content.media.read'],
+    'core.shell': ['core.shell.tenant-module-target.resolve'],
+  },
+  capabilityModes: Object.fromEntries(articleEditorCapabilities.map((key) => [key, ['run'] as const])),
+  label: 'SEO a obsah',
+  modules: { 'commerce.catalog': 'read', 'commerce.content': 'write', 'core.shell': 'read' },
+  restrictedModules: ['commerce.content', 'commerce.catalog', 'core.shell'],
+} as const satisfies DemoRole;
+
+/** Only these critical administration actions belong to the AKROS shop operator, never bootstrap or direct grants. */
+export const akrosCompanyAccessActions = [
+  `${commerceModule}.counterparty-commerce-access.revoke`,
+  `${commerceModule}.counterparty-access-invitation.create`,
+] as const;
+
 /** E-shop company „Kavárna Doma s.r.o.“ (0023). */
 export const eshopDemoRoles = {
   akrosAdmin: {
     capabilityKeys: {
-      [commerceModule]: [`${commerceModule}.market-use.assess`, ...commerceEnrollmentOperatorActionKeys],
+      [commerceModule]: [
+        `${commerceModule}.market-use.assess`,
+        ...commerceEnrollmentOperatorActionKeys,
+        `${commerceModule}.counterparty-purchasing-profile.create`,
+        `${commerceModule}.counterparty-commerce-access.list`,
+        ...akrosCompanyAccessActions,
+      ],
       [partyModule]: partyHumanWriterKeys,
       'privacy.core': ['privacy.core.processing-purpose.create', 'privacy.core.notice-version.create'],
     },

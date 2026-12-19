@@ -1,10 +1,17 @@
-import { ReadHandlerUnavailable } from '@app/core-runtime';
-import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
+import { defineScopedRoutine, ReadHandlerUnavailable, ReadRuntime } from '@app/core-runtime';
+import type { CatalogPageCustomer, CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePricesWithAuthorization } from '@app/pricing-contracts/catalog-page-prices/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { DateTime, Effect } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
+import { PortalCounterpartySubjectsResponseSchema } from '../../../shared/apis/portal-counterparty-subjects.ts';
+import type { PortalCounterpartySubjectsResponse } from '../../../shared/apis/portal-counterparty-subjects.ts';
+import { portalCounterpartySubjectsRead } from '../../../src/api/portal-counterparty-subjects.read.ts';
+import { COUNTERPARTY_PRICE_PERMISSION } from '../../../src/services/storefront-purchasing-context.service.ts';
+import { DealerDiscountBpsSchema } from '../../../shared/domain/customer-profile-source.ts';
+import { attemptUnavailable } from '../../../src/enrollment/attempts/errors.ts';
+import { CommerceEnrollmentOwnerTransactionRunner } from '../../../src/enrollment/orchestration/owner-transition-production.ts';
 import { admittedCustomerPrincipal } from './own-customer-principal.ts';
 import type { CustomerOwnPortalScope } from './own-customer-principal.ts';
 
@@ -18,20 +25,122 @@ const unavailable = (cause?: unknown) =>
     { configurable: true, value: cause },
   );
 
+const discountRoutine = defineScopedRoutine({
+  name: 'read_profile_dealer_discount',
+  ownerModuleKey: 'commerce.customer-context',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+  ],
+  resultSchema: Schema.Struct({ dealer_discount_bps: DealerDiscountBpsSchema }),
+  routineKey: 'profile.dealer-discount.read',
+  schema: 'commerce_customer_context',
+});
+
+const readDealerDiscount = Effect.fn('CustomerOwnCatalogPagePrices.discount')(function* readDealerDiscount(
+  scope: CustomerOwnPortalScope,
+  customer: CatalogPageCustomer,
+) {
+  const runner = yield* CommerceEnrollmentOwnerTransactionRunner;
+  const rows = yield* runner
+    .run(scope, (transaction) =>
+      transaction
+        .invoke(discountRoutine, [
+          scope.authority.principalId,
+          scope.authority.authBindingId,
+          customer.profile.resourceId,
+          customer.profile.kind,
+        ])
+        .pipe(Effect.mapError((cause) => attemptUnavailable('Customer discount unavailable', undefined, cause))),
+    )
+    .pipe(Effect.mapError(unavailable));
+  const [row] = rows;
+  if (row === undefined || rows.length !== 1) {
+    return yield* unavailable();
+  }
+  return row.dealer_discount_bps;
+});
+
+/** A storefront without a company picker cannot choose among two employers, or use a Retail price instead. */
+export const companyPriceCustomer = (
+  subjects: PortalCounterpartySubjectsResponse,
+  tenantId: string,
+): CatalogPageCustomer | undefined => {
+  if (!('counterparties' in subjects) || subjects.counterparties.length !== 1) {
+    return undefined;
+  }
+  const [company] = subjects.counterparties;
+  if (
+    company?.state !== 'ACTIVE' ||
+    !company.permissions.includes(COUNTERPARTY_PRICE_PERMISSION) ||
+    company.counterpartyRef.tenantId !== tenantId ||
+    company.profileRef.tenantId !== tenantId
+  ) {
+    return undefined;
+  }
+  return {
+    authorizationSubject: { counterpartyRef: company.counterpartyRef, kind: 'COUNTERPARTY' },
+    profile: { ...company.profileRef, kind: 'COUNTERPARTY' },
+  };
+};
+
+const priceCustomer = Effect.fn('CustomerOwnCatalogPagePrices.customer')(function* priceCustomer(
+  scope: CustomerOwnPortalScope,
+  page: CatalogPagePricesPage,
+) {
+  const principal = yield* admittedCustomerPrincipal(scope, unavailable);
+  if (page.channelId !== 'B2B') {
+    return {
+      authorizationSubject: { kind: 'RETAIL' },
+      profile: {
+        kind: 'RETAIL',
+        moduleId: 'commerce.customer-context',
+        resourceId: scope.authority.profileId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId: scope.tenantId,
+      },
+    } satisfies CatalogPageCustomer;
+  }
+  const runtime = yield* ReadRuntime;
+  const correlationId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
+  const subjects = yield* runtime
+    .runRead({
+      audience: 'commerce-customer-context',
+      input: {},
+      principal,
+      registration: portalCounterpartySubjectsRead,
+      transport: { correlationId },
+    })
+    .pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)),
+      Effect.mapError(unavailable),
+    );
+  const customer = companyPriceCustomer(subjects, scope.tenantId);
+  if (customer === undefined) {
+    return yield* unavailable();
+  }
+  return customer;
+});
+
 /**
  * Pricing's catalogue page Prices for the signed-in customer. The session's customer is freshly admitted first; the
  * call to Pricing is then made for the Storefront client whose request carried that session (the request's own
  * admitted workload, as the profile routes call Party), because the Shell delegates only a subject it authenticated
- * itself, and a portal session is this module's own. The customer's own Retail profile (the one the session is bound
- * to) is the profile whose Price Group Pricing asks this module for; nothing here names a group.
+ * itself, and a portal session is this module's own. The profile comes only from the current customer's owner facts, never a browser selector.
  */
 export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPagePrices.read')(function* read(
   scope: CustomerOwnPortalScope,
   page: CatalogPagePricesPage,
 ) {
-  yield* admittedCustomerPrincipal(scope, unavailable);
   const crypto = yield* SecureRandom.SecureRandom;
-  const requestCorrelation = yield* crypto.uuidV4();
+  const { customer, requestCorrelation } = yield* Effect.all(
+    { customer: priceCustomer(scope, page), requestCorrelation: crypto.uuidV4() },
+    { concurrency: 1 },
+  );
   const issued = yield* acquireDelegatedGatewayContext(
     {
       audience: 'pricing',
@@ -45,22 +154,18 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
   if (issued.expiresAt * 1000 <= DateTime.toEpochMillis(yield* DateTime.now)) {
     return yield* unavailable();
   }
-  return yield* executeCatalogPagePricesWithAuthorization(
+  const result = yield* executeCatalogPagePricesWithAuthorization(
     {
       ...page,
-      customer: {
-        authorizationSubject: { kind: 'RETAIL' },
-        profile: {
-          kind: 'RETAIL',
-          moduleId: 'commerce.customer-context',
-          resourceId: scope.authority.profileId,
-          resourceType: 'commerce.customer-context.retail-customer-profile',
-          tenantId: scope.tenantId,
-        },
-      },
+      customer,
     },
     issued.authorization,
     requestCorrelation,
     { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
   ).pipe(Effect.mapError(unavailable));
+  if (!('prices' in result)) {
+    return result;
+  }
+  const dealerDiscountBps = yield* readDealerDiscount(scope, customer);
+  return dealerDiscountBps === 0 ? result : { ...result, dealerDiscountBps };
 });

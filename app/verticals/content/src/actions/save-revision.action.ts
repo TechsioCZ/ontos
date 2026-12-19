@@ -93,7 +93,7 @@ const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* save
     return yield* new ContentRecordNotFound({ code: 'content_record_not_found' });
   }
   if (Schema.is(UploadArticleImagePayloadSchema)(command)) {
-    if (variant.value.kind !== 'ARTICLE') {
+    if (!isLinkableKind(variant.value.kind)) {
       return yield* new ImageRejected({});
     }
     const assetId = context.actionInvocationId;

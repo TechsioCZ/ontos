@@ -24,6 +24,11 @@ export const sk: Dictionary = {
       openOrders: "Otvoriť objednávky",
       pageTitle: "Reklamácie v účte",
     },
+    invoices: {
+      empty: "Zatiaľ nemáte žiadne faktúry.",
+      newer: "Novšie faktúry",
+      older: "Staršie faktúry",
+    },
     newsletter: {
       acknowledgement:
         "Zaškrtnutím potvrdzujem oboznámenie sa s uvedenými informáciami. Súhlas je dobrovoľný a možno ho tu kedykoľvek odvolať zrušením zaškrtnutia. Nesúvisí s prijatím obchodných podmienok.",
@@ -636,6 +641,8 @@ export const sk: Dictionary = {
       cartUnverifiable: (issues: string) =>
         `Košík teraz nemožno overiť. ${issues} Vráťte sa do košíka a skontrolujte dostupnosť a množstvo.`,
       enableStorage: "Povoľte úložisko pre túto stránku.",
+      invalidVatId:
+        "VIES nepotvrdil registráciu DIČ pre obchod v EÚ. Opravte DIČ alebo ho vynechajte.",
       marketClosed:
         "Tento trh teraz objednávky neprijíma. Košík zostáva zachovaný, skúste to prosím neskôr.",
       methodsNoLongerOffered:
@@ -766,14 +773,23 @@ export const sk: Dictionary = {
       active: "Aktívny košík",
       add: "Pridať košík",
       cancel: "Zrušiť",
+      copy: "Kopírovať",
+      move: "Presunúť",
       name: "Názov košíka",
+
       nameMissing: "Zadajte názov košíka.",
       nameTaken: "Košík s týmto názvom už existuje.",
       remove: "Odstrániť košík",
       removeAria: (name: string) => `Odstrániť košík ${name}`,
       removeDescription: (name: string) => `Košík „${name}“ a jeho položky budú odstránené.`,
       removeTitle: "Odstrániť košík?",
+      rename: "Premenovať",
+      syncFailed:
+        "Košíky sa nepodarilo synchronizovať. Obnovte stránku a skontrolujte posledné zmeny.",
+      target: "Do košíka",
       title: "Vaše košíky",
+      transferFailed:
+        "Položku nemožno pridať v celom množstve. Skontrolujte dostupnosť a obsah cieľového košíka.",
     },
     steps: {
       address: "Dodacie údaje",
@@ -821,6 +837,7 @@ export const sk: Dictionary = {
       postalCode: (example: string) =>
         example === "" ? "Zadajte platné PSČ." : `Zadajte PSČ v tvare ${example}.`,
       required: "Vyplňte toto pole.",
+      vatId: "DIČ musí obsahovať CZ a 8 až 10 číslic.",
     },
     verifyingLogin: "Overujem prihlásenie…",
   },

@@ -1,3 +1,5 @@
+import { prepareVies } from '../services/vies-observations.ts';
+import type { ViesObservations } from '../services/vies-observations.ts';
 import {
   withPartyClientSourceActionPayload,
   withPartyClientSourcePrivacyRequirement,
@@ -104,39 +106,44 @@ export const handleCreateParty = Effect.fn('CreatePartyAction.handleCreateParty'
   ),
 );
 
-export const createPartyServices = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
-  Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
-    createOrMatch: (candidate: PartyCandidate, actionInvocationId: string) => {
-      const input: Parameters<typeof createOrMatchParty>[1] = {
-        actionInvocationId,
-        candidate,
-        principalId: scope.principalId,
-        sourceScope: scope,
-        tenantId: scope.tenantId,
-      };
-      if (scope.legalEntityId !== undefined) {
-        Object.assign(input, { legalEntityId: scope.legalEntityId });
-      }
-      return requireAdmittedPartySourceReference(
-        transaction,
-        scope,
-        clientSourceAssertion(candidate.subjectEvidence),
-      ).pipe(
-        Effect.andThen(createOrMatchParty(transaction, input)),
-        // A created or matched Party (a matched one may gain identifiers) is refreshed; an
-        // ambiguous candidate opens a review case and changes no Party.
-        Effect.tap((result) => (result.outcome === 'AMBIGUOUS' ? Effect.void : indexParty(result.partyRef.resourceId))),
-        Effect.tap(({ decisionRef }) =>
-          clientSourceAssertion(candidate.subjectEvidence) === undefined
-            ? Effect.void
-            : recordSourceCreateReceipt(transaction, scope, actionInvocationId, decisionRef.resourceId),
-        ),
-        withPartyClientSourceActionPayload(transaction, scope, 'CREATE', CreatePartyPayloadSchema, { candidate }),
-        withPartyClientSourcePrivacyRequirement('party.registry.create-party'),
-      );
-    },
-  }));
+const servicesWithVies =
+  (vies?: ViesObservations) => (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+    Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
+      createOrMatch: (candidate: PartyCandidate, actionInvocationId: string) => {
+        const input: Parameters<typeof createOrMatchParty>[1] = {
+          actionInvocationId,
+          candidate,
+          vies,
+          principalId: scope.principalId,
+          sourceScope: scope,
+          tenantId: scope.tenantId,
+        };
+        if (scope.legalEntityId !== undefined) {
+          Object.assign(input, { legalEntityId: scope.legalEntityId });
+        }
+        return requireAdmittedPartySourceReference(
+          transaction,
+          scope,
+          clientSourceAssertion(candidate.subjectEvidence),
+        ).pipe(
+          Effect.andThen(createOrMatchParty(transaction, input)),
+          // A created or matched Party (a matched one may gain identifiers) is refreshed; an
+          // ambiguous candidate opens a review case and changes no Party.
+          Effect.tap((result) =>
+            result.outcome === 'AMBIGUOUS' ? Effect.void : indexParty(result.partyRef.resourceId),
+          ),
+          Effect.tap(({ decisionRef }) =>
+            clientSourceAssertion(candidate.subjectEvidence) === undefined
+              ? Effect.void
+              : recordSourceCreateReceipt(transaction, scope, actionInvocationId, decisionRef.resourceId),
+          ),
+          withPartyClientSourceActionPayload(transaction, scope, 'CREATE', CreatePartyPayloadSchema, { candidate }),
+          withPartyClientSourcePrivacyRequirement('party.registry.create-party'),
+        );
+      },
+    }));
 
+export const createPartyServices = servicesWithVies();
 export const createPartyAction = defineAction(
   {
     accessActor: {
@@ -186,4 +193,7 @@ export const createPartyAction = defineAction(
   },
   handleCreateParty,
   createPartyServices,
+  {
+    prepareServices: (payload) => prepareVies(payload.candidate.officialIdentifiers).pipe(Effect.map(servicesWithVies)),
+  },
 );

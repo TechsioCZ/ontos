@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
-import { cartCollectionStorageKey } from "@/features/cart/cart-collection";
+import type { CartCollection } from "@/features/cart/cart-collection";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront } from "../support/storefront";
 
@@ -20,7 +20,17 @@ const item = {
   unit: "ks",
 };
 const Probe = () => {
-  const { activeCartId, addCart, cart, carts, dispatch, removeCart, selectCart } = useCart();
+  const {
+    activeCartId,
+    addCart,
+    cart,
+    carts,
+    dispatch,
+    removeCart,
+    renameCart,
+    selectCart,
+    transfer,
+  } = useCart();
   const { accountReady, draft, methods, ready, updateDraft } = useCheckout();
   return (
     <>
@@ -38,6 +48,25 @@ const Probe = () => {
       ))}
       <button onClick={() => dispatch({ item, quantity: 2, type: "add" })} type="button">
         Add item
+      </button>
+      <button onClick={() => renameCart("commission", "Stavba")} type="button">
+        Rename
+      </button>
+      <button
+        onClick={() => {
+          transfer(cart.lines[0], "commission", false);
+        }}
+        type="button"
+      >
+        Copy
+      </button>
+      <button
+        onClick={() => {
+          transfer(cart.lines[0], "commission", true);
+        }}
+        type="button"
+      >
+        Move
       </button>
       <button onClick={() => addCart("Third")} type="button">
         Create cart
@@ -59,7 +88,7 @@ const waitForCheckoutReads = () =>
 
 const renderCarts = async () => {
   const view = renderStorefront(
-    <CartProvider>
+    <CartProvider accountBacked>
       <CheckoutProvider>
         <Probe />
       </CheckoutProvider>
@@ -68,6 +97,8 @@ const renderCarts = async () => {
   await waitForCheckoutReads();
   return view;
 };
+let persisted: CartCollection | null = null;
+let revision = 0;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 afterEach(async () => {
   cleanup();
@@ -75,9 +106,28 @@ afterEach(async () => {
   await network.close();
 });
 beforeEach(async () => {
+  persisted = null;
+  revision = 0;
   // Checkout reads are incidental here; storage and cart selection remain the tested boundary.
-  network = await serveHttp((request) => {
+  network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
+    if (path === "/api/ontos/carts") {
+      if (request.method === "POST") {
+        const body = await request.json();
+        if (body.expectedRevision !== revision) {
+          return new Response(null, { status: 409 });
+        }
+        persisted = body.command.collection;
+        revision += 1;
+        return Response.json({ revision });
+      }
+      return Response.json({
+        collection: persisted ?? undefined,
+        customerAccountId: "customer",
+        marketId: "50000000-0000-4000-8000-000000000001",
+        revision,
+      });
+    }
     if (request.method === "GET" && path === "/api/ontos/checkout") {
       return Response.json({
         paymentMethods: [
@@ -121,12 +171,10 @@ describe("named demo carts", () => {
     await user.click(screen.getByRole("button", { name: "Komisní košík" }));
     await waitForCheckoutReads();
     await waitFor(() => {
-      const stored = localStorage.getItem(cartCollectionStorageKey);
-      if (stored === null) {
-        throw new Error("Cart collection has not been persisted");
-      }
-      expect(JSON.parse(stored).activeCartId).toBe("commission");
+      expect(persisted?.activeCartId).toBe("commission");
+      expect(localStorage.getItem("akros-demo-cart-v3")).toBeNull();
     });
+    localStorage.clear();
     view.unmount();
     await renderCarts();
     await waitFor(() => expect(screen.getByLabelText("Active").textContent).toBe("commission"));
@@ -151,6 +199,19 @@ describe("named demo carts", () => {
     expect(screen.getByLabelText("Cart count").textContent).toBe("1");
   });
 
+  it("persists a rename and moves the original into a copy without clearing another cart", async () => {
+    const user = userEvent.setup();
+    await renderCarts();
+    await screen.findByText("Komisní košík");
+    await user.click(screen.getByText("Rename"));
+    await user.click(screen.getByText("Copy"));
+    expect(screen.getByLabelText("Quantity").textContent).toBe("5");
+    await user.click(screen.getByText("Move"));
+    await waitFor(() => expect(persisted?.carts[0].cart.lines).toEqual([]));
+    expect(persisted?.carts[1].name).toBe("Stavba");
+    expect(persisted?.carts[1].cart.lines[0].quantity).toBe(10);
+  });
+
   it("keeps the checkout draft separate for each cart", async () => {
     const user = userEvent.setup();
     await renderCarts();
@@ -170,13 +231,21 @@ describe("named demo carts", () => {
     );
   });
 
-  it("preserves the legacy contents when the collection is corrupt", async () => {
-    localStorage.setItem(
-      cartCollectionStorageKey,
-      '{"version":1,"carts":[{"id":"same","name":"One"},{"id":"same","name":"Two"}]}',
-    );
+  it("merges the guest into the active account cart once, leaving the other cart intact", async () => {
+    const cart = { lines: [{ ...item, quantity: 2 }], version: 3 as const };
+    persisted = {
+      activeCartId: "site",
+      carts: [
+        { cart, id: "other", name: "Jiný" },
+        { cart, id: "site", name: "Stavba" },
+      ],
+    };
+    const view = await renderCarts();
+    await waitFor(() => expect(screen.getByLabelText("Quantity").textContent).toBe("7"));
+    expect(persisted.carts[0].cart.lines[0].quantity).toBe(2);
+    view.unmount();
     await renderCarts();
-    await waitFor(() => expect(screen.getByLabelText("Quantity").textContent).toBe("5"));
-    expect(screen.getByLabelText("Active").textContent).toBe("default");
+    await waitFor(() => expect(screen.getByLabelText("Quantity").textContent).toBe("7"));
+    expect(revision).toBe(1);
   });
 });

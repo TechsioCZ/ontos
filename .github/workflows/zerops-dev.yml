@@ -410,6 +410,10 @@ jobs:
             | select($c.services[$service] != null)
             | select($install.versions[$service] != null or ($install.pushed | index($service)) != null)
             | ($c.origins[$origin] | sub("^https://"; "") | sub("[:/].*$"; "")), $c.services[$service], ($port | tostring)' "$INSTALL")
+          # Publish only after installing the host-aware storefront, never against an earlier retail-only build.
+          if jq -e '(.pushed // []) | index("storefront") != null' "$INSTALL" >/dev/null; then
+            routes+=(ontos-akros-b2b.web-revolution.cz "$(jq -er '.services.storefront' "$STABLE_CONFIG")" 3070)
+          fi
           bash app/scripts/zerops/route-stage-domains.sh "${routes[@]}"
       # A running project's Commerce portal, as after-app leaves a fresh one: a tenant whose portal is still the
       # token-only principal of an earlier release gets its replacement. Idempotent; restarts the app only on a change.
@@ -768,6 +772,7 @@ jobs:
       deployment: false
     env:
       AKROS_URL: https://ontos-akros.web-revolution.cz
+      AKROS_B2B_URL: https://ontos-akros-b2b.web-revolution.cz
       AKROS_STAFF_URL: https://ontos.web-revolution.cz
     steps:
       - name: Checkout the deployed commit
