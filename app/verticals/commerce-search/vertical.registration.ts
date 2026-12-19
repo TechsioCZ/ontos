@@ -27,6 +27,11 @@ import { observeCatalogVariantAxesChangedWorker } from './src/workers/observe-ca
 import { observeContentPublicationChangedWorker } from './src/workers/observe-content-publication-changed.worker.ts';
 import { observeContentSelectionChangedWorker } from './src/workers/observe-content-selection-changed.worker.ts';
 import { observeCustomerContextMarketBootstrapPolicyChangedWorker } from './src/workers/observe-customer-context-market-bootstrap-policy-changed.worker.ts';
+import { observeMarketCatalogMarketActivatedWorker } from './src/workers/observe-market-catalog-market-activated.worker.ts';
+import { observeMarketCatalogMarketCreatedWorker } from './src/workers/observe-market-catalog-market-created.worker.ts';
+import { observeMarketCatalogMarketDefinitionRevisedWorker } from './src/workers/observe-market-catalog-market-definition-revised.worker.ts';
+import { observeMarketCatalogMarketRetiredWorker } from './src/workers/observe-market-catalog-market-retired.worker.ts';
+import { observeMarketCatalogMarketSuspendedWorker } from './src/workers/observe-market-catalog-market-suspended.worker.ts';
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
 import { requestSearchProjectionWorkAction } from './src/actions/request-search-projection-work.action.ts';
@@ -129,6 +134,11 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     observeContentPublicationChangedWorker,
     observeContentSelectionChangedWorker,
     observeCustomerContextMarketBootstrapPolicyChangedWorker,
+    observeMarketCatalogMarketActivatedWorker,
+    observeMarketCatalogMarketCreatedWorker,
+    observeMarketCatalogMarketDefinitionRevisedWorker,
+    observeMarketCatalogMarketRetiredWorker,
+    observeMarketCatalogMarketSuspendedWorker,
     runSearchProjectionWorkWorker,
     // </generated-module-registration-workers>
   ],

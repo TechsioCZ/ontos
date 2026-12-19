@@ -24,6 +24,11 @@ import { observeCatalogVariantAxesChangedWorker } from './observe-catalog-varian
 import { observeContentPublicationChangedWorker } from './observe-content-publication-changed.worker.ts';
 import { observeContentSelectionChangedWorker } from './observe-content-selection-changed.worker.ts';
 import { observeCustomerContextMarketBootstrapPolicyChangedWorker } from './observe-customer-context-market-bootstrap-policy-changed.worker.ts';
+import { observeMarketCatalogMarketActivatedWorker } from './observe-market-catalog-market-activated.worker.ts';
+import { observeMarketCatalogMarketCreatedWorker } from './observe-market-catalog-market-created.worker.ts';
+import { observeMarketCatalogMarketDefinitionRevisedWorker } from './observe-market-catalog-market-definition-revised.worker.ts';
+import { observeMarketCatalogMarketRetiredWorker } from './observe-market-catalog-market-retired.worker.ts';
+import { observeMarketCatalogMarketSuspendedWorker } from './observe-market-catalog-market-suspended.worker.ts';
 import { runSearchProjectionWorkWorker } from './run-search-projection-work.worker.ts';
 // </generated-outbox-worker-imports>
 
@@ -52,6 +57,11 @@ export const outboxWorkers = Object.freeze([
   observeContentPublicationChangedWorker,
   observeContentSelectionChangedWorker,
   observeCustomerContextMarketBootstrapPolicyChangedWorker,
+  observeMarketCatalogMarketActivatedWorker,
+  observeMarketCatalogMarketCreatedWorker,
+  observeMarketCatalogMarketDefinitionRevisedWorker,
+  observeMarketCatalogMarketRetiredWorker,
+  observeMarketCatalogMarketSuspendedWorker,
   runSearchProjectionWorkWorker,
   // </generated-outbox-worker-registrations>
 ]) satisfies readonly AnyOutboxWorkerRegistration[];
