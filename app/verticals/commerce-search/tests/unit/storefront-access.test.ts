@@ -1,13 +1,24 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
+import type {
+  ListAccessClauseGroup,
+  ListAccessCondition,
+  ListAccessPredicate,
+} from '@app/core-runtime/access/decision/list-access';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { storefrontAccessTarget } from '../../src/configuration/storefront-access.ts';
+import {
+  configurationTargetVisible,
+  storefrontAccessTarget,
+  storefrontRowAccess,
+} from '../../src/configuration/storefront-access.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
 import { searchConfigurationCurrentRead } from '../../src/api/search-configuration-current.read.ts';
 import { staffPreviewAuthorizeRead } from '../../src/api/staff-preview-authorize.read.ts';
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../shared/actions/activate-storefront-search-configuration.ts';
+import { ConfigurationTargetSchema } from '../../shared/configuration/policy.ts';
 import { SearchConfigurationCurrentRequestSchema } from '../../shared/apis/search-configuration-current.ts';
 import { StaffPreviewAuthorizeRequestSchema } from '../../shared/apis/staff-preview-authorize.ts';
 
@@ -22,6 +33,23 @@ const scope = {
 };
 
 const shopA = 'shop-a';
+const shopB = 'shop-b';
+const shopC = 'shop-c';
+const condition = (encoded: (typeof ListAccessConditionSchema)['Encoded']): ListAccessCondition =>
+  Schema.decodeUnknownSync(ListAccessConditionSchema)(encoded);
+const recordKeys = (...keys: [string, ...string[]]) => condition({ _tag: 'RecordKeyIn', recordKeys: keys });
+const assignedElsewhere = condition({
+  _tag: 'AssignedTo',
+  holder: { _tag: 'Principal', principalId: '20000000-0000-4000-8000-000000000099' },
+});
+type Clause = readonly [ListAccessCondition, ...ListAccessCondition[]];
+const groupOf = (...clauses: readonly [Clause, ...Clause[]]): ListAccessClauseGroup => {
+  const [firstClause, ...restClauses] = clauses;
+  return { clauses: [{ conditions: firstClause }, ...restClauses.map((conditions) => ({ conditions }))] };
+};
+type EncodedTarget = (typeof ConfigurationTargetSchema)['Encoded'];
+const targetOf = (encoded: EncodedTarget) => Schema.decodeUnknownSync(ConfigurationTargetSchema)(encoded);
+const accessOf = (listAccess?: ListAccessPredicate) => storefrontRowAccess(listAccess);
 
 describe('Search storefront record access', () => {
   it('names one Storefront as the record of a per-shop Search grant', () => {
@@ -96,5 +124,63 @@ describe('Search storefront record access', () => {
     });
     expect(staffPreviewAuthorizeRead.descriptor.accessKind).toBe('detail');
     expect(staffPreviewAuthorizeRead.descriptor.legalEntityScope).toBe('required');
+  });
+
+  it('derives the visible Storefront rows from the list predicate', () => {
+    expect(accessOf()).toEqual({ kind: 'STOREFRONTS', storefrontAppIds: [] });
+    expect(storefrontRowAccess({ groups: [] })).toEqual({ kind: 'EVERY_ROW' });
+    expect(storefrontRowAccess({ groups: [groupOf([recordKeys(shopA, shopB)])] })).toEqual({
+      kind: 'STOREFRONTS',
+      storefrontAppIds: [shopA, shopB],
+    });
+    expect(storefrontRowAccess({ groups: [groupOf([condition({ _tag: 'AllInScope' })])] })).toEqual({
+      kind: 'EVERY_ROW',
+    });
+    expect(
+      storefrontRowAccess({
+        groups: [groupOf([condition({ _tag: 'AllInScope' })]), groupOf([recordKeys(shopA, shopB)])],
+      }),
+    ).toEqual({ kind: 'STOREFRONTS', storefrontAppIds: [shopA, shopB] });
+    expect(
+      storefrontRowAccess({ groups: [groupOf([recordKeys(shopA, shopB)]), groupOf([recordKeys(shopB, shopC)])] }),
+    ).toEqual({ kind: 'STOREFRONTS', storefrontAppIds: [shopB] });
+    // An AssignedTo clause adds nothing; only the RecordKeyIn clauses of the group count.
+    expect(
+      storefrontRowAccess({
+        groups: [groupOf([recordKeys(shopA, shopB)], [assignedElsewhere])],
+      }),
+    ).toEqual({ kind: 'STOREFRONTS', storefrontAppIds: [shopA, shopB] });
+    expect(storefrontRowAccess({ groups: [groupOf([recordKeys(shopA, shopB), assignedElsewhere])] })).toEqual({
+      kind: 'STOREFRONTS',
+      storefrontAppIds: [],
+    });
+    expect(storefrontRowAccess({ groups: [groupOf([assignedElsewhere])] })).toEqual({
+      kind: 'STOREFRONTS',
+      storefrontAppIds: [],
+    });
+  });
+
+  it('shows a TENANT target only under EVERY_ROW and a Storefront target under its own rows', () => {
+    const everyRow = { kind: 'EVERY_ROW' } as const;
+    const onlyA = { kind: 'STOREFRONTS', storefrontAppIds: [shopA] } as const;
+    const none = { kind: 'STOREFRONTS', storefrontAppIds: [] } as const;
+    const tenant = targetOf({ kind: 'TENANT' });
+    const targetA = targetOf({ kind: 'STOREFRONT', storefrontAppId: shopA });
+    const targetB = targetOf({ kind: 'STOREFRONT', storefrontAppId: shopB });
+    expect([
+      configurationTargetVisible(tenant, everyRow),
+      configurationTargetVisible(targetA, everyRow),
+      configurationTargetVisible(targetB, everyRow),
+    ]).toEqual([true, true, true]);
+    expect([
+      configurationTargetVisible(tenant, onlyA),
+      configurationTargetVisible(targetA, onlyA),
+      configurationTargetVisible(targetB, onlyA),
+    ]).toEqual([false, true, false]);
+    expect([
+      configurationTargetVisible(tenant, none),
+      configurationTargetVisible(targetA, none),
+      configurationTargetVisible(targetB, none),
+    ]).toEqual([false, false, false]);
   });
 });

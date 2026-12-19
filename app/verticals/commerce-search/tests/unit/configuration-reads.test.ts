@@ -1,5 +1,7 @@
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
+import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { defineRelations } from 'drizzle-orm';
@@ -8,7 +10,8 @@ import { DateTime, Effect, Layer, Order, Predicate, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
-import { optionsLayerKey } from '../../shared/configuration/policy.ts';
+import { ConfigurationTargetSchema, optionsLayerKey } from '../../shared/configuration/policy.ts';
+import type { ConfigurationTarget } from '../../shared/configuration/policy.ts';
 import {
   capabilitiesRevisionOf,
   commerceSearchCapabilitiesLayer,
@@ -80,6 +83,8 @@ const principal = (legalEntityId?: string) => {
   );
 };
 
+const everyRowAccess: ListAccessPredicate = { groups: [] };
+
 /** The real scoped executor and SQL renderer over scripted rows; every statement is recorded. */
 const harness = Effect.fn('CommerceSearch.configurationReadsHarness')(function* harness(
   respond: Respond,
@@ -107,9 +112,12 @@ const harness = Effect.fn('CommerceSearch.configurationReadsHarness')(function* 
     db.transaction((transaction) =>
       installOperationalScope(transaction, scope).pipe(Effect.flatMap((executor) => use(executor, scope))),
     );
-  const configuration = <A, E, R>(use: (reads: ConfigurationReads) => Effect.Effect<A, E, R>) =>
+  const configuration = <A, E, R>(
+    use: (reads: ConfigurationReads) => Effect.Effect<A, E, R>,
+    listAccess: ListAccessPredicate = everyRowAccess,
+  ) =>
     run((executor, operational) =>
-      makeConfigurationReads(executor, operational, compositionRevision).pipe(Effect.flatMap(use)),
+      makeConfigurationReads(executor, operational, compositionRevision, listAccess).pipe(Effect.flatMap(use)),
     );
   const projection = run((executor, operational) =>
     makeProjectionStatusReads(executor, operational, compositionRevision).pipe(
@@ -309,6 +317,17 @@ const capabilityCut =
   };
 
 const invocation = (index: number) => `c0000000-0000-4000-8000-00000000000${index}`;
+const activationCutOf = (target: ConfigurationTarget) => ({
+  activation: {
+    activationId: activeActivation,
+    generation: 2,
+    revisionId: activeRevision,
+    target,
+  },
+  activeGeneration: 2,
+  revision: null,
+  validation: null,
+});
 
 describe('configuration reads', () => {
   it.effect('reports the origin of every leaf, including explicit Tenant false and zero', () =>
@@ -499,6 +518,48 @@ describe('configuration reads', () => {
         { state: 'UNKNOWN' },
       ]);
       expect(statements.every(({ sql }) => !sql.startsWith('insert') && !sql.startsWith('update'))).toBe(true);
+    }),
+  );
+
+  it.effect('answers a foreign activation status exactly as a missing invocation, from one statement', () =>
+    Effect.gen(function* foreignActivationStatus() {
+      const shopA = 'shop-a';
+      const shopB = 'shop-b';
+      const grantedShopA: ListAccessPredicate = {
+        groups: [
+          {
+            clauses: [
+              {
+                conditions: [
+                  Schema.decodeUnknownSync(ListAccessConditionSchema)({
+                    _tag: 'RecordKeyIn',
+                    recordKeys: [shopA],
+                  }),
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const missing = { activation: null, activeGeneration: null, revision: null, validation: null };
+      const statusOf = (respond: Respond) =>
+        Effect.gen(function* readOne() {
+          const { configuration, statements } = yield* harness(respond);
+          const before = dataStatements(statements).length;
+          const status = yield* configuration(
+            (reads) => reads.readActivationStatus({ actionInvocationId: invocation(1) }),
+            grantedShopA,
+          );
+          return { ran: dataStatements(statements).length - before, status };
+        });
+      const missingAnswer = yield* statusOf(() => [missing]);
+      expect(missingAnswer).toEqual({ ran: 1, status: { state: 'UNKNOWN' } });
+      const foreignAnswers = yield* Effect.forEach(
+        [{ kind: 'STOREFRONT', storefrontAppId: shopB } as const, tenantTarget],
+        (target) => statusOf(() => [activationCutOf(Schema.decodeUnknownSync(ConfigurationTargetSchema)(target))]),
+        { concurrency: 1 },
+      );
+      expect(foreignAnswers).toEqual([missingAnswer, missingAnswer]);
     }),
   );
 
