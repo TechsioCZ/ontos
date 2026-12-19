@@ -47,6 +47,9 @@ const scopedTenant = Effect.fnUntraced(function* scopedTenant() {
   const owners = yield* storefrontOwners();
   const content = yield* publishedTenant(makeContentApiRuntime, owners.settings);
   const { fixture, storefront, tenantId } = content;
+  // On this line a workload acts in a company only through its company registration (D6): the client serves this
+  // Tenant's company, as the operator's install registers it.
+  yield* content.registerWorkloadCompany(storefront, fixture.legalEntityId);
   const registerStorefront = (
     storefrontAppId: string,
     lifecycle: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE',
@@ -240,6 +243,7 @@ describe('machine reads of one Channel and one Storefront over the production HT
         yield* chosen('First', storefrontScope(FIRST));
         const other = yield* anotherTenant;
         yield* makeWorkload(other.reader, 'commerce.storefront-client');
+        yield* content.registerWorkloadCompany(other.reader, other.legalEntityId);
         const otherClient: Principal = {
           ...relayedClient(other.reader),
           legalEntityId: other.legalEntityId,

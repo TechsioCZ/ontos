@@ -254,6 +254,21 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     Effect.scoped,
     Effect.orDie,
   );
+  const registerWorkloadCompany: MountedContent['registerWorkloadCompany'] = (
+    { principalId, tenantId },
+    legalEntityId,
+  ) =>
+    administrator<{ readonly company_binding_id: string }>`insert into core.access_workload_company_bindings
+        (company_binding_id, incarnation, tenant_id, workload_binding_id, legal_entity_id, status)
+      select gen_random_uuid(), gen_random_uuid(), tenant_id, binding_id, ${legalEntityId}::uuid, 'active'
+      from core.access_workload_bindings
+      where tenant_id = ${tenantId}::uuid and principal_id = ${principalId}::uuid and status = 'active'
+      returning company_binding_id`.pipe(
+      Effect.flatMap((rows) =>
+        rows.length === 1 ? Effect.void : Effect.die('The workload must hold exactly one active binding'),
+      ),
+      Effect.orDie,
+    );
   return {
     administrator,
     anotherTenant: provisionedTenant.pipe(Effect.map(withEvidence), Effect.orDie),
@@ -261,6 +276,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     makeWorkload,
     post,
     read,
+    registerWorkloadCompany,
     setModuleState,
   };
 });
@@ -297,6 +313,15 @@ export interface MountedContent {
   ) => Effect.Effect<ContentResponse>;
   /** One governed read; a read carries no idempotency key. */
   readonly read: (principal: Principal, name: string, body: Schema.Json) => Effect.Effect<ContentResponse>;
+  /**
+   * Registers the one company a workload acts in, as the operator's install writes it: on this line a workload acts
+   * in a company only through an active company registration of its active binding (D6), never through its binding
+   * alone.
+   */
+  readonly registerWorkloadCompany: (
+    principal: Pick<Principal, 'principalId' | 'tenantId'>,
+    legalEntityId: string,
+  ) => Effect.Effect<void>;
   readonly setModuleState: (tenantId: string, state: string) => Effect.Effect<void>;
 }
 
