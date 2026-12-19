@@ -1,5 +1,6 @@
+import { isIP } from "node:net";
 import { createOperation } from "@ontos/storefront-runtime";
-import { Option, Schema, Match } from "effect";
+import { Effect, Option, Schema, Match } from "effect";
 import "server-only";
 import { portalCookie, readAccount } from "@/ontos/account";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
@@ -135,7 +136,23 @@ export const startComgatePayment = async (
     });
     const created = Match.value(result).pipe(
       Match.tag("CREATED", (payment) => payment),
-      Match.tag("REFUSED", () => null),
+      Match.tag("REFUSED", ({ code, message }) => {
+        // Provider text can echo request data. Only retain the validated egress IP for allowlist failures.
+        const ip = /^Access from unauthorized location \[(?<ip>[^\]]+)\]!$/u.exec(message)?.groups
+          ?.ip;
+        const fallbackReason =
+          code === -1 ? "Amount outside Comgate range" : "Provider refused payment";
+        const reason =
+          ip !== undefined && isIP(ip) !== 0
+            ? `Access from unauthorized location [${ip}]!`
+            : fallbackReason;
+        storefrontRuntime.runSync(
+          Effect.logWarning("AKROS Comgate create refused").pipe(
+            Effect.annotateLogs({ code, reason }),
+          ),
+        );
+        return null;
+      }),
       Match.exhaustive,
     );
     if (created === null) {

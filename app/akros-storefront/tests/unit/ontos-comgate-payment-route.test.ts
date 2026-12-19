@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { inspect } from "node:util";
 import { Match, Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createComgatePayment, readComgateStatus } from "@/ontos/comgate";
@@ -123,6 +124,7 @@ let comgateCreateRequests: { authorization: string | null; payload: ComgateCreat
 let comgateStatusRequests: { authorization: string | null; transId: string }[];
 let comgateStatuses: Map<string, ComgateStatusBody>;
 let nextTransId: number;
+let createRefusal: string | null;
 
 const refused = (code: string) => ({
   entityIds: [],
@@ -333,6 +335,7 @@ beforeEach(async () => {
   comgateStatusRequests = [];
   comgateStatuses = new Map();
   nextTransId = 0;
+  createRefusal = null;
   ({ startComgatePayment: startRoute } = await import("@/ontos/comgate-start"));
   ({ handleComgateNotification: notifyRoute } = await import("@/ontos/comgate-notify"));
   const createPayment: typeof createComgatePayment = (config, input) =>
@@ -441,6 +444,9 @@ beforeEach(async () => {
         authorization: request.headers.get("authorization"),
         payload,
       });
+      if (createRefusal !== null) {
+        return Response.json({ code: 1400, message: createRefusal }, { status: 400 });
+      }
       nextTransId += 1;
       const transId = `CG-${nextTransId}`;
       return Response.json({
@@ -484,6 +490,28 @@ afterEach(async () => {
 });
 
 describe("Comgate online card payment", () => {
+  it.each([
+    ["Access from unauthorized location [192.0.2.7]!", "192.0.2.7"],
+    ["Access from unauthorized location [private detail]!", "Provider refused payment"],
+  ] as const)("reports Comgate refusal safely: %s", async (message, diagnostic) => {
+    createRefusal = message;
+    const warning = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const response = await start({ clientRequestId, orderId });
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({
+        message: "Platbu se nepodařilo vytvořit. Zkuste to prosím znovu.",
+      });
+      expect(recordCommands).toEqual([]);
+      const log = inspect(warning.mock.calls);
+      expect(log).toContain("1400");
+      expect(log).toContain(diagnostic);
+      expect(log).not.toContain("private detail");
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it("starts a payment for the order's exact total and currency and stores its transId", async () => {
     const response = await start({ clientRequestId, orderId });
     expect(response.status).toBe(200);
