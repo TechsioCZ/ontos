@@ -85,6 +85,7 @@ import { changeDocumentLinkAction } from '../../src/modules/actions/change-docum
 import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.action.ts';
 import { recordAssetIntegrityFailureAction } from '../../src/modules/actions/record-asset-integrity-failure.action.ts';
 import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
+import { recordAssetDisposalOutcomeAction } from '../../src/modules/actions/record-asset-disposal-outcome.action.ts';
 import { requestAssetDisposalAction } from '../../src/modules/actions/request-asset-disposal.action.ts';
 import { uploadAssetAction } from '../../src/modules/actions/upload-asset.action.ts';
 import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
@@ -169,8 +170,11 @@ const INTEGRITY_WORKLOAD = 'core.media.integrity';
 const DOCUMENT_OWNER_WORKLOAD = 'core.media.catalog-document-download';
 const LINK = 'core.media.document-link.change';
 const DISPOSE = 'core.media.asset.dispose';
+const RECORD_DISPOSAL = 'core.media.asset.disposal.record';
+/** What disposing takes: the request's capability and the one that records its outcome. */
+const DISPOSER = [DISPOSE, RECORD_DISPOSAL];
 
-/** The catalog a bootstrap releases: the seven real Core Media declarations, taken from the real descriptors. */
+/** The catalog a bootstrap releases: the real Core Media declarations, taken from the real descriptors. */
 const mediaModules: readonly AccessCatalogModule[] = [
   {
     descriptors: [
@@ -183,6 +187,7 @@ const mediaModules: readonly AccessCatalogModule[] = [
       assetCurrentRead.descriptor,
       changeDocumentLinkAction.descriptor,
       requestAssetDisposalAction.descriptor,
+      recordAssetDisposalOutcomeAction.descriptor,
     ].flatMap((descriptor) =>
       descriptor.accessDeclaration === undefined
         ? []
@@ -2810,7 +2815,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             yield* grantOnly(world, seeded, { keys: [DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 1 });
             yield* grantOnly(world, seeded, { keys: [METADATA], principalId: METADATA_HOLDER, slot: 2 });
             yield* grantOnly(world, seeded, { keys: [CURRENT], principalId: CURRENT_HOLDER, slot: 3 });
-            yield* grantOnly(world, seeded, { keys: [DISPOSE], principalId: DISPOSE_HOLDER, slot: 4 });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 4 });
             yield* reconcile(scenario);
             const linked = yield* readyWithBytes(world, 'disposed-linked');
             const inCompanyA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
@@ -2832,7 +2837,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
 
             const metadata = yield* readAs(world, METADATA_HOLDER, linked);
             expect(metadata).toMatchObject({
-              contentDisposal: { status: 'requested' },
+              contentDisposal: { copies: 'not_covered', status: 'requested' },
               contentVerified: false,
               displayFilename: 'erased',
               processingStatus: 'ready',
@@ -2868,7 +2873,8 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             const { scenario } = world;
             const others = [UPLOAD, CONFIRM, METADATA, RENAME, DOWNLOAD, CURRENT, LINK];
             yield* grantOnly(world, seeded, { keys: others, principalId: RENAME_HOLDER, slot: 1 });
-            yield* grantOnly(world, seeded, { keys: [DISPOSE], principalId: DISPOSE_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: [DISPOSE], principalId: CONFIRM_HOLDER, slot: 3 });
             yield* memberWithoutRole(world, seeded, PLAIN, 'member');
             yield* memberWithoutRole(world, seeded, ADMIN_ONLY, 'member');
             yield* memberWithoutRole(world, seeded, ADMIN_ONLY, 'owner');
@@ -2881,7 +2887,11 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               );
               expect(reasonsOfAction(refusal), principalId.slice(-2)).toContain('deny.insufficient_grant');
             }
+            // Who may request but not record is told so by the gate before anything is withheld or cleared.
+            const unrecordable = yield* failedWith(disposeAs(world, CONFIRM_HOLDER, asset, 'dispose-unrecordable'));
+            expect(Schema.is(MediaForbidden)(unrecordable)).toBe(true);
             expect(yield* disposalCount(world)).toBe(0);
+            expect((yield* rowOf(world, asset.resourceId))?.display_filename).toBe('Brochure.pdf');
 
             expect(yield* disposeAs(world, DISPOSE_HOLDER, asset, 'dispose-holder')).toMatchObject({
               status: 'requested',
@@ -2954,7 +2964,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               principalId: UPLOAD_HOLDER,
               slot: 1,
             });
-            yield* grantOnly(world, seeded, { keys: [DISPOSE], principalId: DISPOSE_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 2 });
             yield* reconcile(scenario);
             const inA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
             const inB = yield* seedAsset(world, { legalEntityId: COMPANY_B });
@@ -2997,7 +3007,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             const seeded = yield* seedMediaTenant(world);
             const { scenario } = world;
             const granted = yield* grantOnly(world, seeded, {
-              keys: [DISPOSE],
+              keys: DISPOSER,
               principalId: DISPOSE_HOLDER,
               slot: 1,
             });

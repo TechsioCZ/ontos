@@ -462,7 +462,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const metadata = yield* metadataOf(edge, reader, id);
               expect(metadata.status).toBe(200);
               expect(metadata.json).toMatchObject({
-                contentDisposal: { status: 'requested' },
+                contentDisposal: { copies: 'not_covered', status: 'requested' },
                 contentVerified: false,
                 displayFilename: 'erased',
               });

@@ -11,6 +11,7 @@ import { confirmReservedUpload } from './confirm-upload.ts';
 import { eraseLateMediaWrite, isMediaDisposalMarked } from './disposal-executor.ts';
 import {
   MediaContentConflict,
+  MediaContentErased,
   MediaIngestUncertain,
   MediaIntegrityFailed,
   MediaLengthRequired,
@@ -21,6 +22,7 @@ import {
 import { reconcileUncertainUpload } from './reconciliation.ts';
 import { deriveMediaStorageKey } from './storage-key.ts';
 import type { ConfirmAssetResultSchema } from './upload-contract.ts';
+import { MediaStoredObjectVerificationSchema } from './verification.ts';
 import type { MediaStoredObjectVerification } from './verification.ts';
 
 /*
@@ -36,13 +38,15 @@ import type { MediaStoredObjectVerification } from './verification.ts';
  *     an uncertain end completes the ORIGINAL asset, never a second one.
  *  3. Only `ready` is a success. A proven mismatch is an integrity failure, anything not provable is uncertain.
  *  4. A disposal of the content accepted while the bytes were on their way wins: however the transfer ended, the
- *     ingest removes what it wrote and answers that the content was disposed of (ADR-0042).
+ *     ingest removes what it wrote and answers that the content was disposed of (ADR-0042). What it cannot prove
+ *     removed is handed to the confirm Action, which lowers the disposal record.
  */
 
 type ConfirmResult = typeof ConfirmAssetResultSchema.Type;
 
 /** The confirm Action's answers about the row itself, as opposed to a refusal of the caller. */
 const isRowAnswer = Schema.is(Schema.Union([MediaIntegrityFailed, MediaIngestUncertain, MediaUnavailable]));
+const isContentErased = Schema.is(MediaContentErased);
 
 export interface IngestMediaBytesInput<
   BodyError,
@@ -188,19 +192,36 @@ export const ingestMediaBytes = Effect.fn('MediaIngest.ingest')(function* ingest
       ),
     onSuccess: Effect.succeed,
   });
+  // Removes what this request wrote. What cannot be proven removed goes to the confirm Action, the one place this edge
+  // can write: under the caller's own capability it lowers the disposal record. Best effort: a refusal is logged.
+  const eraseOwnLateWrite = Effect.fn('MediaIngest.eraseOwnLateWrite')(function* eraseOwnLateWrite() {
+    const status = yield* eraseLateMediaWrite(identity);
+    if (status !== 'succeeded') {
+      const finding = yield* Schema.decodeUnknownEffect(MediaStoredObjectVerificationSchema)({
+        outcome: 'late_write_left',
+        providerId: asset.storageProvider,
+        status,
+        storageKey: asset.storageKey,
+      }).pipe(Effect.orDie);
+      // The Action answers a recorded finding with this very error, so it is the expected end.
+      yield* input.confirm(finding).pipe(
+        Effect.catchIf(isContentErased, () => Effect.void),
+        Effect.catch((error) =>
+          Effect.logWarning('core.media.upload.late-write-unrecorded').pipe(
+            Effect.annotateLogs({ failure: error._tag }),
+          ),
+        ),
+      );
+    }
+    return yield* mediaContentErased();
+  });
   // Only an `uploaded` asset that was not disposed of is written to. The check also runs when the transfer failed or
   // was interrupted: the provider may hold the bytes anyway.
   const reconciliation = yield* asset.processingStatus === 'uploaded' && asset.contentDisposalRequestedAt === null
     ? Effect.uninterruptibleMask((restore) =>
         Effect.exit(restore(transfer)).pipe(
           Effect.flatMap((transferred) =>
-            disposedMeanwhile.pipe(
-              Effect.flatMap((disposed) =>
-                disposed
-                  ? eraseLateMediaWrite(identity).pipe(Effect.andThen(Effect.fail(mediaContentErased())))
-                  : transferred,
-              ),
-            ),
+            disposedMeanwhile.pipe(Effect.flatMap((disposed) => (disposed ? eraseOwnLateWrite() : transferred))),
           ),
         ),
       )

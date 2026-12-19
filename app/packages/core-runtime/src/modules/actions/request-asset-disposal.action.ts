@@ -18,11 +18,13 @@ import {
   MediaAssetNotFound,
   MediaContentConflict,
   MediaDisposalBlocked,
+  MediaForbidden,
   MediaUnavailable,
 } from '../../media/errors.ts';
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { mediaPublicUseStoreFromTransaction } from '../../media/public-use-store.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
+import { requireDisposalRecording } from '../core-media-disposal-admission.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
 
 /*
@@ -32,9 +34,10 @@ import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
  * outcome of the erasure is recorded by its own Action.
  *
  * The decision is evidence, not a claim Core Media checks: it records the references the caller names and refuses a
- * request that lacks a blocker assessment or names any blocker. Asking again with the same decision changes nothing and
- * answers where the disposal stands, which is how a further erasure attempt is authorized; another decision for a
- * disposed asset is a conflict. A tenant under a restore hold may still dispose: it only takes content away.
+ * request that lacks a blocker assessment or names any blocker. It changes nothing for a caller who may not also
+ * record the outcome, because what it withholds and clears cannot be undone. Asking again with the same decision
+ * changes nothing and answers where the disposal stands, which is how a further erasure attempt is authorized;
+ * another decision for a disposed asset is a conflict. A tenant under a restore hold may still dispose: it only takes content away.
  */
 
 const domainEvents = {};
@@ -59,6 +62,7 @@ const RequestAssetDisposalFailureSchema = Schema.Union([
   MediaAssetNotFound,
   MediaContentConflict,
   MediaDisposalBlocked,
+  MediaForbidden,
   MediaUnavailable,
 ]);
 
@@ -78,6 +82,7 @@ const handleRequestAssetDisposal = Effect.fn('RequestAssetDisposalAction.handle'
   }
   const { disposals, grants, repository } = context.services;
   const mediaAssetId = yield* resolveMediaAssetRef(mediaAssetRef, context.scope.tenantId);
+  yield* requireDisposalRecording(context.decideOwnAccess, mediaAssetId);
   const asset = yield* repository.findForUpdate(mediaAssetId);
   yield* context.recordDataAccess({
     accessKind: 'read',

@@ -224,16 +224,14 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             expect(yield* disposalRow(world, id)).toBeUndefined();
             expect((yield* downloadOf(edge, reader, id)).status).toBe(200);
 
-            // The request is accepted and the content withheld, but without the record capability no byte is erased.
+            // Without the record capability the request changes nothing: nothing is withheld, cleared or erased.
             expect((yield* disposeOverHttp(edge, requestOnly, id, 'request-only')).status).toBe(403);
             yield* untouched;
-            expect(yield* disposalRow(world, id)).toEqual({ executed: false, status: 'requested' });
-            expect((yield* downloadOf(edge, reader, id)).status).toBe(410);
+            expect(yield* disposalRow(world, id)).toBeUndefined();
+            expect((yield* downloadOf(edge, reader, id)).status).toBe(200);
 
-            // Someone who may do both resumes it.
-            expect((yield* disposeOverHttp(edge, disposer, id, 'resume')).json).toEqual(
-              answerOf(world, id, 'succeeded'),
-            );
+            // Someone who may do both disposes of it.
+            expect((yield* disposeOverHttp(edge, disposer, id, 'both')).json).toEqual(answerOf(world, id, 'succeeded'));
             expect(yield* isStored(world, keys.content)).toBe(false);
           }),
         ),
@@ -386,6 +384,39 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               )
               .pipe(Effect.orDie);
             expect(row).toEqual({ processing_status: 'uploaded', sealed_at: null });
+          }),
+        ),
+      ),
+    );
+
+    suite.effect('lowers a succeeded record when the late PUT cannot be erased, and a repeat restores it', (ctx) =>
+      withMediaE2eWorld(ctx, platform, (world) =>
+        Effect.scoped(
+          Effect.gen(function* unerasedPut() {
+            const { faults: relay } = yield* requireFaultInjection(ctx, world);
+            const { disposer, edge, uploader } = yield* openScene(world);
+            const { bytes, id } = yield* newAsset(edge, uploader, 'put-kept', { reservedOnly: true });
+            const keys = keysOf(world, id);
+            const hold = yield* holdRequest(world, relay, 'PUT', keys.content);
+            const put = yield* Effect.forkChild(putBytes(edge, uploader, id, bytes));
+            yield* hold.held;
+
+            expect((yield* disposeOverHttp(edge, disposer, id, 'put-kept-1')).json).toEqual(
+              answerOf(world, id, 'succeeded'),
+            );
+            // CONTROLLED FAULT INJECTION: the provider refuses to remove what the held PUT is about to commit.
+            relay.setRules([{ fault: { code: 'AccessDenied', kind: 'status', status: 403 }, method: 'DELETE' }]);
+            yield* hold.release;
+            expect((yield* Fiber.join(put)).status).toBe(410);
+            relay.setRules([]);
+            expect(yield* isStored(world, keys.content)).toBe(true);
+            expect(yield* disposalRow(world, id)).toEqual({ executed: true, status: 'blocked' });
+
+            expect((yield* disposeOverHttp(edge, disposer, id, 'put-kept-2')).json).toEqual(
+              answerOf(world, id, 'succeeded'),
+            );
+            expect(yield* isStored(world, keys.content)).toBe(false);
+            expect(yield* disposalRow(world, id)).toEqual({ executed: true, status: 'succeeded' });
           }),
         ),
       ),

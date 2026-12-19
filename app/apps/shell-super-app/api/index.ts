@@ -3716,6 +3716,7 @@ const coreMediaDisposalProblem = (
           MediaAssetNotFound: shellTargetNotFoundProblem,
           MediaContentConflict: shellPolicyConflictProblem,
           MediaDisposalBlocked: shellPolicyConflictProblem,
+          MediaForbidden: shellTargetForbiddenProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
         }),
         Match.exhaustive,

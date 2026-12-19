@@ -43,10 +43,31 @@ const REGISTRATIONS = [
 ] as const;
 
 /*
- * The one exception: a new document link discloses an asset to its document owner, so this file asks the gate whether
- * the linking person may also download it. It keeps every other rule here, and the link Action is its only caller.
+ * The two exceptions, each one file that asks the gate for a second capability on behalf of one Action and keeps every
+ * other rule here: a new document link discloses an asset to its document owner, so the linking person must also be
+ * allowed to download it; a disposal is recorded by a second Action, so the person who disposes must be allowed that
+ * one before anything changes (ADR-0042).
  */
 const DOWNLOAD_DISCLOSURE = 'src/modules/core-media-link-disclosure.ts';
+const DISPOSAL_ADMISSION = 'src/modules/core-media-disposal-admission.ts';
+const GATE_CALLS = [
+  {
+    carrier: 'carrier: assetDownloadRead.descriptor,',
+    declarations: ['generated-reads/asset-download.ts'],
+    declaredIn: /generated-reads\/[^']+/gu,
+    file: DOWNLOAD_DISCLOSURE,
+    imported: /from\s+'[^']*core-media-link-disclosure\.ts'/u,
+    onlyImporter: 'modules/actions/change-document-link.action.ts',
+  },
+  {
+    carrier: 'carrier: recordAssetDisposalOutcomeAction.descriptor,',
+    declarations: ['actions/record-asset-disposal-outcome.action.ts'],
+    declaredIn: /(?<='\.\/)actions\/[^']+/gu,
+    file: DISPOSAL_ADMISSION,
+    imported: /from\s+'[^']*core-media-disposal-admission\.ts'/u,
+    onlyImporter: 'modules/actions/request-asset-disposal.action.ts',
+  },
+] as const;
 
 /** Only identifiers and operators: string and template literals (the human-readable reasons) are blanked as well. */
 const bareOf = (code: string): string =>
@@ -65,10 +86,10 @@ const PUBLIC_USE_SOURCES: ReadonlySet<string> = new Set([
   'src/media/public-use-store.ts',
 ]);
 
-/** Every shipped Core Media source: the media directory, the registrations and the disclosure check. */
+/** Every shipped Core Media source: the media directory, the registrations and the two gate questions. */
 const mediaSources = Effect.gen(function* mediaSources() {
   const media = yield* listFiles('src/media');
-  const files = [...media, ...REGISTRATIONS, DOWNLOAD_DISCLOSURE];
+  const files = [...media, ...REGISTRATIONS, ...GATE_CALLS.map(({ file }) => file)];
   return yield* Effect.all(
     files.map((file) => readText(file).pipe(Effect.map((text) => [file, codeOf(text)] as const))),
     { concurrency: 'unbounded' },
@@ -111,7 +132,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
     'never calls the gate or reads an access decision itself: the runners ask it, media code only declares',
     () =>
       Effect.gen(function* noGateCalls() {
-        const sources = (yield* mediaSources).filter(([file]) => file !== DOWNLOAD_DISCLOSURE);
+        const sources = (yield* mediaSources).filter(([file]) => !GATE_CALLS.some((call) => call.file === file));
         // The sources import nothing from the access engine; the declaration shape comes from the entrypoint helpers.
         // The download alone asks which admitted branch it runs in (#1791): a fact about the gate's own admission,
         // used to narrow the document owner workload to linked assets, never to allow what the gate refused.
@@ -140,28 +161,26 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
       }),
   );
 
-  suite.effect(
-    'asks the gate in one file only, for the download capability only, on behalf of the document link Action only',
-    () =>
-      Effect.gen(function* oneDisclosureCheck() {
-        const code = codeOf(yield* readText(DOWNLOAD_DISCLOSURE));
+  suite.effect('asks the gate in two files only, each for one other declaration on behalf of one Action only', () =>
+    Effect.gen(function* twoGateQuestions() {
+      const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
+      const root = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
+      const names = (yield* fileSystem.readDirectory(root, { recursive: true })).filter((name) => name.endsWith('.ts'));
+      for (const call of GATE_CALLS) {
+        const code = codeOf(yield* readText(call.file));
         expect(bareOf(code).match(/decideOwnAccess\s*\(/gu)).toHaveLength(1);
         expect(bareOf(code)).not.toMatch(/\.\s*decide|decideMany|\.\s*list\s*\(/u);
-        expect(code.match(/carrier:.*$/gmu)).toEqual(['carrier: assetDownloadRead.descriptor,']);
-        expect(code.match(/generated-reads\/[^']+/gu)).toEqual(['generated-reads/asset-download.ts']);
-        const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
-        const root = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
+        expect(code.match(/carrier:.*$/gmu)).toEqual([call.carrier]);
+        expect(code.match(call.declaredIn)).toEqual(call.declarations);
         const importers: string[] = [];
-        for (const name of yield* fileSystem.readDirectory(root, { recursive: true })) {
-          if (name.endsWith('.ts')) {
-            const text = codeOf(yield* fileSystem.readFileString(path.join(root, name)));
-            if (/from\s+'[^']*core-media-link-disclosure\.ts'/u.test(text)) {
-              importers.push(name);
-            }
+        for (const name of names) {
+          if (call.imported.test(codeOf(yield* fileSystem.readFileString(path.join(root, name))))) {
+            importers.push(name);
           }
         }
-        expect(importers).toEqual(['modules/actions/change-document-link.action.ts']);
-      }),
+        expect(importers).toEqual([call.onlyImporter]);
+      }
+    }),
   );
 
   suite.effect('caches no decision and reuses no earlier answer as a grant', () =>
