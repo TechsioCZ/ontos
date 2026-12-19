@@ -1,7 +1,10 @@
 import { CoreSearchProjectionHitSchema } from '@app/core-runtime';
-import { coreSearchStructuredProfileFingerprint } from '@app/core-runtime/search/structured/contracts';
+import {
+  coreSearchStableJson,
+  coreSearchStructuredProfileFingerprint,
+} from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredGroupPage } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Logger, Schema } from 'effect';
+import { DateTime, Effect, Logger, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -18,8 +21,19 @@ import {
   CONTENT_GROUP_RESOURCE_TYPE,
 } from '../../src/projection/groups/documents.ts';
 import { GroupUnitIdSchema } from '../../src/projection/groups/units.ts';
-import { presentGroupHits, planGroupPages } from '../../src/query/group-readers.ts';
-import type { DiscoveryGroupAsk } from '../../src/query/group-readers.ts';
+import {
+  groupHitQuestion,
+  groupRelease,
+  planGroupPages,
+  presentGroupHits,
+  releaseGroupHits,
+} from '../../src/query/group-readers.ts';
+import type {
+  DiscoveryGroupAsk,
+  GroupHitChecks,
+  GroupHitObservation,
+  PresentedGroups,
+} from '../../src/query/group-readers.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
 import type { DiscoveryGroupPointer, DiscoveryGroupPointers } from '../../src/query/slice-directory.ts';
 
@@ -241,6 +255,250 @@ describe('group pages from the pointed units', () => {
       expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
       const missing = yield* Effect.flip(presentGroupHits(plan, undefined, tenantId));
       expect(missing).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
+    }),
+  );
+});
+
+const otherCategoryId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+const incarnationId = '11111111-1111-4111-8111-111111111111';
+const nowMs = 1_800_000_000_000;
+
+const categoryAnswer = (input: {
+  readonly hits: readonly { readonly categoryId: string; readonly label: string }[];
+  readonly oldestImpactAt: number | null;
+}) => ({
+  hits: input.hits,
+  incarnation: incarnationId,
+  oldestImpactAt: input.oldestImpactAt,
+  sourceEpoch: '1',
+});
+
+const contentAnswer = (oldestChangeAt: number | null, useKeys: readonly string[]) => ({
+  oldestChangeAt,
+  position: '0',
+  useKeys,
+});
+
+describe('releasing group hits through the owners keyed checks', () => {
+  it.effect("releases only what the owner confirms, with the owner's whole label", () =>
+    Effect.gen(function* exactAccess() {
+      const categories = yield* pointerOf('CATEGORIES', '7c000000-0000-4000-8000-000000000001');
+      const presented: PresentedGroups = {
+        categories: {
+          hits: [
+            { categoryId, labelRevision: 1, title: 'Židle' },
+            { categoryId: otherCategoryId, labelRevision: 2, title: 'Stoly' },
+          ],
+          pointer: categories,
+        },
+      };
+      expect(groupHitQuestion(presented, languageTag)).toEqual({
+        categories: { ids: [categoryId, otherCategoryId], labelRevisions: [1, 2], unitId: categories.unitId },
+        languageTag,
+      });
+      const released = releaseGroupHits(
+        presented,
+        {
+          categories: categoryAnswer({
+            hits: [{ categoryId: otherCategoryId, label: 'Dětské židle a stoličky' }],
+            oldestImpactAt: null,
+          }),
+          categoryUnit: { nextEdgeMs: null, profileFingerprint: categories.profileFingerprint },
+          content: null,
+          contentUnit: null,
+        },
+        { languageTag, now: DateTime.makeUnsafe(nowMs), tenantId },
+      );
+      expect(Option.isSome(released)).toBe(true);
+      const value = Option.getOrThrow(released);
+      expect(value).toEqual({
+        categories: [
+          {
+            identity: {
+              categoryRef: {
+                moduleId: 'commerce.catalog',
+                resourceId: otherCategoryId,
+                resourceType: 'commerce.catalog.product-category',
+                tenantId,
+              },
+              kind: 'category',
+            },
+            title: 'Dětské židle a stoličky',
+          },
+        ],
+      });
+      const serialized = coreSearchStableJson(value);
+      expect(serialized).toContain('Dětské židle a stoličky');
+      expect(serialized).not.toContain(categoryId);
+    }),
+  );
+
+  it.effect('releases a Content hit with its publication identity', () =>
+    Effect.gen(function* contentIdentity() {
+      const content = yield* pointerOf('CONTENT', '7c000000-0000-4000-8000-000000000002');
+      const presented: PresentedGroups = {
+        content: {
+          hits: [{ contentId, revisionId, title: 'Židle zahradní', useKey, variantId }],
+          pointer: content,
+        },
+      };
+      expect(groupHitQuestion(presented, languageTag)).toEqual({
+        content: {
+          revisionIds: [revisionId],
+          unitId: content.unitId,
+          useKeys: [useKey],
+          variantIds: [variantId],
+        },
+        languageTag,
+      });
+      const released = releaseGroupHits(
+        presented,
+        {
+          categories: null,
+          categoryUnit: null,
+          content: contentAnswer(null, [useKey]),
+          contentUnit: { nextEdgeMs: null, profileFingerprint: content.profileFingerprint },
+        },
+        { languageTag, now: DateTime.makeUnsafe(nowMs), tenantId },
+      );
+      expect(Option.isSome(released)).toBe(true);
+      expect(Option.getOrThrow(released)).toEqual({
+        content: [
+          {
+            identity: {
+              contentRef: {
+                moduleId: 'commerce.content',
+                resourceId: contentId,
+                resourceType: 'commerce.content.content',
+                tenantId,
+              },
+              kind: 'content',
+              language: languageTag,
+              pageUse: useKey,
+              publicationRevision: revisionId,
+              publicationScope: 'TENANT',
+              representationId: variantId,
+            },
+            title: 'Židle zahradní',
+          },
+        ],
+      });
+    }),
+  );
+
+  it.effect('refuses a unit that does not serve, another profile, and a change older than five minutes', () =>
+    Effect.gen(function* bounds() {
+      const categories = yield* pointerOf('CATEGORIES', '7c000000-0000-4000-8000-000000000001');
+      const content = yield* pointerOf('CONTENT', '7c000000-0000-4000-8000-000000000002');
+      const presented: PresentedGroups = {
+        categories: { hits: [{ categoryId, labelRevision: 1, title: 'Židle' }], pointer: categories },
+        content: { hits: [{ contentId, revisionId, title: 'Židle zahradní', useKey, variantId }], pointer: content },
+      };
+      const observed = (overrides: Partial<GroupHitObservation>): GroupHitObservation => ({
+        categories: categoryAnswer({ hits: [{ categoryId, label: 'Židle' }], oldestImpactAt: null }),
+        categoryUnit: { nextEdgeMs: null, profileFingerprint: categories.profileFingerprint },
+        content: contentAnswer(null, [useKey]),
+        contentUnit: { nextEdgeMs: null, profileFingerprint: content.profileFingerprint },
+        ...overrides,
+      });
+      const release = (observation: GroupHitObservation) =>
+        releaseGroupHits(presented, observation, { languageTag, now: DateTime.makeUnsafe(nowMs), tenantId });
+      expect(Option.isSome(release(observed({})))).toBe(true);
+      expect(
+        Option.isSome(
+          release(
+            observed({
+              categories: categoryAnswer({
+                hits: [{ categoryId, label: 'Židle' }],
+                oldestImpactAt: nowMs - 299_000,
+              }),
+              categoryUnit: { nextEdgeMs: nowMs - 299_000, profileFingerprint: categories.profileFingerprint },
+              content: contentAnswer(nowMs - 299_000, [useKey]),
+            }),
+          ),
+        ),
+      ).toBe(true);
+      expect(Option.isNone(release(observed({ categoryUnit: null })))).toBe(true);
+      expect(
+        Option.isNone(release(observed({ categoryUnit: { nextEdgeMs: null, profileFingerprint: 'a'.repeat(64) } }))),
+      ).toBe(true);
+      expect(
+        Option.isNone(
+          release(
+            observed({
+              categories: categoryAnswer({
+                hits: [{ categoryId, label: 'Židle' }],
+                oldestImpactAt: nowMs - 300_000,
+              }),
+            }),
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        Option.isNone(
+          release(
+            observed({
+              categoryUnit: { nextEdgeMs: nowMs - 300_000, profileFingerprint: categories.profileFingerprint },
+            }),
+          ),
+        ),
+      ).toBe(true);
+      expect(Option.isNone(release(observed({ contentUnit: null })))).toBe(true);
+      expect(
+        Option.isNone(release(observed({ contentUnit: { nextEdgeMs: null, profileFingerprint: 'b'.repeat(64) } }))),
+      ).toBe(true);
+      expect(Option.isNone(release(observed({ content: contentAnswer(nowMs - 300_000, [useKey]) })))).toBe(true);
+    }),
+  );
+
+  it.effect('withholds the groups when a recheck releases something else', () =>
+    Effect.gen(function* recheck() {
+      const categories = yield* pointerOf('CATEGORIES', '7c000000-0000-4000-8000-000000000001');
+      const presented: PresentedGroups = {
+        categories: {
+          hits: [
+            { categoryId, labelRevision: 1, title: 'Židle' },
+            { categoryId: otherCategoryId, labelRevision: 2, title: 'Stoly' },
+          ],
+          pointer: categories,
+        },
+      };
+      const unit = { nextEdgeMs: null, profileFingerprint: categories.profileFingerprint };
+      const both: GroupHitObservation = {
+        categories: categoryAnswer({
+          hits: [
+            { categoryId, label: 'Židle' },
+            { categoryId: otherCategoryId, label: 'Stoly' },
+          ],
+          oldestImpactAt: null,
+        }),
+        categoryUnit: unit,
+        content: null,
+        contentUnit: null,
+      };
+      const dropped: GroupHitObservation = {
+        ...both,
+        categories: categoryAnswer({ hits: [{ categoryId, label: 'Židle' }], oldestImpactAt: null }),
+      };
+      let reads = 0;
+      const checks: GroupHitChecks = {
+        observe: () => {
+          const answer = reads === 0 ? both : dropped;
+          reads += 1;
+          return Effect.succeed(answer);
+        },
+      };
+      const release = groupRelease(presented, { languageTag, tenantId });
+      expect(Option.isNone(release.released())).toBe(true);
+      yield* release.read({ groupHits: checks });
+      expect(Option.isSome(release.released())).toBe(true);
+      expect(Option.getOrThrow(release.released()).categories).toHaveLength(2);
+      yield* release.read({ groupHits: checks });
+      expect(reads).toBe(2);
+      expect(Option.isNone(release.released())).toBe(true);
+      const withoutChecks = groupRelease(presented, { languageTag, tenantId });
+      yield* withoutChecks.read({});
+      expect(Option.isNone(withoutChecks.released())).toBe(true);
     }),
   );
 });

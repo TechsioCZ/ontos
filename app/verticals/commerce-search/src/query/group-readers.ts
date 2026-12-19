@@ -1,3 +1,4 @@
+import { PublicCategoryHitsRowSchema } from '@app/catalog-selection-contracts/public-category-documents';
 import {
   PUBLIC_CATEGORY_SEARCH_LIMIT,
   PublicCategorySearchRequestSchema,
@@ -7,12 +8,17 @@ import {
   CommerceSearchCategoryHitSchema,
   CommerceSearchContentHitSchema,
 } from '@app/commerce-search-contracts/domain/identity';
+import type {
+  CommerceSearchCategoryHit,
+  CommerceSearchContentHit,
+} from '@app/commerce-search-contracts/domain/identity';
 import {
   PUBLISHED_CONTENT_SEARCH_LIMIT,
   PublishedContentSearchRequestSchema,
   publishedContentSearchArguments,
   publishedContentSearchRoutine,
 } from '@app/content-contracts/published-content-search-routine';
+import { PublishedPageHitsRowSchema } from '@app/content-contracts/published-search-documents';
 import type {
   CoreSearchProjectionHit,
   CoreSearchProjectionRegistration,
@@ -23,10 +29,13 @@ import type {
   CoreSearchStructuredGroupPage,
   CoreSearchStructuredGroupPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
-import { Context, Effect, Option, Schema } from 'effect';
+import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
+import { Context, DateTime, Duration, Effect, Option, Schema } from 'effect';
 
 import { lexicalTierOrder } from '../configuration/policy/schema.ts';
 import type { SearchOptions } from '../configuration/policy/schema.ts';
+import { GROUP_CATCH_UP_BOUND } from '../projection/groups/catch-up.ts';
 import {
   CATEGORY_GROUP_MODULE,
   CATEGORY_GROUP_RESOURCE_TYPE,
@@ -408,3 +417,272 @@ export const presentGroupHits = Effect.fn('CommerceSearch.presentGroupHits')(fun
   const [first, second] = presented;
   return { ...first, ...second };
 });
+
+/* Releasing group hits only through the owners' keyed checks (#1635 #1639 #1769) ------------------ */
+
+/** The keyed check one request asks its owners: the presented keys and serving unit of each presented group. */
+export interface GroupHitQuestion {
+  readonly categories?: {
+    readonly ids: readonly string[];
+    readonly labelRevisions: readonly number[];
+    readonly unitId: string;
+  };
+  readonly content?: {
+    readonly revisionIds: readonly string[];
+    readonly unitId: string;
+    readonly useKeys: readonly string[];
+    readonly variantIds: readonly string[];
+  };
+  readonly languageTag: string;
+}
+
+/** The raw answers of the one check statement; null for a group the question does not name, or a unit that does not serve. */
+export interface GroupHitObservation {
+  readonly categories: unknown;
+  readonly categoryUnit: unknown;
+  readonly content: unknown;
+  readonly contentUnit: unknown;
+}
+
+/** The owners' one keyed check statement of the fence or recheck transaction. */
+export interface GroupHitChecks {
+  readonly observe: (question: GroupHitQuestion) => Effect.Effect<GroupHitObservation, EffectDrizzleQueryError>;
+}
+
+/** The hits the owners confirmed, in presented order. */
+export interface ReleasedGroups {
+  readonly categories?: readonly CommerceSearchCategoryHit[];
+  readonly content?: readonly CommerceSearchContentHit[];
+}
+
+/** The question of the presented groups, in presented order: a presented group is named even without hits. */
+export const groupHitQuestion = (presented: PresentedGroups, languageTag: string): GroupHitQuestion => {
+  const { categories, content } = presented;
+  const categoryQuestion =
+    categories === undefined
+      ? undefined
+      : {
+          ids: categories.hits.map(({ categoryId }) => categoryId),
+          labelRevisions: categories.hits.map(({ labelRevision }) => labelRevision),
+          unitId: categories.pointer.unitId,
+        };
+  const contentQuestion =
+    content === undefined
+      ? undefined
+      : {
+          revisionIds: content.hits.map(({ revisionId }) => revisionId),
+          unitId: content.pointer.unitId,
+          useKeys: content.hits.map(({ useKey }) => useKey),
+          variantIds: content.hits.map(({ variantId }) => variantId),
+        };
+  if (categoryQuestion !== undefined && contentQuestion !== undefined) {
+    return { categories: categoryQuestion, content: contentQuestion, languageTag };
+  }
+  if (categoryQuestion !== undefined) {
+    return { categories: categoryQuestion, languageTag };
+  }
+  if (contentQuestion !== undefined) {
+    return { content: contentQuestion, languageTag };
+  }
+  return { languageTag };
+};
+
+type CategoryCheckAnswer = GroupHitObservation['categories'];
+type ContentCheckAnswer = GroupHitObservation['content'];
+type UnitCheckAnswer = GroupHitObservation['categoryUnit'];
+
+const decodeGroupUnit = Schema.decodeUnknownOption(
+  Schema.Struct({ nextEdgeMs: Schema.OptionFromNullOr(Schema.Number), profileFingerprint: Schema.String }),
+);
+const decodeCategoryHitsRow = Schema.decodeUnknownOption(PublicCategoryHitsRowSchema);
+const decodeContentHitsRow = Schema.decodeUnknownOption(PublishedPageHitsRowSchema);
+const decodeReleasedCategoryHit = Schema.decodeUnknownOption(CommerceSearchCategoryHitSchema);
+const decodeReleasedContentHit = Schema.decodeUnknownOption(CommerceSearchContentHitSchema);
+
+const catchUpBoundMs = Duration.toMillis(GROUP_CATCH_UP_BOUND);
+
+const unitServes = (answer: UnitCheckAnswer, pointer: DiscoveryGroupPointer, nowMs: number): boolean => {
+  const decoded = Option.getOrUndefined(decodeGroupUnit(answer));
+  return (
+    decoded !== undefined &&
+    decoded.profileFingerprint === pointer.profileFingerprint &&
+    !Option.exists(decoded.nextEdgeMs, (nextEdgeMs) => nowMs >= nextEdgeMs + catchUpBoundMs)
+  );
+};
+
+const releaseCategories = (
+  presented: NonNullable<PresentedGroups['categories']>,
+  answer: CategoryCheckAnswer,
+  nowMs: number,
+  tenantId: string,
+): Option.Option<readonly CommerceSearchCategoryHit[]> => {
+  const row = Option.getOrUndefined(decodeCategoryHitsRow(answer));
+  if (
+    row === undefined ||
+    Option.exists(row.oldestImpactAt, (oldestImpactAt) => nowMs - oldestImpactAt >= catchUpBoundMs)
+  ) {
+    return Option.none();
+  }
+  const labels = new Map(row.hits.map(({ categoryId, label }) => [categoryId, label]));
+  const released: CommerceSearchCategoryHit[] = [];
+  for (const { categoryId } of presented.hits) {
+    const title = labels.get(categoryId);
+    if (title === undefined) {
+      continue;
+    }
+    const hit = decodeReleasedCategoryHit({
+      identity: {
+        categoryRef: {
+          moduleId: 'commerce.catalog',
+          resourceId: categoryId,
+          resourceType: 'commerce.catalog.product-category',
+          tenantId,
+        },
+        kind: 'category',
+      },
+      title,
+    });
+    if (Option.isNone(hit)) {
+      return Option.none();
+    }
+    released.push(hit.value);
+  }
+  return Option.some(released);
+};
+
+const releaseContent = (
+  presented: NonNullable<PresentedGroups['content']>,
+  answer: ContentCheckAnswer,
+  nowMs: number,
+  context: { readonly languageTag: string; readonly tenantId: string },
+): Option.Option<readonly CommerceSearchContentHit[]> => {
+  const row = Option.getOrUndefined(decodeContentHitsRow(answer));
+  if (
+    row === undefined ||
+    Option.exists(row.oldestChangeAt, (oldestChangeAt) => nowMs - oldestChangeAt >= catchUpBoundMs)
+  ) {
+    return Option.none();
+  }
+  const confirmed = new Set(row.useKeys);
+  const released: CommerceSearchContentHit[] = [];
+  for (const { contentId, revisionId, title, useKey, variantId } of presented.hits) {
+    if (!confirmed.has(useKey)) {
+      continue;
+    }
+    const hit = decodeReleasedContentHit({
+      identity: {
+        contentRef: {
+          moduleId: 'commerce.content',
+          resourceId: contentId,
+          resourceType: 'commerce.content.content',
+          tenantId: context.tenantId,
+        },
+        kind: 'content',
+        language: context.languageTag,
+        pageUse: useKey,
+        publicationRevision: revisionId,
+        publicationScope: 'TENANT',
+        representationId: variantId,
+      },
+      title,
+    });
+    if (Option.isNone(hit)) {
+      return Option.none();
+    }
+    released.push(hit.value);
+  }
+  return Option.some(released);
+};
+
+const releaseCategoryGroup = (
+  presented: NonNullable<PresentedGroups['categories']>,
+  observed: GroupHitObservation,
+  nowMs: number,
+  tenantId: string,
+): Option.Option<readonly CommerceSearchCategoryHit[]> =>
+  unitServes(observed.categoryUnit, presented.pointer, nowMs)
+    ? releaseCategories(presented, observed.categories, nowMs, tenantId)
+    : Option.none();
+
+const releaseContentGroup = (
+  presented: NonNullable<PresentedGroups['content']>,
+  observed: GroupHitObservation,
+  nowMs: number,
+  context: { readonly languageTag: string; readonly tenantId: string },
+): Option.Option<readonly CommerceSearchContentHit[]> =>
+  unitServes(observed.contentUnit, presented.pointer, nowMs)
+    ? releaseContent(presented, observed.content, nowMs, context)
+    : Option.none();
+
+/**
+ * Releases the presented group hits the owners confirmed within the catch-up bound: a group whose unit is not
+ * serving, runs another profile, or changed more than five minutes ago, or whose owner answer does not decode,
+ * withholds the whole answer.
+ */
+export const releaseGroupHits = (
+  presented: PresentedGroups,
+  observed: GroupHitObservation,
+  context: { readonly languageTag: string; readonly now: DateTime.Utc; readonly tenantId: string },
+): Option.Option<ReleasedGroups> => {
+  const nowMs = DateTime.toEpochMillis(context.now);
+  let released: ReleasedGroups = {};
+  if (presented.categories !== undefined) {
+    const categories = releaseCategoryGroup(presented.categories, observed, nowMs, context.tenantId);
+    if (Option.isNone(categories)) {
+      return Option.none();
+    }
+    released = { ...released, categories: categories.value };
+  }
+  if (presented.content !== undefined) {
+    const content = releaseContentGroup(presented.content, observed, nowMs, context);
+    if (Option.isNone(content)) {
+      return Option.none();
+    }
+    released = { ...released, content: content.value };
+  }
+  return Option.some(released);
+};
+
+/** The per-request release: each read records a verdict and only identical released groups pass. */
+export interface GroupRelease {
+  readonly read: (services: { readonly groupHits?: GroupHitChecks | undefined }) => Effect.Effect<void>;
+  readonly released: () => Option.Option<ReleasedGroups>;
+}
+
+export const groupRelease = (
+  presented: PresentedGroups,
+  guest: Pick<DiscoveryGuest, 'languageTag' | 'tenantId'>,
+): GroupRelease => {
+  const verdicts: Option.Option<ReleasedGroups>[] = [];
+  return {
+    read: ({ groupHits }) =>
+      groupHits === undefined
+        ? Effect.sync(() => {
+            verdicts.push(Option.none());
+          })
+        : Effect.gen(function* readGroupRelease() {
+            const verdict = yield* Effect.option(
+              Effect.gen(function* observeGroupHits() {
+                const observed = yield* groupHits.observe(groupHitQuestion(presented, guest.languageTag));
+                const now = yield* DateTime.now;
+                return releaseGroupHits(presented, observed, {
+                  languageTag: guest.languageTag,
+                  now,
+                  tenantId: guest.tenantId,
+                });
+              }),
+            );
+            verdicts.push(Option.flatten(verdict));
+          }),
+    released: () => {
+      const [first, ...rest] = verdicts;
+      if (first === undefined || Option.isNone(first)) {
+        return Option.none();
+      }
+      const firstJson = coreSearchStableJson(first.value);
+      return rest.every((verdict) => Option.isSome(verdict) && coreSearchStableJson(verdict.value) === firstJson)
+        ? first
+        : Option.none();
+    },
+  };
+};
