@@ -2119,7 +2119,17 @@ it.effect('a filed PDF joins its document by kind and number and survives the ne
       mediaAssetId: MediaAssetIdSchema.make('00000000-0000-4000-8000-0000000000f1'),
     };
     // Before the ERP state is reported the order takes no document.
-    expect(isConflict(yield* orderErpDocumentFiled(order, invoice, file).pipe(Effect.flip))).toBe(true);
+    const imported = EffectArray.getUnsafe(state.orders, 0);
+    expectErpRefusal(
+      yield* orderErpDocumentFiled(imported, invoice, file).pipe(Effect.flip),
+      'order_erp_state_missing',
+      'The order has no ERP state reported yet; report its erp-state before sending its documents.',
+    );
+    expectErpRefusal(
+      yield* orderErpDocumentFiled(order, invoice, file).pipe(Effect.flip),
+      'order_erp_not_imported',
+      'The order has not been reported as imported yet; report its import first.',
+    );
     const reported = yield* reportState(
       state,
       order.id,
