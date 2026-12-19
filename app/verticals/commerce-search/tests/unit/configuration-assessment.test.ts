@@ -209,6 +209,35 @@ it.effect('does not activate semantic membership on lexical lanes from adapter d
   }),
 );
 
+it.effect('applies current platform safety bounds to an old pinned business defaults version', () =>
+  Effect.gen(function* oldDefaultsPin() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const oldVersion = 'ontos-commerce-search-defaults-v0';
+    // A newer platform bound (24 suggestions) applies to an old pinned defaults document that still carries 25.
+    const unsafe = {
+      ...discoveryDefaultsV1,
+      options: {
+        ...discoveryDefaultsV1.options,
+        autocompleteLimits: { ...discoveryDefaultsV1.options.autocompleteLimits, products: 25 },
+      },
+      version: oldVersion,
+    };
+    const blocked = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: { ...input.policy, businessDefaults: unsafe },
+    });
+    expect(blocked.outcome).toBe('BLOCKED');
+    expect(blocked.problems).toEqual(['UNSUPPORTED_LIMIT']);
+    // The same old pin with ordinary options is honoured, so the block is the current safety rule, not the pin.
+    const honoured = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: { ...input.policy, businessDefaults: { ...discoveryDefaultsV1, version: oldVersion } },
+    });
+    expect(honoured.outcome).toBe('READY');
+  }),
+);
+
 it.effect('requires a newly verified profile for every affected slice, but not for changed class weights', () =>
   Effect.gen(function* requiresEveryLane() {
     const input = yield* fixture();

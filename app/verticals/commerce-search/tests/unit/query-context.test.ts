@@ -999,6 +999,40 @@ describe('guest discovery context', () => {
       expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults')));
     }).pipe(Effect.provide(configurationLayers)),
   );
+
+  it.effect('applies the current serving safety invariant to an old defaults pin too', () =>
+    Effect.gen(function* checkOldPinSafety() {
+      const now = yield* testNow;
+      const currentVersion = 'test-defaults-newer';
+      const readWith = (options: typeof discoveryDefaultsV1) =>
+        Effect.gen(function* readPinned() {
+          const defaults = {
+            currentVersion,
+            documents: new Map([
+              [BUSINESS_DEFAULTS_VERSION, options],
+              [currentVersion, { ...discoveryDefaultsV1, version: currentVersion }],
+            ]),
+          };
+          const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+          const discovery = yield* establishDiscoveryContext('cs', context);
+          const repository: QueryConfigurationReads = {
+            loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: 'revision-old-pin' })),
+            loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+            loadRetirements: () => Effect.succeed([]),
+            loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+            loadSections: () => Effect.succeed({ lexicon: empty, merchandising: empty, options: empty }),
+          };
+          return yield* readEffectiveConfiguration(discovery, repository, scope, defaults);
+        });
+      // This serving pipeline is lexical only, so an old pinned defaults document cannot turn semantic on.
+      const unsafe = { ...discoveryDefaultsV1, options: { ...discoveryDefaultsV1.options, semanticEnabled: true } };
+      expectRetryableUnavailable(yield* Effect.flip(readWith(unsafe)));
+      // The same old pin with its ordinary options serves, so the refusal is the current safety invariant.
+      const safe = yield* readWith(discoveryDefaultsV1);
+      expect(safe.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
+      expect(safe.options.semanticEnabled).toBe(false);
+    }).pipe(Effect.provide(configurationLayers)),
+  );
 });
 
 const unexpectedRead = () => Effect.die('Blank preview must not read configuration');
