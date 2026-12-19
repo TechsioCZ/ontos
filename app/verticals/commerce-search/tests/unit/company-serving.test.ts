@@ -12,7 +12,10 @@ import {
   CounterpartyStorefrontDiscoveryContextSchema,
   signedInStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { CommerceSearchCategoryHitSchema } from '@app/commerce-search-contracts/domain/identity';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
 import { StorefrontProductSearchRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import type { StorefrontProductSearchResponseSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import { StorefrontSearchRequestSchema } from '@app/commerce-search-contracts/storefront-search';
@@ -139,6 +142,24 @@ const privateProduct = product(id(61));
 const publicCategoryHit = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
   identity: category,
   title: 'Tables',
+});
+/** A published Content hit every audience is shown the same way. */
+const publicContentHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+  identity: {
+    contentRef: {
+      moduleId: 'commerce.content',
+      resourceId: id(12),
+      resourceType: 'commerce.content.content',
+      tenantId,
+    },
+    kind: 'content',
+    language: languageTag,
+    pageUse: 'guide',
+    publicationRevision: '1',
+    publicationScope: 'TENANT',
+    representationId: 'page',
+  },
+  title: 'Table guide',
 });
 
 /** Each audience's own lane: only company A's sealed set holds A's private Product. */
@@ -570,7 +591,7 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
       },
       groups: {
         categories: () => Effect.succeed([publicCategoryHit]),
-        content: () => Effect.succeed([]),
+        content: () => Effect.succeed([publicContentHit]),
       },
       storefrontFence: {
         catalogStamp: () => Effect.succeed(Option.some('categories-1')),
@@ -744,7 +765,11 @@ it.effect("serves company A's buyer A's private Product on listing, full search 
     const searched = yield* attempt.search({ ...searchRequest, ...buyer('A') });
     expect(productIds(searched)).toEqual([publicProduct.resourceId, privateProduct.resourceId]);
     // Categories and articles are the public results a Guest gets, without any Product count.
-    expect(searched).toMatchObject({ categories: { hits: [publicCategoryHit], state: 'ready' }, state: 'results' });
+    expect(searched).toMatchObject({
+      categories: { hits: [publicCategoryHit], state: 'ready' },
+      content: { hits: [publicContentHit], state: 'ready' },
+      state: 'results',
+    });
     const suggested = yield* attempt.suggest({ ...searchRequest, ...buyer('A') });
     expect(productIds(suggested)).toEqual([publicProduct.resourceId, privateProduct.resourceId]);
     // Every page read only A's lane and was verified against A's seal with A's buyer proof.
@@ -756,6 +781,31 @@ it.effect("serves company A's buyer A's private Product on listing, full search 
       expect(verification).toMatchObject({ counterpartyId: companyA, digest: audiences.A.digest, proof: proofs.A });
     }
     expect(attempt.ownerCalls().filter((name) => name !== 'signedIn' && name !== 'companyCoverage')).toEqual([]);
+  }),
+);
+
+it.effect('gives every business buyer and a Guest the same public Category and Content groups', () =>
+  Effect.gen(function* publicGroups() {
+    const attempt = (yield* fixture())();
+    for (const audience of [buyer('A'), buyer('B'), {}]) {
+      const searched = yield* attempt.search({ ...searchRequest, ...audience });
+      expect(searched).toMatchObject({
+        categories: { hits: [publicCategoryHit], state: 'ready' },
+        content: { hits: [publicContentHit], state: 'ready' },
+        state: 'results',
+      });
+      const suggested = yield* attempt.suggest({ ...searchRequest, ...audience });
+      if (suggested.state !== 'suggestions') {
+        return yield* Effect.die('Expected suggestions');
+      }
+      expect(suggested.groups.find(({ group }) => group === 'CATEGORIES')).toMatchObject({
+        hits: [{ identity: publicCategoryHit.identity, title: publicCategoryHit.title }],
+      });
+      expect(suggested.groups.find(({ group }) => group === 'CONTENT')).toMatchObject({
+        hits: [{ identity: publicContentHit.identity, title: publicContentHit.title }],
+      });
+    }
+    return yield* Effect.void;
   }),
 );
 

@@ -1,4 +1,5 @@
 import { SignedInDiscoveryDisclosureResponseSchema } from '@app/assortment-contracts/discovery-disclosure';
+import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
@@ -9,7 +10,10 @@ import {
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { SignedInStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { CommerceSearchCategoryHitSchema } from '@app/commerce-search-contracts/domain/identity';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
 import { StorefrontSearchRequestSchema } from '@app/commerce-search-contracts/storefront-search';
 import type { StorefrontSearchResponseSchema } from '@app/commerce-search-contracts/storefront-search';
 import { StorefrontSearchSuggestionsRequestSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
@@ -137,6 +141,24 @@ const titleOf = (ref: ProductRef) => (ref.resourceId === ownProduct.resourceId ?
 const publicCategoryHit = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
   identity: category,
   title: 'Tables',
+});
+/** A published Content hit every audience is shown the same way. */
+const publicContentHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+  identity: {
+    contentRef: {
+      moduleId: 'commerce.content',
+      resourceId: id(12),
+      resourceType: 'commerce.content.content',
+      tenantId,
+    },
+    kind: 'content',
+    language: languageTag,
+    pageUse: 'guide',
+    publicationRevision: '1',
+    publicationScope: 'TENANT',
+    representationId: 'page',
+  },
+  title: 'Table guide',
 });
 
 const activate = Effect.fnUntraced(function* activate() {
@@ -432,7 +454,7 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
       },
       groups: {
         categories: () => Effect.succeed([publicCategoryHit]),
-        content: () => Effect.succeed([]),
+        content: () => Effect.succeed([publicContentHit]),
       },
       releasedPopulation: {
         read: (input) =>
@@ -465,6 +487,18 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
       },
     };
     const answers: ExecutionStandInAnswers<typeof searchCalls> = {
+      coverage: () =>
+        Effect.gen(function* verifyGuest() {
+          const at = yield* DateTime.now;
+          return {
+            _tag: 'Ok',
+            value: Schema.decodeUnknownSync(verifyGuestDiscoveryCoverageOperation.response)({
+              status: 'CURRENT',
+              validFrom: DateTime.formatIso(at),
+              validUntil: DateTime.formatIso(DateTime.add(at, { minutes: 1 })),
+            }),
+          } as const;
+        }),
       disclosure: (request) =>
         Effect.gen(function* disclose() {
           const at = yield* DateTime.now;
@@ -616,6 +650,7 @@ it.effect('answers each signed-in Retail shopper exactly its disclosed range on 
     const wide = yield* attempt.search({ ...searchRequest, ...shopper('wide') });
     expect(wide).toMatchObject({
       categories: { hits: [publicCategoryHit], state: 'ready' },
+      content: { hits: [publicContentHit], state: 'ready' },
       products: { total: { kind: 'exact', value: 2 } },
       state: 'results',
     });
@@ -625,6 +660,7 @@ it.effect('answers each signed-in Retail shopper exactly its disclosed range on 
     const narrow = yield* attempt.search({ ...searchRequest, ...shopper('narrow') });
     expect(narrow).toMatchObject({
       categories: { hits: [publicCategoryHit], state: 'ready' },
+      content: { hits: [publicContentHit], state: 'ready' },
       products: {
         hits: [{ identity: { productRef: sharedProduct }, title: 'Table shared' }],
         total: { kind: 'exact', value: 1 },
@@ -643,6 +679,19 @@ it.effect('answers each signed-in Retail shopper exactly its disclosed range on 
     );
     expect(new Set(attempt.disclosed.map(({ proof }) => proof))).toEqual(new Set([proofs.wide, proofs.narrow]));
     expect(new Set(attempt.ownerCalls())).toEqual(new Set(['signedIn', 'disclosure']));
+  }),
+);
+
+it.effect('answers a Guest the same public Category and Content groups without any Product of the Retail range', () =>
+  Effect.gen(function* guestGroups() {
+    const attempt = (yield* fixture())();
+    const answer = yield* attempt.guestSearch(searchRequest);
+    expect(answer).toMatchObject({
+      categories: { hits: [publicCategoryHit], state: 'ready' },
+      content: { hits: [publicContentHit], state: 'ready' },
+      state: 'results',
+    });
+    expect(attempt.ownerCalls()).toEqual(['coverage']);
   }),
 );
 
@@ -771,7 +820,7 @@ it.effect('discloses no Product of the lane to a shopper whose suggestions ask f
       expect(answer).toMatchObject({
         groups: [
           { group: 'CATEGORIES', hits: [publicCategoryHit] },
-          { group: 'CONTENT', hits: [] },
+          { group: 'CONTENT', hits: [publicContentHit] },
         ],
         state: 'suggestions',
       });
