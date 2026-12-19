@@ -381,7 +381,7 @@
           "admitsAdminSurface": "Lets company administrators into tenant administration"
         },
         "acknowledgeOnly": "Adopting only records that you reviewed this change. It changes no role; edit what a role permits on the Roles screen.",
-        "automaticRoles": "Already in effect automatically, without Adoption: {{roles}} (OntOS · access release)",
+        "automaticRoles": "Added automatically, without Adoption: {{roles}} (OntOS · access release)",
         "automaticRolesPending": "Takes effect automatically at the next access release step, with the next deployment: {{roles}}. Until then holders do not get this change through these roles.",
         "appliedByRelease": "Applied automatically",
         "noSuggestedRole": "No suggested role. Choose a role below or edit permissions on the Roles screen.",
