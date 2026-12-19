@@ -1,9 +1,12 @@
 import { Config, ConfigProvider, Context, Effect, Layer, Option, Schema } from 'effect';
 
+import { PrincipalIdSchema } from '../auth/external-identity-contracts.ts';
 import { loadDotEnvProvider } from '../environment/dotenv-provider.ts';
 import { APP_ENV_PATH } from '../environment/workspace-environment.ts';
 import { mediaUnavailable } from './errors.ts';
 import type { MediaUnavailable } from './errors.ts';
+import { MediaAssetIdSchema } from './identity.ts';
+import { LinkedDocumentRefSchema } from './linked-owner.ts';
 
 /*
  * The restore hold of Core Media (#1792, #1557): a per-tenant switch, stated by the deployment, that withholds the
@@ -38,9 +41,9 @@ const TenantUuidSchema = Schema.String.check(Schema.isUUID());
 const ReconciliationRefSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/#-]{2,127}$/u));
 
 const RestrictionSchema = Schema.Struct({
-  mediaAssetId: TenantUuidSchema,
-  principalId: TenantUuidSchema,
-  resourceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  mediaAssetId: MediaAssetIdSchema,
+  principalId: PrincipalIdSchema,
+  resourceId: LinkedDocumentRefSchema.fields.resourceId,
   resourceType: Schema.String.check(Schema.isPattern(/^commerce\.catalog\.[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u)),
 });
 type Restriction = typeof RestrictionSchema.Type;
@@ -137,7 +140,7 @@ export interface MediaRestoreHoldService {
    * `MediaUnavailable`: retryable once the operator has lifted the hold, and never evidence about the bytes.
    */
   readonly assertReleased: (tenantId: string) => Effect.Effect<void, MediaUnavailable>;
-  readonly permitsRecovery: (tenantId: string, record: Restriction) => boolean;
+  readonly permitsRecovery: (tenantId: string, record: typeof RestrictionSchema.Encoded) => boolean;
 }
 
 /**
@@ -162,6 +165,12 @@ const combinedVerdict = (policies: readonly MediaRestoreHoldPolicy[], tenantId: 
   return verdicts.some((verdict) => verdict === 'held') ? 'held' : 'allowed';
 };
 
+const matchesRestriction = (record: typeof RestrictionSchema.Encoded) => (approved: Restriction) =>
+  approved.principalId === record.principalId &&
+  approved.mediaAssetId === record.mediaAssetId &&
+  approved.resourceType === record.resourceType &&
+  approved.resourceId === record.resourceId;
+
 /** The service over fixed policies. A refusal is logged with its cause (`held` or `config_invalid`), never silently. */
 export const makeMediaRestoreHold = (...policies: readonly MediaRestoreHoldPolicy[]): MediaRestoreHoldService => ({
   assertReleased: (tenantId) => {
@@ -178,16 +187,10 @@ export const makeMediaRestoreHold = (...policies: readonly MediaRestoreHoldPolic
       (policy) =>
         policy.kind === 'configured' &&
         policy.entries.some(
-          ({ tenantId: id, state }) =>
+          ({ state, tenantId: id }) =>
             id === tenantId.toLowerCase() &&
             state.kind === 'held' &&
-            state.restrictions.some(
-              (approved) =>
-                approved.principalId === record.principalId &&
-                approved.mediaAssetId === record.mediaAssetId &&
-                approved.resourceType === record.resourceType &&
-                approved.resourceId === record.resourceId,
-            ),
+            state.restrictions.some(matchesRestriction(record)),
         ),
     ),
 });
