@@ -1378,6 +1378,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* differentPins() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const notePin = declared('party.registry.note.pin');
           const second = composition([shellRead, partyRead, partyChange, tagChange, noteAdd, partyExport, notePin]);
           yield* publish(stage, second);
@@ -1479,6 +1482,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* rollbackAfterRevocation() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const second = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
           yield* publish(stage, second);
           yield* adopt(stage, tenant, itemOf(yield* viewOf(stage, tenant), NOTE_ADD, 'new'), 'adopt-note');
@@ -1675,6 +1681,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* retiredAndNarrowed() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           // The next build retires the read, drops a mode of one action and adds another.
           const nextBuild = composition([shellRead, partyChange, declared(TAG_CHANGE), noteAdd]);
           expect((yield* publish(stage, nextBuild)).outcome).toBe('published');
@@ -2130,6 +2139,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* adoptedMeaning() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const expanded = declared(TAG_CHANGE, { meaningVersion: 'edit-price', modes: ['run', 'propose'] });
           const decide = stage
             .decide({
@@ -2144,7 +2156,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             'published',
           );
           expect(yield* decide).toBe('DENIED');
-          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           expect(yield* decide).toBe('DENIED');
           expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('ALLOWED');
           const item = itemOf(yield* viewOf(stage, tenant), TAG_CHANGE, 'declaration_changed');
@@ -2783,6 +2794,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* narrowedChoice() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const tenantId = TenantIdSchema.make(tenant.tenantId);
           const scopeId = yield* tenantScopeIdOf(stage.admin, tenantId);
           const store = yield* storeOf(stage);
@@ -2870,6 +2884,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withFaultyStage((stage, proxy) =>
         Effect.gen(function* storeOutage() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const nextBuild = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
           const store = yield* storeOf(stage);
 
@@ -2960,6 +2977,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* projectionOutage() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]));
           const view = yield* viewOf(stage, tenant);
           const item = itemOf(view, NOTE_ADD, 'new');
@@ -2999,6 +3019,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withFaultyStage((stage, proxy) =>
         Effect.gen(function* lostReply() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]));
           const view = yield* viewOf(stage, tenant);
           const item = itemOf(view, NOTE_ADD, 'new');
