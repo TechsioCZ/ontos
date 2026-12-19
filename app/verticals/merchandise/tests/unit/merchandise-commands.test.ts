@@ -56,6 +56,37 @@ it.effect('stores listing preferences independently per storefront and preserves
   }),
 );
 
+it.effect('rotating or publishing one market feed preserves other locks and the listing preference', () =>
+  Effect.gen(function* feedLocks() {
+    const target = {
+      _tag: 'ConfigureFeed',
+      feed: 'google.xml',
+      marketId: '50000000-0000-4000-8000-000000000001',
+      storefrontAppId: 'akros-storefront',
+    } as const;
+    const other = '50000000-0000-4000-8000-000000000002';
+    const first = yield* apply(empty, { ...target, access: 'a'.repeat(64) }, 'settings');
+    const second = yield* apply(first.state, { ...target, access: 'b'.repeat(64), marketId: other }, 'settings');
+    const rotated = yield* apply(second.state, { ...target, access: 'c'.repeat(64) }, 'settings');
+    const listing = yield* apply(
+      rotated.state,
+      { _tag: 'ConfigureStorefrontCatalog', mainSourceProductsOnly: false, storefrontAppId: target.storefrontAppId },
+      'settings',
+    );
+    const otherLock = { feed: target.feed, marketId: other, tokenDigest: 'b'.repeat(64) };
+    expect(listing.state.storefrontCatalogSettings).toEqual({
+      'akros-storefront': {
+        feedLocks: [otherLock, { feed: target.feed, marketId: target.marketId, tokenDigest: 'c'.repeat(64) }],
+        mainSourceProductsOnly: false,
+      },
+    });
+    const published = yield* apply(listing.state, { ...target, access: 'public' }, 'settings');
+    expect(published.state.storefrontCatalogSettings).toEqual({
+      'akros-storefront': { feedLocks: [otherLock], mainSourceProductsOnly: false },
+    });
+  }),
+);
+
 const addProduct = (
   state: MerchandiseState,
   resourceId: string,

@@ -85,6 +85,7 @@ import {
   StockMovementIdSchema,
   VariantIdSchema,
   grossUnitPriceMinor,
+  mainSourceProductsOnlyFor,
   orderCurrency,
   paymentFitsShipping,
   sameSku,
@@ -4629,6 +4630,33 @@ const commandChange = (
   }
   // Outside the matcher because its pipe() is typed for at most 20 steps. Keeping the state reference when the value is
   // already in force makes the command a no-op without a new revision.
+  if (Predicate.isTagged(command, 'ConfigureFeed')) {
+    const { access, feed, marketId, storefrontAppId } = command;
+    const settings = state.storefrontCatalogSettings ?? {};
+    const current = settings[storefrontAppId];
+    const locks = current?.feedLocks ?? [];
+    const others = locks.filter((lock) => lock.feed !== feed || lock.marketId !== marketId);
+    if (others.length === locks.length && access === 'public') {
+      return Effect.succeed({ entityIds: [], state });
+    }
+    if (access !== 'public') {
+      others.push(marketId === undefined ? { feed, tokenDigest: access } : { feed, marketId, tokenDigest: access });
+    }
+    return Effect.succeed({
+      entityIds: [],
+      state: {
+        ...state,
+        storefrontCatalogSettings: {
+          ...settings,
+          [storefrontAppId]: {
+            mainSourceProductsOnly: mainSourceProductsOnlyFor(settings, storefrontAppId),
+            ...current,
+            feedLocks: others,
+          },
+        },
+      },
+    });
+  }
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
     return Effect.succeed({
       entityIds: [],
@@ -4640,7 +4668,10 @@ const commandChange = (
               ...state,
               storefrontCatalogSettings: {
                 ...state.storefrontCatalogSettings,
-                [command.storefrontAppId]: { mainSourceProductsOnly: command.mainSourceProductsOnly },
+                [command.storefrontAppId]: {
+                  ...state.storefrontCatalogSettings?.[command.storefrontAppId],
+                  mainSourceProductsOnly: command.mainSourceProductsOnly,
+                },
               },
             },
     });
@@ -4940,6 +4971,7 @@ export const workingSetRequestOf = (
       ChangePrice: (value): WorkingSetRequest => ({ productIds: [value.id] }),
       // The row itself, any product holding its code or a variant SKU, and the ledger for the stock reconciliation.
       ChangeProductImages: (value): WorkingSetRequest => ({ productIds: [value.id] }),
+      ConfigureFeed: (): WorkingSetRequest => ({ productIds: [] }),
       ConfigureStorefrontCatalog: (): WorkingSetRequest => ({ productIds: [] }),
       CreateCategory: (value): WorkingSetRequest => ({
         categoryIds: Option.match(value.parentId, {
@@ -5094,6 +5126,24 @@ const withStorefrontOrderViews = (
     next = { ...next, paymentOrder: Option.fromNullishOr(paymentOrder) };
   }
   return next;
+};
+
+const feedDecision = (
+  settings: CatalogHead['storefrontCatalogSettings'] | undefined,
+  query: RecordsView['storefrontCatalog'],
+) => {
+  if (
+    settings === undefined ||
+    query?.mode !== 'categories' ||
+    query.feed === undefined ||
+    query.storefrontAppId === undefined
+  ) {
+    return {};
+  }
+  const lock = settings[query.storefrontAppId]?.feedLocks?.find(
+    (entry) => entry.marketId === query.marketId && entry.feed === query.feed,
+  );
+  return { feedAccess: lock?.tokenDigest ?? 'public' };
 };
 
 const storefrontCatalogView = (request: RecordsRequest) =>
@@ -5864,7 +5914,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           ? undefined
           : yield* storefrontProducts(transaction, store, { market: market.scope, query: catalogQuery });
       // Product pages carry their head in the same statement; category/order-only reads still need their revision.
-      const head = page?.head ?? (yield* loadHead(transaction, store)) ?? EMPTY_CATALOG_HEAD;
+      const head: Pick<CatalogHead, 'revision' | 'homepageFeaturedProductIds'> &
+        Partial<Pick<CatalogHead, 'storefrontCatalogSettings'>> =
+        page?.head ?? (yield* loadHead(transaction, store)) ?? EMPTY_CATALOG_HEAD;
       const { homepageFeaturedProductIds: featuredIds, revision } = head;
       const tree =
         catalogQuery === undefined ||
@@ -5890,6 +5942,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           : yield* storefrontPaymentOrder(transaction, store, view.storefrontPaymentOrder);
       const pageProducts = page?.products ?? [];
       const storefrontResponse = {
+        ...feedDecision(head.storefrontCatalogSettings, catalogQuery),
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         canCleanupDemo: false,
         canEditOrders: false,

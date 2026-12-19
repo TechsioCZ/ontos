@@ -22,6 +22,22 @@
         "title": "E-shopy",
         "description": "Vaše e-shopy a trhy, na kterých prodávají."
       },
+      "feeds": {
+        "title": "Feedy",
+        "public": "Zveřejněný",
+        "locked": "Uzamčený",
+        "lock": "Uzamknout",
+        "publish": "Zveřejnit",
+        "rotate": "Vytvořit nový odkaz",
+        "copy": "Kopírovat URL",
+        "copied": "URL zkopírována",
+        "copyFailed": "URL se nepodařilo zkopírovat.",
+        "once": "Soukromý odkaz si uložte nyní. Po opuštění stránky ho už nelze zobrazit.",
+        "empty": "Pro tento e-shop nejsou dostupné žádné feedy.",
+        "saved": "Nastavení feedu bylo uloženo.",
+        "generationFailed": "Soukromý odkaz se nepodařilo vytvořit.",
+        "description": "Uzamčený feed je dostupný jen přes soukromý odkaz. Vytvořením nového odkazu zrušíte platnost předchozího."
+      },
       "marketDetail": {
         "title": "Trh",
         "description": "Definice, e-shopy, sortiment a ceník jednoho trhu."

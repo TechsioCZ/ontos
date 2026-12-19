@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
+    "./locales/cs": "./locales/cs/commerce-market-catalog.json",
+    "./locales/en": "./locales/en/commerce-market-catalog.json",
     "./currency-target": "./shared/currency-target.ts",
     "./currency-save": "./shared/currency-save.ts",
     "./api": "./shared/api.ts",

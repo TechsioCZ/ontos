@@ -44,6 +44,7 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
   'CreateCategory',
   'UpdateCategory',
   'DeleteCategory',
+  'ConfigureFeed',
   'ConfigureStorefrontCatalog',
   // Market price lists and bulk market assortment change money and the whole offer of a market.
   'ConfigureMarket',

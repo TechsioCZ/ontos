@@ -36,6 +36,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
       title: { cs: 'Změnit cenu', en: 'Change a price' },
     },
     ChangeProductImages: 'hidden',
+    ConfigureFeed: 'hidden',
     ConfigureMarket: {
       agentProposalOnly: true,
       description: {

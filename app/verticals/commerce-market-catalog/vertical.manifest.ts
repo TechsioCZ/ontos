@@ -5,8 +5,9 @@ import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput, OntosResourceType } from '@app/core-runtime';
 import type { OntosStaffSearchRegistrationInput } from '@app/core-runtime/modules/manifest';
 // <generated-module-manifest-imports>
-import { EshopsPage } from './src/routes/[lang]/prodej/eshopy/page.tsx';
 import { commerceMarketCatalogStaffSearchRegistrations } from './src/staff-search.registrations.ts';
+import { EshopsPage } from './src/routes/[lang]/prodej/eshopy/page.tsx';
+import { FeedsPage } from './src/routes/[lang]/prodej/feedy/page.tsx';
 import { marketCatalogRootResourceDescriptor } from './shared/resources/market-catalog-root.ts';
 import { marketDefinitionRevisionResourceDescriptor } from './shared/resources/market-definition-revision.ts';
 import { MarketDetailPage } from './src/routes/[lang]/prodej/eshopy/trhy/[marketId]/page.tsx';
@@ -49,6 +50,7 @@ export const commerceMarketCatalogManifest: OntosModuleManifestInput = defineOnt
     components: {
       // <generated-module-manifest-components>
       'page-eshops': EshopsPage,
+      'page-feeds': FeedsPage,
       'page-market-detail': MarketDetailPage,
       // </generated-module-manifest-components>
     },

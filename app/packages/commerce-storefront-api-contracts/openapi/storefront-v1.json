@@ -28590,6 +28590,20 @@
                         "type": "string"
                       }
                     },
+                    "feedAccess": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "public"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        }
+                      ]
+                    },
                     "market": {
                       "type": "object",
                       "properties": {
@@ -31293,6 +31307,11 @@
                         "additionalProperties": false
                       }
                     },
+                    "productsNextOffset": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
                     "revision": {
                       "type": "integer",
                       "minimum": 0,
@@ -31559,6 +31578,14 @@
                               },
                               "featured": {
                                 "type": "boolean"
+                              },
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
                               },
                               "fields": {
                                 "type": "string",
@@ -32775,6 +32802,20 @@
                         "type": "string"
                       }
                     },
+                    "feedAccess": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "public"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        }
+                      ]
+                    },
                     "market": {
                       "type": "object",
                       "properties": {
@@ -35477,6 +35518,11 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "productsNextOffset": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
                     },
                     "revision": {
                       "type": "integer",

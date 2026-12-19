@@ -23,6 +23,7 @@ import {
   StockMovementIdSchema,
   StockMovementSchema,
   ShippingMethodSchema,
+  FeedAccessSchema,
   StorefrontCatalogSettingsSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
@@ -327,6 +328,8 @@ export const RecordsResponseSchema = Schema.Struct({
   productsTruncatedByBudget: Schema.optionalKey(Schema.Boolean),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Storefront reads with `storefrontCatalog.marketId`: the market every returned price is in. */
+  /** Only an explicit public decision permits anonymous access. An absent decision must never authorize a feed request. */
+  feedAccess: Schema.optionalKey(FeedAccessSchema),
   market: Schema.optionalKey(StorefrontMarketSchema),
   /** Staff `markets: true`: the company's configured markets. */
   markets: Schema.optionalKey(Schema.Array(MarketSettingsSchema)),

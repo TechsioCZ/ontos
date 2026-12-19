@@ -59,6 +59,8 @@ import {
   PartyIdSchema,
   ProductIdSchema,
   ProductMetadataSchema,
+  FeedNameSchema,
+  FeedAccessSchema,
   StorefrontAppIdSchema,
   ProductUnitSchema,
   ShippingMethodSchema,
@@ -537,6 +539,13 @@ const ApplyEditOrderCommandSchema = Schema.TaggedStruct('EditOrder', {
   shipping: Schema.optionalKey(Schema.Struct({ method: ShippingMethodSchema, priceMinor: MinorAmountSchema })),
 });
 
+const ConfigureFeedCommandSchema = Schema.TaggedStruct('ConfigureFeed', {
+  access: FeedAccessSchema,
+  feed: FeedNameSchema,
+  marketId: Schema.optionalKey(MarketIdSchema),
+  storefrontAppId: StorefrontAppIdSchema,
+});
+
 const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('ConfigureStorefrontCatalog', {
   mainSourceProductsOnly: Schema.Boolean,
   storefrontAppId: StorefrontAppIdSchema,
@@ -656,6 +665,7 @@ export const SourceUpsertResultSchema = Schema.Struct({
 export type SourceUpsertResult = typeof SourceUpsertResultSchema.Type;
 
 export const MerchandiseCommandSchema = Schema.Union([
+  ConfigureFeedCommandSchema,
   ApplyConfigureStorefrontCatalogCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
   ApplyCreateProductCommandSchema,
@@ -765,6 +775,7 @@ export const ApplyCommandPayloadSchema = Schema.Struct({
 
 export const ManageCatalogPayloadSchema = Schema.Struct({
   command: Schema.Union([
+    ConfigureFeedCommandSchema,
     ApplyConfigureStorefrontCatalogCommandSchema,
     ApplyUpdateProductCommandSchema,
     ApplyChangePriceCommandSchema,

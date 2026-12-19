@@ -38,6 +38,7 @@ const moduleFederationConfig: Parameters<typeof createModuleFederationConfig>[0]
   },
   exposes: {
     './PageEshops': './src/routes/[lang]/prodej/eshopy/page.tsx',
+    './PageFeeds': './src/routes/[lang]/prodej/feedy/page.tsx',
     './PageMarketDetail': './src/routes/[lang]/prodej/eshopy/trhy/[marketId]/page.tsx',
     './Route': './src/federation-entry.tsx',
   },

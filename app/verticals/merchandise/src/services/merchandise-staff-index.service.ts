@@ -111,6 +111,7 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       ChangeOrderStatus: (value) => ({ ...NOTHING, orderIds: [value.id] }),
       ChangePrice: (value) => ({ ...NOTHING, productIds: [value.id] }),
       ChangeProductImages: (value) => ({ ...NOTHING, productIds: [value.id] }),
+      ConfigureFeed: () => NOTHING,
       ConfigureMarket: () => NOTHING,
       ConfigureStorefrontCatalog: () => NOTHING,
       CreateCategory: () => NOTHING,

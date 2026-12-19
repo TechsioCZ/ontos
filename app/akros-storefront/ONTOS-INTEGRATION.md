@@ -228,7 +228,10 @@ operator binds it.
 
 ## Product feeds and sitemap
 
-Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`, `sk`, `en`); an unknown one answers
+Read-only, no sign-in. Feeds start public. In **Feedy**, catalogue managers can lock a single feed for one
+storefront and market, copy its private `?token=…` URL once, rotate it, or publish again. Only a SHA-256 digest
+is stored. Missing or invalid tokens on locked feeds return 404. Both GET and HEAD check the current Merchandise
+setting before serving even a conditional request. `<locale>` is a live market's path segment (`cs`, `sk`, `en`); an unknown one answers
 404, a suspended one 409.
 
 | URL                               | Format                                                                                                                                                                                  |
@@ -256,7 +259,7 @@ Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`,
   with `productsNextOffset`; a walk reads the pages one after another, so the read count follows variant-budget
   pages, not individual products. Walks of up to four markets share the gateway's four owner slots. The first
   request streams the build as it goes (`cache-control: no-store`); later requests get the stored copy at once with
-  ETag/Last-Modified and `s-maxage=3600`; after an hour the next request refreshes it in the background. The sitemap
+  ETag/Last-Modified and `private, no-store`; after an hour the next request refreshes it in the background. The sitemap
   reads only the tree and listing cards, shared for an hour.
 - Cold build cost: one sequential walk per market over its variant-budget pages; the time follows the owner read
   latency and the catalogue's variant count (the sitemap shares the owner slots). The copy lives only in process

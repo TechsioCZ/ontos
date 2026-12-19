@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { StorefrontRecordsAnswerSchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { Schema } from "effect";
@@ -178,6 +179,7 @@ const parseCatalogRead = Schema.decodeUnknownSync(
   Schema.Struct({
     view: Schema.Struct({
       storefrontCatalog: Schema.Struct({
+        feed: Schema.optionalKey(Schema.String),
         fields: Schema.optionalKey(Schema.String),
         includeCategories: Schema.optionalKey(Schema.Boolean),
         mode: Schema.optionalKey(Schema.String),
@@ -190,6 +192,7 @@ const parseCatalogRead = Schema.decodeUnknownSync(
 );
 type CatalogRead = ReturnType<typeof parseCatalogRead>["view"]["storefrontCatalog"];
 let catalogReads: CatalogRead[];
+let locked: string;
 // Extra products with variants on the listing page, and how many owner product reads ran at once at most.
 let extraGroups: number;
 let reading: number;
@@ -257,6 +260,7 @@ const merchandiseRecords = (catalog: CatalogRead) => {
   if (catalog.mode === "categories") {
     return {
       categories: catalog.includeCategories === true ? categories : [],
+      feedAccess: catalog.feed === "google.xml" ? locked : "public",
       market,
       products: [],
     };
@@ -300,6 +304,7 @@ const merchandiseRecords = (catalog: CatalogRead) => {
 beforeEach(async () => {
   vi.resetModules();
   catalogReads = [];
+  locked = "public";
   extraGroups = 0;
   reading = 0;
   mostReading = 0;
@@ -335,15 +340,48 @@ afterEach(async () => {
   }
 });
 
-const get = async (locale: string, feed: string, headers: Record<string, string> = {}) => {
+const get = async (
+  locale: string,
+  feed: string,
+  headers: Record<string, string> = {},
+  search = "",
+) => {
   const route = await import("@/app/api/feeds/[market]/[feed]/route");
   return await route.GET(
-    new Request(`https://shop.test/api/feeds/${locale}/${feed}`, { headers }),
+    new Request(`https://shop.test/api/feeds/${locale}/${feed}${search}`, { headers }),
     { params: Promise.resolve({ feed, market: locale }) },
   );
 };
 
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+
 describe("feed route", () => {
+  it("checks locks and rotations before a cached body or conditional response", async () => {
+    const google = "google.xml";
+    const first = await get("cs", google);
+    expect(first.status).toBe(200);
+    await first.text();
+    const cached = await get("cs", google);
+    const headers = { "if-none-match": cached.headers.get("etag") ?? "" };
+    locked = digest("first");
+    const denied = await get("cs", google, headers);
+    expect(denied.status).toBe(404);
+    const other = await get("cs", "heureka.xml");
+    expect(other.status).toBe(200);
+    const authorized = await get("cs", google, {}, "?token=first");
+    expect(authorized.status).toBe(200);
+    locked = digest("second");
+    const revoked = await get("cs", google, headers, "?token=first");
+    expect(revoked.status).toBe(404);
+    const renewed = await get("cs", google, {}, "?token=second");
+    expect(renewed.status).toBe(200);
+    locked = "malformed";
+    const malformed = await get("cs", google);
+    expect(malformed.status).toBe(404);
+    locked = "public";
+    const published = await get("cs", google);
+    expect(published.status).toBe(200);
+  });
   it("serves the Czech Heureka feed of every sellable offer and then serves it from memory", async () => {
     const first = await get("cs", "heureka.xml");
     expect(first.status).toBe(200);
@@ -368,12 +406,12 @@ describe("feed route", () => {
     expect(catalogReads.filter((read) => read.fields === "full")).toEqual([
       expect.objectContaining({ offset: 0, pageSize: 250 }),
     ]);
-    const reads = catalogReads.length;
+    const reads = catalogReads.filter((read) => read.feed === undefined).length;
 
     const cached = await get("cs", "heureka.xml", { "accept-encoding": "gzip, br" });
     expect(cached.headers.get("content-encoding")).toBeNull();
     expect(cached.headers.get("content-type")).toBe("application/xml; charset=utf-8");
-    expect(cached.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=3600");
+    expect(cached.headers.get("cache-control")).toBe("private, no-store");
     const etag = cached.headers.get("etag") ?? "";
     expect(etag).not.toBe("");
     expect(await cached.text()).toBe(streamed);
@@ -387,7 +425,7 @@ describe("feed route", () => {
     const unchanged = await get("cs", "heureka.xml", { "if-none-match": etag });
     expect(unchanged.status).toBe(304);
     // Every feed of the market came from the one walk.
-    expect(catalogReads).toHaveLength(reads);
+    expect(catalogReads.filter((read) => read.feed === undefined)).toHaveLength(reads);
   });
 
   it("walks the catalogue page by page, reading on from each next offset, and lists every offer once", async () => {

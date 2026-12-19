@@ -4,8 +4,8 @@ import { EmptyState, PageHeader, SectionCard, Toaster, useRecordDraft } from '@a
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { mainSourceProductsOnlyFor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { StorefrontCatalogSettings } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { modulePagePreload, pageDataPending } from '@app/shared-contracts/page-data';
-import type { ModulePageProps, PageData } from '@app/shared-contracts/page-data';
+import { modulePagePreload } from '@app/shared-contracts/page-data';
+import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Link } from '@techsio/ui-kit/atoms/link';
@@ -22,10 +22,10 @@ import {
 } from '@app/core-runtime/ui/form';
 import { Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import csResource from '../../../../../locales/cs/commerce-market-catalog.json';
-import enResource from '../../../../../locales/en/commerce-market-catalog.json';
+import { commerceMarketCatalogI18nResources } from '../../../../i18n/resources.ts';
+import { useCompanyData } from '../../../../market-admin/use-company-data.ts';
 import { eshopsOverview } from '../../../../market-admin/eshops-model.ts';
 import type { EshopCard, MarketChip } from '../../../../market-admin/eshops-model.ts';
 import {
@@ -48,11 +48,6 @@ import type { WriteFailure } from '../../../../market-admin/page-data.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 
-const commerceMarketCatalogI18nResources = {
-  cs: { 'commerce-market-catalog': csResource },
-  en: { 'commerce-market-catalog': enResource },
-} as const;
-
 /** The page's signed-in company, absent outside the Shell. */
 interface PageContextProps {
   readonly context: ModulePageProps['context'];
@@ -73,20 +68,6 @@ export const preloadPage = modulePagePreload(
   (props) => marketSettingsData.preload(legalEntityOf(props.context)),
   (props) => creationGrantData.preload(legalEntityOf(props.context)),
 );
-
-/** One company-wide dataset: read synchronously, loaded on a cold mount. */
-const useCompanyData = <A, E>(
-  store: Pick<PageData<string, A, E>, 'ensure' | 'snapshot' | 'subscribe'>,
-  legalEntityId: string,
-) => {
-  const snapshot = useSyncExternalStore(
-    store.subscribe,
-    () => store.snapshot(legalEntityId),
-    () => pageDataPending,
-  );
-  useEffect(() => store.ensure(legalEntityId), [store, legalEntityId]);
-  return snapshot;
-};
 
 /**
  * The listing preference of one e-shop; every e-shop card has its own. Ticking changes only this form: the card's

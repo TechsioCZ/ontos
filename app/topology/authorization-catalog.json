@@ -14371,6 +14371,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.market-catalog.feeds.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "markets",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.market-catalog.page.feeds",
+            "moduleKey": "commerce.market-catalog",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.market-catalog.guest-projection-market-tuple.read",
             "kind": "read",
             "modes": [
@@ -14875,6 +14901,32 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.market-catalog.page.eshops",
+            "moduleKey": "commerce.market-catalog",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.market-catalog.navigation-feeds.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "markets",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.market-catalog.page.feeds",
             "moduleKey": "commerce.market-catalog",
             "role": "page",
             "scope": "tenant"

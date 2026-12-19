@@ -18,6 +18,7 @@ import {
   commerceMarketCatalogRuntimeDeclaration as declaration,
   commerceMarketCatalogRuntimeManifest as runtimeManifest,
 } from '../../vertical.runtime-declaration.ts';
+import { FeedsPage } from '../../src/routes/[lang]/prodej/feedy/page.tsx';
 import { EshopsPage } from '../../src/routes/[lang]/prodej/eshopy/page.tsx';
 import { MarketDetailPage } from '../../src/routes/[lang]/prodej/eshopy/trhy/[marketId]/page.tsx';
 
@@ -64,6 +65,7 @@ describe('Market backend declaration and full publication', () => {
   it('retains the complete frontend publication and actual component exports', () => {
     expect(manifest.publicSurface.components).toEqual({
       'page-eshops': EshopsPage,
+      'page-feeds': FeedsPage,
       'page-market-detail': MarketDetailPage,
     });
     expect(manifest.publicSurface.resourceTypes).toHaveLength(4);

@@ -10,7 +10,7 @@ import {
   LocalizedVariantNamesSchema,
   TranslatedLocaleSchema,
 } from './localized-names.ts';
-import { currencyOf, MarketCurrencySchema, OrderMarketSchema } from './market-offers.ts';
+import { currencyOf, MarketCurrencySchema, MarketIdSchema, OrderMarketSchema } from './market-offers.ts';
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
 import { StorefrontVisibilitySchema } from './storefront-visibility.ts';
@@ -283,10 +283,19 @@ export const StorefrontAppIdSchema = Schema.String.check(
   Schema.isMaxLength(120),
   Schema.isPattern(/^[a-z][a-z0-9-]*$/u),
 ).pipe(Schema.brand('MerchandiseStorefrontAppId'));
+export const FeedNameSchema = Schema.Literals(['google.xml', 'heureka.xml', 'zbozi.xml']);
+export const FeedTokenDigestSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const FeedAccessSchema = Schema.Union([Schema.Literal('public'), FeedTokenDigestSchema]);
+export const FeedLockSchema = Schema.Struct({
+  feed: FeedNameSchema,
+  marketId: Schema.optionalKey(MarketIdSchema),
+  tokenDigest: FeedTokenDigestSchema,
+});
 /** Catalog presentation settings, scoped to this company and keyed by registered storefront application id. */
 export const StorefrontCatalogSettingsSchema = Schema.Record(
   StorefrontAppIdSchema,
   Schema.Struct({
+    feedLocks: Schema.optionalKey(Schema.Array(FeedLockSchema)),
     mainSourceProductsOnly: Schema.Boolean,
   }),
 );
