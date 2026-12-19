@@ -117,11 +117,13 @@ describe('Search storefront record access', () => {
     });
     expect(searchConfigurationCurrentRead.descriptor.accessKind).toBe('detail');
     const preview = staffPreviewAuthorizeRead.descriptor.accessDeclaration;
-    expect({ key: preview?.key, meaningVersion: preview?.meaningVersion, selectors: preview?.selectors }).toEqual({
+    expect({ key: preview?.key, selectors: preview?.selectors }).toEqual({
       key: 'commerce.search.preview.authorize',
-      meaningVersion: 'scope.required',
       selectors: ['all'],
     });
+    // Demo serves this key unmarked with the scope DEV served (scripts/authorization/demo-legacy-scopes.json): a
+    // scope marker would change its meaning and deny it to every Role on DEV until adopted again.
+    expect(preview?.meaningVersion).toBeUndefined();
     expect(staffPreviewAuthorizeRead.descriptor.accessKind).toBe('detail');
     expect(staffPreviewAuthorizeRead.descriptor.legalEntityScope).toBe('required');
   });

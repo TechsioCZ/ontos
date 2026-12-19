@@ -317,3 +317,11 @@ account has no key. `commerce-customer-context/tests/unit/profile-actions-contra
 notices case provides demo's `ProfileReconciliationOwnerVerifier`.
 `commerce-search/tests/integration/storefront-grant-gate-postgres.test.ts`: both cases provide
 `DatabaseIdentityEnrollmentContext` with an empty enrolment.
+
+**One expectation adapted to demo's scope inventory.** The pull request's new
+`commerce-search/tests/unit/storefront-access.test.ts` expected `commerce.search.preview.authorize` to carry
+`meaningVersion: 'scope.required'`. Demo never carried that marker and declined it again at `acb46b5d12`:
+`demo-legacy-scopes.json` records the `required` scope DEV served, and a marker would make the key a changed
+declaration on DEV, denied to every non-preset Role until adopted again. The test now asserts the record-scoped
+selectors and that no meaning version is declared, as `module-foundation.test.ts` already does on demo. The next
+main-to-demo merge keeps this demo expectation.
