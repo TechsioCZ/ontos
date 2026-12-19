@@ -409,8 +409,35 @@ describe('truthful public outcomes', () => {
   it.each(['partial', 'omittedCount', 'degraded', 'indexTotal', 'complete', 'hiddenProducts'])(
     'rejects disclosure of internal %s metadata',
     (field) => {
+      const listingBody = { appliedSort: 'RELEVANCE', products: { hits: [publicHit] }, state: 'results' };
+      const suggestionsBody = { groups: [{ group: 'PRODUCTS', hits: [publicHit] }], state: 'suggestions' };
+      expect(Option.isSome(responses.listing(listingBody))).toBe(true);
+      expect(Option.isSome(responses.suggestions(suggestionsBody))).toBe(true);
+      const hit = { ...publicHit, [field]: true };
       expect(Option.isSome(responses.fullSearch({ ...safeZero, [field]: true }))).toBe(false);
       expect(Option.isSome(responses.fullSearch({ ...safeZero, products: { ...ready, [field]: 7 } }))).toBe(false);
+      expect(Option.isSome(responses.fullSearch({ ...safeZero, products: { ...ready, hits: [hit] } }))).toBe(false);
+      expect(Option.isSome(responses.listing({ ...listingBody, [field]: true }))).toBe(false);
+      expect(
+        Option.isSome(responses.listing({ ...listingBody, products: { ...listingBody.products, [field]: 7 } })),
+      ).toBe(false);
+      expect(
+        Option.isSome(responses.listing({ ...listingBody, products: { ...listingBody.products, hits: [hit] } })),
+      ).toBe(false);
+      expect(Option.isSome(responses.suggestions({ ...suggestionsBody, [field]: true }))).toBe(false);
+      expect(
+        Option.isSome(
+          responses.suggestions({ ...suggestionsBody, groups: [{ ...suggestionsBody.groups[0], [field]: 7 }] }),
+        ),
+      ).toBe(false);
+      expect(
+        Option.isSome(
+          responses.suggestions({
+            ...suggestionsBody,
+            groups: [{ ...suggestionsBody.groups[0], hits: [hit] }],
+          }),
+        ),
+      ).toBe(false);
     },
   );
 
