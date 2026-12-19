@@ -15,6 +15,7 @@ type DiscoveryQueryEntrypointKey = `commerce.search.api.${
   | 'storefront-search-suggestions'}`;
 
 const listingKey = 'commerce.search.api.storefront-product-search';
+const fullSearchKey = 'commerce.search.api.storefront-search';
 
 /** Only a listing prices: the signed-in Retail shopper's own one-unit prices, never on another storefront read. */
 export const retailPricingCall = {
@@ -25,7 +26,7 @@ export const retailPricingCall = {
 };
 
 /** A storefront read that answers stock names each listed Product's Variants and Units from Catalog's roster. */
-const stockRosterCall = (entrypointKey: typeof listingKey) => ({
+const stockRosterCall = (entrypointKey: typeof listingKey | typeof fullSearchKey) => ({
   stockRoster: declaredCall(catalogRetailSearchPricingOperation, `${entrypointKey}.requirement.catalog-stock-roster`),
 });
 
@@ -59,12 +60,18 @@ export type DiscoveryQueryCallSet = ReturnType<typeof guestQueryCalls> & ReturnT
 
 /** Every preview and storefront discovery read declares both the Guest and the signed-in owner calls. */
 export function discoveryQueryCalls(
+  entrypointKey: typeof fullSearchKey,
+): DiscoveryQueryCallSet & ReturnType<typeof stockRosterCall>;
+export function discoveryQueryCalls(
   entrypointKey: typeof listingKey,
 ): DiscoveryQueryCallSet & typeof retailPricingCall & ReturnType<typeof stockRosterCall>;
 export function discoveryQueryCalls(entrypointKey: DiscoveryQueryEntrypointKey): DiscoveryQueryCallSet;
 export function discoveryQueryCalls(entrypointKey: DiscoveryQueryEntrypointKey) {
   const calls = { ...guestQueryCalls(entrypointKey), ...signedInQueryCalls(entrypointKey) };
-  return entrypointKey === listingKey ? { ...calls, ...retailPricingCall, ...stockRosterCall(entrypointKey) } : calls;
+  if (entrypointKey === listingKey) {
+    return { ...calls, ...retailPricingCall, ...stockRosterCall(entrypointKey) };
+  }
+  return entrypointKey === fullSearchKey ? { ...calls, ...stockRosterCall(entrypointKey) } : calls;
 }
 
 const storefrontCaller = [{ kind: 'person', legalEntityScope: 'subject' }] as const;
@@ -115,7 +122,7 @@ const signedInRequirements = (entrypointKey: DiscoveryQueryEntrypointKey) => {
 
 /** Guests and signed-in Retail shoppers alike; stock is never asked on B2B, and the staff preview never asks it. */
 const stockRosterRequirements = (entrypointKey: DiscoveryQueryEntrypointKey) => {
-  if (entrypointKey !== listingKey) {
+  if (entrypointKey !== listingKey && entrypointKey !== fullSearchKey) {
     return [];
   }
   const { stockRoster } = stockRosterCall(entrypointKey);
