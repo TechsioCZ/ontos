@@ -61,6 +61,7 @@ import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { categoryIndexHit, groupPointersOf, ownerGroupChecks, withGroupPages } from '../support/group-page-fakes.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -244,11 +245,14 @@ const activate = Effect.fnUntraced(function* activate() {
         if (lane === undefined) {
           throw new Error('Expected a lane of this test');
         }
-        return lane.memory.structuredStore;
+        return withGroupPages(lane.memory.structuredStore, (group) =>
+          group === 'CATEGORIES' ? [categoryIndexHit(publicCategoryHit)] : [],
+        );
       }),
   });
   return {
     pinOf: (laneId: string) => laneOf(laneId).generation,
+    profile,
     profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
     projectionStore,
     stores,
@@ -317,7 +321,7 @@ const registryLinks = () => {
 const fixture = Effect.fnUntraced(function* fixture() {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
-  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate();
+  const { pinOf, profile, profileFingerprint, projectionStore, stores } = yield* activate();
   const validFrom = DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 }));
   const validUntil = DateTime.toDateUtc(DateTime.add(now, { minutes: 1 }));
   const entryOf = (audience: keyof typeof audiences) => {
@@ -349,7 +353,13 @@ const fixture = Effect.fnUntraced(function* fixture() {
       validFrom,
       validUntil,
     };
-    return Option.some({ configurationGeneration: 0, lane, marketId, sliceState: 'ACTIVE' });
+    return Option.some({
+      configurationGeneration: 0,
+      groupUnits: groupPointersOf(profile),
+      lane,
+      marketId,
+      sliceState: 'ACTIVE',
+    });
   };
   const binding = yield* Effect.promise(() =>
     crypto.subtle.generateKey({ hash: 'SHA-256', name: 'HMAC' }, false, ['sign']),
@@ -394,12 +404,14 @@ const fixture = Effect.fnUntraced(function* fixture() {
           return key.counterpartyId === companyB ? entryOf('B') : Option.none();
         }),
     },
-    groups: {
-      categories: () => Effect.succeed([publicCategoryHit]),
-      content: () => Effect.succeed([]),
-    },
+    groupHits: ownerGroupChecks(
+      {
+        categories: () => [publicCategoryHit],
+        content: () => [],
+      },
+      groupPointersOf(profile),
+    ),
     storefrontFence: {
-      catalogStamp: () => Effect.succeed(Option.some('categories-1')),
       generations: () => Effect.succeed(Option.none()),
       observe: () => Effect.die('A company is never served on the storefront fast path'),
     },

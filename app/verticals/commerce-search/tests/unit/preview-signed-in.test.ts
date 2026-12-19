@@ -440,7 +440,6 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
           ),
       },
       storefrontFence: {
-        catalogStamp: () => Effect.succeed(Option.some('categories-1')),
         generations: () => Effect.die('A signed-in preview is never served on the fast path'),
         observe: () =>
           Effect.succeed({

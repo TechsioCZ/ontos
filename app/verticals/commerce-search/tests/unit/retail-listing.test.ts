@@ -532,7 +532,6 @@ const fixture = Effect.fnUntraced(function* fixture() {
       },
       releasedPopulation: { read },
       storefrontFence: {
-        catalogStamp: () => Effect.die('A source stamp alone does not establish current classification or policy'),
         generations: () => Effect.die('Unexpected Guest fast-path admission'),
         observe: (key, selectedLane, catalog) =>
           Effect.sync(() => {

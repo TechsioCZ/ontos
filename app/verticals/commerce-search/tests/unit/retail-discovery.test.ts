@@ -68,6 +68,13 @@ import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import type { DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { RetailAdmission } from '../../src/services/retail-admission.ts';
+import {
+  categoryIndexHit,
+  contentIndexHit,
+  groupPointersOf,
+  ownerGroupChecks,
+  withGroupPages,
+} from '../support/group-page-fakes.ts';
 
 /*
  * A signed-in Retail shopper on Full Search and suggestions, through the real storefront reads, Retail admission and
@@ -236,7 +243,7 @@ const activate = Effect.fnUntraced(function* activate() {
   const generation = yield* readGeneration(unit, scope);
   const { activeGenerationKey, activeRevision, invalidationRevision, rebuildVersion } = generation;
   const pin = { activeGenerationKey, activeRevision, digest, documentCount, invalidationRevision, rebuildVersion };
-  return { ...memory, generation, pin, profileFingerprint: coreSearchStructuredProfileFingerprint(profile) };
+  return { ...memory, generation, pin, profile, profileFingerprint: coreSearchStructuredProfileFingerprint(profile) };
 });
 
 /** Customer Context's admission of the shopper behind `proof`, on this B2C storefront, Market and seller. */
@@ -350,7 +357,7 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
   const configurationGeneration = patch === undefined ? 0 : 1;
-  const { generation, pin, profileFingerprint, projectionStore, structuredStore } = yield* activate();
+  const { generation, pin, profile, profileFingerprint, projectionStore, structuredStore } = yield* activate();
   const lane = {
     analyzerIdentity: 'none',
     attributeRoleBindings: {},
@@ -377,7 +384,13 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
     validFrom: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
     validUntil: DateTime.toDateUtc(DateTime.add(now, { minutes: 1 })),
   };
-  const entry = Option.some({ configurationGeneration, lane, marketId, sliceState: 'ACTIVE' });
+  const entry = Option.some({
+    configurationGeneration,
+    groupUnits: groupPointersOf(profile),
+    lane,
+    marketId,
+    sliceState: 'ACTIVE',
+  });
   const binding = yield* Effect.promise(() =>
     crypto.subtle.generateKey({ hash: 'SHA-256', name: 'HMAC' }, false, ['sign']),
   );
@@ -406,7 +419,14 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
   const guestServices = yield* Layer.build(readServices);
   const memo = Context.get(services, StorefrontFastPathMemo);
   const initialMemo = yield* Ref.get(memo);
-  const stores = DiscoveryReadStores.of({ forLane: () => Effect.succeed(structuredStore) });
+  const stores = DiscoveryReadStores.of({
+    forLane: () =>
+      Effect.succeed(
+        withGroupPages(structuredStore, (group) =>
+          group === 'CATEGORIES' ? [categoryIndexHit(publicCategoryHit)] : [contentIndexHit(publicContentHit)],
+        ),
+      ),
+  });
   // No signed-in request reads or fills the anonymous memo of the storefront fast path.
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
@@ -452,10 +472,13 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
             return entry;
           }),
       },
-      groups: {
-        categories: () => Effect.succeed([publicCategoryHit]),
-        content: () => Effect.succeed([publicContentHit]),
-      },
+      groupHits: ownerGroupChecks(
+        {
+          categories: () => [publicCategoryHit],
+          content: () => [publicContentHit],
+        },
+        groupPointersOf(profile),
+      ),
       releasedPopulation: {
         read: (input) =>
           Effect.sync(() => {
@@ -464,7 +487,6 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
           }),
       },
       storefrontFence: {
-        catalogStamp: () => Effect.succeed(Option.some('categories-1')),
         generations: () => Effect.die('A signed-in Retail shopper is never served on the storefront fast path'),
         observe: (_key, selectedLane, catalog) =>
           Effect.sync(() => {
@@ -826,9 +848,22 @@ it.effect('discloses no Product of the lane to a shopper whose suggestions ask f
       });
       expect(productIds(answer)).toEqual([]);
     }
-    // Customer Context admits each shopper on its own request; Assortment, which decides Products only, is not asked.
-    expect(attempt.ownerCalls()).toEqual(['signedIn', 'signedIn']);
-    expect(attempt.disclosed).toEqual([]);
+    // Suggestions with a Products limit of 0 read a 1-hit Product page that is never shown; each shopper's lane is
+    // disclosed whole at admission and again at release, and no Product reaches the answer.
+    expect(attempt.ownerCalls()).toEqual([
+      'signedIn',
+      'disclosure',
+      'disclosure',
+      'signedIn',
+      'disclosure',
+      'disclosure',
+    ]);
+    expect(attempt.disclosed).toEqual([
+      { products: indexedResourceIds, proof: proofs.wide },
+      { products: indexedResourceIds, proof: proofs.wide },
+      { products: indexedResourceIds, proof: proofs.narrow },
+      { products: indexedResourceIds, proof: proofs.narrow },
+    ]);
     expect(lookups(attempt)).toEqual([{ channel: 'B2C', marketId }]);
     const refused = yield* Effect.flip(attempt.suggest({ ...searchRequest, ...shopper('revoked') }));
     expect(Schema.is(SignedInSelectionDenied)(refused)).toBe(true);
