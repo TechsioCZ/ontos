@@ -1,12 +1,22 @@
-import { CoreSearchProjectionHitSchema } from '@app/core-runtime';
+import { CoreSearchProjectionHitSchema, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { MorphologyIdentitySchema } from '@app/core-runtime/search/lexical/contracts';
+import { buildStructuredIndexDocument } from '@app/core-runtime/search/structured/build';
+import { compileStructuredQuery } from '@app/core-runtime/search/structured/compile';
 import {
   coreSearchStableJson,
+  coreSearchStructuredGroupPageRequest,
+  CoreSearchStructuredGroupPageRequestSchema,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredGroupPage } from '@app/core-runtime/search/structured/contracts';
-import { DateTime, Effect, Logger, Option, Schema } from 'effect';
+import { evaluateStructuredPage } from '@app/core-runtime/search/structured/evaluate';
+import type { TypoCandidateSource } from '@app/core-runtime/search/structured/model';
+import { countTypoTerms, typoIndexKeys } from '@app/core-runtime/search/structured/typo';
+import { DateTime, Effect, Logger, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { LexiconRuleSchema } from '../../src/configuration/lexicon/rules.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import {
@@ -14,11 +24,14 @@ import {
   lexicalTierOrder,
   SearchOptionsSchema,
 } from '../../src/configuration/policy/schema.ts';
+import type { SearchOptions } from '../../src/configuration/policy/schema.ts';
 import {
   CATEGORY_GROUP_MODULE,
   CATEGORY_GROUP_RESOURCE_TYPE,
+  categoryGroupDocument,
   CONTENT_GROUP_MODULE,
   CONTENT_GROUP_RESOURCE_TYPE,
+  contentGroupDocument,
 } from '../../src/projection/groups/documents.ts';
 import { GroupUnitIdSchema } from '../../src/projection/groups/units.ts';
 import {
@@ -501,4 +514,277 @@ describe('releasing group hits through the owners keyed checks', () => {
       expect(Option.isNone(withoutChecks.released())).toBe(true);
     }),
   );
+});
+
+/* Category and Content group pages over Core matching (#1639 #1640 #1769) --------------------------- */
+
+// Word prefix is a `direct` match in Core: with it on, `zidle` reaches `zidlemi` by prefix before morphology,
+// so it is off here to exercise the Czech word form, managed synonym and typo mechanisms of the group page.
+const relevanceOptions: SearchOptions = { ...discoveryDefaultsV1.options, wordPrefixEnabled: false };
+const relevanceScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+  languageTag,
+  storefrontAppId,
+  tenantId,
+});
+const relevanceIdentity = Schema.decodeUnknownSync(MorphologyIdentitySchema)({
+  analyzerId: 'czech-inflection',
+  analyzerVersion: '1',
+  dictionaryId: 'cs-fixture',
+  dictionaryVersion: '1',
+});
+const relevanceForms = new Map([
+  ['zidle', [1]],
+  ['zidlemi', [1]],
+  ['zidli', [1]],
+]);
+const relevanceLexicon = { identity: relevanceIdentity, lookup: (term: string) => relevanceForms.get(term) ?? [] };
+const seatSynonym = Schema.decodeUnknownSync(LexiconRuleSchema)({
+  from: 'zidle',
+  kind: 'ONE_WAY',
+  languageTag,
+  revision: '1',
+  ruleId: 'seat',
+  to: ['sedadlo'],
+});
+const operationalScope = {
+  ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    authBindingId: '40000000-0000-4000-8000-000000000009',
+    authContextRef: 'session:query-group-index',
+    authMethod: 'session',
+    principalId: '40000000-0000-4000-8000-000000000008',
+    tenantId,
+  }),
+  correlationId: 'query-group-index',
+};
+const groupScopeId = '7';
+const groupUnitIds = {
+  CATEGORIES: '7c000000-0000-4000-8000-000000000001',
+  CONTENT: '7c000000-0000-4000-8000-000000000002',
+} as const;
+type GroupName = keyof typeof groupUnitIds;
+
+const groupPointer = (group: GroupName, groupOptions: SearchOptions) =>
+  discoveryStructuredProfile({
+    analyzer: { identity: relevanceIdentity, kind: 'morphology' },
+    group,
+    language: languageTag,
+    metrics: [],
+    options: groupOptions,
+  }).pipe(
+    Effect.map((profile): DiscoveryGroupPointer => ({
+      profile,
+      profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+      unitId: Schema.decodeUnknownSync(GroupUnitIdSchema)(groupUnitIds[group]),
+    })),
+  );
+
+const hexSuffix = (index: number) => String(index).padStart(12, '0');
+const categoryIdOf = (index: number) => `bbbbbbbb-bbbb-4bbb-8bbb-${hexSuffix(index)}`;
+const contentIdOf = (index: number) => `cccccccc-cccc-4ccc-8ccc-${hexSuffix(index)}`;
+const revisionIdOf = (index: number) => `dddddddd-dddd-4ddd-8ddd-${hexSuffix(index)}`;
+const variantIdOf = (index: number) => `eeeeeeee-eeee-4eee-8eee-${hexSuffix(index)}`;
+const pageUseOf = (index: number) => `garden-${index}`;
+const resourceIdentityOf = (group: GroupName, index: number) =>
+  group === 'CATEGORIES' ? categoryIdOf(index) : pageUseOf(index);
+
+/** One title's owner document in the group's unit shape, carried through Core's production builder. */
+const groupDocument = (group: GroupName, title: string, index: number) => {
+  const projectionVersion = '1';
+  return (bindingOf: Parameters<typeof categoryGroupDocument>[1]['binding']) => {
+    const context = { binding: bindingOf, projectionVersion };
+    const outcome =
+      group === 'CATEGORIES'
+        ? categoryGroupDocument({ categoryId: categoryIdOf(index), label: title, labelRevision: 1 }, context)
+        : contentGroupDocument(
+            {
+              contentId: contentIdOf(index),
+              revisionId: revisionIdOf(index),
+              texts: [],
+              title: Option.some(title),
+              useKey: pageUseOf(index),
+              variantId: variantIdOf(index),
+            },
+            context,
+          );
+    if (outcome.kind !== 'document') {
+      throw new Error(`The fixture title ${title} was skipped: ${outcome.reason}`);
+    }
+    return outcome.document;
+  };
+};
+
+/** The public-slice typo dictionary of the fixture's built documents, with the SQL lookup's contract. */
+const publicTypoSource = (typoTerms: ReadonlyMap<string, number>): TypoCandidateSource => ({
+  mode: 'public',
+  source: {
+    lookup: (keys) => {
+      const requested = new Set(keys);
+      return Effect.succeed(
+        [...typoTerms]
+          .filter(([term]) => typoIndexKeys(groupScopeId, term).some((key) => requested.has(key)))
+          .map(([term, documentFrequency]) => ({ documentFrequency, term })),
+      );
+    },
+  },
+});
+
+/**
+ * One real Core group page: the plan, the built index documents, Core's compile and evaluate over the group's
+ * profile, and the presentation through `presentGroupHits`. `titles` are the owner documents; the returned hits keep
+ * their presented title, tier and position. Resource ids descend along the input, so the identity tie-break is
+ * observable.
+ */
+const searchGroup = Effect.fnUntraced(function* searchGroup(
+  group: GroupName,
+  query: string,
+  titles: readonly string[],
+  limit = 24,
+  overrides: Partial<SearchOptions> = {},
+) {
+  const groupOptions = Schema.decodeUnknownSync(SearchOptionsSchema)({ ...relevanceOptions, ...overrides });
+  const lexical = yield* planLexical(
+    query,
+    { lexicon: [seatSynonym], options: groupOptions, protectedIdentityTerms: [], scope: relevanceScope },
+    { capability: commerceSearchCapabilityStates['morphology.cs'], identity: relevanceIdentity },
+  );
+  if (lexical.kind !== 'lexical') {
+    throw new Error(`The query ${query} has no lexical slot`);
+  }
+  const pointer = yield* groupPointer(group, groupOptions);
+  const groupPlan = yield* planGroupPages({
+    ask: { [group]: limit },
+    binding: 'b',
+    groupUnits: { [group]: pointer },
+    guest: { languageTag, storefrontAppId, tenantId },
+    lexicalPlan: lexical,
+    options: groupOptions,
+  });
+  const [rawRequest] = groupPlan.requests;
+  if (rawRequest === undefined) {
+    throw new Error(`The plan for ${group} has no request`);
+  }
+  const decoded = Schema.decodeUnknownSync(CoreSearchStructuredGroupPageRequestSchema)(rawRequest);
+  const lexicalScope = decoded.lexical.request.scope;
+  const pageRequest = coreSearchStructuredGroupPageRequest(decoded);
+  const bindingOf = {
+    fingerprint: pointer.profileFingerprint,
+    lexicalScope,
+    profile: pointer.profile,
+    slicePin: coreSearchStableJson(lexicalScope),
+  };
+  const documents = titles.map((title, position) =>
+    Result.getOrThrow(
+      buildStructuredIndexDocument({
+        binding: bindingOf,
+        document: groupDocument(group, title, titles.length - position)(bindingOf),
+        keyIds: new Map(),
+        lexicon: relevanceLexicon,
+      }),
+    ),
+  );
+  const typoTerms = countTypoTerms(documents.map((document) => document.typoTerms));
+  const compiled = yield* compileStructuredQuery({
+    lexicalScope,
+    lexicon: relevanceLexicon,
+    profile: pointer.profile,
+    request: pageRequest,
+    scope: operationalScope,
+    scopeId: groupScopeId,
+    typo: publicTypoSource(typoTerms),
+  });
+  const groupPage = Result.getOrThrow(
+    evaluateStructuredPage(
+      {
+        activeRevision: '3',
+        documents,
+        invalidationRevision: '1',
+        profile: pointer.profile,
+        scopeId: groupScopeId,
+        typoTerms,
+      },
+      compiled,
+      pageRequest,
+    ),
+  );
+  const tiers = groupPage.hits.map((hit) => hit.tier ?? null);
+  const presented = yield* presentGroupHits(
+    groupPlan,
+    [{ basis: groupPage.basis, hits: groupPage.hits.map(({ document }) => document) }],
+    tenantId,
+  );
+  if (group === 'CATEGORIES') {
+    const hits = presented.categories?.hits;
+    if (hits === undefined) {
+      throw new Error('The presented CATEGORIES page is missing');
+    }
+    return { ids: hits.map((hit) => hit.categoryId), tiers, titles: hits.map(({ title }) => title) };
+  }
+  const hits = presented.content?.hits;
+  if (hits === undefined) {
+    throw new Error('The presented CONTENT page is missing');
+  }
+  return { ids: hits.map((hit) => hit.useKey), tiers, titles: hits.map(({ title }) => title) };
+});
+
+describe('Category and Content groups from the index', () => {
+  for (const group of ['CATEGORIES', 'CONTENT'] as const) {
+    it.effect(`${group} finds a hit by a Czech word form`, () =>
+      Effect.gen(function* wordForm() {
+        const { tiers, titles } = yield* searchGroup(group, 'zidle', ['Sklad se židlemi']);
+        expect(titles).toEqual(['Sklad se židlemi']);
+        expect(tiers).toEqual(['morphology']);
+      }),
+    );
+
+    it.effect(`${group} finds a hit by a managed synonym only while synonyms are enabled`, () =>
+      Effect.gen(function* synonym() {
+        const enabled = yield* searchGroup(group, 'zidle', ['Barové sedadlo']);
+        expect(enabled.titles).toEqual(['Barové sedadlo']);
+        expect(enabled.tiers).toEqual(['synonym']);
+        const disabled = yield* searchGroup(group, 'zidle', ['Barové sedadlo'], 24, { synonymsEnabled: false });
+        expect(disabled.titles).toEqual([]);
+      }),
+    );
+
+    it.effect(`${group} finds a hit by a one-edit typo only while typo correction is enabled`, () =>
+      Effect.gen(function* typo() {
+        const enabled = yield* searchGroup(group, 'zidle', ['Zidke stojan']);
+        expect(enabled.titles).toEqual(['Zidke stojan']);
+        expect(enabled.tiers).toEqual(['typo']);
+        const disabled = yield* searchGroup(group, 'zidle', ['Zidke stojan'], 24, { typoEnabled: false });
+        expect(disabled.titles).toEqual([]);
+      }),
+    );
+
+    const ranked = ['Židle', 'Kancelářské židle', 'Sklad se židlemi', 'Barové sedadlo', 'Zidke stojan'];
+
+    it.effect(`${group} ranks exact title, direct, word form, synonym, typo in that order`, () =>
+      Effect.gen(function* tierOrder() {
+        const { tiers, titles } = yield* searchGroup(group, 'zidle', ranked);
+        expect(titles).toEqual(ranked);
+        expect(tiers).toEqual(['exact_title', 'direct', 'morphology', 'synonym', 'typo']);
+      }),
+    );
+
+    it.effect(`${group} stops at the effective limit`, () =>
+      Effect.gen(function* limitOrder() {
+        const { tiers, titles } = yield* searchGroup(group, 'zidle', ranked, 2);
+        expect(titles).toEqual(ranked.slice(0, 2));
+        expect(tiers).toEqual(['exact_title', 'direct']);
+      }),
+    );
+
+    it.effect(`${group} ties order by title, then id`, () =>
+      Effect.gen(function* titleTies() {
+        // 'Ú' (U+00DA) sorts before 'Š' (U+0160) in Core's code point order, unlike a Czech collation.
+        const collated = yield* searchGroup(group, 'zidle', ['Široké židle', 'Úzké židle']);
+        expect(collated.titles).toEqual(['Úzké židle', 'Široké židle']);
+        expect(collated.tiers).toEqual(['direct', 'direct']);
+        // Equal titles keep Core's identity tie-break: resource id ascending in code point order.
+        const tied = yield* searchGroup(group, 'zidle', ['Barové židle', 'Barové židle']);
+        expect(tied.titles).toEqual(['Barové židle', 'Barové židle']);
+        expect(tied.ids).toEqual([resourceIdentityOf(group, 1), resourceIdentityOf(group, 2)]);
+      }),
+    );
+  }
 });
