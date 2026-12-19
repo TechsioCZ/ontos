@@ -442,3 +442,184 @@ export const convertMajka = Effect.fn('CsLexiconSources.convertMajka')(function*
   }
   return { entries: entries.length, rows: rows.toSorted(rowOrder), skipped };
 });
+
+const WIKTIONARY_CZECH_HEADING = '== čeština ==';
+const MIN_WIKTIONARY_FORMS = 2;
+
+interface WiktionaryHeadTemplate {
+  readonly name: string;
+  readonly pos: CsPartOfSpeech;
+}
+
+const WIKTIONARY_HEAD_TEMPLATES: readonly WiktionaryHeadTemplate[] = [
+  { name: 'Substantivum (cs)', pos: 'noun' },
+  { name: 'Adjektivum (cs)', pos: 'adjective' },
+];
+
+/** Lines of the Czech section of a Czech Wiktionary page, up to the next level-two heading. */
+const wiktionaryCzechLines = (wikitext: string): readonly string[] => {
+  const lines = wikitext.split(/\r?\n/u);
+  const start = lines.findIndex((line) => line.trim() === WIKTIONARY_CZECH_HEADING);
+  if (start === -1) {
+    return [];
+  }
+  const section: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith('== ')) {
+      break;
+    }
+    section.push(line);
+  }
+  return section;
+};
+
+/** Finds the closing `}}` of a template call by counting `{{` and `}}` nesting depth. */
+const wiktionaryCallEnd = (text: string, start: number): number | undefined => {
+  let depth = 0;
+  for (let index = start; index < text.length;) {
+    if (text.startsWith('{{', index)) {
+      depth += 1;
+      index += 2;
+    } else if (text.startsWith('}}', index)) {
+      depth -= 1;
+      index += 2;
+      if (depth === 0) {
+        return index;
+      }
+    } else {
+      index += 1;
+    }
+  }
+  return undefined;
+};
+
+interface WiktionaryCall {
+  readonly body: string;
+  readonly pos: CsPartOfSpeech;
+}
+
+/** Noun and adjective template calls in a Czech section, in order of appearance. */
+const wiktionaryCalls = (section: readonly string[]): readonly WiktionaryCall[] => {
+  const text = section.join('\n');
+  const calls: WiktionaryCall[] = [];
+  for (let index = 0; index < text.length;) {
+    const template = WIKTIONARY_HEAD_TEMPLATES.find(({ name }) => text.startsWith(`{{${name}`, index));
+    const end = template === undefined ? undefined : wiktionaryCallEnd(text, index);
+    if (template !== undefined && end !== undefined) {
+      calls.push({
+        body: text.slice(index + 2 + template.name.length, end - 2),
+        pos: template.pos,
+      });
+      index = end;
+    } else {
+      index += 1;
+    }
+  }
+  return calls;
+};
+
+const stripWiktionaryTemplates = (text: string): string => {
+  let stripped = text;
+  for (;;) {
+    const next = stripped.replaceAll(/\{\{[^{}]*\}\}/gu, '');
+    if (next === stripped) {
+      return stripped;
+    }
+    stripped = next;
+  }
+};
+
+const isRefTag = (tag: string): boolean => /^ref(?:[\s/]|$)/u.test(tag);
+
+/** Removes ref and other angle-bracket tags without regex backtracking. */
+const stripWiktionaryTags = (text: string): string => {
+  let result = '';
+  let index = 0;
+  while (index < text.length) {
+    const close = text[index] === '<' ? text.indexOf('>', index + 1) : -1;
+    if (index < text.length && text[index] !== '<') {
+      result += text[index];
+      index += 1;
+    } else if (close === -1) {
+      result += text.slice(index);
+      index = text.length;
+    } else {
+      const tag = text.slice(index + 1, close);
+      const refBody = isRefTag(tag) && !tag.endsWith('/');
+      const refEnd = refBody ? text.indexOf('</ref>', close + 1) : -1;
+      index = refEnd === -1 ? close + 1 : refEnd + '</ref>'.length;
+    }
+  }
+  return result;
+};
+
+/** Resolves `[[target|label]]` to the label and `[[target]]` to the target. */
+const stripWiktionaryLinks = (text: string): string => {
+  let result = '';
+  let index = 0;
+  while (index < text.length) {
+    const close = text.startsWith('[[', index) ? text.indexOf(']]', index + 2) : -1;
+    if (close === -1) {
+      result += text[index];
+      index += 1;
+    } else {
+      const inner = text.slice(index + 2, close);
+      const pipe = inner.indexOf('|');
+      result += pipe === -1 ? inner : inner.slice(pipe + 1);
+      index = close + 2;
+    }
+  }
+  return result;
+};
+
+const stripWiktionaryMarkup = (text: string): string =>
+  stripWiktionaryLinks(stripWiktionaryTags(stripWiktionaryTemplates(text)));
+
+/** Distinct lowercase word forms of one Czech noun or adjective template body, in sight order. */
+const wiktionaryTemplateForms = (body: string): ReadonlySet<string> => {
+  const forms = new Set<string>();
+  for (const part of stripWiktionaryMarkup(body).split('|')) {
+    const separator = part.indexOf('=');
+    if (separator === -1) {
+      continue;
+    }
+    for (const token of part.slice(separator + 1).split(/[\s,/]+/u)) {
+      if (CS_LOWERCASE_WORD.test(token)) {
+        forms.add(token);
+      }
+    }
+  }
+  return forms;
+};
+
+/**
+ * Extracts Czech noun and adjective lexeme rows from one Czech Wiktionary page title and wikitext.
+ * Only tables in the Czech section are read; tables with fewer than two distinct forms are skipped
+ * and tables sharing a part of speech merge into one row.
+ */
+export const wiktionaryPageRows = (title: string, wikitext: string): readonly CsSourceRow[] => {
+  if (!CS_LOWERCASE_WORD.test(title)) {
+    return [];
+  }
+  const groups = new Map<CsPartOfSpeech, Set<string>>();
+  for (const { body, pos } of wiktionaryCalls(wiktionaryCzechLines(wikitext))) {
+    const forms = wiktionaryTemplateForms(body);
+    if (forms.size < MIN_WIKTIONARY_FORMS) {
+      continue;
+    }
+    const existing = groups.get(pos);
+    if (existing === undefined) {
+      groups.set(pos, new Set(forms));
+    } else {
+      for (const form of forms) {
+        existing.add(form);
+      }
+    }
+  }
+  return [...groups].map(([pos, forms]) => ({
+    forms: [...forms].toSorted(Order.String),
+    lemma: title,
+    negated: [],
+    pos,
+  }));
+};

@@ -7,6 +7,7 @@ import {
   mergeCsSources,
   readMajkaEntries,
   renderCsSourceTsv,
+  wiktionaryPageRows,
 } from '../../scripts/convert-cs-lexicon-sources.mts';
 import { buildCsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import { encodeMajkaAutomaton, MAJKA_FIXTURE_ENTRIES } from '../support/cs-lexicon-fixture.ts';
@@ -183,4 +184,117 @@ describe('Czech lexicon source converter', () => {
       expect(converted.skipped['no-forms']).toBe(1);
     }),
   );
+
+  it('reads Czech noun forms, ignoring refs, inner templates, links and the Slovak section', () => {
+    expect(
+      wiktionaryPageRows(
+        'pohovka',
+        [
+          '== čeština ==',
+          '=== podstatné jméno ===',
+          '{{Substantivum (cs)',
+          '| snom = pohovka',
+          '| sgen = pohovky',
+          '| sdat = pohovce<ref>x</ref>',
+          '| sins = pohovkou',
+          '| pnom = {{Příznak2|zast.}} pohovky',
+          '| pgen = pohovek',
+          '| pdat = pohovkám',
+          '| pins = pohovkami',
+          '}}',
+          '== slovenčina ==',
+          '{{Substantivum (sk)',
+          '| snom = pohovka',
+          '| pnom = gauče',
+          '}}',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      {
+        forms: ['pohovce', 'pohovek', 'pohovka', 'pohovkami', 'pohovkou', 'pohovky', 'pohovkám'],
+        lemma: 'pohovka',
+        negated: [],
+        pos: 'noun',
+      },
+    ]);
+  });
+
+  it('reads Czech adjective forms, resolving linked and piped link values', () => {
+    expect(
+      wiktionaryPageRows(
+        'zelený',
+        [
+          '== čeština ==',
+          '=== přídavné jméno ===',
+          '{{Adjektivum (cs)',
+          '| snom-m = [[zelený]]',
+          '| snom-f = [[zelená]]',
+          '| snom-n = [[zelené|zelené]]',
+          '| sgen-m = zeleného',
+          '}}',
+        ].join('\n'),
+      ),
+    ).toEqual([{ forms: ['zelená', 'zelené', 'zeleného', 'zelený'], lemma: 'zelený', negated: [], pos: 'adjective' }]);
+  });
+
+  it('reads a plain Czech noun page with two forms and more', () => {
+    expect(
+      wiktionaryPageRows(
+        'lampa',
+        ['== čeština ==', '{{Substantivum (cs)', '| snom = lampa', '| pnom = lampy', '| pdat = lampám', '}}'].join(
+          '\n',
+        ),
+      ),
+    ).toEqual([{ forms: ['lampa', 'lampy', 'lampám'], lemma: 'lampa', negated: [], pos: 'noun' }]);
+  });
+
+  it('ignores a Czech section with no noun or adjective template', () => {
+    expect(
+      wiktionaryPageRows('hrát', ['== čeština ==', '{{Sloveso (cs)', '| inf = hrát', '| 1s = hraji', '}}'].join('\n')),
+    ).toEqual([]);
+  });
+
+  it('ignores a noun table outside the Czech section', () => {
+    expect(
+      wiktionaryPageRows(
+        'kočka',
+        ['== slovenčina ==', '{{Substantivum (cs)', '| snom = kočka', '| pnom = kočky', '}}'].join('\n'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('drops pages whose title is not a lowercase word', () => {
+    expect(
+      wiktionaryPageRows(
+        'Praha',
+        ['== čeština ==', '{{Substantivum (cs)', '| snom = Praha', '| sgen = Prahy', '}}'].join('\n'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('skips a table with fewer than two distinct forms', () => {
+    expect(
+      wiktionaryPageRows('mlha', ['== čeština ==', '{{Substantivum (cs)', '| snom = mlha', '}}'].join('\n')),
+    ).toEqual([]);
+  });
+
+  it('merges two tables of the same part of speech on one page into a single row', () => {
+    expect(
+      wiktionaryPageRows(
+        'deska',
+        [
+          '== čeština ==',
+          '{{Substantivum (cs)',
+          '| snom = deska',
+          '| sgen = desky',
+          '}}',
+          '{{Substantivum (cs)',
+          '| snom = deska',
+          '| pnom = desky',
+          '| pgen = desek',
+          '}}',
+        ].join('\n'),
+      ),
+    ).toEqual([{ forms: ['desek', 'deska', 'desky'], lemma: 'deska', negated: [], pos: 'noun' }]);
+  });
 });
