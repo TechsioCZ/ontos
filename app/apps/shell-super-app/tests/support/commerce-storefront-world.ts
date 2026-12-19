@@ -1,4 +1,5 @@
 import { verifyStorefrontExchange } from './storefront-operation.ts';
+import { createHash } from 'node:crypto';
 import { apiKey } from '@better-auth/api-key';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
@@ -818,9 +819,35 @@ const makePrincipals = Effect.fn(function* makePrincipals(
     `insert into auth."user" (id, name, email, email_verified, created_at, updated_at)
      values ('${userId}', 'Credential issuer', '${userId}@example.test', true, now(), now())`,
   );
+  const runtime = yield* openPgPool(accessCase.databases.runtime.connectionString, 1);
   /** A new managed key of one existing principal. */
   const bindKey = Effect.fn(function* bindKey(principalId: string, tenantId: string) {
     const created = yield* Effect.promise(async () => await auth.api.createApiKey({ body: { name: 'd24', userId } }));
+    /**
+     * The Shell verifies a key by one read of its stored hash over its runtime login; a key it cannot read so would
+     * refuse every client of the world as invalid_client.
+     */
+    const expected = createHash('sha256').update(created.key).digest('base64url');
+    const [stored] = yield* runtime<{
+      readonly enabled: boolean;
+      readonly expires_at: Date | null;
+      readonly hash_matches: boolean;
+    }>`select key = ${expected} as hash_matches, enabled, expires_at from auth.apikey where id = ${created.id}`.pipe(
+      Effect.orDie,
+    );
+    if (!stored) {
+      return yield* new ComposedFixtureFailure({
+        reason: 'The Shell runtime login cannot read the key the world just stored',
+      });
+    }
+    if (!stored.hash_matches) {
+      return yield* new ComposedFixtureFailure({
+        reason: 'The stored key is not the SHA-256 base64url form the Shell looks up',
+      });
+    }
+    if (!stored.enabled || stored.expires_at !== null) {
+      return yield* new ComposedFixtureFailure({ reason: 'The stored key is disabled or expires' });
+    }
     yield* sql(
       `insert into core.principal_auth_bindings
          (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider,
