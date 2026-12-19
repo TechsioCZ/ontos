@@ -9,8 +9,8 @@ import { Match, Option } from 'effect';
 import type { ConfigurationTarget } from '../../shared/configuration/policy.ts';
 
 /**
- * The record target of a per-shop Search grant: one Storefront is the record that record-scoped Search
- * capabilities name (O9, #1771).
+ * The record target of a per-shop Search grant: record-scoped Search capabilities name one Storefront by
+ * its app id.
  */
 export const storefrontAccessTarget = (storefrontAppId: string) => ({
   moduleKey: 'commerce.search',
