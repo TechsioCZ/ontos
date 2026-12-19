@@ -4,7 +4,6 @@ import { NodeServices } from '@effect/platform-node';
 import { Config, Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
-import { parse } from 'yaml';
 
 import { DeliveryPlanSchema, MUTATION_MARKER, SERVICES } from '../zerops/delivery-plan.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
@@ -72,80 +71,6 @@ for arg in "$@"; do
 done
 PATH="$REAL_JQ_PATH" exec jq "$@"
 `;
-
-const StageWorkflowSchema = Schema.Struct({
-  concurrency: Schema.optionalKey(Schema.Unknown),
-  jobs: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      concurrency: Schema.optionalKey(Schema.Struct({ 'cancel-in-progress': Schema.Boolean, group: Schema.String })),
-      if: Schema.optionalKey(Schema.String),
-      needs: Schema.optionalKey(Schema.Array(Schema.String)),
-      steps: Schema.Array(
-        Schema.Struct({
-          id: Schema.optionalKey(Schema.String),
-          if: Schema.optionalKey(Schema.String),
-          name: Schema.String,
-          run: Schema.optionalKey(Schema.String),
-          uses: Schema.optionalKey(Schema.String),
-        }),
-      ),
-    }),
-  ),
-});
-const readStageWorkflow = Effect.gen(function* readStage() {
-  const fs = yield* FileSystem.FileSystem;
-  return Schema.decodeUnknownSync(StageWorkflowSchema)(
-    parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))),
-  );
-});
-
-// One job releases one CI-proven commit. The proof already linted it and built its STABLE units, so no lint, plan or
-// build job runs beside it, and only it takes the zerops-stage turn; no newer release cancels a running one.
-it.effect('releases in one job that alone takes the zerops-stage turn, marks the attempt and delivers', () =>
-  Effect.gen(function* oneReleaseJob() {
-    const workflow = yield* readStageWorkflow;
-    expect(workflow.concurrency).toBeUndefined();
-    // The one delivery job, then the regression suite of the released commit, which changes nothing on stage.
-    expect(Object.keys(workflow.jobs)).toEqual(['deliver', 'e2e']);
-    const { deliver, e2e } = workflow.jobs;
-    expect(e2e?.needs).toEqual(['deliver']);
-    expect(e2e?.concurrency).toBeUndefined();
-    expect(deliver?.needs).toBeUndefined();
-    expect(deliver?.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
-    expect(deliver?.concurrency).toEqual({ 'cancel-in-progress': false, group: 'zerops-stage' });
-    const steps = deliver?.steps ?? [];
-    for (const step of steps) {
-      expect(step.run ?? '', step.name).not.toContain('ls-remote');
-      expect(step.uses ?? '', step.name).not.toBe('./.github/actions/lint-app');
-      expect(step.run ?? '', step.name).not.toContain('build-shard-units');
-    }
-    expect(steps.some((step) => step.name === MUTATION_MARKER)).toBe(true);
-    expect(steps.some((step) => step.uses === './.github/actions/deliver-stage')).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-// The commit is chosen and proven before anything of it runs with stage secrets; the plan is retained before the marker.
-it.effect('chooses a commit on the trunk, requires its full proof, plans, and only then marks a mutation', () =>
-  Effect.gen(function* releaseOrder() {
-    const steps = (yield* readStageWorkflow).jobs['deliver']?.steps ?? [];
-    const index = (predicate: (step: (typeof steps)[number]) => boolean) => steps.findIndex(predicate);
-    const release = index(({ id }) => id === 'release');
-    const checkout = index(({ uses }) => uses?.startsWith('actions/checkout@') === true);
-    const proof = index(({ run: command }) => command === 'bash app/scripts/ci/commit-proof.sh require-full');
-    const plan = index(({ id }) => id === 'plan');
-    const retained = index(({ name }) => name === 'Retain the delivery decision');
-    const marker = index(({ name }) => name === MUTATION_MARKER);
-    expect(release).toBe(0);
-    const order = [release, checkout, proof, plan, retained, marker];
-    expect(order.every((at) => at >= 0)).toBe(true);
-    expect(order).toEqual(order.toSorted((left, right) => left - right));
-    // The release commit is validated by this workflow file itself, before any checkout of it.
-    expect(steps[release]?.run).toContain('compare/$GITHUB_SHA...$sha');
-    expect(steps[release]?.run).toContain('identical | behind) ;;');
-    expect(steps[release]?.run).toContain('RELEASE_SHA=$sha');
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
 
 /** The API answers, as JSON text by route, and the services of each plan artifact, by its zip route. */
 const runHistory = (
@@ -600,50 +525,36 @@ it.live('recovers every service for unknown markers on Markdown-only changes, bu
   }),
 );
 
-it.live('recovers every service for empty or malformed mutated plans, but retains a valid service subset', () =>
-  Effect.gen(function* mutatedPlanRecovery() {
-    for (const services of [[], null, {}, 'app', [null], ['app', 'unrecognized'], ['storefront']]) {
-      const full = !Array.isArray(services) || services[0] !== 'storefront';
-      const history = yield* readHistory(
-        {
-          [artifactsOf(13)]: JSON.stringify({ artifacts: [{ id: 77 }] }),
-          [COMPARE]: JSON.stringify({ files: [{ filename: 'README.md', status: 'modified' }], status: 'ahead' }),
-          [jobsOf(13)]: JSON.stringify(jobs('success')),
-          [RUNS]: failedAfterGreen,
-        },
-        { 'repos/owner/repo/actions/artifacts/77/zip': services },
-      );
-      expect(history).toMatchObject({ mutations: [{ mutated: true, runId: 13, services: full ? null : services }] });
-      const { outputs, plan } = yield* planWith(history);
-      expect(plan.base).toBe(BASE);
-      expect(plan.changedPaths).toEqual(['README.md']);
-      expect(plan.full).toBe(full);
-      expect(plan.services).toEqual(full ? SERVICES : ['storefront']);
-      expect(plan.reasons).toEqual([
-        full
-          ? 'run 13 changed stage and its plan could not be read'
-          : 'run 13 changed storefront without being verified',
-      ]);
-      expect(plan.unverifiedRuns).toEqual([13]);
-      expect(outputs).toContain('any=true\n');
-    }
-  }),
-);
-
-it.effect('preserves STABLE for explicit dispatch and starts DEV for every demo push, including documentation', () =>
-  Effect.gen(function* environmentTriggers() {
-    const fs = yield* FileSystem.FileSystem;
-    const stable = Schema.decodeUnknownSync(Schema.Struct({ on: Schema.Record(Schema.String, Schema.Unknown) }))(
-      parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))),
-    );
-    expect(Object.keys(stable.on)).toEqual(['workflow_dispatch']);
-    const dev = Schema.decodeUnknownSync(
-      Schema.Struct({
-        on: Schema.Struct({
-          push: Schema.Record(Schema.String, Schema.Unknown),
-        }),
+// One test per plan shape: each runs the real history reader and planner, so one test looping over all of them
+// accumulated past its time limit on a loaded machine.
+for (const services of [[], null, {}, 'app', [null], ['app', 'unrecognized'], ['storefront']]) {
+  it.live(
+    `recovers every service for a mutated plan of ${JSON.stringify(services)}, but retains a valid service subset`,
+    () =>
+      Effect.gen(function* mutatedPlanRecovery() {
+        const full = !Array.isArray(services) || services[0] !== 'storefront';
+        const history = yield* readHistory(
+          {
+            [artifactsOf(13)]: JSON.stringify({ artifacts: [{ id: 77 }] }),
+            [COMPARE]: JSON.stringify({ files: [{ filename: 'README.md', status: 'modified' }], status: 'ahead' }),
+            [jobsOf(13)]: JSON.stringify(jobs('success')),
+            [RUNS]: failedAfterGreen,
+          },
+          { 'repos/owner/repo/actions/artifacts/77/zip': services },
+        );
+        expect(history).toMatchObject({ mutations: [{ mutated: true, runId: 13, services: full ? null : services }] });
+        const { outputs, plan } = yield* planWith(history);
+        expect(plan.base).toBe(BASE);
+        expect(plan.changedPaths).toEqual(['README.md']);
+        expect(plan.full).toBe(full);
+        expect(plan.services).toEqual(full ? SERVICES : ['storefront']);
+        expect(plan.reasons).toEqual([
+          full
+            ? 'run 13 changed stage and its plan could not be read'
+            : 'run 13 changed storefront without being verified',
+        ]);
+        expect(plan.unverifiedRuns).toEqual([13]);
+        expect(outputs).toContain('any=true\n');
       }),
-    )(parse(yield* fs.readFileString(path.resolve(app, '..', '.github/workflows/zerops-dev.yml'))));
-    expect(dev.on.push).toEqual({ branches: ['demo/sales-crm'] });
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  );
+}

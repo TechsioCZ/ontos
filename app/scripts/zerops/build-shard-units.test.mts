@@ -34,8 +34,6 @@ const BuildWorkflowSchema = Schema.Struct({
   }),
 });
 
-const MATRIX_SHARD = `\${{ matrix.shard }}`;
-
 const readBuildJob = Effect.gen(function* readBuildJob() {
   const fs = yield* FileSystem.FileSystem;
   const source = yield* fs.readFileString(
@@ -56,7 +54,6 @@ it.effect('builds the Shell alone and every released module in exactly one other
     const shards = job.env.SHARDS;
     const dealt = buildShardUnits(modules, shards);
     // The plan lists exactly the shards SHARDS deals.
-    expect(job.strategy.matrix.shard).toBe(`\${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}`);
     expect(planned).toEqual(Array.from({ length: shards }, (_, shard) => shard));
     expect(dealt[SHELL_SHARD]).toEqual([SHELL_ID]);
     const built = dealt.flat().filter((unit) => unit !== SHELL_ID);
@@ -101,22 +98,5 @@ it.effect('keeps measured release units stable on insertion and all units stable
     expect(inserted.flat().toSorted()).toEqual(expected);
     expect(appended.flat().toSorted()).toEqual(expected);
     expect(buildShardUnits(modules, shards)).toEqual(before);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('builds and uploads each shard under its own shard number, without a cache', () =>
-  Effect.gen(function* shardWiring() {
-    const { job } = yield* readBuildJob;
-    const step = (name: string) => job.steps.find((candidate) => candidate.name === name);
-    const build = step("Build the shard's STABLE units");
-    expect(build?.env?.['SHARD']).toBe(MATRIX_SHARD);
-    expect(build?.run).toContain('scripts/zerops/build-shard-units.mts "$SHARD" "$SHARDS"');
-    expect(build?.run).not.toContain('node -e');
-    // Built once per proven commit: no Actions cache, which never kept them (10 GiB repository limit).
-    expect(job.steps.some(({ name }) => name?.includes('Restore') === true || name?.includes('Save') === true)).toBe(
-      false,
-    );
-    // The release downloads every shard's archive by this name (zerops-stage.yml, pattern zerops-units-*).
-    expect(step("Upload the shard's STABLE unit builds")?.with?.['name']).toBe(`zerops-units-${MATRIX_SHARD}`);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

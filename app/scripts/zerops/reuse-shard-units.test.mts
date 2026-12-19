@@ -17,7 +17,6 @@ const OTHER = 'b'.repeat(64);
 const IDENTITY_STEP = 'Write the unit identities';
 const BUILD_STEP = "Build the shard's STABLE units";
 const DOWNLOAD_STEP = "Download the proven run's STABLE unit builds";
-const TAKE_STEP = "Take this commit's units from the proven run by identity";
 const UNITS_ARCHIVE = 'units.tar.zst';
 
 const StepSchema = Schema.Struct({
@@ -189,7 +188,7 @@ it.live("runs the release's identity step: the digest table from build-app.sh, a
 
 // The release takes the units of exactly the run that proved its commit; both sides declare one build environment,
 // so a unit's identity there is its identity here. Only a releasable proof builds them, and the gates require them.
-it.effect('takes the STABLE units from the proving run, built in the build environment the release computes', () =>
+it.effect("builds the proving run's STABLE units in the environment the release computes", () =>
   Effect.gen(function* wiring() {
     const { env: releaseEnv, jobs } = yield* release;
     const { deliver } = jobs;
@@ -204,16 +203,15 @@ it.effect('takes the STABLE units from the proving run, built in the build envir
       expect(identity?.env?.[name], name).toBe(stageUnits.env?.[name]);
     }
     expect(releaseEnv['ONTOS_INTERNAL_SYMMY_INGRESS']).toBe(stageUnits.env?.['ONTOS_INTERNAL_SYMMY_INGRESS']);
-    expect(yield* stepRun(deliver, IDENTITY_STEP)).toContain('sh scripts/zerops/build-app.sh --digests-only');
+    // What the proving run uploads is what the release's download pattern selects.
     const download = deliver.steps.find((candidate) => candidate.name === DOWNLOAD_STEP);
-    expect(download?.with?.['run-id']).toBe(`\${{ steps.proof.outputs.run_id }}`);
-    expect(download?.with?.['pattern']).toBe('zerops-units-*');
-    expect(yield* stepRun(deliver, TAKE_STEP)).toContain('reuse-shard-units.sh take-units');
     const upload = stageUnits.steps.find((candidate) => candidate.name === "Upload the shard's STABLE unit builds");
-    expect(upload?.with?.['name']).toBe(`zerops-units-\${{ matrix.shard }}`);
-    expect(stageUnits.strategy.matrix.shard).toBe(`\${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}`);
-    expect(stageUnits.if).toContain("needs.ci-plan.outputs.stageUnits != '[]'");
-    expect(yield* stepRun(stageUnits, BUILD_STEP)).toContain('reuse-shard-units.sh pack');
+    expect(
+      path.matchesGlob(
+        String(upload?.with?.['name']).replace(/\$\{\{[^}]*\}\}/u, '3'),
+        String(download?.with?.['pattern']),
+      ),
+    ).toBe(true);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

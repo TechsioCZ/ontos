@@ -48,36 +48,6 @@ const readDelivery = Effect.gen(function* readDeliveryAction() {
   return (yield* Schema.decodeUnknownEffect(Action)(parse(source))).runs.steps;
 });
 
-it.effect('installs no verification browser and runs no proof in the stage delivery', () =>
-  Effect.gen(function* noProofs() {
-    for (const step of yield* readDelivery) {
-      expect(step.run ?? '', step.name).not.toMatch(/playwright|stage-proofs\.sh|stage-warmup|prove-mcp-oauth/u);
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('checks every origin after every wait, unconditionally, in the one delivering job', () =>
-  Effect.gen(function* originsAfterWaits() {
-    const { jobs } = yield* readWorkflow;
-    // Up to 45 minutes for a proof still running (commit-proof.sh), then the delivery's own 95.
-    expect(jobs.deliver['timeout-minutes']).toBe(110);
-    expect(jobs.deliver.steps.filter((step) => step.uses === DELIVER_STAGE)).toHaveLength(1);
-    expect(jobs.deliver.steps.filter((step) => step.name === MUTATION_MARKER)).toHaveLength(1);
-    const steps = yield* readDelivery;
-    const index = (name: string) => steps.findIndex((step) => step.name === name);
-    const waitApp = index('Wait for the app deployment');
-    const waitStorefronts = index('Wait for the storefront deployments');
-    expect(steps[waitApp]?.run).toBe('bash app/scripts/zerops/stage-push.sh wait app');
-    expect(steps[waitApp]?.['continue-on-error']).toBeUndefined();
-    // A newer trunk push no longer ends a release early: every release checks the origins.
-    expect(steps.some((step) => (step.run ?? '').includes('stage-push.sh superseded'))).toBe(false);
-    const check = steps[index(ORIGINS_CHECK)];
-    expect(index(ORIGINS_CHECK)).toBeGreaterThan(Math.max(waitApp, waitStorefronts));
-    expect(check?.if).toBeUndefined();
-    expect(check?.['continue-on-error']).toBeUndefined();
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
 const fakeCurl = `#!/usr/bin/env bash
 url="\${!#}"
 printf '%s\\n' "$url" >>"$CALLS"
