@@ -67,6 +67,8 @@ const CUSTOMER_CONTEXT_REACH = [
   'verticals/price-group-catalog',
   // Customer Context's contracts take Party Registry's contracts and resources, which the seam follows.
   'packages/party-registry-contracts',
+  PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH,
+  'packages/commerce-market-catalog-contracts',
   PARTY_VERTICAL_PATH,
 ] as const;
 
