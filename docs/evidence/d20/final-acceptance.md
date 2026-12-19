@@ -185,3 +185,13 @@ integration fixture is test preparation, not evidence that such a workflow was e
 
 The parent's full-check attempt reported stale ignored Party Registry build artifacts and was then
 aborted; it is not a passing workspace acceptance result. Exact-head CI remains required.
+
+
+### Metadata admission source guard
+
+CI exposed a stale source guard: only the download registration could import the sealed
+`readScopedAdmittedWorkload` branch witness. The same exact import is now admitted for metadata,
+which uses the runner's existing admission to narrow by uploader; neither read calls the access
+engine. Controls retain failures for access-engine imports, additional imported bindings and the
+same witness in unrelated Media sources. The guard, metadata and declaration suites passed 28/28
+across three files. Runtime authorization and metadata behavior are unchanged by this guard repair.
