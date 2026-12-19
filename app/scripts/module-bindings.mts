@@ -1068,11 +1068,13 @@ const isAtModuleScope = (bindings: ModuleBindings, node: Node): boolean => {
 /**
  * The members of a loader global a source may take directly, by name, none of them a loader: the ones code these
  * rules read uses on the tree at 1f3972b779, measured over what the seam follows in every module (`globalThis.crypto`)
- * and every source the retirement planner reads for some read of its module (the rest, all in tests).
+ * and every source the retirement planner reads for some read of its module (the rest, all in tests); and the two the
+ * demo line's served browser sources take (#1599): `globalThis.sessionStorage`, which they test for before they keep
+ * a view, and `import.meta.env`, the build target Modern defines at compile time.
  */
 const LOADER_GLOBAL_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['globalThis', new Set(['Headers', 'crypto', 'fetch', 'location'])],
-  ['import.meta', new Set(['url'])],
+  ['globalThis', new Set(['Headers', 'crypto', 'fetch', 'location', 'sessionStorage'])],
+  ['import.meta', new Set(['env', 'url'])],
   ['process', new Set(['argv', 'cwd', 'execPath', 'exitCode', 'kill', 'pid', 'stderr', 'stdin', 'stdout'])],
 ]);
 

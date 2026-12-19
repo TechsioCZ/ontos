@@ -240,8 +240,7 @@ export const recordsCanEditOrders = (records: RecordsResponse): boolean => recor
 const mayEditOrdersMemory = MutableRef.make(new Set<string>());
 const mayEditOrdersStorageKey = (scope: string): string => `merchandise.orders.may-edit:${scope}`;
 
-const sessionStorageOrUndefined = (): Storage | undefined =>
-  'sessionStorage' in globalThis ? globalThis.sessionStorage : undefined;
+const sessionStorageOrUndefined = (): Storage | undefined => globalThis.sessionStorage;
 
 const rememberedMayEditOrders = (scope: string | undefined): boolean => {
   if (scope === undefined) {
@@ -541,9 +540,9 @@ const forgetWarmOrderDetails = (event: Event): void => {
     forgetAllWarmOrderDetails();
   }
 };
-if ('addEventListener' in globalThis) {
-  globalThis.addEventListener(moduleWriteEvent, forgetWarmOrderDetails);
-  globalThis.addEventListener(moduleChangeEvent, forgetWarmOrderDetails);
+if (globalThis.location !== undefined) {
+  addEventListener(moduleWriteEvent, forgetWarmOrderDetails);
+  addEventListener(moduleChangeEvent, forgetWarmOrderDetails);
 }
 
 /** The order detail store; invalidating it (every own write, every reload of the list) also drops the warm copies. */

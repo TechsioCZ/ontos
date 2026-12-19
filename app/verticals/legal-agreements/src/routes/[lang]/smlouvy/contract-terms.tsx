@@ -288,7 +288,7 @@ export const ContractTermsPanel = ({ contract, onClose, onProposal, revision }: 
       }
       closeLabel={t('legal-agreements.detail.close')}
       guard={guard}
-      initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#contract-terms-subject')}
+      initialFocusEl={() => document.querySelector<HTMLElement>('#contract-terms-subject')}
       onOpenChange={(open) => {
         if (!open) {
           onClose();

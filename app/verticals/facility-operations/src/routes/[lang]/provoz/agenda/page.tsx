@@ -140,7 +140,7 @@ const useAgendaView = ({ context }: { readonly context: ModulePageContext | unde
 
   const changeTab = (next: Tab) => {
     setView((current) => ({ ...current, tab: next }));
-    if (globalThis.window !== undefined) {
+    if (globalThis.location !== undefined) {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', next);
       window.history.replaceState(window.history.state, '', url);

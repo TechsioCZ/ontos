@@ -78,8 +78,8 @@ const fieldIdsInOrder = [
 const revealFirstInvalid = (failing: readonly string[]) => {
   const [, id] = fieldIdsInOrder.find(([field]) => failing.includes(field)) ?? [];
   if (id !== undefined) {
-    globalThis.requestAnimationFrame(() => {
-      const element = globalThis.document.querySelector<HTMLElement>(`#${id}`);
+    requestAnimationFrame(() => {
+      const element = document.querySelector<HTMLElement>(`#${id}`);
       element?.focus();
       element?.scrollIntoView({ block: 'center' });
     });
@@ -500,7 +500,7 @@ export const CustomerCreateDialog = ({
         description={t(`${KEY}.description`)}
         guard={guard}
         // The IČO is the first field, so typing starts there at once.
-        initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#customer-ico')}
+        initialFocusEl={() => document.querySelector<HTMLElement>('#customer-ico')}
         onOpenChange={(next) => {
           if (!next) {
             leave();

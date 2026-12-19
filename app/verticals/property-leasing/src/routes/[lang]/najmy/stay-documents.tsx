@@ -102,7 +102,7 @@ const printSheet = (sheet: RegistrationSheet, context: NoticeContext) => {
       type: 'text/html;charset=utf-8',
     }),
   );
-  globalThis.open(url, '_blank', 'noopener');
+  window.open(url, '_blank', 'noopener');
 };
 
 /** S10: registration sheet created from the reservation or lease, with the people actually staying. */

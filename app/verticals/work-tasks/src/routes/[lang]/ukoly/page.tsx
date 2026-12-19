@@ -160,14 +160,14 @@ const requestId = Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 
 // into view between them. Below this width both scroll with the rest of the row.
 const narrowViewportQuery = '(max-width: 39.99rem)';
 const subscribeNarrowViewport = (onChange: () => void) => {
-  const query = globalThis.matchMedia(narrowViewportQuery);
+  const query = matchMedia(narrowViewportQuery);
   query.addEventListener('change', onChange);
   return () => query.removeEventListener('change', onChange);
 };
 const useNarrowViewport = () =>
   useSyncExternalStore(
     subscribeNarrowViewport,
-    () => globalThis.matchMedia(narrowViewportQuery).matches,
+    () => matchMedia(narrowViewportQuery).matches,
     // The server render keeps the desktop pinning; the first client render corrects it.
     () => false,
   );
@@ -555,7 +555,7 @@ const useTasksPage = (
   const editorScope = useUnsavedChangesScope();
   const openEditor = (next: Editor) => {
     // `:focus` never matches <body>, so a click that focused nothing records no opener.
-    const opener = globalThis.document.querySelector<HTMLElement>(':focus');
+    const opener = document.querySelector<HTMLElement>(':focus');
     editorScope.request(() => {
       panelOpener.current = opener;
       setFormError(undefined);
@@ -568,8 +568,8 @@ const useTasksPage = (
     const opener = panelOpener.current;
     panelOpener.current = null;
     // Runs after the panel unmounts and only moves a focus that fell to <body>, so a restore zag made stays put.
-    globalThis.requestAnimationFrame(() => {
-      if (opener?.isConnected === true && globalThis.document.activeElement === globalThis.document.body) {
+    requestAnimationFrame(() => {
+      if (opener?.isConnected === true && document.activeElement === document.body) {
         opener.focus({ preventScroll: true });
       }
     });

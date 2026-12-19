@@ -35,6 +35,6 @@ export const fieldVerdict = (shown: boolean, message: string | undefined) =>
 export const focusFirstInvalid = (fields: readonly (readonly [string, boolean])[]): void => {
   const first = fields.find(([, invalid]) => invalid);
   if (first !== undefined) {
-    globalThis.document.querySelector<HTMLElement>(`[id="${first[0]}"]`)?.focus();
+    document.querySelector<HTMLElement>(`[id="${first[0]}"]`)?.focus();
   }
 };

@@ -779,7 +779,7 @@ const RentTermsPanel = ({ occupancy, state }: { readonly occupancy: Occupancy; r
       }
       closeLabel={t(LABEL_CLOSE)}
       guard={guard}
-      initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#occupancy-rent-monthly')}
+      initialFocusEl={() => document.querySelector<HTMLElement>('#occupancy-rent-monthly')}
       onOpenChange={(open) => {
         if (!open) {
           close();

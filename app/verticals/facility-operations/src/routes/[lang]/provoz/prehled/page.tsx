@@ -83,7 +83,7 @@ const OverviewView = ({
 
   const select = (id?: KpiId) => {
     setView((current) => ({ ...current, selected: id }));
-    if ('window' in globalThis) {
+    if (globalThis.location !== undefined) {
       const url = new URL(window.location.href);
       if (id === undefined) {
         url.searchParams.delete('kpi');

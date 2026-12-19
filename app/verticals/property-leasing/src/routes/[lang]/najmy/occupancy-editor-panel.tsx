@@ -190,7 +190,7 @@ export const OccupancyEditorPanel = (props: OccupancyEditorPanelProps) => {
       }
       closeLabel={t(LABEL_CLOSE)}
       guard={guard}
-      initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#occupancy-start-date')}
+      initialFocusEl={() => document.querySelector<HTMLElement>('#occupancy-start-date')}
       onOpenChange={(open) => {
         if (!open) {
           onClose();

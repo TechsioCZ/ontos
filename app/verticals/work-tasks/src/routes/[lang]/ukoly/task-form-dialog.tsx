@@ -194,9 +194,9 @@ const datePickerContentClass = 'z-(--z-popup) bg-(--color-popup-bg)';
  * the next Tab left the panel. Return it to the field's trigger once zag has finished closing.
  */
 const returnFocusTo = (field: HTMLElement | null) => {
-  globalThis.requestAnimationFrame(() => {
-    const active = globalThis.document.activeElement;
-    if (field?.isConnected === true && (active === null || active === globalThis.document.body)) {
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (field?.isConnected === true && (active === null || active === document.body)) {
       field.querySelector<HTMLElement>('[data-part="trigger"]')?.focus({ preventScroll: true });
     }
   });
@@ -1005,7 +1005,7 @@ const TaskPanel = ({
       }
       guard={guard}
       // The first field takes focus, so typing starts at once.
-      initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#task-title')}
+      initialFocusEl={() => document.querySelector<HTMLElement>('#task-title')}
       onOpenChange={(next) => {
         // The guard has already asked.
         if (!next) {

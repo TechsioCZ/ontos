@@ -83,7 +83,7 @@ const useCrmDetailParam = (key: 'klient' | 'osoba') => {
       url.searchParams.set(key, id);
       url.searchParams.delete(key === 'klient' ? 'osoba' : 'klient');
     }
-    globalThis.history.replaceState(globalThis.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
   };
   return [selected, setDetail] as const;
 };
@@ -93,15 +93,15 @@ const writeClientQuery = (query: ClientQuery, mode: 'push' | 'replace') => {
   const url = new URL(globalThis.location.href);
   url.search = serializeClientQuery(url.search, query);
   if (mode === 'replace') {
-    globalThis.history.replaceState(globalThis.history.state, '', url);
+    history.replaceState(history.state, '', url);
     return;
   }
-  const index = Option.match(Schema.decodeUnknownOption(HistoryIndexSchema)(globalThis.history.state), {
+  const index = Option.match(Schema.decodeUnknownOption(HistoryIndexSchema)(history.state), {
     onNone: () => 0,
     onSome: (state) => state.__TSR_index,
   });
   const key = `clients-${String(index + 1)}`;
-  globalThis.history.pushState({ __TSR_index: index + 1, __TSR_key: key, key }, '', url);
+  history.pushState({ __TSR_index: index + 1, __TSR_key: key, key }, '', url);
 };
 
 interface FiltersBarProps {

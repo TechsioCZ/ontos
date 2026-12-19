@@ -27,8 +27,8 @@ const isGrouping = Schema.is(ReportQuerySchema.fields.grouping);
 
 /** Browser URL adapter. An SSR render has the same defaults as an unfiltered report. */
 export const readQuery = (): ReportQuery => {
-  const browser = globalThis.window;
-  const params = browser === undefined ? new URLSearchParams() : new URL(browser.location.href).searchParams;
+  const current = globalThis.location;
+  const params = current === undefined ? new URLSearchParams() : new URL(current.href).searchParams;
   const grouping = params.get(PARAMS.grouping);
   return {
     client: params.get(PARAMS.client) ?? ALL,

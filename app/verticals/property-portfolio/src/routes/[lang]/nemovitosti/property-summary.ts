@@ -190,11 +190,11 @@ export const usePrefetchPropertySummaries = (
         fiber = browserRuntime.runFork(preload(scope));
       }
     };
-    globalThis.addEventListener(moduleWriteEvent, restart);
-    globalThis.addEventListener(moduleChangeEvent, restart);
+    addEventListener(moduleWriteEvent, restart);
+    addEventListener(moduleChangeEvent, restart);
     return () => {
-      globalThis.removeEventListener(moduleWriteEvent, restart);
-      globalThis.removeEventListener(moduleChangeEvent, restart);
+      removeEventListener(moduleWriteEvent, restart);
+      removeEventListener(moduleChangeEvent, restart);
       fiber.interruptUnsafe();
     };
   }, [scope, selection]);

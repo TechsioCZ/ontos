@@ -70,7 +70,7 @@ const Missing = () => {
 };
 
 const tasksHref = (resourceId: string) => {
-  const lang = Predicate.isUndefined(globalThis.window) ? 'cs' : (window.location.pathname.split('/')[1] ?? 'cs');
+  const lang = Predicate.isUndefined(globalThis.location) ? 'cs' : (window.location.pathname.split('/')[1] ?? 'cs');
   return `/${lang === '' ? 'cs' : lang}/ukoly?resourceId=${encodeURIComponent(resourceId)}`;
 };
 

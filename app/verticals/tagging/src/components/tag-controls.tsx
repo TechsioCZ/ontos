@@ -485,7 +485,7 @@ const BulkTagDialogContent = ({ kind, onDone, onOpenChange, open, size = 'md', s
         description={t('tagging.tags.bulk.description', { total: subjectIds.length })}
         guard={guard}
         // The first field takes focus, not the close button the panel renders first.
-        initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('[id="combobox:bulk-tag-picker:input"]')}
+        initialFocusEl={() => document.querySelector<HTMLElement>('[id="combobox:bulk-tag-picker:input"]')}
         onOpenChange={(next) => {
           if (!next && record.status !== 'saving') {
             close();

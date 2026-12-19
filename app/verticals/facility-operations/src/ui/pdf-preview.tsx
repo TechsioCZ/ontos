@@ -82,7 +82,7 @@ const preparePdfPage = Effect.fn('FacilityOperations.preparePdfPage')(function* 
     try: input.pdf.getPage.bind(input.pdf, input.page),
   }).pipe(Effect.timeout(pdfOperationTimeout));
   return (): NativePdfRenderTask => {
-    const ratio = Math.min(globalThis.devicePixelRatio || 1, 2);
+    const ratio = Math.min(devicePixelRatio || 1, 2);
     const viewport = sheet.getViewport({ scale: input.width / sheet.getViewport({ scale: 1 }).width });
     input.canvas.width = Math.ceil(viewport.width * ratio);
     input.canvas.height = Math.ceil(viewport.height * ratio);

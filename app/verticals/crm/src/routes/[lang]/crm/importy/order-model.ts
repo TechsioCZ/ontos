@@ -174,11 +174,11 @@ export const orderSearchText = (records: RecordsResponse, order: ImportedOrder) 
 
 /** Triggers a browser download of text content (CSV in UTF-8 with BOM so Excel shows diacritics). */
 export const downloadText = (fileName: string, text: string) => {
-  const anchor = globalThis.document.createElement('a');
+  const anchor = document.createElement('a');
   const encoded = encodeURIComponent(`\uFEFF${text}`);
   anchor.href = `data:text/csv;charset=utf-8,${encoded}`;
   anchor.download = fileName;
-  globalThis.document.body.append(anchor);
+  document.body.append(anchor);
   anchor.click();
   anchor.remove();
 };

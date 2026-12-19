@@ -685,7 +685,7 @@ export const useCustomerDetail = (
   // A local revalidation can revoke access to any section. Discard dependent cached decisions too,
   // including full-page records, even when the owner returns a partial snapshot or refuses the read.
   const reloadSnapshot = loadCustomerDetail(customer).pipe(
-    Effect.ensuring(Effect.sync(() => globalThis.dispatchEvent(new Event(moduleChangeEvent)))),
+    Effect.ensuring(Effect.sync(() => dispatchEvent(new Event(moduleChangeEvent)))),
   );
 
   const refresh = () => {
@@ -808,8 +808,8 @@ export const useCustomerDetail = (
         event.preventDefault();
       }
     };
-    globalThis.addEventListener('beforeunload', guardDocumentLeave);
-    return () => globalThis.removeEventListener('beforeunload', guardDocumentLeave);
+    addEventListener('beforeunload', guardDocumentLeave);
+    return () => removeEventListener('beforeunload', guardDocumentLeave);
   }, [busy]);
 
   // A related link left through the guard: followed once the draft is saved or discarded, so the document does not
@@ -1175,8 +1175,8 @@ export const useCustomerIdentityReview = (onResolved: () => void) => {
         event.returnValue = '';
       }
     };
-    globalThis.addEventListener('beforeunload', guard);
-    return () => globalThis.removeEventListener('beforeunload', guard);
+    addEventListener('beforeunload', guard);
+    return () => removeEventListener('beforeunload', guard);
   }, [busy, uncertain]);
   useEffect(
     () => () => {
@@ -1257,11 +1257,11 @@ export const useCustomerIdentityReview = (onResolved: () => void) => {
     if (!open) {
       return;
     }
-    globalThis.addEventListener(moduleWriteEvent, follow);
-    globalThis.addEventListener(moduleChangeEvent, follow);
+    addEventListener(moduleWriteEvent, follow);
+    addEventListener(moduleChangeEvent, follow);
     return () => {
-      globalThis.removeEventListener(moduleWriteEvent, follow);
-      globalThis.removeEventListener(moduleChangeEvent, follow);
+      removeEventListener(moduleWriteEvent, follow);
+      removeEventListener(moduleChangeEvent, follow);
     };
   }, [open]);
 

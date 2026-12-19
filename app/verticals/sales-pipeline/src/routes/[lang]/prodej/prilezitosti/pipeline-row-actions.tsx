@@ -18,7 +18,7 @@ export interface RowAction<R> {
 // width the row actions collapse into one menu button.
 const narrowViewportQuery = '(max-width: 39.99rem)';
 const subscribeNarrowViewport = (onChange: () => void) => {
-  const query = globalThis.matchMedia(narrowViewportQuery);
+  const query = matchMedia(narrowViewportQuery);
   query.addEventListener('change', onChange);
   return () => query.removeEventListener('change', onChange);
 };
@@ -26,7 +26,7 @@ const subscribeNarrowViewport = (onChange: () => void) => {
 export const useNarrowViewport = () =>
   useSyncExternalStore(
     subscribeNarrowViewport,
-    () => globalThis.matchMedia(narrowViewportQuery).matches,
+    () => matchMedia(narrowViewportQuery).matches,
     // The server render keeps the icon buttons; the first client render corrects it.
     () => false,
   );

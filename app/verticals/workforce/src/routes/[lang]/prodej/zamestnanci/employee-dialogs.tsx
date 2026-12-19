@@ -670,7 +670,7 @@ const EmployeeEditPanel = ({
           </div>
         }
         guard={guard}
-        initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#employee-full-name')}
+        initialFocusEl={() => document.querySelector<HTMLElement>('#employee-full-name')}
         onOpenChange={(next) => {
           if (!next) {
             onClose();
@@ -800,7 +800,7 @@ const EmployeeCreateDialog = ({
         }
         guard={guard}
         // The first field takes focus, not the close button the panel renders first.
-        initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#employee-full-name')}
+        initialFocusEl={() => document.querySelector<HTMLElement>('#employee-full-name')}
         onOpenChange={(next) => {
           if (!next) {
             guard.request(onClose);
@@ -864,7 +864,7 @@ const EmployeeReadOnlyPanel = ({
           {t(`${key}.form.close`)}
         </Button>
       }
-      initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('[data-employee-detail]')}
+      initialFocusEl={() => document.querySelector<HTMLElement>('[data-employee-detail]')}
       onOpenChange={(next) => {
         if (!next) {
           onClose();
@@ -1050,7 +1050,7 @@ export const BulkDepartmentDialog = ({
       description={t(`${key}.bulk.description`, { total: ids.length })}
       guard={bulk.guard}
       // The first field takes focus, not the close button the panel renders first.
-      initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#bulk-department')}
+      initialFocusEl={() => document.querySelector<HTMLElement>('#bulk-department')}
       onOpenChange={closeWhenDismissed(onClose)}
       open
       resizeLabel={t(RESIZE_LABEL_KEY)}
@@ -1141,7 +1141,7 @@ export const BulkRoleDialog = ({
       guard={bulk.guard}
       // The first field takes focus: the trigger of the role select.
       initialFocusEl={() =>
-        globalThis.document.querySelector<HTMLElement>(`#${bulkRoleFormId} [data-scope="select"][data-part="trigger"]`)
+        document.querySelector<HTMLElement>(`#${bulkRoleFormId} [data-scope="select"][data-part="trigger"]`)
       }
       onOpenChange={closeWhenDismissed(onClose)}
       open

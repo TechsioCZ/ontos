@@ -246,7 +246,7 @@ export const NoticeEditor = ({
   };
   const copiedText = draft.channel === 'EMAIL' ? `${draft.subject}\n\n${draft.body}` : draft.body;
   const handleCopy = () => {
-    const { clipboard } = globalThis.navigator;
+    const { clipboard } = navigator;
     if (clipboard === undefined) {
       return;
     }

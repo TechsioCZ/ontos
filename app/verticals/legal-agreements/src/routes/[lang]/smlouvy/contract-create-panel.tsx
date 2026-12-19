@@ -268,7 +268,7 @@ export const ContractCreatePanel = (props: ContractCreatePanelProps) => {
       }
       closeLabel={t('legal-agreements.detail.close')}
       guard={guard}
-      initialFocusEl={() => globalThis.document.querySelector<HTMLElement>('#contract-start-date')}
+      initialFocusEl={() => document.querySelector<HTMLElement>('#contract-start-date')}
       onOpenChange={(open) => {
         if (!open) {
           onClose();

@@ -68,22 +68,41 @@ const PUBLIC_DOCUMENT_BOUNDARIES: ReadonlyMap<string, PublicDocumentBoundary> = 
 /** The hand-written contract files, each with the routes it answers to a reading method. */
 const DECLARED_HAND_WRITTEN_CONTRACTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   Object.entries({
+    'verticals/catalog/src/products-admin/erp-offer.ts': [],
+    'verticals/commerce-customer-context/shared/enrollment-command-recovery-api.ts': [],
     'verticals/commerce-customer-context/shared/invitation-acceptance/acceptance-api.ts': [],
     'verticals/commerce-customer-context/shared/portal-auth-verification.ts': [],
+    'verticals/commerce-customer-context/shared/portal-auth/consent-api.ts': ['/api/portal-auth/customer-consent'],
     'verticals/commerce-customer-context/shared/portal-auth/enrollment-api.ts': [
       '/api/portal-auth/enrollment/:attemptId',
+      '/api/portal-auth/enrollment/current',
     ],
     'verticals/commerce-customer-context/shared/portal-auth/mfa-api.ts': [],
+    'verticals/commerce-customer-context/shared/portal-auth/password-change-api.ts': [],
+    'verticals/commerce-customer-context/shared/portal-auth/profile-api.ts': ['/api/portal-auth/customer-profile'],
     'verticals/commerce-customer-context/shared/portal-auth/recovery-api.ts': [
       '/api/portal-auth/reset-password/:token',
       '/api/portal-auth/verify-email',
     ],
-    'verticals/commerce-customer-context/shared/portal-auth/session-api.ts': ['/api/portal-auth/get-session'],
+    'verticals/commerce-customer-context/shared/portal-auth/session-api.ts': [
+      '/api/portal-auth/customer-account',
+      '/api/portal-auth/customer-address-book',
+      '/api/portal-auth/get-session',
+    ],
     'verticals/commerce-customer-context/shared/portal-auth/step-up-api.ts': [],
     'verticals/communications/shared/provider-webhook-api.ts': [],
+    'verticals/crm-activities/shared/apis/records.ts': [],
+    'verticals/crm/shared/apis/records.ts': [],
+    'verticals/facility-operations/src/ui/finance-reads.ts': [],
+    'verticals/facility-operations/src/ui/ops-agenda/sales-source.ts': [],
+    'verticals/finance-billing/src/routes/[lang]/finance/use-invoice-issuer.ts': ['/auth/session'],
+    'verticals/legal-agreements/shared/apis/records.ts': [],
     'verticals/party-registry/shared/command-api.ts': [],
     'verticals/party-registry/shared/engagement-profile-api.ts': [],
+    'verticals/party-registry/src/api/customer-segments-client.ts': [],
     'verticals/payment/shared/payment-gateway-relay.ts': [],
+    'verticals/property-leasing/shared/apis/records.ts': [],
+    'verticals/sales-pipeline/shared/apis/records.ts': [],
     // Generated, with the one reading route of its owner.
     'verticals/privacy/shared/apis/notice-presentation.ts': ['/notices/:noticeVersionId/presentation'],
   }).map(([file, routes]) => [file, new Set<string>(routes)]),

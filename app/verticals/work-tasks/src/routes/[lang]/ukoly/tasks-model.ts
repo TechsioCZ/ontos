@@ -291,8 +291,7 @@ const StoredTaskViewSchema = Schema.fromJsonString(
 );
 const taskViewStorageKey = 'work-tasks.tasks.view';
 
-const sessionStorageOrUndefined = (): Storage | undefined =>
-  'sessionStorage' in globalThis ? globalThis.sessionStorage : undefined;
+const sessionStorageOrUndefined = (): Storage | undefined => globalThis.sessionStorage;
 
 export interface StoredTaskView {
   readonly filters: TaskFilters;
@@ -323,11 +322,11 @@ export const subscribeStoredTaskView = (onChange: () => void): (() => void) => {
       onChange();
     }
   };
-  globalThis.addEventListener('storage', onStorage);
-  globalThis.addEventListener(taskViewChangedEvent, onChange);
+  addEventListener('storage', onStorage);
+  addEventListener(taskViewChangedEvent, onChange);
   return () => {
-    globalThis.removeEventListener('storage', onStorage);
-    globalThis.removeEventListener(taskViewChangedEvent, onChange);
+    removeEventListener('storage', onStorage);
+    removeEventListener(taskViewChangedEvent, onChange);
   };
 };
 
@@ -339,7 +338,7 @@ export const writeStoredTaskView = (view: StoredTaskView) => {
   }
   try {
     storage.setItem(taskViewStorageKey, encoded.success);
-    globalThis.dispatchEvent(new Event(taskViewChangedEvent));
+    dispatchEvent(new Event(taskViewChangedEvent));
   } catch {
     // Storage is full or blocked: the view is simply not kept across a reload.
   }
