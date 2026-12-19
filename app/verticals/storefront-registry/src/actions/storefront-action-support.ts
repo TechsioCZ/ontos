@@ -1,3 +1,5 @@
+import { outboxTopic as applicationChangedTopic } from '../../shared/outbox/commerce-storefront-registry-storefront-application-changed-v1.ts';
+import type { OutboxPayload as ApplicationChangedPayload } from '../../shared/outbox/commerce-storefront-registry-storefront-application-changed-v1.ts';
 import type { ActionHandlerContext, OutboxMessage, PersistenceFailure } from '@app/core-runtime';
 import {
   STOREFRONT_HOST_NORMALIZER_VERSION,
@@ -130,6 +132,10 @@ export const storefrontOutboxMessage = (topic: string, payloadJson: OutboxMessag
   producerModuleKey: MODULE_KEY,
   topic,
 });
+
+const applicationChanged: ApplicationChangedPayload = { changed: true };
+/** The keyless notice Commerce Search observes to re-read slice plans that rest on a storefront application. */
+export const storefrontApplicationChangedMessage = storefrontOutboxMessage(applicationChangedTopic, applicationChanged);
 
 const hostChanged = 'commerce.storefront-registry.storefront-host-changed.v1';
 export const hostDomainEvents = {

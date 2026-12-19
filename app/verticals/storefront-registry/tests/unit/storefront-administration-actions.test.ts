@@ -160,7 +160,12 @@ describe('Storefront Registry administration Actions', () => {
       expect(created.evidence.auditEvidence).toMatchObject({ changed: true, operation: 'REGISTER', revision: 1 });
       expect(created.evidence.dataAccessEvents).toHaveLength(1);
       expect(created.evidence.domainEvents).toHaveLength(1);
-      expect(created.evidence.outboxMessages).toHaveLength(1);
+      expect(created.evidence.outboxMessages.map(({ message }) => message.topic)).toEqual([
+        'commerce.storefront-registry.storefront-application-registered.v1',
+        'commerce.storefront-registry.storefront-application-changed.v1',
+      ]);
+      expect(created.evidence.outboxMessages[1]?.message.payloadJson).toEqual({ changed: true });
+      expect(created.evidence.outboxMessages.map(({ domainEventIndex }) => domainEventIndex)).toEqual([0, 0]);
 
       const replay = yield* collectRegister(false);
       expect(replay.result).toMatchObject({ created: false });
@@ -239,8 +244,14 @@ describe('Storefront Registry administration Actions', () => {
         expect(evidence.auditEvidence).not.toHaveProperty('languages');
         expect(evidence.dataAccessEvents).toHaveLength(1);
         expect(evidence.domainEvents).toHaveLength(changed ? 1 : 0);
-        expect(evidence.outboxMessages).toHaveLength(changed ? 1 : 0);
+        expect(evidence.outboxMessages).toHaveLength(changed ? 2 : 0);
         if (changed) {
+          expect(evidence.outboxMessages.map(({ message }) => message.topic)).toEqual([
+            'commerce.storefront-registry.storefront-language-changed.v1',
+            'commerce.storefront-registry.storefront-application-changed.v1',
+          ]);
+          expect(evidence.outboxMessages[1]?.message.payloadJson).toEqual({ changed: true });
+          expect(evidence.outboxMessages.map(({ domainEventIndex }) => domainEventIndex)).toEqual([0, 0]);
           expect(evidence.domainEvents[0]).toMatchObject({
             eventType: 'commerce.storefront-registry.storefront-language-changed.v1',
             payloadJson: { language: payload.language, operation: payload.operation, revision: 2 },
@@ -310,7 +321,14 @@ describe('Storefront Registry administration Actions', () => {
         revision: 2,
       });
       expect(successCollector.snapshot().domainEvents).toHaveLength(1);
-      expect(successCollector.snapshot().outboxMessages).toHaveLength(1);
+      expect(successCollector.snapshot().outboxMessages.map(({ message }) => message.topic)).toEqual([
+        'commerce.storefront-registry.storefront-application-revised.v1',
+        'commerce.storefront-registry.storefront-application-changed.v1',
+      ]);
+      expect(successCollector.snapshot().outboxMessages[1]?.message.payloadJson).toEqual({ changed: true });
+      expect(successCollector.snapshot().outboxMessages.map(({ domainEventIndex }) => domainEventIndex)).toEqual([
+        0, 0,
+      ]);
     }).pipe(withUnrecordedStaffWrites),
   );
 

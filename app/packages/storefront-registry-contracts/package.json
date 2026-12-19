@@ -5,6 +5,7 @@
   "description": "Storefront Registry-owned public Current Storefront Application contract and generated Effect client.",
   "type": "module",
   "exports": {
+    "./outbox/commerce-storefront-registry-storefront-application-changed-v1": "./src/outbox/commerce-storefront-registry-storefront-application-changed-v1.ts",
     ".": "./src/index.ts",
     "./current-storefront-application": "./src/apis/current-storefront-application.ts",
     "./current-storefront-application/client": "./src/api/current-storefront-application-client.ts",
