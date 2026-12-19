@@ -55,7 +55,7 @@ The capability, risk and grant target of every Action and read are the tables in
 
 - The storefront client is the `commerce.storefront-client` workload. It needs an active workload binding and its own API key (accepted by the token endpoint only; the edge relays it), needs no grant, and reads [the contexts its assertion allows](CONTENT.md#the-storefront-client) ([D23-G16](CONTENT_GAPS.md), decided 2026-12-10).
 - `published-wording` and `content-media-current` are not open to the storefront client or a module. The media read is for a person and needs that person's own `core.media.asset-current.read`, otherwise every placement answers `FORBIDDEN`.
-- Core now publishes reviewed authorization catalogs and supports explicit tenant Adoption (#2249, merged PR #2261). Existing environments need a published compatible release, the correct explicit Role changes where required, and current Principal assignment; publication alone grants nothing. CMS-specific release/adoption/route evidence is still required. ([D23-G09, G34](CONTENT_GAPS.md)).
+- Core now publishes reviewed authorization catalogs and supports explicit tenant Adoption (#2249, merged PR #2261). Existing environments need a published compatible release, verified Full access follow for the unchanged template or authorized Role changes for other Roles, and current Principal assignment; publication alone grants nothing. See [ADR-0030](../../../docs/adr/0030-granular-authorization.md#accepted-amendment-full-access-follows-future-permissions) (19 December 2026). CMS-specific release/adoption/route evidence is still required. ([D23-G09, G34](CONTENT_GAPS.md)).
 
 ## What a consumer must handle
 
