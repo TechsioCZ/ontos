@@ -1088,3 +1088,47 @@ it.effect('names each listing refusal on the Guest timing record and keeps the p
     }
   }),
 );
+
+it.effect('answers a cm range on a Variant Axis stored in mm through its Catalog equivalent', () =>
+  Effect.gen(function* convertedAxisRange() {
+    const measured = { amount: '800', dimension, kind: 'MEASUREMENT', unit: { revision: 1, unitRef } } as const;
+    const converted = {
+      ...measured,
+      equivalents: [{ amount: '80', dimension, unit: { revision: 1, unitRef: otherUnitRef } }],
+    };
+    const axisMember = {
+      ...member,
+      axes: [{ definitionRef, definitionRevision: 1, values: [{ uses: ['FACET'], value: converted }] }],
+    };
+    const withEquivalent = yield* mapAuthorizedFacetValues({ ...candidate, variants: [axisMember] }, options);
+    const cmRange = {
+      attributes: [{ definitionRef, range: { max: '90', min: '70', unitRef: otherUnitRef } }],
+    } as const;
+    const convertedAnswer = yield* resolveLaneListing(
+      { ...listingRequest, filters: cmRange },
+      listingPolicy,
+      readDictionary(withEquivalent),
+    );
+    expect(convertedAnswer.listingTerms.filters).toEqual([
+      { key: axisKey, kind: 'range', max: '90', min: '70', unit: { dimension, revision: 1, unitRef: otherUnitRef } },
+    ]);
+    const mmRange = { attributes: [{ definitionRef, range: { max: '900', min: '700', unitRef } }] } as const;
+    const mmAnswer = yield* resolveLaneListing(
+      { ...listingRequest, filters: mmRange },
+      listingPolicy,
+      readDictionary(withEquivalent),
+    );
+    expect(mmAnswer.listingTerms.filters).toEqual([
+      { key: axisKey, kind: 'range', max: '900', min: '700', unit: { dimension, revision: 1, unitRef } },
+    ]);
+    const mmOnlyMember = {
+      ...member,
+      axes: [{ definitionRef, definitionRevision: 1, values: [{ uses: ['FACET'], value: measured }] }],
+    };
+    const withoutEquivalent = yield* mapAuthorizedFacetValues({ ...candidate, variants: [mmOnlyMember] }, options);
+    const observed = yield* observeGuestRefusal(
+      resolveLaneListing({ ...listingRequest, filters: cmRange }, listingPolicy, readDictionary(withoutEquivalent)),
+    );
+    expect(observed.refusal).toBe('RangeUnitNotIndexed');
+  }),
+);
