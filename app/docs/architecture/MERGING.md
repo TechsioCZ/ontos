@@ -325,3 +325,5 @@ notices case provides demo's `ProfileReconciliationOwnerVerifier`.
 declaration on DEV, denied to every non-preset Role until adopted again. The test now asserts the record-scoped
 selectors and that no meaning version is declared, as `module-foundation.test.ts` already does on demo. The next
 main-to-demo merge keeps this demo expectation.
+
+**The reference storefront renders demo's table shapes.** `storefront-foundation` and `storefront-reference` come from the pull request, written against main's Content contract. Demo's published comparison table allows a column without a header, a row without a label and `firstRowIsHeader` (`59336b5d7e`), so on demo the view model (`render/view/page-view.ts`), `content-section.ts` and the storefront's `content-blocks.tsx` accept and render those shapes. The next main-to-demo merge keeps this demo adaptation.

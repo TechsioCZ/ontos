@@ -76,6 +76,7 @@ type Of<Type extends Block['type']> = Extract<Block, { readonly type: Type }>;
 const tableOf = (block: Of<'comparisonTable'>, index: LinkIndex): RenderGeneralBlock => ({
   caption: spansIfAny(block.caption, index),
   columns: block.columns.map(({ header, key, unit }) => ({ header, key, unit })),
+  firstRowIsHeader: block.firstRowIsHeader,
   id: block.blockId,
   kind: 'comparisonTable',
   rows: block.rows.map((row) => ({

@@ -79,37 +79,60 @@ const Paragraph = ({ spans }: { readonly spans?: RenderSpans | undefined }) =>
 
 type ComparisonBlock = Extract<RenderBlock, { readonly kind: 'comparisonTable' }>;
 
-const ComparisonTable = ({ block, labels }: LabelProps & { readonly block: ComparisonBlock }) => (
-  <Table appearance="line" size="md">
-    {block.caption === undefined ? null : (
-      <Table.Caption>
-        <SpansView spans={block.caption} />
-      </Table.Caption>
-    )}
-    <Table.Header>
-      <Table.Row>
-        <Table.ColumnHeader>{labels.content.comparisonRows}</Table.ColumnHeader>
-        {block.columns.map(({ header, key, unit }) => (
-          <Table.ColumnHeader key={key}>{unit === undefined ? header : `${header} (${unit})`}</Table.ColumnHeader>
+/** A header or row label with its unit; what the editor left out stays out. */
+const withUnit = (name: string | undefined, unit: string | undefined): string =>
+  [name, unit === undefined ? undefined : `(${unit})`].filter((part) => part !== undefined).join(' ');
+
+const ComparisonTable = ({ block, labels }: LabelProps & { readonly block: ComparisonBlock }) => {
+  // Demo's Content publishes tables without column headers or row labels, and with its first row as the header.
+  const rowLabels = block.rows.some(({ label, unit }) => label !== undefined || unit !== undefined);
+  const columnHeaders = block.columns.some(({ header, unit }) => header !== undefined || unit !== undefined);
+  const headerRow = block.firstRowIsHeader === true ? block.rows[0] : undefined;
+  const bodyRows = headerRow === undefined ? block.rows : block.rows.slice(1);
+  return (
+    <Table appearance="line" size="md">
+      {block.caption === undefined ? null : (
+        <Table.Caption>
+          <SpansView spans={block.caption} />
+        </Table.Caption>
+      )}
+      {!columnHeaders && headerRow === undefined ? null : (
+        <Table.Header>
+          {columnHeaders ? (
+            <Table.Row>
+              {rowLabels ? <Table.ColumnHeader>{labels.content.comparisonRows}</Table.ColumnHeader> : null}
+              {block.columns.map(({ header, key, unit }) => (
+                <Table.ColumnHeader key={key}>{withUnit(header, unit)}</Table.ColumnHeader>
+              ))}
+            </Table.Row>
+          ) : null}
+          {headerRow === undefined ? null : (
+            <Table.Row>
+              {rowLabels ? <Table.ColumnHeader>{withUnit(headerRow.label, headerRow.unit)}</Table.ColumnHeader> : null}
+              {block.columns.map(({ key }) => (
+                <Table.ColumnHeader key={key}>
+                  <SpansView spans={headerRow.cells[key] ?? []} />
+                </Table.ColumnHeader>
+              ))}
+            </Table.Row>
+          )}
+        </Table.Header>
+      )}
+      <Table.Body>
+        {bodyRows.map((row) => (
+          <Table.Row key={row.id}>
+            {rowLabels ? <Table.ColumnHeader scope="row">{withUnit(row.label, row.unit)}</Table.ColumnHeader> : null}
+            {block.columns.map(({ key }) => (
+              <Table.Cell key={key}>
+                <SpansView spans={row.cells[key] ?? []} />
+              </Table.Cell>
+            ))}
+          </Table.Row>
         ))}
-      </Table.Row>
-    </Table.Header>
-    <Table.Body>
-      {block.rows.map((row) => (
-        <Table.Row key={row.id}>
-          <Table.ColumnHeader scope="row">
-            {row.unit === undefined ? row.label : `${row.label} (${row.unit})`}
-          </Table.ColumnHeader>
-          {block.columns.map(({ key }) => (
-            <Table.Cell key={key}>
-              <SpansView spans={row.cells[key] ?? []} />
-            </Table.Cell>
-          ))}
-        </Table.Row>
-      ))}
-    </Table.Body>
-  </Table>
-);
+      </Table.Body>
+    </Table>
+  );
+};
 
 const Media = ({
   block,

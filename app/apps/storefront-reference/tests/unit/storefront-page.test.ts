@@ -276,3 +276,32 @@ it('ties the cells of a comparison table to their row and their column', () => {
   expect(html).toMatch(/<th[^>]*scope="col"[^>]*>Položka<\/th>/u);
   expect(html).toMatch(/<th[^>]*scope="col"[^>]*>Příkon \(W\)<\/th>/u);
 });
+
+it('shows no header or row label a published table leaves out, and its first row as the header when published so', () => {
+  const html = render(
+    productView({
+      contents: [
+        {
+          blocks: [
+            {
+              columns: [{ key: 'power' }],
+              firstRowIsHeader: true,
+              id: 'c',
+              kind: 'comparisonTable',
+              rows: [
+                { cells: { power: [{ kind: 'text', text: 'Příkon' }] }, id: 'h' },
+                { cells: { power: [{ kind: 'text', text: '800' }] }, id: 'a' },
+              ],
+            },
+          ],
+          title: 'Srovnání',
+        },
+      ],
+    }),
+  );
+  expect(html).not.toContain('Položka');
+  expect(html).not.toMatch(/scope="row"/u);
+  expect(html).toMatch(/<thead[^>]*>.*Příkon.*<\/thead>/su);
+  expect(html).not.toMatch(/<tbody[^>]*>.*Příkon.*<\/tbody>/su);
+  expect(html).toMatch(/<tbody[^>]*>.*800.*<\/tbody>/su);
+});

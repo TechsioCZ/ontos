@@ -37,7 +37,7 @@ export interface RenderAttribution {
 }
 
 export interface RenderTableColumn {
-  readonly header: string;
+  readonly header?: string | undefined;
   readonly key: string;
   readonly unit?: string | undefined;
 }
@@ -45,7 +45,7 @@ export interface RenderTableColumn {
 export interface RenderTableRow {
   readonly cells: Readonly<Record<string, RenderSpans>>;
   readonly id: string;
-  readonly label: string;
+  readonly label?: string | undefined;
   readonly unit?: string | undefined;
 }
 
@@ -58,6 +58,7 @@ export type RenderGeneralBlock =
   | {
       readonly caption?: RenderSpans | undefined;
       readonly columns: readonly RenderTableColumn[];
+      readonly firstRowIsHeader?: true | undefined;
       readonly id: string;
       readonly kind: 'comparisonTable';
       readonly rows: readonly RenderTableRow[];
