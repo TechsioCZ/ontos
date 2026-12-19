@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import { Effect, Predicate, Redacted, Schema } from 'effect';
+import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import { isDiscoveryContentDetail, isDiscoveryContentMissing } from './commerce-search-discovery-content-detail.mts';
@@ -58,6 +58,30 @@ const {
 } = discoveryExpectedFacts['guest-czech-mug'];
 const language = intent.languageTag;
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
+
+const Section = Schema.Struct({
+  items: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  state: Schema.optionalKey(Schema.String),
+});
+const decodeSection = Schema.decodeUnknownOption(Section);
+/** States and counts only: never an identifier, a title or a token. */
+const fullGroupSummary = (body: typeof Schema.JsonObject.Type): string => {
+  const group = (key: string) =>
+    Option.match(decodeSection(body[key]), {
+      onNone: () => 'absent',
+      onSome: ({ items, state }) => `${state ?? 'none'}/${items?.length ?? 'none'}`,
+    });
+  return `state=${Schema.is(Schema.String)(body['state']) ? body['state'] : 'none'} categories=${group('categories')} content=${group('content')}`;
+};
+const decodeGroups = Schema.decodeUnknownOption(
+  Schema.Array(Schema.Struct({ group: Schema.String, items: Schema.Array(Schema.Unknown) })),
+);
+const suggestionCounts = (body: typeof Schema.JsonObject.Type): string =>
+  Option.match(decodeGroups(body['groups']), {
+    onNone: () => 'groups=none content=none',
+    onSome: (groups) =>
+      `groups=${groups.length} content=${groups.find(({ group }) => group === 'CONTENT')?.items.length ?? 'none'}`,
+  });
 
 export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication')(function* verifyPublication<R>(
   input: Input<R>,
@@ -155,7 +179,11 @@ export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication
         state: 'results',
       })
     ) {
-      return yield* Effect.fail(new Error(`D24: unexpected ${stage} Full Content groups`));
+      return yield* Effect.fail(
+        new Error(
+          `D24: unexpected ${stage} Full Content groups (${fullGroupSummary(full.body)}; expected content=ready/${items.length})`,
+        ),
+      );
     }
     const suggest = yield* exchange(visible, { locale, query, route: 'search-suggestions' }).pipe(
       Effect.mapError(() => new Error(`D24: invalid ${stage} Suggest Content exchange`)),
@@ -170,7 +198,11 @@ export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication
         state: 'suggestions',
       })
     ) {
-      return yield* Effect.fail(new Error(`D24: unexpected ${stage} Suggest Content groups`));
+      return yield* Effect.fail(
+        new Error(
+          `D24: unexpected ${stage} Suggest Content groups (${suggestionCounts(suggest.body)}; expected content=${items.length})`,
+        ),
+      );
     }
     return yield* Effect.void;
   });
