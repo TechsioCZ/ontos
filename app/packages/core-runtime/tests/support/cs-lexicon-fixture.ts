@@ -1,4 +1,9 @@
-import { Option } from 'effect';
+import { fileURLToPath } from 'node:url';
+
+import { Effect, FileSystem, Option } from 'effect';
+
+import { CS_SEED_SOURCE } from '../../scripts/build-cs-morphology.mts';
+import { buildCsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 
 /**
  * Encodes hand-written Majka "Czech Limited" 2.0 automaton entries into the binary format read by
@@ -142,3 +147,22 @@ export const MAJKA_FIXTURE_ENTRIES: readonly string[] = [
   'rychle+A+k6eAd1',
   '!lampo+A+k1gFnSc1',
 ];
+
+const fixturePath = (name: string): string => fileURLToPath(new URL(`../fixtures/cs-lexicon/${name}`, import.meta.url));
+
+/**
+ * The full Czech lexicon built from the converted fixture TSVs plus the seed, for lookup tests.
+ * Reads the files through the Effect FileSystem service, so callers need NodeServices.layer.
+ */
+export const csLexiconFixtureData = Effect.suspend(() =>
+  Effect.gen(function* buildFixtureData() {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const source = yield* fileSystem.readFileString(fixturePath('source.tsv'));
+    const supplement = yield* fileSystem.readFileString(fixturePath('supplement.tsv'));
+    return yield* buildCsLexiconData({
+      coverage: 'full',
+      sourceDate: '2026-12-19',
+      sources: [CS_SEED_SOURCE, source, supplement],
+    });
+  }),
+);

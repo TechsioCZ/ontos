@@ -7,7 +7,7 @@ import { Effect, FileSystem, Order, Schema } from 'effect';
 import { Command } from 'effect/cli';
 import { describe, expect, it } from 'effect-rstest';
 
-import { CS_SEED_SOURCE } from '../../scripts/build-cs-morphology.mts';
+import { CS_SEED_SOURCE, buildCsMorphologyCommand } from '../../scripts/build-cs-morphology.mts';
 import {
   CsLexiconSourceInvalid,
   convertCsLexiconSourcesCommand,
@@ -17,8 +17,9 @@ import {
   renderCsSourceTsv,
   wiktionaryPageRows,
 } from '../../scripts/convert-cs-lexicon-sources.mts';
-import { buildCsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
-import { encodeMajkaAutomaton, MAJKA_FIXTURE_ENTRIES } from '../support/cs-lexicon-fixture.ts';
+import { buildCsLexiconData, loadCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon.ts';
+import { normalizeLexicalText } from '../../src/search/lexical/text.ts';
+import { csLexiconFixtureData, encodeMajkaAutomaton, MAJKA_FIXTURE_ENTRIES } from '../support/cs-lexicon-fixture.ts';
 
 interface MajkaEntry {
   readonly form: string;
@@ -308,8 +309,25 @@ describe('Czech lexicon source converter', () => {
 });
 
 const runConvert = Command.runWith(convertCsLexiconSourcesCommand, { renderErrors: false, version: '1.0.0' });
+const runBuildMorphology = Command.runWith(buildCsMorphologyCommand, { renderErrors: false, version: '1.0.0' });
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('Czech lexicon source converter command', (suite) => {
+  suite.effect('finds inflected forms through the fixture-built data and keeps unknown and negated forms out', () =>
+    Effect.gen(function* lookupFixtureData() {
+      const data = yield* csLexiconFixtureData;
+      expect(data.coverage).toBe('full');
+      const lexicon = yield* loadCsLexicon(data);
+      const keys = (surface: string) =>
+        lexicon.lookup(normalizeLexicalText(surface)).map((id) => lexicon.lexemeKeys[id]);
+      expect(keys('lampami')).toEqual(['lampa:noun:1']);
+      expect(keys('pohovky')).toEqual(['pohovka:noun:1']);
+      expect(keys('svítí')).toEqual(['svítit:verb:1']);
+      expect(keys('zidlemi')).toEqual(['židle:noun:1']);
+      expect(keys('nestolní')).toEqual([]);
+      expect(keys('zelenému')).toEqual([]);
+    }),
+  );
+
   suite.effect('writes the committed source, supplement and licence notice from the fixtures', () =>
     Effect.gen(function* convertSources() {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -348,6 +366,32 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech lexicon sourc
       expect(notice).toContain(bytesToHex(sha256(majkaBytes)));
       expect(notice).toContain(bytesToHex(sha256(xmlBytes)));
       expect(notice).toContain('CC BY-SA 4.0');
+    }),
+  );
+
+  suite.effect('builds a full lexicon module from the committed fixture TSVs', () =>
+    Effect.gen(function* buildFullModule() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-lexicon-build-' });
+      const out = `${directory}/cs-data-v2.ts`;
+      yield* runBuildMorphology([
+        '--source',
+        fileURLToPath(new URL('../fixtures/cs-lexicon/source.tsv', import.meta.url)),
+        '--supplement',
+        fileURLToPath(new URL('../fixtures/cs-lexicon/supplement.tsv', import.meta.url)),
+        '--source-date',
+        '2026-12-19',
+        '--coverage',
+        'full',
+        '--slot',
+        '2',
+        '--out',
+        out,
+      ]);
+      const module = yield* fileSystem.readFileString(out);
+      expect(module).toContain("coverage: 'full'");
+      expect(module).toContain("'pohovka:noun:1'");
+      expect(module).toContain("'lampa:noun:1'");
     }),
   );
 
