@@ -25,7 +25,8 @@ import type { DiscoveryFacetKey, DiscoveryFacetValue, DiscoveryFilter } from '..
 import { facetOptionsOf } from '../projection/lane-build/descriptor.ts';
 import { countFacetKey, facetSelection, inTenant, selectionKey, unavailableCounts } from './core-query.ts';
 import type { DiscoveryListingTerms } from './core-query.ts';
-import { invalidCoreQuery, unavailableCoreQuery } from './order.ts';
+import type { unavailableCoreQuery } from './order.ts';
+import { invalidCoreQuery, refuseCoreQuery } from './order.ts';
 
 type Dictionary = Effect.Success<ReturnType<CoreSearchStructuredStoreService['readFacetDictionary']>>;
 export type ReadLaneFacets = (binding: string) => Effect.Effect<Dictionary, ReturnType<typeof unavailableCoreQuery>>;
@@ -174,7 +175,7 @@ const selectedValue = (
   }
   const unit = target?.units.get(value.unitRef.resourceId) ?? target?.equivalentUnits.get(value.unitRef.resourceId);
   if (unit === undefined) {
-    return Effect.fail(unavailableCoreQuery());
+    return refuseCoreQuery('SelectedUnitNotIndexed');
   }
   const { dimension, revision, unitRef } = unit;
   return Effect.succeed({ amount: value.amount, dimension, kind: 'measurement', revision, unitRef });
@@ -198,7 +199,7 @@ const attributeFilter = Effect.fnUntraced(function* attributeFilter(
     ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === definitionRef.resourceId,
   );
   if (other !== undefined) {
-    return yield* unavailableCoreQuery();
+    return yield* refuseCoreQuery('FacetRolesAmbiguous');
   }
   const key = target?.key ?? offeredKey(definitionRef, options);
   if (key === undefined || !('definitionRef' in key)) {
@@ -211,7 +212,7 @@ const attributeFilter = Effect.fnUntraced(function* attributeFilter(
     }
     const measured = target === undefined ? undefined : rangeUnit(target, unitRef.resourceId);
     if (measured === undefined) {
-      return yield* unavailableCoreQuery();
+      return yield* refuseCoreQuery('RangeUnitNotIndexed');
     }
     const { dimension, revision } = measured;
     const filter: DiscoveryFilter = {
@@ -316,12 +317,14 @@ export const resolveLaneListing = Effect.fnUntraced(function* resolveLaneListing
   if (!filtered && (!count || metrics)) {
     return { facetValues: [], listingTerms: empty, scopeId: null };
   }
-  const mapping = yield* facetOptionsOf(policy.options).pipe(Effect.mapError(unavailableCoreQuery));
+  const mapping = yield* facetOptionsOf(policy.options).pipe(
+    Effect.catchTag('CoreSearchProjectionUnavailable', () => refuseCoreQuery('FacetMappingUnavailable')),
+  );
   const { basis, entries } = yield* read(facetMappingBinding(mapping));
   const facets = indexDictionary(entries, policy);
   if (facets === undefined) {
     if (filtered) {
-      return yield* unavailableCoreQuery();
+      return yield* refuseCoreQuery('FacetDictionaryUnusable');
     }
     return { facetValues: [], listingTerms: empty, scopeId: basis.scopeId };
   }

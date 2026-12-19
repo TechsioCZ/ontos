@@ -5,6 +5,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.ts';
 import { resolveLaneListing } from '../../src/query/listing-facets.ts';
+import { unavailableCoreQuery } from '../../src/query/order.ts';
 import type { DiscoveryListingTerms } from '../../src/query/core-query.ts';
 import { FacetDecimalInvalid, toCoreDecimal } from '../../src/facets/decimal.ts';
 import { facetMappingBinding, mapAuthorizedFacetValues } from '../../src/facets/evidence.ts';
@@ -16,6 +17,7 @@ import {
   groupFacetDictionary,
 } from '../../src/facets/model.ts';
 import type { DiscoveryFacetKey } from '../../src/facets/model.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 
 type FixtureInput = typeof Schema.Unknown.Type;
 
@@ -1031,5 +1033,58 @@ it.effect('a subtree reparent replaces the offered ancestor Category facet witho
       ),
     ).toBe(false);
     expect(afterListing.listingTerms.counts).toEqual(beforeListing.listingTerms.counts);
+  }),
+);
+
+it.effect('names each listing refusal on the Guest timing record and keeps the public body', () =>
+  Effect.gen(function* listingRefusals() {
+    const measured = yield* mapAuthorizedFacetValues(
+      { ...memberless, productValues: [valueFact(measurement)] },
+      options,
+    );
+    const mixed = yield* mapAuthorizedFacetValues(
+      {
+        ...memberless,
+        productValues: [valueFact(measurement), valueFact({ ...measurement, unit: { revision: 4, unitRef } })],
+      },
+      options,
+    );
+    const damaged = { ...measured, values: measured.values.map((entry) => ({ ...entry, term: 'a'.repeat(64) })) };
+    const axis = yield* mapAuthorizedFacetValues(candidate, options);
+    const ambiguous = { ...measured, values: [...measured.values, ...axis.values] };
+    const cases: readonly { readonly attributes: Attributes; readonly read: Mapped; readonly refusal: string }[] = [
+      {
+        attributes: [{ definitionRef, range: { min: '1', unitRef } }],
+        read: mixed,
+        refusal: 'FacetDictionaryUnusable',
+      },
+      {
+        attributes: [{ definitionRef, range: { min: '1', unitRef } }],
+        read: damaged,
+        refusal: 'FacetDictionaryUnusable',
+      },
+      {
+        attributes: [{ definitionRef, range: { min: '1', unitRef } }],
+        read: ambiguous,
+        refusal: 'FacetRolesAmbiguous',
+      },
+      {
+        attributes: [{ definitionRef: sizeRef, range: { min: '1', unitRef } }],
+        read: measured,
+        refusal: 'RangeUnitNotIndexed',
+      },
+      {
+        attributes: [{ definitionRef, values: [{ amount: '1', kind: 'measurement', unitRef: otherUnitRef }] }],
+        read: measured,
+        refusal: 'SelectedUnitNotIndexed',
+      },
+    ];
+    for (const { attributes, read, refusal } of cases) {
+      const observed = yield* observeGuestRefusal(
+        resolveLaneListing({ ...listingRequest, filters: { attributes } }, listingPolicy, readDictionary(read)),
+      );
+      expect(observed.refusal).toBe(refusal);
+      expect(observed.failure).toEqual(unavailableCoreQuery());
+    }
   }),
 );
