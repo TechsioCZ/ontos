@@ -1,3 +1,4 @@
+import { mediaPlacement } from './media/media-node.tsx';
 import { Option, Record, Schema } from 'effect';
 import { Extension, Mark, Node } from '@tiptap/core';
 import { Bold } from '@tiptap/extension-bold';
@@ -17,7 +18,7 @@ const identity = Extension.create({
           blockId: { default: null, keepOnSplit: false, rendered: false },
           original: { default: null, keepOnSplit: false, rendered: false },
         },
-        types: ['paragraph', 'heading', 'bulletList', 'orderedList', 'card'],
+        types: ['paragraph', 'heading', 'bulletList', 'orderedList', 'card', 'mediaPlacement'],
       },
     ];
   },
@@ -152,5 +153,6 @@ export const articleExtensions = (compact: boolean) => [
   identity,
   boundary,
   card,
+  mediaPlacement,
   reference,
 ];

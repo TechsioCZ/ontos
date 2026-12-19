@@ -1,3 +1,4 @@
+import { placementNode } from './media/placement.ts';
 import { ContentBlockSchema } from '@app/content-contracts/document/block';
 import { ContentLinkSchema } from '@app/content-contracts/document/inline';
 import { SecureRandom } from 'effect/crypto';
@@ -47,6 +48,7 @@ export const editorDocument = (blocks: readonly ContentBlock[]): JSONContent => 
                 content: [{ text, type: 'text' }],
                 type: 'heading',
               }),
+              mediaPlacement: placementNode,
               paragraph: ({ spans }) => ({ attrs, content: inline(spans), type: 'paragraph' }),
               procedure: ({ steps }) => ({
                 attrs,
@@ -108,7 +110,7 @@ export const contentBlocks = (doc: JSONContent): ContentBlock[] => {
       }),
       ...Record.getSomes({ subjects: Option.fromNullishOr(original?.subjects) }),
     };
-    if (node.type === 'card' && original !== null) {
+    if ((node.type === 'card' || node.type === 'mediaPlacement') && original !== null) {
       return [{ ...original, blockId }];
     }
     if (node.type === 'heading') {

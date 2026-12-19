@@ -1,3 +1,5 @@
+import { MediaDialog } from './media/media-dialog.tsx';
+import { placementNode } from './media/placement.ts';
 import { FormInput } from '@app/admin-ui/form-controls';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
@@ -6,7 +8,7 @@ import { Option, Schema } from 'effect';
 import type { ContentBlock } from '@app/content-contracts/document/block';
 import { EditorContent, useEditor } from '@tiptap/react';
 import type { ReactNode } from 'react';
-import { contentBlocks, editorDocument, externalUrl, sanitizePaste } from './article-body.ts';
+import { contentBlocks, editorDocument, externalUrl, freshId, sanitizePaste } from './article-body.ts';
 import { articleExtensions } from './article-extensions.ts';
 
 const button = (title: string, icon: ReactNode, click: () => boolean, active = false, disabled = false) => (
@@ -36,6 +38,7 @@ interface Props {
 }
 export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: Props) => {
   const id = useId();
+  const [mediaOpen, setMediaOpen] = useState(false);
   const [address, setAddress] = useState<string | null>(null);
   const editor = useEditor({
     content: editorDocument(blocks),
@@ -144,6 +147,11 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
               )}
             </>
           )}
+          {!compact &&
+            button('Obrázek', 'Obrázek', () => {
+              setMediaOpen(true);
+              return true;
+            })}
           {button('Odkaz', '↗ Odkaz', link, editor.isActive('link'), heading)}
           {button('Zpět', '↶', () => editor.chain().focus().undo().run(), false, !editor.can().undo())}
           {button('Znovu', '↷', () => editor.chain().focus().redo().run(), false, !editor.can().redo())}
@@ -164,6 +172,20 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
               Zrušit
             </Button>
           </div>
+        )}
+        {mediaOpen && (
+          <MediaDialog
+            existing={blocks.filter((block) => block.type === 'mediaPlacement')}
+            onApply={(block) => {
+              editor
+                .chain()
+                .focus()
+                .insertContent(placementNode({ ...block, blockId: freshId() }))
+                .run();
+              setMediaOpen(false);
+            }}
+            onClose={() => setMediaOpen(false)}
+          />
         )}
         <EditorContent editor={editor} />
       </div>
