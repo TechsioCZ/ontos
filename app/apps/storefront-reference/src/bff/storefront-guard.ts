@@ -1,3 +1,5 @@
+import { answerSearch, asksForSearch, SEARCH_CALL_BUDGET } from './search-response.ts';
+import { SEARCH_PATH } from '../search/search-wire.ts';
 import type { GateRequest, SecurityHeaderOptions } from '@app/storefront-foundation/bff';
 import {
   answer,
@@ -130,7 +132,9 @@ export const exemptionOf = (
   ) {
     return 'ASSET';
   }
-  return profile.reservedPaths.some((reserved) => pathname === reserved || pathname.startsWith(`${reserved}/`))
+  return [SEARCH_PATH, ...profile.reservedPaths].some(
+    (reserved) => pathname === reserved || pathname.startsWith(`${reserved}/`),
+  )
     ? 'RESERVED'
     : 'NONE';
 };
@@ -287,6 +291,10 @@ export const guardStorefrontRequest = Effect.fn('StorefrontBff.guard')(function*
     redactMonitors(monitors, [credentials.clientId, credentials.clientSecret]);
   }
   const request = context.req.raw;
+  if (asksForSearch(request)) {
+    yield* releasePage(handoff, Option.none());
+    return Option.some(yield* answerSearch(request).pipe(withRequestIdentity(SEARCH_CALL_BUDGET, correlation)));
+  }
   const method = request.method.toUpperCase();
   const exemption = exemptionOf(profile, new URL(request.url).pathname);
   if (exemption !== 'NONE') {

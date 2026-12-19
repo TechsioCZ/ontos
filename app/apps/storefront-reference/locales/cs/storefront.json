@@ -71,5 +71,87 @@
   "market": {
     "title": "Vyberte, kde nakupujete",
     "legend": "Trh"
+  },
+  "search": {
+    "contextChanged": "Změnilo se přihlášení nebo firma. Načtěte stránku znovu.",
+    "box": {
+      "label": "Vyhledávání v obchodě",
+      "placeholder": "Hledat produkty, kategorie a články",
+      "submit": "Hledat",
+      "pending": "Načítání návrhů",
+      "unavailable": "Návrhy teď nejsou k dispozici",
+      "noSuggestions": "Žádné návrhy",
+      "trigger": "Zobrazit návrhy",
+      "clear": "Vymazat"
+    },
+    "groups": {
+      "PRODUCTS": "Produkty",
+      "CATEGORIES": "Kategorie",
+      "CONTENT": "Obsah"
+    },
+    "link": {
+      "NO_ROUTE": "Tato položka nemá stránku",
+      "TEMPORARILY_UNAVAILABLE": "Tato stránka teď není dostupná"
+    },
+    "exact": {
+      "variant": "Přesná varianta",
+      "package": "Přesné balení"
+    },
+    "results": {
+      "heading": "Výsledky pro „{query}“",
+      "products": "Produkty",
+      "categories": "Kategorie",
+      "content": "Obsah",
+      "total": "Počet produktů: {total}",
+      "none": "Nic nebylo nalezeno",
+      "emptyQuery": "Napište, co hledáte",
+      "pending": "Načítání výsledků",
+      "noPrice": "Pro vás není stanovena cena",
+      "pricingUnavailable": "Ceny nyní nelze zobrazit",
+      "packagePrice": "Cena balení",
+      "variantPrice": "Cena varianty",
+      "codeMatch": "Shoda podle kódu {code}",
+      "historicalCode": "Shoda podle dřívějšího kódu {code}"
+    },
+    "stock": {
+      "IN_STOCK": "Skladem",
+      "OUT_OF_STOCK": "Není skladem",
+      "UNKNOWN": "Dostupnost není známa",
+      "unavailable": "Dostupnost nyní nelze ověřit."
+    },
+    "refusal": {
+      "REQUEST_TOO_LARGE": "Zúžte vyhledávání.",
+      "ACCESS_DENIED": "K těmto výsledkům nemáte přístup.",
+      "COMPANY_REQUIRED": "Vyberte firmu pro vyhledávání.",
+      "MARKET_REQUIRED": "Vyberte trh pro vyhledávání.",
+      "PRODUCT_DATA_UNAVAILABLE": "Údaje o produktech nejsou dostupné.",
+      "REQUEST_INVALID": "Požadavek na vyhledávání není platný.",
+      "SEARCH_RESTART_REQUIRED": "Spusťte vyhledávání znovu.",
+      "SEARCH_UNAVAILABLE": "Vyhledávání nyní není dostupné.",
+      "SIGN_IN_REQUIRED": "Pro vyhledávání se přihlaste."
+    },
+    "facets": {
+      "inStock": "Skladem",
+      "heading": "Filtry",
+      "category": "Kategorie",
+      "brand": "Značka",
+      "attribute": "Vlastnost",
+      "price": "Cena",
+      "unavailable": "Počty u filtrů nyní nelze určit",
+      "count": "{count}",
+      "min": "Minimum",
+      "max": "Maximum",
+      "apply": "Použít"
+    },
+    "sort": {
+      "label": "Řadit podle",
+      "RELEVANCE": "Relevance",
+      "TITLE_ASC": "Název A–Z",
+      "TITLE_DESC": "Název Z–A"
+    },
+    "paging": {
+      "next": "Další stránka",
+      "first": "První stránka"
+    }
   }
 }
