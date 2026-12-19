@@ -1,3 +1,4 @@
+import { Option } from 'effect';
 import type { StorefrontProductSearchResponse } from '@app/storefront-foundation/render/view';
 import { expect, it } from 'effect-rstest';
 import { createElement } from 'react';
@@ -86,7 +87,7 @@ it('distinguishes refusals from no hits', () => {
   expect(refusal.SEARCH_UNAVAILABLE).not.toBe(results.none);
 });
 it('keeps group order and omits disabled categories', () => {
-  const audience = { company: null, market: null, signedIn: false };
+  const audience = { company: Option.none<string>(), market: Option.none<string>(), signedIn: false };
   const question = { language, query: 'hammer' };
   const identity = { audience, question: { ...question, kind: 'full' } } as const;
   const listing = { audience, question: { ...question, filters: {}, kind: 'list', sort: 'RELEVANCE' } } as const;

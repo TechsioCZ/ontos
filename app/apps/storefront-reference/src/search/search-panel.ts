@@ -3,8 +3,9 @@
  * answers apart and the echoed identity keeps an answer of another audience or question out. Both checks exist because
  * cancelling the request is an optimisation, not authorization (#1647 D4-F05).
  */
-import type { SearchAudience, SearchAnswer, SearchIdentity } from './search-wire.ts';
-import { identityKey } from './search-wire.ts';
+import type { SearchAnswer, SearchIdentity } from './search-wire.ts';
+import { Schema } from 'effect';
+import { identityKey, SearchAudienceSchema } from './search-wire.ts';
 
 export type SearchPanel =
   | { readonly phase: 'IDLE' }
@@ -23,8 +24,7 @@ export type SearchPanel =
 
 export const idle: SearchPanel = { phase: 'IDLE' };
 
-const sameAudience = (shown: SearchAudience, next: SearchAudience): boolean =>
-  shown.company === next.company && shown.market === next.market && shown.signedIn === next.signedIn;
+const sameAudience = Schema.toEquivalence(SearchAudienceSchema);
 
 /**
  * Only a listing of the same audience, language and query with a new filter, sort or cursor keeps what was shown: the

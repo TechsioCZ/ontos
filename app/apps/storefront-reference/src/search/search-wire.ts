@@ -17,12 +17,15 @@ export const SEARCH_MEDIA_TYPE = 'application/vnd.ontos.search+json';
 
 /** Who is asking: the signed-in state, the company cookie and the Market cookie. */
 export const SearchAudienceSchema = Schema.Struct({
-  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null is the wire sentinel for no company cookie; the BFF answers it as COMPANY_REQUIRED.
-  company: Schema.NullOr(Schema.String),
-  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null is the wire sentinel for no Market cookie; the BFF answers it as MARKET_REQUIRED.
-  market: Schema.NullOr(Schema.String),
+  company: Schema.OptionFromNullOr(Schema.String),
+  market: Schema.OptionFromNullOr(Schema.String),
   signedIn: Schema.Boolean,
 });
+const audienceEncoder = Schema.encodeResult(SearchAudienceSchema);
+export const encodeAudience = (audience: SearchAudience) => Result.getOrThrow(audienceEncoder(audience));
+const audienceDecoder = Schema.decodeResult(SearchAudienceSchema);
+export const decodeAudience = (audience: typeof SearchAudienceSchema.Encoded) =>
+  Result.getOrThrow(audienceDecoder(audience));
 export type SearchAudience = typeof SearchAudienceSchema.Type;
 
 const language = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64));

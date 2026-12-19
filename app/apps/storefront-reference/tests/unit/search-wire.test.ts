@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { Result, Schema } from 'effect';
+import { Option, Result, Schema } from 'effect';
 
 import type { SearchAnswer, SearchIdentity } from '../../src/search/search-wire.ts';
 import { identityKey, SearchAnswerSchema } from '../../src/search/search-wire.ts';
@@ -23,7 +23,7 @@ const listAnswer = (items: readonly ProductItem[]): SearchAnswer => ({
     total: 57,
   },
   identity: {
-    audience: { company: null, market: 'cs-CZ', signedIn: false },
+    audience: { company: Option.none<string>(), market: Option.some('cs-CZ'), signedIn: false },
     question: { filters: {}, kind: 'list', language: 'cs-CZ', query: 'kladivo', sort: 'RELEVANCE' },
   },
   kind: 'list',
@@ -58,7 +58,7 @@ const baseQuestion: ListQuestion = {
 };
 
 const baseIdentity: SearchIdentity = {
-  audience: { company: 'company-1', market: 'cs-CZ', signedIn: true },
+  audience: { company: Option.some('company-1'), market: Option.some('cs-CZ'), signedIn: true },
   question: baseQuestion,
 };
 
@@ -74,7 +74,7 @@ const withAudience = (change: Partial<SearchIdentity['audience']>): SearchIdenti
 
 it('gives equal identities built separately the same key', () => {
   const twin: SearchIdentity = {
-    audience: { company: 'company-1', market: 'cs-CZ', signedIn: true },
+    audience: { company: Option.some('company-1'), market: Option.some('cs-CZ'), signedIn: true },
     question: {
       cursor: 'cursor-1',
       filters: { brandIds: ['5c8e1d2f-3a4b-4c5d-9e6f-1a2b3c4d5e6f'] },
@@ -100,11 +100,11 @@ it('gives a different key when the signed-in state changes', () => {
 });
 
 it('gives a different key when the company changes', () => {
-  expect(identityKey(withAudience({ company: 'company-2' }))).not.toBe(identityKey(baseIdentity));
+  expect(identityKey(withAudience({ company: Option.some('company-2') }))).not.toBe(identityKey(baseIdentity));
 });
 
 it('gives a different key when the Market changes', () => {
-  expect(identityKey(withAudience({ market: 'en-GB' }))).not.toBe(identityKey(baseIdentity));
+  expect(identityKey(withAudience({ market: Option.some('en-GB') }))).not.toBe(identityKey(baseIdentity));
 });
 
 it('gives a different key when the sort changes', () => {
@@ -133,7 +133,7 @@ it('refuses a suggestions answer whose state is not a contract state', () => {
   const answer = {
     answer: { groups: [], state: 'results' },
     identity: {
-      audience: { company: null, market: 'cs-CZ', signedIn: false },
+      audience: { company: Option.none<string>(), market: Option.some('cs-CZ'), signedIn: false },
       question: { kind: 'suggestions', language: 'cs-CZ', query: 'kla' },
     },
     kind: 'suggestions',

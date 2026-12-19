@@ -47,20 +47,20 @@ export const seatOf = (
   session: Option.Option<Redacted.Redacted>,
   configuredMarketId?: string,
 ): SearchSeat => {
-  const marketId = audience.market ?? configuredMarketId;
+  const marketId = Option.getOrElse(audience.market, () => configuredMarketId);
   if (channel === 'B2C') {
     return marketId === undefined ? { outcome: 'GUEST' } : { marketId, outcome: 'GUEST' };
   }
   if (Option.isNone(session)) {
     return { outcome: 'REFUSED', reason: 'SIGN_IN_REQUIRED' };
   }
-  if (audience.company === null) {
+  if (Option.isNone(audience.company)) {
     return { outcome: 'REFUSED', reason: 'COMPANY_REQUIRED' };
   }
   if (marketId === undefined) {
     return { outcome: 'REFUSED', reason: 'MARKET_REQUIRED' };
   }
-  return { b2b: { counterpartyId: audience.company, marketId }, outcome: 'COMPANY', session: session.value };
+  return { b2b: { counterpartyId: audience.company.value, marketId }, outcome: 'COMPANY', session: session.value };
 };
 
 export interface SearchSuggestionsPayload {

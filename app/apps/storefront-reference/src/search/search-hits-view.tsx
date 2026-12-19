@@ -23,8 +23,7 @@ export const SearchLink = ({
   link.state === 'available' ? (
     <Link href={link.url}>{name}</Link>
   ) : (
-    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- An unavailable destination has no href and must not be navigable.
-    <span aria-disabled="true" role="link">
+    <span>
       {name} {labels.search.link[link.reason]}
     </span>
   );

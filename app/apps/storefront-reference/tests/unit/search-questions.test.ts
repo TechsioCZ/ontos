@@ -13,9 +13,13 @@ import { answerOfResult, refusalOfFailure, searchPayloadOf, seatOf } from '../..
 import type { SearchAudience, SearchIdentity, SearchQuestion } from '../../src/search/search-wire.ts';
 
 const session = Option.some(Redacted.make('session-value-1'));
-const guestAudience: SearchAudience = { company: null, market: null, signedIn: false };
+const guestAudience: SearchAudience = {
+  company: Option.none<string>(),
+  market: Option.none<string>(),
+  signedIn: false,
+};
 const company = '3f7a2e4c-1b2d-4c3e-8a9f-0b1c2d3e4f5a';
-const b2bAudience: SearchAudience = { company, market: 'cs-CZ', signedIn: true };
+const b2bAudience: SearchAudience = { company: Option.some(company), market: Option.some('cs-CZ'), signedIn: true };
 
 const answered = (seat: SearchSeat): AnsweredSeat => {
   if (seat.outcome === 'REFUSED') {
@@ -47,14 +51,14 @@ it('B2B without a session asks the visitor to sign in', () => {
 });
 
 it('B2B without a company says the company is required', () => {
-  expect(seatOf('B2B', { ...b2bAudience, company: null }, session)).toEqual({
+  expect(seatOf('B2B', { ...b2bAudience, company: Option.none<string>() }, session)).toEqual({
     outcome: 'REFUSED',
     reason: 'COMPANY_REQUIRED',
   });
 });
 
 it('B2B without a Market cookie or a configured Market says the Market is required', () => {
-  expect(seatOf('B2B', { ...b2bAudience, market: null }, session)).toEqual({
+  expect(seatOf('B2B', { ...b2bAudience, market: Option.none<string>() }, session)).toEqual({
     outcome: 'REFUSED',
     reason: 'MARKET_REQUIRED',
   });
@@ -70,7 +74,7 @@ it('B2B with a session, a company and a Market asks for that company with that M
 });
 
 it('B2B falls back to the configured Market only when the cookie names none', () => {
-  const seat = seatOf('B2B', { ...b2bAudience, market: null }, session, 'sk-SK');
+  const seat = seatOf('B2B', { ...b2bAudience, market: Option.none<string>() }, session, 'sk-SK');
   expect(answered(seat)).toEqual({
     b2b: { counterpartyId: company, marketId: 'sk-SK' },
     outcome: 'COMPANY',

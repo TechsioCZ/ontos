@@ -1,3 +1,4 @@
+import { Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -6,11 +7,11 @@ import { labelsOf } from '../../src/storefront/labels.ts';
 
 const language = 'cs-CZ';
 const labels = labelsOf(language);
-const audience = { company: null, market: null, signedIn: false };
+const audience = { company: Option.none<string>(), market: Option.none<string>(), signedIn: false };
 const fallback = () => renderToString(createElement(SearchBoxFallback, { labels, language }));
 it('offers a native Czech search before hydration', () => {
   const html = fallback();
-  expect(html).toContain('role="search"');
+  expect(html).toContain('<search aria-label=');
   expect(html).toContain('action="/search"');
   expect(html).toContain('method="get"');
   expect(html).toContain('name="q"');

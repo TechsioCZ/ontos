@@ -1,10 +1,11 @@
+import { Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { SearchAnswer, SearchAudience, SearchIdentity } from '../../src/search/search-wire.ts';
 import type { SearchPanel } from '../../src/search/search-panel.ts';
 import { ask, idle, receive } from '../../src/search/search-panel.ts';
 
-const guest: SearchAudience = { company: null, market: null, signedIn: false };
+const guest: SearchAudience = { company: Option.none<string>(), market: Option.none<string>(), signedIn: false };
 
 const suggestionsIdentity = (overrides?: {
   readonly audience?: SearchAudience;
@@ -81,21 +82,31 @@ it('drops a late answer after a language change', () => {
 
 it('drops a late answer after sign-in', () => {
   const oldIdentity = suggestionsIdentity({ audience: guest });
-  const newIdentity = suggestionsIdentity({ audience: { company: null, market: null, signedIn: true } });
+  const newIdentity = suggestionsIdentity({
+    audience: { company: Option.none<string>(), market: Option.none<string>(), signedIn: true },
+  });
   const panel = receive(ask(ask(idle, oldIdentity, 1), newIdentity, 2), 1, suggestionsAnswer(oldIdentity));
   expect(panel).toEqual({ identity: newIdentity, phase: 'PENDING', request: 2 });
 });
 
 it('drops a late answer after a company change', () => {
-  const oldIdentity = suggestionsIdentity({ audience: { company: 'A', market: null, signedIn: true } });
-  const newIdentity = suggestionsIdentity({ audience: { company: 'B', market: null, signedIn: true } });
+  const oldIdentity = suggestionsIdentity({
+    audience: { company: Option.some('A'), market: Option.none<string>(), signedIn: true },
+  });
+  const newIdentity = suggestionsIdentity({
+    audience: { company: Option.some('B'), market: Option.none<string>(), signedIn: true },
+  });
   const panel = receive(ask(ask(idle, oldIdentity, 1), newIdentity, 2), 1, suggestionsAnswer(oldIdentity));
   expect(panel).toEqual({ identity: newIdentity, phase: 'PENDING', request: 2 });
 });
 
 it('drops a late answer after a market change', () => {
-  const oldIdentity = suggestionsIdentity({ audience: { company: null, market: 'cs-CZ', signedIn: false } });
-  const newIdentity = suggestionsIdentity({ audience: { company: null, market: 'en-GB', signedIn: false } });
+  const oldIdentity = suggestionsIdentity({
+    audience: { company: Option.none<string>(), market: Option.some('cs-CZ'), signedIn: false },
+  });
+  const newIdentity = suggestionsIdentity({
+    audience: { company: Option.none<string>(), market: Option.some('en-GB'), signedIn: false },
+  });
   const panel = receive(ask(ask(idle, oldIdentity, 1), newIdentity, 2), 1, suggestionsAnswer(oldIdentity));
   expect(panel).toEqual({ identity: newIdentity, phase: 'PENDING', request: 2 });
 });

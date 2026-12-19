@@ -12,7 +12,12 @@ const headers = { 'content-type': `${SEARCH_MEDIA_TYPE}; charset=utf-8` };
 it.effect('posts the question to the BFF and decodes its echoed identity', () =>
   Effect.gen(function* check() {
     const network = fakeNetwork([[() => true, json(200, answer, headers)]]);
-    expect(yield* askSearch(address, question).pipe(Effect.provide(network.layer))).toEqual(Option.some(answer));
+    expect(yield* askSearch(address, question).pipe(Effect.provide(network.layer))).toEqual(
+      Option.some({
+        ...answer,
+        identity: { audience: { company: Option.none(), market: Option.none(), signedIn: false }, question },
+      }),
+    );
     expect(network.seen).toHaveLength(1);
     const [sent] = network.seen;
     expect(sent?.url.href).toBe(address);

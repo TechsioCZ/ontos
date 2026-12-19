@@ -18,10 +18,10 @@ export const audienceOf = (headers: Headers): SearchAudience => {
   const cookie = headers.get('cookie');
   const companyRead = readCookie(cookie, SEARCH_COMPANY_COOKIE);
   const stated = companyRead.outcome === 'PRESENT' ? companyRead.value.pipe(Redacted.value) : undefined;
-  const company = stated !== undefined && isCompanyId(stated) ? stated : null;
+  const company = stated !== undefined && isCompanyId(stated) ? Option.some(stated) : Option.none<string>();
   return {
     company,
-    market: selectionOfCookie(cookie)?.marketId ?? null,
+    market: Option.fromNullishOr(selectionOfCookie(cookie)?.marketId),
     signedIn: Option.isSome(sessionOfCookie(cookie)),
   };
 };

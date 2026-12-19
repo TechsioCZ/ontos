@@ -3,13 +3,14 @@ import { useHonoContext } from '@modern-js/server-runtime';
 import { Effect, flow, Option } from 'effect';
 
 import { serverRuntime } from '../runtime/server-effect-runtime.ts';
-import type { SearchAudience } from '../search/search-wire.ts';
+import { encodeAudience } from '../search/search-wire.ts';
+import type { SearchAudienceSchema } from '../search/search-wire.ts';
 import { audienceOf } from './search-audience.ts';
 import { releasedPageOf } from './page-handoff.ts';
 
 /** What a route renders: the verified view the gate released for this request, or nothing when it released none. */
 export interface LoadedPage {
-  readonly audience: SearchAudience;
+  readonly audience: typeof SearchAudienceSchema.Encoded;
   readonly view?: PageView | undefined;
 }
 
@@ -22,7 +23,7 @@ export const loadReleasedPage = flow(
   () =>
     Effect.suspend(() => {
       const context = useHonoContext();
-      const audience = audienceOf(context.req.raw.headers);
+      const audience = encodeAudience(audienceOf(context.req.raw.headers));
       return releasedPageOf(context).pipe(
         Effect.map((page): LoadedPage => ({ audience, view: Option.getOrUndefined(page) })),
       );

@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
-import { Result, Schema } from 'effect';
+import { Option, Result, Schema } from 'effect';
 import { SEARCH_MEDIA_TYPE, SearchAnswerSchema, SearchQuestionSchema } from '../../src/search/search-wire.ts';
 import type { SearchAnswer, SearchQuestion } from '../../src/search/search-wire.ts';
 import type { documentOf as renderDocument } from './search-harness-render.tsx';
@@ -61,7 +61,7 @@ const assets = async () => {
   ]);
 };
 
-const audience = { company: null, market: null, signedIn: false };
+const audience = { company: Option.none<string>(), market: Option.none<string>(), signedIn: false };
 const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
 const link = (url: string) => ({ state: 'available', url }) as const;
 const product = (name: string, index: number) => ({

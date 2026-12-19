@@ -1,3 +1,4 @@
+import { Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -5,7 +6,7 @@ import { SearchResultsPage } from '../../src/search/search-results-page.tsx';
 import { searchStateOf } from '../../src/search/search-url.ts';
 import { labelsOf } from '../../src/storefront/labels.ts';
 
-const audience = { company: null, market: null, signedIn: false };
+const audience = { company: Option.none<string>(), market: Option.none<string>(), signedIn: false };
 const labels = labelsOf('cs-CZ');
 const render = (query: string) =>
   renderToString(createElement(SearchResultsPage, { audience, initial: searchStateOf(query) }));

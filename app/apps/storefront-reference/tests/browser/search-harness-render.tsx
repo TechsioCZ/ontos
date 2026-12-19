@@ -2,6 +2,7 @@ import { jsonForScript } from '@app/storefront-foundation/render/view';
 import { renderToString } from 'react-dom/server';
 import { SearchResultsPage } from '../../src/search/search-results-page.tsx';
 import { searchStateOf } from '../../src/search/search-url.ts';
+import { encodeAudience } from '../../src/search/search-wire.ts';
 import type { SearchAudience } from '../../src/search/search-wire.ts';
 import { SiteHeader } from '../../src/storefront/site-header.tsx';
 
@@ -27,7 +28,7 @@ export const documentOf = (kind: 'home' | 'search', props: Props) => {
     '<link rel="stylesheet" href="/styles.css"/><link rel="stylesheet" href="/theme.css"/>',
     '<style>main{min-height:2000px}aside{margin-top:350px}</style></head>',
     `<body><div id="root">${renderToString(body)}</div>`,
-    `<script id="view" type="application/json">${jsonForScript({ kind, ...props })}</script>`,
+    `<script id="view" type="application/json">${jsonForScript({ audience: encodeAudience(audience), kind, search })}</script>`,
     '<script src="/search-client.js" defer></script></body></html>',
   ].join('');
 };

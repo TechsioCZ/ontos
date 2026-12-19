@@ -25,14 +25,15 @@ interface Words {
 export const SearchBoxFallback = ({ labels, language }: Words) => {
   const { box } = labels.search;
   return (
-    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The GET form itself is the named search landmark.
-    <SearchForm action={SEARCH_PATH} aria-label={box.label} method="get" role="search">
-      <Input name="lang" type="hidden" value={language} />
-      <SearchForm.Control>
-        <SearchForm.Input aria-label={box.label} maxLength={200} name="q" placeholder={box.placeholder} />
-        <SearchForm.Button type="submit">{box.submit}</SearchForm.Button>
-      </SearchForm.Control>
-    </SearchForm>
+    <search aria-label={box.label}>
+      <SearchForm action={SEARCH_PATH} aria-label={box.label} method="get">
+        <Input name="lang" type="hidden" value={language} />
+        <SearchForm.Control>
+          <SearchForm.Input aria-label={box.label} maxLength={200} name="q" placeholder={box.placeholder} />
+          <SearchForm.Button type="submit">{box.submit}</SearchForm.Button>
+        </SearchForm.Control>
+      </SearchForm>
+    </search>
   );
 };
 export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Words) => {
@@ -45,39 +46,41 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
     answer?.outcome === 'ANSWER' && answer.kind === 'suggestions' ? suggestionGroupsOf(answer.answer, labels) : [];
   const { box, exact, link } = labels.search;
   return (
-    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role, effect-native/no-hand-rolled-form-state -- Native GET navigation needs the form landmark; SearchForm cancels Enter.
-    <form action={SEARCH_PATH} aria-label={box.label} method="get" role="search">
-      <Input name="lang" type="hidden" value={language} />
-      <Input name="q" type="hidden" value={text} />
-      <Combobox<SuggestionData>
-        allowCustomValue
-        aria-label={box.label}
-        clearable={false}
-        error={answer?.outcome === 'REFUSED' ? box.unavailable : undefined}
-        filterBehavior="external"
-        groups={groups}
-        inputBehavior="none"
-        inputProps={{ maxLength: 200 }}
-        inputValue={text}
-        loading={panel.phase === 'PENDING'}
-        loadingMessage={box.pending}
-        mode="navigation"
-        navigate={({ href }) => globalThis.location.assign(href)}
-        noResultsMessage={box.noSuggestions}
-        onInputValueChange={setText}
-        placeholder={box.placeholder}
-        portalled={false}
-        renderItem={({ data, label }) => (
-          <>
-            {label}
-            {data?.exact && <span>{exact[data.exact]}</span>}
-            {data?.unavailable && <span>{link[data.unavailable]}</span>}
-          </>
-        )}
-        translations={{ clearTriggerLabel: box.clear, triggerLabel: box.trigger }}
-      />
-      <Button type="submit">{box.submit}</Button>
-    </form>
+    <search aria-label={box.label}>
+      {/* oxlint-disable-next-line effect-native/no-hand-rolled-form-state -- Native GET navigation needs the form landmark; SearchForm cancels Enter. */}
+      <form action={SEARCH_PATH} aria-label={box.label} method="get">
+        <Input name="lang" type="hidden" value={language} />
+        <Input name="q" type="hidden" value={text} />
+        <Combobox<SuggestionData>
+          allowCustomValue
+          aria-label={box.label}
+          clearable={false}
+          error={answer?.outcome === 'REFUSED' ? box.unavailable : undefined}
+          filterBehavior="external"
+          groups={groups}
+          inputBehavior="none"
+          inputProps={{ maxLength: 200 }}
+          inputValue={text}
+          loading={panel.phase === 'PENDING'}
+          loadingMessage={box.pending}
+          mode="navigation"
+          navigate={({ href }) => globalThis.location.assign(href)}
+          noResultsMessage={box.noSuggestions}
+          onInputValueChange={setText}
+          placeholder={box.placeholder}
+          portalled={false}
+          renderItem={({ data, label }) => (
+            <>
+              {label}
+              {data?.exact && <span>{exact[data.exact]}</span>}
+              {data?.unavailable && <span>{link[data.unavailable]}</span>}
+            </>
+          )}
+          translations={{ clearTriggerLabel: box.clear, triggerLabel: box.trigger }}
+        />
+        <Button type="submit">{box.submit}</Button>
+      </form>
+    </search>
   );
 };
 export const SearchBox = ({ audience, language }: BoxProps) => {
