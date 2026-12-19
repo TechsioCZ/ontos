@@ -6,12 +6,12 @@ import {
   MarketChannelSchema,
   SellingLegalEntityRefSchema,
   StorefrontRefSchema,
+  positiveRevision,
 } from './market-resolution.ts';
 import { MarketRefSchema } from './resources/market.ts';
 import { MarketDefinitionRevisionRefSchema } from './resources/market-definition-revision.ts';
 import { StorefrontAssociationRefSchema } from './resources/storefront-association.ts';
 
-const positiveRevision = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
 const effectivePeriod = Schema.toEncoded(EffectivePeriodSchema);
 const revisionTenantMismatch = 'Market and definition revision must belong to the same Tenant';
