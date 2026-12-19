@@ -58,9 +58,10 @@ const unused = () => Effect.die('demo-owner writes nothing in the access checks'
 interface Scenario {
   /**
    * How a role holds the split keys: the Tenant Full access template by the release step alone (`automatic`) or by
-   * Adoption, a Company-scoped or another template role by the release step, or no release brought them.
+   * Adoption, a Company-scoped or another template role by the release step, the Tenant Full access template while
+   * demo-owner's own answer is NEEDS_APPROVAL (`needsApproval`), or no release brought them.
    */
-  readonly follow: 'adopted' | 'automatic' | 'company' | 'otherTemplate' | 'unreleased';
+  readonly follow: 'adopted' | 'automatic' | 'company' | 'needsApproval' | 'otherTemplate' | 'unreleased';
   /** What demo-owner's explanation of demo-sales answers for every split key. */
   readonly sales: 'ALLOWED' | 'DENIED' | 'UNDECLARED';
   /** Whether Search wrongly admits demo-sales' draft and writes it. */
@@ -80,16 +81,22 @@ const session = (key: ProofAccountKey, client: HttpClient.HttpClient): StaffBrow
   legalEntityId: Option.none(),
 });
 
-const explanation = (outcome: Scenario['sales'], capabilityKey: string) => ({
+/** One explanation; a NEEDS_APPROVAL answer still names the Full access grant, as an approval-gated grant does. */
+const explanation = (outcome: Scenario['sales'] | 'NEEDS_APPROVAL', capabilityKey: string) => ({
   authority:
-    outcome === 'ALLOWED'
+    outcome === 'ALLOWED' || outcome === 'NEEDS_APPROVAL'
       ? [{ capabilityKey, mode: 'run', roleId: FULL_ACCESS, roleName: FULL_ACCESS_NAME, selector: 'all' }]
       : [],
   authorityMetadata: 'included',
   grantableBy: [],
   outcome: outcome === 'UNDECLARED' ? 'DENIED' : outcome,
   reasonCodes: [
-    { ALLOWED: 'allow.granted', DENIED: 'deny.insufficient_grant', UNDECLARED: 'deny.declaration_missing' }[outcome],
+    {
+      ALLOWED: 'allow.granted',
+      DENIED: 'deny.insufficient_grant',
+      NEEDS_APPROVAL: 'approval.required',
+      UNDECLARED: 'deny.declaration_missing',
+    }[outcome],
   ],
 });
 
@@ -153,7 +160,8 @@ const ownerShell = (scenario: Scenario) =>
       return reply(novinky(scenario.follow));
     }
     if (url.pathname === `${SHELL_API}/shell/access/explain` && Predicate.isString(capabilityKey)) {
-      return reply(explanation(subjectPrincipalId === 'sales' ? scenario.sales : 'ALLOWED', capabilityKey));
+      const own = scenario.follow === 'needsApproval' ? 'NEEDS_APPROVAL' : 'ALLOWED';
+      return reply(explanation(subjectPrincipalId === 'sales' ? scenario.sales : own, capabilityKey));
     }
     return Effect.die(`Unexpected request to ${url.pathname}`);
   });
@@ -275,6 +283,20 @@ it.effect('fails a role that got the keys by Adoption and a draft Search admitte
       [SALES_SAVE, 'FAIL'],
       [SALES_VALIDATE, 'PASS'],
       [DRAFT_STEP, 'FAIL'],
+      [NOROLE_STEP, 'PASS'],
+    ]);
+  }),
+);
+
+it.effect('fails every key demo-owner is not ALLOWED, though its answer names the Full access grant', () =>
+  Effect.gen(function* needsApproval() {
+    const result = yield* exercise({ follow: 'needsApproval', sales: 'DENIED', saveAdmitted: false });
+    expect(result.steps).toEqual([
+      ...followSteps('FAIL'),
+      [SALES_ACCESS, 'PASS'],
+      [SALES_SAVE, 'PASS'],
+      [SALES_VALIDATE, 'PASS'],
+      [DRAFT_STEP, 'PASS'],
       [NOROLE_STEP, 'PASS'],
     ]);
   }),
