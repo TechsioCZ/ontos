@@ -55,6 +55,7 @@ import {
 } from '@app/commerce-search-contracts/domain/identity';
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { SUGGESTION_LIMIT_MAXIMA } from '../../src/configuration/policy/effective.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetKeyOf } from '../../src/facets/model.ts';
 import {
@@ -2593,6 +2594,44 @@ describe('commerce discovery groups', () => {
         yield* Effect.flip(oversized.provide(runSuggestions(query, oversized.options, oversized.context))),
       );
       expect(oversized.requests).toEqual([]);
+    }),
+  );
+
+  it.effect('refuses an already-active revision above a suggestion limit bound for every group', () =>
+    Effect.gen(function* checkTightenedBounds() {
+      const zeros = { categories: 0, content: 0, products: 0 };
+      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+      const states = {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      };
+      const readers: OptionalGroupReaders<never, never> = {
+        categories: () => Effect.succeed([]),
+        content: () => Effect.succeed([]),
+      };
+      yield* Effect.forEach(
+        ['categories', 'content', 'products'] as const,
+        (group) =>
+          Effect.gen(function* checkBound() {
+            const over = yield* fixture({
+              patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] + 1 } },
+              states,
+            });
+            expectUnavailable(
+              yield* Effect.flip(over.provide(runSuggestions(query, over.options, over.context, readers))),
+            );
+            expect(over.requests).toEqual([]);
+            const atBound = yield* fixture({
+              patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] } },
+              states,
+            });
+            expect(
+              (yield* atBound.provide(runSuggestions(query, atBound.options, atBound.context, readers))).state,
+            ).toBe('suggestions');
+          }),
+        { discard: true },
+      );
     }),
   );
 

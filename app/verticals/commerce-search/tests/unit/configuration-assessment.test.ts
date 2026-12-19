@@ -214,7 +214,7 @@ it.effect('applies current platform safety bounds to an old pinned business defa
     const input = yield* fixture();
     const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
     const oldVersion = 'ontos-commerce-search-defaults-v0';
-    // A newer platform bound (24 suggestions) applies to an old pinned defaults document that still carries 25.
+    // The current platform bound (24 suggestions) applies to the resolved options; the version label is inert here.
     const unsafe = {
       ...discoveryDefaultsV1,
       options: {
