@@ -1705,9 +1705,11 @@ const compactJobPlan = Effect.fn('SymmyJobStore.compactJobPlan')(function* compa
     (effect) => projectSymmyOrganizationAcceptedEffect(plan, effect).pipe(Effect.map(Option.isSome)),
     { concurrency: 1 },
   );
-  const ids = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))(
-    evidence.map(({ ref }) => ref.effectId),
-  ).pipe(Effect.mapError(unavailable));
+  const ids = yield* Schema.String.pipe(
+    Schema.Array,
+    Schema.fromJsonString,
+    Schema.encodeEffect,
+  )(evidence.map(({ ref }) => ref.effectId)).pipe(Effect.mapError(unavailable));
   return sql`symmy_integration.compact_symmy_job_plan(${sql.param(plan, symmyImportJobs.executionPlan)}::jsonb, ${ids}::jsonb)`;
 });
 
