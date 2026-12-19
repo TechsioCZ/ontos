@@ -27,7 +27,6 @@ import {
   CapabilityKeySchema,
   CatalogSnapshotIdSchema,
   LegalEntityIdSchema,
-  ModuleKeySchema,
   PrincipalIdSchema,
   RoleIdSchema,
   RoleRevisionIdSchema,
@@ -65,7 +64,6 @@ import { AccessPeopleStoreLive } from '../src/access/intent/people-store.ts';
 import { AccessTeamStoreLive } from '../src/access/intent/teams.ts';
 import { TenantIntentLoaderLive } from '../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../src/access/lifecycle/persistence/journal-store.ts';
-import { installedModuleKeysOf } from '../src/install/installation-runtime.ts';
 import type { InstallationRuntime } from '../src/install/installation-runtime.ts';
 import { SpiceDbConfig, parseSpiceDbConfig } from '../src/permissions/config.ts';
 import type { SpiceDbConfigValue } from '../src/permissions/config.ts';
@@ -434,7 +432,6 @@ interface DevelopmentSeedOutcome {
  */
 const applyReviewedAccess = (
   access: typeof AccessFixtureSchema.Type,
-  installedModuleKeys: readonly string[],
   scope: OperationalScope,
   ownerPrincipalId: PrincipalId,
   at: Date,
@@ -461,7 +458,6 @@ const applyReviewedAccess = (
       );
     const release = yield* catalogWriter
       .ensureInitialRelease({
-        installedModuleKeys: installedModuleKeys.map((moduleKey) => ModuleKeySchema.make(moduleKey)),
         modules: access.modules,
       })
       .pipe(
@@ -839,16 +835,12 @@ const runDevelopmentFixture = (input: typeof FixtureSchema.Type) =>
         Layer.provide(Layer.succeed(DatabaseConfig, adminConfig)),
         Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
       );
-      const installedModules = installedModuleKeysOf(
-        input.modules.map(({ moduleId }) => moduleId),
-        input.access.modules,
-      );
       const program = Effect.gen(function* initializeAndSeed() {
         const { at, ownerPrincipalId, scope, spiceDb } = yield* initializeDevelopmentContext(input);
         yield* Effect.scoped(
           Effect.gen(function* runAccessSeed() {
             const runtimeConfig = yield* developmentRuntimeDatabaseConfig;
-            const seed = applyReviewedAccess(input.access, installedModules, scope, ownerPrincipalId, at).pipe(
+            const seed = applyReviewedAccess(input.access, scope, ownerPrincipalId, at).pipe(
               Effect.flatMap(logSeedOutcome),
             );
             const access = developmentInstallationRuntime(
