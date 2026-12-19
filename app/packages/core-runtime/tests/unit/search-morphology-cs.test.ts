@@ -997,7 +997,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
           'seed',
           '--packed',
           '--out',
-          `${directory}/cs-data-v2.json`,
+          `${directory}/invalid-output.json`,
         ]),
       ).toBe('out must name a .ts module');
     }),

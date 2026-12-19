@@ -20,7 +20,8 @@ describe('Commerce Search contract import graph', () => {
     ...files('shared/apis', '.ts'),
     ...files('src/api', '-client.ts'),
   ];
-  const dictionary = /packages\/core-runtime\/src\/search\/lexical\/morphology\/(?:live\.ts|[^/]+\.json)$/u;
+  const dictionary =
+    /packages\/core-runtime\/src\/search\/lexical\/morphology\/(?:live|cs-data-v\d+(?:-part-\d+)?)\.ts$/u;
 
   it('never reaches the Czech dictionary from contract bundles', () => {
     const graph = staticImportGraph(entries);
@@ -32,8 +33,8 @@ describe('Commerce Search contract import graph', () => {
 
   it('walks through the runtime registry into the dictionary', () => {
     const graph = staticImportGraph([path.join(root, 'src/capabilities/registry.ts')]);
-    expect(graph.has(path.join(appRoot, 'packages/core-runtime/src/search/lexical/morphology/cs-data-v2.json'))).toBe(
-      true,
-    );
+    const morphology = path.join(appRoot, 'packages/core-runtime/src/search/lexical/morphology');
+    expect(graph.has(path.join(morphology, 'cs-data-v2.ts'))).toBe(true);
+    expect(graph.has(path.join(morphology, 'cs-data-v2-part-1.ts'))).toBe(true);
   });
 });

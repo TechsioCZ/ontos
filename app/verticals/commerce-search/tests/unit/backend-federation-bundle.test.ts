@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { describe, expect, it } from 'effect-rstest';
@@ -18,9 +18,10 @@ describe('Commerce Search backend federation bundle', () => {
   const graph = staticImportGraph([path.join(root, 'api/effect-api.ts')]);
 
   it('packs the Czech dictionary inside the backend remote', () => {
-    expect(graph.has(path.join(appRoot, 'packages/core-runtime/src/search/lexical/morphology/cs-data-v2.json'))).toBe(
-      true,
-    );
+    const morphology = path.join(appRoot, 'packages/core-runtime/src/search/lexical/morphology');
+    const parts = readdirSync(morphology).filter((name) => /^cs-data-v2-part-\d+\.ts$/u.test(name));
+    expect(parts.length).toBeGreaterThan(0);
+    expect(['cs-data-v2.ts', ...parts].filter((name) => !graph.has(path.join(morphology, name)))).toEqual([]);
   });
 
   it('keeps every reached file under a megabyte', () => {

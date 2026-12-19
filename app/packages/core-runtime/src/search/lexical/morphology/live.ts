@@ -7,7 +7,7 @@ import { MorphologyDictionary } from '../contracts.ts';
 import type { MorphologyDictionaryPort, MorphologyIdentity } from '../contracts.ts';
 import { CS_LEXICON_DATA_V1 } from './cs-data-v1.ts';
 import { CS_LEXICON_META_V2 } from './cs-data-v2-meta.ts';
-import csDataV2Pack from './cs-data-v2.json' with { type: 'json' };
+import { CS_LEXICON_PACK_V2 } from './cs-data-v2.ts';
 import { unpackCsLexicon } from './cs-lexicon-pack.ts';
 import type { CsLexiconMetadata } from './cs-lexicon-pack.ts';
 import {
@@ -21,8 +21,9 @@ import type { CsLexicon, CsLexiconData, CsLexiconRead, CsLexiconVersion } from '
 /**
  * Every data version this build can load, oldest first; the last one is current. A superseded
  * version stays here until no active generation was built with it, so a dictionary upgrade does
- * not close reads while the new generation rebuilds. The data is bundled as a JSON asset because
- * the backend federation remote runs from its fetched bytes and cannot read files beside the module.
+ * not close reads while the new generation rebuilds. The backend federation remote runs from fetched bytes
+ * and cannot read files beside the module. Bundling the data as generated TypeScript modules also
+ * lets the Lean Core check follow each import to prove which host loads it.
  */
 export const CS_LEXICON_DATA_VERSIONS: readonly [CsLexiconVersion, ...CsLexiconVersion[]] = [
   CS_LEXICON_DATA_V1,
@@ -121,7 +122,7 @@ interface ShippedPack {
  * when the shipped set is first loaded.
  */
 const shippedPacks: ReadonlyMap<string, ShippedPack> = new Map([
-  [CS_LEXICON_META_V2.dataVersion, { input: csDataV2Pack, metadata: CS_LEXICON_META_V2 }],
+  [CS_LEXICON_META_V2.dataVersion, { input: CS_LEXICON_PACK_V2, metadata: CS_LEXICON_META_V2 }],
 ]);
 
 const shippedLoads = new Map<string, LoadedCsLexicon>();
