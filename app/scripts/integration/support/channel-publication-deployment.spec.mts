@@ -515,7 +515,8 @@ export const world = Effect.gen(function* admissionWorld() {
       values (${randomUUID()}::uuid, ${tenantId}::uuid, ${principalId}::uuid, ${key}, ${randomUUID()}::uuid, 'active')`;
   }
   // the scopes and Ready fences production bootstrap writes for a Tenant; no role or permission is granted to anyone
-  yield* writeTestTenantScopes(operator, {
+  // only an enrolled runtime login installs a tenant scope; the administrative one only seeds rows
+  yield* writeTestTenantScopes(executor, {
     legalEntityIds: [sellerId, controllerId],
     principalId: integration,
     tenantId,
