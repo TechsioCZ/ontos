@@ -48,7 +48,8 @@ import { staffPreviewAuthorizeRead } from './src/api/staff-preview-authorize.rea
 import { storefrontProductSearchRead } from './src/api/storefront-product-search.read.ts';
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
-import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
+import { validateStorefrontSearchConfigurationAction } from './src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from './src/actions/validate-tenant-search-configuration.action.ts';
 // </generated-module-registration-imports>
 
 export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
@@ -63,7 +64,8 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     saveTenantSearchLexiconDraftAction,
     saveStorefrontSearchMerchandisingDraftAction,
     saveTenantSearchMerchandisingDraftAction,
-    validateSearchConfigurationAction,
+    validateStorefrontSearchConfigurationAction,
+    validateTenantSearchConfigurationAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {

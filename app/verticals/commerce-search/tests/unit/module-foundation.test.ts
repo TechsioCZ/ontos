@@ -38,7 +38,8 @@ import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/st
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
 import { SecureRandom } from 'effect/crypto';
-import { validateSearchConfigurationAction } from '../../src/actions/validate-search-configuration.action.ts';
+import { validateStorefrontSearchConfigurationAction } from '../../src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from '../../src/actions/validate-tenant-search-configuration.action.ts';
 import {
   CommerceSearchCapabilities,
   CommerceSearchCapabilitiesLive,
@@ -152,7 +153,8 @@ const actionKeys = [
   'commerce.search.save-tenant-search-lexicon-draft',
   'commerce.search.save-storefront-search-merchandising-draft',
   'commerce.search.save-tenant-search-merchandising-draft',
-  'commerce.search.validate-search-configuration',
+  'commerce.search.validate-storefront-search-configuration',
+  'commerce.search.validate-tenant-search-configuration',
 ];
 
 const storefrontApiKeys = ['storefront-product-search', 'storefront-search', 'storefront-search-suggestions'];
@@ -251,7 +253,14 @@ describe('native Commerce Search consumer module', () => {
         'commerce.search.activate-tenant-search-configuration',
         ['commerce.search.tenant-search-configuration.activate', 'critical'],
       ],
-      ['commerce.search.validate-search-configuration', ['commerce.search.search-configuration.validate', 'routine']],
+      [
+        'commerce.search.validate-storefront-search-configuration',
+        ['commerce.search.storefront-search-configuration.validate', 'routine'],
+      ],
+      [
+        'commerce.search.validate-tenant-search-configuration',
+        ['commerce.search.tenant-search-configuration.validate', 'routine'],
+      ],
     ]);
     expect(
       getVerticalRuntimeActions(commerceSearchRegistration)
@@ -295,7 +304,8 @@ describe('native Commerce Search consumer module', () => {
       'storefrontProductSearch',
       'storefrontSearch',
       'storefrontSearchSuggestions',
-      'validateSearchConfigurationAction',
+      'validateStorefrontSearchConfigurationAction',
+      'validateTenantSearchConfigurationAction',
     ]);
     expect(Object.keys(commerceSearchApi.groups.foundation.endpoints)).toEqual(['readiness']);
     const readKeys = [
@@ -761,12 +771,22 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
 
 const storefrontAction = activateStorefrontSearchConfigurationAction;
 const tenantAction = activateTenantSearchConfigurationAction;
-const validateAction = validateSearchConfigurationAction;
+const validateStorefrontAction = validateStorefrontSearchConfigurationAction;
+const validateTenantAction = validateTenantSearchConfigurationAction;
 const operation = (validationId: string) => ({ kind: 'ACTIVATE' as const, revisionId, validationId });
-const validatePayload = (
-  expectedGeneration: number,
-  target: Schema.Codec.Encoded<typeof validateAction.descriptor.payloadSchema>['target'],
-) => Schema.decodeUnknownSync(validateAction.descriptor.payloadSchema)({ expectedGeneration, revisionId, target });
+type StorefrontTarget = Schema.Codec.Encoded<typeof validateStorefrontAction.descriptor.payloadSchema>['target'];
+const validateStorefrontPayload = (expectedGeneration: number, target: StorefrontTarget) =>
+  Schema.decodeUnknownSync(validateStorefrontAction.descriptor.payloadSchema)({
+    expectedGeneration,
+    revisionId,
+    target,
+  });
+const validateTenantPayload = (expectedGeneration: number) =>
+  Schema.decodeUnknownSync(validateTenantAction.descriptor.payloadSchema)({
+    expectedGeneration,
+    revisionId,
+    target: tenantTarget,
+  });
 
 it.effect('activates only the authorized lane scopes and replays without current facts', () =>
   Effect.gen(function* verifyBindings() {
@@ -776,8 +796,8 @@ it.effect('activates only the authorized lane scopes and replays without current
     const validateAllId = identifier(2);
     const tenantActivationId = identifier(3);
     const target = { kind: 'STOREFRONT', storefrontAppId } as const;
-    const scoped = yield* getActionHandler(validateAction)(
-      validatePayload(0, target),
+    const scoped = yield* getActionHandler(validateStorefrontAction)(
+      validateStorefrontPayload(0, target),
       harness.context(validateId),
     ).pipe(Effect.provide(harness.registry));
     expect(scoped).toMatchObject({ outcome: 'READY', validationId: validateId });
@@ -789,8 +809,8 @@ it.effect('activates only the authorized lane scopes and replays without current
     const activated = yield* runStorefront;
     expect(activated).toEqual({ activationId: storefrontId, generation: 1, revisionId });
     expect(harness.calls).toEqual([storefrontAppId]);
-    const all = yield* getActionHandler(validateAction)(
-      validatePayload(1, tenantTarget),
+    const all = yield* getActionHandler(validateTenantAction)(
+      validateTenantPayload(1),
       harness.context(validateAllId),
     ).pipe(Effect.provide(harness.registry));
     expect(all).toMatchObject({ outcome: 'READY', validationId: validateAllId });
@@ -817,8 +837,8 @@ it.effect('activates only the authorized lane scopes and replays without current
 it.effect('distinguishes missing non-target scope facts from missing Catalog attestation', () =>
   Effect.gen(function* verifyUnavailableEvidence() {
     const harness = yield* bindingsHarness();
-    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
-    const validate = (id: string) => getActionHandler(validateAction)(payload, harness.context(id));
+    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const validate = (id: string) => getActionHandler(validateStorefrontAction)(payload, harness.context(id));
     const blocked = yield* validate(identifier(4)).pipe(Effect.provide(harness.registryWithoutCatalog));
     expect(blocked).toMatchObject({
       outcome: 'BLOCKED',
@@ -851,9 +871,9 @@ it.effect('distinguishes missing non-target scope facts from missing Catalog att
 it.effect('rejects malformed persisted layout on a non-target slice before recording validation', () =>
   Effect.gen(function* verifyInvalidLayout() {
     const harness = yield* bindingsHarness();
-    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
     const validate = (id: string) =>
-      getActionHandler(validateAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
+      getActionHandler(validateStorefrontAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
     yield* validate(identifier(4));
     const before = harness.validation();
     const lanes = harness.lanes();
@@ -879,7 +899,8 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
     access: 'allowed',
     ownerRegistration: commerceSearchRegistration,
     services: [
-      bindActionTestServices(validateAction, services),
+      bindActionTestServices(validateStorefrontAction, services),
+      bindActionTestServices(validateTenantAction, services),
       bindActionTestServices(storefrontAction, services),
       bindActionTestServices(tenantAction, services),
     ],
@@ -1002,20 +1023,21 @@ it.live('says once from the assembled host that no storefront address lookup is 
       Logger.layer([Logger.make(({ message }) => warnings.push(message))]),
     );
     const candidate = { expectedGeneration: 0, revisionId, target: { kind: 'STOREFRONT', storefrontAppId } } as const;
-    yield* send('validate-search-configuration', 11, candidate);
-    yield* send('validate-search-configuration', 12, candidate);
+    yield* send('validate-storefront-search-configuration', 11, candidate);
+    yield* send('validate-storefront-search-configuration', 12, candidate);
     expect(warnings.flat().filter((message) => message === STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED)).toHaveLength(1);
   }),
 );
 
 it.live('supplies assessment evidence on the assembled HTTP router for all configuration commands', () =>
   Effect.gen(function* verifyConfigurationHttp() {
-    const validateSlug = 'validate-search-configuration';
+    const validateSlug = 'validate-storefront-search-configuration';
+    const validateTenantSlug = 'validate-tenant-search-configuration';
     const target = { kind: 'STOREFRONT', storefrontAppId } as const;
     const candidate = { expectedGeneration: 0, revisionId, target };
     const production = yield* bindingsHarness();
     const sendProduction = yield* mountConfigurationHttp(production, false);
-    const decodeValidation = Schema.decodeUnknownEffect(validateAction.descriptor.resultSchema);
+    const decodeValidation = Schema.decodeUnknownEffect(validateStorefrontAction.descriptor.resultSchema);
     // The shipped capability registry validates the shipped defaults, listing prices included (I1, #1696).
     const shipped = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
     expect(shipped.outcome).toBe('READY');
@@ -1036,7 +1058,7 @@ it.live('supplies assessment evidence on the assembled HTTP router for all confi
     expect(storefront).toMatchObject({ generation: 1, revisionId });
     expect(attested.lanes()).toEqual([identifier(2), null]);
     const all = yield* decodeValidation(
-      yield* send(validateSlug, 14, {
+      yield* send(validateTenantSlug, 14, {
         expectedGeneration: 1,
         revisionId,
         target: tenantTarget,

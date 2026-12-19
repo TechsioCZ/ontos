@@ -48,7 +48,8 @@ import { StorefrontSearchApi } from '@app/commerce-search-contracts/storefront-s
 import { storefrontSearchRead } from './src/api/storefront-search.read.ts';
 import { StorefrontSearchSuggestionsApi } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { storefrontSearchSuggestionsRead } from './src/api/storefront-search-suggestions.read.ts';
-import { validateSearchConfigurationAction } from './src/actions/validate-search-configuration.action.ts';
+import { validateStorefrontSearchConfigurationAction } from './src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from './src/actions/validate-tenant-search-configuration.action.ts';
 // </generated-module-manifest-imports>
 
 interface CommerceSearchManifest extends OntosModuleManifestInput {
@@ -107,7 +108,8 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       saveTenantSearchLexiconDraftAction,
       saveStorefrontSearchMerchandisingDraftAction,
       saveTenantSearchMerchandisingDraftAction,
-      validateSearchConfigurationAction,
+      validateStorefrontSearchConfigurationAction,
+      validateTenantSearchConfigurationAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -141,7 +143,8 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         'save-tenant-search-configuration-draft': OntosMcpHidden,
         'save-tenant-search-lexicon-draft': OntosMcpHidden,
         'save-tenant-search-merchandising-draft': OntosMcpHidden,
-        'validate-search-configuration': OntosMcpHidden,
+        'validate-storefront-search-configuration': OntosMcpHidden,
+        'validate-tenant-search-configuration': OntosMcpHidden,
       },
       approvals: false,
       description: { cs: 'Konfigurace a vyhledávání v obchodě.', en: 'Search configuration and storefront discovery.' },

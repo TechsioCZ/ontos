@@ -8,6 +8,8 @@ import { saveStorefrontSearchMerchandisingDraftAction } from '../../src/actions/
 import { saveTenantSearchConfigurationDraftAction } from '../../src/actions/save-tenant-search-configuration-draft.action.ts';
 import { saveTenantSearchLexiconDraftAction } from '../../src/actions/save-tenant-search-lexicon-draft.action.ts';
 import { saveTenantSearchMerchandisingDraftAction } from '../../src/actions/save-tenant-search-merchandising-draft.action.ts';
+import { validateStorefrontSearchConfigurationAction } from '../../src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from '../../src/actions/validate-tenant-search-configuration.action.ts';
 import {
   SaveStorefrontSearchConfigurationDraftPayloadSchema,
   SaveTenantSearchConfigurationDraftPayloadSchema,
@@ -20,6 +22,10 @@ import {
   SaveStorefrontSearchMerchandisingDraftPayloadSchema,
   SaveTenantSearchMerchandisingDraftPayloadSchema,
 } from '../../shared/actions/save-search-merchandising-draft.ts';
+import {
+  ValidateStorefrontSearchConfigurationPayloadSchema,
+  ValidateTenantSearchConfigurationPayloadSchema,
+} from '../../shared/actions/validate-search-configuration.ts';
 
 const scope = {
   ...Schema.decodeSync(TrustedPrincipalContextSchema)({
@@ -34,6 +40,7 @@ const scope = {
 const retiredKey = 'commerce.search.search-configuration-draft.save';
 const retiredLexiconKey = 'commerce.search.search-lexicon-draft.save';
 const retiredMerchandisingKey = 'commerce.search.search-merchandising-draft.save';
+const retiredValidateKey = 'commerce.search.search-configuration.validate';
 const shopA = 'shop-a';
 
 describe('Search configuration draft split permissions', () => {
@@ -262,6 +269,82 @@ describe('Search merchandising draft split permissions', () => {
     expect(
       Schema.decodeUnknownExit(SaveStorefrontSearchMerchandisingDraftPayloadSchema)({
         ...draft,
+        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+      })._tag,
+    ).toBe('Success');
+  });
+});
+
+describe('Search configuration validation split permissions', () => {
+  it('declares the Tenant half scope-wide and the Storefront half record-scoped', () => {
+    const tenant = validateTenantSearchConfigurationAction.descriptor.accessDeclaration;
+    const storefront = validateStorefrontSearchConfigurationAction.descriptor.accessDeclaration;
+    expect({
+      key: tenant?.key,
+      lineage: tenant?.lineage,
+      meaningVersion: tenant?.meaningVersion,
+      risk: tenant?.risk,
+      selectors: tenant?.selectors,
+    }).toEqual({
+      key: 'commerce.search.tenant-search-configuration.validate',
+      lineage: { splitFrom: retiredValidateKey },
+      meaningVersion: 'scope.forbidden',
+      risk: 'routine',
+      selectors: [],
+    });
+    expect({
+      key: storefront?.key,
+      lineage: storefront?.lineage,
+      meaningVersion: storefront?.meaningVersion,
+      risk: storefront?.risk,
+      selectors: storefront?.selectors,
+    }).toEqual({
+      key: 'commerce.search.storefront-search-configuration.validate',
+      lineage: { splitFrom: retiredValidateKey },
+      meaningVersion: 'scope.forbidden',
+      risk: 'routine',
+      selectors: ['all'],
+    });
+    expect(validateTenantSearchConfigurationAction.descriptor.accessDeclaration?.key).not.toBe(retiredValidateKey);
+    expect(validateStorefrontSearchConfigurationAction.descriptor.accessDeclaration?.key).not.toBe(retiredValidateKey);
+  });
+
+  it('resolves the Storefront access target to the Storefront the payload names', () => {
+    const payload = Schema.decodeSync(ValidateStorefrontSearchConfigurationPayloadSchema)({
+      expectedGeneration: 0,
+      revisionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+    });
+    expect(validateStorefrontSearchConfigurationAction.descriptor.accessTarget?.(payload, scope)).toEqual({
+      moduleKey: 'commerce.search',
+      recordKey: shopA,
+    });
+    expect(validateTenantSearchConfigurationAction.descriptor.accessTarget).toBeUndefined();
+  });
+
+  it('refuses a Tenant target on the Storefront payload and a Storefront target on the Tenant payload', () => {
+    const validation = { expectedGeneration: 0, revisionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
+    expect(
+      Schema.decodeUnknownExit(ValidateStorefrontSearchConfigurationPayloadSchema)({
+        ...validation,
+        target: { kind: 'TENANT' },
+      })._tag,
+    ).toBe('Failure');
+    expect(
+      Schema.decodeUnknownExit(ValidateTenantSearchConfigurationPayloadSchema)({
+        ...validation,
+        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+      })._tag,
+    ).toBe('Failure');
+    expect(
+      Schema.decodeUnknownExit(ValidateTenantSearchConfigurationPayloadSchema)({
+        ...validation,
+        target: { kind: 'TENANT' },
+      })._tag,
+    ).toBe('Success');
+    expect(
+      Schema.decodeUnknownExit(ValidateStorefrontSearchConfigurationPayloadSchema)({
+        ...validation,
         target: { kind: 'STOREFRONT', storefrontAppId: shopA },
       })._tag,
     ).toBe('Success');

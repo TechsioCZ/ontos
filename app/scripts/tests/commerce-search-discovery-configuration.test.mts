@@ -34,7 +34,7 @@ import {
 
 const draftActions = [
   'save-storefront-search-configuration-draft',
-  'validate-search-configuration',
+  'validate-storefront-search-configuration',
   'activate-storefront-search-configuration',
 ];
 const target = { kind: 'STOREFRONT', storefrontAppId };
@@ -146,7 +146,7 @@ describe('Products-only discovery configuration', () => {
         [
           'save-storefront-search-configuration-draft',
           'save-storefront-search-lexicon-draft',
-          'validate-search-configuration',
+          'validate-storefront-search-configuration',
           'activate-storefront-search-configuration',
         ].map((action) => `https://fixture.invalid/commerce-search-api/commerce-search/actions/${action}`),
       );

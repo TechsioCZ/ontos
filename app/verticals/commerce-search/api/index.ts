@@ -88,7 +88,8 @@ import { staffPreviewAuthorizeReadApiLive } from './staff-preview-authorize-read
 import { storefrontProductSearchReadApiLive } from './storefront-product-search-read-server.ts';
 import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts';
 import { storefrontSearchSuggestionsReadApiLive } from './storefront-search-suggestions-read-server.ts';
-import { validateSearchConfigurationActionApiLive } from './validate-search-configuration-action-server.ts';
+import { validateStorefrontSearchConfigurationActionApiLive } from './validate-storefront-search-configuration-action-server.ts';
+import { validateTenantSearchConfigurationActionApiLive } from './validate-tenant-search-configuration-action-server.ts';
 // </generated-governed-http-handler-imports>
 import { storefrontAddressConsumer } from '../src/integrations/storefront-addresses/consumer-configuration.ts';
 import { StorefrontLinkLookupDiagnosticLive } from '../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
@@ -292,7 +293,8 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     storefrontProductSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchSuggestionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    validateSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    validateStorefrontSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    validateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(governedReadApiHandlersLive),

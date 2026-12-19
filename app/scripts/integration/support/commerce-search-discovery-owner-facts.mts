@@ -61,7 +61,8 @@ import { SaveStorefrontSearchMerchandisingDraftActionApi } from '../../../vertic
 import { SaveTenantSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-merchandising-draft-action.ts';
 import { SaveStorefrontSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-lexicon-draft-action.ts';
 import { SaveTenantSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-lexicon-draft-action.ts';
-import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
+import { ValidateStorefrontSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-storefront-search-configuration-action.ts';
+import { ValidateTenantSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-tenant-search-configuration-action.ts';
 import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
 import { CreateContentActionApi } from '../../../verticals/content/shared/apis/create-content-action.ts';
 import { CreateVariantActionApi } from '../../../verticals/content/shared/apis/create-variant-action.ts';
@@ -142,7 +143,8 @@ const actionApis = {
   'set-variant-attribute-override': actionContract(SetVariantAttributeOverrideActionApi),
   'suspend-market': actionContract(SuspendMarketActionApi),
   'update-product': actionContract(UpdateProductActionApi),
-  'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
+  'validate-storefront-search-configuration': actionContract(ValidateStorefrontSearchConfigurationActionApi),
+  'validate-tenant-search-configuration': actionContract(ValidateTenantSearchConfigurationActionApi),
   'withdraw-publication': actionContract(WithdrawPublicationActionApi),
 };
 const problemFields = Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.String) });

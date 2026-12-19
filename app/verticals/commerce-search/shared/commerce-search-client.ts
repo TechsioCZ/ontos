@@ -54,10 +54,15 @@ export {
 } from '../src/api/save-tenant-search-merchandising-draft-action-client.ts';
 export type { SaveTenantSearchMerchandisingDraftActionClientOptions } from '../src/api/save-tenant-search-merchandising-draft-action-client.ts';
 export {
-  executeValidateSearchConfiguration,
-  executeValidateSearchConfigurationWithAuthorization,
-} from '../src/api/validate-search-configuration-action-client.ts';
-export type { ValidateSearchConfigurationActionClientOptions } from '../src/api/validate-search-configuration-action-client.ts';
+  executeValidateStorefrontSearchConfiguration,
+  executeValidateStorefrontSearchConfigurationWithAuthorization,
+} from '../src/api/validate-storefront-search-configuration-action-client.ts';
+export type { ValidateStorefrontSearchConfigurationActionClientOptions } from '../src/api/validate-storefront-search-configuration-action-client.ts';
+export {
+  executeValidateTenantSearchConfiguration,
+  executeValidateTenantSearchConfigurationWithAuthorization,
+} from '../src/api/validate-tenant-search-configuration-action-client.ts';
+export type { ValidateTenantSearchConfigurationActionClientOptions } from '../src/api/validate-tenant-search-configuration-action-client.ts';
 export {
   executeActivateTenantSearchConfiguration,
   executeActivateTenantSearchConfigurationWithAuthorization,

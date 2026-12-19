@@ -22,7 +22,8 @@ import { StaffPreviewAuthorizeApi } from './apis/staff-preview-authorize.ts';
 import { StorefrontProductSearchApi } from '@app/commerce-search-contracts/storefront-product-search';
 import { StorefrontSearchApi } from '@app/commerce-search-contracts/storefront-search';
 import { StorefrontSearchSuggestionsApi } from '@app/commerce-search-contracts/storefront-search-suggestions';
-import { ValidateSearchConfigurationActionApi } from './apis/validate-search-configuration-action.ts';
+import { ValidateStorefrontSearchConfigurationActionApi } from './apis/validate-storefront-search-configuration-action.ts';
+import { ValidateTenantSearchConfigurationActionApi } from './apis/validate-tenant-search-configuration-action.ts';
 // </generated-governed-http-api-imports>
 
 import { identity as governedHttpApiIdentity } from 'effect';
@@ -60,7 +61,8 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(StorefrontProductSearchApi)
   .addHttpApi(StorefrontSearchApi)
   .addHttpApi(StorefrontSearchSuggestionsApi)
-  .addHttpApi(ValidateSearchConfigurationActionApi)
+  .addHttpApi(ValidateStorefrontSearchConfigurationActionApi)
+  .addHttpApi(ValidateTenantSearchConfigurationActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(governedHttpApiIdentity);

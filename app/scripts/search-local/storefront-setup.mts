@@ -24,12 +24,12 @@ import { executeAssociateStorefrontWithAuthorization } from '../../verticals/com
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { RequestSearchProjectionWorkPayloadSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
 import { SaveStorefrontSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
-import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
+import { ValidateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verticals/commerce-search/src/api/request-search-projection-work-action-client.ts';
 import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
 import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
-import { executeValidateSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
+import { executeValidateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-storefront-search-configuration-action-client.ts';
 import { RegisterStorefrontApplicationPayloadSchema } from '../../verticals/storefront-registry/shared/actions/register-storefront-application.ts';
 import { RegisterStorefrontClientBindingPayloadSchema } from '../../verticals/storefront-registry/shared/actions/storefront-client-binding.ts';
 import { executeRegisterStorefrontApplicationWithAuthorization } from '../../verticals/storefront-registry/src/api/register-storefront-application-action-client.ts';
@@ -541,10 +541,10 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
         governedAction({
           audience: SEARCH,
           candidate: { expectedGeneration: head.generation, revisionId: saved.revisionId, target },
-          execute: executeValidateSearchConfigurationWithAuthorization,
+          execute: executeValidateStorefrontSearchConfigurationWithAuthorization,
           idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} validate ${String(count)}`),
           phase: PHASE,
-          schema: ValidateSearchConfigurationPayloadSchema,
+          schema: ValidateStorefrontSearchConfigurationPayloadSchema,
           session: input.session,
           step: `${CONFIGURATION_STEP} validate`,
         }),

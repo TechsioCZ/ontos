@@ -71,7 +71,8 @@ const sharedStaffCapabilities = [
   'commerce.content.selection.change',
   'commerce.search.storefront-search-configuration-draft.save',
   'commerce.search.tenant-search-configuration-draft.save',
-  'commerce.search.search-configuration.validate',
+  'commerce.search.storefront-search-configuration.validate',
+  'commerce.search.tenant-search-configuration.validate',
   'commerce.search.storefront-search-configuration.activate',
   // Every seller models its own measured Variant Axis: Units, an attribute, a typed Product and its Variants.
   'commerce.catalog.configuration-unit.create',

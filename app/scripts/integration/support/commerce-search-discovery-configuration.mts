@@ -17,7 +17,7 @@ import { LexiconChangesSchema } from '../../../verticals/commerce-search/shared/
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
 import { executeSaveStorefrontSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-lexicon-draft-action-client.ts';
-import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
+import { executeValidateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-storefront-search-configuration-action-client.ts';
 import { isDiscoveryPreviewProof, runDiscoveryPreview } from './commerce-search-discovery-preview.mts';
 import type { DiscoveryPreviewAccess, DiscoveryPreviewProof } from './commerce-search-discovery-preview.mts';
 import type { DiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
@@ -139,7 +139,7 @@ const discoveryLexiconRules = [
     },
   },
 ] as const;
-const validate = 'validate-search-configuration';
+const validate = 'validate-storefront-search-configuration';
 // The one explicit PRODUCT_LEVEL row: the alternative price/availability policy validates and serves too.
 const productsOnly = {
   autocompleteLimits: { categories: 0, content: 0, products: 1 },
@@ -300,7 +300,7 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   const validation = yield* runDiscoveryOwnerAction(
     validate,
     ValidateSearchConfigurationResultSchema,
-    executeValidateSearchConfigurationWithAuthorization(
+    executeValidateStorefrontSearchConfigurationWithAuthorization(
       { expectedGeneration: generation, revisionId, target },
       ...(yield* credentials(validate)),
     ),
@@ -631,7 +631,7 @@ export const activateDiscoveryLexicon = Effect.fn('Discovery.activateLexicon')(f
   const validation = yield* runDiscoveryOwnerAction(
     validate,
     ValidateSearchConfigurationResultSchema,
-    executeValidateSearchConfigurationWithAuthorization(
+    executeValidateStorefrontSearchConfigurationWithAuthorization(
       { expectedGeneration: generation, revisionId, target },
       ...(yield* credentials(validate)),
     ),

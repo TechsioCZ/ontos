@@ -24,7 +24,7 @@ const {
 const secondBearer = Redacted.make('offline-second-bearer');
 const actions = [
   'save-storefront-search-configuration-draft',
-  'validate-search-configuration',
+  'validate-storefront-search-configuration',
   'activate-storefront-search-configuration',
 ];
 

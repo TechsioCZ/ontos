@@ -26,7 +26,8 @@ import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '
 import { executeSaveTenantSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-tenant-search-configuration-draft-action-client.ts';
 import { executeSaveStorefrontSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-lexicon-draft-action-client.ts';
 import { executeSaveStorefrontSearchMerchandisingDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-merchandising-draft-action-client.ts';
-import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
+import { executeValidateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-storefront-search-configuration-action-client.ts';
+import { executeValidateTenantSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-tenant-search-configuration-action-client.ts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
 /**
@@ -52,7 +53,6 @@ export interface DiscoveryActivation {
 }
 type Target = { readonly kind: 'TENANT' } | { readonly kind: 'STOREFRONT'; readonly storefrontAppId: string };
 
-const validate = 'validate-search-configuration';
 const searchOwner = 'commerce-search';
 const unexpected = (action: string) =>
   Effect.fail(new Error(`Discovery governance ${action}: unexpected owner receipt`));
@@ -126,21 +126,33 @@ const validateReady = Effect.fnUntraced(function* validateReady(
   generation: number,
 ) {
   const decoded = yield* decodeTarget(target);
-  const validation = yield* runDiscoveryOwnerAction(
-    validate,
-    ValidateSearchConfigurationResultSchema,
-    executeValidateSearchConfigurationWithAuthorization(
-      { expectedGeneration: generation, revisionId, target: decoded },
-      ...(yield* credentialsFor(input)(validate)),
-    ),
-  );
+  const action =
+    decoded.kind === 'TENANT' ? 'validate-tenant-search-configuration' : 'validate-storefront-search-configuration';
+  const validation =
+    decoded.kind === 'TENANT'
+      ? yield* runDiscoveryOwnerAction(
+          action,
+          ValidateSearchConfigurationResultSchema,
+          executeValidateTenantSearchConfigurationWithAuthorization(
+            { expectedGeneration: generation, revisionId, target: decoded },
+            ...(yield* credentialsFor(input)(action)),
+          ),
+        )
+      : yield* runDiscoveryOwnerAction(
+          action,
+          ValidateSearchConfigurationResultSchema,
+          executeValidateStorefrontSearchConfigurationWithAuthorization(
+            { expectedGeneration: generation, revisionId, target: decoded },
+            ...(yield* credentialsFor(input)(action)),
+          ),
+        );
   if (
     validation.outcome !== 'READY' ||
     validation.observedGeneration !== generation ||
     validation.revisionId !== revisionId
   ) {
     return yield* Effect.fail(
-      new Error(`Discovery governance ${validate}: ${validation.outcome} ${validation.problems.join(',')}`),
+      new Error(`Discovery governance ${action}: ${validation.outcome} ${validation.problems.join(',')}`),
     );
   }
   return validation.validationId;
