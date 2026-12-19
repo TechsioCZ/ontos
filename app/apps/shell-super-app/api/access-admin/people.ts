@@ -641,16 +641,49 @@ const visiblePeople = Effect.fn('AccessAdminPeople.visiblePeople')(function* vis
     );
 });
 
+/** The session, the tenant's people intent and the one Core instant every question of a Lidé read is asked at. */
+const openRead = Effect.fn('AccessAdminPeople.openRead')(function* openPeopleRead(headers: Headers) {
+  const scope = yield* requireScope(headers);
+  const view = yield* readView(scope);
+  const now = yield* coreInstant;
+  return { now, scope, view };
+});
+
 /** One admitted read: the session, the tenant's people intent and what this declaration may see of it. */
 const admitRead = Effect.fn('AccessAdminPeople.admitRead')(function* admitPeopleRead(
   headers: Headers,
   declaration: AccessDeclaration,
 ) {
-  const scope = yield* requireScope(headers);
-  const view = yield* readView(scope);
-  const now = yield* coreInstant;
+  const { now, scope, view } = yield* openRead(headers);
   const reach = yield* requireReach(scope, view, declaration, now);
   return { now, reach, scope, view };
+});
+
+/**
+ * One admitted read that shows who changed its rows. The read's own declaration and the authority-metadata
+ * capability ("Proč?", O88) travel in ONE gate batch, in the tenant context and each company's own scope at the
+ * same Core instant: the gate reads the actor, each context and its engine snapshot once and writes each context's
+ * evidence in one transaction, instead of a second full admission pass. Only the read's own answer admits; a read
+ * that covers no scope is refused as `admitRead` refuses it. The authority answer only decides what is disclosed.
+ */
+const admitDisclosingRead = Effect.fn('AccessAdminPeople.admitDisclosingRead')(function* admitDisclosingPeopleRead(
+  headers: Headers,
+  declaration: AccessDeclaration,
+) {
+  const { now, scope, view } = yield* openRead(headers);
+  const [readable, authority] = yield* roleReadScopes({
+    companies: companiesOf(view),
+    declarations: [declaration, accessExplainDeclarations.readAuthority],
+    now,
+    scope,
+  });
+  if (readable === undefined || authority === undefined) {
+    return yield* Effect.fail(accessAdminUnavailableProblem());
+  }
+  if (coversNoRole(readable)) {
+    return yield* Effect.fail(forbidden(PEOPLE_NOT_AVAILABLE));
+  }
+  return { authority, reach: reachOf(view, readable), scope, view };
 });
 
 const scopeLabelOf = (labels: AccessDirectoryScopeLabels, view: View, scopeId: string): string => {
@@ -852,28 +885,19 @@ const heldCapabilityKeys = (view: View, actor: string, scopeIds: ReadonlySet<str
 
 /**
  * Who really changed the rows one answer shows. Authority metadata is its own capability, asked as "Proč?"
- * asks it: in the tenant context, and again in each company's own scope (O88). Nothing is read for a
- * person who holds it nowhere among the shown rows.
+ * asks it: in the tenant context, and again in each company's own scope (O88), in the read's own admission
+ * batch (`admitDisclosingRead`). Nothing is read for a person who holds it nowhere among the shown rows.
  */
 const disclosureFor = Effect.fn('AccessAdminPeople.provenance')(function* provenanceDisclosureOf(
   scope: OperationalScope,
   view: View,
-  now: Date,
+  authority: RoleReadScope,
   rows: readonly { readonly recordId: string; readonly scopeId: string }[],
 ) {
-  if (rows.length === 0) {
+  if (rows.length === 0 || !authority.tenant) {
     return NOTHING_DISCLOSED;
   }
-  const readable = yield* roleReadScope({
-    companies: companiesOf(view),
-    declaration: accessExplainDeclarations.readAuthority,
-    now,
-    scope,
-  });
-  if (!readable.tenant) {
-    return NOTHING_DISCLOSED;
-  }
-  const { scopeIds } = reachOf(view, readable);
+  const { scopeIds } = reachOf(view, authority);
   const commands = yield* AccessPeopleCommands;
   const records = yield* commands
     .readProvenance(
@@ -891,7 +915,7 @@ const list = Effect.fn('AccessAdminPeople.list')(function* listPeople(
   headers: Headers,
   payload: ListAccessPeoplePayload,
 ) {
-  const { now, reach, scope, view } = yield* admitRead(headers, accessPeopleDeclarations.list);
+  const { authority, reach, scope, view } = yield* admitDisclosingRead(headers, accessPeopleDeclarations.list);
   const people = yield* visiblePeople(scope, view, reach);
   const query = payload.query?.toLocaleLowerCase();
   const target = payload.scope;
@@ -911,7 +935,7 @@ const list = Effect.fn('AccessAdminPeople.list')(function* listPeople(
   const page = yield* pageOf(matching, payload);
   const shown = new Set(page.items.map((person) => String(person.principalId)));
   const isShown = (holder: ViewAssignment['holder']) => shown.has(principalOfHolder(holder) ?? '');
-  const disclosure = yield* disclosureFor(scope, view, now, [
+  const disclosure = yield* disclosureFor(scope, view, authority, [
     ...assignmentRows(view.assignments.filter(({ holder, scopeId }) => isShown(holder) && reach.scopeIds.has(scopeId))),
     ...visibleMemberships(view, reach).flatMap(({ holder, id, scopeId }) =>
       isShown(holder) ? [{ recordId: id, scopeId }] : [],
@@ -1013,7 +1037,7 @@ const assignments = Effect.fn('AccessAdminPeople.assignments')(function* listPer
   headers: Headers,
   payload: ListAccessAssignmentsPayload,
 ) {
-  const { now, reach, scope, view } = yield* admitRead(headers, accessPeopleDeclarations.assignments);
+  const { authority, reach, scope, view } = yield* admitDisclosingRead(headers, accessPeopleDeclarations.assignments);
   const people = yield* visiblePeople(scope, view, reach);
   if (!people.some((person) => String(person.principalId) === payload.principalId)) {
     // A person outside this reach is indistinguishable from one that does not exist.
@@ -1024,7 +1048,7 @@ const assignments = Effect.fn('AccessAdminPeople.assignments')(function* listPer
       reach.scopeIds.has(assignment.scopeId) && principalOfHolder(assignment.holder) === payload.principalId,
   );
   const page = yield* pageOf(held, payload);
-  const disclosure = yield* disclosureFor(scope, view, now, assignmentRows(page.items));
+  const disclosure = yield* disclosureFor(scope, view, authority, assignmentRows(page.items));
   return yield* encoded(
     ListAccessAssignmentsResponseSchema,
     {
