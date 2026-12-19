@@ -1,20 +1,26 @@
-import { Duration, Effect, Option, Redacted } from 'effect';
+import { Clock, Duration, Effect, Fiber, Option, Redacted } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { ownerRefused } from '../search-local/outcomes.mts';
 import {
+  awaitNotice,
   businessQuestion,
   judgeExactListing,
   judgeFinds,
   judgeHidden,
   judgeLikeUnknown,
+  judgeNotice,
   judgeRefused,
+  requestCompanyReconcile,
   runBusinessProof,
 } from './business.mts';
 import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts';
 import { BUSINESS_CUSTOMERS_NEED } from './customers.mts';
 import type { Exchange, JsonValue } from './http.mts';
+import type { ProjectionOperator } from './projection.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
 /*
@@ -161,6 +167,7 @@ it.effect('reports MISSING with what DEV lacks when no business buyers are provi
       actor: Option.none(),
       config,
       customers: Option.none(),
+      projectionKey: Option.none(),
       timeout: Duration.seconds(1),
       token: 'zkghij',
     }).pipe(
@@ -173,5 +180,107 @@ it.effect('reports MISSING with what DEV lacks when no business buyers are provi
     const recorder = yield* ProofRecorder;
     expect(yield* recorder.checks).toMatchObject([{ step: 'business: company search', verdict: 'MISSING' }]);
     expect(yield* recorder.needsOnDev).toEqual([BUSINESS_CUSTOMERS_NEED]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it('credits the enrolment notice only with an answer received before the periodic reconciliation fell due', () => {
+  const grant = 1_800_000_000_000;
+  const notice = {
+    dueAtMs: Option.some(grant + 600_000),
+    limitMs: 300_000,
+    servedAtMs: Option.some(grant + 20_000),
+    startedAtMs: grant,
+  };
+  expect(judgeNotice(notice)).toMatchObject({ fields: { dueInMs: 600_000, servedInMs: 20_000 }, verdict: 'PASS' });
+  // The whole bound passed before the periodic reconciliation was due and A was not answered: the notice failed.
+  expect(judgeNotice({ ...notice, servedAtMs: Option.none() }).verdict).toBe('FAIL');
+  expect(judgeNotice({ ...notice, servedAtMs: Option.some(grant + 300_000) }).verdict).toBe('FAIL');
+  // The periodic reconciliation fell due inside the bound: only an answer before it counts.
+  const early = { ...notice, dueAtMs: Option.some(grant + 60_000) };
+  expect(judgeNotice({ ...early, servedAtMs: Option.some(grant + 30_000) }).verdict).toBe('PASS');
+  expect(judgeNotice({ ...early, servedAtMs: Option.some(grant + 60_000) }).verdict).toBe('BLOCKED');
+  expect(judgeNotice({ ...early, servedAtMs: Option.none() }).verdict).toBe('BLOCKED');
+  // No due time read, or one already due at the grant: nothing tells the notice apart.
+  expect(judgeNotice({ ...notice, dueAtMs: Option.none() }).verdict).toBe('BLOCKED');
+  expect(judgeNotice({ ...notice, dueAtMs: Option.some(grant) }).verdict).toBe('BLOCKED');
+});
+
+/** A's listing: Search has no index for A until `fromMs` after the grant, then A's own index answers it, empty. */
+const answeredFrom = (startedAtMs: number, fromMs: number) =>
+  Clock.currentTimeMillis.pipe(
+    Effect.map((now) => (now - startedAtMs >= fromMs ? listing([]) : refused('SEARCH_UNAVAILABLE', 'x', 503))),
+  );
+const awaitAnswer = (fromMs: number, dueInMs: number) =>
+  Effect.gen(function* wait() {
+    const startedAtMs = yield* Clock.currentTimeMillis;
+    yield* awaitNotice(Duration.seconds(300), answeredFrom(startedAtMs, fromMs), [], {
+      dueAtMs: Option.some(startedAtMs + dueInMs),
+      startedAtMs,
+    });
+  });
+
+it.effect('polls A once a second with no request and stops at the bound or the periodic reconciliation', () =>
+  Effect.gen(function* notice() {
+    const fiber = yield* Effect.all(
+      [
+        awaitAnswer(20_000, 600_000),
+        awaitAnswer(Number.POSITIVE_INFINITY, 600_000),
+        awaitAnswer(Number.POSITIVE_INFINITY, 60_000),
+      ],
+      { discard: true },
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust(Duration.hours(1));
+    yield* Fiber.join(fiber);
+    const recorder = yield* ProofRecorder;
+    expect(yield* recorder.checks).toMatchObject([
+      { fields: { attempts: 21, servedInMs: 20_000 }, verdict: 'PASS' },
+      { fields: { attempts: 300, servedInMs: null }, verdict: 'FAIL' },
+      { fields: { attempts: 60, servedInMs: null }, verdict: 'BLOCKED' },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+const REQUEST_ID = '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';
+const operatorOf = (request: ProjectionOperator['request']): ProjectionOperator => ({
+  request,
+  status: Effect.die('the reconcile reads no status'),
+});
+
+it.effect('asks the reconcile with the projection key only: BLOCKED without it, FAIL when Search refuses it', () =>
+  Effect.gen(function* reconcile() {
+    const step = 'business: Search reconciles the B2B slice';
+    const kinds: string[] = [];
+    const refusing = operatorOf((_kind, requestStep) =>
+      Effect.fail(
+        ownerRefused('storefront', requestStep, 'commerce-search', 'search_projection_work_workload_required'),
+      ),
+    );
+    const accepting = operatorOf((kind) =>
+      Effect.sync(() => {
+        kinds.push(kind);
+        return REQUEST_ID;
+      }),
+    );
+    yield* Effect.all(
+      [
+        requestCompanyReconcile(Option.none()),
+        requestCompanyReconcile(Option.some(refusing)),
+        requestCompanyReconcile(Option.some(accepting)),
+      ],
+      { discard: true },
+    ).pipe(
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((_request, url) => Effect.die(`Unexpected request to ${url.href}`)),
+      ),
+      Effect.provide(SecureRandom.layerWebCrypto),
+    );
+    const recorder = yield* ProofRecorder;
+    expect(kinds).toEqual(['RECONCILE']);
+    expect(yield* recorder.checks).toMatchObject([
+      { step, verdict: 'BLOCKED' },
+      { fields: { outcome: 'OwnerRefused' }, step, verdict: 'FAIL' },
+      { fields: { requestId: REQUEST_ID }, step, verdict: 'PASS' },
+    ]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );

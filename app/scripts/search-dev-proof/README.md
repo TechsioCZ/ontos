@@ -222,9 +222,17 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      signed out on every path.
    - **Business buyers** (#1626, #1645, #1691, #1705), on the B2B storefront of `b2b.client`, as demo-owner through the
      owners' Actions with the check's own run id: companies A and B (a Party, a CUSTOMER Counterparty of the
-     storefront's seller, an ACTIVE purchasing profile, the provisioned administrator as access administrator); a
-     shared Product and a private Product of A, ACTIVE in Catalog and published by Assortment on B2B (SHARED, and A
-     as SUBJECT); the administrator grants buyer A and buyer B on the storefront API; Search is asked to reconcile the
+     storefront's seller, an ACTIVE purchasing profile, the provisioned administrator as access administrator).
+     NOTICES (b), before any run Product exists: Search's next periodic reconciliation of the seller is read from its
+     projection status (as demo-owner through the projection operator, so only with `--projection-key`; a due time
+     already past is read again until it lies ahead); the administrator grants buyer A and buyer B on the storefront
+     API; then, with no reconcile request, A's listing of the run word is polled until A's own index answers it (a
+     complete, empty listing), until that reconciliation falls due or until `--company-timeout-seconds`. PASS only
+     when A is answered before it was due; FAIL when the whole bound passed before it without an answer; BLOCKED
+     without the key or when the reconciliation fell due first (FAIL is possible only with a bound below Search's
+     900 s interval). Then a shared Product and a private Product of A, ACTIVE in Catalog and published by Assortment
+     on B2B (SHARED, and A as SUBJECT); with the projection integration key (BLOCKED without it, FAIL when Search
+     refuses it) Search is asked to reconcile the
      B2B slice. Once A's listing serves exactly both Products (polled to `--company-timeout-seconds`): A finds its
      private Product on the listing, full search and suggestions (a 503 on the last two while the listing serves names
      the route limits, 3 owner attempts, in `needsOnDev`); B lists exactly the shared Product; B and a Guest asking for

@@ -207,6 +207,7 @@ const measuredProof = (
       actor: staff.pipe(Option.map(({ actor }) => actor)),
       config,
       customers,
+      projectionKey,
       timeout: Duration.seconds(options.companyTimeoutSeconds),
       token,
     });

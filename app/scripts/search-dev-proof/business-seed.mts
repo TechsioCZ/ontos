@@ -19,8 +19,6 @@ import { CreateCounterpartyPurchasingProfilePayloadSchema } from '../../vertical
 import { executeArchiveCustomerProfileWithAuthorization } from '../../verticals/commerce-customer-context/src/api/archive-customer-profile-action-client.ts';
 import { executeBootstrapCounterpartyAccessAdministratorWithAuthorization } from '../../verticals/commerce-customer-context/src/api/bootstrap-counterparty-access-administrator-action-client.ts';
 import { executeCreateCounterpartyPurchasingProfileWithAuthorization } from '../../verticals/commerce-customer-context/src/api/create-counterparty-purchasing-profile-action-client.ts';
-import { RequestSearchProjectionWorkPayloadSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
-import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verticals/commerce-search/src/api/request-search-projection-work-action-client.ts';
 import {
   CounterpartyCreatePayloadSchema,
   CounterpartyRoleAddPayloadSchema,
@@ -58,7 +56,6 @@ const PARTY_REGISTRY = 'party-registry';
 const CUSTOMER_CONTEXT = 'commerce-customer-context';
 const CATALOG = 'catalog';
 const ASSORTMENT = 'assortment';
-const SEARCH = 'commerce-search';
 const COMPANY_NAME = 'Ratanová dílna';
 const isoNow = Clock.currentTimeMillis.pipe(Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis))));
 
@@ -358,24 +355,6 @@ export const publishForCompanies = (
     for (const { counterpartyId, label, productId } of grants) {
       yield* publishOne(run, apiKey, label, productId, counterpartyId);
     }
-  });
-
-/** Commerce Search: an explicit reconcile of the B2B slice, so the companies' indexes are built from what is enrolled. */
-export const requestReconcile = (run: BusinessRun, languageTag: string) =>
-  governedAction({
-    audience: SEARCH,
-    candidate: {
-      kind: 'RECONCILE',
-      languageTag,
-      marketId: run.client.marketId,
-      storefrontAppId: run.client.storefrontAppId,
-    },
-    execute: executeRequestSearchProjectionWorkWithAuthorization,
-    idempotencyKey: idempotencyKey(run, 'company indexes reconcile'),
-    phase: PHASE,
-    schema: RequestSearchProjectionWorkPayloadSchema,
-    session: run.session,
-    step: 'company indexes reconcile',
   });
 
 /** Cleanup: Catalog retires the Product, which ends its discovery everywhere. */

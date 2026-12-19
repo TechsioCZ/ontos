@@ -66,7 +66,7 @@ export interface ProjectionTuple {
   readonly storefrontAppId: string;
 }
 
-export const ProjectionWorkKindSchema = Schema.Literals(['REBUILD', 'RECOVER']);
+export const ProjectionWorkKindSchema = Schema.Literals(['REBUILD', 'RECONCILE', 'RECOVER']);
 export type ProjectionWorkKind = typeof ProjectionWorkKindSchema.Type;
 
 /** What an operator call may need from the run: HTTP and fresh correlation ids. */
