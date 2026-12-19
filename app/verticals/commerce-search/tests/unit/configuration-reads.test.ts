@@ -17,7 +17,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import { ConfigurationPersistenceUnavailable } from '../../src/configuration/lifecycle/errors.ts';
 import { fingerprintConfigurationSection } from '../../src/configuration/lifecycle/fingerprint.ts';
 import {

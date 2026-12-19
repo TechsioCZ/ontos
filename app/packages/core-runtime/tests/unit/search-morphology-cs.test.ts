@@ -9,6 +9,8 @@ import {
   CsMorphologyBuildFailed,
   buildCsMorphologyCommand,
   renderCsLexiconDataModule,
+  renderCsLexiconMetadataModule,
+  renderCsLexiconPack,
 } from '../../scripts/build-cs-morphology.mts';
 
 import { LexicalAnalyzerUnavailable } from '../../src/search/lexical/analyzer-unavailable.ts';
@@ -37,6 +39,7 @@ import {
   readCsLexicon,
 } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import type { CsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
+import { packCsLexicon, unpackCsLexicon } from '../../src/search/lexical/morphology/cs-lexicon-pack.ts';
 import {
   czechMorphologyDictionaryLayer,
   csMorphologyDictionary,
@@ -818,6 +821,7 @@ it.layer(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]))('Czech morphology
 
 const isBuildFailure = Schema.is(CsMorphologyBuildFailed);
 const runBuild = Command.runWith(buildCsMorphologyCommand, { renderErrors: false, version: '1.0.0' });
+const parseBuilderJson = Schema.decodeSync(Schema.fromJsonString(Schema.Json));
 const buildFailure = (argv: readonly string[]) =>
   runBuild(argv).pipe(
     Effect.flip,
@@ -897,6 +901,52 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
         out,
       ]);
       expect(yield* fileSystem.readFileString(out)).toBe(renderCsLexiconDataModule(yield* syntheticData(), '2'));
+    }),
+  );
+
+  suite.effect('packs a dropped-in lexicon into a data file and its metadata module', () =>
+    Effect.gen(function* buildPackedDataDrop() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-morphology-' });
+      const source = `${directory}/lexicon.tsv`;
+      const notice = `${directory}/notice.txt`;
+      const out = `${directory}/cs-data-v2.json`;
+      yield* fileSystem.writeFileString(
+        source,
+        `# synthetic, not a real dictionary\n${syntheticSource(syntheticRows)}\n`,
+      );
+      yield* fileSystem.writeFileString(notice, 'Line one\n\nLine three\n');
+      yield* runBuild([
+        '--source',
+        source,
+        '--source-date',
+        '2026-12-18',
+        '--coverage',
+        'full',
+        '--without-seed',
+        '--slot',
+        '2',
+        '--out',
+        out,
+        '--notice',
+        notice,
+      ]);
+      const data = yield* syntheticData();
+      const { metadata, pack } = packCsLexicon(data, (yield* loadCsLexicon(data)).coverage, [
+        'Line one',
+        '',
+        'Line three',
+      ]);
+      const json = yield* fileSystem.readFileString(out);
+      expect(json).toBe(renderCsLexiconPack(pack));
+      expect(yield* fileSystem.readFileString(`${directory}/cs-data-v2-meta.ts`)).toBe(
+        renderCsLexiconMetadataModule(metadata, '2', 'cs-data-v2.json'),
+      );
+      const read = unpackCsLexicon(parseBuilderJson(json), metadata);
+      expect(read.kind).toBe('loaded');
+      if (read.kind === 'loaded') {
+        expect(read.lexicon.identity.dictionaryVersion).toBe(data.dataVersion);
+      }
     }),
   );
 

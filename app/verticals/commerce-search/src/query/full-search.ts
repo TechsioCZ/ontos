@@ -7,7 +7,7 @@ import type {
   CommerceSearchContentHit,
 } from '@app/commerce-search-contracts/domain/identity';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import {
   copyConfiguration,
   readVerifiedDiscoveryPage,

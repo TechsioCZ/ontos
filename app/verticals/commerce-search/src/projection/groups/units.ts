@@ -30,7 +30,8 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import type { CommerceSearchCapabilities, CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import { discoveryGroupActive } from '../../configuration/policy/effective.ts';
 import { discoveryStructuredProfile } from '../../configuration/policy/profile.ts';
 import type { SearchOptions } from '../../configuration/policy/schema.ts';
