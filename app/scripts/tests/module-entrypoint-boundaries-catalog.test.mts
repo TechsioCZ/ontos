@@ -136,6 +136,25 @@ it.live('binds actual governed Action HTTP runners across formatting and an auth
   }),
 );
 
+it.live('requires every operation sharing an Action to invoke its governed runner', () =>
+  Effect.gen(function* sharedActionRunnerBinding() {
+    const source = yield* Effect.promise(() =>
+      readFile(
+        path.resolve(import.meta.dirname, '../../verticals/content/api/save-revision-action-server.ts'),
+        'utf-8',
+      ),
+    );
+    const accepts = (candidate = source) => hasGeneratedActionHttpRunnerBinding(candidate, 'saveRevisionActionApiLive');
+    expect(accepts()).toBe(true);
+    for (const method of ['execute', 'uploadArticleImage']) {
+      const prefix = `.handle('${method}', ({ payload, request }) =>`;
+      expect(accepts(source.replace(prefix, `${prefix} detached(payload, request) ||`))).toBe(false);
+    }
+    expect(accepts(source.replace('Effect.filterOrFail', 'Effect.flatMap'))).toBe(false);
+    expect(accepts(`${source}\nconsume(execute);`)).toBe(false);
+  }),
+);
+
 it.live('recognizes the actual Core ReadServiceFactory operational-scope parameter without forged utility types', () =>
   Effect.gen(function* actualCatalogScopedFactory() {
     const root = path.resolve(import.meta.dirname, '../..');

@@ -26,11 +26,7 @@ export {
   executeRenameContentWithAuthorization,
 } from '../src/api/rename-content-action-client.ts';
 export type { RenameContentActionClientOptions } from '../src/api/rename-content-action-client.ts';
-export {
-  executeUploadArticleImage,
-  executeSaveRevision,
-  executeSaveRevisionWithAuthorization,
-} from '../src/api/save-revision-action-client.ts';
+export { executeSaveRevision, executeSaveRevisionWithAuthorization } from '../src/api/save-revision-action-client.ts';
 export type { SaveRevisionActionClientOptions } from '../src/api/save-revision-action-client.ts';
 export {
   executePublishRevision,
@@ -48,6 +44,8 @@ export {
 } from '../src/api/change-external-domain-action-client.ts';
 export type { ChangeExternalDomainActionClientOptions } from '../src/api/change-external-domain-action-client.ts';
 // </generated-action-http-client-exports>
+
+export { executeUploadArticleImage } from '../src/api/save-revision-action-client.ts';
 
 export class ContentApiClient extends Context.Service<ContentApiClient, HttpApiClient.ForApi<typeof contentApi>>()(
   '@app/content/shared/content-client/ContentApiClient',
