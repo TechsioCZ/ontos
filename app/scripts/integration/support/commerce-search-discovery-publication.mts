@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Predicate, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import { isDiscoveryContentDetail, isDiscoveryContentMissing } from './commerce-search-discovery-content-detail.mts';
@@ -24,10 +24,11 @@ interface Basis {
   readonly groupsProof: DiscoveryGroupsProof;
   readonly projectionRevision: string;
 }
-interface Input extends Basis {
+interface Input<R> extends Basis {
   readonly bearer: Redacted.Redacted;
   readonly d24BaseUrl: string;
   readonly publication: DiscoveryPublication;
+  readonly settle: Effect.Effect<string, unknown, R>;
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryPublicationProof'));
 export type DiscoveryPublicationProof = typeof Proof.Type;
@@ -58,8 +59,8 @@ const {
 const language = intent.languageTag;
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
-export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication')(function* verifyPublication(
-  input: Input,
+export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication')(function* verifyPublication<R>(
+  input: Input<R>,
 ) {
   const { catalog, englishProjectionRevision, groupsProof, projectionRevision, publication } = input;
   const { contentId, revisionId, useKey, variantId } = publication;
@@ -78,6 +79,21 @@ export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication
     ...Object.values(discoveryPrivateFacts),
   ];
   const correlations = new Set<string>();
+  // The Content group is served from Core units that only the runner's catch-up changes (#1639 #1769). Each Content
+  // change is applied by the runner turn its notice wakes, and that turn leaves the Czech Product lane as it was.
+  const settled = input.settle.pipe(
+    Effect.mapError(
+      (cause) =>
+        new Error(
+          `D24: the Content change did not reach the Content group units: ${Predicate.isError(cause) ? cause.message : 'unknown'}`,
+        ),
+    ),
+    Effect.flatMap((revision) =>
+      revision === projectionRevision
+        ? Effect.void
+        : Effect.fail(new Error('D24: a Content change moved the Czech Product lane')),
+    ),
+  );
   const base = `${input.d24BaseUrl}/storefront/v1`;
   const exchange = Effect.fnUntraced(function* exchange(
     visible: boolean,
@@ -158,12 +174,14 @@ export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication
     }
     return yield* Effect.void;
   });
+  yield* settled;
   yield* pair('unselected');
   const { draftRevisionId, withdraw } = yield* publication.select.pipe(Effect.mapError(failure));
   if (!draftRevisionId || draftRevisionId === revisionId) {
     return yield* Effect.fail(failure());
   }
   secrets.push(draftRevisionId);
+  yield* settled;
   yield* pair('selected');
   const { body } = yield* exchange(true);
   if (!isDiscoveryContentDetail(body, { contentId, revisionId, useKey, variantId }, 'PAGE', title)) {
@@ -172,6 +190,7 @@ export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication
   yield* pair('english');
   yield* pair('draft');
   yield* withdraw.pipe(Effect.mapError(failure));
+  yield* settled;
   yield* pair('withdrawn');
   const refused = yield* exchange(false);
   if (!isDiscoveryContentMissing(refused)) {

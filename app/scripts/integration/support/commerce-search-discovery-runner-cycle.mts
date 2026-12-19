@@ -415,6 +415,29 @@ export const runDiscoveryCycleUntil = <E, R>(
     }),
   );
 
+/**
+ * Every Content group unit the seller's live slices point at covers the Tenant's latest Content change. Only the
+ * runner's catch-up moves these units, in the turn a Content notice wakes (#1639 #1769).
+ */
+export const discoveryContentUnitsCurrent = (input: {
+  readonly admin: Statement.Constructor;
+  readonly legalEntityId: string;
+  readonly tenantId: string;
+}) =>
+  input.admin<{ readonly current: boolean | null }>`
+    select bool_and(coalesce(u.covered_position, 0) >= latest.position) as current
+    from (
+      select coalesce(max(c.position), 0) as position from content.content_change c where c.tenant_id = ${input.tenantId}
+    ) latest
+    cross join commerce_search.discovery_slices s
+    join commerce_search.discovery_group_units u on u.tenant_id = s.tenant_id and u.unit_id = s.content_unit_id
+    where s.tenant_id = ${input.tenantId} and s.selling_legal_entity_id = ${input.legalEntityId}
+      and s.state = 'ACTIVE' and u.state = 'SERVING'
+  `.pipe(
+    Effect.map(([row]) => row?.current === true),
+    Effect.mapError(() => new Error('Discovery fixture: Content group units unreadable')),
+  );
+
 /** Run `during` while this worker runs, then until a fresh continuation settles serving the expected Catalog basis. */
 export const runDiscoveryCycleAround = <A, E, R>(input: DiscoveryRunnerInput, during: Effect.Effect<A, E, R>) =>
   runCycle(input, (watermark, waitMs) =>

@@ -119,6 +119,8 @@ import { runDiscoveryMerchandising } from './commerce-search-discovery-merchandi
 import { startDiscoveryUnverified } from './commerce-search-discovery-unverified.mts';
 import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-search-discovery-unaffected.mts';
 import {
+  discoveryContentUnitsCurrent,
+  runDiscoveryCycleUntil,
   runDiscoveryNoticeCycle,
   runDiscoveryRunnerCycle,
   runDiscoveryUnservedCycle,
@@ -844,6 +846,23 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     groupsProof,
     projectionRevision,
     publication: yield* startDiscoveryPublication(access),
+    settle: Effect.gen(function* settleContent() {
+      const basis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
+      const settledLane = yield* runDiscoveryCycleUntil(
+        {
+          ...host.worker,
+          ...slice,
+          admin,
+          expectedCatalogBasis: basis,
+          legalEntityId,
+          requestId: rebuild.requestId,
+          tenantId,
+        },
+        discoveryContentUnitsCurrent({ admin, legalEntityId, tenantId }),
+        'the Content group units covering the latest Content change',
+      );
+      return settledLane.projectionRevision;
+    }),
   });
   const gtinProof = yield* runDiscoveryPackage(gtin);
   const questionInput = {
