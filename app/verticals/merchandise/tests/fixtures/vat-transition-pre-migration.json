@@ -548,7 +548,7 @@
         "lowStockCount": 0,
         "openOrderValueMinor": 0,
         "orderCount": 0,
-        "productCount": 2,
+        "productCount": 3,
         "stockValueMinor": 0
       },
       "movements": [],
@@ -4010,7 +4010,7 @@
         "lowStockCount": 0,
         "openOrderValueMinor": 0,
         "orderCount": 0,
-        "productCount": 2,
+        "productCount": 3,
         "stockValueMinor": 0
       },
       "movements": [],
@@ -6954,7 +6954,7 @@
             "quantity": 1
           }
         ],
-        "shippingMethod": "ZASILKOVNA"
+        "shippingMethod": "PPL"
       }
     },
     "document": {
@@ -6996,10 +6996,10 @@
       ],
       "partyId": "storefront-guest",
       "shipping": {
-        "label": "Zásilkovna – výdejní místo",
-        "method": "ZASILKOVNA",
+        "label": "PPL – doručení na adresu",
+        "method": "PPL",
         "vatRate": 21,
-        "priceMinor": 7900
+        "priceMinor": 12900
       },
       "createdAt": "2026-11-12T23:06:44.117Z",
       "updatedAt": "2026-11-12T23:06:44.117Z",
@@ -7075,7 +7075,7 @@
             "quantity": 3
           }
         ],
-        "shippingMethod": "ZASILKOVNA"
+        "shippingMethod": "PPL"
       },
       "expectedRevision": 0
     },
@@ -7124,10 +7124,10 @@
       ],
       "partyId": "storefront-guest",
       "shipping": {
-        "label": "Zásilkovna – výdejní místo",
-        "method": "ZASILKOVNA",
+        "label": "PPL – doručení na adresu",
+        "method": "PPL",
         "vatRate": 21,
-        "priceMinor": 7900
+        "priceMinor": 12900
       },
       "createdAt": "2026-11-12T23:06:44.108Z",
       "updatedAt": "2026-11-12T23:06:44.108Z",

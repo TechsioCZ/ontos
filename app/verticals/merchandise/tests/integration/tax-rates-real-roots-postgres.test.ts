@@ -792,7 +792,7 @@ it.live(
               contact: { email: 'zakaznik@example.cz', name: 'Zákazník' },
               deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Václavské náměstí 1' },
               lines,
-              shippingMethod: 'ZASILKOVNA',
+              shippingMethod: 'PPL',
             },
             expectedRevision: 0,
           });
@@ -864,8 +864,8 @@ it.live(
           [tea, 12, 'cz.vat.reduced', reduced.initialRevisionRef.resourceId],
         ]);
         expect(order?.shipping?.vatRate).toBe(21);
-        // Net first: 100 Kč + 21 % and 2 × 50 Kč + 12 % (121 + 112 Kč), plus Zásilkovna's fixed 79 Kč.
-        expect(order?.totalMinor).toBe(12_100 + 2 * 5600 + 7900);
+        // Net first: 100 Kč + 21 % and 2 × 50 Kč + 12 % (121 + 112 Kč), plus PPL's fixed 129 Kč.
+        expect(order?.totalMinor).toBe(12_100 + 2 * 5600 + 12_900);
 
         // Without Tax installed nothing can be sold: products save, the order is refused with a clear reason.
         const loose = yield* createProduct(taxless, 'BEZ-DANI', 'cz.vat.standard', 10_000);
