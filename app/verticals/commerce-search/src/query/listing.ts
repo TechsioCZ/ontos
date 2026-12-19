@@ -3,7 +3,9 @@ import type {
   RetailListingPricing,
 } from '@app/commerce-search-contracts/storefront-product-search';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
+import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { releaseCurrent } from './release.ts';
+import type { StockRosterProducts } from '../services/stock-roster.ts';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
   RetrievalMergedHitSchema,
@@ -631,6 +633,31 @@ export const retailPriceCohorts = <Product extends Ref, Selection extends Priced
     return { productRef, selections: relevant };
   });
 };
+
+const isProductUnitRef = Schema.is(ProductUnitRefSchema);
+
+/**
+ * The Variants whose stock each listed Product shows (#1767): the Variants among the same relevant selections that make
+ * its price metric (`retailPriceCohorts`), each in the Unit Catalog states for that Variant. A package is no stocked
+ * Variant, so package selections are left out, and an exact package target names no Variant.
+ */
+export const listingStockRoster = (
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+  pageHits: Parameters<typeof retailPriceCohorts>[1],
+  hits: Parameters<typeof retailPriceCohorts>[2],
+  roster: StockRosterProducts,
+) =>
+  retailPriceCohorts(
+    options,
+    pageHits,
+    hits,
+    roster.map(({ productRef, selections }) => ({
+      productRef,
+      selections: selections.flatMap(({ quantityBasis: { unitRef }, selection: { packageOption, variantRef } }) =>
+        packageOption === undefined && isProductUnitRef(unitRef) ? [{ selection: { unitRef, variantRef } }] : [],
+      ),
+    })),
+  ).map(({ productRef, selections }) => ({ productRef, variants: selections }));
 
 /**
  * Whether a priced listing tells the edge to state the Price facet range: exactly when facets were asked and this

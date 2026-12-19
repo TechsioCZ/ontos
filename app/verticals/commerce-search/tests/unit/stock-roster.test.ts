@@ -12,6 +12,8 @@ import { DateTime, Effect, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
+import { discoveryMemberKey } from '../../src/projection/document/evidence.ts';
+import { listingStockRoster } from '../../src/query/listing.ts';
 import { catalogStockRoster } from '../../src/services/stock-roster.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
@@ -96,4 +98,67 @@ describe('Catalog stock roster', () => {
       expect(asked).toEqual([]);
     }),
   );
+});
+
+describe('Listing stock roster (#1767)', () => {
+  const pageHits = (matched: boolean) => [
+    {
+      document: { ref: wire.productRef },
+      matchedMembers: matched ? [discoveryMemberKey(wire.variantRef, ['DISPLAY', 'MATCH'])] : [],
+    },
+  ];
+  const hits = (exactTarget?: {
+    readonly packageDefinitionRef?: typeof wire.optionRef;
+    readonly variantRef: typeof wire.variantRef;
+  }) => [
+    exactTarget === undefined
+      ? { identity: { productRef: wire.productRef } }
+      : { exactTarget, identity: { productRef: wire.productRef } },
+  ];
+  const roster = (
+    priceAvailabilityPolicy: 'MATCHING_SELECTIONS' | 'PRODUCT_LEVEL',
+    variantPolicy: 'STRICT_COMPATIBILITY' | 'BROAD_PRODUCT',
+    matched: boolean,
+    exactTarget?: {
+      readonly packageDefinitionRef?: typeof wire.optionRef;
+      readonly variantRef: typeof wire.variantRef;
+    },
+  ) =>
+    listingStockRoster(
+      { priceAvailabilityPolicy, variantPolicy },
+      pageHits(matched),
+      hits(exactTarget),
+      verified.selections.products,
+    );
+  const variant = { unitRef: wire.unitRef, variantRef: wire.variantRef };
+
+  it('keeps the non-package Variants of the relevant prices with their Catalog Units', () => {
+    expect(roster('MATCHING_SELECTIONS', 'BROAD_PRODUCT', true)).toEqual([
+      { productRef: wire.productRef, variants: [variant] },
+    ]);
+  });
+
+  it('keeps no Variant when nothing matched under MATCHING_SELECTIONS', () => {
+    expect(roster('MATCHING_SELECTIONS', 'BROAD_PRODUCT', false)).toEqual([
+      { productRef: wire.productRef, variants: [] },
+    ]);
+  });
+
+  it('keeps the Variant under PRODUCT_LEVEL whatever matched', () => {
+    expect(roster('PRODUCT_LEVEL', 'BROAD_PRODUCT', false)).toEqual([
+      { productRef: wire.productRef, variants: [variant] },
+    ]);
+  });
+
+  it('narrows to the exact target only under STRICT_COMPATIBILITY and names no Variant for a package target', () => {
+    expect(
+      roster('MATCHING_SELECTIONS', 'STRICT_COMPATIBILITY', true, {
+        packageDefinitionRef: wire.optionRef,
+        variantRef: wire.variantRef,
+      }),
+    ).toEqual([{ productRef: wire.productRef, variants: [] }]);
+    expect(roster('MATCHING_SELECTIONS', 'STRICT_COMPATIBILITY', true, { variantRef: wire.variantRef })).toEqual([
+      { productRef: wire.productRef, variants: [variant] },
+    ]);
+  });
 });
