@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import { Buffer } from 'node:buffer';
 import { pathToFileURL } from 'node:url';
-import { brotliCompressSync, constants } from 'node:zlib';
+import { deflateRawSync } from 'node:zlib';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -73,16 +72,9 @@ export const packCsLexicon = (
 ): PackedCsLexicon => {
   const text = Result.getOrThrow(encodeCsLexiconData(data));
   const bytes = utf8ToBytes(text);
-  const payload = Buffer.from(
-    brotliCompressSync(bytes, {
-      params: {
-        [constants.BROTLI_PARAM_QUALITY]: 11,
-        [constants.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength,
-      },
-    }),
-  ).toString('base64');
+  const payload = deflateRawSync(bytes, { level: 9, memLevel: 9 }).toString('base64');
   const pack: CsLexiconPack = {
-    codec: 'brotli-base64',
+    codec: 'deflate-raw-base64',
     dataVersion: data.dataVersion,
     notice,
     payload,

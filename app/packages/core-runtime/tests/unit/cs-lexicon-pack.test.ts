@@ -1,6 +1,5 @@
-import { Buffer } from 'node:buffer';
-
 import { Effect, Schema } from 'effect';
+import { Base64 } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
 import { CS_LEXICON_DATA_V1 } from '../../src/search/lexical/morphology/cs-data-v1.ts';
@@ -39,7 +38,7 @@ it.effect('packs and unpacks the lexicon data with matching metadata and lookup'
       lexemes: 9,
     });
     expect(contentSha256).toMatch(/^[0-9a-f]{64}$/u);
-    expect(pack.codec).toBe('brotli-base64');
+    expect(pack.codec).toBe('deflate-raw-base64');
     expect(pack.notice).toEqual(NOTICE);
     const read = yield* unpackCsLexicon(parseJson(jsonText(pack)), metadata);
     const lexicon = expectLoaded(read);
@@ -49,12 +48,29 @@ it.effect('packs and unpacks the lexicon data with matching metadata and lookup'
   }),
 );
 
-it.effect('rejects a payload that is not brotli', () =>
-  Effect.gen(function* rejectNotBrotli() {
+it.effect('rejects a payload that is not raw deflate data', () =>
+  Effect.gen(function* rejectNotRawDeflate() {
     const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
     const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
-    const corrupt = { ...pack, payload: Buffer.from('not brotli').toString('base64') };
+    const corrupt = { ...pack, payload: Base64.encode(new Uint8Array([0xff, 0xff, 0xff, 0xff])) };
     expectUnreadable(yield* unpackCsLexicon(corrupt, metadata), 'data');
+  }),
+);
+
+it.effect('rejects a payload that is not base64', () =>
+  Effect.gen(function* rejectNotBase64() {
+    const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
+    const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
+    expectUnreadable(yield* unpackCsLexicon({ ...pack, payload: '%%%%' }, metadata), 'data');
+  }),
+);
+
+it.effect('rejects a truncated payload', () =>
+  Effect.gen(function* rejectTruncated() {
+    const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
+    const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
+    const truncated = pack.payload.slice(0, Math.floor(pack.payload.length / 8) * 4);
+    expectUnreadable(yield* unpackCsLexicon({ ...pack, payload: truncated }, metadata), 'data');
   }),
 );
 
@@ -86,7 +102,7 @@ it.effect('rejects a non-object or a pack with another codec', () =>
     const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
     expectUnreadable(yield* unpackCsLexicon(null, metadata), 'data');
     expectUnreadable(yield* unpackCsLexicon({}, metadata), 'data');
-    expectUnreadable(yield* unpackCsLexicon({ ...pack, codec: 'gzip' }, metadata), 'data');
+    expectUnreadable(yield* unpackCsLexicon({ ...pack, codec: 'brotli-base64' }, metadata), 'data');
   }),
 );
 

@@ -1,9 +1,6 @@
-import { Buffer } from 'node:buffer';
-import { brotliDecompressSync } from 'node:zlib';
-
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Effect, Option, Result, Schema } from 'effect';
-import { Hex } from 'effect/encoding';
+import { Duration, Effect, Option, Result, Schema } from 'effect';
+import { Base64, Hex } from 'effect/encoding';
 
 import { CsLexiconDataSchema, readCsLexicon } from './cs-lexicon.ts';
 import type { CsLexiconRead, CsLexiconVersion } from './cs-lexicon.ts';
@@ -15,7 +12,7 @@ export interface CsLexiconMetadata extends CsLexiconVersion {
 }
 
 const CsLexiconPackSchema = Schema.Struct({
-  codec: Schema.Literal('brotli-base64'),
+  codec: Schema.Literal('deflate-raw-base64'),
   dataVersion: Schema.String,
   notice: Schema.Array(Schema.String),
   payload: Schema.String,
@@ -27,6 +24,10 @@ const decodeCsLexiconData = Schema.decodeUnknownOption(Schema.fromJsonString(CsL
 type UnparsedCsLexiconPack = typeof Schema.Unknown.Type;
 
 const unreadable = (code: 'data' | 'data-version'): CsLexiconRead => ({ code, kind: 'invalid' });
+
+/** Raw DEFLATE (RFC 1951) through the web DecompressionStream, which Node, workerd and browsers provide without an import. */
+const inflateRaw = (bytes: Uint8Array<ArrayBuffer>): Response =>
+  new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')));
 
 /**
  * Unpacks the bundled lexicon data file and validates it against its generated metadata.
@@ -44,17 +45,35 @@ export const unpackCsLexicon = Effect.fn('CoreSearch.morphology.unpackCsLexicon'
   if (input.dataVersion !== metadata.dataVersion) {
     return unreadable('data-version');
   }
-  const decompressed = yield* Effect.try({
-    catch: (cause) => ({ cause, code: 'data' as const }),
-    try: () => brotliDecompressSync(Buffer.from(input.payload, 'base64')),
-  }).pipe(Effect.result);
-  if (Result.isFailure(decompressed)) {
-    return unreadable(decompressed.failure.code);
-  }
-  if (Hex.encode(sha256(decompressed.success)) !== metadata.contentSha256) {
+  const compressed = Base64.decode(input.payload);
+  if (Result.isFailure(compressed)) {
     return unreadable('data');
   }
-  const parsed = decodeCsLexiconData(decompressed.success.toString('utf-8'));
+  const inflated = yield* Effect.try({
+    catch: (cause) => ({ cause, code: 'data' as const }),
+    try: () => inflateRaw(new Uint8Array(compressed.success)),
+  }).pipe(
+    Effect.flatMap((response) =>
+      Effect.tryPromise({
+        catch: (cause) => ({ cause, code: 'data' as const }),
+        try: response.arrayBuffer.bind(response),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(30),
+          orElse: () => Effect.fail({ cause: 'inflate timed out', code: 'data' as const }),
+        }),
+      ),
+    ),
+    Effect.map((buffer) => new Uint8Array(buffer)),
+    Effect.result,
+  );
+  if (Result.isFailure(inflated)) {
+    return unreadable(inflated.failure.code);
+  }
+  if (Hex.encode(sha256(inflated.success)) !== metadata.contentSha256) {
+    return unreadable('data');
+  }
+  const parsed = decodeCsLexiconData(new TextDecoder().decode(inflated.success));
   if (Option.isNone(parsed)) {
     return unreadable('data');
   }
