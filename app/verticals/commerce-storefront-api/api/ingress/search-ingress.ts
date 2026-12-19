@@ -177,7 +177,7 @@ const facetsRequest = (facets: boolean) => (facets ? ('include' as const) : ('om
 
 /** The Product search as Search asks it: `locale` is its language tag, `limit` its page size. */
 export const productSearchQuestion = (
-  { cursor, facets, filters, limit, locale, query, sort }: StorefrontProductSearchRequest,
+  { cursor, facets, filters, limit, locale, query, sort, stock }: StorefrontProductSearchRequest,
   tenantId: string,
 ): StorefrontListingRequest => ({
   ...stated('cursor', cursor),
@@ -213,6 +213,7 @@ export const productSearchQuestion = (
   ...stated('pageSize', limit),
   ...stated('query', query),
   ...stated('sort', sort === undefined ? undefined : ownerSorts[sort]),
+  ...stated('stock', stock === undefined ? undefined : ('current' as const)),
 });
 
 /** The Full Search as Search asks it. */
@@ -221,11 +222,13 @@ export const searchQuestion = ({
   limit,
   locale,
   query,
+  stock,
 }: StorefrontSearchRequest): StorefrontFullSearchRequest => ({
   ...stated('cursor', cursor),
   languageTag: locale,
   ...stated('pageSize', limit),
   query,
+  ...stated('stock', stock === undefined ? undefined : ('current' as const)),
 });
 
 /** The suggestions question as Search asks it. */
