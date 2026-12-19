@@ -27,7 +27,7 @@ import {
   CoreDatabasePool,
   DATABASE_POOLS,
 } from '../packages/core-runtime/src/db/client.ts';
-import type { CoreTransaction } from '../packages/core-runtime/src/db/types.ts';
+import type { CoreDatabaseExecutor, CoreTransaction } from '../packages/core-runtime/src/db/types.ts';
 import { DatabaseConfig, parseDatabaseConnectionPair } from '../packages/core-runtime/src/db/config.ts';
 import {
   applicationCompositionAuthority,
@@ -387,8 +387,8 @@ const FENCE_LOCK_TIMEOUT = sql`set local lock_timeout = '1s'`;
 const FENCE_LOCK_RETRIES = 30;
 
 /**
- * The fences that take the exclusive authority lock while the running release still serves — closing durable
- * admission and entering draining — wait for it at most one second per attempt. PostgreSQL queues every later shared
+ * While the running release serves, closing admission, polling durable work and entering draining each wait
+ * at most one second per attempt for the exclusive authority lock. PostgreSQL queues every later shared
  * request behind a waiting exclusive one, so an unbounded wait behind a single long transaction stalled all traffic of
  * the running release (25 s on 2026-11-26, pools empty and requests failing). A refused attempt rolls back and lets
  * that traffic through, then tries again; the last refusal fails the publication, which leaves the release active.
@@ -403,6 +403,15 @@ const withBoundedFenceLock = <Value, Failure, Requirements>(fence: Effect.Effect
       schedule: Schedule.spaced('1 second').pipe(Schedule.upTo({ times: FENCE_LOCK_RETRIES })),
       while: (failure) => Option.isSome(findPostgresFailure(failure, ({ code }) => code === LOCK_NOT_AVAILABLE)),
     }),
+  );
+
+/** SET LOCAL expires on rollback, so each new attempt must set it before taking the authority lock. */
+const liveFenceTransaction = <Value, Failure, Requirements>(
+  executor: CoreDatabaseExecutor,
+  operation: (transaction: CoreTransaction) => Effect.Effect<Value, Failure, Requirements>,
+) =>
+  withBoundedFenceLock(
+    executor.transaction((transaction) => boundFenceLockWait(transaction).pipe(Effect.andThen(operation(transaction)))),
   );
 
 const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.withLegacyOwners')(
@@ -987,8 +996,8 @@ const waitForDurablePublicationWork = Effect.fn('ApplicationCompositionAuthority
   ) {
     const database = yield* CoreDatabase;
     while (
-      !(yield* database.executor.transaction((transaction) =>
-        // Settlement is confined to the lock-owning mutating path, never the diagnostic reader.
+      !(yield* liveFenceTransaction(database.executor, (transaction) =>
+        // Settlement takes the exclusive fence first. Retry it and the ledger read as one transaction.
         settleParkedEnrollmentPublicationWork(transaction, revision).pipe(
           Effect.andThen(isApplicationCompositionDurableWorkDrained(transaction, revision, successor)),
         ),
@@ -1161,12 +1170,8 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
           progressState.phase = 'close-admission';
           yield* withApplicationCompositionPublicationProgress(
             'close durable admission (authority fence)',
-            withBoundedFenceLock(
-              database.executor.transaction((transaction) =>
-                boundFenceLockWait(transaction).pipe(
-                  Effect.andThen(closeApplicationCompositionDurableAdmission(transaction, current.revision)),
-                ),
-              ),
+            liveFenceTransaction(database.executor, (transaction) =>
+              closeApplicationCompositionDurableAdmission(transaction, current.revision),
             ),
           );
           progressState.phase = DURABLE_DRAIN;
