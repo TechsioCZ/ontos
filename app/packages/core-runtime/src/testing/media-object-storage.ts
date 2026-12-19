@@ -18,7 +18,7 @@ import type { MediaStorageKey } from '../media/storage-key.ts';
 
 const IN_MEMORY_PROVIDER_ID = 'in-memory-test-double';
 
-const ObjectStorageOperationSchema = Schema.Literals(['erase', 'get', 'put', 'stat']);
+const ObjectStorageOperationSchema = Schema.Literals(['erase', 'get', 'holds', 'put', 'stat']);
 export type ObjectStorageOperation = typeof ObjectStorageOperationSchema.Type;
 
 export interface ObjectStorageCall {
@@ -126,6 +126,12 @@ export const makeInMemoryObjectStorage = Effect.fn('MediaObjectStorageDouble.mak
           Effect.andThen(find(key)),
           Effect.map((stored) => ({ body: Stream.make(stored.bytes), stat: statOf(stored) })),
         ),
+      // No versions and no uploads exist here: what is under a key is its object.
+      holds: (key) =>
+        record('holds', key).pipe(
+          Effect.andThen(Ref.get(objects)),
+          Effect.map((all) => all.has(key)),
+        ),
       providerId: options.providerId ?? IN_MEMORY_PROVIDER_ID,
       put,
       stat: (key) => record('stat', key).pipe(Effect.andThen(find(key)), Effect.map(statOf)),
@@ -202,6 +208,7 @@ export const withObjectStorageFaults = Effect.fn('MediaObjectStorageDouble.withF
     const faulty: ObjectStorageService = {
       erase: (key) => inject('erase', inner.erase(key)),
       get: (key) => inject('get', inner.get(key)),
+      holds: (key) => inject('holds', inner.holds(key)),
       providerId: inner.providerId,
       put: (request) => inject('put', inner.put(request)),
       stat: (key) => inject('stat', inner.stat(key)),

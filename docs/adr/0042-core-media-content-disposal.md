@@ -50,6 +50,14 @@ the stored bytes, so the effect has to be Core Media's.
   Media. That needs an external record, owned with backup (#1557).
 - Privacy does not dispatch measures to Core Media. An operator requests the disposal with the
   decision reference; a document Privacy adapter remains unplanned (#1441).
+- The file names and the external source reference are cleared from the asset and from the saved
+  rename reply; audit, access and disposal evidence never held them. The Action Invocations of the
+  reserve and of each rename keep their request hash, a SHA-256 that covers those values: whoever
+  holds the database can test a guessed name against it. It stays so that a reused idempotency key
+  stays a conflict, and it is minimal personal evidence like the content digest.
+- No host parks a proposal of a Core Media Action, so no append-only frozen command holds a name. A
+  host that starts to park a rename has to decide that first. Where else a copy can or cannot exist
+  is listed in [CORE_MEDIA.md](../../app/docs/architecture/CORE_MEDIA.md#copies-of-the-file-names-and-external-source-reference).
 
 ## Alternatives rejected
 
