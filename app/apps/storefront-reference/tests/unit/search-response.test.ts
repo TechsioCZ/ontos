@@ -56,6 +56,19 @@ it.effect('echoes the signed-in identity but asks as Guest on B2C', () =>
     expect(calls[0]?.headers['ontos-customer-session']).toBeUndefined();
   }),
 );
+it.effect('ignores an untrimmed Market cookie for a guest listing', () =>
+  Effect.gen(function* check() {
+    const asked = { ...question, filters: {}, kind: 'list', sort: 'RELEVANCE' };
+    const { body, calls } = yield* run(
+      request(`ontos-market=%20m1:${company}`, JSON.stringify(asked)),
+      'B2C',
+      json(200, { items: [], sort: 'RELEVANCE', state: 'results' }),
+    );
+    expect(body).toMatchObject({ identity: { audience: { market: null } }, outcome: 'ANSWER' });
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(calls[0]?.body ?? '')).not.toHaveProperty('stock');
+  }),
+);
 it.effect('sends company and session on B2B', () =>
   Effect.gen(function* check() {
     const { calls } = yield* run(request(`${session}; ontos-company=${company}; ontos-market=cs-CZ:${company}`), 'B2B');

@@ -21,7 +21,11 @@ export const audienceOf = (headers: Headers): SearchAudience => {
   const company = stated !== undefined && isCompanyId(stated) ? Option.some(stated) : Option.none<string>();
   return {
     company,
-    market: Option.fromNullishOr(selectionOfCookie(cookie)?.marketId),
+    market: Option.fromNullishOr(selectionOfCookie(cookie)?.marketId).pipe(
+      Option.filter(
+        (id) => id.length > 0 && id.length <= 300 && id.trim() === id && id.isWellFormed() && !id.includes('\u0000'),
+      ),
+    ),
     signedIn: Option.isSome(sessionOfCookie(cookie)),
   };
 };
