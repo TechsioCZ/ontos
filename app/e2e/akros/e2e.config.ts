@@ -28,6 +28,7 @@ export default {
   trace: 'off',
   retries: 0,
   timeout: 120_000,
-  workers: 2,
+  // Both targets share one verified account and therefore one active cart.
+  workers: 1,
   reporters: ['list', htmlReporter()],
 } satisfies E2EConfig;

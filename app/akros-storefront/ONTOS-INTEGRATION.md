@@ -143,8 +143,11 @@ a category whose slug changes in OntOS drops out of that curated sidebar but sta
 Outage shows a Czech error, never prototype stock. Header search shows a failed OntOS search as an
 error with **Zkusit znovu**, never as „0 produktů“; pages use the error boundary with a retry button.
 
-Cart remains Kai's browser-local named cart storage, labelled **Demonstrační košík – nejde o skutečný
-nákup**. `POST /api/ontos/cart` (`{cart, deliveryId?}`) reads fresh owner records, then asks OntOS itself to validate
+Guests keep one local cart per market. On sign-in, its lines merge into the active account cart.
+`GET` and `POST /api/ontos/carts` read and save the named collection through the Storefront API
+(`/merchandise/customer-carts`), scoped by the portal session and market. Merchandise compares
+revisions before replacing a collection. Stored prices do not authorize a purchase.
+`POST /api/ontos/cart` (`{cart, deliveryId?}`) reads fresh owner records, then asks OntOS itself to validate
 the lines without saving (`PlaceStorefrontOrder` with `dryRun:true`) by the rule in
 [Pravidlo kontroly ceny a dostupnosti](#pravidlo-kontroly-ceny-a-dostupnosti-t03-t11). The response is
 `{cart, priceChanged, issues, lineIssues[{productId,variantId,code,message}], canCheckout, totals}`;

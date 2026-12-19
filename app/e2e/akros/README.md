@@ -71,19 +71,14 @@ touch emulation): it checks the narrow layout, not touch.
   runs, and no test reads what another left behind. Tests may run in any order.
 - Orders, customers and companies are marked as test data: company and order note are
   `AKROS-E2E-<token> TEST - do not fulfil`, and names start with `AKROS-E2E-<token>`.
-- Each test has its own browser session; carts live in the browser, so no cart leaks between tests.
+- Each guest has a separate browser session and one local cart.
 - Waits are conditions (a locator state, a URL, a polled value) with a timeout. Nothing sleeps, retries or reloads to hide a
   glitch; a flaky step is a bug to fix at its cause.
 - Expected amounts come from the net unit price read on the product page before adding, the quantity the test chose and
   the rule in `lib/money.ts` (the rule of `app/packages/shared-contracts/src/order-line-amounts.ts`), never from the
   totals under test. Catalogue inputs and tariffs are in `lib/data.ts`.
-- The pre-existing verified customer is only signed in; nothing of it is changed. The registration test never signs in a
-  new account, because that needs the confirmation e-mail, which nobody can read at `example.com`.
-- That customer is shared by both targets and by the two tests that sign in (`tests/account.e2e.ts`, four sessions at
-  once). They cannot interfere: the storefront keeps no cart per account. Carts live in the browser (`localStorage`) and
-  `/api/ontos/cart` is a stateless quote, so each session holds its own lines whoever is signed in. The tests share only
-  the credentials and the account's prices. If an account ever gets a server-side cart, those tests must stop sharing the
-  customer: run them serially, or give each target its own customer through separate variables.
+- The verified customer has one server-side active cart shared by both targets. Run serially. Each account test creates
+  its own named draft, checks the persisted selections and removes only that draft, restoring the prior selection.
 - The guest-cart test needs the header's read of who is signed in (`GET /api/ontos/account`) to have answered before it
   signs in, because the storefront keeps the cart only for a browser it knows to be a guest's. It waits for that read.
 

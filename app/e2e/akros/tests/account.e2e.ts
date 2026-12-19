@@ -1,3 +1,6 @@
+import type { Shop } from '../lib/shop.ts';
+import type { Browser } from '@e2e-dev/web';
+
 import { CATALOG, CZ_MARKET } from '../lib/data.ts';
 import { required } from '../lib/env.ts';
 import { expect, test } from '../lib/fixtures.ts';
@@ -27,7 +30,54 @@ test('an unknown customer is refused at sign-in', async ({ shop, me }) => {
   expect(refused.body.outcome, 'no session for an unknown customer').not.toBe('SESSION_CREATED');
 });
 
-test('a verified customer signs in, and the cart is kept across reloads and pages', async ({ shop, browser }) => {
+/** Only touch our own draft. The active choice is shared by all sessions of the test account. */
+async function withDraft(shop: Shop, browser: Browser, token: string, run: () => Promise<void>) {
+  const name = `AKROS-E2E-${token}`;
+  await shop.open('/cs/kosik');
+  const selector = browser.locator('[data-sf-cart-selector]');
+  await selector.waitFor({ timeout: 30_000 });
+  const original = await browser.evaluate(async () => {
+    const response = await fetch('/api/ontos/carts', { headers: { 'x-akros-market-locale': 'cs' } });
+    if (!response.ok) throw new Error('Cannot read the original cart');
+    return (await response.json()).collection?.activeCartId ?? 'default';
+  });
+  await selector.getByRole('button', 'Přidat košík').click();
+  const field = browser.locator('#new-cart-name');
+  await field.fill(name);
+  const saved = browser.waitForResponse({ method: 'POST', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 });
+  await field.press('Enter');
+  expect((await saved).status).toBe(200);
+  try {
+    await run();
+  } finally {
+    const removed = await browser.evaluate(
+      async ({ name, original }: { name: string; original: string }) => {
+        const headers = { 'content-type': 'application/json', 'x-akros-market-locale': 'cs' };
+        const current = await fetch('/api/ontos/carts', { headers });
+        if (!current.ok) return current.status;
+        const { collection, customerAccountId, marketId, revision } = await current.json();
+        const draft = collection.carts.find((entry: { name: string }) => entry.name === name);
+        if (!draft) return 404;
+        collection.carts = collection.carts.filter((entry: { id: string }) => entry.id !== draft.id);
+        if (collection.activeCartId === draft.id) collection.activeCartId = original;
+        return (
+          await fetch('/api/ontos/carts', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              command: { _tag: 'SaveCustomerCarts', collection, customerAccountId, marketId },
+              expectedRevision: revision,
+            }),
+          })
+        ).status;
+      },
+      { name, original },
+    );
+    expect(removed, 'remove only the test cart').toBe(200);
+  }
+}
+
+test('a verified customer signs in, and the cart is kept across reloads and pages', async ({ shop, browser, me }) => {
   const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
   expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
     status: 200,
@@ -47,71 +97,69 @@ test('a verified customer signs in, and the cart is kept across reloads and page
     hasAccount: true,
   });
 
-  await shop.openProduct(CATALOG.product.slug);
-  const variant = await shop.readVariant(CATALOG.product.variantCode);
-  await shop.addPieces(CATALOG.product.variantCode, 2);
-  const goods = netFirstTotals([
-    { netUnitMinor: variant.netUnitMinor, vatRate: CZ_MARKET.vatRate, quantity: 2 },
-  ]).goodsGrossMinor;
+  await withDraft(shop, browser, me.token, async () => {
+    await shop.openProduct(CATALOG.product.slug);
+    const variant = await shop.readVariant(CATALOG.product.variantCode);
+    await shop.addPieces(CATALOG.product.variantCode, 2);
+    const goods = netFirstTotals([
+      { netUnitMinor: variant.netUnitMinor, vatRate: CZ_MARKET.vatRate, quantity: 2 },
+    ]).goodsGrossMinor;
 
-  await shop.openCart();
-  expect(await shop.cartQuantity(variant.label), 'signed-in cart quantity').toBe(2);
-  await shop.expectSummaryTotal(goods);
+    await shop.openCart();
+    expect(await shop.cartQuantity(variant.label), 'signed-in cart quantity').toBe(2);
+    await shop.expectSummaryTotal(goods);
 
-  await shop.reload();
-  expect(await shop.cartQuantity(variant.label), 'signed-in cart quantity after a reload').toBe(2);
-  await shop.expectSummaryTotal(goods);
+    await shop.reload();
+    expect(await shop.cartQuantity(variant.label), 'signed-in cart quantity after a reload').toBe(2);
+    await shop.expectSummaryTotal(goods);
+  });
 });
 
-/**
- * EXPECTED RED on a release that predates trunk commit 2072d70ed0 ("keep the guest's cart when the guest signs in"):
- * STABLE release E empties the carts on every sign-in. It turns green when that commit is released. Do not skip it.
- * On release E it fails at the sign-in step: that release has no header read of who is signed in (the read the commit
- * decides on), so `afterHeaderRead` times out naming it. Without that wait the failure is the emptied cart.
- *
- * What the commit guarantees, and so what is asserted: a browser that was a guest's keeps its cart lines when the guest
- * signs in, and the OntOS cart check then prices them for the account. Carts live only in the browser (localStorage,
- * `/api/ontos/cart` is a stateless quote), so there is no account cart to merge with or to replace: the lines of the
- * guest are the lines of the customer, same products and same quantities.
- *
- * Isolation of the shared verified customer: the storefront stores no cart per account, and every test has its own
- * browser session. This test and the signed-in cart test above (desktop and mobile, in parallel) therefore cannot see
- * each other's lines through the customer; they share only the account's credentials and prices.
- */
-test('a guest keeps the cart when signing in, and it survives a reload', async ({ shop }) => {
-  const code = CATALOG.product.variantCode;
-  await shop.openProduct(CATALOG.product.slug);
-  const guestVariant = await shop.readVariant(code);
-  await shop.addPieces(code, 2);
-  const guestLines = linesOf(await shop.storedCart());
-  expect(guestLines, 'the guest cart before signing in').toEqual([{ sku: code, quantity: 2 }]);
-
-  const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'), {
-    afterHeaderRead: true,
-  });
-  expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
-    status: 200,
-    outcome: 'SESSION_CREATED',
-  });
+test('a guest keeps the cart when signing in, and it survives a reload', async ({ shop, browser, me }) => {
+  const setup = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
+  expect(setup.status).toBe(200);
   await shop.waitForSignInDone();
-  expect(linesOf(await shop.storedCart()), 'the cart lines right after the guest signed in').toEqual(guestLines);
+  await withDraft(shop, browser, me.token, async () => {
+    await shop.signOut();
+    const code = CATALOG.product.variantCode;
+    await shop.openProduct(CATALOG.product.slug);
+    const guestVariant = await shop.readVariant(code);
+    await shop.addPieces(code, 2);
+    const guestLines = linesOf(await shop.storedCart());
+    expect(guestLines, 'the guest cart before signing in').toEqual([{ sku: code, quantity: 2 }]);
 
-  // The customer may have prices of their own: the total is what the account's net unit price gives for the kept lines.
-  await shop.openProduct(CATALOG.product.slug);
-  const accountVariant = await shop.readVariant(code);
-  expect(accountVariant.label, 'the same variant for the account').toBe(guestVariant.label);
-  const goods = netFirstTotals([
-    { netUnitMinor: accountVariant.netUnitMinor, vatRate: CZ_MARKET.vatRate, quantity: 2 },
-  ]).goodsGrossMinor;
+    const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'), {
+      afterHeaderRead: true,
+    });
+    expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
+      status: 200,
+      outcome: 'SESSION_CREATED',
+    });
+    await shop.waitForSignInDone();
+    await expect
+      .poll(async () => linesOf(await shop.storedCart()), {
+        timeout: 30_000,
+        message: 'the active account cart after guest sign-in',
+      })
+      .toEqual(guestLines);
 
-  await shop.openCart();
-  expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after the guest signed in').toBe(2);
-  await shop.expectSummaryTotal(goods);
+    // The customer may have prices of their own: the total is what the account's net unit price gives for the kept lines.
+    await shop.openProduct(CATALOG.product.slug);
+    const accountVariant = await shop.readVariant(code);
+    expect(accountVariant.label, 'the same variant for the account').toBe(guestVariant.label);
+    const goods = netFirstTotals([
+      { netUnitMinor: accountVariant.netUnitMinor, vatRate: CZ_MARKET.vatRate, quantity: 2 },
+    ]).goodsGrossMinor;
 
-  await shop.reload();
-  expect(linesOf(await shop.storedCart()), 'the cart lines after a reload').toEqual(guestLines);
-  expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after a reload').toBe(2);
-  await shop.expectSummaryTotal(goods);
+    await shop.openCart();
+    expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after the guest signed in').toBe(2);
+    await shop.expectSummaryTotal(goods);
+
+    await shop.reload();
+    expect(linesOf(await shop.storedCart()), 'the cart lines after a reload').toEqual(guestLines);
+    expect(await shop.cartQuantity(accountVariant.label), 'cart quantity after a reload').toBe(2);
+    await shop.expectSummaryTotal(goods);
+  });
 });
 
 /** The lines of a stored cart as what the shopper chose: which product and how many. */

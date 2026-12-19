@@ -4,7 +4,7 @@ import { Shop } from './shop.ts';
 
 /**
  * `shop` drives the AKROS storefront; `me` is a customer that exists only for this test (fresh e-mail, company ID and
- * order note every time). Each test gets its own browser session, so no test sees another test's cart or sign-in.
+ * order note every time). Guests are isolated by browser session. The verified account tests use a separate named draft per test.
  */
 export const test = base.extend<{ shop: Shop; me: Identity }>({
   shop: async ({ app, screen, browser }, use) => {
