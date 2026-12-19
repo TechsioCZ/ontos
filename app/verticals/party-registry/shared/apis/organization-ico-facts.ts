@@ -40,7 +40,7 @@ export const OrganizationIcoFactsResponseSchema = Schema.Union([
     partyRevision: Schema.Int.check(Schema.isGreaterThan(0)),
     typeAssertionId: Schema.toEncoded(TypeAssertionIdSchema),
     typeAssertionValidFrom: Schema.toEncoded(Schema.DateTimeUtcFromString),
-    typeAssertionValidTo: Schema.toEncoded(Schema.OptionFromNullOr(Schema.DateTimeUtcFromString)),
+    typeAssertionValidTo: Schema.DateTimeUtcFromString.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     typeAssertionRecordedAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
     typeAssertionState: Schema.Literal('ACTIVE'),
     typeAssertionIsCurrent: Schema.Literal(true),

@@ -229,7 +229,9 @@ const parseCommercePortalAuthConfigFromProvider = Effect.fn('CommercePortalAuthC
     .parse(provider)
     .pipe(Effect.catchTag('ConfigError', () => Effect.fail(malformedConfiguration())));
   const connectionString = Redacted.make(Redacted.value(source.databaseUrl).trim());
-  yield* Schema.decodeEffect(PostgreSqlUrlSchema)(Redacted.value(connectionString)).pipe(
+  yield* connectionString.pipe(
+    Redacted.value,
+    Schema.decodeEffect(PostgreSqlUrlSchema),
     Effect.catchTag('SchemaError', () => Effect.fail(malformedConfiguration())),
     Effect.filterOrFail(
       (url) => url.hostname.length > 0 && url.pathname.replace(/^\/+/u, '').length > 0,
@@ -346,7 +348,7 @@ export const portalAuthRealmConfigured: Effect.Effect<boolean> = optionalCommerc
   ),
 );
 
-export const CommercePortalAuthConfigLive = Layer.effect(
-  CommercePortalAuthConfig,
-  parseCommercePortalAuthConfigFromProvider(ConfigProvider.fromEnv({ preserveEmptyStrings: true })),
+export const CommercePortalAuthConfigLive = ConfigProvider.fromEnv({ preserveEmptyStrings: true }).pipe(
+  parseCommercePortalAuthConfigFromProvider,
+  Layer.effect(CommercePortalAuthConfig),
 );

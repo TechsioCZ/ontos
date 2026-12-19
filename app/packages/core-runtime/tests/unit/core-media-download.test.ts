@@ -82,7 +82,7 @@ const deliver = (storage: ObjectStorageService, recorder: typeof MediaIntegrityR
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const failureOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>) =>
-  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
 
 const totalBytes = (chunks: readonly Uint8Array[]) => chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
 
@@ -113,8 +113,9 @@ it.effect('aborts a same-size tampered object without a clean end, and hands the
     const recorder = yield* makeRecorder;
     const download = yield* deliver(chunked, recorder.service);
     const received: Uint8Array[] = [];
-    const exit = yield* Effect.exit(
-      Stream.runForEach(download.body, (chunk) => Effect.sync(() => received.push(chunk))),
+    const exit = yield* download.body.pipe(
+      Stream.runForEach((chunk) => Effect.sync(() => received.push(chunk))),
+      Effect.exit,
     );
     expect(Schema.is(MediaDownloadAborted)(failureOf(exit))).toBe(true);
     expect(failureOf(exit)).toMatchObject({ reason: 'integrity_failed' });
@@ -193,7 +194,7 @@ it.effect('aborts a dropped transfer as unavailable and never records corruption
     };
     const recorder = yield* makeRecorder;
     const download = yield* deliver(cut, recorder.service);
-    const exit = yield* Effect.exit(Stream.runDrain(download.body));
+    const exit = yield* download.body.pipe(Stream.runDrain, Effect.exit);
     expect(failureOf(exit)).toMatchObject({ reason: 'unavailable' });
     expect(yield* Ref.get(recorder.recorded)).toEqual([]);
   }),
@@ -281,7 +282,7 @@ it.effect(
       const recorder = yield* makeRecorder;
       const bad = encoder.encode('THE CONFIRMED BYTES OF ONE ASSET');
       const outage: ObjectStorageService = { ...storage.service, get: () => Effect.fail(leaky) };
-      const outageExit = yield* Effect.exit(captured(deliver(outage, recorder.service)));
+      const outageExit = yield* deliver(outage, recorder.service).pipe(captured, Effect.exit);
       const midway: ObjectStorageService = {
         ...storage.service,
         get: () =>
@@ -291,13 +292,13 @@ it.effect(
           }),
       };
       const dropped = yield* captured(deliver(midway, recorder.service));
-      const droppedExit = yield* Effect.exit(captured(Stream.runDrain(dropped.body)));
+      const droppedExit = yield* dropped.body.pipe(Stream.runDrain, captured, Effect.exit);
       const corrupt: ObjectStorageService = {
         ...storage.service,
         get: () => Effect.succeed({ body: Stream.make(bad), stat: { byteSize: bad.byteLength } }),
       };
       const tampered = yield* captured(deliver(corrupt, recorder.service));
-      const tamperedExit = yield* Effect.exit(captured(Stream.runDrain(tampered.body)));
+      const tamperedExit = yield* tampered.body.pipe(Stream.runDrain, captured, Effect.exit);
       const results = [outageExit, droppedExit, tamperedExit, downloadResponseHeaders(authorization)];
       // What a client sees (refusals, aborts, headers) and every log line: the recorder's own findings are not part of it.
       const observed = toJson(results) + emitted.join('\n');

@@ -141,7 +141,7 @@ export type CreateDsrCasePayload = typeof CreateDsrCasePayloadSchema.Type;
 export { DsrCaseSchema as CreateDsrCaseResultSchema } from '../domain/privacy-dsr.ts';
 
 export const UpdateDsrCasePayloadSchema = Schema.Struct({
-  expectedUpdatedAt: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
+  expectedUpdatedAt: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   mutation: DsrCaseLifecycleMutationSchema,
 });
 export type UpdateDsrCasePayload = typeof UpdateDsrCasePayloadSchema.Type;

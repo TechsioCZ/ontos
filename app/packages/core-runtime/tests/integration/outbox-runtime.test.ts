@@ -685,7 +685,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           }),
         )
         .pipe(Effect.forkScoped);
-      yield* Effect.raceFirst(Deferred.await(staged), Fiber.join(matcher).pipe(Effect.asVoid));
+      yield* staged.pipe(Deferred.await, Effect.raceFirst(Fiber.join(matcher).pipe(Effect.asVoid)));
       yield* matchTestCoreOutbox(revision).pipe(Effect.provideService(PgClient.PgClient, observerClient));
       expect(yield* delivery(observerClient)).toEqual([]);
       // PostgreSQL itself proves that the handoff waits, without a timing-based fiber observation.
@@ -989,7 +989,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
             .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
         }),
       );
-      expect(Schema.is(ApplicationCompositionAuthorityError)(yield* Effect.flip(Fiber.join(matcher)))).toBe(true);
+      expect(Schema.is(ApplicationCompositionAuthorityError)(yield* matcher.pipe(Fiber.join, Effect.flip))).toBe(true);
       const [message] = yield* database
         .select({ matchedAt: outboxMessages.matchedAt })
         .from(outboxMessages)

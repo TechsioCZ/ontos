@@ -1,3 +1,4 @@
+import workspacePackage from '../../package.json' with { type: 'json' };
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
@@ -130,7 +131,9 @@ it.effect('discovers external pins without removing release-age or major-update 
 it.effect('rejects an unpinned Node version before downloading anything', () =>
   Effect.gen(function* rejectsUnknownNode() {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const child = yield* spawner.spawn(ChildProcess.make('/bin/sh', [installerPath, '0.0.0', '12.16.1']));
+    const child = yield* spawner.spawn(
+      ChildProcess.make('/bin/sh', [installerPath, '0.0.0', workspacePackage.packageManager.slice('pnpm@'.length)]),
+    );
     const [code, stderr] = yield* Effect.all(
       [child.exitCode, child.stderr.pipe(Stream.decodeText(), Stream.mkString)],
       { concurrency: 'unbounded' },
@@ -161,7 +164,7 @@ it.effect('rejects a corrupt official Node archive and removes its temporary dir
     const installer = yield* fs.readFileString(installerPath);
     expect(installer).toContain(`${node}) node_checksum=`);
     const child = yield* spawner.spawn(
-      ChildProcess.make('/bin/sh', [installerPath, node, '12.16.1'], {
+      ChildProcess.make('/bin/sh', [installerPath, node, workspacePackage.packageManager.slice('pnpm@'.length)], {
         env: { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin`, TMPDIR: temporary },
       }),
     );

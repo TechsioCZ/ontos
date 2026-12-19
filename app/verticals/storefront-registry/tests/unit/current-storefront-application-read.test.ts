@@ -537,7 +537,7 @@ describe('Current Storefront Application governed owner read', () => {
           Effect.map((answer) => ({ answer, calls })),
         );
       };
-      const revoked = yield* interleaved(Effect.succeed(Option.none()));
+      const revoked = yield* Option.none().pipe(Effect.succeed, interleaved);
       expect(revoked.calls).toEqual(['binding', 'application', 'binding']);
       expect(Result.isFailure(revoked.answer) && Schema.is(ReadPermissionDenied)(revoked.answer.failure)).toBe(true);
       const outcomes = yield* Effect.forEach(

@@ -248,8 +248,9 @@ export const pspDispatchReadPersistenceForTransaction = (
     function* selectReconciliationDebt(query: PspReconciliationDebtPageQuery) {
       const scope = yield* requireLegalEntity();
       const limit = Math.min(Math.max(Math.trunc(query.limit), 1), PSP_RECONCILIATION_DEBT_MAX_PAGE_SIZE);
-      const overdueRequestedBefore = DateTime.toDateUtc(
-        DateTime.subtract(yield* DateTime.now, { milliseconds: GATEWAY_WAIT_BUDGET_MS }),
+      const overdueRequestedBefore = (yield* DateTime.now).pipe(
+        DateTime.subtract({ milliseconds: GATEWAY_WAIT_BUDGET_MS }),
+        DateTime.toDateUtc,
       );
       const rows = yield* transaction
         .select({

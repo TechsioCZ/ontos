@@ -88,9 +88,11 @@ const report = (code: string, variable: string) => Effect.logError(code).pipe(Ef
 
 /** The variable's JSON as the schema reads it, or none: the parse failure names values, so it goes nowhere. */
 const read = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, variable: Redacted.Redacted) =>
-  Schema.decodeUnknownEffect(Schema.fromJsonString(schema), { onExcessProperty: 'error' })(
-    Redacted.value(variable),
-  ).pipe(Effect.option);
+  variable.pipe(
+    Redacted.value,
+    Schema.decodeUnknownEffect(Schema.fromJsonString(schema), { onExcessProperty: 'error' }),
+    Effect.option,
+  );
 
 /** The one name of a provider account in an environment, used for a submission and for what a later callback proves. */
 export const providerKeyOf = (accountRef: string, environment: string) =>

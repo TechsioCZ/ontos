@@ -12,7 +12,10 @@ export { VariantAttributeChangeConflict } from './variant-attribute-change-confl
 
 // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null is the explicit optimistic-create marker, distinct from an omitted revision. expires: 2027-03-31.
 const revision = Schema.NullOr(CatalogRevisionNumberSchema);
-const evidenceRefs = Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed())));
+const evidenceRefs = Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()).pipe(
+  Schema.Array,
+  Schema.optionalKey,
+);
 const conversion = Schema.Struct({
   denominator: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)),
   from: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed()),
@@ -118,7 +121,7 @@ const base = {
 };
 const values = Schema.Array(AttributeValueSchema).check(Schema.isNonEmpty());
 const productFields = { ...base, classification: ProductAttributeChangeClassificationSchema };
-const setFields = { ...base, conversions: Schema.optionalKey(Schema.Array(conversion)), values };
+const setFields = { ...base, conversions: conversion.pipe(Schema.Array, Schema.optionalKey), values };
 const variantFields = { ...base, variantRef: VariantRefSchema };
 
 export const SetProductAttributeValuesPayloadSchema = Schema.Struct({

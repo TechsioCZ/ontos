@@ -33,8 +33,8 @@ export const ExternalRoleHolderSchema = Schema.Struct({
   role: ExternalPrivacyRoleSchema,
   /** A real role holder reference, never an External Business System or route. */
   holderKnown: Schema.Boolean,
-  holderRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  unknownReason: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  holderRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  unknownReason: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type ExternalRoleHolder = typeof ExternalRoleHolderSchema.Type;
 
@@ -54,11 +54,11 @@ export const ExternalObligationEvidenceSchema = Schema.Struct({
   kind: ExternalObligationEvidenceKindSchema,
   ref: Ref,
   /** Who issued it. Absent only on a reference recorded before evidence was typed, which counts as an acknowledgement. */
-  issuerRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  issuerRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   /** The exact target it is about: the role holder or one affected scope of this obligation. */
-  targetRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  targetRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   /** When the issuer observed what it states. */
-  observedAt: Schema.toEncoded(Schema.OptionFromNullOr(Timestamp)),
+  observedAt: Timestamp.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type ExternalObligationEvidence = typeof ExternalObligationEvidenceSchema.Type;
 
@@ -80,13 +80,13 @@ export const ExternalObligationSchema = Schema.Struct({
   notificationStatus: ExternalDeliveryStatusSchema,
   processingRelationshipRef: Ref,
   provenanceRefs: Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  reason: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  reason: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   requiredResult: Ref,
   /**
    * The owner responsible for executing and evidencing the measure at this holder, when Privacy handed it to one (for
    * provider-side copies of messages: the Communications module, AD-11). Privacy stays the process owner.
    */
-  responsibleOwnerRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  responsibleOwnerRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   updatedAt: Timestamp,
 });
 export type ExternalObligation = typeof ExternalObligationSchema.Type;

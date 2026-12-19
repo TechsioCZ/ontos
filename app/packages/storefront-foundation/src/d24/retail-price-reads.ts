@@ -54,7 +54,7 @@ export class RetailPriceReads extends Context.Service<RetailPriceReads, RetailPr
         }) {
           yield* reader.admit(context);
           // The session is sent as a header: a value that is not shaped like a reference never leaves this process.
-          if (!isSessionReference(Redacted.value(customerSession))) {
+          if (!customerSession.pipe(Redacted.value, isSessionReference)) {
             return { code: 'CUSTOMER_SESSION_INVALID', outcome: 'SESSION_REFUSED' } as const;
           }
           if (

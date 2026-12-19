@@ -238,7 +238,7 @@ it.layer(withOwnerProofConfiguration(absentOwnerProofConfiguration))(
 it.layer(
   Layer.mergeAll(
     NodeCrypto.layer,
-    ConfigProvider.layer(ConfigProvider.orElse(ownerProofConfiguration, ownerTransportConfiguration)),
+    ownerProofConfiguration.pipe(ConfigProvider.orElse(ownerTransportConfiguration), ConfigProvider.layer),
     Layer.succeed(FetchHttpClient.Fetch, (input, init) => Promise.resolve(orderTransport.answer(input, init))),
   ),
 )('Pricing production factory composition context', (suite) => {

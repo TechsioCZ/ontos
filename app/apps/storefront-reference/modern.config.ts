@@ -15,9 +15,9 @@ import { readStorefrontPort } from './server/storefront-port.ts';
 const BROWSER_TARGETS = ['Chrome >= 144', 'Safari >= 27', 'iOS >= 27'];
 const DEFAULT_PORT = 4180;
 
-const port = getOptionOrElse(
-  getResultOrThrow(readStorefrontPort(getBuildConfigEnvironment('STOREFRONT_PORT'))),
-  () => DEFAULT_PORT,
+const port = readStorefrontPort(getBuildConfigEnvironment('STOREFRONT_PORT')).pipe(
+  getResultOrThrow,
+  getOptionOrElse(() => DEFAULT_PORT),
 );
 const separateTypecheck = is(Literal('1'))(getBuildConfigEnvironment('ONTOS_CI_TYPECHECK_SEPARATE'));
 const development = is(Literal('development'))(getBuildConfigEnvironment('NODE_ENV'));

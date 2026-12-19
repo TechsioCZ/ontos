@@ -776,7 +776,7 @@ export const evaluateStorefrontVisibility = Effect.fn('StorefrontVisibility.eval
     Effect.catchTags({
       AssortmentDependencyFailureError: (cause) => Effect.fail(unverifiable(cause)),
       AssortmentPolicyPersistenceUnavailable: (cause) => Effect.fail(unavailable(cause.reason, cause)),
-      SchemaError: (cause) => Effect.fail(unverifiable(cause)),
+      SchemaError: (cause) => cause.pipe(unverifiable, Effect.fail),
     }),
   );
   const answer = yield* attempt.pipe(Effect.repeat({ times: MAXIMUM_ATTEMPTS - 1, until: Option.isSome }));

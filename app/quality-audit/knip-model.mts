@@ -372,9 +372,7 @@ const manifestEvidence = (
     (manifest.devDependencies?.tsrs ?? manifest.dependencies?.tsrs) !== undefined &&
     (manifest.devDependencies?.['@effect/tsgo'] ?? manifest.dependencies?.['@effect/tsgo']) !== undefined;
   const compilerCommand = Object.values(manifest.scripts ?? {}).some((command) =>
-    /^ultramodern-create ultramodern (?:compiler-prepare|typecheck --(?:build|project) [\w./-]+\.json(?: --force)?)$/u.test(
-      command,
-    ),
+    /^ultramodern-create ultramodern typecheck --(?:build|project) [\w./-]+\.json(?: --force)?$/u.test(command),
   );
   if (declaresCompiler && compilerCommand) {
     facts.push({

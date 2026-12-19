@@ -20,7 +20,7 @@ import {
 /** An Action payload as a module declares it: the form takes its fields and checks from here. */
 const RenameProjectPayload = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1, { message: 'form.name.required' })),
-  note: Schema.optionalKey(Schema.OptionFromNullOr(Schema.String)),
+  note: Schema.String.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   prefix: Schema.String.check(Schema.isPattern(/^[A-Z]{2,5}$/u, { message: 'form.prefix.invalid' })),
 });
 type RenameProject = typeof RenameProjectPayload.Type;
@@ -32,8 +32,10 @@ class RenameRefused extends Schema.TaggedError<RenameRefused>()('RenameRefused',
 
 const sent: { key: string; payload: RenameProject }[] = [];
 const issued = Ref.makeUnsafe(0);
-const attempt = makeActionAttempt<RenameProject, never>(
-  Ref.updateAndGet(issued, (count) => count + 1).pipe(Effect.map((count) => `key-${count}`)),
+const attempt = issued.pipe(
+  Ref.updateAndGet((count) => count + 1),
+  Effect.map((count) => `key-${count}`),
+  makeActionAttempt<RenameProject, never>,
 );
 
 const refusals = { DOWN: 'unavailable', TAKEN: 'prefixTaken' } as const;

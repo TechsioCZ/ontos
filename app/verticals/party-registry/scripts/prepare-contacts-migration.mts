@@ -98,5 +98,6 @@ const main = Effect.gen(function* mainEffect() {
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const MainLayer = Layer.effectDiscard(main).pipe(Layer.provide([RootConfigProvider, Reactivity.layer]));
-  NodeRuntime.runMain(Effect.scoped(Layer.build(MainLayer)));
+  const program = MainLayer.pipe(Layer.build, Effect.scoped);
+  NodeRuntime.runMain(program);
 }

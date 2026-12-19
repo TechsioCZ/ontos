@@ -582,7 +582,11 @@ const makeSigningKeys = Effect.fn('GatewayIssuer.makeSigningKeys')(function* sig
 
 /** One signing configuration and key per layer build, however many issuances share it. */
 const sharedSigningKeys = (loadConfig: GatewayIssuerLayerOptions['loadConfig']) =>
-  Effect.cached(makeSigningKeys(loadConfig)).pipe(Effect.flatMap((keys) => keys));
+  loadConfig.pipe(
+    makeSigningKeys,
+    Effect.cached,
+    Effect.flatMap((keys) => keys),
+  );
 
 const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssuerService(
   options: GatewayIssuerLayerOptions,

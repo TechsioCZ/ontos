@@ -325,18 +325,22 @@ export interface SymmyPinnedJobPlan extends SymmyPinnedJobPlanDecoded {
 export const SymmyExecutionEffectStateSchema = Schema.Struct({
   effect: SymmyPinnedEffectSchema,
   outcome: Schema.OptionFromNullOr(SymmyEffectOutcomeSchema),
-  ownerAuthContextRef: Schema.optionalKey(
-    Schema.OptionFromNullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  ownerAuthContextRef: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.optionalKey,
   ),
-  ownerExecutorPrincipalId: Schema.optionalKey(Schema.OptionFromNullOr(PrincipalIdSchema)),
-  ownerInvocationId: Schema.optionalKey(
-    Schema.OptionFromNullOr(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SymmyOwnerActionInvocationId'))),
+  ownerExecutorPrincipalId: PrincipalIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  ownerInvocationId: Schema.String.check(Schema.isUUID()).pipe(
+    Schema.brand('SymmyOwnerActionInvocationId'),
+    Schema.OptionFromNullOr,
+    Schema.optionalKey,
   ),
-  ownerReceipt: Schema.optionalKey(Schema.OptionFromNullOr(SymmyOwnerReceiptSchema)),
-  ownerRequestHash: Schema.optionalKey(
-    Schema.OptionFromNullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
+  ownerReceipt: SymmyOwnerReceiptSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  ownerRequestHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.optionalKey,
   ),
-  resolvedEffect: Schema.optionalKey(Schema.OptionFromNullOr(SymmyPinnedEffectSchema)),
+  resolvedEffect: SymmyPinnedEffectSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   state: Schema.Literals(['planned', 'attempting', 'indeterminate', 'blocked', 'settled']),
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
@@ -345,7 +349,7 @@ export const SymmyExecutionJobSchema = Schema.Struct({
   effects: Schema.Array(SymmyExecutionEffectStateSchema),
   jobId: SymmyJobIdSchema,
   legalEntityId: Schema.OptionFromNullOr(LegalEntityIdSchema),
-  lifecyclePolicy: Schema.optionalKey(Schema.OptionFromNullOr(SymmyJobLifecyclePolicyRefSchema)),
+  lifecyclePolicy: SymmyJobLifecyclePolicyRefSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   mappingVersion: Schema.String,
   originalPrincipalId: PrincipalIdSchema,
   plan: SymmyPinnedJobPlanSchema,

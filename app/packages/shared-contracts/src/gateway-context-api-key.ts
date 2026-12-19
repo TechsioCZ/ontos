@@ -51,10 +51,9 @@ const apiKeyGatewayContextClient = makeEffectHttpApiClient(GatewayContextApi, {
         Option.match({
           onNone: () => request,
           onSome: (options) => {
-            const correlated = HttpClientRequest.setHeader(
-              HttpClientRequest.prependUrl(request, options.baseUrl.toString()),
-              'x-correlation-id',
-              options.requestCorrelation,
+            const correlated = request.pipe(
+              HttpClientRequest.prependUrl(options.baseUrl.toString()),
+              HttpClientRequest.setHeader('x-correlation-id', options.requestCorrelation),
             );
             const named =
               options.storefrontRequest === undefined

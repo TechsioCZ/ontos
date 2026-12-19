@@ -54,7 +54,9 @@ it.effect('scripted PostgreSQL clients retain native SQL identity and single-ses
     const sqlClient = SqlClient.SqlClient.of(client);
     expect(yield* sqlClient.unsafe('select 1')).toEqual([]);
     expect(client.poolStats).toBeDefined();
-    expect(yield* client.poolStats).toEqual({ idle: 0, max: 1, min: 1, pending: 0, used: 1 });
+    expect(yield* client.poolStats).toEqual({ acquiring: 0, idle: 0, max: 1, min: 1, pending: 0, used: 1 });
+    const raw = yield* client.queryTextValues('select 1').pipe(Effect.exit);
+    expect(Exit.hasDies(raw)).toBe(true);
   }).pipe(
     Effect.provide(
       scriptedPgClientLayer(Effect.succeed(testSqlConnection(() => Effect.succeed([])))).pipe(
@@ -107,7 +109,7 @@ it.effect('database failures surface as an unavailable grant with the cause kept
     const cause = new SqlError({ reason: new ConnectionError({ cause: 'issuer outage' }) });
     const { result } = yield* registerWith(grant('party-registry'), () => Effect.fail(cause));
     expect(Exit.isFailure(result)).toBe(true);
-    const error = Option.getOrUndefined(Exit.findErrorOption(result));
+    const error = result.pipe(Exit.findErrorOption, Option.getOrUndefined);
     expect(Predicate.isTagged(error, 'GatewayScopeGrantUnavailableError')).toBe(true);
     expect(yield* encodeJson(error)).not.toContain('issuer outage');
     expect(Object.keys(error ?? {})).not.toContain('cause');

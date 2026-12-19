@@ -231,7 +231,7 @@ export const ownerCallsFor = (caller: OwnerReadCaller, acquire: OwnerCallAcquire
       );
     }).pipe(
       Effect.timeout(OWNER_CALL_TIMEOUT),
-      Effect.catchTag('TimeoutError', (failure) => Effect.fail(failed(failure))),
+      Effect.catchTag('TimeoutError', (failure) => failure.pipe(failed, Effect.fail)),
     );
 
   return {

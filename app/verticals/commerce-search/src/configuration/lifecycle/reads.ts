@@ -333,7 +333,7 @@ const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(funct
 type StoredRead<A> = Effect.Effect<A, ConfigurationNotFound | ConfigurationPersistenceUnavailable>;
 /** A stored reference that does not resolve is a damaged store, not a client error. */
 const missingAsUnavailable = <A>(read: StoredRead<A>) =>
-  read.pipe(Effect.catchTag('CONFIGURATION_NOT_FOUND', (missing) => Effect.fail(unavailable(missing))));
+  read.pipe(Effect.catchTag('CONFIGURATION_NOT_FOUND', (missing) => missing.pipe(unavailable, Effect.fail)));
 /** The repository reads the configuration views use, bound to the read transaction. */
 interface ConfigurationRecords {
   readonly loadRevision: (revisionId: string) => StoredRead<ConfigurationRevision>;

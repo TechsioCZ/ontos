@@ -149,21 +149,17 @@ export const SourceProcessingEligibilityRequestSchema = Schema.Struct({
   partySourceReference: Schema.optionalKey(PrivacySourcePersonReferenceSchema),
   /** Null identifies a native owner operation, never an invented external issuer. */
   source: SourceProcessingSourceSchema,
-  target: Schema.toEncoded(
-    Schema.OptionFromNullOr(
-      Schema.Struct({
-        kind: Schema.Literals([
-          'PARTY',
-          'DUPLICATE_CANDIDATE',
-          'RETAIL_CUSTOMER_PROFILE',
-          'COUNTERPARTY_PURCHASING_PROFILE',
-          'PARTY_CONTACT_POINT',
-          'COUNTERPARTY',
-        ]),
-        resourceId: Ref.pipe(Schema.brand('PrivacySourceTargetId'), Schema.decodeTo(Schema.String)),
-      }),
-    ),
-  ),
+  target: Schema.Struct({
+    kind: Schema.Literals([
+      'PARTY',
+      'DUPLICATE_CANDIDATE',
+      'RETAIL_CUSTOMER_PROFILE',
+      'COUNTERPARTY_PURCHASING_PROFILE',
+      'PARTY_CONTACT_POINT',
+      'COUNTERPARTY',
+    ]),
+    resourceId: Ref.pipe(Schema.brand('PrivacySourceTargetId'), Schema.decodeTo(Schema.String)),
+  }).pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 }).check(
   Schema.makeFilter(sourceRequestIssue),
   Schema.makeFilter(describedSubjectIssue),

@@ -291,7 +291,7 @@ const pinnedPatchedDependencies = (manifest: typeof Manifest.Type, specifiers: r
     return declared === version ? [name] : [];
   });
 const documentsBuiltInPlugin = (readme: string): boolean =>
-  readme.includes('A wrapper around [TypeScript-Go]') &&
+  readme.includes('A wrapper for both [TSRS](https://github.com/oxc-project/tsrs) and [TypeScript-Go]') &&
   readme.includes('Adding the `@effect/tsgo` dependency to your project.') &&
   readme.includes('Configuring your `tsconfig.json` to use the Effect Language Service plugin.') &&
   readme.includes('"name": "@effect/language-service"');

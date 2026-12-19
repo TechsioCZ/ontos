@@ -126,7 +126,7 @@ export type PeopleCommandFailureCode = typeof PeopleCommandFailureCodeSchema.Typ
 export class PeopleCommandError extends Schema.TaggedError<PeopleCommandError>()('PeopleCommandError', {
   code: PeopleCommandFailureCodeSchema,
   reason: Schema.String,
-  scopeIds: Schema.optionalKey(Schema.Array(AccessScopeIdSchema)),
+  scopeIds: AccessScopeIdSchema.pipe(Schema.Array, Schema.optionalKey),
 }) {}
 
 export const peopleRefusal = (
@@ -1017,7 +1017,7 @@ const managerReachIssue = (
       peopleRefusal('delegation_role_outside_envelope', `Role ${assignment.roleId} is outside the delegation envelope`),
     );
   }
-  return Effect.asVoid(Effect.mapError(assertDelegationLive(manager), toPeopleRefusal));
+  return assertDelegationLive(manager).pipe(Effect.mapError(toPeopleRefusal), Effect.asVoid);
 };
 
 /**
@@ -1049,18 +1049,18 @@ export const planRoleUnassignment = (
   const bounded: Effect.Effect<void, PeopleCommandError> =
     request.delegation === undefined || assignment.delegated === undefined
       ? Effect.void
-      : Effect.asVoid(
-          Effect.mapError(
-            assertDelegatedAssignmentStaysBounded({ assignment, delegation: request.delegation }),
-            toPeopleRefusal,
-          ),
+      : assertDelegatedAssignmentStaysBounded({ assignment, delegation: request.delegation }).pipe(
+          Effect.mapError(toPeopleRefusal),
+          Effect.asVoid,
         );
-  return Effect.as(
-    Effect.andThen(reach, bounded),
-    planOf(
-      { scopeId: request.scopeId, tenantId: request.tenantId },
-      ['people_assignment_ends_only'],
-      [{ _tag: 'EndAssignment', incarnationId: assignment.incarnationId }],
+  return reach.pipe(
+    Effect.andThen(bounded),
+    Effect.as(
+      planOf(
+        { scopeId: request.scopeId, tenantId: request.tenantId },
+        ['people_assignment_ends_only'],
+        [{ _tag: 'EndAssignment', incarnationId: assignment.incarnationId }],
+      ),
     ),
   );
 };

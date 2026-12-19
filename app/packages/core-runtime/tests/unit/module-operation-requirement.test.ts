@@ -435,8 +435,9 @@ it.effect(
       const pending = yield* withModuleOperationExecution(
         source,
         Effect.gen(function* startFactualLoad() {
-          const fiber = yield* Effect.forkChild(
-            Effect.exit(readModuleOperationRequirement(requirementKey('consumer.alpha'), scope)),
+          const fiber = yield* readModuleOperationRequirement(requirementKey('consumer.alpha'), scope).pipe(
+            Effect.exit,
+            Effect.forkChild,
           );
           yield* Deferred.await(loading);
           return fiber;

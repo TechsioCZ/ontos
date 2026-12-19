@@ -130,7 +130,9 @@ export const productTypeRevisePersistenceForScope = (
           expectedCurrentRevision: input.expectedCurrentRevision,
           productTypeId: input.productTypeRef.resourceId,
         })
-        .pipe(Effect.catchTag('ProductTypeImpactScanIncomplete', (failure) => Effect.fail(impactUnavailable(failure))));
+        .pipe(
+          Effect.catchTag('ProductTypeImpactScanIncomplete', (failure) => failure.pipe(impactUnavailable, Effect.fail)),
+        );
 
       const unresolvedProductIds = input.unresolvedProductRefs
         .map((ref) => ref.resourceId)

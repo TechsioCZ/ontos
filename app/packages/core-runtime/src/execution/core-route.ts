@@ -96,7 +96,7 @@ export const coreCallRouteFor = (runRead: CoreRunRead): CallRoute => {
       ),
     ).pipe(
       Effect.matchEffect({
-        onFailure: (failure) => Effect.succeed(readErrorProblem(failure)),
+        onFailure: (failure) => failure.pipe(readErrorProblem, Effect.succeed),
         onSuccess: (result) =>
           Schema.encodeUnknownEffect(registered.operation.response)(result).pipe(
             Effect.map((encoded) => answered.make({ encoded })),

@@ -13,8 +13,8 @@ export { PartyRegistryReferenceUnavailable } from './engagement-profile-errors/p
 
 export const EngagementIsoTimestampSchema = Schema.DateTimeUtcFromString;
 const commonFields = {
-  archivedAt: Schema.toEncoded(Schema.OptionFromNullOr(CanonicalUtcTimestampJsonSchema)),
-  counterpartyRef: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyRefSchema)),
+  archivedAt: CanonicalUtcTimestampJsonSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  counterpartyRef: CounterpartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   createdAt: CanonicalUtcTimestampJsonSchema,
   partyRef: PartyRefSchema,
   updatedAt: CanonicalUtcTimestampJsonSchema,
