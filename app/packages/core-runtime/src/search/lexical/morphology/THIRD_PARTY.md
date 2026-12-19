@@ -10,6 +10,12 @@ exist, and `scripts/build-cs-morphology.mts` accepts a licence notice for the da
 The real import waits on the licence gate below; no Wiktionary dump has been downloaded and no
 `cs-data-v2.ts` has been built.
 
+The files in `tests/fixtures/cs-lexicon/` (`wiktionary.xml`, `source.tsv`, `supplement.tsv`) and
+`MAJKA_FIXTURE_ENTRIES` in `tests/support/cs-lexicon-fixture.ts` are hand-written test data
+authored in this repository, not taken from Majka or Wiktionary. The first line of `source.tsv`
+and `supplement.tsv` is the header the converter writes for any input and does not mean that
+Majka or Wiktionary data is in the repository.
+
 `cs-data-v1.ts` is generated from the seed lexicon authored in this repository for TechsioCZ/ontos
 #1599. The reviewed seed text is `CS_SEED_SOURCE` in `scripts/build-cs-morphology.mts`. It holds
 nine lexemes with their full paradigms: `židle`, `stěna`, `stůl`, `polštář`, `držák`, `televizor`,
