@@ -235,7 +235,9 @@ const stageInstalledCatalog = installedModuleCatalog.pipe(
  * composition the operator command and its integration test build: Core from `connections.databases.runtime`
  * (`DATABASE_URL`) and Better Auth from `connections.databases.admin` (`DATABASE_ADMIN_URL`), each on a private pool
  * (`FinitePoolsLive`). Core, its access writers, the projection writer and the revocation events the run records in its
- * own transaction share the runtime pool; the engine transport is opened with the graph and closed when the run ends.
+ * own transaction share the runtime pool. Only the first access catalog release of an empty installation is published
+ * over the administrative login (`stageReleasePublisher`), because the runtime role only reads releases. The engine
+ * transport is opened with the graph and closed when the run ends.
  * Each client confirms on its first statement only that its session is the login of its own URL, so it cannot notice
  * two URLs swapped between the clients. What keeps them apart is this one function, which no caller can wire
  * differently; the integration test, which asserts through it that Better Auth's `session_user` is the administrative
