@@ -1367,6 +1367,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           );
           // Novinky never offers the unchanged Full access role for Adoption: the release step follows it.
           expect(offered.items.map(({ suggestedRoleIds }) => suggestedRoleIds)).toEqual(offered.items.map(() => []));
+          const fullId = (yield* fullAccessRole(stage, following)).role.id;
+          // Before the release step: nothing claimed as applied, every reached item pending for Full access, no batch.
+          expect(offered.items.flatMap(({ automaticRoleIds }) => automaticRoleIds)).toEqual([]);
+          const reached = offered.items.filter(({ automaticPendingRoleIds }) =>
+            automaticPendingRoleIds.includes(fullId),
+          );
+          expect(reached.length).toBeGreaterThan(0);
+          expect(offered.items.map(({ batchEligible }) => batchEligible)).toEqual(offered.items.map(() => false));
 
           // The release step follows the unchanged role, and only it, with no Adoption.
           const { report } = yield* stage.run(
@@ -1381,12 +1389,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           ]);
           expect(yield* outcomes(following, following.owner)).toEqual(allowed);
           const followed = yield* viewOf(stage, following);
+          expect(followed.items.flatMap(({ automaticPendingRoleIds }) => automaticPendingRoleIds)).toEqual([]);
+          expect(
+            followed.items.filter(({ automaticRoleIds }) => automaticRoleIds.includes(fullId)).map(({ id }) => id),
+          ).toEqual(reached.map(({ id }) => id));
           expect(followed.decisions).toEqual([]);
           expect(followed.items.map(({ status }) => status)).toEqual(followed.items.map(() => 'pending'));
           expect(yield* outcomes(changed, changed.owner)).toEqual(denied);
 
           // The changed role is offered every item and gets the capabilities only by adopting them.
           const view = yield* viewOf(stage, changed);
+          expect(
+            view.items.flatMap(({ automaticPendingRoleIds, automaticRoleIds }) => [
+              ...automaticPendingRoleIds,
+              ...automaticRoleIds,
+            ]),
+          ).toEqual([]);
           expect(view.items.map(({ kind, status }) => `${kind} ${status}`)).toEqual(
             view.items.map(() => 'new pending'),
           );

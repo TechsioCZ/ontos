@@ -130,6 +130,8 @@ const indexOfRole = (roleId: string): number => ROLES.findIndex((one) => one.rol
 /** One release item reaching exactly the given roles: its cells and holders come from those roles. */
 const item = (id: typeof TENANT_ITEM, roleIds: readonly (typeof TENANT_ROLE)[]): AccessChangesItemView => ({
   addedCells: roleIds.map((roleId) => ({ cell: CELL, roleId })),
+  automaticPendingRoleIds: [],
+  automaticRoleIds: [],
   batchEligible: false,
   capabilityKey: CAPABILITY,
   catalogSnapshotId: CATALOG,
