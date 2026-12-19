@@ -4,7 +4,11 @@ import { UiMessagesProvider } from '@techsio/ui-kit/messages/ui-messages-provide
 
 import { ultramodernUiMarker } from '../../shared/ultramodern-build.ts';
 import { installBrowserRequestCache } from './browser-request-cache.ts';
-import { installStaleBuildRecovery, useStaleBuildErrorRecovery } from './stale-build-recovery.tsx';
+import {
+  StaleBuildErrorBoundary,
+  installStaleBuildRecovery,
+  useStaleBuildErrorRecovery,
+} from './stale-build-recovery.tsx';
 import { TenantThemeRoot } from './tenant-theme-root.tsx';
 
 import './ui-kit.css';
@@ -27,7 +31,9 @@ const Layout = () => {
     <TenantThemeRoot>
       <div data-app-id="shell-super-app" data-build-marker={ultramodernUiMarker.build}>
         <UiMessagesProvider messages={uiMessages}>
-          <Outlet />
+          <StaleBuildErrorBoundary>
+            <Outlet />
+          </StaleBuildErrorBoundary>
         </UiMessagesProvider>
       </div>
     </TenantThemeRoot>

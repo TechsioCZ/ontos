@@ -1,6 +1,7 @@
-import { ErrorComponent, useRouter } from '@tanstack/react-router';
+import { CatchBoundary, ErrorComponent, isNotFound, useRouter, useRouterState } from '@tanstack/react-router';
 import type { ErrorComponentProps } from '@tanstack/react-router';
 import { useEffect } from 'react';
+import type { ReactNode } from 'react';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Clock, Option, Ref, Schema, flow } from 'effect';
 import { browserRuntime } from '../runtime/browser-effect-runtime';
@@ -91,18 +92,42 @@ export const StaleBuildAwareErrorComponent = (props: ErrorComponentProps) => {
   );
 };
 
-/** Makes every route without its own error component use the stale-build aware one. */
+/** A chunk failed earlier while the person was typing: the next navigation loads its target as a fresh document. */
 export const useStaleBuildErrorRecovery = (): void => {
   const router = useRouter();
-  // A chunk failed earlier while the person was typing: the next navigation loads its target as a fresh document.
-  useEffect(() => {
-    router.update({ defaultErrorComponent: StaleBuildAwareErrorComponent });
-    return router.subscribe('onBeforeNavigate', (event) => {
-      if (browserRuntime.runSync(Ref.get(recoveryState)).staleBuild) {
-        reloadOnceForStaleBuild(event.toLocation.href);
-      }
-    });
-  }, [router]);
+  useEffect(
+    () =>
+      router.subscribe('onBeforeNavigate', (event) => {
+        if (browserRuntime.runSync(Ref.get(recoveryState)).staleBuild) {
+          reloadOnceForStaleBuild(event.toLocation.href);
+        }
+      }),
+    [router],
+  );
+};
+
+/**
+ * Every route below the Shell layout shows the stale-build aware error screen. The boundary is part of the tree from
+ * the server render on, so hydration keeps the server's route tree. Setting the router's default error component after
+ * hydration wrapped every route match in a new boundary on its next render and remounted the whole page.
+ */
+export const StaleBuildErrorBoundary = ({ children }: { readonly children: ReactNode }) => {
+  const href = useRouterState({ select: (state) => state.location.href });
+  return (
+    <CatchBoundary
+      errorComponent={StaleBuildAwareErrorComponent}
+      getResetKey={() => href}
+      onCatch={(error) => {
+        // Not-found is the router's own outcome, handled above the layout as before.
+        if (isNotFound(error)) {
+          // SAFETY: isNotFound confirmed a router signal; rethrow the original unknown value unchanged.
+          throw error as unknown;
+        }
+      }}
+    >
+      {children}
+    </CatchBoundary>
+  );
 };
 
 /** Chunk or remote loads that fail outside a route boundary (lazy imports, preloads) also recover once. */
