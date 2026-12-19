@@ -5,11 +5,13 @@ import {
   StorefrontProductSearchRequestSchema,
   StorefrontProductSearchResultsSchema,
   StorefrontSearchRequestSchema,
+  StorefrontSearchResultsSchema,
 } from '@app/commerce-storefront-api-contracts/search';
 import type {
   StorefrontProductSearchResponse,
   StorefrontProductSearchResults,
   StorefrontSearchResponse,
+  StorefrontSearchResults,
 } from '@app/commerce-storefront-api-contracts/search';
 import { StorefrontPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
@@ -376,6 +378,19 @@ const refusalOfResult = (outcome: SearchOutcome): string =>
     },
   });
 
+const fullAnswerOf = (outcome: SearchOutcome): StorefrontSearchResults => {
+  const answer = Result.match(outcome, {
+    onFailure: (problem) => {
+      throw new Error(`Expected an answer, refused with ${problem.code}`);
+    },
+    onSuccess: (value) => value,
+  });
+  if (answer.state !== 'results' || !('products' in answer)) {
+    throw new Error(`Expected a Full Search answer, got ${JSON.stringify(answer)}`);
+  }
+  return Schema.decodeUnknownSync(StorefrontSearchResultsSchema)(answer);
+};
+
 const listedItems = (outcome: SearchOutcome): StorefrontProductSearchResults['items'] => listingAnswerOf(outcome).items;
 const listingStockOf = (outcome: SearchOutcome): StorefrontProductSearchResults['stock'] =>
   listingAnswerOf(outcome).stock;
@@ -556,6 +571,91 @@ describe('Stock in the Product listing (#1687, #1696, #1767)', () => {
       expect(searchCall['stock']).toBe('current');
       const contextCall = calls.find(({ pathname }) => pathname.endsWith('/storefront-purchasing-context'));
       expect(contextCall?.body).toStrictEqual({ channel: 'B2C', marketId });
+    }),
+  );
+});
+
+describe('Stock in Full Search (#1687, #1696)', () => {
+  it.effect('answers each Full Search Product stock with amounts from one Availability read', () =>
+    Effect.gen(function* fullStock() {
+      const { audiences, calls, outcome } = yield* exchange('search.full', stocked);
+      const answer = fullAnswerOf(outcome);
+      expect(answer.products.items[0]?.stock).toStrictEqual({
+        state: 'IN_STOCK',
+        variants: [{ available: { amount: '5', unitId }, state: 'IN_STOCK', variantId: a1 }],
+      });
+      expect(answer.products.items[1]?.stock?.state).toBe('OUT_OF_STOCK');
+      expect(answer.categories).toStrictEqual({ state: 'disabled' });
+      expect(answer.content).toStrictEqual({ state: 'disabled' });
+      expect(answer.groupOrder).toStrictEqual(['PRODUCTS', 'CATEGORIES', 'CONTENT']);
+      expect(audiences).toEqual(['commerce-search', 'commerce-customer-context', 'availability']);
+      expect(calls.filter(({ pathname }) => pathname.startsWith('/availability-api'))).toHaveLength(1);
+      expect(searchCallOf(calls)['stock']).toBe('current');
+    }),
+  );
+
+  it.effect('keeps only in-stock Products under a stock filter and counts them in total', () =>
+    Effect.gen(function* fullInStock() {
+      const { calls, outcome } = yield* exchange('search.full', {
+        ...stocked,
+        filters: { stock: { inStock: true } },
+      });
+      const answer = fullAnswerOf(outcome);
+      expect(answer.products.items.map(({ productId }) => productId)).toStrictEqual([productA]);
+      expect(answer.products.items[0]?.stock?.state).toBe('IN_STOCK');
+      expect(answer.products.total).toBe(1);
+      expect(Object.keys(answer.products).toSorted()).toStrictEqual(['items', 'total']);
+      expect(Object.hasOwn(searchCallOf(calls), 'filters')).toBe(false);
+    }),
+  );
+
+  it.effect('refuses a stock filter over Products with a next page as too large', () =>
+    Effect.gen(function* fullFilteredNextPage() {
+      const { audiences, outcome } = yield* exchange(
+        'search.full',
+        { ...stocked, filters: { stock: { inStock: true } } },
+        { next: 'products-2' },
+      );
+      expect(refusalOfResult(outcome)).toBe('REQUEST_TOO_LARGE');
+      expect(audiences).not.toContain('availability');
+    }),
+  );
+
+  it.effect('states stock unavailable and no item stock when Availability is out', () =>
+    Effect.gen(function* fullOutage() {
+      const { outcome } = yield* exchange('search.full', stocked, { availability: 'outage' });
+      const answer = fullAnswerOf(outcome);
+      expect(answer.stock).toStrictEqual({ state: 'unavailable' });
+      expect(answer.products.items.every((item) => item.stock === undefined)).toBe(true);
+    }),
+  );
+
+  it.effect('answers a Full Search without stock as before and asks Search for no stock', () =>
+    Effect.gen(function* fullNoStock() {
+      const { audiences, calls, outcome } = yield* exchange('search.full', q);
+      const answer = fullAnswerOf(outcome);
+      expect(audiences).toEqual(['commerce-search']);
+      expect(Object.hasOwn(searchCallOf(calls), 'stock')).toBe(false);
+      expect(answer.stock).toBeUndefined();
+      expect(answer.products.items.every((item) => item.stock === undefined)).toBe(true);
+    }),
+  );
+
+  it.effect('refuses stock on a Full Search allowed only four attempts before asking any owner', () =>
+    Effect.gen(function* fullTooFewAttempts() {
+      const { audiences, calls, outcome } = yield* exchange('search.full', stocked, { attempts: 4 });
+      expect(refusalOfResult(outcome)).toBe('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+      expect(audiences).toEqual([]);
+      expect(calls).toEqual([]);
+    }),
+  );
+
+  it.effect('answers an unstocked Full Search on the old three-attempt budget', () =>
+    Effect.gen(function* fullUnstockedBudget() {
+      const { outcome } = yield* exchange('search.full', q, { attempts: 3 });
+      const answer = fullAnswerOf(outcome);
+      expect(answer.stock).toBeUndefined();
+      expect(answer.products.items.every((item) => item.stock === undefined)).toBe(true);
     }),
   );
 });

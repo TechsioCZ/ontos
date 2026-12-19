@@ -101,7 +101,7 @@ import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-
 import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
 import { readListingStock } from './listing-stock.ts';
-import { stockedListing, stockQuestionTooLarge } from './listing-stock-answer.ts';
+import { stockedFullSearch, stockedListing, stockQuestionTooLarge } from './listing-stock-answer.ts';
 import type { ListingStockInput } from './listing-stock-answer.ts';
 import { purchaseContextFor } from './purchasing-context.ts';
 import { attachRetailPrices, orderRetailPrices, retailPriceDomains } from './retail-display-prices.ts';
@@ -1046,6 +1046,7 @@ export const answerSearchFull = Effect.fn('StorefrontSearch.full')(function* ans
   { payload }: { readonly payload: StorefrontSearchRequest },
   channel: StorefrontChannelRequestContext,
 ) {
+  const finishBy = payload.stock === undefined ? undefined : yield* stockFinishBy(fullSearchRoute, channel);
   const selected = yield* audienceSelection(fullSearchRoute, payload.locale, payload, channel);
   const mapped = searchQuestion(payload);
   const question = yield* ownerQuestion(
@@ -1061,9 +1062,30 @@ export const answerSearchFull = Effect.fn('StorefrontSearch.full')(function* ans
     undefined,
     audienceOf(selected),
   );
-  return yield* projectSearchAnswer(answer, channel).pipe(
-    Effect.flatMap(answerable(StorefrontSearchResponseSchema, channel)),
+  const projected = yield* projectSearchAnswer(answer, channel);
+  if (
+    payload.stock === undefined ||
+    finishBy === undefined ||
+    answer.state !== 'results' ||
+    projected.state !== 'results'
+  ) {
+    return yield* answerable(StorefrontSearchResponseSchema, channel)(projected);
+  }
+  const stocked = stockedFullSearch(
+    projected,
+    yield* readPageStock(
+      channel,
+      payload.stock.marketId,
+      answer.products.stock,
+      projected.products,
+      payload.filters?.stock,
+      finishBy,
+    ),
   );
+  if (stocked.kind === 'refuse') {
+    return yield* channel.refuse({ code: stocked.code });
+  }
+  return yield* answerable(StorefrontSearchResponseSchema, channel)(stocked.results);
 });
 
 /** Suggestions for the text typed so far. */
