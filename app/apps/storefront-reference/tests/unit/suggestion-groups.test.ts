@@ -35,13 +35,13 @@ it('has no groups for disabled or empty queries', () => {
   expect(suggestionGroupsOf({ state: 'empty_query' }, labels)).toEqual([]);
 });
 it('reports no suggestions only for an answered search with no items', () => {
-  expect(suggestionsMessageOf(undefined, labels)).toBeUndefined();
-  expect(suggestionsMessageOf({ state: 'disabled' }, labels)).toBeUndefined();
-  expect(suggestionsMessageOf({ state: 'empty_query' }, labels)).toBeUndefined();
+  expect(suggestionsMessageOf(undefined, labels)).toBe('');
+  expect(suggestionsMessageOf({ state: 'disabled' }, labels)).toBe('');
+  expect(suggestionsMessageOf({ state: 'empty_query' }, labels)).toBe('');
   expect(suggestionsMessageOf({ groups: [{ group: 'PRODUCTS', items: [] }], state: 'suggestions' }, labels)).toBe(
     labels.search.box.noSuggestions,
   );
   expect(
     suggestionsMessageOf({ groups: [{ group: 'PRODUCTS', items: [product] }], state: 'suggestions' }, labels),
-  ).toBeUndefined();
+  ).toBe('');
 });

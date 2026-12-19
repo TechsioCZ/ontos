@@ -209,6 +209,16 @@ test('native search submits the first HTML', async ({ page }, info) => {
 });
 test.describe('interactive search', () => {
   test.skip(({ javaScriptEnabled }) => !javaScriptEnabled);
+  test('whitespace asks nothing and shows no empty result message', async ({ page }) => {
+    const { asked } = await serve(page);
+    await page.clock.install();
+    await page.goto(ORIGIN);
+    await page.getByRole('combobox').fill('   ');
+    await page.clock.runFor(1000);
+    await expect(page.locator('body')).not.toContainText('No results');
+    await expect(page.locator('body')).not.toContainText('Žádné návrhy');
+    expect(asked).toEqual([]);
+  });
   test('moves across groups and opens the chosen product', async ({ page }) => {
     const box = await open(page);
     const list = page.getByRole('listbox');

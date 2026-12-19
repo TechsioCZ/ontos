@@ -53,6 +53,7 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
         <Combobox<SuggestionData>
           allowCustomValue
           aria-label={box.label}
+          clearable={false}
           error={panel.phase === 'CONTEXT_CHANGED' ? labels.search.contextChanged : refusal}
           filterBehavior="external"
           groups={groups}
@@ -63,7 +64,7 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
           loadingMessage={box.pending}
           mode="navigation"
           navigate={({ href }) => globalThis.location.assign(href)}
-          {...(noResultsMessage === undefined ? {} : { noResultsMessage })}
+          noResultsMessage={noResultsMessage}
           onInputValueChange={setText}
           placeholder={box.placeholder}
           portalled={false}
