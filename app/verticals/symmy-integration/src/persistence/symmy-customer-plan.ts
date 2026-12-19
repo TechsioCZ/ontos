@@ -12,6 +12,8 @@ import {
   SYMMY_COUNTERPARTY_PROVENANCE_METHOD,
   SYMMY_CUSTOMER_EVIDENCE_METHOD,
   SYMMY_CUSTOMER_EVIDENCE_REF,
+  SYMMY_CUSTOMER_IDENTITY_EFFECT_KEY,
+  SYMMY_CUSTOMER_NAMES_EFFECT_KEY,
   SYMMY_CUSTOMER_PARTY_EFFECT_KEY,
   SYMMY_CUSTOMER_PERSON_STATEMENT,
   SYMMY_CUSTOMER_SOURCE_REVISION_STEM,
@@ -53,8 +55,8 @@ export const organizationIcoOperation = operation(
 );
 
 const partyKey = SYMMY_CUSTOMER_PARTY_EFFECT_KEY;
-const namesKey = 'party-names';
-const identityKey = 'party-identity';
+const namesKey = SYMMY_CUSTOMER_NAMES_EFFECT_KEY;
+const identityKey = SYMMY_CUSTOMER_IDENTITY_EFFECT_KEY;
 const retailProfileKey = 'retail-profile';
 const onboardKey = 'counterparty-onboard';
 const counterpartyProfileKey = 'counterparty-profile';

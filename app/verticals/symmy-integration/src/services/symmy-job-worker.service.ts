@@ -145,7 +145,8 @@ const checkedOutcome = (effect: SymmyPinnedEffect, value: SymmyExecutionOutcome)
   );
 
 const itemEffectKey = (itemId: string | undefined, effectKey: string) => `${itemId ?? ''}\u0000${effectKey}`;
-// A full job holds thousands of effects, so dependencies are looked up in maps built once, never searched.
+// A full job holds thousands of effects, so dependencies are looked up in maps, never searched. A wave builds them
+// once for all its effects; an adapter input builds them once more for its effect, beside the job it reloads anyway.
 const indexJob = (job: SymmyExecutionJob) => ({
   itemById: new Map(job.plan.items.map((item) => [item.itemId, item])),
   itemByKey: new Map(job.plan.items.map((item) => [item.itemKey, item])),

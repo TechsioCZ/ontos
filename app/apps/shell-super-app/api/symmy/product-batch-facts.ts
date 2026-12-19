@@ -14,6 +14,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import type { Types } from 'effect';
 
+import { forEachOwnerRead } from './bounded-owner-reads.ts';
 import { symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
 import {
@@ -67,7 +68,7 @@ export const readSymmyProductPriceGroupFacts = Effect.fn('SymmyProductBatch.pric
     'pricing.price-group-catalog.api.price-group-source-associations',
   );
   const routeId = routeScope.sourceRouteId ?? routeScope.routeId;
-  const facts = yield* Effect.forEach(
+  const facts = yield* forEachOwnerRead(
     codes.filter((code) => code === code.trim()),
     Effect.fn('SymmyProductBatch.priceGroupFact')(function* readCode(code: string) {
       const assertion = yield* acquireSymmyReadAssertion(admission, priceGroupCatalogAudience);
@@ -96,7 +97,6 @@ export const readSymmyProductPriceGroupFacts = Effect.fn('SymmyProductBatch.pric
         ? Option.some({ code, priceGroupRef: association.priceGroupRef })
         : Option.none();
     }),
-    { concurrency: 1 },
   );
   return facts.flatMap((fact) => (Option.isSome(fact) ? [fact.value] : []));
 });
@@ -201,7 +201,7 @@ export const readSymmyProductCatalogFacts = Effect.fn('SymmyProductBatch.catalog
   if (!routeAllows(routeScope, catalogModule, sourceProductsRead)) {
     return Option.none();
   }
-  const held = yield* Effect.forEach(
+  const held = yield* forEachOwnerRead(
     recordIds,
     Effect.fn('SymmyProductBatch.catalogFact')(function* readProduct(recordId: string) {
       const request = yield* Schema.decodeUnknownEffect(CatalogSourceProductsRequestSchema)({
@@ -219,7 +219,6 @@ export const readSymmyProductCatalogFacts = Effect.fn('SymmyProductBatch.catalog
       ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
       return yield* heldProduct(answer, { ...source, recordId, tenantId: routeScope.tenantId });
     }),
-    { concurrency: 1 },
   );
   return Option.some({ ...source, products: held.flatMap(Option.toArray) });
 });

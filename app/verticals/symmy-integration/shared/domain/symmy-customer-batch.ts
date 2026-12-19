@@ -35,6 +35,8 @@ export const symmyCustomerOccurrenceSeed = (idempotencyKey: string, itemKey: str
 
 /** The effect of the customer item that creates or matches the Party of the customer. */
 export const SYMMY_CUSTOMER_PARTY_EFFECT_KEY = 'party-create';
+export const SYMMY_CUSTOMER_NAMES_EFFECT_KEY = 'party-names';
+export const SYMMY_CUSTOMER_IDENTITY_EFFECT_KEY = 'party-identity';
 
 /**
  * The name update and the identity check are further uses of the customer's observation. Party refuses a create and
@@ -42,10 +44,6 @@ export const SYMMY_CUSTOMER_PARTY_EFFECT_KEY = 'party-create';
  */
 export const symmyCustomerNamesOccurrence = (occurrenceId: string): string => `${occurrenceId}:names`;
 export const symmyCustomerIdentityOccurrence = (occurrenceId: string): string => `${occurrenceId}:identity`;
-export const isSymmyCustomerOccurrence = (itemOccurrenceId: string, occurrenceId: string): boolean =>
-  occurrenceId === itemOccurrenceId ||
-  occurrenceId === symmyCustomerNamesOccurrence(itemOccurrenceId) ||
-  occurrenceId === symmyCustomerIdentityOccurrence(itemOccurrenceId);
 
 /** The text whose digest names the source record of a customer id the owners cannot take as it is. */
 export { symmyCustomerRecordSeed } from '@app/shared-contracts/symmy';

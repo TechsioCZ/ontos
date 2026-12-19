@@ -1297,7 +1297,8 @@ const retainedRouteContext = Effect.fn('SymmyJobStore.retainedRouteContext')(fun
   enrolled?: Pick<SymmyFixtureExecutionPlan['items'][number]['source'], 'issuerId' | 'sourceNamespace'>,
 ): Effect.fn.Return<ConfiguredRouteContext, SymmyJobStoreError> {
   // A membership job may hold no effect at all when no customer it names was sent; its selector names its source.
-  // A stock admission whose every row was refused holds none either; its enrollment names its source.
+  // A stock or price list customers admission whose every row was refused holds none either; its enrollment names
+  // its source.
   const [effect] = original.items.flatMap(({ effects }) => effects);
   const record =
     original.selector?.source ??
@@ -1375,7 +1376,9 @@ const qualifyRetainedSyncRoute = Effect.fn('SymmyJobStore.qualifyRetainedSyncRou
       original,
       digest,
       template,
-      row.routeKey === 'inventoryStockBatch' ? template?.items[0].source : undefined,
+      row.routeKey === 'inventoryStockBatch' || row.routeKey === 'priceListCustomersBatch'
+        ? template?.items[0].source
+        : undefined,
     ),
   );
 });

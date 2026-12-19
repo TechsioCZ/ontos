@@ -18,11 +18,18 @@ type Body = typeof Schema.Json.Type;
 const decode = (body: Body) =>
   Schema.decodeUnknownResult(SymmyStockBatchRequestSchema, { onExcessProperty: 'error' })(body);
 const accepts = (body: Body) => Result.isSuccess(decode(body));
+const rows = (count: number) => Array.from({ length: count }, (_row, index) => ({ ...row, sku: `item-${index + 1}` }));
 
 describe('Symmy stock batch request', () => {
   it('accepts one row up to a full plan', () => {
     expect(accepts({ stock: [row] })).toBe(true);
-    expect(accepts({ stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => row) })).toBe(true);
+    expect(accepts({ stock: rows(SYMMY_BATCH_MAX_PLAN_ITEMS) })).toBe(true);
+  });
+
+  it('takes one row for a stock card at a warehouse', () => {
+    expect(accepts({ stock: [row, { ...row, quantity: '3', revision: '2' }] })).toBe(false);
+    expect(accepts({ stock: [row, { ...row, locationKey: 'warehouse-2' }] })).toBe(true);
+    expect(accepts({ stock: [row, { ...row, sku: 'item-2' }] })).toBe(true);
   });
 
   it('accepts canonical amounts', () => {
@@ -34,7 +41,7 @@ describe('Symmy stock batch request', () => {
   it('rejects a missing, empty, oversized or wrongly typed stock list', () => {
     expect(accepts({})).toBe(false);
     expect(accepts({ stock: [] })).toBe(false);
-    expect(accepts({ stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => row) })).toBe(false);
+    expect(accepts({ stock: rows(SYMMY_BATCH_MAX_PLAN_ITEMS + 1) })).toBe(false);
     expect(accepts({ stock: row })).toBe(false);
     expect(accepts({ stock: null })).toBe(false);
   });

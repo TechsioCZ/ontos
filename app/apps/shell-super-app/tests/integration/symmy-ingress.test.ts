@@ -2542,7 +2542,16 @@ it.effect('answers the public stock batch route with 428 without a key and 400 f
       ['an unknown row property', { stock: [{ ...row, itemKey: 'a' }] }],
       ['an empty stock list', { stock: [] }],
       ['no stock list', {}],
-      ['more rows than one plan holds', { stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => row) }],
+      [
+        'more rows than one plan holds',
+        {
+          stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_row, index) => ({
+            ...row,
+            sku: `card-${index}`,
+          })),
+        },
+      ],
+      ['two rows for one stock card and warehouse', { stock: [row, row] }],
     ] as const;
     for (const [name, body] of bodies) {
       expect((yield* post(JSON.stringify(body), authorized)).status, name).toBe(400);

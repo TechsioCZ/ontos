@@ -111,7 +111,10 @@ describe('Symmy internal job owner contracts', () => {
       Result.isFailure(
         parseSyncAdmission({
           ...stock,
-          stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => stockRow),
+          stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_row, index) => ({
+            ...stockRow,
+            itemKey: `card-${index}`,
+          })),
         }),
       ),
     ).toBe(true);

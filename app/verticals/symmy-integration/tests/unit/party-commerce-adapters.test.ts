@@ -121,6 +121,7 @@ import {
 import {
   makeSymmyPartyCommerceAdapters,
   prepareSymmyPartyCommerceRequestHash,
+  symmyPartyCommerceIntentMatchesEffect,
 } from '../../src/services/symmy-party-commerce-adapters.ts';
 import { symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
 import { symmyWorkerCompositionRevision, withSymmyWorkerClaim } from '../support/symmy-worker-claim.fixture.ts';
@@ -2165,7 +2166,7 @@ const groupReplayCurrent = Schema.decodeUnknownSync(CustomerGroupDefinitionSourc
 });
 const replayGroupAdmission = Effect.gen(function* replayGroupAdmission() {
   const adapters = yield* makeSymmyPartyCommerceAdapters;
-  return yield* executeSymmySyncAdmission(replayedGroupAdmission, symmyWorkerCompositionRevision).pipe(
+  return yield* executeSymmySyncAdmission(replayedGroupAdmission, symmyWorkerCompositionRevision, 1).pipe(
     Effect.provideService(SymmyEffectAdapters, { adapters }),
     Effect.provideService(SymmySyncOriginalInvocationFacts, {
       read: () => Effect.succeed(Option.some({ actionInvocationId: invocationId, status: 'succeeded' })),
@@ -3950,4 +3951,93 @@ describe('a re-imported company ICO and saved address', () => {
       expect(result.status).toBe('accepted_no_change');
     }).pipe(asSymmyWorker),
   );
+});
+
+describe('derived customer occurrences', () => {
+  const source = { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId };
+  const evidence = (occurrenceId: string) => [
+    {
+      kind: 'CLIENT_SOURCE_ASSERTION',
+      observedSubject: 'PERSON',
+      occurrenceId,
+      recordId: 'customer-1',
+      source,
+      sourceObservedAt: '2026-11-07T00:00:00.000Z',
+      statement: 'The internal fixture asserts this person.',
+      subjectKey: 'customer-1',
+    },
+  ];
+  const createPayload = (occurrenceId: string) => ({
+    _tag: 'PartyCreate',
+    payload: {
+      candidate: {
+        evidenceRefs: ['internal:customer-1'],
+        firstName: 'Internal',
+        lastName: 'Customer',
+        officialIdentifiers: [],
+        partyType: 'PERSON',
+        provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeId },
+        subjectEvidence: evidence(occurrenceId),
+        validFrom: '2026-11-07T00:00:00.000Z',
+      },
+    },
+  });
+  const updatePayload = (occurrenceId: string) => ({
+    _tag: 'PartyUpdate',
+    payload: {
+      expectedRevision: 1,
+      firstName: 'Internal',
+      partyRef: canonicalPartyRef,
+      provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+      provenanceSource: routeId,
+      subjectEvidence: evidence(occurrenceId),
+      validFrom: '2026-11-07T00:00:00.000Z',
+    },
+  });
+  const contactPayload = (occurrenceId: string) => ({
+    _tag: 'AddPartyContactPoint',
+    payload: {
+      contactPoint: { preferred: true, type: 'EMAIL', value: 'grace@example.test' },
+      partyRef: canonicalPartyRef,
+      privacyClassification: 'PERSONAL',
+      provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
+      sourceReference: { occurrenceId, recordId: 'customer-1', source },
+      validFrom: '2026-11-07T00:00:00.000Z',
+    },
+  });
+  const matches = (
+    effectKey: string,
+    intent: ReturnType<typeof createPayload> | ReturnType<typeof updatePayload> | ReturnType<typeof contactPayload>,
+    originalTarget?: typeof canonicalPartyRef,
+  ) => {
+    const pinned = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+      ...effect,
+      effectKey,
+      intent,
+      ref: originalTarget === undefined ? effect.ref : { ...effect.ref, originalTarget },
+    });
+    return symmyPartyCommerceIntentMatchesEffect(
+      { effect: pinned },
+      Schema.decodeUnknownSync(SymmyPartyCommerceIntentSchema)(intent),
+    );
+  };
+
+  it('accepts the derived occurrence of the name update and of the identity check', () => {
+    expect(matches('party-names', updatePayload('occurrence-1:names'), canonicalPartyRef)).toBe(true);
+    expect(matches('party-identity', createPayload('occurrence-1:identity'))).toBe(true);
+  });
+
+  it('refuses a derived occurrence on every other Party effect', () => {
+    expect(matches('party-create', createPayload('occurrence-1'))).toBe(true);
+    expect(matches('update-party', updatePayload('occurrence-1'), canonicalPartyRef)).toBe(true);
+    expect(matches('add-contact', contactPayload('occurrence-1'), canonicalPartyRef)).toBe(true);
+    for (const suffix of ['names', 'identity']) {
+      const occurrenceId = `occurrence-1:${suffix}`;
+      expect(matches('party-create', createPayload(occurrenceId))).toBe(false);
+      expect(matches('update-party', updatePayload(occurrenceId), canonicalPartyRef)).toBe(false);
+      expect(matches('add-contact', contactPayload(occurrenceId), canonicalPartyRef)).toBe(false);
+    }
+    expect(matches('party-names', updatePayload('occurrence-1:identity'), canonicalPartyRef)).toBe(false);
+    expect(matches('party-identity', createPayload('occurrence-1:names'))).toBe(false);
+  });
 });

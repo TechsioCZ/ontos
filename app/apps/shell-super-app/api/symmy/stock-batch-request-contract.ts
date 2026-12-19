@@ -34,8 +34,15 @@ const SymmyPublicStockRowSchema = Schema.Struct({
   ),
 );
 
-/** The public body of `PUT /inventory/stock/batch`: one or more rows, within one plan. */
+/** The public body of `PUT /inventory/stock/batch`: one or more rows within one plan, one row for a card and warehouse. */
 export const SymmyStockBatchRequestSchema = Schema.Struct({
-  stock: Schema.NonEmptyArray(SymmyPublicStockRowSchema).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
+  stock: Schema.NonEmptyArray(SymmyPublicStockRowSchema).check(
+    Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
+    Schema.makeFilter(
+      (rows) =>
+        new Set(rows.map(({ locationKey, sku }) => `${sku.length}:${sku}${locationKey}`)).size === rows.length ||
+        'Two rows state the same stock card and warehouse',
+    ),
+  ),
 });
 export type SymmyStockBatchRequest = typeof SymmyStockBatchRequestSchema.Type;

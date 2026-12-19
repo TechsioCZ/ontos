@@ -142,7 +142,10 @@ import {
 import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import {
   SYMMY_CUSTOMER_PARTY_EFFECT_KEY,
-  isSymmyCustomerOccurrence,
+  SYMMY_CUSTOMER_IDENTITY_EFFECT_KEY,
+  SYMMY_CUSTOMER_NAMES_EFFECT_KEY,
+  symmyCustomerIdentityOccurrence,
+  symmyCustomerNamesOccurrence,
 } from '../../shared/domain/symmy-customer-batch.ts';
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyEffectAdapter, SymmyEffectAdapterInput } from './symmy-effect-adapters.service.ts';
@@ -358,6 +361,7 @@ const partyEvidenceMatches = (
         };
       }[]
     | undefined,
+  occurrenceId: string = input.effect.ref.occurrence.occurrenceId,
 ) =>
   evidence !== undefined &&
   evidence.length > 0 &&
@@ -366,10 +370,18 @@ const partyEvidenceMatches = (
       item.kind === 'CLIENT_SOURCE_ASSERTION' &&
       item.source !== undefined &&
       item.recordId !== undefined &&
-      item.occurrenceId !== undefined &&
-      isSymmyCustomerOccurrence(input.effect.ref.occurrence.occurrenceId, item.occurrenceId) &&
+      item.occurrenceId === occurrenceId &&
       sourceMatches(input, item.source, item.recordId, input.effect.ref.occurrence.occurrenceId),
   );
+
+/**
+ * The customer import's name update and identity check cite an occurrence derived from their item's. Every other
+ * Party effect cites the item's own.
+ */
+const derivedOccurrence = (input: IntentScope, effectKey: string, derive: (occurrenceId: string) => string) => {
+  const { occurrenceId } = input.effect.ref.occurrence;
+  return input.effect.effectKey === effectKey ? derive(occurrenceId) : occurrenceId;
+};
 
 const targetMatches = (input: IntentScope, target: { readonly resourceId: string; readonly tenantId: string }) =>
   input.effect.ref.originalTarget !== undefined &&
@@ -545,13 +557,22 @@ export const symmyPartyCommerceIntentMatchesEffect = (input: IntentScope, intent
       PartyCreate: ({ payload }) =>
         input.effect.ref.originalTarget === undefined &&
         payload.candidate.officialIdentifiers.every((identifier) => identifier.identifierType !== 'ICO') &&
-        partyEvidenceMatches(input, payload.candidate.subjectEvidence),
+        partyEvidenceMatches(
+          input,
+          payload.candidate.subjectEvidence,
+          derivedOccurrence(input, SYMMY_CUSTOMER_IDENTITY_EFFECT_KEY, symmyCustomerIdentityOccurrence),
+        ),
       PartyMatch: ({ payload }) =>
         input.effect.ref.originalTarget === undefined &&
         payload.candidate.officialIdentifiers.every((identifier) => identifier.identifierType !== 'ICO') &&
         partyEvidenceMatches(input, payload.candidate.subjectEvidence),
       PartyUpdate: ({ payload }) =>
-        targetMatches(input, payload.partyRef) && partyEvidenceMatches(input, payload.subjectEvidence),
+        targetMatches(input, payload.partyRef) &&
+        partyEvidenceMatches(
+          input,
+          payload.subjectEvidence,
+          derivedOccurrence(input, SYMMY_CUSTOMER_NAMES_EFFECT_KEY, symmyCustomerNamesOccurrence),
+        ),
       RemoveSavedAddress: ({ payload }) =>
         targetMatches(input, payload.savedAddressRef) && addressSourceMatches(input, payload.source),
       UpdatePartyContactPoint: ({ payload }) =>

@@ -272,6 +272,7 @@ const executeSyncItem = Effect.fn('SymmySyncExecution.executeItem')(function* ex
 export type SymmySyncAdmissionExecutor = (
   admitted: AdmitSymmySyncResult,
   compositionRevision: string,
+  itemConcurrency: number,
 ) => Effect.Effect<
   SymmySyncExecutionResult,
   SymmyJobWorkerError,
@@ -281,6 +282,7 @@ export const executeSymmySyncAdmission: SymmySyncAdmissionExecutor = Effect.fn('
   function* execute(
     admitted: AdmitSymmySyncResult,
     compositionRevision: string,
+    itemConcurrency: number,
   ): Effect.fn.Return<
     SymmySyncExecutionResult,
     SymmyJobWorkerError,
@@ -289,9 +291,8 @@ export const executeSymmySyncAdmission: SymmySyncAdmissionExecutor = Effect.fn('
     const items = yield* Effect.forEach(
       admitted.plan.items,
       (item) => executeSyncItem(admitted, compositionRevision, item),
-      {
-        concurrency: 1,
-      },
+      // Results keep the order of the items whatever the concurrency. The effects of one item stay in order.
+      { concurrency: itemConcurrency },
     );
     return yield* Schema.decodeUnknownEffect(Schema.Struct({ items: Schema.NonEmptyArray(SymmyItemOutcomeSchema) }))({
       items,

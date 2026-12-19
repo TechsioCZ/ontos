@@ -1481,6 +1481,123 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );
 
+it.effect('answers a saved sync key whose every row was refused from the source its route enrolls', () =>
+  Effect.gen(function* refusedReplayContext() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const cases = [
+      { entityKind: 'STOCK', kind: 'StockProvisioningHint', legalEntityId: null, routeKey: 'inventoryStockBatch' },
+      {
+        entityKind: 'CUSTOMER',
+        kind: 'CustomerHint',
+        legalEntityId: crypto.randomUUID(),
+        routeKey: 'priceListCustomersBatch',
+      },
+    ] as const;
+    for (const { entityKind, kind, legalEntityId, routeKey } of cases) {
+      const tenantId = crypto.randomUUID();
+      const scope = makeScope(tenantId, crypto.randomUUID(), ...(legalEntityId === null ? [] : [legalEntityId]));
+      const routeId = crypto.randomUUID();
+      const key = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema.fields.idempotencyKey)(`refused-${routeKey}`);
+      const keyDigest = yield* sha256Digest(key);
+      const source = { entityKind, issuerId: 'fixture', sourceNamespace: 'enrolled-namespace', sourceRecordId: 'row' };
+      const inventoryRef = inventoryRefFor(tenantId);
+      // Only a stock route may, and must, name the Inventory source of its rows.
+      const inventory =
+        routeKey === 'inventoryStockBatch'
+          ? {
+              inventoryBackendId: 'backend',
+              inventorySource: {
+                customerConfigurationId: 'configuration',
+                externalScope: 'stock',
+                issuer: { backendId: 'backend', backendKind: 'external_business_system' },
+                locations: [{ locationKey: 'warehouse', stockLocationRef: inventoryRef('stock-location') }],
+                namespace: 'stock',
+                policyRef: inventoryRef('source-provisioning-policy'),
+                unitRef: {
+                  moduleId: 'commerce.catalog',
+                  resourceId: crypto.randomUUID(),
+                  resourceType: 'commerce.catalog.product-unit',
+                  tenantId,
+                },
+              },
+            }
+          : {};
+      yield* Effect.addFinalizer(() =>
+        admin
+          .delete(symmySyncAdmissions)
+          .where(eq(symmySyncAdmissions.tenantId, tenantId))
+          .pipe(
+            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+            Effect.orDie,
+          ),
+      );
+      yield* admin.insert(symmyJobRoutes).values({
+        active: true,
+        fixtureIds: ['INTERNAL_C14'],
+        fixturePlan: Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+          ...inventory,
+          items: [
+            {
+              effects: [
+                {
+                  effectKey: 'write',
+                  operation: {
+                    entrypointKey: 'integration.symmy.fixture-effect',
+                    moduleId: 'integration.symmy',
+                    schemaVersion: '1',
+                  },
+                },
+              ],
+              itemKey: 'enrolled',
+              source,
+            },
+          ],
+        }),
+        legalEntityId,
+        mappingVersion: 'v1',
+        principalId: scope.principalId,
+        routeId,
+        routeKey,
+        routeRevision: 'r1',
+        tenantId,
+      });
+      // What the admission saved: one row, no owner effect, only the reason it was refused.
+      const refused = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+        items: [{ effects: [], itemKey: 'row-0', source, unsupportedBranches: [{ branchKey: 'row', kind }] }],
+      });
+      const [pinned] = yield* admin.execute<{ readonly plan: unknown }>(
+        sql`select symmy_integration.pin_symmy_fixture_plan(
+        ${JSON.stringify(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(refused))}::jsonb,
+        ${tenantId}::uuid, ${routeId}::uuid, 'r1', 'v1') as plan`,
+        'objects',
+      );
+      yield* admin.insert(symmySyncAdmissions).values({
+        admissionId: crypto.randomUUID(),
+        executionPlan: Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)(pinned?.plan),
+        idempotencyDigest: keyDigest,
+        intentDigest: 'b'.repeat(64),
+        legalEntityId,
+        mappingVersion: 'v1',
+        principalId: scope.principalId,
+        routeId,
+        routeKey,
+        routeRevision: 'r1',
+        tenantId,
+      });
+      const context = yield* withScopedStores(connections.runtime.connectionString, scope, (store) =>
+        store.routeContext({ replayIdempotencyKey: key, routeKey }),
+      );
+      expect(context, routeKey).toMatchObject({
+        allowedOwnerOperations: [],
+        issuerId: 'fixture',
+        replayIdempotencyDigest: keyDigest,
+        sourceNamespace: 'enrolled-namespace',
+      });
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
 it.effect(
   'prioritizes retained stock keys on configured routes while preserving conflict, retention and caller scope',
   () =>

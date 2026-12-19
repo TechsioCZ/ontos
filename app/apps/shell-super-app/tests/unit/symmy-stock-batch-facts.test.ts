@@ -228,14 +228,6 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     }),
   );
 
-  it.effect('resolves each distinct ITEM+LOCATION once even when several source revisions name the pair', () =>
-    Effect.gen(function* test() {
-      const h = harness();
-      yield* h.apply(publicRows([row('new-A'), { ...row('new-A'), revision: '2' }, row('new-B')]));
-      expect(h.requests.filter((request) => request.url.includes('/reads/'))).toHaveLength(2);
-    }),
-  );
-
   it.effect('replay omits facts and makes no Inventory read even when the current source policy is absent', () =>
     Effect.gen(function* test() {
       const { inventorySource: _policy, ...withoutPolicy } = route;
