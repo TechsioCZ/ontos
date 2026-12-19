@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { readRequestAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
-import { getConfig } from "@/ontos/config";
+import { onlinePaymentGateway } from "@/ontos/config";
 import type { Metadata } from "next";
 import { getDictionary } from "@/ontos/active-market";
 import { mockPaymentPath, verifyMockPaymentToken } from "@/ontos/mock-payment";
@@ -34,13 +34,18 @@ const OrderConfirmationPage = async ({
   if (id === undefined || id === "") {
     notFound();
   }
-  const cardGateway = getConfig().demoCardGateway;
-  const gateway = cardGateway ? gatewayOf(id, payment) : undefined;
+  const paymentGateway = onlinePaymentGateway();
+  const cardGateway = paymentGateway !== null;
+  const gateway = paymentGateway === "mock" ? gatewayOf(id, payment) : undefined;
   const forward = gateway === undefined ? null : <GatewayForward href={gateway} />;
   if (!account) {
     return (
       <StorefrontWideShell>
-        <GuestOrderConfirmation cardGateway={cardGateway} orderId={id} />
+        <GuestOrderConfirmation
+          cardGateway={cardGateway}
+          orderId={id}
+          paymentGateway={paymentGateway ?? "mock"}
+        />
         {forward}
       </StorefrontWideShell>
     );
@@ -52,7 +57,11 @@ const OrderConfirmationPage = async ({
   }
   return (
     <StorefrontWideShell>
-      <OrderConfirmation cardGateway={cardGateway} order={order} />
+      <OrderConfirmation
+        cardGateway={cardGateway}
+        order={order}
+        paymentGateway={paymentGateway ?? "mock"}
+      />
       {forward}
     </StorefrontWideShell>
   );

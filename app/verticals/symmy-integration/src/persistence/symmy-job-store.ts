@@ -89,7 +89,8 @@ import type {
   SymmyGroupMembershipLineage,
 } from './symmy-customer-group-membership-plan.ts';
 import { buildSymmyPriceBatchPlan } from './symmy-price-batch-plan.ts';
-import { buildSymmyPriceListPlan } from './symmy-price-list-plan.ts';
+import { buildSymmyPriceListPlan, priceContextOf } from './symmy-price-list-plan.ts';
+import type { PriceContext } from './symmy-price-list-plan.ts';
 import { buildSymmyProductPlan, symmyProductVariantSalesTerms } from './symmy-product-plan.ts';
 import { buildSymmyStockPlan } from './symmy-stock-plan.ts';
 import { readSymmyPriceReadSource, readSymmyRetentionPolicies } from './symmy-route-settings-store.ts';
@@ -1894,8 +1895,9 @@ const keepVariantSalesTerms = Effect.fn('SymmyJobStore.keepVariantSalesTerms')(f
   tenantId: string,
   jobId: string,
   rows: SymmyProductRows,
+  prices: Option.Option<PriceContext>,
 ) {
-  const stated = yield* symmyProductVariantSalesTerms({ digest: hash, rows, tenantId });
+  const stated = yield* symmyProductVariantSalesTerms({ digest: hash, prices, rows, tenantId });
   if (stated.length === 0) {
     return;
   }
@@ -2077,7 +2079,15 @@ export const symmyJobStoreFactory = (
             Object.assign(receipt, { sourceEffectCommitments: commitments.value });
           }
           if (input.products !== undefined) {
-            yield* keepVariantSalesTerms(transaction, route.tenantId, inserted.jobId, input.products);
+            yield* keepVariantSalesTerms(
+              transaction,
+              route.tenantId,
+              inserted.jobId,
+              input.products,
+              Option.fromNullishOr(template).pipe(
+                Option.flatMap((routeTemplate) => priceContextOf(routeTemplate, scope.legalEntityId)),
+              ),
+            );
           }
         }
         if (Option.isSome(selection)) {

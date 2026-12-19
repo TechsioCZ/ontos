@@ -2,7 +2,7 @@ import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/mark
 import "server-only";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Option, Schema } from "effect";
-import { getConfig } from "./config";
+import { getConfig, onlinePaymentGateway } from "./config";
 import { storefrontAction, storefrontRead } from "./gateway";
 import type { Shopper } from "./gateway";
 import { DEFAULT_MARKET_LOCALE, isLocaleSegment, localizeHref } from "./market-locale";
@@ -68,7 +68,7 @@ export const onlinePaymentRedirectUrl = (
   order: OnlinePaymentOrder,
   { currency, locale }: { currency: MockPaymentSession["currency"]; locale: string | null },
 ): string | undefined => {
-  if (!isOnlinePaymentDue(order)) {
+  if (!isOnlinePaymentDue(order) || onlinePaymentGateway() !== "mock") {
     return undefined;
   }
   const pathLocale = isLocaleSegment(locale) ? locale : DEFAULT_MARKET_LOCALE;
@@ -121,12 +121,23 @@ export const mockPaymentReference = (token: string, outcome: string) => {
 const decodeStart = Schema.decodeUnknownOption(
   Schema.Union([
     Schema.Struct({
-      market: Schema.optionalKey(Schema.Struct({ marketId: Schema.String })),
+      market: Schema.optionalKey(
+        Schema.Struct({
+          currency: Schema.optionalKey(MarketCurrencySchema),
+          marketId: Schema.optionalKey(Schema.String),
+        }),
+      ),
       orderId: Schema.String.check(Schema.isMinLength(1)),
       orderNumber: Schema.String.check(Schema.isMinLength(1)),
       outcome: Schema.Literal("PAYMENT_STARTED"),
+      payer: Schema.optionalKey(Schema.Struct({ email: Schema.String, name: Schema.String })),
       payment: Schema.optionalKey(
-        Schema.Struct({ method: Schema.String, status: Schema.optionalKey(Schema.String) }),
+        Schema.Struct({
+          method: Schema.String,
+          provider: Schema.optionalKey(Schema.String),
+          providerRef: Schema.optionalKey(Schema.String),
+          status: Schema.optionalKey(Schema.String),
+        }),
       ),
       status: Schema.optionalKey(Schema.String),
       totalMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -175,7 +186,14 @@ export const startOnlinePayment = async (
   marketId: string | undefined,
   proof: PaymentStartProof,
   options: OperationOptions = {},
-): Promise<{ order: OnlinePaymentOrder } | { refused: PaymentRefusal }> => {
+): Promise<
+  | {
+      order: OnlinePaymentOrder & {
+        readonly currency: NonNullable<OnlinePaymentOrder["currency"]>;
+      };
+    }
+  | { refused: PaymentRefusal }
+> => {
   const command =
     "clientRequestId" in proof
       ? { _tag: "StartStorefrontPayment" as const, clientRequestId: proof.clientRequestId, orderId }
@@ -207,8 +225,10 @@ export const startOnlinePayment = async (
   }
   return {
     order: {
+      currency: decoded.market?.currency ?? "CZK",
       orderId: decoded.orderId,
       orderNumber: decoded.orderNumber,
+      payer: decoded.payer,
       payment: decoded.payment,
       status: decoded.status,
       totalMinor: decoded.totalMinor,

@@ -8,6 +8,7 @@ import {
   staffOwnerFirstBuildSweep,
   withStaffWriterOf,
 } from '@app/core-runtime/search/foundation/staff-first-build';
+import { coreSearchHitTitle } from '@app/core-runtime/search/structured/contracts';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
@@ -69,7 +70,8 @@ export const invoiceStaffIndexEntry = (
     companyId: codes([view.companyId]),
     counterparty: optionalShown(view.counterparty),
     invoiceNumber: codes([view.number, view.documentNumber]),
-    number: shown(view.number),
+    // The word the staff calls the record by is part of its searched title, so "Faktu" finds invoices.
+    number: shown(`Faktura ${view.number}`),
     orderNumber: codes([view.orderNumber]),
     state: shown(view.state),
     total: shown(view.total),
@@ -79,7 +81,11 @@ export const invoiceStaffIndexEntry = (
   // The Counterparty names its Party in Party Registry's own staff entry, under that entry's own rules.
   related: { counterparty: invoice.counterpartyRef.resourceId },
   resourceId: view.id,
-  title: view.counterparty === undefined ? `Faktura ${view.number}` : `Faktura ${view.number} – ${view.counterparty}`,
+  // The number is the title; the counterparty, state and total tell invoices apart in a list of hits.
+  title: coreSearchHitTitle(
+    `Faktura ${view.number}`,
+    [view.counterparty, view.state, view.total].filter((part) => part !== undefined && part !== '').join(' · '),
+  ),
   version,
 });
 

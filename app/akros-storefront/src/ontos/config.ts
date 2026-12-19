@@ -38,6 +38,8 @@ const comgateConfig = (): ComgateConfig | undefined => {
   return { merchant, secret, test: test === "true" };
 };
 
+export type OnlinePaymentGateway = "comgate" | "mock";
+
 export const getConfig = () => {
   const legalEntityId = configured(
     "ONTOS_STOREFRONT_LEGAL_ENTITY_ID",
@@ -64,8 +66,9 @@ export const getConfig = () => {
         (legalEntityId === DEFAULT_LEGAL_ENTITY_ID && environment === "development") ||
         legalEntityId === process.env.ONTOS_AKROS_CUT_TO_LENGTH_LEGAL_ENTITY_ID?.trim()),
     /**
-     * The demo card gateway (`ONTOS_DEMO_CARD_GATEWAY=true`, the DEV demo only): its pages, its routes and the pay
-     * button exist only then. The merchandise owner reads the same switch and offers card payment only then.
+     * The demo card gateway (`ONTOS_DEMO_CARD_GATEWAY=true`, the DEV demo only): its pages and routes exist only then
+     * and it is offered only when Comgate is not configured. AKROS may configure Comgate via AKROS_COMGATE_*; then
+     * the demo switch does not decide the offer.
      */
     demoCardGateway: process.env.ONTOS_DEMO_CARD_GATEWAY === "true",
     shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/(?<!\/)\/+$/u, ""),
@@ -74,4 +77,15 @@ export const getConfig = () => {
     /** Selling Legal Entity (`ONTOS_STOREFRONT_LEGAL_ENTITY_ID`): every read/action carries it. */
     legalEntityId,
   };
+};
+
+/**
+ * The online card gateway this storefront offers: Comgate when its merchant is configured, else the demo mock gateway
+ * where ONTOS_DEMO_CARD_GATEWAY=true. Without either the online payment method is not offered at all.
+ */
+export const onlinePaymentGateway = (config = getConfig()): OnlinePaymentGateway | null => {
+  if (config.comgate !== undefined) {
+    return "comgate";
+  }
+  return config.demoCardGateway ? "mock" : null;
 };

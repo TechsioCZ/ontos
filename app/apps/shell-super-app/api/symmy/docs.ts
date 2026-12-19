@@ -166,12 +166,14 @@ was placed. AKROS offers these carriers and payment methods at checkout (the own
 - \`CASH_ON_DELIVERY\`: cash on delivery (dobírka); the carrier collects the money when it delivers, so only with
   \`PPL\`, \`DPD\` or \`TOPTRANS\`, never with \`OSOBNI_ODBER\`.
 - \`CASH_AT_STORE\`: cash at the store ("hotově na prodejně"); only with \`OSOBNI_ODBER\`.
-- \`ONLINE_GATEWAY\`: online card payment through Comgate (the demo hosted gateway where that is enabled); with
-  \`PPL\`, \`DPD\` and \`OSOBNI_ODBER\`, never with \`TOPTRANS\`.
+- \`ONLINE_GATEWAY\`: online card payment through Comgate (the demo hosted gateway where Comgate is not configured);
+  with \`PPL\`, \`DPD\` and \`OSOBNI_ODBER\`, never with \`TOPTRANS\`.
 
-Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
-\`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment. Never book it as paid or
-settled in ABRA; map only its \`method\`. A shop without the demo card gateway does not offer \`ONLINE_GATEWAY\` at all.
+Online gateway payments also carry \`provider\` (\`COMGATE\` or \`MOCK_HOSTED\`), \`providerRef\` and \`updatedAt\`.
+\`COMGATE\` is the real card payment: only a verified Comgate notify marks it \`PAID\`, and its \`providerRef\` is the
+Comgate transaction id. \`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment.
+Never book \`MOCK_HOSTED\` as paid or settled in ABRA; map only its \`method\`. A storefront without Comgate or the demo
+card gateway does not offer \`ONLINE_GATEWAY\` at all.
 Only a confirmed online payment becomes \`PAID\` by the shop. Older orders may omit the payment or its status; cash on
 delivery, cash at the store and bank transfer are recorded \`UNPAID\` at order placement and are never marked paid by
 the shop.
@@ -194,7 +196,7 @@ a display text frozen when the order was placed. AKROS fills in the ABRA ids:
 | \`BANK_TRANSFER_ADVANCE\` | yes (invoice paid to a bank account) | |
 | \`CASH_ON_DELIVERY\` | yes (dobírka) | |
 | \`CASH_AT_STORE\` | yes (cash at the store, pickup only) | |
-| \`ONLINE_GATEWAY\` | yes where the card gateway is offered (never with \`TOPTRANS\`) | |
+| \`ONLINE_GATEWAY\` | yes where Comgate or the demo card gateway is offered (never with \`TOPTRANS\`) | |
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 **Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`
@@ -953,9 +955,18 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   or \`"1"\` it is the base price. Prices of one price table (the same currency, price group, commercial scope and unit
   basis) that name a minimum above \`1\` are quantity tiers. Such a table must include its base price at \`1\`, use
   distinct \`minimumQuantity\` values, and each tier must be strictly cheaper than the tier below it as the quantity
-  grows; otherwise the request is refused (\`400\`) with the reason. A table that names no tier is not checked. OntOS
-  writes the base price and reports a tier it does not write yet as \`PriceHint\` in \`GET /jobs/{id}\`, so no tier is
-  silently dropped.
+  grows; otherwise the request is refused (\`400\`) with the reason. A table that names no tier is not checked. The
+  tiers of the variant's base price table (no Price Group, the route's default scope and unit basis) take effect in the
+  shop: the net unit price of a line is the price of the highest tier whose \`minimumQuantity\` is at most the line's
+  quantity, and the base price below the first tier. The break applies to the whole line from its first piece (how ABRA
+  applies \`2. prodejní cena\` to the offered quantity): with 1,00 / 0,50 / 0,20 Kč at 1 / 100 / 500, 99 pieces cost
+  1,00 Kč each, 100 pieces cost 0,50 Kč each, and 500 pieces cost 0,20 Kč each. A tier outside that base price table,
+  or a base price Pricing did not take, is reported as \`PriceHint\` in \`GET /jobs/{id}\`; a tier whose amount is not
+  exact haléře (more than two decimals) takes the product off sale instead of being rounded, like the base price. The
+  thresholds always come from the ERP, never hard-coded in the shop.
+- For UAT-AKROS-A send all three net prices of the variant's base price table: \`CZK\`, no \`priceGroupCode\`, the
+  route's default commercial scope and unit basis, with \`prices\`
+  \`[{"amount":"1.00","currencyCode":"CZK","minimumQuantity":"1"},{"amount":"0.50","currencyCode":"CZK","minimumQuantity":"100"},{"amount":"0.20","currencyCode":"CZK","minimumQuantity":"500"}]\`.
 - \`variants[].packaging.orderMultiple\`: the ABRA \`storeunits.x_indivisiblequantity\` of the card's main unit, as a
   decimal text in that unit, for example \`"10"\`. The shop then sells the variant only in multiples of it, and it is
   also the minimum: with \`"10"\` a shopper can order 10, 20 or 30 pieces, never 2. Send \`null\` when ABRA holds 0 or
@@ -1084,7 +1095,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
                   prices: [
                     { amount: '1.00', currencyCode: 'CZK', minimumQuantity: '1' },
                     { amount: '0.50', currencyCode: 'CZK', minimumQuantity: '100' },
-                    { amount: '0.20', currencyCode: 'CZK', minimumQuantity: '1000' },
+                    { amount: '0.20', currencyCode: 'CZK', minimumQuantity: '500' },
                   ],
                   sku: 'SYMMY-TEST-TIERS',
                 },

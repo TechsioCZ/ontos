@@ -30,6 +30,7 @@ import {
   ProfileCuttingSchema,
   ShippingMethodSchema,
   StorefrontPaymentMethodSchema,
+  StorefrontPaymentProviderSchema,
   VariantIdReferenceSchema,
   VariantIdSchema,
 } from './domain/merchandise-model.ts';
@@ -147,14 +148,15 @@ export const StorefrontOrderLineResultSchema = Schema.Struct({
   variantName: Schema.optionalKey(Schema.String),
 });
 
-export const StorefrontPaymentOutcomeSchema = Schema.Literals(['PAID', 'FAILED', 'CANCELLED']);
+export const StorefrontPaymentOutcomeSchema = Schema.Literals(['PAID', 'FAILED', 'CANCELLED', 'PENDING']);
 export type StorefrontPaymentOutcome = typeof StorefrontPaymentOutcomeSchema.Type;
 
-/** Records only a confirmed hosted-provider outcome; no card data ever crosses this boundary. */
+/** Records a hosted-provider payment attempt (PENDING names the transId) or a confirmed outcome; no card data crosses. */
 export const RecordStorefrontPaymentCommandSchema = Schema.TaggedStruct('RecordStorefrontPayment', {
   orderId: OrderIdSchema,
   outcome: StorefrontPaymentOutcomeSchema,
-  providerRef: Schema.String.check(Schema.isPattern(/^mock-[a-f0-9-]{36}$/u)),
+  provider: StorefrontPaymentProviderSchema,
+  providerRef: Schema.String.check(Schema.isPattern(/^(?:mock-[a-f0-9-]{36}|[A-Za-z0-9._~-]{1,64})$/u)),
 });
 export type RecordStorefrontPaymentCommand = typeof RecordStorefrontPaymentCommandSchema.Type;
 
@@ -163,7 +165,7 @@ export type RecordStorefrontPaymentCommand = typeof RecordStorefrontPaymentComma
  * Merchandise answers the order's number, total and market (outcome PAYMENT_STARTED) only to its own shopper, proven by
  * the order's secret submission id (a guest) or by the customer account the edge proves from the portal session. It
  * writes nothing. Another shopper's order is NOT_FOUND; a cancelled order or one not paid online is ORDER_NOT_PAYABLE;
- * a paid one is ORDER_ALREADY_PAID; without the demo card gateway it is PAYMENT_UNAVAILABLE.
+ * a paid one is ORDER_ALREADY_PAID. The owning storefront decides whether card payment is offered.
  */
 export const StartStorefrontPaymentCommandSchema = Schema.TaggedStruct('StartStorefrontPayment', {
   clientRequestId: Schema.optionalKey(ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120))),
@@ -208,6 +210,13 @@ export const StorefrontOrderResultSchema = Schema.Struct({
     'PAYMENT_STARTED',
     'ABANDONED',
   ]),
+  /** The proven shopper's contact for opening a hosted payment; never present in a placement answer. */
+  payer: Schema.optionalKey(
+    Schema.Struct({
+      email: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(254)),
+      name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    }),
+  ),
   payment: Schema.optionalKey(OrderPaymentSchema),
   paymentMinor: Schema.optionalKey(MinorAmountSchema),
   paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),

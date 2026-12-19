@@ -166,6 +166,24 @@ describe('Symmy API documentation', () => {
     }
   });
 
+  it('says quantity tiers take effect and names exactly what Symmy sends for UAT-AKROS-A', () => {
+    const { description: wrapped, requestExamples } = symmyDocumentedRoutes.productsBatch;
+    const description = wrapped.replaceAll(/\s+/gu, ' ');
+    expect(description).toContain('take effect in the shop');
+    expect(description).toContain(
+      '99 pieces cost 1,00 Kč each, 100 pieces cost 0,50 Kč each, and 500 pieces cost 0,20 Kč each',
+    );
+    for (const text of [
+      'UAT-AKROS-A',
+      '{"amount":"1.00","currencyCode":"CZK","minimumQuantity":"1"}',
+      '{"amount":"0.50","currencyCode":"CZK","minimumQuantity":"100"}',
+      '{"amount":"0.20","currencyCode":"CZK","minimumQuantity":"500"}',
+    ]) {
+      expect(description).toContain(text);
+    }
+    expect(JSON.stringify(requestExamples.quantityTiers.value)).toContain('"minimumQuantity":"500"');
+  });
+
   it('distinguishes product owners and describes order reads without promising invoice creation', () => {
     expect(symmyDocumentedRoutes.demoCatalogProducts.description).toContain('not a Catalog');
     expect(symmyDocumentedRoutes.productsBatch.description).toContain('engineered Catalog');

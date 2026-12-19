@@ -38,10 +38,13 @@ const readServerSnapshot = (): typeof unhydrated => unhydrated;
 export const GuestOrderConfirmation = ({
   cardGateway,
   orderId,
+  paymentGateway = "mock",
 }: {
-  /** The demo card gateway runs here (`ONTOS_DEMO_CARD_GATEWAY`); without it no card payment can be made. */
+  /** An online card gateway is offered here (Comgate or the demo gateway); without it no card payment can be made. */
   cardGateway: boolean;
   orderId: string;
+  /** Which online gateway the payment button opens. */
+  paymentGateway?: "comgate" | "mock";
 }) => {
   const { checkout } = useDictionary();
   const copy = checkout.placed;
@@ -74,6 +77,7 @@ export const GuestOrderConfirmation = ({
           cardGateway={cardGateway}
           clientRequestId={order.clientRequestId}
           orderId={order.orderId}
+          paymentGateway={paymentGateway}
         />
       </header>
       {order.note !== undefined && order.note !== "" && (

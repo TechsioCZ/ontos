@@ -7,7 +7,7 @@ import {
   SymmyVariantSalesTermsRequestSchema,
   SymmyVariantSalesTermsResponseSchema,
 } from '@app/symmy-integration/api/symmy-variant-sales-terms';
-import { DateTime, Effect, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -124,7 +124,7 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     const rows = admitted.products;
     assert.isDefined(rows);
     // 2. The admission keeps the terms per Catalog Variant (symmy_integration.variant_sales_terms).
-    const kept = yield* symmyProductVariantSalesTerms({ digest, rows, tenantId });
+    const kept = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows, tenantId });
     const [term] = kept;
     assert.isDefined(term);
     expect(term.salesTerms).toEqual({ orderMultiple: '10' });

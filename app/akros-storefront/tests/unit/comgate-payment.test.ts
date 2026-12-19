@@ -208,6 +208,7 @@ const returnUrls = {
 
 const createInput = {
   amountMinor: totalMinor,
+  currency: "CZK" as const,
   email: "shopper@example.test",
   fullName: "Test Shopper",
   orderNumber,
@@ -239,6 +240,7 @@ describe("Comgate server-to-server calls", () => {
       );
       const payload: unknown = JSON.parse((await sent?.text()) ?? "");
       expect(payload).toMatchObject({
+        country: "CZ",
         curr: "CZK",
         method: "ALL",
         price: totalMinor,

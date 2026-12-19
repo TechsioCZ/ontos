@@ -71,6 +71,8 @@ export interface VariantDetailDraft {
   readonly sourceUnit: string;
   readonly tiers: readonly TierDraft[];
   readonly tiersEdited: boolean;
+  /** The ERP owns the tiers (`sourcePriceTiers`): they are shown, never edited. */
+  readonly tiersFromErp?: boolean;
   /** The minimum `tiers` were written for: the rows follow a minimum changed since (`variantTiersShown`). */
   readonly tiersMinimumText: string;
   readonly unit: string;
@@ -127,6 +129,7 @@ const VariantRowSchema = Schema.Struct({
   sku: Schema.String,
   sourceUnit: Schema.String,
   tiers: VariantTiersSchema,
+  tiersFromErp: Schema.Boolean,
   unit: Schema.String,
   unitFromErp: Schema.Boolean,
   weightGramsText: Schema.String,
@@ -162,6 +165,7 @@ const variantsForm = FormReact.make(
         sku: TextField,
         sourceUnit: TextField,
         tiers: TextLensField<VariantTiers>,
+        tiersFromErp: unrenderedField<boolean>(),
         unit: TextField,
         unitFromErp: unrenderedField<boolean>(),
         weightGramsText: TextField,
@@ -197,6 +201,7 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   sku: draft.sku,
   sourceUnit: draft.sourceUnit,
   tiers: { edited: draft.tiersEdited, minimumText: draft.tiersMinimumText, rows: draft.tiers },
+  tiersFromErp: draft.tiersFromErp === true,
   unit: draft.unit,
   unitFromErp: draft.unitFromErp === true,
   weightGramsText: draft.weightGramsText,
@@ -224,6 +229,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     sourceUnit: row.sourceUnit,
     tiers: row.tiers.rows,
     tiersEdited: row.tiers.edited,
+    tiersFromErp: row.tiersFromErp,
     tiersMinimumText: row.tiers.minimumText,
     unit: row.unit,
     unitFromErp: row.unitFromErp,

@@ -72,6 +72,55 @@ export const coreSearchDisplayTitle = (text: string): string => {
   return `${(boundary === 0 ? wholeCharacters : wholeCharacters.slice(0, boundary)).trimEnd()}…`;
 };
 
+const oneLine = (text: string): string => text.replaceAll(/\s+/gu, ' ').trim();
+
+/** A stored hit title read back: the record's title and, when its owner gave one, its one line of context. */
+export interface CoreSearchHitTitleParts {
+  readonly context?: string;
+  readonly title: string;
+}
+
+/** Separates a hit's own title from its one-line context inside the stored hit title. */
+export const CORE_SEARCH_HIT_CONTEXT_SEPARATOR = '\n';
+
+/** The longest context a hit carries; the title keeps the rest of the bounded hit title. */
+export const CORE_SEARCH_HIT_CONTEXT_MAX_LENGTH = 120;
+
+/**
+ * The hit title an owner stores for a record: its title and, when the owner has facts that tell records of the same
+ * title apart (a due date, a customer, a status), one line of context after `CORE_SEARCH_HIT_CONTEXT_SEPARATOR`.
+ * The whole stays within the bounded hit title: the context is shortened to what the title leaves, so the title is
+ * never cut for it.
+ */
+export const coreSearchHitTitle = (title: string, context?: string): string => {
+  const line = oneLine(context ?? '');
+  const shownTitle = coreSearchDisplayTitle(oneLine(title));
+  const budget = Math.min(
+    CORE_SEARCH_HIT_CONTEXT_MAX_LENGTH,
+    MAX_BOUNDED_TEXT_LENGTH - CORE_SEARCH_HIT_CONTEXT_SEPARATOR.length - shownTitle.length,
+  );
+  if (line === '' || budget < 1) {
+    return shownTitle;
+  }
+  if (line.length <= budget) {
+    return `${shownTitle}${CORE_SEARCH_HIT_CONTEXT_SEPARATOR}${line}`;
+  }
+  const prefix = line.slice(0, budget - 1);
+  const wholeCharacters = prefix.isWellFormed() ? prefix : prefix.slice(0, -1);
+  return `${shownTitle}${CORE_SEARCH_HIT_CONTEXT_SEPARATOR}${wholeCharacters.trimEnd()}…`;
+};
+
+/** A stored hit title read back as the record's title and, when its owner gave one, its one line of context. */
+export const splitCoreSearchHitTitle = (hitTitle: string): CoreSearchHitTitleParts => {
+  const at = hitTitle.indexOf(CORE_SEARCH_HIT_CONTEXT_SEPARATOR);
+  if (at === -1) {
+    return { title: hitTitle };
+  }
+  const context = hitTitle.slice(at + CORE_SEARCH_HIT_CONTEXT_SEPARATOR.length).trim();
+  const title = hitTitle.slice(0, at).trim();
+  return context === '' ? { title } : { context, title };
+};
+
 /**
  * Split an unbounded owner value into consecutive field texts within the field length bound, preserving every
  * character: a split falls after the last whitespace of the second half of a chunk, else at the bound, never

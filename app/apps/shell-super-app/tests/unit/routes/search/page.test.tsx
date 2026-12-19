@@ -44,10 +44,12 @@ const copy = {
   'shell.search.label': 'Search',
   'shell.search.name_hidden': 'Name not visible',
   'shell.search.next_page': 'Next page',
-  'shell.search.partial': 'Some search providers are temporarily unavailable.',
+  'shell.search.partial': 'Some areas cannot be searched by text: {{names}}.',
+  'shell.search.partial_preparing': 'Search in these areas is still being prepared: {{names}}.',
   'shell.search.placeholder': 'Search clients, tasks, invoices, contracts…',
   'shell.search.selection_required': 'Select a legal entity first',
   'shell.search.title': 'Search',
+  'shell.search.type_unknown': 'Record',
   'shell.search.unavailable': 'Search unavailable',
 };
 
@@ -246,23 +248,38 @@ it.effect(
     }),
 );
 
-it.effect('hits are grouped by module under its navigation label, each with its record type', () =>
+it.effect('hits are grouped by kind of record with counts; each row has a link, its context line and its type', () =>
   Effect.gen(function* groupedResults() {
-    const crmModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('crm.contacts');
-    const hit = (moduleId: typeof inventoryModuleId, resourceType: string, id: string, title: string) => ({
-      kind: 'resource' as const,
-      ref: { moduleId, resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(id), resourceType },
+    const crmModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('work.tasks');
+    const hit = (resourceId: string, title: string, context: string): OntosSearchResult => ({
+      context,
+      kind: 'resource',
+      opens: { kind: 'record-view' },
+      ref: {
+        moduleId: crmModuleId,
+        resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(resourceId),
+        resourceType: 'work.tasks.task',
+      },
       title,
     });
     yield* renderSearch({
-      query: 'unit',
+      query: 'faktu',
       response: {
         partial: false,
         reports: [],
         results: [
-          hit(inventoryModuleId, 'stock-item', 'unit-1', 'Unit 1'),
-          hit(crmModuleId, 'contact', 'contact-1', 'Unit contact'),
-          hit(inventoryModuleId, 'warehouse', 'unit-2', 'Unit warehouse'),
+          hit('t-1', 'Send the advance invoice', 'Invoice FV-2026-0003 · Alpha s.r.o. · Due 3. 11. 2026'),
+          hit('t-2', 'Send the advance invoice', 'Invoice FV-2026-0009 · Beta a.s. · Due 9. 11. 2026'),
+          {
+            kind: 'resource',
+            opens: { kind: 'record-view' },
+            ref: {
+              moduleId: inventoryModuleId,
+              resourceId: Schema.decodeUnknownSync(ResourceIdSchema)('unit-1'),
+              resourceType: 'commerce.catalog.product',
+            },
+            title: 'Invoice stand',
+          },
         ],
         total: 3,
       },
@@ -270,17 +287,49 @@ it.effect('hits are grouped by module under its navigation label, each with its 
       state: 'ready',
     });
 
-    const groups = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
-    expect(groups).toEqual(['Inventory', 'crm.contacts']);
-    const inventory = screen.getByRole('region', { name: 'Inventory' });
-    expect(within(inventory).queryAllByRole('link')).toEqual([]);
-    expect(within(inventory).getByText('Unit 1')).toBeTruthy();
-    expect(within(inventory).getByText('Unit warehouse')).toBeTruthy();
-    expect(within(inventory).getByText('warehouse')).toBeTruthy();
-    const crm = screen.getByRole('region', { name: 'crm.contacts' });
-    expect(within(crm).queryAllByRole('link')).toEqual([]);
-    expect(within(crm).getByText('Unit contact')).toBeTruthy();
-    expect(within(crm).getByText('contact')).toBeTruthy();
+    // One page heading: the frame's, never a second "Search" heading of the results.
+    expect(screen.getAllByRole('heading', { level: 1 }).map((heading) => heading.textContent)).toEqual(['Search']);
+    expect(screen.getAllByText('Search', { selector: 'h1, h2' })).toHaveLength(1);
+    const groups = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent);
+    expect(groups).toEqual(['Task (2)', 'Product (1)']);
+    const tasks = screen.getByRole('region', { name: /^Task/u });
+    expect(
+      within(tasks)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['Send the advance invoice', 'Send the advance invoice']);
+    // The rows of one title differ by their context line, and show the type name, never the raw key.
+    expect(within(tasks).getByText('Invoice FV-2026-0003 · Alpha s.r.o. · Due 3. 11. 2026')).toBeTruthy();
+    expect(within(tasks).getByText('Invoice FV-2026-0009 · Beta a.s. · Due 9. 11. 2026')).toBeTruthy();
+    // The group heading and one type badge per row.
+    expect(within(tasks).getAllByText('Task')).toHaveLength(3);
+    expect(screen.queryByText('work.tasks.task')).toBeNull();
+    expect(screen.queryByText('commerce.catalog.product')).toBeNull();
+  }),
+);
+
+it.effect('an incomplete answer names the agendas it did not cover, and a type with no name shows a generic one', () =>
+  Effect.gen(function* incompleteAnswer() {
+    yield* renderSearch({
+      query: 'faktu',
+      response: {
+        partial: true,
+        reports: [{ moduleId: projectsModuleId, resourceType: 'projects.project', state: 'not-ready' }],
+        results: [
+          {
+            kind: 'resource',
+            opens: { kind: 'record-view' },
+            ref: { moduleId: inventoryModuleId, resourceId: plainResourceId, resourceType: 'unknown.module.thing' },
+            title: 'Thing',
+          },
+        ],
+      },
+      shell: authenticatedShell(),
+      state: 'ready',
+    });
+
+    expect(screen.getByText('Search in these areas is still being prepared: Project.')).toBeTruthy();
+    expect(screen.getAllByText('Record').length).toBeGreaterThan(0);
   }),
 );
 
@@ -366,13 +415,13 @@ it.effect('a hit whose title the caller may not see is named as hidden, and an i
     });
 
     expect(screen.getByText('Name not visible')).toBeTruthy();
-    expect(screen.getByText('Some search providers are temporarily unavailable.')).toBeTruthy();
+    expect(screen.getByText('Search in these areas is still being prepared: projects.core.')).toBeTruthy();
     expect(hitLinks()).toHaveLength(0);
   }),
 );
 
-it.effect("a module group is labelled in the reader's language", () =>
-  Effect.gen(function* czechGroupLabel() {
+it.effect("a kind of record is named in the reader's language", () =>
+  Effect.gen(function* czechTypeLabel() {
     const model = readyModel([]);
     yield* renderSearch(
       {
@@ -382,7 +431,7 @@ it.effect("a module group is labelled in the reader's language", () =>
           results: [
             {
               kind: 'resource',
-              ref: { moduleId: inventoryModuleId, resourceId: plainResourceId, resourceType: 'stock-item' },
+              ref: { moduleId: inventoryModuleId, resourceId: plainResourceId, resourceType: 'work.tasks.task' },
               title: 'Unit 1',
             },
           ],
@@ -391,6 +440,6 @@ it.effect("a module group is labelled in the reader's language", () =>
       'cs',
     );
 
-    expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)).toEqual(['Sklad']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Úkol (1)']);
   }),
 );

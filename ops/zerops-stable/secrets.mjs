@@ -196,6 +196,31 @@ export async function readSecretBundle(file, config) {
   return validateSecretBundle(value, config);
 }
 
+export const storefrontKeys = [
+  ['commerce-customer-context', 'ONTOS_PURCHASING_CONTEXT_KEY'],
+  ['commerce-storefront-api', 'ONTOS_STOREFRONT_CURSOR_KEY'],
+];
+
+export function checkStorefrontKeys(owners) {
+  const values = new Set();
+  for (const [owner, key] of storefrontKeys) {
+    const value = owners[owner]?.[key];
+    const bytes = Buffer.from(value ?? '', 'base64');
+    if (bytes.length !== 32 || bytes.toString('base64') !== value || values.has(value)) {
+      throw new Error(`Missing, malformed or reused ${key}`);
+    }
+    values.add(value);
+  }
+}
+
+export function ensureStorefrontKeys(owners) {
+  for (const [owner, key] of storefrontKeys) {
+    owners[owner] ??= {};
+    owners[owner][key] ??= randomBytes(32).toString('base64');
+  }
+  checkStorefrontKeys(owners);
+}
+
 export const ownerRecord = (encoded) => {
   let owners;
   try { owners = JSON.parse(encoded); } catch { throw new Error('Owner secret envelope must be JSON'); }
@@ -212,11 +237,12 @@ const sortedOwnerJson = (owners) => JSON.stringify(Object.fromEntries(
 ));
 
 /** Extending an owner never discards another owner's settings or an existing auth secret. */
-export const mergeOwnerSecrets = (previous, desired) => {
+export const mergeOwnerSecrets = (previous, desired, { provisionStorefrontKeys = false } = {}) => {
   const existing = previous === undefined ? {} : ownerRecord(previous);
   const additions = ownerRecord(desired);
   const merged = Object.fromEntries(Object.entries(existing).map(([owner, values]) => [owner, { ...values }]));
   for (const [owner, values] of Object.entries(additions)) merged[owner] = { ...merged[owner], ...values };
+  if (provisionStorefrontKeys) ensureStorefrontKeys(merged);
   return sortedOwnerJson(merged);
 };
 
@@ -229,6 +255,7 @@ export async function applySecrets({
   env = process.env,
   store,
   confirmRotation = false,
+  provisionStorefrontKeys = false,
 }) {
   validateSecretBundle(bundle, config);
   const desired = Object.entries(bundle.services).flatMap(([service, variables]) =>
@@ -252,7 +279,7 @@ export async function applySecrets({
     if (matches.length > 1) throw new Error(`Multiple live entries for ${entry.service}.${entry.key}; resolve explicitly`);
     const previous = matches[0];
     const content = entry.key === 'ONTOS_OWNER_SECRETS_JSON'
-      ? mergeOwnerSecrets(previous?.content, entry.content) : entry.content;
+      ? mergeOwnerSecrets(previous?.content, entry.content, { provisionStorefrontKeys: provisionStorefrontKeys && entry.service === 'app' }) : entry.content;
     const previousContent = previous && entry.key === 'ONTOS_OWNER_SECRETS_JSON'
       ? sortedOwnerJson(ownerRecord(previous.content)) : previous?.content;
     const action = previous === undefined ? 'create' : previousContent === content ? 'unchanged' : 'replace';

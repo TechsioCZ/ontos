@@ -112,6 +112,8 @@ export const staffFirstBuildSweep = <Failure, Requirements>(
                 onFailure: logFailure('OntOS Search staff first build failed'),
                 onSuccess: () => Effect.void,
               }),
+              // Without the owner and the tenant a failing build cannot be told from the others in the log.
+              Effect.annotateLogs({ staffFirstBuildModule: moduleKey, staffFirstBuildTenant: tenantId }),
             ),
           { concurrency: 1, discard: true },
         ),

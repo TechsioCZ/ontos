@@ -7,7 +7,13 @@ import { WorkStateSchema } from '../shared/apis/records.ts';
 import type { TaskState, WorkState } from '../shared/apis/records.ts';
 import { workStates, workRelations } from '../src/database/schema.ts';
 import { demoId, demoLegalEntityId, demoTenantId } from '../../../scripts/demo/fixture-ids.mts';
-import { opportunities as plannedOpportunities } from '../../../scripts/demo/sales-plan.mts';
+import { salesDemoCustomers } from '../../../scripts/demo/data/sales-customers.mts';
+import {
+  invoices as plannedInvoices,
+  opportunities as plannedOpportunities,
+  orders as plannedOrders,
+} from '../../../scripts/demo/sales-plan.mts';
+import { plannedInvoiceNumber, plannedOrderNumber } from '../../../scripts/demo/sales-document-numbers.mts';
 
 const FixtureSchema = Schema.Struct({
   legalEntityId: Schema.Literal('71000000-0000-4000-8000-000000000020'),
@@ -150,17 +156,59 @@ const salesDemoHasOpportunity = (i: number) => i % 8 === 1 || i % 8 === 3 || i %
 // Every tenth task is unassigned; other tasks belong to the known demo principal.
 const salesDemoAssigneeFields = (i: number) => (i % 10 === 9 ? {} : { ownerPrincipalRef: salesDemoOwnerPrincipalRef });
 const salesDemoOpportunityKey = (i: number) => `o${pad2(((i * 3) % 30) + 1)}`;
-// Every 4th task has no customer (60 with a customer). A task linked to an opportunity takes that opportunity's
-// customer from the shared sales plan, so the pair stays consistent (the task form rejects a mismatched pair).
-const salesDemoCustomerKey = (i: number) => {
+// Every task names the record it is about, so tasks of the same title differ by customer and document: an accountant
+// task is about one invoice, a warehouse task about one order, a sales task about one opportunity or a customer.
+// A task linked to an opportunity, invoice or order takes that record's customer from the shared sales plan, so the
+// pair stays consistent (the task form rejects a mismatched pair).
+const customerName = (customerKey: string) => salesDemoCustomers[Number(customerKey.slice(1)) - 1]?.name ?? customerKey;
+
+/** The record a task is about: its customer, the opportunity, and the sentence that names them for people. */
+const salesDemoSubject = (i: number) => {
+  const role = salesDemoRoleFor(i);
+  if (role === 'accountant') {
+    const invoice = plannedInvoices[(i * 7) % plannedInvoices.length] ?? plannedInvoices[0];
+    return invoice === undefined
+      ? undefined
+      : {
+          customerKey: invoice.customerKey,
+          description: `Faktura ${plannedInvoiceNumber.get(invoice.key) ?? invoice.key} · ${customerName(invoice.customerKey)}`,
+          opportunityKey: invoice.opportunityKey ?? undefined,
+        };
+  }
+  if (role === 'warehouse') {
+    const order = plannedOrders[(i * 5) % plannedOrders.length] ?? plannedOrders[0];
+    return order === undefined
+      ? undefined
+      : {
+          customerKey: order.customerKey,
+          description: `Objednávka ${plannedOrderNumber.get(order.key) ?? order.key} · ${customerName(order.customerKey)}`,
+          opportunityKey: order.opportunityKey ?? undefined,
+        };
+  }
   const opportunityKey = salesDemoHasOpportunity(i) ? salesDemoOpportunityKey(i) : undefined;
   const planned = plannedOpportunities.find((opportunity) => opportunity.key === opportunityKey);
-  return planned?.customerKey ?? `c${pad2(((i * 7) % 40) + 1)}`;
+  const customerKey = planned?.customerKey ?? `c${pad2(((i * 7) % 40) + 1)}`;
+  return {
+    customerKey,
+    description:
+      planned === undefined
+        ? `Zákazník: ${customerName(customerKey)}`
+        : `Zákazník: ${customerName(customerKey)} · ${planned.title}`,
+    opportunityKey,
+  };
 };
-const salesDemoPartyFields = (i: number) =>
-  i % 4 === 0 ? undefined : { partyId: demoId('customer', salesDemoCustomerKey(i)) };
-const salesDemoOpportunityFields = (i: number) =>
-  salesDemoHasOpportunity(i) ? { opportunityId: demoId('opportunity', salesDemoOpportunityKey(i)) } : undefined;
+const salesDemoPartyFields = (i: number) => {
+  const subject = salesDemoSubject(i);
+  return subject === undefined ? undefined : { partyId: demoId('customer', subject.customerKey) };
+};
+const salesDemoOpportunityFields = (i: number) => {
+  const opportunityKey = salesDemoSubject(i)?.opportunityKey;
+  return opportunityKey === undefined ? undefined : { opportunityId: demoId('opportunity', opportunityKey) };
+};
+const salesDemoDescriptionFields = (i: number) => {
+  const description = salesDemoSubject(i)?.description;
+  return description === undefined ? undefined : { description };
+};
 
 /** Task `t01`..`t80` (index `i`, zero-based), encoded as the work-state wire shape. */
 const salesDemoTask = (i: number) => {
@@ -186,6 +234,7 @@ const salesDemoTask = (i: number) => {
     ...salesDemoAssigneeFields(i),
     ...salesDemoPartyFields(i),
     ...salesDemoOpportunityFields(i),
+    ...salesDemoDescriptionFields(i),
   };
 };
 

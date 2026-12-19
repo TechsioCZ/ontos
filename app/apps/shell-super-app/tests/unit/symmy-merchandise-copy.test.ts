@@ -146,6 +146,59 @@ it('carries the ERP order multiple the integration kept: a number, null for none
   expect(packed).not.toHaveProperty('orderMultiple');
 });
 
+it('carries ERP quantity tiers in exact haléře, and takes an imprecise tier off sale instead of rounding it', () => {
+  const item = sourceItem();
+  const exact = symmyUpsertSourceProductCommand(
+    item,
+    new Map([
+      [
+        variantId,
+        {
+          priceNetMinor: 100,
+          priceTiers: [
+            { minimumQuantity: '100', priceNetMinor: 50 },
+            { minimumQuantity: '500', priceNetMinor: 20 },
+          ],
+        },
+      ],
+    ]),
+  );
+  expect(exact?.variants[0]).toEqual({
+    catalogVariantId: variantId,
+    priceNetMinor: 100,
+    priceTiers: [
+      { minimumQuantity: 100, priceNetMinor: 50 },
+      { minimumQuantity: 500, priceNetMinor: 20 },
+    ],
+    sku: 'ERP-V1',
+  });
+  const imprecise = symmyUpsertSourceProductCommand(
+    item,
+    new Map([
+      [
+        variantId,
+        {
+          priceNetMinor: 100,
+          priceTiers: [{ minimumQuantity: '100' }],
+        },
+      ],
+    ]),
+  );
+  expect(imprecise?.variants[0]).toEqual({
+    catalogVariantId: variantId,
+    priceNetMinor: null,
+    priceTiers: [],
+    sku: 'ERP-V1',
+  });
+  const noTiers = symmyUpsertSourceProductCommand(item, new Map([[variantId, { priceNetMinor: 100, priceTiers: [] }]]));
+  expect(noTiers?.variants[0]).toEqual({
+    catalogVariantId: variantId,
+    priceNetMinor: 100,
+    priceTiers: [],
+    sku: 'ERP-V1',
+  });
+});
+
 it('carries the shop unit the ERP unit code maps to, and nothing when the integration kept none', () => {
   const item = sourceItem();
   const unitOf = (unit?: string) =>

@@ -189,11 +189,14 @@ export const LiveOrderStatus = ({
   cardGateway,
   clientRequestId,
   orderId,
+  paymentGateway = "mock",
 }: {
-  /** The demo card gateway runs here (`ONTOS_DEMO_CARD_GATEWAY`); without it no card payment can be made. */
+  /** An online card gateway is offered here (Comgate or the demo gateway); without it no card payment can be made. */
   cardGateway: boolean;
   clientRequestId: string;
   orderId: string;
+  /** Which online gateway the payment button opens. */
+  paymentGateway?: "comgate" | "mock";
 }) => {
   const [store, setStore] = useState(() => createOrderStatusStore({ clientRequestId, orderId }));
   if (store.clientRequestId !== clientRequestId || store.orderId !== orderId) {
@@ -260,7 +263,13 @@ export const LiveOrderStatus = ({
           </ul>
         </section>
       )}
-      {paymentDue && <OnlinePaymentDue clientRequestId={clientRequestId} orderId={orderId} />}
+      {paymentDue && (
+        <OnlinePaymentDue
+          clientRequestId={clientRequestId}
+          gateway={paymentGateway}
+          orderId={orderId}
+        />
+      )}
     </>
   );
 };

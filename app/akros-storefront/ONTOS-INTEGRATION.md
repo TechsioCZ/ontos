@@ -320,16 +320,18 @@ Sequence:
    reference yet.
 2. `POST /api/ontos/payments/comgate/start` proves the order to the owner with `StartStorefrontPayment` (the same proof as
    the mock start route: the secret submission id for a guest, the portal account for a customer). The route then creates
-   the Comgate payment (`POST /v2.0/payment.json`, Basic authorization): `curr: "CZK"`, `price` = the order total in haléře
-   (100 to 100 000 000), `refId` = the order number, `email` and `fullName` from the order, `method: "ALL"`, `test` from
-   `AKROS_COMGATE_TEST`, and `url_paid` / `url_pending` / `url_cancelled` pointing at the shop's confirmation page.
-   It stores the returned `transId` on the order's payment through the owner (`payment.provider: "COMGATE"`,
-   `payment.providerRef: transId`, status stays PENDING) and answers the `redirect` URL to the shopper.
+   the Comgate payment (`POST /v2.0/payment.json`, Basic authorization): `curr` = the order's market currency (with
+   the matching Comgate `country`), `price` = the order total in minor units, `refId` = the order number, `email` and
+   `fullName` from the order, `method: "ALL"`, `test` from `AKROS_COMGATE_TEST`, and `url_paid` / `url_pending` /
+   `url_cancelled` pointing at the shop's confirmation page (no payment state in the query). It stores the returned
+   `transId` on the order's payment through the owner (`RecordStorefrontPayment` with outcome `PENDING`,
+   `payment.provider: "COMGATE"`, `payment.providerRef: transId`) and answers the `redirect` URL to the shopper.
 3. The shopper pays at Comgate and returns to `/potvrzeni-objednavky?order=…`. That page shows the payment state the owner
    holds. Query parameters are never read as the state, and the return alone records nothing.
 4. Comgate calls the notify endpoint server to server. It verifies the push (below), then reads the status of the
    `transId` again with `GET /v2.0/payment/transId/{id}.json` and records only that answer with `RecordStorefrontPayment`.
-   The notify response is always a plain 200 for a verified push, so Comgate does not retry a settled one.
+   The notify response is always a plain 200 with `code=0&message=OK` for a recorded outcome, so Comgate does not
+   retry a settled one.
 
 Push verification (`verifyComgatePush`): the body decodes by its content type (JSON, or form-urlencoded with no repeated
 key); `secret` equals `AKROS_COMGATE_SECRET` (compared through SHA-256 digests); `merchant` equals

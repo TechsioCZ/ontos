@@ -1,6 +1,7 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
 import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import { coreSearchHitTitle } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Layer, Match, Option } from 'effect';
 
 import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
@@ -58,7 +59,8 @@ export const orderStaffIndexEntry = (row: OrderStaffRow, view: OrderStaffView): 
     contact: optionalShown(view.contact),
     customer: optionalShown(view.customer),
     deliveryAddress: optionalShown(view.deliveryAddress),
-    number: shown(view.number),
+    // The word the staff calls the record by is part of its searched title, so "Objedn" finds orders.
+    number: shown(`Objednávka ${view.number}`),
     orderNumber: [shown(view.number)],
     status: shown(view.status),
     total: shown(view.total),
@@ -67,7 +69,11 @@ export const orderStaffIndexEntry = (row: OrderStaffRow, view: OrderStaffView): 
   listAccess: { recordKey: row.id },
   related: { customer: Option.getOrUndefined(row.partyId) },
   resourceId: row.id,
-  title: view.customer === undefined ? `Objednávka ${view.number}` : `Objednávka ${view.number} – ${view.customer}`,
+  // The number is the title; the customer, status and total tell orders apart in a list of hits.
+  title: coreSearchHitTitle(
+    `Objednávka ${view.number}`,
+    [view.customer, view.status, view.total].filter((part) => part !== undefined && part !== '').join(' · '),
+  ),
   version: String(row.revision),
 });
 

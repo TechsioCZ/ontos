@@ -11829,6 +11829,7 @@
         },
         "200.orders[].payment.provider": {
           "enum": [
+            "COMGATE",
             "MOCK_HOSTED"
           ],
           "required": false,
@@ -12033,6 +12034,64 @@
           "type": "integer"
         },
         "200.pageSize": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.paymentOrder": {
+          "enum": [],
+          "required": false,
+          "type": "null|object"
+        },
+        "200.paymentOrder.currency": {
+          "enum": [
+            "CZK",
+            "EUR",
+            "PLN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.number": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.payment": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.paymentOrder.payment.provider": {
+          "enum": [
+            "COMGATE",
+            "MOCK_HOSTED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.payment.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.payment.status": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.totalMinor": {
           "enum": [],
           "required": false,
           "type": "integer"
@@ -14133,6 +14192,16 @@
           "required": false,
           "type": "string"
         },
+        "body.view.storefrontPaymentOrder": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.view.storefrontPaymentOrder.orderNumber": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
@@ -15105,6 +15174,7 @@
         },
         "200.orders[].payment.provider": {
           "enum": [
+            "COMGATE",
             "MOCK_HOSTED"
           ],
           "required": false,
@@ -15309,6 +15379,64 @@
           "type": "integer"
         },
         "200.pageSize": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.paymentOrder": {
+          "enum": [],
+          "required": false,
+          "type": "null|object"
+        },
+        "200.paymentOrder.currency": {
+          "enum": [
+            "CZK",
+            "EUR",
+            "PLN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.number": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.payment": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.paymentOrder.payment.provider": {
+          "enum": [
+            "COMGATE",
+            "MOCK_HOSTED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.payment.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.payment.status": {
+          "enum": [
+            "CANCELLED",
+            "FAILED",
+            "PAID",
+            "PENDING",
+            "UNPAID"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.paymentOrder.totalMinor": {
           "enum": [],
           "required": false,
           "type": "integer"
@@ -17357,7 +17485,8 @@
           "enum": [
             "CANCELLED",
             "FAILED",
-            "PAID"
+            "PAID",
+            "PENDING"
           ],
           "required": false,
           "type": "string"
@@ -17373,6 +17502,14 @@
             "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.provider": {
+          "enum": [
+            "COMGATE",
+            "MOCK_HOSTED"
           ],
           "required": false,
           "type": "string"
@@ -17715,6 +17852,21 @@
           "required": true,
           "type": "string"
         },
+        "200.payer": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.payer.email": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.payer.name": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "200.payment": {
           "enum": [],
           "required": false,
@@ -17767,6 +17919,7 @@
         },
         "200.payment.provider": {
           "enum": [
+            "COMGATE",
             "MOCK_HOSTED"
           ],
           "required": false,

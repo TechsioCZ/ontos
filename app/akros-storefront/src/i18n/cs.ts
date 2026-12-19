@@ -596,7 +596,7 @@ export const cs = {
       paymentMethodLabel: "Způsob platby",
       /** Shown only while the card gateway is offered. */
       cardNote:
-        "U platby kartou se otevře testovací platební brána; platební údaje zde nezadáváte.",
+        "U platby kartou budete přesměrováni do platební brány; platební údaje zadáváte pouze tam.",
       paymentNote: "Zvolený způsob platby se uloží k objednávce.",
       paymentTitle: "Platba",
       priceNote: "Cena podle aktuálního ceníku OntOS",
@@ -686,7 +686,7 @@ export const cs = {
         BANK_TRANSFER_ADVANCE: "Bankovní převod",
         CASH_AT_STORE: "Platba v prodejně při převzetí",
         CASH_ON_DELIVERY: "Dobírka (platba při převzetí)",
-        ONLINE_GATEWAY: "Platba kartou (demo)",
+        ONLINE_GATEWAY: "Platba kartou",
       },
       shipping: {
         CESKA_POSTA: "Česká pošta – doručení na adresu",
@@ -726,7 +726,7 @@ export const cs = {
       payFailed: "Platební bránu se nepodařilo otevřít. Zkuste to prosím znovu.",
       paying: "Otevírám platební bránu…",
       paymentDueText:
-        "Objednávka je uložená, ale platba kartou zatím neproběhla. Zaplatit ji můžete znovu v testovací platební bráně.",
+        "Objednávka je uložená, ale platba kartou zatím neproběhla. Zaplatit ji můžete znovu.",
       paymentDueTitle: "Platba nebyla dokončena",
       saved: (orderNumber: string) => `Objednávka č. ${orderNumber} byla uložena do OntOS`,
       title: "Potvrzení objednávky",
@@ -750,7 +750,7 @@ export const cs = {
       netPending: "Spočítá OntOS po ověření košíku",
       netPrice: "Cena bez DPH",
       /** Shown only for a card payment. */
-      cardNote: "U platby kartou budete přesměrováni do testovací platební brány.",
+      cardNote: "U platby kartou budete přesměrováni do platební brány.",
       ontosNote: "Objednávka bude uložena do OntOS.",
       opening: "Objednávka je přijatá, otevírám potvrzení…",
       sending: "Odesílám do OntOS…",
@@ -1351,6 +1351,7 @@ export const cs = {
       unavailable: "Heslo se nepodařilo změnit. Zkuste to prosím později.",
     },
     payment: {
+      failed: "Platbu se nepodařilo vytvořit. Zkuste to prosím znovu.",
       invalid: "Neplatný požadavek na platbu.",
       notFound: "Objednávka nebyla nalezena.",
       notPayable: "Tuto objednávku už nelze zaplatit online: je stornovaná nebo se neplatí kartou.",

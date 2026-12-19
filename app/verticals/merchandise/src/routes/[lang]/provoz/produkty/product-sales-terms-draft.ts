@@ -165,6 +165,9 @@ export const erpOrderMultipleHelp =
 /** Why a pack the ERP owns (`sourcePackaging`) is shown but cannot be edited here. */
 export const erpPackageHelp = 'Velikost balení určuje ERP (Abra). Změňte ji v ERP.';
 
+/** Why tiers the ERP owns (`sourcePriceTiers`) are shown but cannot be edited here. */
+export const erpTiersHelp = 'Množstevní ceny určuje ERP (Abra). Změňte je v ERP.';
+
 /** The order mode a stored value means: only `MINIMUM_MULTIPLE` is a multiple; anything else is the legacy mode. */
 export const orderModeOf = (mode: string | undefined): OrderQuantityMode =>
   mode === 'MINIMUM_MULTIPLE' ? 'MINIMUM_MULTIPLE' : 'LEGACY_PACKAGES';
@@ -236,7 +239,7 @@ export interface SalesTermsDraft {
 }
 
 /** The product fields the sales terms read. */
-export type SalesTermsProduct = Pick<ProductRecord, 'sourceUnit' | 'unit' | 'variantRecords'>;
+export type SalesTermsProduct = Pick<ProductRecord, 'sourcePriceTiers' | 'sourceUnit' | 'unit' | 'variantRecords'>;
 
 export const hasRealVariants = (product: SalesTermsProduct): boolean => (product.variantRecords ?? []).length > 0;
 
@@ -278,7 +281,7 @@ export const salesTermsPatchOf = (
     patch.orderQuantityMode = draft.orderMode;
   }
   const tiers = priceTiersOf(shownTiersOf(draft));
-  if (!sameTiers(tiers, priceTiersOf(shownTiersOf(confirmed)))) {
+  if (product.sourcePriceTiers !== true && !sameTiers(tiers, priceTiersOf(shownTiersOf(confirmed)))) {
     patch.priceTiers = tiers;
   }
   return patch;

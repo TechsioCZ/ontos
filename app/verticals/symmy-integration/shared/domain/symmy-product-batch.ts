@@ -113,11 +113,24 @@ export const SymmyVariantSalesTermsSchema = Schema.Struct({
 export type SymmyVariantSalesTerms = typeof SymmyVariantSalesTermsSchema.Type;
 
 /**
- * What the shop keeps per Variant from the ERP: the packaging terms and the shop unit the card's unit code maps to.
- * The unit is never a public field: the route maps `unitCode` and only the mapped unit is kept.
+ * One quantity break the ERP states for a Variant: the quantity from which the net unit price applies and that price
+ * in exact haléře. `priceNetMinor` is left out when the ERP amount is not exact hundredths (more than two decimals);
+ * the shop then takes the product off sale rather than rounding.
+ */
+export const SymmyKeptPriceTierSchema = Schema.Struct({
+  minimumQuantity: PricePositiveDecimalSchema,
+  priceNetMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type SymmyKeptPriceTier = typeof SymmyKeptPriceTierSchema.Type;
+
+/**
+ * What the shop keeps per Variant from the ERP: the packaging terms, the shop unit the card's unit code maps to and
+ * the quantity tiers of the shop's base price table. The unit is never a public field: the route maps `unitCode` and
+ * only the mapped unit is kept. An empty `priceTiers` states the ERP has no breaks; absent keeps what was kept.
  */
 export const SymmyKeptVariantSalesTermsSchema = Schema.Struct({
   ...SymmyVariantSalesTermsSchema.fields,
+  priceTiers: Schema.optionalKey(Schema.Array(SymmyKeptPriceTierSchema)),
   unit: Schema.optionalKey(SymmyShopUnitSchema),
 });
 export type SymmyKeptVariantSalesTerms = typeof SymmyKeptVariantSalesTermsSchema.Type;

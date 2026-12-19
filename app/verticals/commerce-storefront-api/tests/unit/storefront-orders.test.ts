@@ -84,6 +84,7 @@ describe('Storefront orders (demo)', () => {
         _tag: 'RecordStorefrontPayment',
         orderId: 'order-1',
         outcome: 'PAID',
+        provider: 'MOCK_HOSTED',
         providerRef: 'mock-00000000-0000-0000-0000-000000000001',
       } as const;
       const recorded = {

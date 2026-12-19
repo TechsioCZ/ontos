@@ -11,6 +11,8 @@ import {
   orderLineGrossesMinor,
   orderRowsOf,
   orderTotals,
+  quantityTierForQuantity,
+  unitNetForQuantity,
 } from '@app/shared-contracts/order-line-amounts';
 
 const PPL = { priceMinor: 12_900, vatRate: 21 };
@@ -250,19 +252,61 @@ it('OBJ-2026-0084: 3 × 2,55 Kč and PPL 129 Kč: the rows add up to the total, 
 });
 
 interface GeneratedOrder {
-  readonly lines: readonly { readonly quantity: number; readonly unitPriceMinor: number; readonly vatRate: number }[];
+  readonly lines: readonly {
+    readonly quantity: number;
+    readonly tiered?: boolean;
+    readonly unitPriceMinor: number;
+    readonly vatRate: number;
+  }[];
   readonly payment?: { readonly priceMinor: number };
   readonly pricesIncludeVat: boolean;
   readonly shipping?: { readonly priceMinor: number; readonly vatRate: number };
 }
 
-const randomOrder = (random: ReturnType<typeof generator>): GeneratedOrder => ({
-  lines: Array.from({ length: random.between(1, 4) }, () => ({
-    // Whole pieces and metre quantities; unit nets with two decimals from 0,01 Kč to 2 999,99 Kč.
-    quantity: random.pick([random.between(1, 40), random.between(1, 5000) / 1000, random.between(1, 3000)]),
-    unitPriceMinor: random.pick([random.between(1, 30), random.between(1, 299_999)]),
+it('a line’s quantity selects one tier for the whole line: 99 × 1,00, 100 × 0,50 and 500 × 0,20 Kč', () => {
+  const tiers = [
+    { minimumQuantity: 100, priceExcludingVatMinor: 50 },
+    { minimumQuantity: 500, priceExcludingVatMinor: 20 },
+  ];
+  // ABRA's "N. prodejní cena" applies the break to the whole offered quantity from its first piece.
+  expect(unitNetForQuantity(tiers, 100, 99)).toBe(100);
+  expect(unitNetForQuantity(tiers, 100, 100)).toBe(50);
+  expect(unitNetForQuantity(tiers, 100, 499)).toBe(50);
+  expect(unitNetForQuantity(tiers, 100, 500)).toBe(20);
+  expect(unitNetForQuantity(tiers, 100, 1)).toBe(100);
+  expect(quantityTierForQuantity(tiers, 500)).toBe(tiers[1]);
+  expect(lineNetMinor(99, unitNetForQuantity(tiers, 100, 99))).toBe(9900);
+  expect(lineNetMinor(100, unitNetForQuantity(tiers, 100, 100))).toBe(5000);
+  expect(lineNetMinor(500, unitNetForQuantity(tiers, 100, 500))).toBe(10_000);
+});
+
+const plainLine = (random: ReturnType<typeof generator>) => ({
+  // Whole pieces and metre quantities; unit nets with two decimals from 0,01 Kč to 2 999,99 Kč.
+  quantity: random.pick([random.between(1, 40), random.between(1, 5000) / 1000, random.between(1, 3000)]),
+  unitPriceMinor: random.pick([random.between(1, 30), random.between(1, 299_999)]),
+  vatRate: random.pick([12, 21]),
+});
+const tieredLine = (random: ReturnType<typeof generator>) => {
+  const quantity = random.pick([random.between(1, 40), random.between(1, 5000) / 1000, random.between(1, 3000)]);
+  const baseNetMinor = random.pick([random.between(2, 30), random.between(2, 299_999)]);
+  const first = random.pick([random.between(1, 200), 100, 500]);
+  const tiers = [
+    { minimumQuantity: first, priceExcludingVatMinor: Math.max(1, Math.floor(baseNetMinor / 2)) },
+    {
+      minimumQuantity: random.pick([first + 1, first * 5, 500]),
+      priceExcludingVatMinor: Math.max(1, Math.floor(baseNetMinor / 5)),
+    },
+  ];
+  return {
+    quantity,
+    tiered: true,
+    unitPriceMinor: unitNetForQuantity(tiers, baseNetMinor, quantity),
     vatRate: random.pick([12, 21]),
-  })),
+  };
+};
+
+const randomOrder = (random: ReturnType<typeof generator>): GeneratedOrder => ({
+  lines: Array.from({ length: random.between(1, 4) }, () => random.pick([plainLine(random), tieredLine(random)])),
   payment: random.pick([{ priceMinor: 0 }, { priceMinor: random.between(1, 500) }]),
   pricesIncludeVat: false,
   shipping: random.pick([PPL, CESKA_POSTA, { priceMinor: random.between(1, 30_000), vatRate: random.pick([12, 21]) }]),
@@ -278,11 +322,13 @@ const allRows = (rows: ReturnType<typeof orderRowsOf>) => [
 it('every surface’s rows add up to the order: Σ rows = total, Σ row VAT per rate = the VAT summary, 600 generated orders', () => {
   const random = generator(20_261_219);
   let apportioned = 0;
+  let tiered = 0;
   for (let index = 0; index < 600; index += 1) {
     const generated = randomOrder(random);
     const { payment: _payment, ...withoutPayment } = generated;
     const { shipping: _shipping, ...withoutShipping } = generated;
     const order: GeneratedOrder = random.pick([generated, withoutShipping, withoutPayment]);
+    tiered += order.lines.filter((line) => line.tiered === true).length;
     const at = `order ${index}: ${JSON.stringify(order)}`;
     const amounts = orderAmountsOf(order);
     const rows = orderRowsOf(order);
@@ -333,6 +379,7 @@ it('every surface’s rows add up to the order: Σ rows = total, Σ row VAT per 
       expect(rows.shipping?.totalMinor, at).toBe(order.shipping.priceMinor);
     }
   }
-  // The generator reaches the case the rows exist for.
+  // The generator reaches the cases the rows exist for, including tier-priced lines.
   expect(apportioned).toBeGreaterThan(20);
+  expect(tiered).toBeGreaterThan(100);
 });

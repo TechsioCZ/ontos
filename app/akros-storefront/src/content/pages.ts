@@ -216,8 +216,7 @@ export const shippingCopy: PerLocale<{
   title: string;
 }> = {
   cs: {
-    cardText:
-      "Platba kartou otevře testovací platební bránu, kde se nezadávají skutečné platební údaje.",
+    cardText: "Platba kartou probíhá v platební bráně; platební údaje zadáte až tam.",
     metadataTitle: "Doprava a platba",
     methodNote: "Aktuální ceník OntOS. Termín doručení ani rezervace dopravce nejsou dostupné.",
     methodsHeading: "Způsoby dopravy",
@@ -230,8 +229,7 @@ export const shippingCopy: PerLocale<{
     title: "Informace o dopravě a možnostech platby",
   },
   en: {
-    cardText:
-      "Card payment opens a test payment gateway where no real payment details are entered.",
+    cardText: "Card payment takes place in the payment gateway; enter payment details there.",
     metadataTitle: "Delivery and payment",
     methodNote:
       "Current price list from OntOS. Delivery dates and carrier bookings are not available.",
@@ -245,8 +243,7 @@ export const shippingCopy: PerLocale<{
     title: "Delivery and payment information",
   },
   sk: {
-    cardText:
-      "Platba kartou otvorí testovaciu platobnú bránu, kde sa nezadávajú skutočné platobné údaje.",
+    cardText: "Platba kartou prebieha v platobnej bráne; platobné údaje zadáte až tam.",
     metadataTitle: "Doprava a platba",
     methodNote:
       "Aktuálny cenník z OntOS. Termín doručenia ani rezervácia dopravcu nie sú dostupné.",

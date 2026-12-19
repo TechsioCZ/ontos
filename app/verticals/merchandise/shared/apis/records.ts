@@ -38,6 +38,8 @@ import {
   StorefrontOrderStatusLookupSchema,
   StorefrontOrderStatusSchema,
   StorefrontPaymentMethodOptionSchema,
+  StorefrontPaymentOrderLookupSchema,
+  StorefrontPaymentOrderSchema,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 
 export {
@@ -133,6 +135,8 @@ export const RecordsViewSchema = Schema.Struct({
   storefrontCatalog: Schema.optionalKey(StorefrontCatalogQuerySchema),
   /** Storefront order status; response `orderStatus` (null when not found) and `products: []`. */
   storefrontOrderStatus: Schema.optionalKey(StorefrontOrderStatusLookupSchema),
+  /** Verified gateway notify: one storefront order by its number; response `paymentOrder` (null when not found). */
+  storefrontPaymentOrder: Schema.optionalKey(StorefrontPaymentOrderLookupSchema),
   /** Staff reads: also return the company's storefront category tree as `categories`. */
   includeCategories: Schema.optionalKey(Schema.Boolean),
   /** Staff reads: tree categories matching the words of `text` (see above). */
@@ -294,6 +298,7 @@ export const RecordsResponseSchema = Schema.Struct({
   orderStatus: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontOrderStatusSchema)),
   page: Schema.optionalKey(Schema.Int),
   pageSize: Schema.optionalKey(Schema.Int),
+  paymentOrder: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontPaymentOrderSchema)),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),

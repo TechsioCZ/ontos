@@ -1,6 +1,7 @@
 import {
   OrderCutRequestSchema,
   OrderCutSnapshotSchema,
+  quantityTierForQuantity,
   ShippingMethodSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { ShippingMethod } from "@app/merchandise-storefront-contracts/merchandise-model";
@@ -501,9 +502,7 @@ const quoteLine = (
     };
   }
   const tiers = variant?.priceTiers ?? product.detail.priceTiers;
-  const [tier] = tiers
-    .filter((candidate) => candidate.minimumQuantity <= line.quantity)
-    .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
+  const tier = quantityTierForQuantity(tiers, line.quantity);
   const price = tier?.priceMinor ?? item.priceMinor;
   return {
     issues: [

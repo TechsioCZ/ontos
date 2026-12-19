@@ -905,7 +905,9 @@
       "legal_entity": "Legal Entity",
       "name_hidden": "Name not visible",
       "next_page": "Next page",
-      "partial": "Some search providers are temporarily unavailable. The available results are shown.",
+      "partial": "Some areas cannot be searched by text: {{names}}. The available results are shown.",
+      "partial_preparing": "Search in these areas is still being prepared: {{names}}. The available results are shown.",
+      "type_unknown": "Record",
       "reconciliation_required": "Reconciliation required",
       "roles": {
         "CUSTOMER": "Customer",

@@ -153,7 +153,7 @@ describe('order e-mails in the language of the order Market', () => {
     const card: AkrosOrderInput = { ...stored, payment: { method: 'ONLINE_GATEWAY' } };
     expect(renderCreated(cod, 'sk')).toContain('Platba: Dobierka (platba pri prevzatí)');
     expect(renderCreated(cod, 'en')).toContain('Payment: Cash on delivery (pay on receipt)');
-    expect(renderCreated(card, 'en')).toContain('Payment: Card payment (demo)');
+    expect(renderCreated(card, 'en')).toContain('Payment: Card payment');
     const store: AkrosOrderInput = { ...stored, payment: { method: 'CASH_AT_STORE' } };
     expect(renderCreated(store, 'cs')).toContain('Platba: Platba v prodejně při převzetí');
     expect(renderCreated(store, 'sk')).toContain('Platba: Platba v predajni pri prevzatí');

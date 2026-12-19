@@ -55,6 +55,10 @@ import type {
   StorefrontIssueCode,
   StorefrontOrderResult,
 } from '@app/merchandise-storefront-contracts/storefront-order';
+import type {
+  StorefrontOrderStatus,
+  StorefrontPaymentOrder,
+} from '@app/merchandise-storefront-contracts/storefront-records';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
 import { productStorefrontOf } from './product-storefront.ts';
 import type {
@@ -151,6 +155,7 @@ import {
   staffProducts,
   storefrontOrderStatus,
   storefrontCustomerOrders,
+  storefrontPaymentOrder,
   storefrontProducts,
   storefrontVisibilityFacts,
 } from './merchandise-queries.ts';
@@ -635,8 +640,8 @@ const repriced = Effect.fn('Merchandise.repriced')(function* repricedProduct(
     return product;
   }
   const priceTiers =
-    product.priceTiers === undefined
-      ? undefined
+    product.priceTiers === undefined || product.sourcePriceTiers === true
+      ? product.priceTiers
       : yield* repriceTiers(product.priceTiers, {
           newNet: priceMinor,
           oldGross: baseGrossOf(product, product.currentPriceMinor, enteredRateOf(input.tax, product)),
@@ -822,6 +827,8 @@ const carriedVariantTiers = (
 interface SourceSalesTerms {
   readonly orderMultiple?: number | null | undefined;
   readonly packageQuantity?: number | null | undefined;
+  /** The ERP's quantity breaks of the shop's base price table: undefined keeps the stored ones, [] states none. */
+  readonly priceTiers?: readonly { readonly minimumQuantity: number; readonly priceNetMinor: number }[] | undefined;
 }
 
 /** The order rule and pack of one product or variant. */
@@ -909,6 +916,71 @@ const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms
   return { ...rest, ...ruledOrderTerms(variant, terms) };
 };
 
+/** The ERP's tier net prices with the gross each shows at `rate` (0 while the product has no sellable rate). */
+const sourcePriceTiersAtRate = (
+  tiers: NonNullable<SourceSalesTerms['priceTiers']>,
+  rate: number | undefined,
+): NonNullable<Product['priceTiers']> =>
+  tiers
+    .toSorted((left, right) => left.minimumQuantity - right.minimumQuantity)
+    .map((tier) => ({
+      minimumQuantity: tier.minimumQuantity,
+      priceExcludingVatMinor: tier.priceNetMinor,
+      priceMinor: rate === undefined ? 0 : grossUnitPriceMinor(tier.priceNetMinor, rate),
+    }));
+
+/** The tier fields of a row whose tiers the ERP states: ERP-owned, and none at all when the ERP states no break. */
+const sourceTierFields = (tiers: NonNullable<SourceSalesTerms['priceTiers']>, rate: number | undefined) => {
+  const shown = sourcePriceTiersAtRate(tiers, rate);
+  return shown.length === 0
+    ? { sourcePriceTiers: true as const }
+    : { priceTiers: shown, sourcePriceTiers: true as const };
+};
+
+/** Tiers the ERP states replace (or clear) the stored ones and become the ERP's; left out, the stored ones stay. */
+const productWithSourceTiers = (product: Product, terms: SourceSalesTerms, rate: number | undefined): Product => {
+  if (terms.priceTiers === undefined) {
+    return product;
+  }
+  const { priceTiers: _stored, ...rest } = product;
+  return { ...rest, ...sourceTierFields(terms.priceTiers, rate) };
+};
+
+const variantWithSourceTiers = (
+  variant: ProductVariant,
+  terms: SourceSalesTerms,
+  rate: number | undefined,
+): ProductVariant => {
+  if (terms.priceTiers === undefined) {
+    return variant;
+  }
+  const { priceTiers: _stored, ...rest } = variant;
+  return { ...rest, ...sourceTierFields(terms.priceTiers, rate) };
+};
+
+/** The tiers the ERP owns stay as stored through a staff edit; a client marker or tier list never takes their place. */
+const withStoredProductTiers = (next: Product, stored: Product): Product => {
+  const { sourcePriceTiers: _clientOwned, ...rest } = next;
+  if (stored.sourcePriceTiers !== true) {
+    return rest;
+  }
+  const { priceTiers: _clientTiers, ...untiered } = rest;
+  return stored.priceTiers === undefined
+    ? { ...untiered, sourcePriceTiers: true }
+    : { ...untiered, priceTiers: stored.priceTiers, sourcePriceTiers: true };
+};
+
+const withStoredVariantTiers = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
+  const { sourcePriceTiers: _clientOwned, ...rest } = variant;
+  if (previous?.sourcePriceTiers !== true) {
+    return rest;
+  }
+  const { priceTiers: _clientTiers, ...untiered } = rest;
+  return previous.priceTiers === undefined
+    ? { ...untiered, sourcePriceTiers: true }
+    : { ...untiered, priceTiers: previous.priceTiers, sourcePriceTiers: true };
+};
+
 /**
  * The ERP owns a unit once it sends one (the shop unit its card's unit code maps to). The storefront reads the storefront
  * unit (`sourceUnit`) before `unit`, so a storefront unit staff set would hide the ERP's: the ERP's unit clears it.
@@ -957,7 +1029,10 @@ const withStoredVariantSource = (variant: ProductVariant, previous: ProductVaria
     previous?.catalogVariantId === undefined
       ? withoutSource
       : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
-  return variantWithSourceTerms(withStoredVariantUnit(sourced, previous), storedSourceTerms(previous));
+  return variantWithSourceTerms(
+    withStoredVariantTiers(withStoredVariantUnit(sourced, previous), previous),
+    storedSourceTerms(previous),
+  );
 };
 
 const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
@@ -1184,6 +1259,8 @@ const sourceOwnedKey = (product: Product) =>
     product.catalogVariantId,
     // Both signs of zero represent the same monetary value, as in the former JSON comparison.
     product.currentPriceMinor === 0 ? 0 : product.currentPriceMinor,
+    product.priceTiers,
+    product.sourcePriceTiers,
     product.stockTracked,
     product.symmyStock,
     product.images,
@@ -1196,6 +1273,8 @@ const sourceOwnedKey = (product: Product) =>
       variant.unit,
       variant.sourceUnit,
       variant.sourceUnitOwned,
+      variant.priceTiers,
+      variant.sourcePriceTiers,
       variant.priceMinor === 0 ? 0 : variant.priceMinor,
       variant.catalogVariantId,
       variant.minimumQuantity,
@@ -1307,7 +1386,11 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
   const plainPrice = plain?.priceNetMinor ?? undefined;
   const repricedTarget = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
   // The ERP's sales terms go with its price: onto the plain product, or onto each linked variant below.
-  const base = plain === undefined ? repricedTarget : productWithSourceTerms(repricedTarget, plain);
+  const rate = enteredRateOf(input.tax, repricedTarget);
+  const base =
+    plain === undefined
+      ? repricedTarget
+      : productWithSourceTerms(productWithSourceTiers(repricedTarget, plain, rate), plain);
   const variants =
     target.variants === undefined
       ? undefined
@@ -1326,7 +1409,11 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
                 ? [native]
                 : yield* normalizeVariants(target, [{ ...untiered, priceMinor: price }], input);
             return variantWithSourceTerms(
-              { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId },
+              variantWithSourceTiers(
+                { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId },
+                pair.source,
+                rate,
+              ),
               pair.source,
             );
           }),
@@ -1411,9 +1498,11 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
     { concurrency: 1 },
   );
   const normalized = yield* reconciledVariants(state, repricedSingle, incoming, input);
+  const rate = enteredRateOf(input.tax, repricedSingle);
   return normalized.map((variant, index) => {
     const source = value.variants[index];
-    const ruled = source === undefined ? variant : variantWithSourceTerms(variant, source);
+    const ruled =
+      source === undefined ? variant : variantWithSourceTerms(variantWithSourceTiers(variant, source, rate), source);
     const owned = source?.unit === undefined ? ruled : withErpVariantUnit(ruled, source.unit);
     return source === undefined ? owned : { ...owned, catalogVariantId: source.catalogVariantId };
   });
@@ -1530,7 +1619,14 @@ const sourceProductPresentation = (
   const sourced =
     single === undefined
       ? illustrated
-      : productWithSourceTerms({ ...illustrated, catalogVariantId: single.catalogVariantId }, single);
+      : productWithSourceTerms(
+          productWithSourceTiers(
+            { ...illustrated, catalogVariantId: single.catalogVariantId },
+            single,
+            enteredRateOf(input.tax, repricedSingle),
+          ),
+          single,
+        );
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
@@ -1936,10 +2032,13 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
   // The order rule, pack and unit the ERP owns stay: a staff edit keeps them.
-  const patched = withStoredProductUnit(
-    productWithSourceTerms(
-      { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
-      storedSourceTerms(product),
+  const patched = withStoredProductTiers(
+    withStoredProductUnit(
+      productWithSourceTerms(
+        { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
+        storedSourceTerms(product),
+      ),
+      product,
     ),
     product,
   );
@@ -1988,8 +2087,8 @@ const changePrice = Effect.fn('Merchandise.changePrice')(function* changePrice(
     return { entityIds: [entity], state };
   }
   const priceTiers =
-    variant.priceTiers === undefined
-      ? undefined
+    variant.priceTiers === undefined || variant.sourcePriceTiers === true
+      ? variant.priceTiers
       : yield* repriceTiers(variant.priceTiers, {
           newNet: value.priceMinor,
           oldGross:
@@ -2195,13 +2294,18 @@ const addOrderLine = Effect.fn('Merchandise.addOrderLine')(function* addOrderLin
   if (available < normalizeQuantity(request.quantity)) {
     return yield* conflict(`Insufficient stock for ${variant?.sku ?? product.sku}`);
   }
+  const priced = variant ?? product;
   const line: OrderLine = {
     productId: product.id,
     productName: product.name,
     quantity: normalizeQuantity(request.quantity),
     sku: variant?.sku ?? product.sku,
     unit: variant?.unit ?? product.unit,
-    unitPriceMinor: variant?.priceMinor ?? product.currentPriceMinor,
+    unitPriceMinor: netForQuantity(
+      priced.priceTiers,
+      variant?.priceMinor ?? product.currentPriceMinor,
+      request.quantity,
+    ),
     ...variantFields(variant?.id, variant?.name),
     ...(yield* lineTaxOf(context.input, product)),
   };
@@ -3233,21 +3337,20 @@ const checkedStorefrontUnit = (
 };
 
 /**
- * The demo card gateway (a hosted mock whose click records PAID) is offered and accepted only where the deployment
- * switches it on with `ONTOS_DEMO_CARD_GATEWAY=true` (the DEV demo). Elsewhere no card payment exists at all.
+ * The demo card gateway (a hosted mock whose click records PAID) records a paid outcome only where the deployment
+ * switches it on with `ONTOS_DEMO_CARD_GATEWAY=true` (the DEV demo). The owning storefront decides whether online
+ * card payment is offered; Comgate outcomes are recorded from the storefront's verified lookup.
  */
 const demoCardGatewayEnabled = Config.String('ONTOS_DEMO_CARD_GATEWAY').pipe(
   Effect.orElseSucceed(() => ''),
   Effect.map((value) => value === 'true'),
 );
 
-const offeredPaymentMethods = (demoCardGateway: boolean) =>
-  demoCardGateway
-    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const)
-    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const);
+/** Every payment method the storefront API can offer; the storefront's own config removes online card payment. */
+const offeredPaymentMethods = ['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const;
 
-const checkoutPaymentMethods = (demoCardGateway: boolean, shippingOffer: readonly ShippingMethod[]) =>
-  offeredPaymentMethods(demoCardGateway).map((id) => ({
+const checkoutPaymentMethods = (shippingOffer: readonly ShippingMethod[]) =>
+  offeredPaymentMethods.map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
     shippingMethodIds: shippingOffer.filter((shipping) => paymentFitsShipping(id, shipping)),
@@ -3415,14 +3518,14 @@ const paymentIssueOf = (
       };
 };
 
-/** An online payment is made at the hosted (demo) gateway from the start: staff see its provider while it is pending. */
+/** Online payment waits for its gateway attempt: the provider is named when the storefront opens one. */
 const storefrontPaymentOf = (method: CommandOf<'PlaceStorefrontOrder'>['paymentMethod']): OrderPayment | undefined => {
   if (method === undefined) {
     return undefined;
   }
   const { label, priceMinor } = storefrontPaymentMethods[method];
   return method === 'ONLINE_GATEWAY'
-    ? { label, method, priceMinor, provider: 'MOCK_HOSTED', status: 'PENDING' }
+    ? { label, method, priceMinor, status: 'PENDING' }
     : { label, method, priceMinor, status: 'UNPAID' };
 };
 
@@ -3440,6 +3543,27 @@ const orderNotPayableResult: StorefrontOrderResult = {
   outcome: 'REJECTED',
 };
 
+/** Why the owner refuses this gateway record for the order, or undefined when it may record it. */
+const storefrontPaymentConflict = (
+  payment: OrderPayment,
+  value: CommandOf<'RecordStorefrontPayment'>,
+  input: MerchandiseCommandInput,
+): string | undefined => {
+  if (
+    (value.provider === 'MOCK_HOSTED' && !/^mock-[a-f0-9-]{36}$/u.test(value.providerRef)) ||
+    (value.provider === 'COMGATE' && !/^[A-Za-z0-9._~-]{1,64}$/u.test(value.providerRef))
+  ) {
+    return 'Neplatný odkaz platební brány';
+  }
+  if (payment.provider !== undefined && payment.provider !== value.provider) {
+    return 'Platební brána objednávky nesouhlasí';
+  }
+  if (value.provider === 'MOCK_HOSTED' && value.outcome === 'PAID' && input.demoCardGateway !== true) {
+    return 'Platební brána je v tomto prostředí vypnutá; platbu kartou nelze přijmout.';
+  }
+  return undefined;
+};
+
 const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')(function* recordPayment(
   state: MerchandiseState,
   value: CommandOf<'RecordStorefrontPayment'>,
@@ -3449,15 +3573,21 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   if (order === undefined) {
     return yield* notFound(ORDER_MISSING);
   }
-  if (order.channel !== 'STOREFRONT' || order.payment === undefined || order.payment.method !== 'ONLINE_GATEWAY') {
+  const paymentAttempt = order.payment;
+  if (order.channel !== 'STOREFRONT' || paymentAttempt === undefined || paymentAttempt.method !== 'ONLINE_GATEWAY') {
     return yield* conflict('Objednávka nemá online platbu');
   }
-  if (value.outcome === 'PAID' && input.demoCardGateway !== true) {
-    return yield* conflict('Platební brána je v tomto prostředí vypnutá; platbu kartou nelze přijmout.');
+  const refusal = storefrontPaymentConflict(paymentAttempt, value, input);
+  if (refusal !== undefined) {
+    return yield* conflict(refusal);
   }
-  const current = order.payment.status ?? 'UNPAID';
+  const current = paymentAttempt.status ?? 'UNPAID';
   // The same gateway outcome again is a replay; a new attempt after a cancelled or failed one is recorded as its own.
-  if (current === value.outcome && order.payment.providerRef === value.providerRef) {
+  if (
+    current === value.outcome &&
+    paymentAttempt.provider === value.provider &&
+    paymentAttempt.providerRef === value.providerRef
+  ) {
     return { entityIds: [yield* entityIdOf(order.id)], state };
   }
   if (current === 'PAID') {
@@ -3468,12 +3598,13 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
     return { entityIds: [], state, storefrontOrder: orderNotPayableResult };
   }
   const payment: OrderPayment = {
-    ...order.payment,
-    provider: 'MOCK_HOSTED',
+    ...paymentAttempt,
+    provider: value.provider,
     providerRef: value.providerRef,
     status: value.outcome,
     updatedAt: input.now,
   };
+  const samePendingAttempt = value.outcome === 'PENDING' && current === 'PENDING';
   const paymentHistory: OrderHistoryEntry = {
     after: paymentStatusLabel[value.outcome],
     at: input.now,
@@ -3482,7 +3613,7 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   };
   const updated: StoredOrder = {
     ...order,
-    history: [...(order.history ?? []), paymentHistory],
+    history: samePendingAttempt ? (order.history ?? []) : [...(order.history ?? []), paymentHistory],
     payment,
     updatedAt: input.now,
   };
@@ -3740,10 +3871,9 @@ const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined)
 const checkedStorefrontPayment = (
   value: CommandOf<'PlaceStorefrontOrder'>,
   market: OrderMarket | undefined,
-  input: MerchandiseCommandInput,
   issues: StorefrontIssue[],
 ): OrderPayment | undefined => {
-  const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods(input.demoCardGateway === true);
+  const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods;
   if (value.paymentMethod !== undefined && !offered.includes(value.paymentMethod)) {
     issues.push({
       code: 'PAYMENT_UNAVAILABLE',
@@ -3819,7 +3949,6 @@ const startRefusal = (code: StorefrontIssueCode, message: string): StorefrontOrd
 const startStorefrontPayment = (
   state: MerchandiseState,
   value: CommandOf<'StartStorefrontPayment'>,
-  input: MerchandiseCommandInput,
 ): MerchandiseChange => {
   const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
   const proven =
@@ -3844,10 +3973,15 @@ const startStorefrontPayment = (
   if (order.payment.status === 'PAID') {
     return refused('ORDER_ALREADY_PAID', 'Objednávka je už zaplacená.');
   }
-  if (input.demoCardGateway !== true) {
-    return refused('PAYMENT_UNAVAILABLE', 'Platební brána je v tomto prostředí vypnutá.');
-  }
-  return { entityIds: [], state, storefrontOrder: storefrontResultOf(order, 'PAYMENT_STARTED') };
+  const started = storefrontResultOf(order, 'PAYMENT_STARTED');
+  return {
+    entityIds: [],
+    state,
+    storefrontOrder:
+      order.contact === undefined
+        ? started
+        : { ...started, payer: { email: order.contact.email, name: order.contact.name } },
+  };
 };
 
 const abandonedSubmissionResult: StorefrontOrderResult = { issues: [], lines: [], outcome: 'ABANDONED' };
@@ -3966,7 +4100,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   );
   checkedStorefrontShippingOffer(value, input, issues);
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const payment = checkedStorefrontPayment(value, market, input, issues);
+  const payment = checkedStorefrontPayment(value, market, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: false, shipping });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -4488,7 +4622,7 @@ const commandChange = (
     return abandonStorefrontSubmission(state, command);
   }
   if (Predicate.isTagged(command, 'StartStorefrontPayment')) {
-    return Effect.succeed(startStorefrontPayment(state, command, input));
+    return Effect.succeed(startStorefrontPayment(state, command));
   }
   if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
     return recordOrderErpImport(state, command, input);
@@ -4946,11 +5080,28 @@ const recordCapabilities = (
   canResetDemo: !storefront && canWrite && grants.cleanup && legalEntityId === AKROS_LEGAL_ENTITY_ID,
 });
 
+/** Adds the optional order views of a storefront records read to its answer. */
+const withStorefrontOrderViews = (
+  response: RecordsResponse,
+  status: StorefrontOrderStatus | null | undefined,
+  paymentOrder: StorefrontPaymentOrder | null | undefined,
+): RecordsResponse => {
+  let next = response;
+  if (status !== undefined) {
+    next = { ...next, orderStatus: Option.fromNullishOr(status) };
+  }
+  if (paymentOrder !== undefined) {
+    next = { ...next, paymentOrder: Option.fromNullishOr(paymentOrder) };
+  }
+  return next;
+};
+
 const storefrontCatalogView = (request: RecordsRequest) =>
   request.view?.storefront === true &&
   (request.view.storefrontCatalog !== undefined ||
     request.view.storefrontOrderStatus !== undefined ||
     request.view.storefrontCustomerOrders !== undefined ||
+    request.view.storefrontPaymentOrder !== undefined ||
     request.view.storefrontCheckout === true);
 
 /**
@@ -5733,6 +5884,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         view.storefrontCustomerOrders === undefined
           ? undefined
           : yield* storefrontCustomerOrders(transaction, store, view.storefrontCustomerOrders);
+      const paymentOrder =
+        view.storefrontPaymentOrder === undefined
+          ? undefined
+          : yield* storefrontPaymentOrder(transaction, store, view.storefrontPaymentOrder);
       const pageProducts = page?.products ?? [];
       const storefrontResponse = {
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
@@ -5765,7 +5920,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               checkout: {
                 carrierTrackingAvailable: false,
                 paymentAvailable: true,
-                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled, shippingOffer),
+                paymentMethods: checkoutPaymentMethods(shippingOffer),
                 shippingMethods: checkoutShippingMethods(market.scope.pricing, shippingOffer),
               },
             }
@@ -5773,8 +5928,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const withPage =
         page === undefined ? withCheckout : { ...withCheckout, ...storefrontPageFields(page, featuredIds) };
       const withCategories = tree === undefined ? withPage : { ...withPage, categories: [...tree] };
-      const response: RecordsResponse =
-        status === undefined ? withCategories : { ...withCategories, orderStatus: Option.fromNullishOr(status) };
+      const response = withStorefrontOrderViews(withCategories, status, paymentOrder);
       return { ...response, ...market.field };
     });
     const readOrderPage = Effect.fn('Merchandise.readOrderPage')(function* readOrderPage(
