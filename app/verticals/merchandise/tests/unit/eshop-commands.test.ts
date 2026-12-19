@@ -18,6 +18,7 @@ import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-store
 import {
   OrderErpImportedSchema,
   OrderErpRejectedSchema,
+  OrderShippingSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { TEST_RATES, TEST_TAX, testTaxBook } from '../support/tax-fixtures.ts';
 
@@ -45,6 +46,16 @@ const apply = (state: MerchandiseState, command: CommandInput, resourceId: strin
 /** A deployment without the demo card gateway (STABLE): no card payment at all. */
 const applyWithoutGateway = (state: MerchandiseState, command: CommandInput, resourceId: string) =>
   evolveMerchandiseState(state, decodeCommand(command), { actor, now: t0, resourceId, tax: TEST_TAX });
+/** The AKROS e-shop: its brand decides which carriers and pickup it offers. */
+const applyAkros = (state: MerchandiseState, command: CommandInput, resourceId: string) =>
+  evolveMerchandiseState(state, decodeCommand(command), {
+    actor,
+    demoCardGateway: true,
+    now: t0,
+    resourceId,
+    storefrontBrand: 'AKROS',
+    tax: TEST_TAX,
+  });
 
 /** A non-payer sells without VAT: Tax's regime, not a 0 % product rate. */
 const NON_PAYER_TAX = {
@@ -102,7 +113,7 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
   deliveryAddress: { city: 'Brno', postalCode: '602 00', street: 'Ukázková 12' },
   lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
   partyId: 'test-customer-party',
-  shippingMethod: 'ZASILKOVNA',
+  shippingMethod: 'PPL',
   ...overrides,
 });
 
@@ -127,7 +138,7 @@ it.effect('PlaceStorefrontOrder saves once and replays the same order for the sa
     const first = yield* apply(state, guestOrder(), 'inv-1');
     expect(first.storefrontOrder?.outcome).toBe('PLACED');
     expect(first.storefrontOrder?.orderNumber).toBe('OBJ-2026-0001');
-    expect(first.storefrontOrder?.totalMinor).toBe(65_701);
+    expect(first.storefrontOrder?.totalMinor).toBe(70_701);
     const order = EffectArray.getUnsafe(first.state.orders, 0);
     expect(order?.demo).toBeUndefined();
     expect(order?.status).toBe('NEW');
@@ -338,7 +349,7 @@ it.effect('PlaceStorefrontOrder rounds fractional draft line totals consistently
     ] as const) {
       const lines = [{ expectedUnitPriceMinor: 101, productId: 'p2', quantity }];
       const command = guestOrder({ lines });
-      for (const expectedShippingPriceMinor of [7900, 0]) {
+      for (const expectedShippingPriceMinor of [12_900, 0]) {
         const draft = yield* apply(
           stocked.state,
           guestOrder({ dryRun: true, expectedShippingPriceMinor, lines }),
@@ -348,8 +359,8 @@ it.effect('PlaceStorefrontOrder rounds fractional draft line totals consistently
         const result = Schema.decodeUnknownSync(StorefrontOrderResultSchema)(draft.storefrontOrder);
         expect(result.outcome).toBe(expectedShippingPriceMinor === 0 ? 'REJECTED' : 'VALID');
         expect(result.lines[0]?.lineTotalMinor).toBe(lineTotalMinor);
-        expect(result.shippingPriceMinor).toBe(7900);
-        expect(result.totalMinor).toBe(lineTotalMinor + 7900);
+        expect(result.shippingPriceMinor).toBe(12_900);
+        expect(result.totalMinor).toBe(lineTotalMinor + 12_900);
         expect(draft.state).toBe(stocked.state);
       }
       const placed = yield* apply(stocked.state, command, 'inv-placed', NON_PAYER_TAX);
@@ -357,8 +368,8 @@ it.effect('PlaceStorefrontOrder rounds fractional draft line totals consistently
       for (const change of [placed, replayed]) {
         const result = Schema.decodeUnknownSync(StorefrontOrderResultSchema)(change.storefrontOrder);
         expect(result.lines[0]?.lineTotalMinor).toBe(lineTotalMinor);
-        expect(result.shippingPriceMinor).toBe(7900);
-        expect(result.totalMinor).toBe(lineTotalMinor + 7900);
+        expect(result.shippingPriceMinor).toBe(12_900);
+        expect(result.totalMinor).toBe(lineTotalMinor + 12_900);
       }
     }
   }),
@@ -502,19 +513,19 @@ it.effect('refuses an order priced the old way: a gross unit price, or a total s
     const cheapLines = [{ expectedUnitPriceMinor: 114, productId: 'pa', quantity: 1003 }];
     const oldTotal = yield* apply(
       cheap.state,
-      guestOrder({ expectedTotalMinor: 138_414 + 7900, lines: cheapLines }),
+      guestOrder({ expectedTotalMinor: 138_414 + 12_900, lines: cheapLines }),
       'old-total',
     );
     expect(oldTotal.storefrontOrder?.outcome).toBe('REJECTED');
     expect(oldTotal.storefrontOrder?.issues[0]).toMatchObject({
       code: 'TOTAL_CHANGED',
-      currentUnitPriceMinor: 146_254,
-      expectedUnitPriceMinor: 146_314,
+      currentUnitPriceMinor: 151_254,
+      expectedUnitPriceMinor: 151_314,
     });
     expect(oldTotal.state).toBe(cheap.state);
     const placed = yield* apply(
       cheap.state,
-      guestOrder({ expectedTotalMinor: 146_254, lines: cheapLines }),
+      guestOrder({ expectedTotalMinor: 151_254, lines: cheapLines }),
       'net-first-total',
     );
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
@@ -1436,7 +1447,7 @@ it.effect('local acceptance: every storefront payment choice persists its state,
       const order = EffectArray.getUnsafe(placed.state.orders, 0);
       expect(order.payment).toMatchObject({ method, priceMinor: 0, status });
       expect(order.lines[0]?.unit).toBe('ks');
-      expect(order.totalMinor).toBe(65_701);
+      expect(order.totalMinor).toBe(70_701);
       expect(placed.storefrontOrder?.totalMinor).toBe(order.totalMinor);
     }
   }),
@@ -1628,7 +1639,7 @@ it.effect('the ERP state moves an imported order forward, skipping steps, and ne
       shipped.state,
       order.id,
       stateReport('2026-10-19T12:00:00Z', {
-        documents: [{ issuedAt: '2026-10-19T11:30:00Z', kind: 'INVOICE', number: 'FV-12/2025', totalMinor: 65_701 }],
+        documents: [{ issuedAt: '2026-10-19T11:30:00Z', kind: 'INVOICE', number: 'FV-12/2025', totalMinor: 70_701 }],
         status: 'DELIVERED',
       }),
     );
@@ -1722,7 +1733,7 @@ it.effect('an ERP cancel returns the order stock', () =>
     const paidAfterCancel = yield* reportState(
       cancelled.state,
       order.id,
-      stateReport('2026-10-19T12:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+      stateReport('2026-10-19T12:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 70_701 } }),
     ).pipe(Effect.flip);
     expectErpRefusal(
       paidAfterCancel,
@@ -1769,7 +1780,7 @@ it.effect('the ERP paid amount pays a bank-transfer order only in full and never
           currencyCode: 'CZK',
           documentNumber: 'ZF-3/2025',
           paidAt: '2026-10-19T11:45:00Z',
-          paidMinor: 65_701,
+          paidMinor: 70_701,
         },
       }),
     );
@@ -1795,7 +1806,7 @@ it.effect('the ERP paid amount pays a bank-transfer order only in full and never
     const otherCurrency = yield* reportState(
       state,
       order.id,
-      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'EUR', paidMinor: 65_701 } }),
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'EUR', paidMinor: 70_701 } }),
     ).pipe(Effect.flip);
     expectErpRefusal(
       otherCurrency,
@@ -1860,13 +1871,111 @@ it.effect('cash at the store goes only with personal pickup and cash on delivery
   }),
 );
 
+it.effect('an e-shop refuses a shipping or payment it does not offer', () =>
+  Effect.gen(function* unofferedMethods() {
+    const state = yield* seeded;
+    for (const shippingMethod of ['ZASILKOVNA', 'CESKA_POSTA'] as const) {
+      const refused = yield* applyAkros(
+        state,
+        guestOrder({ clientRequestId: `unoffered-${shippingMethod}`, shippingMethod }),
+        `unoffered-${shippingMethod}`,
+      );
+      expect(refused.storefrontOrder).toMatchObject({
+        issues: [{ code: 'SHIPPING_UNAVAILABLE' }],
+        outcome: 'REJECTED',
+      });
+      expect(refused.state.orders).toHaveLength(0);
+    }
+    const placed = yield* applyAkros(
+      state,
+      guestOrder({ clientRequestId: 'akros-dpd-0001', shippingMethod: 'DPD' }),
+      'akros-dpd',
+    );
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    // Without the demo card gateway (STABLE) a card payment is not offered at all.
+    const cardRefused = yield* applyWithoutGateway(
+      state,
+      guestOrder({ clientRequestId: 'no-gateway-0001', paymentMethod: 'ONLINE_GATEWAY' }),
+      'no-gateway',
+    );
+    expect(cardRefused.storefrontOrder).toMatchObject({
+      issues: [{ code: 'PAYMENT_UNAVAILABLE' }],
+      outcome: 'REJECTED',
+    });
+    expect(cardRefused.state.orders).toHaveLength(0);
+  }),
+);
+
+it.effect('a staff edit cannot save a shipping that does not go with the order payment', () =>
+  Effect.gen(function* staffEditPairing() {
+    const state = yield* seeded;
+    const cash = yield* applyAkros(
+      state,
+      guestOrder({ clientRequestId: 'edit-cash-0001', paymentMethod: 'CASH_AT_STORE', shippingMethod: 'OSOBNI_ODBER' }),
+      'edit-cash',
+    );
+    const cashOrder = EffectArray.getUnsafe(cash.state.orders, 0);
+    const toCarrier = yield* applyAkros(
+      cash.state,
+      { _tag: 'EditOrder', id: cashOrder.id, shipping: { method: 'PPL', priceMinor: 12_900 } },
+      'edit-cash-ppl',
+    ).pipe(Effect.flip);
+    expect(isConflict(toCarrier)).toBe(true);
+    const cod = yield* applyAkros(
+      state,
+      guestOrder({ clientRequestId: 'edit-cod-0001', paymentMethod: 'CASH_ON_DELIVERY', shippingMethod: 'PPL' }),
+      'edit-cod',
+    );
+    const codOrder = EffectArray.getUnsafe(cod.state.orders, 0);
+    const toPickup = yield* applyAkros(
+      cod.state,
+      { _tag: 'EditOrder', id: codOrder.id, shipping: { method: 'OSOBNI_ODBER', priceMinor: 0 } },
+      'edit-cod-pickup',
+    ).pipe(Effect.flip);
+    expect(isConflict(toPickup)).toBe(true);
+    const transfer = yield* applyAkros(
+      state,
+      guestOrder({ clientRequestId: 'edit-bank-0001', paymentMethod: 'BANK_TRANSFER_ADVANCE', shippingMethod: 'PPL' }),
+      'edit-bank',
+    );
+    const transferOrder = EffectArray.getUnsafe(transfer.state.orders, 0);
+    const edited = yield* applyAkros(
+      transfer.state,
+      { _tag: 'EditOrder', id: transferOrder.id, shipping: { method: 'DPD', priceMinor: 13_900 } },
+      'edit-bank-dpd',
+    );
+    expect(EffectArray.getUnsafe(edited.state.orders, 0).shipping).toMatchObject({ method: 'DPD' });
+  }),
+);
+
+it.effect('an order that carries an old carrier (Česká pošta) still loads and exports its shipping', () =>
+  Effect.gen(function* oldCarrier() {
+    const state = yield* seeded;
+    const placed = yield* applyAkros(
+      state,
+      guestOrder({ clientRequestId: 'old-carrier-0001', shippingMethod: 'PPL' }),
+      'old-carrier',
+    );
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const old = {
+      ...order,
+      shipping: { label: 'Česká pošta – doručení na adresu', method: 'CESKA_POSTA', priceMinor: 11_900, vatRate: 21 },
+    } as const;
+    const row = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, old);
+    const stored = yield* decodeOrderDocument(row.document);
+    expect(stored.shipping).toMatchObject({ method: 'CESKA_POSTA', priceMinor: 11_900 });
+    // The demo order export reads the order's shipping with this schema.
+    expect(Schema.decodeUnknownSync(OrderShippingSchema)(stored.shipping)).toMatchObject({ method: 'CESKA_POSTA' });
+  }),
+);
+
 it.effect('the ERP never records a card payment: the gateway owns it', () =>
   Effect.gen(function* erpCardPayment() {
     const { order, state } = yield* importedOrder('ONLINE_GATEWAY');
     const refused = yield* reportState(
       state,
       order.id,
-      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 70_701 } }),
     ).pipe(Effect.flip);
     expectErpRefusal(
       refused,

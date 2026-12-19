@@ -1285,6 +1285,7 @@ export const cs = {
       quantityRejected: (label: string) =>
         `${label}: množství neodpovídá minimálnímu odběru nebo balení.`,
       shippingPriceChanged: (price: string) => `Cena dopravy se změnila na ${price}.`,
+      shippingUnavailable: "Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný.",
       stockShort: (label: string) => `${label}: požadované množství není skladem.`,
       variantRequired: (label: string) => `${label}: vyberte konkrétní variantu.`,
     },

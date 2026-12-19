@@ -7,10 +7,11 @@ import type {
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   OrderErpImportedSchema,
-  ShippingMethodSchema,
+  paymentFitsShipping,
   shippingMethods,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Schema } from 'effect';
+import { offeredShippingMethodsOf } from '../../../../../shared/domain/storefront-shipping.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 
 /** A translation of one key with its values, as the vertical's i18n runtime answers it. */
@@ -110,9 +111,20 @@ export const historyActorLabel = (
   return known === undefined ? t(eshopKey('actor.unknown')) : principalLabel(known, t);
 };
 
-export const shippingOptions = Object.keys(shippingMethods).flatMap((method) => {
-  if (!Schema.is(ShippingMethodSchema)(method)) {
-    return [];
-  }
-  return [{ label: shippingMethods[method].label, method, priceMinor: shippingMethods[method].grossPriceMinor }];
-});
+/**
+ * The shipping a staff order edit offers: the e-shop's offered methods that go with the order's payment, plus the
+ * order's own method, so an order that carries an old carrier (Česká pošta) still shows it.
+ */
+export const shippingOptionsFor = (order: Pick<Order, 'payment' | 'shipping'>, brand: string | undefined) => {
+  const payment = order.payment?.method;
+  const offered = offeredShippingMethodsOf(brand).filter(
+    (method) => payment === undefined || paymentFitsShipping(payment, method),
+  );
+  const current = order.shipping?.method;
+  const methods = current === undefined || offered.includes(current) ? offered : [...offered, current];
+  return methods.map((method) => ({
+    label: shippingMethods[method].label,
+    method,
+    priceMinor: shippingMethods[method].grossPriceMinor,
+  }));
+};

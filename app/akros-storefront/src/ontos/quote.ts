@@ -1,7 +1,9 @@
 import {
   OrderCutRequestSchema,
   OrderCutSnapshotSchema,
+  ShippingMethodSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
+import type { ShippingMethod } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { cartLineKey } from "@/features/cart/cart-state";
 import { getConfig } from "./config";
 import { Option, Schema } from "effect";
@@ -169,8 +171,8 @@ export interface CartQuote {
   totals: QuoteTotals | null;
 }
 
-const shippingMethod = Schema.Literals(["PPL", "DPD", "TOPTRANS", "OSOBNI_ODBER"]);
-const decodeShippingMethod = Schema.decodeUnknownOption(shippingMethod);
+// Any shipping code the owner knows: a method this shop does not offer is refused by the owner's dry run, as at checkout.
+const decodeShippingMethod = Schema.decodeUnknownOption(ShippingMethodSchema);
 /** The edge's answer to a dry run: the storefront order result. */
 const dryRunVerdict = Schema.Struct({
   issues: Schema.optional(Schema.Array(Schema.Unknown)),
@@ -270,7 +272,7 @@ const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
 const ownerDryRun = async (
   cart: CartState,
   snapshot: ProductPage,
-  method: typeof shippingMethod.Type | undefined,
+  method: ShippingMethod | undefined,
   paymentMethod: QuotePaymentMethod | undefined,
   marketId: string | undefined,
   options: OperationOptions,
