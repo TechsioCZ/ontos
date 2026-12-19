@@ -1,3 +1,4 @@
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -21,11 +22,19 @@ const group = (code: string) => ({
 });
 
 describe('Symmy customer groups batch request', () => {
-  it('accepts one to sixteen groups, each with a distinct stable code', () => {
+  it('accepts one group up to a full plan, each with a distinct stable code', () => {
     expect(accepts({ customerGroups: [group('symmy-wholesale')] })).toBe(true);
-    expect(accepts({ customerGroups: Array.from({ length: 16 }, (_, index) => group(`g-${index}`)) })).toBe(true);
+    expect(
+      accepts({
+        customerGroups: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, (_, index) => group(`g-${index}`)),
+      }),
+    ).toBe(true);
     expect(accepts({ customerGroups: [] })).toBe(false);
-    expect(accepts({ customerGroups: Array.from({ length: 17 }, (_, index) => group(`g-${index}`)) })).toBe(false);
+    expect(
+      accepts({
+        customerGroups: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_, index) => group(`g-${index}`)),
+      }),
+    ).toBe(false);
     expect(accepts({ customerGroups: [group('same'), group('same')] })).toBe(false);
   });
 

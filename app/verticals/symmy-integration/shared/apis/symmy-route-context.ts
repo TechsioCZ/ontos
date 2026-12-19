@@ -19,6 +19,7 @@ export const SymmyRouteContextRequestSchema = Schema.Struct({
     'adminRegions',
     'customerGroupsBatch',
     'inventoryStockBatch',
+    'priceListCustomersBatch',
     'priceLists',
     'customerGroupCustomersBatch',
     'customersBatch',

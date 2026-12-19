@@ -12,6 +12,15 @@ export const internalPricingRouteSource = {
   routeRevision: 'INTERNAL_C14_PRICING_ROUTE_V1',
 } as const;
 
+/** The stock card code of the one priced Product, and the source the products route binds it under. */
+export const internalPricingCardSku = 'INTERNAL_C14_CARD';
+export const internalPricingProductSource = {
+  issuerId: 'INTERNAL_C14_PRICING_ISSUER',
+  mappingVersion: 'INTERNAL_C14_PRICING_PRODUCT_MAPPING_V1',
+  namespace: 'INTERNAL_C14_PRODUCTS',
+  routeRevision: 'INTERNAL_C14_PRICING_PRODUCT_ROUTE_V1',
+} as const;
+
 export const internalPricingNativeSourceSystem = {
   ownerModuleId: 'external.internal-c14',
   sourceSystemRef: 'INTERNAL_C14_PRICE_SOURCE_SYSTEM',

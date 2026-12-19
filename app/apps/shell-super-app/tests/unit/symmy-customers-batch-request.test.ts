@@ -1,3 +1,4 @@
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -19,17 +20,17 @@ const withContacts = (contacts: Body) => withCustomer({ ...person, contacts });
 const withAddresses = (addresses: Body) => withCustomer({ ...organization, addresses });
 
 describe('Symmy customers batch request: customers', () => {
-  it('accepts a person and an organization, one to sixteen customers', () => {
+  it('accepts a person and an organization, one customer up to a full plan', () => {
     expect(accepts(withCustomer(person))).toBe(true);
     expect(accepts(withCustomer(organization))).toBe(true);
     expect(accepts({ customers: [person, organization] })).toBe(true);
-    expect(accepts({ customers: Array.from({ length: 16 }, () => person) })).toBe(true);
+    expect(accepts({ customers: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => person) })).toBe(true);
   });
 
   it('rejects a missing, empty, oversized or wrongly typed list', () => {
     expect(accepts({})).toBe(false);
     expect(accepts({ customers: [] })).toBe(false);
-    expect(accepts({ customers: Array.from({ length: 17 }, () => person) })).toBe(false);
+    expect(accepts({ customers: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => person) })).toBe(false);
     expect(accepts({ customers: person })).toBe(false);
   });
 
@@ -82,25 +83,25 @@ describe('Symmy customers batch request: what one plan holds', () => {
   });
 
   it('counts each address as a plan item of its own, next to the customers', () => {
-    // 16 plan items: five customers with two addresses (15 items) and one more customer.
-    expect(accepts({ customers: [...Array.from({ length: 5 }, () => withAddressCount(2)), person] })).toBe(true);
-    expect(accepts({ customers: [...Array.from({ length: 5 }, () => withAddressCount(2)), withAddressCount(1)] })).toBe(
-      false,
-    );
-    expect(accepts({ customers: Array.from({ length: 16 }, () => withAddressCount(1)) })).toBe(false);
-    expect(accepts({ customers: [withAddressCount(10), withAddressCount(4)] })).toBe(true);
-    expect(accepts({ customers: [withAddressCount(10), withAddressCount(5)] })).toBe(false);
+    // A customer with ten addresses is eleven items; the last customer fills the plan exactly or passes it by one.
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withAddressCount(10));
+    const remaining = SYMMY_BATCH_MAX_PLAN_ITEMS % 11;
+    expect(accepts({ customers: [...full, withAddressCount(remaining - 1)] })).toBe(true);
+    expect(accepts({ customers: [...full, withAddressCount(remaining)] })).toBe(false);
+    const halfAndOne = Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 2) + 1;
+    expect(accepts({ customers: Array.from({ length: halfAndOne }, () => withAddressCount(1)) })).toBe(false);
   });
 
   it('counts each contact as a plan item of its own as well', () => {
+    // One customer stays within a plan even with the most contacts and addresses it may state.
     expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(5) })),
+      accepts(
+        withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(10) }),
+      ),
     ).toBe(true);
-    expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(6) })),
-    ).toBe(false);
     expect(accepts(withCustomer({ ...organization, contacts: emailContacts(10) }))).toBe(true);
-    expect(accepts({ customers: [withCustomerContacts(10), withCustomerContacts(6)] })).toBe(false);
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withCustomerContacts(10));
+    expect(accepts({ customers: [...full, withCustomerContacts(SYMMY_BATCH_MAX_PLAN_ITEMS % 11)] })).toBe(false);
   });
 });
 

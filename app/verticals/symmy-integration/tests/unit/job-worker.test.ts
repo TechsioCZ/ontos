@@ -25,6 +25,7 @@ import {
   projectSymmyExecutionJob,
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import {
+  SYMMY_JOB_DELIVERY_BUDGET_MS,
   collectSymmyWorkerDefectFrames,
   makeSymmyJobWorker,
   SymmyJobWorkerError,
@@ -32,6 +33,7 @@ import {
   SymmyWorkerIdentity,
   SymmyJobExecutionPersistence,
 } from '../../src/services/symmy-job-worker.service.ts';
+import { executeSymmyJobWorker } from '../../src/workers/execute-symmy-job.worker.ts';
 import type {
   SymmyEffectAdapter,
   SymmyEffectAdapterInput,
@@ -1131,6 +1133,27 @@ describe('Symmy durable execution and original-effect recovery', () => {
       expect(Option.isNone(fixture.job().effects[1]?.outcome ?? Option.none())).toBe(true);
     }),
   );
+  it.effect('stops starting effects when the delivery budget is spent and finishes in the next delivery', () =>
+    Effect.gen(function* budgetedDelivery() {
+      const fixture = harness();
+      fixture.replaceJob({
+        ...initialJob,
+        effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+      });
+      fixture.execute((effect) =>
+        TestClock.adjust(SYMMY_JOB_DELIVERY_BUDGET_MS).pipe(Effect.andThen(defaultExecute(effect))),
+      );
+      const worker = yield* fixture.makeWorker();
+      const deferred = yield* Effect.flip(worker.execute({ jobId }, context));
+      expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
+      expect(deferred).toMatchObject({ wakeAtMs: SYMMY_JOB_DELIVERY_BUDGET_MS + 5000 });
+      expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'planned']);
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId, effectId]);
+      expect(SYMMY_JOB_DELIVERY_BUDGET_MS).toBeLessThan(executeSymmyJobWorker.descriptor.leaseDurationMs);
+    }),
+  );
+
   it.effect('continues an independent branch after an uncertain owner response', () =>
     Effect.gen(function* independentBranches() {
       const fixture = harness();

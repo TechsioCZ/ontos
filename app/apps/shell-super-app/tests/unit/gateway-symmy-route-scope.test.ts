@@ -310,6 +310,7 @@ it.effect(
       // A write admits, a business read admits or polls, and only the job read polls; an unknown route never reaches SQL.
       expect(Object.fromEntries(routes.map((route, index) => [route, current.purposes[index]]))).toEqual({
         adminCustomers: 'read',
+        adminOrders: 'read',
         adminProducts: 'read',
         adminRegions: 'read',
         assortmentRulesFixtureBatch: 'admit',
@@ -317,7 +318,9 @@ it.effect(
         customerGroupsBatch: 'admit',
         customersBatch: 'admit',
         inventoryStockBatch: 'admit',
+        invoicesBatch: 'admit',
         job: 'poll',
+        priceListCustomersBatch: 'admit',
         priceListPricesBatch: 'admit',
         priceLists: 'read',
         priceListsBatchUpsert: 'admit',

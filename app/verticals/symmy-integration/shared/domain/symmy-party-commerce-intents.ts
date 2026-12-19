@@ -81,6 +81,17 @@ const organizationIcoFromProfilePayload = Schema.Struct({
   originalInput: organizationIcoSet.fields.originalInput,
 });
 
+/** The names the ERP states now. The Party and its current revision are read when the effect runs. */
+const alignPartyNamesPayload = Schema.Struct({
+  businessName: UpdatePartyPayloadSchema.fields.businessName,
+  firstName: UpdatePartyPayloadSchema.fields.firstName,
+  lastName: UpdatePartyPayloadSchema.fields.lastName,
+  provenanceMethod: UpdatePartyPayloadSchema.fields.provenanceMethod,
+  provenanceSource: UpdatePartyPayloadSchema.fields.provenanceSource,
+  subjectEvidence: UpdatePartyPayloadSchema.fields.subjectEvidence,
+  validFrom: UpdatePartyPayloadSchema.fields.validFrom,
+});
+
 const savedAddressFromReceiptsPayload = Schema.Struct({
   label: AddSavedAddressPayloadSchema.fields.label,
   purposes: AddSavedAddressPayloadSchema.fields.purposes,
@@ -131,6 +142,12 @@ export const SymmyPartyCommerceIntentSchema = Schema.Union([
   Schema.TaggedStruct('AddPartyContactPointFromParty', {
     fromPartyEffect: partyDependency,
     payload: Schema.toEncoded(contactFromPartyPayload),
+  }),
+  Schema.TaggedStruct('AlignPartyNamesFromParty', {
+    fromPartyEffect: partyDependency,
+    payload: Schema.toEncoded(alignPartyNamesPayload),
+    // The observation of the customer item itself, which is what Privacy checks before the update is resolved.
+    sourceReference: OrganizationBusinessSourceReferenceSchema,
   }),
   Schema.TaggedStruct('CreateCounterpartyProfileFromCounterparty', {
     fromCounterpartyEffect: partyDependency,
@@ -212,7 +229,12 @@ export const SymmyPartyCommerceOwnerReceiptSchema = Schema.Union([
   }),
 
   Schema.TaggedStruct('PartyCreated', { actionInvocationId: invocationId, partyRef: PartyRefSchema }),
-  Schema.TaggedStruct('PartyMatched', { actionInvocationId: invocationId, partyRef: PartyRefSchema }),
+  Schema.TaggedStruct('PartyMatched', {
+    actionInvocationId: invocationId,
+    partyRef: PartyRefSchema,
+    // Only the customer import keeps a matched Party whose facts differ: its name update effect acts on it.
+    suppliedFactsDiffer: Schema.optionalKey(Schema.Boolean),
+  }),
   Schema.TaggedStruct('RetailProfileEnsured', {
     actionInvocationId: invocationId,
     partyRef: PartyRefSchema,
@@ -255,6 +277,7 @@ export const materializeSymmyPartyCommerceIntent = (
         value.payload.source === undefined
           ? value
           : { ...value, payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } } },
+      AlignPartyNamesFromParty: (value) => value,
       AssignCounterpartyPriceGroup: (value) =>
         value.payload.source === undefined
           ? value
@@ -394,6 +417,15 @@ export const resolveSymmyCounterpartySavedAddress = (
         },
       })
     : Option.none();
+
+export const resolveSymmyAlignedPartyNames = (
+  intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AlignPartyNamesFromParty' }>,
+  partyRef: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'PartyUpdate' }>['payload']['partyRef'],
+  expectedRevision: number,
+): Extract<SymmyPartyCommerceIntent, { readonly _tag: 'PartyUpdate' }> => ({
+  _tag: 'PartyUpdate',
+  payload: { ...intent.payload, expectedRevision, partyRef },
+});
 
 type CommerceOnlyAddressIntent = Extract<
   SymmyPartyCommerceIntent,

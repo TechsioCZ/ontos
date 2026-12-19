@@ -75,6 +75,10 @@ const variantFromProductEffectPayload = Schema.Struct({
 const { expectedCatalogRevision: _resolvedAtExecution, ...priceGroupAtHeadFields } =
   CreatePriceGroupPayloadSchema.fields;
 
+/** A definition revision whose start is not known when the request is admitted: the adapter dates it at execution. */
+const { effectiveFrom: _datedAtExecution, ...priceGroupRevisionAtExecutionFields } =
+  CreatePriceGroupDefinitionRevisionPayloadSchema.fields;
+
 const definePriceFromGroupEffectPayload = Schema.Struct({
   ...DefinePricePayloadSchema.fields,
   identityKey: Schema.Struct({
@@ -212,6 +216,8 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
     /** The Product create effect, which supplies the Product and, without `variantParent`, its initial Variant. */
     parent: productEffectReference,
     request: productDependentRequest,
+    /** A further Variant Catalog already holds, which a text, a GTIN, a price or a stock item of this job is about. */
+    variantRef: Schema.optionalKey(VariantRefSchema),
     /** The create effect of a further Variant, which supplies the Variant a text or a price is about. */
     variantParent: Schema.optionalKey(productEffectReference),
   }),
@@ -236,5 +242,30 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
   Schema.TaggedStruct('CatalogReadinessUntyped', { payload: DecideProductTypeUnnecessaryPayloadSchema }),
   Schema.TaggedStruct('CatalogAddProductCategoryAssignment', { payload: AddProductCategoryAssignmentPayloadSchema }),
   Schema.TaggedStruct('CatalogConfirmGtin', { payload: ConfirmGtinPayloadSchema, productRef: ProductRefSchema }),
+  Schema.TaggedStruct('PriceGroupReviseAtCurrent', { payload: Schema.Struct(priceGroupRevisionAtExecutionFields) }),
+  /**
+   * A price list the source already created that nothing is written to: it already reads as sent, or the request
+   * cannot be an edit of it (another business code, or a retired list). No owner is called.
+   */
+  Schema.TaggedStruct('PriceGroupKeep', {
+    priceGroupRef: SymmyPriceGroupRefSchema,
+    sourceCorrelation: CreatePriceGroupPayloadSchema.fields.sourceCorrelation,
+    verdict: Schema.Literals(['CONFLICT', 'UNCHANGED']),
+  }),
+  /**
+   * A price its list already holds at the amount sent, so nothing is written: Pricing would write a new revision
+   * for the same value on every import. `revisionId` is the Current Revision the amounts were compared on; the price
+   * is kept only while that revision is still current when the effect runs.
+   */
+  Schema.TaggedStruct('PriceKeep', {
+    mapping: DefinePricePayloadSchema.fields.sourceAssertion.fields.mapping,
+    priceGroupRef: SymmyPriceGroupRefSchema,
+    priceRef: RevisePricePayloadSchema.members[0].fields.priceRef,
+    revisionId: RevisePricePayloadSchema.members[0].fields.expectedCurrent.fields.revisionId,
+    sourceRecord: Schema.Struct({
+      sourceRecordRef: DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceRecordRef,
+      sourceSystem: DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceSystem,
+    }),
+  }),
 ]);
 export type SymmyCatalogPricingInventoryIntent = typeof SymmyCatalogPricingInventoryIntentSchema.Type;

@@ -54,6 +54,19 @@ const submitWorkloadKey = 'integration.symmy-admit';
 const membershipOrderWaitMs = 30_000;
 // One minute inside the worker's Core maxDeferralMs, which is checked at settlement time.
 const maximumPriceWaitMs = 86_400_000;
+/**
+ * How long one delivery starts new effects. A full job outlasts any single claim lease and a lapsed claim loses its
+ * authority to call owners, so the delivery stops here and is deferred, which spends no retry budget. The lease
+ * itself stays short, because it is also how long a crashed delivery waits to be reclaimed; the ten seconds left of
+ * it cover the last started effect and the settlement.
+ */
+export const SYMMY_JOB_DELIVERY_BUDGET_MS = 20_000;
+/**
+ * How long a delivery that ran out of its budget rests before the next one continues the job. Core measures the
+ * deferral again when it settles the delivery and counts one that is no longer in the future as a failed attempt,
+ * so the rest has to outlast the settlement.
+ */
+const continuationDelayMs = 5000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
 const sameOperation = (left: SymmyEffectAdapter['operation'], right: SymmyEffectAdapter['operation']) =>
   left.moduleId === right.moduleId &&
@@ -138,15 +151,24 @@ const checkedOutcome = (effect: SymmyPinnedEffect, value: SymmyExecutionOutcome)
     ),
   );
 
-const dependenciesFor = (job: SymmyExecutionJob, effect: SymmyPinnedEffect) => {
-  const ownItem = job.plan.items.find((item) => item.itemId === effect.itemId);
+const itemEffectKey = (itemId: string | undefined, effectKey: string) => `${itemId ?? ''}\u0000${effectKey}`;
+// A full job holds thousands of effects, so dependencies are looked up in maps, never searched. A wave builds them
+// once for all its effects; an adapter input builds them once more for its effect, beside the job it reloads anyway.
+const indexJob = (job: SymmyExecutionJob) => ({
+  itemById: new Map(job.plan.items.map((item) => [item.itemId, item])),
+  itemByKey: new Map(job.plan.items.map((item) => [item.itemKey, item])),
+  savedByItemEffect: new Map(
+    job.effects.map((entry) => [itemEffectKey(entry.effect.itemId, entry.effect.effectKey), entry]),
+  ),
+});
+
+const dependenciesFor = (index: ReturnType<typeof indexJob>, effect: SymmyPinnedEffect) => {
+  const ownItem = index.itemById.get(effect.itemId);
   return (effect.dependsOn ?? []).flatMap((dependency) => {
     const itemKey = Schema.is(Schema.String)(dependency) ? ownItem?.itemKey : dependency.itemKey;
     const effectKey = Schema.is(Schema.String)(dependency) ? dependency : dependency.effectKey;
-    const item = job.plan.items.find((candidate) => candidate.itemKey === itemKey);
-    const saved = job.effects.find(
-      (entry) => entry.effect.itemId === item?.itemId && entry.effect.effectKey === effectKey,
-    );
+    const item = itemKey === undefined ? undefined : index.itemByKey.get(itemKey);
+    const saved = index.savedByItemEffect.get(itemEffectKey(item?.itemId, effectKey));
     return saved === undefined || itemKey === undefined ? [] : [{ ...saved, itemKey }];
   });
 };
@@ -272,7 +294,7 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
     acceptedPlan: job.plan,
     canExecuteNewEffects,
     context,
-    dependencies: dependenciesFor(job, effect),
+    dependencies: dependenciesFor(indexJob(job), effect),
     effect: resolvedEffect ?? effect,
     ...optionalInput,
     readOriginalActionInvocation: (input) =>
@@ -526,11 +548,12 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   context: OutboxWorkerHandlerContext,
   job: SymmyExecutionJob,
   saved: SymmyExecutionJob['effects'][number],
+  index: ReturnType<typeof indexJob>,
 ) {
   if (saved.state === 'settled') {
     return yield* Effect.void;
   }
-  const dependencies = dependenciesFor(job, saved.effect);
+  const dependencies = dependenciesFor(index, saved.effect);
   if (dependencies.some((entry) => entry.state !== 'settled')) {
     return yield* symmyJobWorkerUnavailable();
   }
@@ -658,8 +681,12 @@ const notifyCompletion = Effect.fn('SymmyJobWorker.notifyCompletion')(function* 
   return yield* new OutboxWorkerDeferred({ wakeAtMs: Math.max(delivery.wakeAtMs, now + 1000) });
 });
 
+const isSameSavedEffect = (saved: SymmyPinnedEffect | undefined, planned: SymmyPinnedEffect) =>
+  saved !== undefined && sameEffect(saved, planned);
+
 const validJob = (job: SymmyExecutionJob, context: OutboxWorkerHandlerContext) => {
   const planned = job.plan.items.flatMap((item) => item.effects);
+  const savedById = new Map(job.effects.map((entry) => [entry.effect.ref.effectId, entry.effect]));
   return (
     job.originalPrincipalId === context.actorPrincipalId &&
     planned.length === job.effects.length &&
@@ -671,7 +698,7 @@ const validJob = (job: SymmyExecutionJob, context: OutboxWorkerHandlerContext) =
           String(job.plan.sourceRouteId ?? job.routeId) &&
         effect.ref.routeRevision === (job.plan.sourceRouteRevision ?? job.routeRevision) &&
         effect.ref.mappingVersion === (job.plan.sourceMappingVersion ?? job.mappingVersion) &&
-        job.effects.some((saved) => sameEffect(saved.effect, effect)),
+        isSameSavedEffect(savedById.get(effect.ref.effectId), effect),
     )
   );
 };
@@ -681,18 +708,24 @@ interface ExecutionWave {
   readonly current: SymmyExecutionJob;
   readonly done: boolean;
   readonly firstFailure: Option.Option<SymmyJobWorkerError>;
+  /** The delivery budget ran out with effects still to start. */
+  readonly outOfTime: boolean;
   readonly priceWakeAtMs: number | null;
   /** A membership waits for an earlier order of its lineage. */
   readonly waiting: boolean;
 }
-type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'waiting' | 'priceWakeAtMs'>;
+type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'outOfTime' | 'waiting' | 'priceWakeAtMs'>;
 const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(function* ready(
   context: OutboxWorkerHandlerContext,
   current: SymmyExecutionJob,
   progress: WaveProgress,
   saved: SymmyExecutionJob['effects'][number],
+  { deadlineMs, index }: { readonly deadlineMs: number; readonly index: ReturnType<typeof indexJob> },
 ) {
-  return yield* processEffect(context, current, saved).pipe(
+  if ((yield* Clock.currentTimeMillis) >= deadlineMs) {
+    return { ...progress, outOfTime: true };
+  }
+  return yield* processEffect(context, current, saved, index).pipe(
     Effect.match({
       onFailure: (error): WaveProgress => ({
         ...progress,
@@ -714,15 +747,17 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   context: OutboxWorkerHandlerContext,
   jobId: string,
   state: ExecutionWave,
+  deadlineMs: number,
 ): Effect.fn.Return<ExecutionWave, SymmyJobWorkerError, WorkerRequirements> {
   if (state.done) {
     return state;
   }
+  const index = indexJob(state.current);
   const ready = state.current.effects.filter(
     (saved) =>
       saved.state !== 'settled' &&
       !state.attempted.has(saved.effect.ref.effectId) &&
-      dependenciesFor(state.current, saved.effect).every((dependency) => dependency.state === 'settled'),
+      dependenciesFor(index, saved.effect).every((dependency) => dependency.state === 'settled'),
   );
   if (ready.length === 0) {
     return { ...state, done: true };
@@ -731,10 +766,11 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     ready,
     (): WaveProgress => ({
       firstFailure: state.firstFailure,
+      outOfTime: state.outOfTime,
       priceWakeAtMs: state.priceWakeAtMs,
       waiting: state.waiting,
     }),
-    (soFar, saved) => executeReadyEffect(context, state.current, soFar, saved),
+    (soFar, saved) => executeReadyEffect(context, state.current, soFar, saved, { deadlineMs, index }),
   );
   const persistence = yield* SymmyJobExecutionPersistence;
   const attempted = new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]);
@@ -762,7 +798,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   return {
     attempted,
     current: refreshed.value,
-    done: false,
+    done: progress.outOfTime,
     ...progress,
   };
 });
@@ -774,6 +810,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   if (!validDelivery(context)) {
     return yield* symmyJobWorkerInvalid();
   }
+  const deadlineMs = (yield* Clock.currentTimeMillis) + SYMMY_JOB_DELIVERY_BUDGET_MS;
   const persistence = yield* SymmyJobExecutionPersistence;
   const job = yield* inScope(context, (scope) => persistence.storeFor(scope.routineInvoker).load(payload.jobId));
   if (Option.isNone(job) || !validJob(job.value, context)) {
@@ -786,10 +823,11 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
       current: job.value,
       done: false,
       firstFailure: Option.none<SymmyJobWorkerError>(),
+      outOfTime: false,
       priceWakeAtMs: null,
       waiting: false,
     }),
-    (state) => executeWave(context, payload.jobId, state),
+    (state) => executeWave(context, payload.jobId, state, deadlineMs),
   );
   // A scheduled price must not turn a real sibling failure into budget-free retries.
   if (!final.waiting && Option.isSome(final.firstFailure)) {
@@ -800,13 +838,16 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   // that fails on the last attempt cannot leave the waiting membership without a wake. The claim bounds the wait and
   // then refuses the membership for good, after which a failure counts again.
   if (
-    (final.waiting || final.priceWakeAtMs !== null) &&
+    (final.waiting || final.priceWakeAtMs !== null || final.outOfTime) &&
     final.current.effects.some(({ state }) => state !== 'settled')
   ) {
     const now = yield* Clock.currentTimeMillis;
     const retryWake = final.waiting ? now + membershipOrderWaitMs : Infinity;
     const priceWake = final.priceWakeAtMs === null ? Infinity : Math.max(now + 1000, final.priceWakeAtMs);
-    return yield* new OutboxWorkerDeferred({ wakeAtMs: Math.min(retryWake, priceWake, now + maximumPriceWaitMs) });
+    const continueWake = final.outOfTime ? now + continuationDelayMs : Infinity;
+    return yield* new OutboxWorkerDeferred({
+      wakeAtMs: Math.min(retryWake, priceWake, continueWake, now + maximumPriceWaitMs),
+    });
   }
   if (Option.isSome(final.firstFailure)) {
     return yield* final.firstFailure.value;

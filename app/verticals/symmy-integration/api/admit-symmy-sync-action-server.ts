@@ -85,6 +85,13 @@ export const capturePrivateSymmySyncAdmission: SymmyPrivateReceiptCapture = Effe
   return receipt.value;
 });
 
+/**
+ * How many items of one request are written at a time. A stock row and a price list customer are each their own
+ * owner record and a request names each once, so they are written side by side; one after another a full request
+ * of 500 would outlast any client. Customer group definitions keep their order.
+ */
+const syncItemConcurrency = (routeKey: string) => (routeKey === 'customerGroupsBatch' ? 1 : 8);
+
 const execute = Effect.fn('AdmitSymmySyncActionServer.execute')(function* executeAdmitSymmySync(
   payload: typeof admitSymmySyncAction.descriptor.payloadSchema.Encoded,
   request: HttpServerRequest.HttpServerRequest,
@@ -181,7 +188,7 @@ const execute = Effect.fn('AdmitSymmySyncActionServer.execute')(function* execut
     ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
     return yield* selectSymmySyncOriginalInvocation(original, fresh, query);
   });
-  return yield* executeSymmySyncAdmission(original, compositionRevision).pipe(
+  return yield* executeSymmySyncAdmission(original, compositionRevision, syncItemConcurrency(payload.routeKey)).pipe(
     Effect.provideService(SymmySyncOriginalInvocationFacts, { read: readFreshOriginal }),
     Effect.mapError(unanswered),
   );

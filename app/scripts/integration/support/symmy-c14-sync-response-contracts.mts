@@ -8,8 +8,6 @@ import { Effect, Option, Schema } from 'effect';
 
 import {
   SymmyCommitUnresolvedProblemSchema,
-  SymmyStockDependencyNotReadyProblemSchema,
-  SymmyStockInputProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,
   SymmyUnavailableProblemSchema,
 } from '../../../apps/shell-super-app/api/symmy/contract.ts';
@@ -17,18 +15,12 @@ import {
 const unavailable = Schema.Union([GatewayUnavailableProblemSchema, SymmyUnavailableProblemSchema]);
 export const syncNegativeResponseSchemas = {
   forbidden: GatewayForbiddenProblemSchema,
-  stockDependency: SymmyStockDependencyNotReadyProblemSchema,
-  stockInput: SymmyStockInputProblemSchema,
   unavailable,
   unresolved: SymmyCommitUnresolvedProblemSchema,
 };
 
 const phaseSchema = Schema.Literals([
   'group-revoked-writer',
-  'stock-before-provisioning',
-  'stock-unprovisioned-row',
-  'stock-unenrolled-location',
-  'stock-unenrolled-unit',
   'group-without-lifecycle-policy',
   'group-unconfigured-lifecycle-policy',
   'stock-revoked-writer',
@@ -45,8 +37,6 @@ const tagSchema = Schema.Union([
   GatewayInternalProblemSchema.fields._tag,
   GatewayUnavailableProblemSchema.fields._tag,
   SymmyUnavailableProblemSchema.fields._tag,
-  SymmyStockDependencyNotReadyProblemSchema.fields._tag,
-  SymmyStockInputProblemSchema.fields._tag,
   SymmyStockSourceUnavailableProblemSchema.fields._tag,
   AdmitSymmySyncActionUnavailableProblemSchema.fields._tag,
 ]);

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { DateTime, Effect, Option, Result, Schema } from 'effect';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
@@ -34,6 +35,7 @@ const operations = {
     entrypointKey: 'commerce.customer-context.ensure-retail-customer-profile',
     moduleId: 'commerce.customer-context',
   },
+  update: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry' },
 } as const;
 const templateWithIssuer = (issuerId: string, ...enrolled: readonly (typeof operations)[keyof typeof operations][]) =>
   Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
@@ -124,9 +126,13 @@ describe('Symmy customer plan from the public rows', () => {
   it.effect('plans a person as a Party create then its retail profile, in dependency order', () =>
     Effect.gen(function* plansPerson() {
       const plan = Option.getOrThrow(yield* build(rowsOf(person())));
-      expect(keysOf(plan)).toEqual([{ effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' }]);
+      expect(keysOf(plan)).toEqual([
+        { effects: ['party-create', 'party-names', 'retail-profile'], itemKey: 'customer-0' },
+      ]);
       const [item] = plan.items;
-      const [create, profile] = item?.effects ?? [];
+      const [create, names, profile] = item?.effects ?? [];
+      expect(names?.dependsOn).toEqual(['party-create']);
+      expect(tagOf(names)).toBe('AlignPartyNamesFromParty');
       expect(create?.dependsOn).toBeUndefined();
       expect(profile?.dependsOn).toEqual(['party-create']);
       expect(tagOf(create)).toBe('PartyCreate');
@@ -184,10 +190,13 @@ describe('Symmy customer plan from the public rows', () => {
     Effect.gen(function* plansOrganization() {
       const plan = Option.getOrThrow(yield* build(rowsOf(organization())));
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'counterparty-onboard', 'counterparty-profile'], itemKey: 'customer-0' },
+        {
+          effects: ['party-create', 'party-names', 'counterparty-onboard', 'counterparty-profile'],
+          itemKey: 'customer-0',
+        },
       ]);
       const [item] = plan.items;
-      const [create, onboard, profile] = item?.effects ?? [];
+      const [create, , onboard, profile] = item?.effects ?? [];
       expect(onboard?.dependsOn).toEqual(['party-create']);
       expect(profile?.dependsOn).toEqual(['counterparty-onboard']);
       expect(tagOf(create)).toBe('PartyCreate');
@@ -221,7 +230,7 @@ describe('Symmy customer plan from the public rows', () => {
         ),
       );
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' },
+        { effects: ['party-create', 'party-names', 'retail-profile'], itemKey: 'customer-0' },
         { effects: ['contact-add'], itemKey: 'contact-0-0' },
         { effects: ['contact-add'], itemKey: 'contact-0-1' },
       ]);
@@ -276,7 +285,7 @@ describe('Symmy customer plan from the public rows', () => {
         ),
       );
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' },
+        { effects: ['party-create', 'party-names', 'retail-profile'], itemKey: 'customer-0' },
         { effects: ['address-add'], itemKey: 'address-0-0' },
         { effects: ['address-add'], itemKey: 'address-0-1' },
       ]);
@@ -325,26 +334,20 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
-  it.effect('holds the worst case of one customer inside one plan: 23 owner effects, 16 items at most', () =>
+  it.effect('holds the worst case of one customer inside one plan', () =>
     Effect.gen(function* plansWorstCase() {
       // 3 + 5 contacts + 10 addresses = 18 effects over 16 items.
       const plan = Option.getOrThrow(
         yield* build(rowsOf(organization({ addresses: addressesOf(10), contacts: contactsOf(5) }))),
       );
       expect(plan.items).toHaveLength(16);
-      expect(plan.items.flatMap((item) => item.effects)).toHaveLength(18);
-      expect(plan.items[0]?.effects).toHaveLength(3);
+      expect(plan.items.flatMap((item) => item.effects)).toHaveLength(19);
+      expect(plan.items[0]?.effects).toHaveLength(4);
       const decoded = Schema.decodeUnknownResult(SymmyFixtureExecutionPlanSchema);
       expect(Result.isSuccess(decoded(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(plan)))).toBe(true);
-      // Ten contacts and ten addresses need 21 items: the request is refused before a plan is built.
+      // The most one customer can state, ten contacts and ten addresses, stays inside its effect and item bounds.
       const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
-        true,
-      );
-      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(5) })]))).toBe(
-        true,
-      );
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(6) })]))).toBe(
+      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
         true,
       );
     }),
@@ -368,6 +371,7 @@ describe('Symmy customer plan from the public rows', () => {
       expect(item?.unsupportedBranches).toBeUndefined();
       expect(item?.effects.map(({ effectKey }) => effectKey)).toEqual([
         'party-create',
+        'party-names',
         'counterparty-onboard',
         'counterparty-profile',
         'ico-set',
@@ -375,7 +379,7 @@ describe('Symmy customer plan from the public rows', () => {
       expect(item?.effects[0]?.intent).toMatchObject({
         payload: { candidate: { officialIdentifiers: [{ identifierType: 'CZ_DIC', value: 'CZ27082440' }] } },
       });
-      const ico = item?.effects[3];
+      const ico = item?.effects[4];
       expect(ico?.dependsOn).toEqual(['counterparty-profile']);
       expect(ico?.operation).toMatchObject(operations.ico);
       expect(tagOf(ico)).toBe('OrganizationCustomerProfileIcoFromProfileEffect');
@@ -397,6 +401,20 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
+  it.effect('asks Party again after the name update when a person states an official identifier', () =>
+    Effect.gen(function* plansIdentityCheck() {
+      const officialIdentifiers = [{ identifierType: 'CZ_DIC', value: 'CZ12345678' }];
+      const [item] = Option.getOrThrow(yield* build(rowsOf(person({ officialIdentifiers })))).items;
+      const identity = item?.effects.find(({ effectKey }) => effectKey === 'party-identity');
+      expect(identity?.dependsOn).toEqual(['party-names']);
+      expect(identity?.intent).toMatchObject({
+        payload: {
+          candidate: { subjectEvidence: [{ occurrenceId: `${item?.sourceOccurrenceId}:identity` }] },
+        },
+      });
+    }),
+  );
+
   it.effect('writes one ICO once, however many times and in whatever zero padding it is stated', () =>
     Effect.gen(function* plansOneIco() {
       const [item] = Option.getOrThrow(
@@ -413,7 +431,7 @@ describe('Symmy customer plan from the public rows', () => {
       ).items;
       expect(item?.unsupportedBranches).toBeUndefined();
       expect(item?.effects.filter(({ effectKey }) => effectKey === 'ico-set')).toHaveLength(1);
-      expect(item?.effects[3]?.intent).toMatchObject({ payload: { identifier: { value: '19' }, originalInput: '19' } });
+      expect(item?.effects[4]?.intent).toMatchObject({ payload: { identifier: { value: '19' }, originalInput: '19' } });
     }),
   );
 
@@ -424,7 +442,11 @@ describe('Symmy customer plan from the public rows', () => {
       // A person's ICO is not written: the Retail profile is no company profile.
       const [forPerson] = Option.getOrThrow(yield* build(rowsOf(person({ officialIdentifiers: ico })))).items;
       expect(forPerson?.unsupportedBranches).toEqual(hint);
-      expect(forPerson?.effects.map(({ effectKey }) => effectKey)).toEqual(['party-create', 'retail-profile']);
+      expect(forPerson?.effects.map(({ effectKey }) => effectKey)).toEqual([
+        'party-create',
+        'party-names',
+        'retail-profile',
+      ]);
       // Two different ICOs of one organization name no single company ICO.
       const [conflicting] = Option.getOrThrow(
         yield* build(
@@ -447,6 +469,7 @@ describe('Symmy customer plan from the public rows', () => {
       expect(unenrolled?.unsupportedBranches).toEqual(hint);
       expect(unenrolled?.effects.map(({ effectKey }) => effectKey)).toEqual([
         'party-create',
+        'party-names',
         'counterparty-onboard',
         'counterparty-profile',
       ]);
@@ -522,7 +545,7 @@ describe('Symmy customer plan from the public rows', () => {
 
   it.effect('yields no plan when the route does not enroll an operation the rows need', () =>
     Effect.gen(function* refusesWithoutEnrollment() {
-      const personOnly = templateWith(operations.create, operations.retail);
+      const personOnly = templateWith(operations.create, operations.update, operations.retail);
       expect(Option.isSome(yield* build(rowsOf(person()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(organization()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(person({ addresses: addressesOf(1) })), { template: personOnly }))).toBe(
@@ -545,11 +568,14 @@ describe('Symmy customer plan from the public rows', () => {
 describe('Symmy customer rows', () => {
   const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
 
-  it('refuses a request whose customers, contacts and addresses need more than sixteen plan items', () => {
-    expect(Result.isSuccess(decode([withAddresses(10), withAddresses(4)]))).toBe(true);
-    expect(Result.isFailure(decode([withAddresses(10), withAddresses(5)]))).toBe(true);
-    expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => person())))).toBe(true);
-    expect(Result.isFailure(decode(Array.from({ length: 17 }, () => person())))).toBe(true);
+  it('refuses a request whose customers, contacts and addresses need more plan items than one plan holds', () => {
+    // A customer with ten addresses is eleven items; the last customer fills the plan exactly or passes it by one.
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withAddresses(10));
+    const remaining = SYMMY_BATCH_MAX_PLAN_ITEMS % 11;
+    expect(Result.isSuccess(decode([...full, withAddresses(remaining - 1)]))).toBe(true);
+    expect(Result.isFailure(decode([...full, withAddresses(remaining)]))).toBe(true);
+    expect(Result.isSuccess(decode(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => person())))).toBe(true);
+    expect(Result.isFailure(decode(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => person())))).toBe(true);
   });
 
   it('refuses an empty request', () => {

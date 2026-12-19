@@ -10,6 +10,7 @@ import { executeCurrentSupportedCurrenciesWithAuthorization } from '@app/pricing
 import { SetSupportedCurrenciesV2PayloadSchema } from '@app/pricing-contracts/domain/currency-support';
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 
+import { internalPricingCardSku, internalPricingProductSource } from './symmy-c14-pricing-routes-plan.mts';
 import type { makeInternalC14PricingRouteFixture } from './symmy-c14-pricing-routes-runtime.mts';
 import { SymmyC14ProductFixtureUnavailable } from './symmy-c14-product-runtime.mts';
 
@@ -37,7 +38,7 @@ export const bootstrapInternalC14PricingRouteInputs = Effect.fn('InternalC14Pric
           jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
           lifecycle: 'ACTIVE',
           marketCode: 'INTERNAL_C14_PRICE_ROUTE_MARKET',
-          marketId: randomUUID(),
+          marketId: fixture.marketId,
           purpose: 'Explicit INTERNAL_C14 positive Price route fixture',
           reason: 'Explicit internal source-backed pricing context',
           sellingLegalEntityRef: {
@@ -65,7 +66,7 @@ export const bootstrapInternalC14PricingRouteInputs = Effect.fn('InternalC14Pric
           rule: { rounding: 'HALF_UP', step: '1' },
           unitRef: {
             moduleId: 'commerce.catalog',
-            resourceId: randomUUID(),
+            resourceId: fixture.unitId,
             resourceType: 'commerce.catalog.product-unit',
             tenantId: fixture.tenantId,
           },
@@ -76,7 +77,18 @@ export const bootstrapInternalC14PricingRouteInputs = Effect.fn('InternalC14Pric
     const createKey = 'INTERNAL_C14_PRICE_ROUTE_PRODUCT';
     const productGateway = yield* fixture.shell.issueFixtureSetupGateway({ audience: 'catalog' });
     const created = yield* executeCreateProductWithAuthorization(
-      { name: 'INTERNAL_C14 actual Price route Product', reason: 'Explicit fresh native Price fixture Product' },
+      {
+        name: 'INTERNAL_C14 actual Price route Product',
+        reason: 'Explicit fresh native Price fixture Product',
+        sourceCorrelation: {
+          initialVariantRecordId: `variant:sku:${internalPricingCardSku}`,
+          issuerId: internalPricingProductSource.issuerId,
+          mappingRevision: internalPricingProductSource.mappingVersion,
+          recordId: `product:sku:${internalPricingCardSku}`,
+          recordNamespace: internalPricingProductSource.namespace,
+          routeScope: fixture.productSourceRouteId,
+        },
+      },
       `Bearer ${productGateway.token}`,
       randomUUID(),
       {

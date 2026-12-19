@@ -1,10 +1,10 @@
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
 import { AddContactPointPayloadSchema, CreatePartyPayloadSchema } from '@app/party-registry/api';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
-/** A plan holds at most sixteen items and an item at most thirty-two effects. */
-const SYMMY_CUSTOMER_BATCH_MAX_ITEMS = 16;
+/** An item holds at most thirty-two effects. */
 const SYMMY_CUSTOMER_MAX_EFFECTS = 32;
 
 /**
@@ -16,8 +16,6 @@ export const SYMMY_CUSTOMER_PERSON_STATEMENT =
   'The Symmy customer record explicitly asserts this named concrete person';
 export const SYMMY_CUSTOMER_SOURCE_REVISION_STEM = 'symmy-customer-revision';
 export const SYMMY_ADDRESS_REASON = 'Qualified Symmy source explicitly imports this postal address';
-export const SYMMY_ADDRESS_SOURCE_REVISION = 'symmy-address-revision-1';
-export const SYMMY_ADDRESS_SOURCE_ORDER = 1;
 /** The placeholder the owner replaces with the actual effect id when it pins the plan. */
 export const SYMMY_EFFECT_ASSIGNED_AT_ADMISSION = 'SYMMY_ASSIGNED_AT_ADMISSION';
 export const SYMMY_CONTACT_PROVENANCE = {
@@ -34,6 +32,18 @@ export const SYMMY_CUSTOMER_EVIDENCE_METHOD = 'APPROVED_PURCHASING_RELATIONSHIP'
  */
 export const symmyCustomerOccurrenceSeed = (idempotencyKey: string, itemKey: string): string =>
   `occurrence\u0000${idempotencyKey}\u0000${itemKey}`;
+
+/** The effect of the customer item that creates or matches the Party of the customer. */
+export const SYMMY_CUSTOMER_PARTY_EFFECT_KEY = 'party-create';
+export const SYMMY_CUSTOMER_NAMES_EFFECT_KEY = 'party-names';
+export const SYMMY_CUSTOMER_IDENTITY_EFFECT_KEY = 'party-identity';
+
+/**
+ * The name update and the identity check are further uses of the customer's observation. Party refuses a create and
+ * an update that cite one occurrence, so each cites an occurrence derived from the one of the item.
+ */
+export const symmyCustomerNamesOccurrence = (occurrenceId: string): string => `${occurrenceId}:names`;
+export const symmyCustomerIdentityOccurrence = (occurrenceId: string): string => `${occurrenceId}:identity`;
 
 /** The text whose digest names the source record of a customer id the owners cannot take as it is. */
 export { symmyCustomerRecordSeed } from '@app/shared-contracts/symmy';
@@ -137,7 +147,9 @@ interface SizedCustomer {
 export const symmyCustomerPlanSize = ({ addresses, contacts, kind }: SizedCustomer) => {
   const addressCount = addresses?.length ?? 0;
   return {
-    effects: (kind === 'PERSON' ? 2 : 3) + (contacts?.length ?? 0) + addressCount,
+    // At most: the Party, its name update and identity check, its profile and, for an organization, its
+    // counterparty role and company ICO.
+    effects: (kind === 'PERSON' ? 4 : 5) + (contacts?.length ?? 0) + addressCount,
     items: 1 + (contacts?.length ?? 0) + addressCount,
   };
 };
@@ -148,8 +160,8 @@ export const symmyCustomerBatchLimit = (customers: readonly SizedCustomer[]): st
   if (sizes.some(({ effects }) => effects > SYMMY_CUSTOMER_MAX_EFFECTS)) {
     return `A customer needs at most ${SYMMY_CUSTOMER_MAX_EFFECTS} owner effects`;
   }
-  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_CUSTOMER_BATCH_MAX_ITEMS
-    ? `A request needs at most ${SYMMY_CUSTOMER_BATCH_MAX_ITEMS} plan items: its customers, their contacts and their addresses`
+  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_BATCH_MAX_PLAN_ITEMS
+    ? `A request needs at most ${SYMMY_BATCH_MAX_PLAN_ITEMS} plan items: its customers, their contacts and their addresses`
     : undefined;
 };
 

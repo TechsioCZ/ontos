@@ -371,6 +371,21 @@ const priceReviseEffect = (group?: typeof priceGroupA) => {
     },
   });
 };
+const priceKeepEffect = (revisionId: string = priceRevision.revisionId) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...priceReviseEffect(priceGroupA),
+    intent: {
+      _tag: 'PriceKeep',
+      mapping: definePriceIntent.payload.sourceAssertion.mapping,
+      priceGroupRef: priceGroupA,
+      priceRef,
+      revisionId,
+      sourceRecord: {
+        sourceRecordRef: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceRecordRef,
+        sourceSystem: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceSystem,
+      },
+    },
+  });
 const priceGroupCreateIntent = Schema.decodeUnknownSync(SymmyCatalogPricingInventoryIntentSchema)({
   _tag: 'PriceGroupCreate',
   payload: {
@@ -592,7 +607,10 @@ interface ReviseProblem {
 /** The Pricing owner reads and refusals the batch route adds: the current definition of a price and a REVISE refusal. */
 const pricingOwnerMock = (
   request: Request,
-  options: { readonly definitionGroup: typeof priceGroupA; readonly reviseProblem: ReviseProblem | undefined },
+  options: {
+    readonly definitionGroup: typeof priceGroupA | 'UNAVAILABLE';
+    readonly reviseProblem: ReviseProblem | undefined;
+  },
 ): { readonly event: string; readonly response: Response } | undefined => {
   const { definitionGroup, reviseProblem } = options;
   if (request.url.includes('/reads/price-group-catalog-head')) {
@@ -605,6 +623,17 @@ const pricingOwnerMock = (
         { ...reviseProblem, detail: 'Internal owner refusal', title: 'Refused', type: 'https://ontos.dev/problems/x' },
         { headers: { 'content-type': 'application/problem+json' }, status: reviseProblem.status },
       ),
+    };
+  }
+  if (definitionGroup === 'UNAVAILABLE' && request.url.includes('/reads/price-definition')) {
+    return {
+      event: 'owner-price-definition-read',
+      response: Response.json({
+        outcome: 'PRICE_DEFINITION_UNAVAILABLE',
+        priceRef,
+        reason: 'Internal storage not verifiable',
+        retryable: true,
+      }),
     };
   }
   return request.url.includes('/reads/price-definition')
@@ -768,7 +797,7 @@ const harness = (
   },
   groupReceipt?: typeof PriceGroupResultLookupResponseSchema.Encoded,
   variantBindingReceipt?: { readonly changed?: boolean },
-  definitionGroup = priceGroupA,
+  definitionGroup: typeof priceGroupA | 'UNAVAILABLE' = priceGroupA,
   reviseProblem?: ReviseProblem,
   readinessWire?: ReadinessWire,
   importRejection?: string,
@@ -1773,6 +1802,13 @@ describe('Symmy native public owner adapter transport', () => {
         expect(recovered).toMatchObject({ outcome: { status }, status: 'settled' });
         expect(h.events.filter((event) => event === 'owner-write')).toHaveLength(1);
         expect(h.events.filter((event) => event === 'owner-recovery')).toHaveLength(1);
+        // The dependents of a held Product read the binding's receipt as they would read a create receipt.
+        expect(h.receipts.every(Schema.is(SymmyCatalogPricingInventoryReceiptSchema.members[0]))).toBe(true);
+        expect(h.receipts[0]).toMatchObject({
+          actionInvocationId: invocationId,
+          initialVariantRef: variantRef,
+          productRef,
+        });
       }),
     );
   });
@@ -1922,7 +1958,82 @@ describe('Symmy native public owner adapter transport', () => {
       }),
     );
   });
-  it.effect('rejects a persisted direct Price command without a qualified list binding before owner dispatch', () => {
+  it.effect.each([
+    { definitionGroup: priceGroupA, expected: 'accepted_no_change', reason: 'is still the current one' },
+    {
+      definitionGroup: priceGroupA,
+      expected: 'conflict',
+      reason: 'was replaced since admission',
+      revisionId: '10000000-0000-4000-8000-000000000069',
+    },
+    { definitionGroup: priceGroupB, expected: 'conflict', reason: 'is current in another list' },
+  ])(
+    'answers a kept Price $expected when the revision it was compared on $reason',
+    ({ definitionGroup, expected, revisionId }) => {
+      const h = harness(
+        false,
+        priceKeepEffect(revisionId),
+        productId,
+        priceGroupA,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        definitionGroup,
+      );
+      return h.provide(
+        Effect.gen(function* test() {
+          const adapter = yield* h.adapter;
+          const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' });
+          expect(outcome.status).toBe(expected);
+          // The only owner call is the read of the current definition: nothing is written for a kept price.
+          expect(h.events).toEqual(['owner-price-definition-read']);
+        }),
+      );
+    },
+  );
+  it.effect('fails a kept Price to be retried when Pricing cannot answer for its current definition', () => {
+    const h = harness(
+      false,
+      priceKeepEffect(),
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      'UNAVAILABLE',
+    );
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const exit = yield* Effect.exit(
+          adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' }),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(h.events).toEqual(['owner-price-definition-read']);
+      }),
+    );
+  });
+  it.effect('does not answer a kept Price while new effects may not execute', () => {
+    const h = harness(false, priceKeepEffect());
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const exit = yield* Effect.exit(
+          adapter.execute({
+            ...h.input,
+            canExecuteNewEffects: false,
+            legalEntityId,
+            routeKey: 'priceListPricesBatch',
+          }),
+        );
+        expect(Exit.isSuccess(exit)).toBe(false);
+        expect(h.requests).toHaveLength(0);
+      }),
+    );
+  });
+  it.effect('rejects a direct Price command to a list its source did not create before owner dispatch', () => {
     const h = harness(false, priceDefinitionEffect(priceGroupB), productId, priceGroupA, false, {
       assessment: canonicalPriceAssessment,
       receipt: originalPriceReceipt('CREATED'),
@@ -1932,7 +2043,7 @@ describe('Symmy native public owner adapter transport', () => {
         const adapter = yield* h.adapter;
         const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListsBatchUpsert' });
         expect(outcome.status).toBe('unresolved');
-        expect(h.requests).toHaveLength(0);
+        expect(h.events).not.toContain('owner-price-write');
       }),
     );
   });
@@ -2896,6 +3007,37 @@ describe('Symmy commands on the Product the same job creates', () => {
       const other = yield* resolutionOf(priceEffectOf(), [parentState], '10000000-0000-4000-8000-0000000000bb');
       expect(Exit.isFailure(other.exit)).toBe(true);
       expect(other.h.resolvedEffects).toHaveLength(0);
+    }),
+  );
+
+  it.effect('resolves from the binding of a held Product, to the held further Variant the command names', () =>
+    Effect.gen(function* resolvesHeld() {
+      const bound = {
+        ...parentState,
+        effect: { ...bindInitialVariantEffect, effectKey: parentState.effect.effectKey },
+      };
+      const planned = factsEffectOf();
+      const named = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...planned,
+        intent: {
+          ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(planned.intent),
+          variantRef: furtherVariantRef,
+        },
+      });
+      const { h } = yield* resolutionOf(named, [bound]);
+      const [resolved] = h.resolvedEffects;
+      expect(resolvedIntentOf(resolved).payload).toMatchObject({ productRef, variantRef: furtherVariantRef });
+      expect(resolved?.ref.originalTarget).toEqual(furtherVariantRef);
+      const foreign = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...named,
+        intent: {
+          ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(named.intent),
+          variantRef: { ...furtherVariantRef, tenantId: '10000000-0000-4000-8000-0000000000aa' },
+        },
+      });
+      const refused = yield* resolutionOf(foreign, [bound]);
+      expect(Exit.isFailure(refused.exit)).toBe(true);
+      expect(refused.h.resolvedEffects).toHaveLength(0);
     }),
   );
 

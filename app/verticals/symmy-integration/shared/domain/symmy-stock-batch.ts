@@ -4,6 +4,7 @@ import {
 } from '@app/inventory/api/source-stock-position-resolution';
 import { SourceExternalKeySchema, SourceProvisioningPolicySchema } from '@app/inventory/source-provisioning';
 import { InventorySourceAssertionProposalSchema } from '@app/inventory/source-assertion';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 const boundedText = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
@@ -14,17 +15,35 @@ const proposal = InventorySourceAssertionProposalSchema.fields;
  * meaning and the whole source scope are fixed by the route enrollment, never sent by the caller.
  */
 export const SymmyStockRowSchema = Schema.Struct({
-  businessObservedAt: proposal.businessObservedAt,
+  businessObservedAt: Schema.optionalKey(proposal.businessObservedAt),
   itemKey: SourceExternalKeySchema,
   locationKey: SourceExternalKeySchema,
-  quantity: proposal.quantity,
-  revision: boundedText,
-  sourceReference: proposal.sourceReference,
+  quantity: proposal.quantity.fields.amount,
+  revision: Schema.optionalKey(boundedText),
+  sourceReference: Schema.optionalKey(proposal.sourceReference),
 });
 export type SymmyStockRow = typeof SymmyStockRowSchema.Type;
 
-/** One request carries at most sixteen rows, which is the item limit of a synchronous plan. */
-export const SymmyStockRowsSchema = Schema.NonEmptyArray(SymmyStockRowSchema).check(Schema.isMaxLength(16));
+/** Length prefixes keep two different external key pairs apart. */
+export const symmyStockScopeKey = ({
+  itemKey: item,
+  locationKey: location,
+}: {
+  readonly itemKey: string;
+  readonly locationKey: string;
+}): string => `${item.length}:${item}${location.length}:${location}`;
+
+/**
+ * One request carries at most as many rows as a plan holds items, and one figure for a stock card at a location:
+ * two would be two source facts of one position with nothing to order them by.
+ */
+export const SymmyStockRowsSchema = Schema.NonEmptyArray(SymmyStockRowSchema).check(
+  Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
+  Schema.makeFilter(
+    (rows) =>
+      new Set(rows.map(symmyStockScopeKey)).size === rows.length || 'Two rows state the same stock card and location',
+  ),
+);
 export type SymmyStockRows = typeof SymmyStockRowsSchema.Type;
 
 /** One integration-wide policy. No item key or Stock Position is enrolled here. */
@@ -46,20 +65,11 @@ export const SymmyInventorySourceSchema = Schema.Struct({
 );
 export type SymmyInventorySource = typeof SymmyInventorySourceSchema.Type;
 
-/** Length prefixes keep two different external key pairs apart. */
-export const symmyStockScopeKey = ({
-  itemKey: item,
-  locationKey: location,
-}: {
-  readonly itemKey: string;
-  readonly locationKey: string;
-}): string => `${item.length}:${item}${location.length}:${location}`;
-
 /** Current Inventory answers read before synchronous admission. They never enter caller-intent identity. */
 export const SymmyStockPositionFactsSchema = Schema.Array(
   Schema.Struct({
     request: SourceStockPositionResolutionRequestSchema,
     resolution: SourceStockPositionResolutionResponseSchema,
   }),
-).check(Schema.isMaxLength(16));
+).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS));
 export type SymmyStockPositionFacts = typeof SymmyStockPositionFactsSchema.Type;

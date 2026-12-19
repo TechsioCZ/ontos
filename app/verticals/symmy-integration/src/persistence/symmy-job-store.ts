@@ -66,7 +66,7 @@ import type {
   SymmyMembershipCustomerAuthority,
 } from '../../shared/domain/symmy-customer-group-batch.ts';
 import { SymmyPriceBatchSchema } from '../../shared/domain/symmy-price-batch.ts';
-import type { SymmyPriceBatch, SymmyPriceReviseFacts } from '../../shared/domain/symmy-price-batch.ts';
+import type { SymmyPriceBatch, SymmyPriceFacts } from '../../shared/domain/symmy-price-batch.ts';
 import { SymmyPriceListRowsSchema, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
 import type { SymmyPriceListRows } from '../../shared/domain/symmy-price-list-batch.ts';
 import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.ts';
@@ -86,6 +86,7 @@ import type {
 } from './symmy-customer-group-membership-plan.ts';
 import { buildSymmyPriceBatchPlan } from './symmy-price-batch-plan.ts';
 import { buildSymmyPriceListPlan } from './symmy-price-list-plan.ts';
+import { buildSymmyPriceListCustomersPlan } from './symmy-price-list-customers-plan.ts';
 import { buildSymmyProductPlan } from './symmy-product-plan.ts';
 import { buildSymmyStockPlan } from './symmy-stock-plan.ts';
 import { decodeSymmySourceSelector, verifySymmySourceSelector } from '../../shared/domain/symmy-source-selector.ts';
@@ -124,10 +125,13 @@ export interface SymmyJobAdmissionRequest {
   readonly idempotencyKey: string;
   readonly plan?: SymmyFixtureExecutionPlan;
   readonly priceBatch?: SymmyPriceBatch;
+  readonly priceFacts?: SymmyPriceFacts;
   readonly priceGroupFacts?: SymmyProductPriceGroupFacts;
+  /** The price list the path names, and its customers. */
+  readonly priceListCode?: string;
+  readonly priceListCustomers?: SymmyGroupCustomerRows;
   readonly priceLists?: SymmyPriceListRows;
   readonly products?: SymmyProductRows;
-  readonly reviseFacts?: readonly SymmyPriceReviseFacts[];
   readonly routeKey: SymmyDurableRouteKey;
   readonly stock?: SymmyStockRows;
 }
@@ -388,6 +392,8 @@ const materializePinnedPlan = (plan: SymmyPinnedJobPlan): SymmyPinnedJobPlan => 
   }))(plan.items),
 });
 
+const SymmyPriceListCustomersIntentSchema = Schema.Tuple([Schema.String, SymmyGroupCustomerRowsSchema]);
+
 const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(function* encodeCallerPayload(
   input: SymmyJobAdmissionRequest,
 ) {
@@ -396,6 +402,13 @@ const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(funct
       Effect.mapError(unavailable),
       Effect.map(Option.some),
     );
+  }
+  if (input.priceListCustomers !== undefined) {
+    // The list is named by the path, so it is part of what the caller asked for.
+    return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceListCustomersIntentSchema))([
+      input.priceListCode ?? '',
+      input.priceListCustomers,
+    ]).pipe(Effect.mapError(unavailable), Effect.map(Option.some));
   }
   if (input.customers !== undefined) {
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyCustomerRowsSchema))(input.customers).pipe(
@@ -426,15 +439,15 @@ const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(funct
     );
   }
   if (input.priceBatch !== undefined) {
-    // What the owner held about each REVISE price is a fence read when the request arrived, not caller intent.
+    // What the owners held about the list and its stock cards was read when the request arrived, not caller intent.
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceBatchSchema))(input.priceBatch).pipe(
       Effect.mapError(unavailable),
       Effect.map(Option.some),
     );
   }
   if (input.priceLists !== undefined) {
-    // The catalog head is a fence read when the request arrived, not caller intent: a replay after the head
-    // moved is still the same request.
+    // What the owners held about the lists and stock cards was read when the request arrived, not caller intent:
+    // a replay after it changed is still the same request.
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceListRowsSchema))(input.priceLists).pipe(
       Effect.mapError(unavailable),
       Effect.map(Option.some),
@@ -569,12 +582,17 @@ const decodeRouteTemplate = (route: typeof symmyJobRoutes.$inferSelect) =>
     ? Effect.succeed(null)
     : Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(route.fixturePlan).pipe(Effect.mapError(unavailable));
 
-const configuredEffectsAllowed = (routeKey: SymmyDurableRouteKey, plan: SymmyFixtureExecutionPlan): boolean => {
-  if (routeKey === 'priceListsBatchUpsert' && plan.selector === undefined) {
+const configuredEffectsAllowed = (
+  { priceLists, routeKey }: SymmyJobAdmissionRequest,
+  plan: SymmyFixtureExecutionPlan,
+): boolean => {
+  // A caller's own plan writes a price only under the list it creates; the plan of public rows writes to a list
+  // the source created, which the adapter proves before each owner call.
+  if (routeKey === 'priceListsBatchUpsert' && priceLists === undefined && plan.selector === undefined) {
     return plan.items.every(({ effects }) =>
       effects.every(({ intent }) =>
         Match.value(intent).pipe(
-          Match.tag('PriceDefine', 'PriceRevise', () => false),
+          Match.tag('PriceDefine', 'PriceKeep', 'PriceRevise', () => false),
           Match.orElse(() => true),
         ),
       ),
@@ -664,6 +682,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyProductPlan({
           catalog: input.catalogFacts,
+          currentPrices: input.priceFacts?.prices ?? [],
           digest: hash,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
@@ -680,15 +699,15 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
         );
   }
   if (input.priceBatch !== undefined) {
-    return input.reviseFacts === undefined
+    return input.priceFacts === undefined
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyPriceBatchPlan({
           batch: input.priceBatch,
           digest: hash,
+          facts: input.priceFacts,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
           receivedAt: yield* DateTime.now,
-          reviseFacts: input.reviseFacts,
           template,
           tenantId: yield* requestTenant(scope),
         });
@@ -696,8 +715,12 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
   if (input.priceLists === undefined) {
     return Option.some(input.plan ?? template);
   }
+  if (input.priceFacts === undefined) {
+    return Option.none<SymmyFixtureExecutionPlan>();
+  }
   return yield* buildSymmyPriceListPlan({
     digest: hash,
+    facts: input.priceFacts,
     idempotencyKey: input.idempotencyKey,
     legalEntityId: scope.legalEntityId,
     receivedAt: yield* DateTime.now,
@@ -924,7 +947,7 @@ const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(fun
     return yield* routeDenied();
   }
   const configured = configuredPlan(source.value, template);
-  if (!configuredEffectsAllowed(input.routeKey, configured)) {
+  if (!configuredEffectsAllowed(input, configured)) {
     return yield* routeDenied();
   }
   return configured;
@@ -998,7 +1021,8 @@ const syncIntentAllowed = (routeKey: SymmyDurableRouteKey, intent: SymmyPinnedEf
   }
   return Match.value(intent).pipe(
     Match.tag('InventoryImport', () => routeKey === 'inventoryStockBatch'),
-    Match.tag('CustomerGroupCreate', 'CustomerGroupUpdate', () => routeKey !== 'inventoryStockBatch'),
+    Match.tag('CustomerGroupCreate', 'CustomerGroupUpdate', () => routeKey === 'customerGroupsBatch'),
+    Match.tag('AssignCustomerPriceGroup', 'AssignCounterpartyPriceGroup', () => routeKey === 'priceListCustomersBatch'),
     Match.orElse(() => false),
   );
 };
@@ -1270,10 +1294,16 @@ const retainedRouteContext = Effect.fn('SymmyJobStore.retainedRouteContext')(fun
   original: SymmyPinnedJobPlan,
   digest: string,
   template: SourceRouteAuthority | null = null,
+  enrolled?: Pick<SymmyFixtureExecutionPlan['items'][number]['source'], 'issuerId' | 'sourceNamespace'>,
 ): Effect.fn.Return<ConfiguredRouteContext, SymmyJobStoreError> {
   // A membership job may hold no effect at all when no customer it names was sent; its selector names its source.
+  // A stock or price list customers admission whose every row was refused holds none either; its enrollment names
+  // its source.
   const [effect] = original.items.flatMap(({ effects }) => effects);
-  const record = original.selector?.source ?? effect?.ref.occurrence.record;
+  const record =
+    original.selector?.source ??
+    effect?.ref.occurrence.record ??
+    (enrolled === undefined ? undefined : { ...enrolled, route: { tenantId: row.tenantId } });
   const replayIdempotencyDigest = yield* Schema.decodeUnknownEffect(
     SymmyRouteContextResponseSchema.fields.replayIdempotencyDigest,
   )(digest).pipe(Effect.mapError(unavailable));
@@ -1339,7 +1369,18 @@ const qualifyRetainedSyncRoute = Effect.fn('SymmyJobStore.qualifyRetainedSyncRou
   const original = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.executionPlan).pipe(
     Effect.mapError(unavailable),
   );
-  return Option.some(yield* retainedRouteContext(row, original, digest, yield* decodeRouteTemplate(row)));
+  const template = yield* decodeRouteTemplate(row);
+  return Option.some(
+    yield* retainedRouteContext(
+      row,
+      original,
+      digest,
+      template,
+      row.routeKey === 'inventoryStockBatch' || row.routeKey === 'priceListCustomersBatch'
+        ? template?.items[0].source
+        : undefined,
+    ),
+  );
 });
 
 /**
@@ -1547,11 +1588,23 @@ const syncPlanSource = Effect.fn('SymmyJobStore.syncPlanSource')(function* syncP
       template,
     });
   }
+  if (input.priceListCustomers !== undefined) {
+    const { sourceMappingVersion, sourceRouteId, sourceRouteRevision } = routeSourceAuthority(route, template);
+    return yield* buildSymmyPriceListCustomersPlan({
+      authority: { mappingRevision: sourceMappingVersion, routeId: sourceRouteId, routeRevision: sourceRouteRevision },
+      digest: hash,
+      facts: input.priceListFacts,
+      idempotencyKey: input.idempotencyKey,
+      receivedAt: yield* DateTime.now,
+      rows: input.priceListCustomers,
+      template,
+    });
+  }
   if (input.stock === undefined) {
     return Option.none<SymmyFixtureExecutionPlan>();
   }
-  // Every row needs a current public Inventory resolution under the one source policy.
-  // One unresolved or out-of-policy row rejects the batch before any native command is pinned.
+  // Every enrolled row needs a current public Inventory answer under the one source policy. A row the owner cannot
+  // apply is refused alone; an out-of-policy answer rejects the batch before any native command is pinned.
   return yield* buildSymmyStockPlan({
     digest: hash,
     facts: input.stockFacts,
@@ -1576,6 +1629,9 @@ const prepareSyncPlan = Effect.fn('SymmyJobStore.prepareSyncPlan')(function* pre
     return yield* routeDenied();
   }
   if ((input.routeKey === 'customerGroupsBatch') !== (input.customerGroups !== undefined)) {
+    return yield* routeDenied();
+  }
+  if ((input.routeKey === 'priceListCustomersBatch') !== (input.priceListCustomers !== undefined)) {
     return yield* routeDenied();
   }
   // Public groups and stock rows are caller payload the admission retains.
@@ -1685,6 +1741,9 @@ const resolveJobAdmissionRoute = Effect.fn('SymmyJobStore.resolveAdmissionRoute'
   return { route, template };
 });
 
+// A full plan has more effects than one statement can bind: PostgreSQL allows 65,535 parameters.
+const effectInsertChunk = 1000;
+
 /**
  * Writes the planned effects of a newly admitted job. An ERP membership job binds each of its memberships to the
  * ledger order its own admission reserved; one whose customers the owner names no profile for pins no effect at all,
@@ -1709,9 +1768,11 @@ const insertPlannedEffects = Effect.fn('SymmyJobStore.insertPlannedEffects')(fun
       version: 0,
     })),
   );
-  if (effects.length > 0) {
-    yield* transaction.insert(symmyJobEffects).values(effects).pipe(Effect.mapError(unavailable));
-  }
+  yield* Effect.forEach(
+    EffectArray.chunksOf(effects, effectInsertChunk),
+    (chunk) => transaction.insert(symmyJobEffects).values(chunk).pipe(Effect.mapError(unavailable)),
+    { concurrency: 1, discard: true },
+  );
   if (!ledgerOrdered) {
     return Option.none<readonly string[]>();
   }

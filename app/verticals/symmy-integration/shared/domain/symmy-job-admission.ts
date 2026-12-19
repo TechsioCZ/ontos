@@ -6,7 +6,7 @@ import {
   SymmyGroupMembershipCustomerResolutionSchema,
 } from './symmy-customer-group-batch.ts';
 import { SymmyInternalExecutionPlanSchema } from './symmy-job-execution.ts';
-import { SymmyPriceBatchSchema, SymmyPriceReviseFactsListSchema } from './symmy-price-batch.ts';
+import { SymmyPriceBatchSchema, SymmyPriceFactsSchema } from './symmy-price-batch.ts';
 import { SymmyPriceListRowsSchema } from './symmy-price-list-batch.ts';
 import {
   SymmyProductCatalogFactsSchema,
@@ -15,6 +15,7 @@ import {
 } from './symmy-product-batch.ts';
 
 import { SymmyPolicyFixtureRouteKeySchema } from './symmy-policy-fixture-intents.ts';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 
 export { SymmyJobIdSchema } from './symmy-job-identities.ts';
 
@@ -36,10 +37,10 @@ interface AdmissionFields {
   readonly groupCustomers?: unknown;
   readonly plan?: unknown;
   readonly priceBatch?: unknown;
+  readonly priceFacts?: unknown;
   readonly priceGroupFacts?: unknown;
   readonly priceLists?: unknown;
   readonly products?: unknown;
-  readonly reviseFacts?: unknown;
   readonly routeKey: string;
 }
 const carriesNoProductSource = ({ catalogFacts, priceGroupFacts, products }: AdmissionFields) =>
@@ -51,13 +52,13 @@ const carriesNoFixtureSource = ({ code, contractVersion, fixtureId, plan }: Admi
 const priceListsAdmissionValid = (fields: AdmissionFields) =>
   fields.priceLists !== undefined &&
   fields.priceBatch === undefined &&
-  fields.reviseFacts === undefined &&
+  fields.priceFacts !== undefined &&
   carriesNoCustomerSource(fields) &&
   carriesNoProductSource(fields) &&
   carriesNoFixtureSource(fields);
 const priceBatchAdmissionValid = (fields: AdmissionFields) =>
   fields.priceBatch !== undefined &&
-  fields.reviseFacts !== undefined &&
+  fields.priceFacts !== undefined &&
   fields.priceLists === undefined &&
   carriesNoCustomerSource(fields) &&
   carriesNoProductSource(fields) &&
@@ -67,7 +68,6 @@ const productsAdmissionValid = (fields: AdmissionFields) =>
   fields.priceGroupFacts !== undefined &&
   fields.priceLists === undefined &&
   fields.priceBatch === undefined &&
-  fields.reviseFacts === undefined &&
   carriesNoCustomerSource(fields) &&
   carriesNoFixtureSource(fields);
 const customersAdmissionValid = (fields: AdmissionFields) =>
@@ -76,7 +76,7 @@ const customersAdmissionValid = (fields: AdmissionFields) =>
   fields.groupCustomerFacts === undefined &&
   fields.priceLists === undefined &&
   fields.priceBatch === undefined &&
-  fields.reviseFacts === undefined &&
+  fields.priceFacts === undefined &&
   carriesNoProductSource(fields) &&
   carriesNoFixtureSource(fields);
 /** The public customers of the selected group go to the group's membership route, with its code and nothing else. */
@@ -89,14 +89,14 @@ const groupCustomersAdmissionValid = (fields: AdmissionFields) =>
   fields.plan === undefined &&
   fields.priceLists === undefined &&
   fields.priceBatch === undefined &&
-  fields.reviseFacts === undefined &&
+  fields.priceFacts === undefined &&
   carriesNoProductSource(fields);
 const fixtureAdmissionValid = (fields: AdmissionFields) =>
   carriesNoCustomerSource(fields) &&
   carriesNoProductSource(fields) &&
   fields.priceLists === undefined &&
   fields.priceBatch === undefined &&
-  fields.reviseFacts === undefined &&
+  fields.priceFacts === undefined &&
   ((fields.fixtureId !== undefined && fields.contractVersion === undefined && fields.plan === undefined) ||
     (fields.fixtureId === undefined &&
       fields.contractVersion === 'INTERNAL_C14' &&
@@ -120,21 +120,21 @@ export const AdmitSymmyJobPayloadSchema = Schema.Struct({
   groupCustomers: Schema.optionalKey(SymmyGroupCustomerRowsSchema),
   idempotencyKey: SymmyClientIdempotencyKeySchema,
   plan: Schema.optionalKey(SymmyInternalExecutionPlanSchema),
-  /** The public price batch: one price list and its DEFINE and REVISE items. */
+  /** The public price batch: one price list by code and its prices by stock card code. */
   priceBatch: Schema.optionalKey(SymmyPriceBatchSchema),
+  /** What the owners hold about the named lists and stock cards, read now. Never caller intent. */
+  priceFacts: Schema.optionalKey(SymmyPriceFactsSchema),
   /** The price list each price group code of the products names, read for the route. Never caller intent. */
   priceGroupFacts: Schema.optionalKey(SymmyProductPriceGroupFactsSchema),
   /** The public price list rows. The route enrollment, not the caller, supplies every other price fact. */
   priceLists: Schema.optionalKey(SymmyPriceListRowsSchema),
   /** The public products. The route enrollment and the admission supply every owner fact the body lacks. */
   products: Schema.optionalKey(SymmyProductRowsSchema),
-  /** What the owner already holds about each REVISE price, read now. It is a fence, never caller intent. */
-  reviseFacts: Schema.optionalKey(SymmyPriceReviseFactsListSchema),
   routeKey: SymmyDurableJobRouteKeySchema,
 }).check(
   Schema.makeFilter((fields) => {
     if (fields.routeKey === 'priceListsBatchUpsert') {
-      return priceListsAdmissionValid(fields) || 'Price lists carry no other source';
+      return priceListsAdmissionValid(fields) || 'Price lists need their owner facts and no other source';
     }
     if (fields.routeKey === 'customerGroupCustomersBatch' && fields.groupCustomers !== undefined) {
       return (
@@ -151,7 +151,7 @@ export const AdmitSymmyJobPayloadSchema = Schema.Struct({
       );
     }
     if (fields.routeKey === 'priceListPricesBatch') {
-      return priceBatchAdmissionValid(fields) || 'A price batch needs its REVISE facts and no other source';
+      return priceBatchAdmissionValid(fields) || 'A price batch needs its owner facts and no other source';
     }
     return (
       fixtureAdmissionValid(fields) ||
@@ -166,7 +166,9 @@ export const AdmitSymmyJobResultSchema = Schema.Struct({
   phase: Schema.Literal('admitted'),
   sourceBindingCommitments: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)))),
   sourceEffectCommitments: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))).check(Schema.isMaxLength(16)),
+    Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))).check(
+      Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
+    ),
   ),
   sourcePreparationId: Schema.optionalKey(
     Schema.String.check(Schema.isUUID()).pipe(

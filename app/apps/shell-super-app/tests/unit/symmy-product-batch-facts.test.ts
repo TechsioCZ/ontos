@@ -54,11 +54,11 @@ const route = (allowedOwnerOperations: readonly (typeof catalogRead)[], replayId
 };
 const enrolled = route([createProduct, catalogRead]);
 
-const named = (value: string) => ({ identifier: { type: 'erpId', value }, name: value, variants: [{}] });
+const named = (value: string) => ({ name: value, sku: value, variants: [{ sku: `${value}-V` }] });
 const pricedBy = (priceGroupCode: string) => ({
-  identifier: { type: 'erpId', value: 'P-2' },
   name: 'Priced',
-  variants: [{ prices: [{ amount: '1', currencyCode: 'CZK', priceGroupCode }] }],
+  sku: 'P-2',
+  variants: [{ prices: [{ amount: '1', currencyCode: 'CZK', priceGroupCode }], sku: 'P-2-V' }],
 });
 const batch = (...products: readonly Schema.Json[]) =>
   Schema.decodeUnknownSync(SymmyProductsBatchRequestSchema)({ products }).products;
@@ -100,7 +100,7 @@ const held = (request: CatalogSourceProductsRequest, issuerId = sourceKey.issuer
         },
         source,
         variantId,
-        variantSources: [{ source: { ...source, recordId: 'variant:erpId:V-1' }, variantId }],
+        variantSources: [{ source: { ...source, recordId: 'variant:sku:V-1' }, variantId }],
       },
     ],
     outcome: 'FOUND',
@@ -147,7 +147,7 @@ const harness = (
       return Response.json(problem, { headers: { 'content-type': 'application/problem+json' }, status: 503 });
     }
     const asked = await Schema.decodeUnknownPromise(CatalogSourceProductsRequestSchema)(await request.clone().json());
-    const found = asked.operation === 'LOOKUP' && asked.recordId === 'product:erpId:P-1';
+    const found = asked.operation === 'LOOKUP' && asked.recordId === 'product:sku:P-1';
     const body = found
       ? held(asked, options.answer === 'foreign' ? 'another-issuer' : sourceKey.issuerId)
       : { items: [], outcome: 'NOT_FOUND' };
@@ -180,10 +180,10 @@ const harness = (
 };
 
 describe('public Symmy products Catalog facts', () => {
-  it.effect('asks Catalog once per named source record and sends the Variant ids it holds', () =>
+  it.effect('asks Catalog once per product SKU and sends what it holds, revisions included', () =>
     Effect.gen(function* reads() {
       const h = harness();
-      yield* h.submit(batch(named('P-1'), named('P-2'), named('P-1'), { name: 'Unnamed', variants: [{}] }));
+      yield* h.submit(batch(named('P-1'), named('P-2')));
       expect(h.paths()).toEqual(['catalog-source-products', 'catalog-source-products', 'admit-symmy-job']);
       expect(h.acquisitions.filter(({ audience }) => audience === 'catalog')).toEqual([
         { audience: 'catalog' },
@@ -197,24 +197,23 @@ describe('public Symmy products Catalog facts', () => {
           ...sourceKey,
           entityKind: 'PRODUCT',
           operation: 'LOOKUP',
-          recordId: `product:erpId:${value}`,
+          recordId: `product:sku:${value}`,
         })),
       );
       expect((yield* h.admitted()).catalogFacts).toEqual({
         ...sourceKey,
-        products: [{ recordId: 'product:erpId:P-1', variants: [{ recordId: 'variant:erpId:V-1', variantId }] }],
+        products: [
+          {
+            createInvocationId: jobId,
+            initialVariantId: variantId,
+            lifecycle: 'DRAFT',
+            productRef,
+            recordId: 'product:sku:P-1',
+            revision: 1,
+            variants: [{ lifecycle: 'WORK_IN_PROGRESS', recordId: 'variant:sku:V-1', variantId }],
+          },
+        ],
       });
-    }),
-  );
-
-  it.effect('reads nothing for products the body does not identify, on any route', () =>
-    Effect.gen(function* unnamed() {
-      for (const current of [enrolled, route([createProduct])]) {
-        const h = harness({ route: current });
-        yield* h.submit(batch({ name: 'Unnamed', variants: [{}] }));
-        expect(h.paths()).toEqual(['admit-symmy-job']);
-        expect((yield* h.admitted()).catalogFacts).toEqual({ ...sourceKey, products: [] });
-      }
     }),
   );
 
@@ -233,7 +232,7 @@ describe('public Symmy products Catalog facts', () => {
     }),
   );
 
-  it.effect('sends no facts for a route without the read, which the owner then admits no named product on', () =>
+  it.effect('sends no facts for a route without the read, which the owner then admits nothing new on', () =>
     Effect.gen(function* notEnrolled() {
       const h = harness({ route: route([createProduct]) });
       yield* h.submit(batch(named('P-1')));

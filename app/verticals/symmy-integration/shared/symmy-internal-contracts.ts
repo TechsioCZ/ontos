@@ -18,10 +18,14 @@ export {
   SymmyStockPositionFactsSchema,
 } from './domain/symmy-stock-batch.ts';
 export type { SymmyStockRows, SymmyStockPositionFacts } from './domain/symmy-stock-batch.ts';
-export { SymmyPriceListCodeSchema, SymmyPriceListRowsSchema } from './domain/symmy-price-list-batch.ts';
-export type { SymmyPriceListRows } from './domain/symmy-price-list-batch.ts';
-export { SymmyPriceBatchSchema } from './domain/symmy-price-batch.ts';
-export type { SymmyPriceBatch, SymmyPriceReviseFacts } from './domain/symmy-price-batch.ts';
+export {
+  SymmyPriceListCodeSchema,
+  SymmyPriceListRowsSchema,
+  SymmyPriceRowSchema,
+} from './domain/symmy-price-list-batch.ts';
+export type { SymmyPriceListRows, SymmyPriceRow } from './domain/symmy-price-list-batch.ts';
+export { SymmyPriceBatchSchema, SymmyPriceFactsSchema } from './domain/symmy-price-batch.ts';
+export type { SymmyPriceBatch, SymmyPriceFacts } from './domain/symmy-price-batch.ts';
 export { SymmyGtinCandidateCodeSchema, encodeSymmyGtinCandidate } from './domain/symmy-gtin-candidate.ts';
 export {
   SYMMY_PRODUCT_PLAN_LIMIT_REASON,
@@ -58,3 +62,6 @@ export type {
   SymmyCustomerGroupRows,
   SymmyGroupCustomerRows,
 } from './domain/symmy-customer-group-batch.ts';
+export { SymmyGroupCustomerRowSchema } from './domain/symmy-customer-group-batch.ts';
+export { SymmyPriceListCustomersFactsSchema } from './domain/symmy-price-list-customers.ts';
+export type { SymmyPriceListCustomerFact, SymmyPriceListCustomersFacts } from './domain/symmy-price-list-customers.ts';

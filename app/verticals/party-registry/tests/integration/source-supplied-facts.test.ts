@@ -13,7 +13,13 @@ import { OrganizationBusinessSourceStatement } from '../../shared/apis/organizat
 import type { PartyRefSchema } from '../../shared/resources/party.ts';
 import { PartyCandidateSchema } from '../../shared/domain/identity-contracts.ts';
 import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
-import { parties, partyFactAssertions, partyOfficialIdentifiers, partyRelations } from '../../src/db/schema.ts';
+import {
+  duplicateCandidateCases,
+  parties,
+  partyFactAssertions,
+  partyOfficialIdentifiers,
+  partyRelations,
+} from '../../src/db/schema.ts';
 import { PartyMatchDecisionResponseSchema } from '../../shared/apis/party-match-decision.ts';
 import { PartyCorrectionCommandSchema } from '../../shared/domain/correction-contracts.ts';
 import { correctPartyFactRecord } from '../../src/services/party-correction.service.ts';
@@ -25,6 +31,8 @@ import {
   findMatchDecision,
   recordSourceCreateReceipt,
   recoverPartySourceEffectReceipt,
+  resolveDuplicateCandidateCreate,
+  resolveDuplicateCandidateMatch,
 } from '../../src/services/party-matching-persistence.service.ts';
 import {
   openPartyBoundaryClients,
@@ -109,6 +117,22 @@ interface PartyNames {
   readonly revision: number;
 }
 interface Harness {
+  /** The states of the tenant's duplicate cases that hold a candidate with this last name. */
+  readonly caseStates: (lastName: string) => Effect.Effect<readonly string[]>;
+  /** An operator's decision on an open case: it is this existing Party, or a new one is created. */
+  readonly resolveMatch: (
+    caseId: string,
+    partyId: string,
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<typeof resolveDuplicateCandidateMatch>>,
+    Effect.Error<ReturnType<typeof resolveDuplicateCandidateMatch>>
+  >;
+  readonly resolveCreate: (
+    caseId: string,
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<typeof resolveDuplicateCandidateCreate>>,
+    Effect.Error<ReturnType<typeof resolveDuplicateCandidateCreate>>
+  >;
   readonly create: (
     candidate: PartyCandidate,
   ) => Effect.Effect<Effect.Success<Created>, Effect.Error<Created> | Effect.Error<Receipted>>;
@@ -140,6 +164,23 @@ interface Harness {
     value: string,
   ) => Effect.Effect<Effect.Success<AddedContact>, Effect.Error<AddedContact> | Schema.SchemaError>;
 }
+
+/** One operator decision on an open duplicate case, as the review Actions pass it to the owner. */
+const reviewOf = (
+  crypto: SecureRandom.SecureRandom['Service'],
+  sourceScope: Parameters<typeof createOrMatchParty>[1]['sourceScope'] & object,
+  candidateCaseId: string,
+) =>
+  Effect.map(crypto.uuidV4().pipe(Effect.orDie), (actionInvocationId) => ({
+    actionInvocationId,
+    candidateCaseId,
+    expectedRevision: 1,
+    legalEntityId,
+    principalId,
+    reason: 'Operator decision on the duplicate candidate',
+    sourceScope,
+    tenantId,
+  }));
 
 /** One rolled-back transaction on the real Party owner database with two bound issuers. */
 const inRolledBackTransaction = <Failure>(
@@ -286,7 +327,38 @@ const inRolledBackTransaction = <Failure>(
                 principalId,
               });
             });
+          const caseStates: Harness['caseStates'] = (lastName) =>
+            transaction
+              .select({
+                snapshot: duplicateCandidateCases.candidateSnapshot,
+                state: duplicateCandidateCases.lifecycleState,
+              })
+              .from(duplicateCandidateCases)
+              .where(eq(duplicateCandidateCases.tenantId, tenantId))
+              .pipe(
+                Effect.orDie,
+                Effect.map((rows) =>
+                  rows.filter(({ snapshot }) => snapshot.lastName === lastName).map(({ state }) => state),
+                ),
+              );
+          const resolveMatch: Harness['resolveMatch'] = (caseId, partyId) =>
+            reviewOf(crypto, scope, caseId).pipe(
+              Effect.flatMap((decision) =>
+                resolveDuplicateCandidateMatch(transaction, {
+                  ...decision,
+                  selectedPartyId: partyId,
+                  selectedPartyTenantId: tenantId,
+                }),
+              ),
+            );
+          const resolveCreate: Harness['resolveCreate'] = (caseId) =>
+            reviewOf(crypto, scope, caseId).pipe(
+              Effect.flatMap((decision) => resolveDuplicateCandidateCreate(transaction, decision)),
+            );
           yield* run({
+            caseStates,
+            resolveCreate,
+            resolveMatch,
             addEmail,
             correctLastName,
             create,
@@ -562,5 +634,61 @@ it.layer(services, { excludeTestServices: true })((suite) => {
           ).toMatchObject({ reason: 'organization_business_review_required' });
         }),
       ),
+  );
+  suite.effect.each(['match', 'create'] as const)(
+    'applies an operator %s decision to the next import of the same source record, without a second case',
+    (decision) =>
+      inRolledBackTransaction('ALLOWED', ({ caseStates, create, current, resolveCreate, resolveMatch }) =>
+        Effect.gen(function* reviewedRecord() {
+          const lastName = `Reviewed-${decision}`;
+          const names = { firstName: 'Ada', lastName };
+          const existing = yield* create(yield* person(otherSource, names, 'r-0', `r-0-${decision}`));
+          assert.isOk(existing.outcome === 'CREATED');
+          // Each import of the ERP record is a new occurrence.
+          const imported = (occurrence: string) =>
+            Effect.gen(function* importRecord() {
+              return yield* create(yield* person(source, names, `r-${decision}`, `${occurrence}-${decision}`));
+            });
+          const ambiguous = yield* imported('first');
+          assert.isOk(ambiguous.outcome === 'AMBIGUOUS');
+          let decided = existing.partyRef;
+          if (decision === 'match') {
+            yield* resolveMatch(ambiguous.caseRef.resourceId, existing.partyRef.resourceId);
+          } else {
+            const resolved = yield* resolveCreate(ambiguous.caseRef.resourceId);
+            assert.isOk(resolved.partyRef !== null);
+            decided = resolved.partyRef;
+            expect(decided).not.toEqual(existing.partyRef);
+          }
+          const next = yield* imported('second');
+          expect(next).toMatchObject({ outcome: 'MATCHED_EXISTING', partyRef: decided });
+          expect(next).not.toHaveProperty('suppliedFactsDiffer');
+          expect(yield* caseStates(lastName)).toEqual(['RESOLVED']);
+          // A later rename by the ERP still reaches the decided Party, stated as a difference.
+          const renamed = yield* create(
+            yield* person(source, { firstName: 'Augusta', lastName }, `r-${decision}`, `third-${decision}`),
+          );
+          expect(renamed).toMatchObject({
+            outcome: 'MATCHED_EXISTING',
+            partyRef: decided,
+            suppliedFactsDiffer: true,
+          });
+          expect(yield* current(decided.resourceId)).toMatchObject([{ firstName: 'Ada' }]);
+        }),
+      ),
+  );
+  suite.effect('opens a further case for each import of a record whose case is still unresolved', () =>
+    inRolledBackTransaction('ALLOWED', ({ caseStates, create }) =>
+      Effect.gen(function* unresolvedRecord() {
+        const names = { firstName: 'Ada', lastName: 'Unresolved' };
+        yield* create(yield* person(otherSource, names, 'u-0', 'u-0-a'));
+        const first = yield* create(yield* person(source, names, 'u-1', 'u-1-a'));
+        const second = yield* create(yield* person(source, names, 'u-1', 'u-1-b'));
+        assert.isOk(first.outcome === 'AMBIGUOUS');
+        assert.isOk(second.outcome === 'AMBIGUOUS');
+        expect(second.caseRef).not.toEqual(first.caseRef);
+        expect(yield* caseStates('Unresolved')).toEqual(['OPEN', 'OPEN']);
+      }),
+    ),
   );
 });

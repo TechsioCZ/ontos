@@ -1,9 +1,11 @@
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { SetProductLocalizedFactsPayloadSchema } from '@app/catalog/api/set-product-localized-facts-action';
 import { SetProductUnitTargetDivisibilityPayloadSchema } from '@app/catalog/api/set-product-unit-target-divisibility-action';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
+  SYMMY_BATCH_MAX_PLAN_ITEMS,
   SymmyEffectOutcomeSchema,
   SymmyItemOutcomeSchema,
   SymmyOwnerEffectRefSchema,
@@ -183,7 +185,7 @@ const executionPlanItem = Schema.Struct(executionPlanItemFields).check(itemState
 
 const executionPlanDefinition = Schema.Struct({
   inventoryBackendId: Schema.optionalKey(SymmyInventorySourceSchema.fields.issuer.fields.backendId),
-  items: Schema.NonEmptyArray(executionPlanItem).check(Schema.isMaxLength(16)),
+  items: Schema.NonEmptyArray(executionPlanItem).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   pricingSourceSystem: Schema.optionalKey(
     DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceSystem,
   ),
@@ -208,11 +210,24 @@ export const SymmyFixtureExecutionPlanSchema = Schema.Struct({
         Schema.Struct({ ...effectDefinition.fields, intent: Schema.optionalKey(fixtureOwnerIntent) }),
       ).check(Schema.isMaxLength(32)),
     }).check(itemStatesWork),
-  ).check(Schema.isMaxLength(16)),
+  ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   /** Only the price list routes: the grant refs a price assertion names. Prices are never enrolled themselves. */
   priceSource: Schema.optionalKey(SymmyPriceSourceSchema),
   /** One integration-wide Inventory policy, shared by product completion and stock resolution. */
   inventorySource: Schema.optionalKey(SymmyInventorySourceSchema),
+  /**
+   * Only the products route: the Product Categories each of its products is assigned to. No ERP record names one, and
+   * Pricing accepts a price only for a product inside the selection of its price policy.
+   */
+  catalogCategories: Schema.optionalKey(
+    Schema.NonEmptyArray(ProductCategoryRefSchema).check(
+      Schema.isMaxLength(8),
+      Schema.makeFilter(
+        (refs) =>
+          new Set(refs.map(({ resourceId }) => resourceId)).size === refs.length || 'Category refs must be distinct',
+      ),
+    ),
+  ),
   /** Explicit operator authority for source-requested ACTIVE, axis-free, untyped Products. */
   catalogReadiness: Schema.optionalKey(
     Schema.Struct({
@@ -298,7 +313,7 @@ export const SymmyPinnedJobPlanSchema = Schema.Struct({
       itemKey: itemKeySchema,
       unsupportedBranches: pinnedUnsupportedBranches,
     }).check(itemStatesWork),
-  ).check(Schema.isMaxLength(16)),
+  ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   pricingSourceSystem: SymmyFixtureExecutionPlanSchema.fields.pricingSourceSystem,
   selector: Schema.optionalKey(selectorSchema),
   sourceMappingVersion: Schema.optionalKey(SymmyOwnerEffectRefSchema.fields.mappingVersion),

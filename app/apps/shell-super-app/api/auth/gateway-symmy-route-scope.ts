@@ -222,25 +222,34 @@ export const readSymmyRouteScope = Effect.fn('SymmyRouteScope.read')(function* r
 });
 
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
+const commerceModuleId = 'commerce.customer-context';
+const customerProfileSourceRead = 'commerce.customer-context.api.customer-profile-source';
 /**
  * The one owner read an admission route makes before it admits: the customer groups route reads Commerce's
- * definition of each group code it names, an ERP membership route reads the current Commerce profile of each customer
- * id it names, or Inventory’s current position of a stock key pair. Other admission routes reach no owner read. A
+ * definition of each group code it names, an ERP membership route and the price list customers route read the current
+ * Commerce profile of each customer id they name, or Inventory’s current position of a stock key pair. Other admission routes reach no owner read. A
  * membership route whose callers order their own memberships enrolls no profile read, so it is signed none.
  */
 const admissionOwnerReads = [
   {
     entrypointKey: 'commerce.customer-context.api.customer-group-definition-source',
-    moduleId: 'commerce.customer-context',
+    moduleId: commerceModuleId,
     requiresCompany: true,
     routeKey: 'customerGroupsBatch',
     schemaVersion: '1',
   },
   {
-    entrypointKey: 'commerce.customer-context.api.customer-profile-source',
-    moduleId: 'commerce.customer-context',
+    entrypointKey: customerProfileSourceRead,
+    moduleId: commerceModuleId,
     requiresCompany: true,
     routeKey: 'customerGroupCustomersBatch',
+    schemaVersion: '1',
+  },
+  {
+    entrypointKey: customerProfileSourceRead,
+    moduleId: commerceModuleId,
+    requiresCompany: true,
+    routeKey: 'priceListCustomersBatch',
     schemaVersion: '1',
   },
   {
@@ -318,6 +327,11 @@ export const projectSymmyRouteScopePrincipal = Effect.fn('SymmyRouteScope.projec
   return receiverCompany === undefined ? principal : { ...principal, legalEntityId: receiverCompany };
 });
 
+const syncAdmissionRoutes: ReadonlySet<string> = new Set([
+  'customerGroupsBatch',
+  'inventoryStockBatch',
+  'priceListCustomersBatch',
+]);
 const symmyAdmissionActions: ReadonlySet<string> = new Set([
   'integration.symmy.admit-symmy-job',
   'integration.symmy.admit-symmy-sync',
@@ -327,7 +341,7 @@ const symmySyncAdmissionReadKey = 'integration.symmy.api.symmy-sync-admission';
 const routeScopeOperations = (destination: InstalledContract, route: Route, facts: RouteScopeFacts) => {
   if (destination.deployment.appId === symmyAudience) {
     if (facts.sourcePurpose === 'admit') {
-      const syncRoute = facts.routeKey === 'customerGroupsBatch' || facts.routeKey === 'inventoryStockBatch';
+      const syncRoute = syncAdmissionRoutes.has(facts.routeKey);
       const replay = route.replayIdempotencyDigest !== undefined;
       const replayActionKey = syncRoute ? 'integration.symmy.admit-symmy-sync' : 'integration.symmy.admit-symmy-job';
       return [

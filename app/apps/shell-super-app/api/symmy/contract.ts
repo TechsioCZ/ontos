@@ -34,15 +34,6 @@ const stockRowProblemFields = {
   itemKey: SymmyStockRowSchema.fields.itemKey,
   locationKey: SymmyStockRowSchema.fields.locationKey,
 };
-export const SymmyStockInputProblemSchema = makeProblemDetailsSchema('SymmyStockInputProblem', 422, {
-  ...stockRowProblemFields,
-  reason: Schema.Literals(['LOCATION_NOT_ENROLLED', 'STOCK_ITEM_RETIRED', 'UNIT_NOT_ENROLLED']),
-});
-export const SymmyStockDependencyNotReadyProblemSchema = makeRetryableProblemDetailsSchema(
-  'SymmyStockDependencyNotReadyProblem',
-  503,
-  { ...stockRowProblemFields, reason: Schema.Literals(['ITEM_NOT_PROVISIONED', 'POSITION_NOT_FOUND']) },
-);
 export const SymmyStockSourceUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
   'SymmyStockSourceUnavailableProblem',
   503,
@@ -192,8 +183,6 @@ export const ingressProblems = [
   GatewayRateLimitedProblemSchema,
   GatewayUnavailableProblemSchema,
   SymmyUnavailableProblemSchema,
-  SymmyStockInputProblemSchema,
-  SymmyStockDependencyNotReadyProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,
   SymmyInvalidProblemSchema,
   SymmyUnsupportedProblemSchema,
@@ -231,6 +220,12 @@ export const SymmyPriceListsReadQuerySchema = Schema.Struct({
   offset: Schema.optionalKey(symmyReadOffsetSchema),
   priceLimit: Schema.optionalKey(symmyReadLimitSchema),
   priceOffset: Schema.optionalKey(symmyReadOffsetSchema),
+});
+/** The public `GET /admin/orders` query: paging and the start of an incremental pull. */
+export const SymmyOrdersReadQuerySchema = Schema.Struct({
+  limit: Schema.optionalKey(symmyReadLimitSchema),
+  offset: Schema.optionalKey(symmyReadOffsetSchema),
+  updatedFrom: Schema.optionalKey(Schema.DateTimeUtcFromString),
 });
 /** A comma-separated `fields` list decoded to its names; one name outside the route's own list gives 400. */
 const symmyFieldsQuerySchema = (maxLength: number, isName: (name: string) => boolean, description: string) =>

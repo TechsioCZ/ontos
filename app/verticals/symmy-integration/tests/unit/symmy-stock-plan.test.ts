@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import { SourceStockPositionResolutionResponseSchema } from '@app/inventory/api/source-stock-position-resolution';
+import { InventorySourceAssertionProposalSchema } from '@app/inventory/source-assertion';
+import {
+  classifyInventorySourceImport,
+  InventorySourceImportActionInvocationIdSchema,
+} from '@app/inventory/source-import-outcome';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -16,7 +21,6 @@ import type { SymmyStockPositionFacts } from '../../shared/domain/symmy-stock-ba
 import {
   buildSymmyProductPlan,
   createProductOperation,
-  createVariantOperation,
   provisionStockItemOperation,
 } from '../../src/persistence/symmy-product-plan.ts';
 import { buildSymmyStockPlan, stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
@@ -64,11 +68,12 @@ const row = (itemKey: string, locationKey = 'warehouse-1') => ({
   businessObservedAt: '2026-01-01T10:00:00.000Z',
   itemKey,
   locationKey,
-  quantity: { amount: '12.5', unitRef },
-  revision: 'r1',
+  quantity: '12.5',
+  revision: '1',
   sourceReference: 'erp-r1',
 });
-const rowsOf = (...rows: readonly ReturnType<typeof row>[]) => Schema.decodeUnknownSync(SymmyStockRowsSchema)(rows);
+const rowsOf = (...rows: readonly (typeof SymmyStockRowsSchema.Encoded)[number][]) =>
+  Schema.decodeUnknownSync(SymmyStockRowsSchema)(rows);
 const resolution = (itemKey: string) =>
   Schema.decodeUnknownSync(SourceStockPositionResolutionResponseSchema)({
     _tag: 'RESOLVED',
@@ -98,18 +103,18 @@ const factsOf = (...keys: readonly string[]): SymmyStockPositionFacts =>
     })),
   );
 const digest = (value: string) => Effect.succeed(createHash('sha256').update(value).digest('hex'));
-const productVariant = (identifier?: { readonly type: 'sku' | 'ean'; readonly value: string }) =>
-  identifier === undefined ? { localized: [], prices: [] } : { identifier, localized: [], prices: [] };
 const build = (
   rows: ReturnType<typeof rowsOf>,
   facts: SymmyStockPositionFacts | null,
   selected: SymmyFixtureExecutionPlan = template,
+  idempotencyKey = 'stock-key-1',
+  receivedAt = '2026-01-01T12:00:00.000Z',
 ) =>
   buildSymmyStockPlan({
     digest,
     facts: facts ?? undefined,
-    idempotencyKey: 'stock-key-1',
-    receivedAt: DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
+    idempotencyKey,
+    receivedAt: DateTime.makeUnsafe(receivedAt),
     rows,
     template: selected,
   });
@@ -123,88 +128,6 @@ const noHeldProducts = {
 };
 
 describe('Symmy stock from the public Inventory resolution contract', () => {
-  it.effect('keeps Catalog work for mixed SKU, EAN-only and missing-key variants without inventing stock keys', () =>
-    Effect.gen(function* test() {
-      const productTemplate = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
-        inventoryBackendId: source.issuer.backendId,
-        inventorySource: source,
-        items: [
-          {
-            effects: [createProductOperation, provisionStockItemOperation].map((operation, index) => ({
-              effectKey: `enrolled-${index}`,
-              operation,
-            })),
-            itemKey: 'products',
-            source: { ...enrolledSource, entityKind: 'PRODUCT' },
-          },
-          {
-            effects: [{ effectKey: 'variant', operation: createVariantOperation }],
-            itemKey: 'variants',
-            source: { ...enrolledSource, entityKind: 'VARIANT' },
-          },
-        ],
-      });
-      const plan = Option.getOrThrow(
-        yield* buildSymmyProductPlan({
-          catalog: noHeldProducts,
-          digest,
-          idempotencyKey: 'mixed-products',
-          legalEntityId: Option.getOrUndefined(Option.none<string>()),
-          priceGroups: [],
-          receivedAt: DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
-          route: { mappingVersion: 'v1', routeId: '66666666-6666-4666-8666-666666666666' },
-          rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)([
-            { name: 'SKU', unsupported: [], variants: [productVariant({ type: 'sku', value: 'real-SKU' })] },
-            {
-              identifier: { type: 'ean', value: '1234567890123' },
-              name: 'EAN only',
-              unsupported: [],
-              variants: [productVariant({ type: 'ean', value: '1234567890123' })],
-            },
-            {
-              name: 'Mixed variants',
-              unsupported: [],
-              variants: [
-                productVariant(),
-                productVariant({ type: 'sku', value: 'second-SKU' }),
-                productVariant({ type: 'ean', value: '9876543210123' }),
-                productVariant(),
-              ],
-            },
-          ]),
-          template: productTemplate,
-          tenantId,
-        }),
-      );
-      const effects = plan.items.flatMap((item) => item.effects);
-      expect(
-        effects.filter(({ operation }) => operation.entrypointKey === createProductOperation.entrypointKey),
-      ).toHaveLength(3);
-      expect(
-        effects.filter(({ operation }) => operation.entrypointKey === createVariantOperation.entrypointKey),
-      ).toHaveLength(3);
-      const provisions = effects.flatMap(({ intent }) =>
-        Match.value(intent).pipe(
-          Match.when(
-            { _tag: 'CatalogProductDependentEffect', request: { _tag: 'ProvisionSourceStockItem' } },
-            ({ request }) => [request.itemKey],
-          ),
-          Match.orElse(() => []),
-        ),
-      );
-      expect(provisions).toEqual(['real-SKU', 'second-SKU']);
-      expect(
-        plan.items
-          .filter(({ itemKey }) => itemKey === 'product-1' || itemKey === 'product-2')
-          .map(({ unsupportedBranches }) => unsupportedBranches),
-      ).toEqual([
-        [{ branchKey: 'StockProvisioningHint', kind: 'StockProvisioningHint' }],
-        [{ branchKey: 'StockProvisioningHint', kind: 'StockProvisioningHint' }],
-      ]);
-      expect(plan.items.find(({ itemKey }) => itemKey === 'product-0')?.unsupportedBranches).toBeUndefined();
-    }),
-  );
-
   it.effect('accepts two unseen SKUs without a configuration change and pins the owner positions', () =>
     Effect.gen(function* test() {
       const rows = rowsOf(row('unseen-A'), row('unseen-B'));
@@ -240,7 +163,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
     }),
   );
 
-  it.effect('keeps an early stock batch unadmitted until product provisioning is visible to the public read', () =>
+  it.effect('keeps a stock batch without any owner answer unadmitted', () =>
     Effect.gen(function* test() {
       const rows = rowsOf(row('unseen-A'));
       expect(Option.isNone(yield* build(rows, null))).toBe(true);
@@ -256,7 +179,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
     }),
   );
 
-  it.effect('rejects foreign source, backend, policy, location, tenant and unit facts rather than guessing', () =>
+  it.effect('rejects foreign source, backend, policy, location and tenant facts rather than guessing', () =>
     Effect.gen(function* test() {
       const rows = rowsOf(row('unseen-A'));
       const [fact] = factsOf('unseen-A');
@@ -286,35 +209,131 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
             positionRef: { ...current.positionRef, tenantId: '22222222-2222-4222-8222-222222222222' },
           },
         },
+        { ...fact, resolution: { _tag: 'UNRESOLVED', reason: 'ITEM_CORRELATION_AMBIGUOUS' } },
       ];
       for (const denied of deniedFacts) {
         expect(
           Option.isNone(yield* build(rows, Schema.decodeUnknownSync(SymmyStockPositionFactsSchema)([denied]))),
         ).toBe(true);
       }
-      for (const denied of [
-        row('unseen-A', 'foreign-location'),
-        {
-          ...row('unseen-A'),
-          quantity: { amount: '1', unitRef: { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333334' } },
-        },
-        {
-          ...row('unseen-A'),
-          quantity: { amount: '1', unitRef: { ...unitRef, tenantId: '22222222-2222-4222-8222-222222222222' } },
-        },
-      ]) {
-        expect(Option.isNone(yield* build(rowsOf(denied), [fact]))).toBe(true);
-      }
       const { inventoryBackendId: _removed, ...withoutBackend } = template;
       expect(Option.isNone(yield* build(rows, [fact], withoutBackend))).toBe(true);
     }),
   );
 
-  it.effect('rejects duplicate resolution answers and requires every row to resolve before admission', () =>
+  it.effect('rejects missing or duplicate resolution answers before admission', () =>
     Effect.gen(function* test() {
       const facts = factsOf('unseen-A');
       expect(Option.isNone(yield* build(rowsOf(row('unseen-A')), [...facts, ...facts]))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(row('unseen-A'), row('unseen-B')), facts))).toBe(true);
+    }),
+  );
+
+  it.effect('refuses only the rows the owners cannot apply and keeps one item per row in request order', () =>
+    Effect.gen(function* test() {
+      const [ready] = factsOf('unseen-A');
+      assert.isDefined(ready);
+      const unresolved = (['ITEM_NOT_PROVISIONED', 'POSITION_NOT_FOUND', 'STOCK_ITEM_RETIRED'] as const).map(
+        (reason) => ({ request: { ...ready.request, itemKey: reason }, resolution: { _tag: 'UNRESOLVED', reason } }),
+      );
+      const facts = Schema.decodeUnknownSync(SymmyStockPositionFactsSchema)([...unresolved, ready]);
+      const rows = rowsOf(
+        row('ITEM_NOT_PROVISIONED'),
+        row('POSITION_NOT_FOUND'),
+        row('unseen-A'),
+        row('STOCK_ITEM_RETIRED'),
+        row('unseen-A', 'foreign-location'),
+      );
+      const plan = Option.getOrThrow(yield* build(rows, facts));
+      expect(plan.items.map(({ itemKey }) => itemKey)).toEqual([0, 1, 2, 3, 4].map((index) => `stock-${index}`));
+      expect(plan.items.map(({ effects }) => effects.length)).toEqual([0, 0, 1, 0, 0]);
+      for (const { unsupportedBranches } of plan.items.filter(({ effects }) => effects.length === 0)) {
+        expect(unsupportedBranches).toEqual([{ branchKey: 'stock', kind: 'StockProvisioningHint' }]);
+      }
+      const none = Option.getOrThrow(yield* build(rowsOf(row('unseen-A', 'foreign-location')), []));
+      expect(none.items.map(({ effects }) => effects)).toEqual([[]]);
+    }),
+  );
+
+  it.effect('derives the unit and the missing ordering evidence from the first admission', () =>
+    Effect.gen(function* test() {
+      const bare = { itemKey: 'unseen-A', locationKey: 'warehouse-1' };
+      const assertionOf = Effect.fnUntraced(function* assertionOf(quantity: string, key: string, receivedAt: string) {
+        const plan = Option.getOrThrow(
+          yield* build(rowsOf({ ...bare, quantity }), factsOf('unseen-A'), template, key, receivedAt),
+        );
+        const [effect] = plan.items[0].effects;
+        assert.isDefined(effect);
+        return Schema.decodeUnknownSync(
+          Schema.Struct({
+            payload: Schema.Struct({ items: Schema.Tuple([InventorySourceAssertionProposalSchema]) }),
+          }),
+        )(effect.intent).payload.items[0];
+      });
+      const first = yield* assertionOf('12.5', 'run-1', '2026-01-01T12:00:00.000Z');
+      expect(first).toMatchObject({
+        businessObservedAt: '2026-01-01T12:00:00.000Z',
+        orderingEvidence: { revision: String(Date.parse('2026-01-01T12:00:00.000Z')) },
+        quantity: { amount: '12.5', unitRef },
+      });
+      const classify = (proposal: typeof first, accepted: typeof first) =>
+        classifyInventorySourceImport({
+          acceptedHistory: [
+            {
+              actionInvocationId: Schema.decodeUnknownSync(InventorySourceImportActionInvocationIdSchema)(
+                '77777777-7777-4777-8777-777777777777',
+              ),
+              itemIndex: 0,
+              outcome: { assertionId: accepted.assertionId, postEffectOnHand: accepted.quantity, status: 'ACCEPTED' },
+              proposal: accepted,
+            },
+          ],
+          proposal,
+        });
+      // A later run of the same figure, and of a changed one, is a newer assertion of its own.
+      for (const quantity of ['12.5', '7']) {
+        const later = yield* assertionOf(quantity, 'run-2', '2026-01-01T13:00:00.000Z');
+        expect(later.sourceReference).not.toBe(first.sourceReference);
+        expect(classify(later, first)).toEqual({ status: 'CANDIDATE' });
+      }
+    }),
+  );
+
+  it.effect('reports a re-sent figure with its own observed time as the duplicate of the accepted one', () =>
+    Effect.gen(function* test() {
+      const proposalOf = Effect.fnUntraced(function* proposalOf(key: string, receivedAt: string) {
+        const rows = rowsOf({
+          businessObservedAt: '2026-01-01T10:00:00.000Z',
+          itemKey: 'unseen-A',
+          locationKey: 'warehouse-1',
+          quantity: '12.5',
+        });
+        const plan = Option.getOrThrow(yield* build(rows, factsOf('unseen-A'), template, key, receivedAt));
+        const [effect] = plan.items[0].effects;
+        assert.isDefined(effect);
+        return Schema.decodeUnknownSync(
+          Schema.Struct({
+            payload: Schema.Struct({ items: Schema.Tuple([InventorySourceAssertionProposalSchema]) }),
+          }),
+        )(effect.intent).payload.items[0];
+      });
+      const accepted = yield* proposalOf('run-1', '2026-01-01T12:00:00.000Z');
+      const resent = yield* proposalOf('run-2', '2026-01-01T13:00:00.000Z');
+      expect(
+        classifyInventorySourceImport({
+          acceptedHistory: [
+            {
+              actionInvocationId: Schema.decodeUnknownSync(InventorySourceImportActionInvocationIdSchema)(
+                '77777777-7777-4777-8777-777777777777',
+              ),
+              itemIndex: 0,
+              outcome: { assertionId: accepted.assertionId, postEffectOnHand: accepted.quantity, status: 'ACCEPTED' },
+              proposal: accepted,
+            },
+          ],
+          proposal: resent,
+        }),
+      ).toMatchObject({ duplicateOfAssertionId: accepted.assertionId, status: 'DUPLICATE' });
     }),
   );
 
@@ -339,6 +358,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
         const plan = Option.getOrThrow(
           yield* buildSymmyProductPlan({
             catalog: noHeldProducts,
+            currentPrices: [],
             digest,
             idempotencyKey: 'products-key',
             legalEntityId: Option.getOrUndefined(Option.none<string>()),
@@ -350,7 +370,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
                 identifier: { type: 'sku', value: sku },
                 name: sku,
                 unsupported: [],
-                variants: [{ localized: [], prices: [] }],
+                variants: [{ identifier: { type: 'sku', value: sku }, localized: [], prices: [] }],
               })),
             ),
             template: productTemplate,

@@ -114,6 +114,8 @@ const ownerOperationProviders = [
       { entrypointKey: 'party.registry.update-contact-point', schemaVersion: '1' },
       { entrypointKey: 'party.registry.end-contact-point', schemaVersion: '1' },
       { entrypointKey: 'party.registry.api.party-source-effect-receipt', schemaVersion: '1' },
+      { entrypointKey: 'party.registry.api.source-profile-export', schemaVersion: '1' },
+      { entrypointKey: 'party.registry.api.organization-record-facts', schemaVersion: '1' },
     ],
   },
   {
@@ -158,6 +160,9 @@ const syncProviderEntrypoints = new Set([
   'commerce.customer-context.create-customer-group',
   'commerce.customer-context.update-customer-group',
   'commerce.customer-context.api.customer-group-definition-source',
+  'commerce.customer-context.assign-customer-price-group',
+  'commerce.customer-context.assign-counterparty-price-group',
+  'commerce.customer-context.api.customer-price-group-assignment-receipt',
   'commerce.inventory.api.source-stock-position-resolution',
   'commerce.inventory.import-source-assertion',
   'commerce.inventory.api.inventory-source-import-receipt',

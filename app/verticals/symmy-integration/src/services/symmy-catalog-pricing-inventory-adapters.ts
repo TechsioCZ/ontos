@@ -81,6 +81,7 @@ import {
 import { InventorySourceImportActionInvocationIdSchema } from '@app/inventory/source-import-outcome';
 import type { InventorySourceImportOutcome } from '@app/inventory/source-import-outcome';
 import { CreatePriceGroupPayloadSchema } from '@app/price-group-catalog/actions/create-price-group';
+import { CreatePriceGroupDefinitionRevisionPayloadSchema } from '@app/price-group-catalog/actions/create-price-group-definition-revision';
 import {
   executeCreatePriceGroupWithAuthorization,
   executePriceGroupCatalogHeadWithAuthorization,
@@ -96,7 +97,7 @@ import {
 import { executePriceDefinitionWithAuthorization } from '@app/pricing-contracts/price-definition/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
-import { Context, Effect, Exit, Layer, Match, Option, Schema, Stream } from 'effect';
+import { Context, DateTime, Duration, Effect, Exit, Layer, Match, Option, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import {
@@ -357,6 +358,18 @@ export const materializeSymmyCatalogPricingInventorySourceOccurrence = (
         ? intent
         : { ...intent, payload: { ...intent.payload, sourceCorrelation: { ...source, sourceOccurrenceId } } };
     }),
+    Match.tag('PriceGroupReviseAtCurrent', (intent) => {
+      const source = intent.payload.sourceCorrelation;
+      return source === undefined || source.sourceOccurrenceId !== undefined
+        ? intent
+        : { ...intent, payload: { ...intent.payload, sourceCorrelation: { ...source, sourceOccurrenceId } } };
+    }),
+    Match.tag('PriceGroupKeep', (intent) => {
+      const source = intent.sourceCorrelation;
+      return source === undefined || source.sourceOccurrenceId !== undefined
+        ? intent
+        : { ...intent, sourceCorrelation: { ...source, sourceOccurrenceId } };
+    }),
     Match.orElse((intent) => intent),
   );
 
@@ -416,9 +429,14 @@ const checkedIntent = Effect.fn('SymmyOwnerAdapters.checkedIntent')(function* ch
       PriceGroupCreate: ({ payload }) =>
         target === undefined && priceGroupSourceMatches(input, payload.sourceCorrelation),
       PriceGroupCreateAtCatalogHead: () => false,
+      PriceGroupKeep: ({ priceGroupRef, sourceCorrelation }) =>
+        expectedTarget(priceGroupRef) && priceGroupSourceMatches(input, sourceCorrelation),
       PriceGroupRevise: ({ payload }) =>
         expectedTarget(payload.expectedCurrent.priceGroupRef) &&
         priceGroupSourceMatches(input, payload.sourceCorrelation),
+      PriceGroupReviseAtCurrent: () => false,
+      PriceKeep: (kept) =>
+        expectedTarget(kept.priceRef) && kept.priceGroupRef.tenantId === tenantId && priceSourceMatches(input, kept),
       PriceRevise: ({ payload }) =>
         expectedTarget(payload.priceRef) &&
         Match.value(payload).pipe(
@@ -701,9 +719,15 @@ interface ProductEffectReference {
   readonly itemKey: string;
 }
 
+/** The effects whose receipt names a Product: its create, or the binding that starts the plan of a held one. */
+const productRootOperation = Schema.Literals([
+  'commerce.catalog.create-product',
+  'commerce.catalog.bind-initial-variant-source',
+]);
+
 /**
- * The receipt of the Product create effect a dependent effect names: the parent must be this job's settled Product
- * create, declared in the dependent's own dependencies, and its receipt must belong to the route's tenant.
+ * The receipt of the Product effect a dependent effect names: the parent must be this job's settled Product
+ * create or binding, declared in the dependent's own dependencies, and its receipt must belong to the route's tenant.
  */
 const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreatedProductParent')(function* createdParent(
   input: SymmyEffectAdapterInput,
@@ -719,7 +743,7 @@ const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreated
     parent.state !== 'settled' ||
     Option.isNone(parent.outcome) ||
     parent.effect.ref.operation.moduleId !== catalogModuleId ||
-    parent.effect.ref.operation.entrypointKey !== 'commerce.catalog.create-product'
+    !Schema.is(productRootOperation)(parent.effect.ref.operation.entrypointKey)
   ) {
     return yield* symmyJobWorkerInvalid();
   }
@@ -770,8 +794,8 @@ const readinessReceipt = Effect.fn('SymmyOwnerAdapters.readinessReceipt')(functi
 
 /**
  * The Variant a text or a price of the Product is about: the further Variant its `variantParent` create effect
- * settled on (the owner's own answer, so a replayed source record keeps its Variant) or, without one, the initial
- * Variant of the Product the create receipt names.
+ * settled on (the owner's own answer, so a replayed source record keeps its Variant), the held further Variant it
+ * names, or else the initial Variant of the Product the parent receipt names.
  */
 const requireCreatedVariant = Effect.fn('SymmyOwnerAdapters.requireCreatedVariant')(function* createdVariant(
   input: SymmyEffectAdapterInput,
@@ -780,7 +804,11 @@ const requireCreatedVariant = Effect.fn('SymmyOwnerAdapters.requireCreatedVarian
 ) {
   const reference = intent.variantParent;
   if (reference === undefined) {
-    return product.initialVariantRef;
+    const held = intent.variantRef;
+    if (held !== undefined && held.tenantId !== product.productRef.tenantId) {
+      return yield* symmyJobWorkerInvalid();
+    }
+    return held ?? product.initialVariantRef;
   }
   const parents = input.dependencies.filter(
     (dependency) => dependency.itemKey === reference.itemKey && dependency.effect.effectKey === reference.effectKey,
@@ -1269,6 +1297,32 @@ const recordCurrentNativeInvocation = Effect.fn('SymmyOwnerAdapters.recordCurren
     return original.value.actionInvocationId;
   },
 );
+/**
+ * A binding answers with the Product and its initial Variant, which its dependents read as they would read a create
+ * receipt. The invocation it names is the original create, never the binding's own.
+ */
+const captureBoundProduct = Effect.fn('SymmyOwnerAdapters.captureBoundProduct')(function* captureBinding(
+  input: SymmyEffectAdapterInput,
+  result: { readonly originalCreateInvocationId: string; readonly productId: string; readonly variantId: string },
+) {
+  const target = input.effect.ref.originalTarget;
+  if (target === undefined || target.resourceId !== result.productId) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[0])({
+    _tag: 'ProductCreated',
+    actionInvocationId: result.originalCreateInvocationId,
+    initialVariantRef: {
+      moduleId: catalogModuleId,
+      resourceId: result.variantId,
+      resourceType: 'commerce.catalog.variant',
+      tenantId: target.tenantId,
+    },
+    productRef: target,
+  }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  return yield* input.recordOwnerReceipt(receipt);
+});
+
 const createdSourceOutcome = (
   input: SymmyEffectAdapterInput,
   currentInvocationId: string,
@@ -1390,7 +1444,10 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
         PriceDefineFromGroupEffect: () => Option.none(),
         PriceGroupCreate: () => Option.none(),
         PriceGroupCreateAtCatalogHead: () => Option.none(),
+        PriceGroupKeep: () => Option.none(),
         PriceGroupRevise: () => Option.none(),
+        PriceGroupReviseAtCurrent: () => Option.none(),
+        PriceKeep: () => Option.none(),
         PriceRevise: () => Option.none(),
       }),
       Match.exhaustive,
@@ -1503,6 +1560,7 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
             requestCorrelation,
             options,
           ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+          yield* captureBoundProduct(input, result);
           return initialVariantBindingOutcome(input, result);
         },
       ),
@@ -1736,6 +1794,7 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
         );
       }),
       PriceGroupCreateAtCatalogHead: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceGroupKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceGroupRevise: Effect.fn('SymmyOwnerAdapters.PriceGroupRevise')(function* PriceGroupRevise() {
         const result = yield* executePriceGroupResultLookupWithAuthorization(
           { actionInvocationId: invocationId },
@@ -1755,6 +1814,8 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
           result.receipt.businessOriginalInvocationId ?? result.receipt.actionInvocationId,
         );
       }),
+      PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: Effect.fn('SymmyOwnerAdapters.PriceRevise')(function* PriceRevise() {
         const result = yield* executePriceSourceResultLookupWithAuthorization(
           { actionInvocationId: invocationId },
@@ -1815,7 +1876,10 @@ const recoveryReadRequestHash = Effect.fn('SymmyOwnerAdapters.recoveryReadReques
       PriceDefineFromGroupEffect: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceGroupCreate: () => group,
       PriceGroupCreateAtCatalogHead: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceGroupKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceGroupRevise: () => group,
+      PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: () => price,
     }),
     Match.exhaustive,
@@ -1920,7 +1984,11 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
             requestCorrelation,
             options,
           );
-          return 'variantId' in result ? initialVariantBindingOutcome(input, result) : safeOutcome(input, 'unresolved');
+          if (!('variantId' in result)) {
+            return safeOutcome(input, 'unresolved');
+          }
+          yield* captureBoundProduct(input, result);
+          return initialVariantBindingOutcome(input, result);
         },
       ),
       CatalogConfirmGtin: Effect.fn('SymmyOwnerAdapters.confirmGtin')(function* confirmGtin({ payload: candidate }) {
@@ -2210,6 +2278,7 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
         return yield* recoveryOutcome(input, intent, recoveryWire, currentInvocationId, contract, crypto);
       }),
       PriceGroupCreateAtCatalogHead: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceGroupKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceGroupRevise: Effect.fn('SymmyOwnerAdapters.PriceGroupRevise')(function* PriceGroupRevise(intent) {
         const result = yield* executeCreatePriceGroupDefinitionRevisionWithAuthorization(
           intent.payload,
@@ -2228,6 +2297,8 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
           result.businessOriginalInvocationId ?? result.created.actionInvocationId,
         );
       }),
+      PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: Effect.fn('SymmyOwnerAdapters.PriceRevise')(function* PriceRevise(intent) {
         const result = yield* executeRevisePriceWithAuthorization(
           intent.payload,
@@ -2366,10 +2437,13 @@ export const prepareSymmyCatalogPricingInventoryRequestHash = Effect.fn(
           Effect.map((identity) => identity.requestHash),
         ),
       PriceGroupCreateAtCatalogHead: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceGroupKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceGroupRevise: ({ payload }) =>
         prepareCreatePriceGroupDefinitionRevisionOriginalRequestIdentity(payload, tenantPrincipal).pipe(
           Effect.map((identity) => identity.requestHash),
         ),
+      PriceGroupReviseAtCurrent: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceKeep: () => Effect.fail(symmyJobWorkerInvalid()),
       PriceRevise: ({ payload }) =>
         priceLegalEntity.pipe(
           Effect.flatMap((legalEntity) =>
@@ -2385,7 +2459,7 @@ export const prepareSymmyCatalogPricingInventoryRequestHash = Effect.fn(
 
 const listPriceWriteTag = Schema.Literals(['PriceDefine', 'PriceRevise']);
 
-/** The price list a price of the batch route is written to. The body names it, the route enrollment never does. */
+/** The price list a price is written to directly. The plan names it from the list the body names. */
 const requestedPriceGroup = (requestIntent: SymmyCatalogPricingInventoryIntent) =>
   Match.value(requestIntent).pipe(
     Match.tag('PriceDefine', ({ payload }) => {
@@ -2396,8 +2470,11 @@ const requestedPriceGroup = (requestIntent: SymmyCatalogPricingInventoryIntent) 
     Match.orElse(() => Option.none()),
   );
 
-/** The price list the owner holds the price in now, or none when the price is not current in any list. */
-const readCurrentPriceGroup = Effect.fn('SymmyOwnerAdapters.readCurrentPriceGroup')(function* readCurrentGroup(
+/**
+ * The price list a price is current in and the Current Revision it holds there, read from Pricing now, or none when
+ * the price is not current in any list. An answer Pricing declares retryable is a failed read, not an absent price.
+ */
+const readCurrentPrice = Effect.fn('SymmyOwnerAdapters.readCurrentPrice')(function* readCurrent(
   input: SymmyEffectAdapterInput,
   priceRef: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'PriceRevise' }>['payload']['priceRef'],
   contract: AdapterContract,
@@ -2419,10 +2496,15 @@ const readCurrentPriceGroup = Effect.fn('SymmyOwnerAdapters.readCurrentPriceGrou
     wire.requestCorrelation,
     wire.options,
   ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  if (result.outcome === 'PRICE_DEFINITION_UNAVAILABLE') {
+    return yield* symmyJobWorkerUnavailable();
+  }
   return Match.value(result).pipe(
     Match.when({ outcome: 'PRICE_DEFINITION_CURRENT' }, ({ definition }) => {
       const selector = definition.identityKey.priceGroupSelector;
-      return selector.kind === 'PRICE_GROUP' ? Option.some(selector.priceGroupRef) : Option.none();
+      return selector.kind === 'PRICE_GROUP'
+        ? Option.some({ priceGroupRef: selector.priceGroupRef, revisionId: definition.revision.revisionId })
+        : Option.none();
     }),
     Match.orElse(() => Option.none()),
   );
@@ -2475,17 +2557,36 @@ const sourceCreatedPriceGroup = Effect.fn('SymmyOwnerAdapters.sourceCreatedPrice
   return Option.isSome(found);
 });
 
+const priceGroupDependency = (intent: SymmyPinnedEffect['intent']) =>
+  Match.value(intent).pipe(
+    Match.tag('PriceDefineFromGroupEffect', (selected) => Option.some(selected)),
+    Match.orElse(() => Option.none()),
+  );
+
+/** The admitted command of the effect, before the adapter resolved what it could not know at admission. */
+const admittedIntent = (input: SymmyEffectAdapterInput) =>
+  input.acceptedPlan?.items
+    .find((item) => item.itemId === input.effect.itemId)
+    ?.effects.find((effect) => effect.ref.effectId === input.effect.ref.effectId)?.intent;
+
 /**
- * A price of the batch route is written only to the list its body named, and only when that list was created
- * by this route's own source. A REVISE additionally needs the price to be current in that same list.
+ * A price written straight to a list that exists, on either price route, goes only to a list this route's own
+ * source created. A REVISE additionally needs the price to be current in that same list.
  */
 const verifyBatchPriceGroup = Effect.fn('SymmyOwnerAdapters.verifyBatchPriceGroup')(function* batchPriceGroup(
   input: SymmyEffectAdapterInput,
   requestIntent: SymmyCatalogPricingInventoryIntent,
+  originalEffect: SymmyPinnedEffect,
   contract: AdapterContract,
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
-  if (input.routeKey !== 'priceListPricesBatch' || !Schema.is(listPriceWriteTag)(requestIntent._tag)) {
+  if (
+    (input.routeKey !== 'priceListPricesBatch' && input.routeKey !== 'priceListsBatchUpsert') ||
+    !Schema.is(listPriceWriteTag)(requestIntent._tag) ||
+    // A price under a list its own job creates is proven against that create instead.
+    Option.isSome(priceGroupDependency(originalEffect.intent)) ||
+    Option.isSome(priceGroupDependency(admittedIntent(input)))
+  ) {
     return true;
   }
   const requested = requestedPriceGroup(requestIntent);
@@ -2497,8 +2598,8 @@ const verifyBatchPriceGroup = Effect.fn('SymmyOwnerAdapters.verifyBatchPriceGrou
     Match.orElse(() => Option.none()),
   );
   if (Option.isSome(revised)) {
-    const current = yield* readCurrentPriceGroup(input, revised.value, contract, crypto);
-    if (Option.isNone(current) || !sameRef(current.value, requested.value)) {
+    const current = yield* readCurrentPrice(input, revised.value, contract, crypto);
+    if (Option.isNone(current) || !sameRef(current.value.priceGroupRef, requested.value)) {
       return false;
     }
   }
@@ -2509,6 +2610,12 @@ type PriceGroupAtHeadIntent = Extract<
   SymmyCatalogPricingInventoryIntent,
   { readonly _tag: 'PriceGroupCreateAtCatalogHead' }
 >;
+type PriceGroupAtCurrentIntent = Extract<
+  SymmyCatalogPricingInventoryIntent,
+  { readonly _tag: 'PriceGroupReviseAtCurrent' }
+>;
+/** The owner refuses a definition that starts before it accepts it, so a revision starts shortly after it is sent. */
+const revisionStartDelay = Duration.seconds(30);
 type PriceFromGroupIntent = Extract<
   SymmyCatalogPricingInventoryIntent,
   { readonly _tag: 'PriceDefineFromGroupEffect' }
@@ -2669,6 +2776,29 @@ const resolveGroupDependency = Effect.fn('SymmyOwnerAdapters.resolveGroupDepende
       }),
     ),
     Match.tag(
+      'PriceGroupReviseAtCurrent',
+      Effect.fn('SymmyOwnerAdapters.resolveRevisionStart')(function* dateRevision(intent: PriceGroupAtCurrentIntent) {
+        // As for the catalog head: the resolved command is recorded before the owner call, so only a new one resolves.
+        if (
+          input.originalExecutorPrincipalId !== undefined ||
+          input.originalInvocationId !== undefined ||
+          !input.canExecuteNewEffects
+        ) {
+          return yield* symmyJobWorkerInvalid();
+        }
+        const payload = yield* Schema.decodeUnknownEffect(CreatePriceGroupDefinitionRevisionPayloadSchema)({
+          ...intent.payload,
+          effectiveFrom: DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, revisionStartDelay)),
+        }).pipe(Effect.mapError(symmyJobWorkerInvalid));
+        const effect = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
+          ...input.effect,
+          intent: { _tag: 'PriceGroupRevise', payload },
+        }).pipe(Effect.mapError(symmyJobWorkerInvalid));
+        yield* input.recordResolvedEffect(effect);
+        return { ...input, effect };
+      }),
+    ),
+    Match.tag(
       'PriceDefineFromGroupEffect',
       Effect.fn('SymmyOwnerAdapters.resolvePriceGroupParent')(function* materializePrice(intent: PriceFromGroupIntent) {
         if (
@@ -2703,12 +2833,6 @@ const resolveGroupDependency = Effect.fn('SymmyOwnerAdapters.resolveGroupDepende
   );
 });
 
-const priceGroupDependency = (intent: SymmyPinnedEffect['intent']) =>
-  Match.value(intent).pipe(
-    Match.tag('PriceDefineFromGroupEffect', (selected) => Option.some(selected)),
-    Match.orElse(() => Option.none()),
-  );
-
 const verifyPriceListDependency = Effect.fn('SymmyOwnerAdapters.verifyPriceListDependency')(function* verifyDependency(
   input: SymmyEffectAdapterInput,
   originalEffect: SymmyPinnedEffect,
@@ -2727,13 +2851,11 @@ const verifyPriceListDependency = Effect.fn('SymmyOwnerAdapters.verifyPriceListD
   if (Option.isSome(priceGroupDependency(originalEffect.intent))) {
     return true;
   }
-  // A resumed materialized command must still prove that its original admitted intent named that parent.
-  const admittedEffect = input.acceptedPlan?.items
-    .find((item) => item.itemId === input.effect.itemId)
-    ?.effects.find((effect) => effect.ref.effectId === input.effect.ref.effectId);
-  const dependency = priceGroupDependency(admittedEffect?.intent);
+  // A resumed materialized command must still prove that its original admitted intent named that parent. One
+  // that named none writes to a list that existed, which `verifyBatchPriceGroup` proved.
+  const dependency = priceGroupDependency(admittedIntent(input));
   if (Option.isNone(dependency)) {
-    return false;
+    return true;
   }
   const priceGroupRef = yield* readCreatedPriceGroup(input, dependency.value, contract, crypto);
   return sameRef(priceGroupRef, requestedGroup.value);
@@ -2824,6 +2946,7 @@ const preDispatchStage = Schema.Literals([
   'group-dependency',
   'provisioning-validation',
   'intent-validation',
+  'kept-validation',
   'batch-price-group',
   'price-list-dependency',
   'target-validation',
@@ -2833,6 +2956,50 @@ const preDispatchStage = Schema.Literals([
   'request-identity',
   'record-owner-request',
 ]);
+
+/**
+ * A list or a price nothing is written to is answered here, on the revision adapter it is planned for. A kept price
+ * was compared with the revision the request was admitted on, so it is unchanged only while Pricing still holds that
+ * revision as current in the same list; a price another request moved meanwhile is a conflict, as a revision
+ * fenced on the outdated one would be.
+ */
+const keptOutcome = Effect.fn('SymmyOwnerAdapters.keptOutcome')(function* kept(
+  input: SymmyEffectAdapterInput,
+  intent: SymmyCatalogPricingInventoryIntent,
+  contract: AdapterContract,
+  crypto: SecureRandom.SecureRandom['Service'],
+) {
+  const none = Effect.succeed(Option.none<SymmyExecutionOutcome>());
+  if (!input.canExecuteNewEffects) {
+    return yield* none;
+  }
+  return yield* Match.value(intent).pipe(
+    Match.tag('PriceGroupKeep', ({ verdict }) =>
+      contract.tag === 'PriceGroupRevise'
+        ? Effect.succeed(Option.some(safeOutcome(input, verdict === 'UNCHANGED' ? 'accepted_no_change' : 'conflict')))
+        : none,
+    ),
+    Match.tag('PriceKeep', ({ priceGroupRef, priceRef, revisionId }) =>
+      contract.tag === 'PriceRevise'
+        ? readCurrentPrice(input, priceRef, contract, crypto).pipe(
+            Effect.map((current) =>
+              Option.some(
+                safeOutcome(
+                  input,
+                  Option.isSome(current) &&
+                    current.value.revisionId === revisionId &&
+                    sameRef(current.value.priceGroupRef, priceGroupRef)
+                    ? 'accepted_no_change'
+                    : 'conflict',
+                ),
+              ),
+            ),
+          )
+        : none,
+    ),
+    Match.orElse(() => none),
+  );
+});
 
 const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRandom['Service']): SymmyEffectAdapter => ({
   execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
@@ -2858,6 +3025,10 @@ const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRando
     const input = yield* observe('group-dependency', resolveGroupDependency(productInput, contract, crypto));
     yield* observe('provisioning-validation', validateProvisioningResolution(input));
     const intent = yield* observe('intent-validation', checkedIntent(input));
+    const kept = yield* observe('kept-validation', keptOutcome(input, intent, contract, crypto));
+    if (Option.isSome(kept)) {
+      return kept.value;
+    }
     if (!Schema.is(Schema.Literal(contract.tag))(intent._tag)) {
       return yield* symmyJobWorkerInvalid();
     }
@@ -2874,7 +3045,7 @@ const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRando
     }
     const batchGroupMatches = yield* observe(
       'batch-price-group',
-      verifyBatchPriceGroup(input, intent, contract, crypto),
+      verifyBatchPriceGroup(input, intent, originalInput.effect, contract, crypto),
     );
     if (
       !batchGroupMatches ||

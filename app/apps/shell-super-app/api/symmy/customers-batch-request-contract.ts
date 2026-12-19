@@ -3,6 +3,7 @@ import { AddContactPointPayloadSchema } from '@app/party-registry/actions/add-co
 import { CreatePartyPayloadSchema } from '@app/party-registry/actions/create-party';
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
 import { SymmyCustomerPlanSizeSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 
 const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
@@ -61,10 +62,10 @@ const SymmyCustomerSchema = Schema.Union([
   Schema.Struct({ ...shared, businessName: candidate.businessName.schema, kind: Schema.Literal('ORGANIZATION') }),
 ]);
 
-/** The public body of `POST /customers/batch`: one to sixteen customers. */
+/** The public body of `POST /customers/batch`: one or more customers, within one plan. */
 export const SymmyCustomersBatchRequestSchema = Schema.Struct({
   customers: Schema.NonEmptyArray(SymmyCustomerSchema).check(
-    Schema.isMaxLength(16),
+    Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
     Schema.makeFilter(
       (customers) => Schema.is(SymmyCustomerPlanSizeSchema)(customers) || 'A request needs more than one plan holds',
     ),

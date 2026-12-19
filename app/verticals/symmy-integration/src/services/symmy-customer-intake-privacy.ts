@@ -59,6 +59,7 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
       AddSavedCounterpartyAddressFromProfileEffect: () => null,
       AddSavedRetailAddressFromOwnerReceipts: () => null,
       AddSavedRetailAddressFromProfileEffect: () => null,
+      AlignPartyNamesFromParty: () => null,
       AssignCounterpartyPriceGroup: ({ payload }) =>
         target('COUNTERPARTY_PURCHASING_PROFILE', payload.profile.resourceId),
       AssignCustomerPriceGroup: ({ payload }) => target('RETAIL_CUSTOMER_PROFILE', payload.profile.resourceId),
@@ -131,6 +132,7 @@ const deferredSource = (intent: SymmyPartyCommerceIntent): Source | null | 'DIRE
       AddSavedCounterpartyAddressFromProfileEffect: ({ payload }) => payload.source?.identity ?? null,
       AddSavedRetailAddressFromOwnerReceipts: ({ payload }) => payload.source?.identity ?? null,
       AddSavedRetailAddressFromProfileEffect: ({ payload }) => payload.source?.identity ?? null,
+      AlignPartyNamesFromParty: ({ sourceReference }) => flattenSourceReference(sourceReference),
       CreateCounterpartyProfileFromCounterparty: ({ payload }) => flattenProfileSource(payload.source),
       EnsureRetailProfileFromParty: ({ payload }) => flattenProfileSource(payload.source),
       OnboardCounterpartyCustomerFromParty: ({ payload }) => flattenSourceReference(payload.sourceReference),
@@ -160,6 +162,8 @@ const organizationBusinessUse = (
   }
   return Match.value(intent).pipe(
     Match.tags({
+      AlignPartyNamesFromParty: ({ payload }) =>
+        payload.businessName === undefined ? null : ('COMPANY_NAME' as const),
       AssignCounterpartyPriceGroup: ({ payload }) =>
         payload.processingKind === 'ORGANIZATION_BUSINESS' ? ('PRICE_GROUP_ASSIGNMENT' as const) : null,
       CustomerGroupMembership: ({ payload }) =>

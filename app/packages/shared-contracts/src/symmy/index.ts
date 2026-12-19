@@ -5,6 +5,7 @@ export {
   symmyCustomerRecordSeed,
   symmyCustomerSourceRecordId,
 } from './customer-record.ts';
+export { SYMMY_BATCH_MAX_PLAN_ITEMS } from './limits.ts';
 export { symmyNamedSourceRecordId } from './source-record.ts';
 export {
   pinSymmyOwnerEffect,

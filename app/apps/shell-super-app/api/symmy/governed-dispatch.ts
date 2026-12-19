@@ -44,11 +44,10 @@ import {
 import type { SymmyIngressDispatch, SymmyIngressAdmission, SymmyOwnerAssertion } from './transport.ts';
 import { readSymmyStockBatchFacts } from './stock-batch-facts.ts';
 import { mapSymmyStockBatchRequest } from './stock-batch-public-contract.ts';
-import { mapSymmyPriceListsBatchRequest } from './price-lists-batch-upsert-public-contract.ts';
-import { mapSymmyPriceListPricesBatchRequest } from './price-lists-prices-batch-public-contract.ts';
+import { readSymmyPriceListCustomersFacts } from './price-list-customers-batch-facts.ts';
 import { mapSymmyProductsBatchRequest } from './products-batch-public-contract.ts';
 import { readSymmyCustomerGroupDefinitionFacts } from './customer-group-batch-facts.ts';
-import { readSymmyPriceBatchFacts } from './price-batch-facts.ts';
+import { readSymmyPriceFacts, readSymmyProductPriceFacts } from './price-batch-facts.ts';
 import { readSymmyProductCatalogFacts, readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
 import {
   acquireSymmyReadAssertion,
@@ -255,10 +254,19 @@ const acquireScopedRouteContext = Effect.fn('SymmyGovernedDispatch.acquireScoped
   return { route, scoped: Option.none<SymmyOwnerAssertion>() };
 });
 
+const revisePrice = 'commerce.pricing.revise-price';
+const syncRowCount = (request: Parameters<SymmyIngressDispatch['apply']>[0]['request']) => {
+  if ('stock' in request) {
+    return request.stock.length;
+  }
+  return 'priceListCode' in request ? request.customers.length : request.customerGroups.length;
+};
+
 /**
  * What a synchronous admission carries besides its key and route. Stock and group routes send their rows and fresh public owner facts. The group route
  * sends its groups and, for a new admission, what the owner holds for each code, which the owner admission fences its
- * plan on. The owner resolves a key that already has a saved group admission to that admission first, even on a route
+ * plan on. The price list route sends the list's code, the customers and, for a new admission, the list's price group
+ * and each customer's current profile. The owner resolves a key that already has a saved group admission to that admission first, even on a route
  * still configured, and such a context enrolls no read: the groups go alone, and the owner answers from that admission
  * or refuses a different body as a conflict.
  */
@@ -269,14 +277,27 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
   newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
 ) {
   if ('stock' in request) {
-    // A replay builds the same references, so the owner compares the same rows as on the first admission.
-    const stock = mapSymmyStockBatchRequest({ stock: request.stock }, route.tenantId);
+    // A replay sends the same rows, so the owner compares the same intent as on the first admission.
+    const stock = mapSymmyStockBatchRequest({ stock: request.stock });
     if (route.replayIdempotencyDigest !== undefined) {
       return { stock };
     }
     return {
       stock,
       stockFacts: yield* readSymmyStockBatchFacts({ admission, routeScope: route, rows: stock }, newRequestIdentifier),
+    };
+  }
+  if ('priceListCode' in request) {
+    const source = { priceListCode: request.priceListCode, priceListCustomers: request.customers };
+    if (route.replayIdempotencyDigest !== undefined) {
+      return source;
+    }
+    return {
+      ...source,
+      priceListFacts: yield* readSymmyPriceListCustomersFacts(
+        { admission, code: request.priceListCode, routeScope: route, rows: request.customers },
+        newRequestIdentifier,
+      ),
     };
   }
   if (route.replayIdempotencyDigest !== undefined) {
@@ -293,11 +314,11 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
 
 /**
  * What a durable job carries besides its key and route. Public bodies name plain ids, so their references are built
- * here for the tenant of the admitted route. The price lists carry nothing more: the adapter reads the
- * catalog head right before each create. The price batch is authorized here (403 for a list the key may not write to) and carries what the owner holds
- * about each REVISE price, which the owner admission uses on the first admission only. The products carry the price
- * list each price group code names, read the same way, and the Variant ids Catalog holds for each named product, unless
- * the key is one the route already admitted. The customers carry nothing more: the route enrollment and the route
+ * here for the tenant of the admitted route. The price routes carry ERP keys and what the owners hold about them
+ * (403 for a price batch to a list the key may not write to), which the owner admission uses on the first
+ * admission only; a new list's catalog head is read by the adapter right before the create. The products carry the price
+ * list each price group code names, read the same way, and what Catalog holds for each product, unless the key is one
+ * the route already admitted. The customers carry nothing more: the route enrollment and the route
  * scope the owner admission reads give it the source and the selling legal entity.
  */
 const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* submitSource(
@@ -328,7 +349,7 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
     if (selected === undefined) {
       return yield* unavailable();
     }
-    const products = yield* mapSymmyProductsBatchRequest({ products: request.products }, selected.route.tenantId);
+    const products = yield* mapSymmyProductsBatchRequest({ products: request.products });
     // A key the route already admitted is answered from its saved job, so nothing is read from any owner for it.
     if (selected.route.replayIdempotencyDigest !== undefined) {
       return { priceGroupFacts: [], products };
@@ -338,36 +359,57 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
       priceGroupFacts: yield* readSymmyProductPriceGroupFacts(facts, newRequestIdentifier),
       products,
     };
-    return Option.match(yield* readSymmyProductCatalogFacts(facts, newRequestIdentifier), {
-      onNone: () => source,
-      onSome: (catalogFacts) => ({ ...source, catalogFacts }),
-    });
-  }
-  if ('priceBatch' in request) {
-    if (selected === undefined) {
-      return yield* unavailable();
+    const catalog = yield* readSymmyProductCatalogFacts(facts, newRequestIdentifier);
+    if (Option.isNone(catalog)) {
+      return source;
     }
-    // The owner price reads need a read scope, which only the price list read route proves. The prices route
-    // borrows it, exactly as GET /price-lists reads the same schedule and source prices.
-    const priceReadScope = acquireScopedRouteContext(admission, { routeKey: 'priceLists' }, newRequestIdentifier).pipe(
-      Effect.map(({ route }) => route),
+    const held = { ...source, catalogFacts: catalog.value };
+    // Only a route that enrolls the price revision reads what the lists hold; any other route only defines.
+    if (!selected.route.allowedOwnerOperations.some((operation) => operation.entrypointKey === revisePrice)) {
+      return held;
+    }
+    const priceFacts = yield* readSymmyProductPriceFacts(
+      {
+        admission,
+        catalog: catalog.value,
+        priceGroups: source.priceGroupFacts,
+        priceReadScope: acquireScopedRouteContext(admission, { routeKey: 'priceLists' }, newRequestIdentifier).pipe(
+          Effect.map(({ route }) => route),
+        ),
+        products,
+      },
+      newRequestIdentifier,
     );
-    const priceBatch = mapSymmyPriceListPricesBatchRequest(request.priceBatch, selected.route.tenantId);
-    return {
-      priceBatch,
-      reviseFacts: yield* readSymmyPriceBatchFacts(
-        { admission, batch: priceBatch, priceReadScope, routeScope: selected.route },
-        newRequestIdentifier,
-      ),
-    };
+    return { ...held, priceFacts };
   }
-  if ('priceLists' in request) {
+  if ('priceBatch' in request || 'priceLists' in request) {
     if (selected === undefined) {
       return yield* unavailable();
     }
-    return {
-      priceLists: mapSymmyPriceListsBatchRequest({ priceLists: request.priceLists }, selected.route.tenantId),
-    };
+    const source = 'priceBatch' in request ? { priceBatch: request.priceBatch } : { priceLists: request.priceLists };
+    // A key the route already admitted is answered from its saved job, so nothing is read from any owner for it.
+    if (selected.route.replayIdempotencyDigest !== undefined) {
+      return { ...source, priceFacts: { lists: [], prices: [], variants: [] } };
+    }
+    // The reads need the scope of the route that enrolls them: the price list route for a list and its prices,
+    // the products route for the Catalog source a stock card code is bound to.
+    const borrowed = (routeKey: 'priceLists' | 'productsBatch') =>
+      acquireScopedRouteContext(admission, { routeKey }, newRequestIdentifier).pipe(Effect.map(({ route }) => route));
+    const priceFacts = yield* readSymmyPriceFacts(
+      {
+        admission,
+        catalogScope: borrowed('productsBatch'),
+        lists:
+          'priceBatch' in request
+            ? [{ code: request.priceBatch.priceListCode, prices: request.priceBatch.prices }]
+            : request.priceLists.map(({ code, prices }) => ({ code, prices: prices ?? [] })),
+        listsMustExist: 'priceBatch' in request,
+        priceReadScope: borrowed('priceLists'),
+        routeScope: selected.route,
+      },
+      newRequestIdentifier,
+    );
+    return { ...source, priceFacts };
   }
   return 'fixtureId' in request
     ? { fixtureId: request.fixtureId }
@@ -438,7 +480,7 @@ export const makeSymmyGovernedDispatch = (
       Effect.annotateLogs(annotations),
     );
     // The owner answers one outcome per row. Any other count says nothing reliable about what committed.
-    const sent = 'stock' in request ? request.stock.length : request.customerGroups.length;
+    const sent = syncRowCount(request);
     if (response.items.length !== sent) {
       return yield* failSymmyAdmissionUnresolved('item_count_mismatch').pipe(
         Effect.mapError(withSymmyCorrelation(correlationId)),

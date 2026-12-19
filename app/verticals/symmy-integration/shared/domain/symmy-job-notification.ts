@@ -1,5 +1,5 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { SymmyItemOutcomeSchema } from '@app/shared-contracts/symmy';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS, SymmyItemOutcomeSchema } from '@app/shared-contracts/symmy';
 import { TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { Schema } from 'effect';
 
@@ -30,7 +30,7 @@ export const SymmyJobCompletionNotificationSchema = Schema.Struct({
             (effects.length > 0 && effects.length <= 35) || 'A callback item must retain its bounded effect outcomes',
         ),
       ),
-    ).check(Schema.isMaxLength(16)),
+    ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
     status: Schema.Literals(['completed_all', 'completed_partial', 'completed_none']),
   }),
 }).check(
