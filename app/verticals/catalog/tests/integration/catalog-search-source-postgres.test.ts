@@ -3132,8 +3132,21 @@ it.live(
       yield* renameProduct(admin, third, 'Third renamed again');
       const changed = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, start));
       expect(impactedOf(changed.answer)).toEqual([first, third].map((id) => refOf(tenant, id)));
+      // A Category authority change is keyed: it names the Products in the Category's subtree, here none.
       yield* addGrant(admin, tenant, categoryGrant(yield* uuid));
-      const shared = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, changed.basis));
+      const keyed = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, changed.basis));
+      const keyedWhole = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, start));
+      expect(impactedOf(keyed.answer)).toEqual([]);
+      expect(impactedOf(keyedWhole.answer)).toEqual([first, third].map((id) => refOf(tenant, id)));
+      // A shared impact keyed by no Category cannot name its Products: every range holding it rebuilds.
+      yield* addGrant(admin, tenant, {
+        field: 'PRODUCT_TITLE',
+        memberVariantId: null,
+        resourceId: first,
+        resourceType: productType,
+        use: display,
+      });
+      const shared = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, keyed.basis));
       const whole = yield* inTenant(runtime, scope, (transaction) => impactedSince(transaction, start));
       expect([answerOf(shared.answer), answerOf(whole.answer)]).toEqual(['rebuild', 'rebuild']);
     }).pipe(Effect.provide(services)),
