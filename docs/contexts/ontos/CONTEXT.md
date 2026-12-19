@@ -387,6 +387,12 @@ business assignments.
 identity, independent of its filename or similarity to another upload. Its existence does not
 by itself establish that its bytes are usable.
 
+**Media Public Use Grant** — Explicit, revocable Core-owned decision for a ready supported raster
+Media Asset, with either a Tenant-wide Storefront audience or an exact Storefront Application of
+that Tenant. Both scopes can coexist. It governs issuance of a public id, not staff Permission,
+Content Publication, business assignment or Media Asset version. A holder of a valid public id can
+retrieve its bytes while the grant is current. See [ADR-0031](../../adr/0031-core-media-launch-single-version-current.md#accepted-amendment-explicit-public-use-of-one-image).
+
 **Media Link** — Core-recorded association between a Media Asset and another Resource. It does
 not transfer ownership of the target's business meaning or assignment, nor grant Permission.
 
