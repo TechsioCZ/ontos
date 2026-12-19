@@ -16,6 +16,7 @@
     "**/routeTree.gen.*",
     "tools/oxlint/effect-native/tests/fixtures/**",
     "**/.env",
-    "**/.env.*"
+    "**/.env.*",
+    "packages/core-runtime/src/search/lexical/morphology/cs-data-v2.ts"
   ]
 }
