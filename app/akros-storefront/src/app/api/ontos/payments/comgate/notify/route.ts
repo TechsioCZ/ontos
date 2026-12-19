@@ -1,5 +1,6 @@
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
+import { Match } from "effect";
 import "server-only";
 import {
   COMGATE_NOTIFY_ACKNOWLEDGED,
@@ -48,10 +49,14 @@ const checkNotification = async (
   lifetime: Operation,
 ): Promise<NotificationCheck> => {
   const lookup = await readStatus(comgate, push.transId);
-  if (lookup._tag === "PROVIDER_ERROR") {
+  const status = Match.value(lookup).pipe(
+    Match.tag("FOUND", ({ payment }) => payment),
+    Match.tag("PROVIDER_ERROR", () => null),
+    Match.exhaustive,
+  );
+  if (status === null) {
     return refuse(404, "Transaction not found");
   }
-  const status = lookup.payment;
   if (status.transId !== push.transId) {
     return refuse(409, "Transaction mismatch");
   }
@@ -75,14 +80,19 @@ const checkNotification = async (
     },
     comgate,
   );
-  if (checked._tag === "MISMATCH") {
+  const outcome = Match.value(checked).pipe(
+    Match.tag("OUTCOME", (result) => result.outcome),
+    Match.tag("MISMATCH", () => null),
+    Match.exhaustive,
+  );
+  if (outcome === null) {
     return refuse(409, "Status mismatch");
   }
   // A push claiming PAID is never trusted over a lookup that says otherwise (e.g. a forged or stale notification).
-  if (push.status === "PAID" && checked.outcome !== "PAID") {
+  if (push.status === "PAID" && outcome !== "PAID") {
     return refuse(409, "Notification status refused");
   }
-  return { ok: true, orderId: order.id, outcome: checked.outcome, transId: push.transId };
+  return { ok: true, orderId: order.id, outcome, transId: push.transId };
 };
 
 /**

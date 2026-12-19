@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Option, Schema } from "effect";
+import { Match, Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createComgatePayment, readComgateStatus } from "@/ontos/comgate";
 import { testMarket } from "../support/market-fixture";
@@ -375,10 +375,11 @@ beforeEach(async () => {
       }
       if (owner.path === "/merchandise/actions/place-storefront-order") {
         const { command } = decodeCommand(owner.query);
-        if (command._tag === "StartStorefrontPayment") {
-          return startPayment(command);
-        }
-        return recordPayment(command);
+        return Match.value(command).pipe(
+          Match.tag("StartStorefrontPayment", (startCommand) => startPayment(startCommand)),
+          Match.tag("RecordStorefrontPayment", (record) => recordPayment(record)),
+          Match.exhaustive,
+        );
       }
       if (owner.path === "/reads/records") {
         const view = Option.getOrUndefined(decodeOwnerRead(owner.query))?.view;
@@ -588,8 +589,12 @@ describe("Comgate online card payment", () => {
       status: "PAID",
     });
     expect(paymentWrites).toBe(1);
-    expect(recordCommands.at(-1)).toEqual({
-      _tag: "RecordStorefrontPayment",
+    const lastRecord = Match.value(recordCommands.at(-1)).pipe(
+      Match.when(undefined, () => {}),
+      Match.tag("RecordStorefrontPayment", ({ _tag, ...fields }) => fields),
+      Match.exhaustive,
+    );
+    expect(lastRecord).toEqual({
       orderId,
       outcome: "PAID",
       provider: "COMGATE",

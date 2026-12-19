@@ -8,7 +8,7 @@ import { appRoot, pluginDirectory, runOxlint } from './tests/oxlint.mts';
 
 /**
  * Repository policy lint: `repository-policy.config.ts` over all application source, including
- * tools and root configuration. Usage: node tools/oxlint/effect-native/repository-policy.mts
+ * tools and root configuration. Usage: node tools/oxlint/effect-native/repository-policy.mts [files...]
  */
 const skillsLockPath = '.agents/skills-lock.json';
 export const managedAssetSha256 = '0285a3668bea1d370f839bdc3b2a8d42795e330e6c897cfb3e5c50c878d10b7d';
@@ -74,10 +74,10 @@ export const runRepositoryPolicy = (inputs: readonly string[], cwd = appRoot) =>
   runOxlint(nodePath.join(pluginDirectory, 'repository-policy.config.ts'), inputs, cwd);
 
 /** Lint the repository; diagnostics, a crashed loader, or an empty run fail the command. */
-export const lintRepositoryPolicy = (root = appRoot) =>
+export const lintRepositoryPolicy = (root = appRoot, files: readonly string[] = []) =>
   runRepositoryPolicy(
     [
-      '.',
+      ...(files.length === 0 ? ['.'] : files.map((file) => nodePath.resolve(root, file))),
       ignorePatternFlag,
       'tools/oxlint/**/tests/fixtures/**',
       ...managedSkillAssetPaths(root).flatMap((asset) => [ignorePatternFlag, nodePath.relative(root, asset)]),
@@ -86,10 +86,7 @@ export const lintRepositoryPolicy = (root = appRoot) =>
   );
 
 if (import.meta.main) {
-  if (process.argv.length > 2) {
-    throw new Error('Usage: node tools/oxlint/effect-native/repository-policy.mts');
-  }
-  const run = lintRepositoryPolicy();
+  const run = lintRepositoryPolicy(appRoot, process.argv.slice(2));
   for (const { code, filename, labels, message } of run.diagnostics) {
     const span = labels[0]?.span;
     console.error(`${filename}:${span?.line ?? 0}:${span?.column ?? 0} ${code} ${message}`);
