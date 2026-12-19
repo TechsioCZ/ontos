@@ -63,6 +63,7 @@ import {
 } from '../../src/query/slice-directory.ts';
 import type { DiscoveryGroupPointers, SliceDirectory } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { makeGroupHitChecks } from '../../src/query/group-hit-checks.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const sellerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -629,6 +630,39 @@ describe('guest discovery context', () => {
           expect(sql).not.toContain(groupName);
         }
       }
+    }),
+  );
+
+  it.effect('checks presented group hits with both owners and the unit rows in one statement', () =>
+    Effect.gen(function* checkGroupHitStatement() {
+      const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
+      const db = yield* recordingDatabase(statements);
+      const checks = makeGroupHitChecks({ scope, select: db.select.bind(db) });
+      const a = '55555555-5555-4555-8555-555555555555';
+      const v = '66666666-6666-4666-8666-666666666666';
+      const r = '77777777-7777-4777-8777-777777777777';
+      const u1 = '88888888-8888-4888-8888-888888888888';
+      const u2 = '99999999-9999-4999-8999-999999999999';
+      const observed = yield* checks.observe({
+        categories: { ids: [a], labelRevisions: [2], unitId: u1 },
+        content: { revisionIds: [r], unitId: u2, useKeys: ['care'], variantIds: [v] },
+        languageTag: 'cs',
+      });
+      expect(observed).toEqual({ categories: null, categoryUnit: null, content: null, contentUnit: null });
+      expect(statements).toHaveLength(1);
+      const sql = statements[0]?.sql ?? '';
+      for (const owner of [
+        '"catalog"."public_category_hits"(',
+        '"content"."published_page_hits"(',
+        '"commerce_search"."discovery_group_units"',
+      ]) {
+        expect(sql).toContain(owner);
+      }
+      expect(statements[0]?.params).toEqual(expect.arrayContaining(['cs', [a], [2], ['care'], u1, u2]));
+      yield* checks.observe({ categories: { ids: [a], labelRevisions: [2], unitId: u1 }, languageTag: 'cs' });
+      expect(statements).toHaveLength(2);
+      expect(statements[1]?.sql).not.toContain('published_page_hits');
+      expect(statements[1]?.sql).toContain('null::jsonb');
     }),
   );
 
