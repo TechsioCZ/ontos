@@ -37,7 +37,14 @@ interface KnownRole {
   readonly id: string;
   readonly legalEntityId?: string;
   readonly name: string;
+  readonly provenance?: string;
+  readonly scope?: string;
+  readonly templateKey?: string;
 }
+
+/** The unchanged Tenant-wide Full access role: it follows releases by itself (ADR-0030, #2249). */
+const followsFullAccess = (role: KnownRole): boolean =>
+  role.scope === 'tenant' && role.provenance === 'template' && role.templateKey === 'full_access';
 
 /** A declaration with no selectors is scope-wide, and explicit record targets need the `all` selector. */
 const scopeSupported = (selectors: DeclarationView['selectors'], selector: ChangeCellView['selector']): boolean => {
@@ -102,12 +109,15 @@ const offeredItemView = (
       Match.exhaustive,
     ),
   ),
+  automaticPendingRoleIds: item.automaticPendingRoleIds ?? [],
+  automaticRoleIds: item.automaticRoleIds ?? [],
   batchEligible: item.batchEligible,
   capabilityKey: item.capabilityKey,
   catalogSnapshotId: item.catalogSnapshotId,
   currentCatalogSnapshotId: currentCatalogSnapshotId ?? item.catalogSnapshotId,
   declaration: item.declaration,
   emptyRoleIds: emptyRoleIdsOf(item, roles),
+  followingRoleIds: roles.flatMap((role) => (followsFullAccess(role) ? [role.id] : [])),
   history: item.history ?? [],
   id: item.id,
   kind: item.kind,

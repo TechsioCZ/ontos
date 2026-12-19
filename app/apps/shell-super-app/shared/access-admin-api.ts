@@ -595,6 +595,10 @@ export const AccessChangeSchema = Schema.Struct({
   addedCells: Schema.Array(AccessCellChangeSchema),
   affectedAgentCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   affectedHumanCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Unchanged Full access Roles the access release step has not applied this change to yet; Core's fact. Absent: none claimed. */
+  automaticPendingRoleIds: AccessRoleIdSchema.pipe(Schema.Array, Schema.optionalKey),
+  /** Unchanged Full access Roles that already hold this change through the access release step; Core's fact, never inferred. */
+  automaticRoleIds: AccessRoleIdSchema.pipe(Schema.Array, Schema.optionalKey),
   batchEligible: Schema.Boolean,
   capabilityKey: AccessCapabilityKeySchema,
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,

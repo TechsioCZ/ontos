@@ -58,6 +58,8 @@ import type { AccessChangesStoreService, AccessChangesState } from './persistenc
 import { AccessChangesStore } from './persistence/store.ts';
 import type { AccessPreviewFingerprint, AdoptionPreview, AdoptionPreviewItem, AffectedHolder } from './preview.ts';
 import { AccessPreviewFingerprintSchema, isActiveAssignment, previewAdoption } from './preview.ts';
+import { followedFullAccessCells, followsFullAccess, releaseFollowOf } from './release-roles.ts';
+import type { ReleaseFollowOfItem } from './release-roles.ts';
 import type { RoleWithRevision } from './role-edits.ts';
 import { cellContentKey, cellsOfCapability, findRole } from './role-edits.ts';
 import type { AdoptionTarget } from './targets.ts';
@@ -123,6 +125,10 @@ export interface RoleSummary {
 export interface AccessChangesItemView {
   /** The cells adopting this item would add to the roles it suggests, derived from the release. */
   readonly addedCells: readonly CellChange[];
+  /** Unchanged Full access Roles the item's change reaches through the access release step that have not received it yet; the next step applies it. */
+  readonly automaticPendingRoleIds: readonly RoleId[];
+  /** Unchanged Full access Roles that already hold the item's change through the access release step (read from their cells, ADR-0030, #2249). */
+  readonly automaticRoleIds: readonly RoleId[];
   /**
    * The one batch rule (guarantee 2, D7c), computed in Core and never in a browser: an item may be
    * adopted together with others only when it is pending **in this release**, its effective risk is
@@ -504,6 +510,18 @@ export const adoptionDeltaOf = (
   return Result.succeed({ added: orderedChanges(added), removed: orderedChanges(removed) });
 };
 
+/**
+ * The unchanged Full access role follows every release by itself (ADR-0030, accepted amendment of 19 December
+ * 2026, #2249), so reading and deciding leave it out of every item, including one recorded before that rule.
+ * Stored suggestions still name it (items.ts), so once a person changes it, it is offered again.
+ */
+const withoutFollowers = (item: AccessChangeItem, roles: readonly RoleWithRevision[]): AccessChangeItem => {
+  const followers = new Set(roles.flatMap((role) => (followsFullAccess(role) ? [role.role.id] : [])));
+  return followers.size === 0
+    ? item
+    : { ...item, suggestedRoleIds: item.suggestedRoleIds.filter((roleId) => !followers.has(roleId)) };
+};
+
 /** A split or risk change no Role holds anything of: without an explicit choice it could only be declined. */
 const offersFirstGrant = ({ kind, suggestedRoleIds }: AccessChangeItem): boolean =>
   (kind === 'split' || kind === 'risk_changed') && suggestedRoleIds.length === 0;
@@ -519,7 +537,9 @@ const targetsOfItem = (
   const targets: AdoptionTarget[] = [];
   const returned = reintroduced(item, releases);
   // The offer as published: a chosen Role must not turn a suggestion-less offer into an ordinary one.
-  const firstGrantOffer = offersFirstGrant(state.items.find(({ id }) => id === item.id) ?? item);
+  const firstGrantOffer = offersFirstGrant(
+    withoutFollowers(state.items.find(({ id }) => id === item.id) ?? item, state.roles),
+  );
   for (const roleId of item.suggestedRoleIds) {
     const role = findRole(state.roles, roleId);
     // A removed capability grants no cell: the adoption strips it from the roles that still hold it,
@@ -555,6 +575,22 @@ const targetsOfItem = (
 };
 
 /**
+ * The Roles one offered item (already without followers) can be adopted into: its suggestions, and for a new or changed
+ * capability or a first-grant offer every other Role of the Tenant. The unchanged Full access role is never one.
+ */
+export const adoptableRoleIdsOf = (item: AccessChangeItem, roles: readonly RoleWithRevision[]): readonly RoleId[] =>
+  item.kind === 'new' || item.kind === 'declaration_changed' || offersFirstGrant(item)
+    ? [
+        ...new Set([
+          ...item.suggestedRoleIds,
+          ...roles.flatMap((candidate) =>
+            candidate.role.tenantId === item.tenantId && !followsFullAccess(candidate) ? [candidate.role.id] : [],
+          ),
+        ]),
+      ]
+    : item.suggestedRoleIds;
+
+/**
  * Resolve choices only against the tenant's Role inventory. Suggestions are defaults, while a
  * cleanup or lineage change with a suggestion can only operate on Roles holding the predecessor.
  */
@@ -563,15 +599,8 @@ export const withChosenRoles = (
   choices?: readonly RoleChoice[],
   roles: readonly RoleWithRevision[] = [],
 ): Result.Result<readonly AccessChangeItem[], AccessChangesError> => {
-  const available = (item: AccessChangeItem): readonly RoleId[] =>
-    item.kind === 'new' || item.kind === 'declaration_changed' || offersFirstGrant(item)
-      ? [
-          ...new Set([
-            ...item.suggestedRoleIds,
-            ...roles.flatMap(({ role }) => (role.tenantId === item.tenantId ? [role.id] : [])),
-          ]),
-        ]
-      : item.suggestedRoleIds;
+  const offered = items.map((item) => withoutFollowers(item, roles));
+  const available = (item: AccessChangeItem): readonly RoleId[] => adoptableRoleIdsOf(item, roles);
   const named = new Set<string>();
   for (const choice of choices ?? []) {
     if (named.has(choice.itemId)) {
@@ -580,7 +609,7 @@ export const withChosenRoles = (
       );
     }
     named.add(choice.itemId);
-    const item = items.find(({ id }) => id === choice.itemId);
+    const item = offered.find(({ id }) => id === choice.itemId);
     if (item === undefined) {
       return Result.fail(
         accessChangesError(
@@ -603,7 +632,7 @@ export const withChosenRoles = (
     }
   }
   return Result.succeed(
-    items.map((item) => {
+    offered.map((item) => {
       const choice = choices?.find(({ itemId }) => itemId === item.id);
       return choice === undefined
         ? item
@@ -1126,6 +1155,8 @@ interface ItemViewRequest {
   readonly at: Date;
   readonly choice?: RoleChoice | undefined;
   readonly entries: ReadonlyMap<string, CatalogSnapshotEntry>;
+  /** The cells the release step gives an unchanged Full access role over the current release (`followedFullAccessCells`). */
+  readonly followedCells: readonly Cell[];
   readonly item: AccessChangeItem;
   readonly releaseId: string;
   readonly releases: readonly CatalogSnapshot[];
@@ -1133,8 +1164,11 @@ interface ItemViewRequest {
   readonly roles: readonly RoleWithRevision[];
 }
 
+const NO_RELEASE_FOLLOW: ReleaseFollowOfItem = { automaticPendingRoleIds: [], automaticRoleIds: [] };
+
 const itemView = (input: ItemViewRequest): AccessChangesItemView => {
-  const { assignments, at, item, releaseId, releases, revisions, roles } = input;
+  const { assignments, at, releaseId, releases, revisions, roles } = input;
+  const item = withoutFollowers(input.item, roles);
   // A superseded offer is shown as it was made; the latest descriptor would describe another effect.
   const superseding = supersedingReleaseOf(item, releases);
   const offered = releases.find(({ id }) => id === item.catalogSnapshotId);
@@ -1155,15 +1189,22 @@ const itemView = (input: ItemViewRequest): AccessChangesItemView => {
               entry !== undefined &&
               !takesFirstGrant({ entry, history: revisions, item, releases, role }) &&
               !carriesPredecessor({ entry, history: revisions, item, role }));
-          return held ? [role.role.id] : [];
+          return held && !followsFullAccess(role) ? [role.role.id] : [];
         })
       : [];
   const unchangeable = new Set(unchangeableRoleIds);
+  // A change only the unchanged Full access role could take has no Role to adopt it into, so no batch carries it.
+  const adoptable = adoptableRoleIdsOf(item, roles).length > 0;
+  // The release step follows the current release; an offer a later release superseded claims nothing for it.
+  const follow =
+    superseding === undefined ? releaseFollowOf(input.item, input.followedCells, roles) : NO_RELEASE_FOLLOW;
   const view = withOptional(
     withOptional(
       {
         addedCells: Object.freeze(added),
-        batchEligible: batchEligible && unchangeable.isDisjointFrom(new Set(item.suggestedRoleIds)),
+        automaticPendingRoleIds: Object.freeze([...follow.automaticPendingRoleIds]),
+        automaticRoleIds: Object.freeze([...follow.automaticRoleIds]),
+        batchEligible: batchEligible && adoptable && unchangeable.isDisjointFrom(new Set(item.suggestedRoleIds)),
         capabilityKey: item.capabilityKey,
         catalogSnapshotId: item.catalogSnapshotId,
         createdAt: item.createdAt,
@@ -1522,10 +1563,16 @@ export const makeAccessChangesCommands = (
     const snapshot = Option.getOrUndefined(release);
     const entries = snapshot === undefined ? EMPTY_ENTRIES : entryMapOf(snapshot);
     const assignments = assignmentsOf(intent);
+    const followed = snapshot === undefined ? undefined : followedFullAccessCells(snapshot, intent);
+    // A release the template cannot compile fails the release step too, so the view claims no follow for it.
+    const followedCells = followed !== undefined && Result.isSuccess(followed) ? followed.success : [];
     const pending: AdoptionPreviewItem[] = [];
     for (const item of state.items) {
       if (item.status === 'pending') {
-        pending.push({ itemId: AccessChangeItemIdSchema.make(item.id), roleIds: item.suggestedRoleIds });
+        pending.push({
+          itemId: AccessChangeItemIdSchema.make(item.id),
+          roleIds: withoutFollowers(item, state.roles).suggestedRoleIds,
+        });
       }
     }
     return withOptional(
@@ -1537,6 +1584,7 @@ export const makeAccessChangesCommands = (
               assignments,
               at,
               entries,
+              followedCells,
               item,
               releaseId: snapshot?.id ?? '',
               releases,
@@ -1685,12 +1733,15 @@ export const makeAccessChangesCommands = (
     }
     const { plan, token } = prepared.success;
     yield* requireProjectable(snapshot, plan.roleEdits, intent);
+    const followed = followedFullAccessCells(snapshot, intent);
+    const followedCells = Result.isSuccess(followed) ? followed.success : [];
     const views = selected.map((item) =>
       itemView({
         assignments,
         at,
         choice: input.roleChoices?.find(({ itemId }) => itemId === item.id),
         entries,
+        followedCells,
         item,
         releaseId: snapshot.id,
         releases,

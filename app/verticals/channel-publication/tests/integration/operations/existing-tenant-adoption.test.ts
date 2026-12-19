@@ -2,7 +2,7 @@ import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, Effect, FileSystem, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, FileSystem, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it, rs } from 'effect-rstest';
@@ -16,6 +16,10 @@ import {
 import { AccessChangesStoreLive } from '../../../../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { AccessReleasePublicationStoreLive } from '../../../../../packages/core-runtime/src/access/changes/persistence/publication-store.ts';
 import { publishAccessCatalogRelease } from '../../../../../packages/core-runtime/src/access/changes/release-publication.ts';
+import { AccessChangesStore } from '../../../../../packages/core-runtime/src/access/changes/persistence/store.ts';
+import { followsFullAccess } from '../../../../../packages/core-runtime/src/access/changes/release-roles.ts';
+import { planRoleCellEdit } from '../../../../../packages/core-runtime/src/access/changes/role-edits.ts';
+import { RoleRevisionIdSchema } from '../../../../../packages/core-runtime/src/access/ids.ts';
 import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
@@ -185,16 +189,47 @@ it.layer(services, { excludeTestServices: true })('a tenant that existed before 
           expect(before.status, before.text).toBe(403);
 
           const changes = Context.get(core, AccessChangesCommands);
+          const scope: OperationalScope = {
+            ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(caller)),
+            correlationId: 'existing-tenant',
+          };
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged "Plný přístup" follows releases by itself and is
+          // never adopted into. The owner takes one approval cell out of it before the release, so it still holds its
+          // whole release but is an ordinary Role, and only an Adoption gives it the D27 capability.
+          const store = Context.get(core, AccessChangesStore);
+          const full = (yield* store.loadTenantChanges(scope)).roles.find((candidate) => followsFullAccess(candidate));
+          const cells = full?.revision.cells ?? [];
+          const approval = cells.find(
+            (cell) =>
+              cell.mode === 'approve' &&
+              cells.some((other) => other.capabilityKey === cell.capabilityKey && other.mode === 'run'),
+          );
+          const current = yield* store.loadPublishedCatalog();
+          const edit =
+            full === undefined || approval === undefined
+              ? undefined
+              : planRoleCellEdit(
+                  full,
+                  [],
+                  [approval],
+                  RoleRevisionIdSchema.make(yield* (yield* SecureRandom.SecureRandom).uuidV4()),
+                );
+          if (edit === undefined || Option.isNone(current)) {
+            yield* Effect.die(new Error('The tenant has no unchanged "Plný přístup" with an approval cell'));
+            return;
+          }
+          yield* store.recordRoleRevision({
+            catalogSnapshotId: current.value.id,
+            decidedAt: yield* DateTime.nowAsDate,
+            edit: { ...edit, targetRevisionId: RoleRevisionIdSchema.make(edit.targetRevisionId) },
+            scope,
+          });
           // The promotion step: the later release is published and each tenant's Novinky items are recorded.
           const published = yield* publishAccessCatalogRelease({ modules: release.after }).pipe(Effect.provide(core));
           expect(published.outcome).toBe('published');
           // The publication grants nothing.
           expect((yield* listTargets).status).toBe(403);
 
-          const scope: OperationalScope = {
-            ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(caller)),
-            correlationId: 'existing-tenant',
-          };
           const view = yield* changes.read(scope);
           const item = yield* Effect.fromOption(
             Option.fromUndefinedOr(view.items.find(({ capabilityKey }) => capabilityKey === LIST_TARGETS)),

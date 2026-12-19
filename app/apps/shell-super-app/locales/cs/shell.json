@@ -385,6 +385,9 @@
           "admitsAdminSurface": "Pouští správce firmy do správy tenanta"
         },
         "acknowledgeOnly": "Přijetí jen zaznamená, že jste změnu zkontrolovali. Žádnou roli nezmění; oprávnění rolí upravíte v obrazovce Role.",
+        "automaticRoles": "Přidáno automaticky, bez přijetí: {{roles}} (OntOS · vydání oprávnění)",
+        "automaticRolesPending": "Projeví se automaticky při příštím kroku vydání oprávnění, s příštím nasazením: {{roles}}. Do té doby tuto změnu držitelé prostřednictvím těchto rolí nemají.",
+        "appliedByRelease": "Provedeno automaticky",
         "noSuggestedRole": "Žádná doporučená role. Vyberte roli níže nebo upravte oprávnění na stránce Role.",
         "chooseScope": "Vyberte alespoň jeden režim a jeden rozsah záznamů, pokud je k dispozici.",
         "preserveScope": "Pro zachování podporovaných oprávnění ponechte režimy a rozsah záznamů bez výběru. Jinak vyberte režimy a jeden rozsah, pokud je k dispozici.",
