@@ -198,6 +198,54 @@ describe('Category group unit', () => {
    * active: Content's runner reads answer its Tenant under Content's tenant RLS only, with no module check, so they
    * answer empty there rather than refusing.
    */
+  it.effect('catches a Category inserted behind the read cursor while the inventory page is held', () =>
+    Effect.gen(function* insertedBehindCursor() {
+      const { binding, core, row, unit } = yield* fixture;
+      const inventory = inventoryOf(3);
+      const answers: unknown[] = [changesAnswer()];
+      const catalog = catalogOf(inventory, answers);
+      const insertedId = categoryIdOf(0);
+      let duringPage = true;
+      const owners: GroupOwnerReads = {
+        ...catalog.owners,
+        categoryDocuments: (_locale, page, limit) =>
+          catalog.owners.categoryDocuments(_locale, page, limit).pipe(
+            Effect.map((rows) => {
+              if (duringPage && Option.isNone(page.ids)) {
+                duringPage = false;
+                // Sorts before the read cursor, so the page already answered cannot carry it.
+                inventory.set(insertedId, { label: 'Vložená kategorie', labelRevision: 1 });
+                answers.push(changesAnswer({ categoryIds: [insertedId], sourceEpoch: '8', watermark: '8' }));
+              }
+              return rows;
+            }),
+          ),
+      };
+      const seller = sellerOf(row);
+      const ports: GroupBuildPorts & GroupCatchUpPorts = {
+        context: worker,
+        leased: (work) => work({ owners, state: seller.state }),
+        newId: Effect.succeed('50000000-0000-4000-8000-000000000005'),
+        storeFor: () => Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
+      };
+      expect(
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
+        pending: false,
+      });
+      expect(seller.current().coveredPosition).toEqual(Option.some('7'));
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(3);
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'vlozena'), scope)).total).toBe(0);
+
+      // Catch-up from the epoch read before the traversal applies the inserted Category.
+      yield* catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
+      expect(catalog.reads.slice(-2)).toEqual(['changes:7:1000', 'keyed:1']);
+      expect(seller.current().coveredPosition).toEqual(Option.some('8'));
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(4);
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'vlozena'), scope)).total).toBe(1);
+    }),
+  );
+
   it.effect('an owner with no public Category or published Content gives an empty unit that serves', () =>
     Effect.gen(function* emptyUnits() {
       const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
