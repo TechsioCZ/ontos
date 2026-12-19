@@ -682,7 +682,7 @@ it.effect('answers each signed-in Retail shopper exactly its disclosed range on 
   }),
 );
 
-it.effect('answers a Guest the same public Category and Content groups without any Product of the Retail range', () =>
+it.effect('answers a Guest the same public Category and Content groups without any Retail admission call', () =>
   Effect.gen(function* guestGroups() {
     const attempt = (yield* fixture())();
     const answer = yield* attempt.guestSearch(searchRequest);
