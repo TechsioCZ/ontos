@@ -33,6 +33,7 @@
 //   the commit and the verifying dry run, then each extra tenant's modules, activated by its owner.
 // commerce-portal (every install of a running project, after the app install): each storefront tenant's Commerce
 //   portal as after-app leaves it (commercePortal). It replaces the token-only portal principal of earlier releases.
+//   It reads only the bundle's spec and accounts, so a reduced DEV topology accepts the full STABLE bundle.
 // Every step is idempotent and no issued key exists only in memory, so after-app reruns until it completes (the
 // workflow runs it again on a `bootstrap-fronts` install).
 //
@@ -134,6 +135,34 @@ const bundleEnvelope = (text, config) => {
  */
 export const parseBundleAccounts = (text, { config }) => bundleEnvelope(text, config).accounts;
 
+/** The account passwords of a parsed spec, and that its file holds every spec tenant and nobody else. */
+const accountPasswordsForSpec = (accounts, spec) => {
+  const passwords = new Map();
+  for (const tenant of spec.tenants) {
+    const written = accounts.tenants.filter(({ slug }) => slug === tenant.slug);
+    if (written.length !== 1) fail(`STABLE_BOOTSTRAP_JSON accounts must hold tenant ${tenant.slug} once`);
+    for (const { email } of tenant.accounts) {
+      const account = written[0].accounts?.filter((entry) => entry.email?.toLowerCase() === email) ?? [];
+      if (account.length !== 1 || typeof account[0].password !== 'string' || account[0].password.length < 8) {
+        fail(`STABLE_BOOTSTRAP_JSON accounts need ${email} once, with its password`);
+      }
+      passwords.set(email, account[0].password);
+    }
+  }
+  if (accounts.tenants.length !== spec.tenants.length) fail('STABLE_BOOTSTRAP_JSON accounts hold tenants the spec does not');
+  return passwords;
+};
+
+/**
+ * Only the spec and its accounts of STABLE_BOOTSTRAP_JSON: what the Commerce portal reconcile applies to a running
+ * project. The first-install secrets, topology and variable checks belong to before-app and after-app.
+ */
+export const parsePortalBundle = (text, { catalog, config }) => {
+  const value = bundleEnvelope(text, config);
+  const spec = parseBootstrapSpec(value.spec, catalog);
+  return { accounts: value.accounts, passwords: accountPasswordsForSpec(value.accounts, spec), spec };
+};
+
 export const parseBootstrapBundle = (text, { catalog, config }) => {
   const value = bundleEnvelope(text, config);
   parseAdminUrl(value.databaseAdminUrl);
@@ -149,19 +178,7 @@ export const parseBootstrapBundle = (text, { catalog, config }) => {
     fail('STABLE_BOOTSTRAP_JSON spec storefront services must exactly match the configured topology');
   }
   const accounts = value.accounts;
-  const passwords = new Map();
-  for (const tenant of spec.tenants) {
-    const written = accounts.tenants.filter(({ slug }) => slug === tenant.slug);
-    if (written.length !== 1) fail(`STABLE_BOOTSTRAP_JSON accounts must hold tenant ${tenant.slug} once`);
-    for (const { email } of tenant.accounts) {
-      const account = written[0].accounts?.filter((entry) => entry.email?.toLowerCase() === email) ?? [];
-      if (account.length !== 1 || typeof account[0].password !== 'string' || account[0].password.length < 8) {
-        fail(`STABLE_BOOTSTRAP_JSON accounts need ${email} once, with its password`);
-      }
-      passwords.set(email, account[0].password);
-    }
-  }
-  if (accounts.tenants.length !== spec.tenants.length) fail('STABLE_BOOTSTRAP_JSON accounts hold tenants the spec does not');
+  const passwords = accountPasswordsForSpec(accounts, spec);
   // The config's storefront identities are the ones these accounts create.
   const derived = storefrontServiceVariables(spec, accounts);
   for (const [service, variables] of Object.entries(derived)) {
@@ -1211,7 +1228,11 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     if (fulfilment && values.apply) await reconcileFulfilment({ accounts, origin: config.origins.shell, apply: true, log });
     return result;
   }
-  const bundle = parseBootstrapBundle(env.STABLE_BOOTSTRAP_JSON, { catalog: loadCatalog(), config });
+  const catalog = loadCatalog();
+  const bundle =
+    phase === 'commerce-portal'
+      ? parsePortalBundle(env.STABLE_BOOTSTRAP_JSON, { catalog, config })
+      : parseBootstrapBundle(env.STABLE_BOOTSTRAP_JSON, { catalog, config });
   if (phase === 'before-app') {
     const store = createSecretStore({ token: env.ZEROPS_TOKEN });
     const live = await liveDependencies({ config, token: env.ZEROPS_TOKEN });
