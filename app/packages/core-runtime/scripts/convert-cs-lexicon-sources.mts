@@ -659,31 +659,33 @@ const XML_TEXT_END = '>';
 
 interface WiktionaryScanState {
   readonly ns: string;
-  readonly rows: readonly CsSourceRow[];
-  readonly text: readonly string[] | null;
+  readonly text: string[] | null;
   readonly title: string;
 }
 
-const finishWiktionaryText = (state: WiktionaryScanState, lines: readonly string[]): WiktionaryScanState => ({
-  ns: state.ns,
-  rows:
-    state.ns === '0'
-      ? [...state.rows, ...wiktionaryPageRows(unescapeXml(state.title), unescapeXml(lines.join('\n')))]
-      : state.rows,
-  text: null,
-  title: state.title,
-});
+const finishWiktionaryText = (
+  rows: CsSourceRow[],
+  state: WiktionaryScanState,
+  lines: readonly string[],
+): WiktionaryScanState => {
+  if (state.ns === '0') {
+    rows.push(...wiktionaryPageRows(unescapeXml(state.title), unescapeXml(lines.join('\n'))));
+  }
+  return { ns: state.ns, text: null, title: state.title };
+};
 
-const scanWiktionaryLine = (state: WiktionaryScanState, line: string): WiktionaryScanState => {
+const scanWiktionaryLine = (rows: CsSourceRow[], state: WiktionaryScanState, line: string): WiktionaryScanState => {
   let current = state;
   let rest = line;
   for (;;) {
     if (current.text !== null) {
       const close = rest.indexOf(XML_TEXT_CLOSE);
       if (close === -1) {
-        return { ...current, text: [...current.text, rest] };
+        current.text.push(rest);
+        return current;
       }
-      current = finishWiktionaryText(current, [...current.text, rest.slice(0, close)]);
+      current.text.push(rest.slice(0, close));
+      current = finishWiktionaryText(rows, current, current.text);
       rest = rest.slice(close + XML_TEXT_CLOSE.length);
       continue;
     }
@@ -699,7 +701,7 @@ const scanWiktionaryLine = (state: WiktionaryScanState, line: string): Wiktionar
     const next = Math.min(...positions);
     const tag = rest.slice(next);
     if (tag.startsWith(XML_PAGE_OPEN)) {
-      current = { ns: '', rows: current.rows, text: null, title: '' };
+      current = { ns: '', text: null, title: '' };
       rest = tag.slice(XML_PAGE_OPEN.length);
     } else if (tag.startsWith(XML_TITLE_OPEN)) {
       const close = tag.indexOf(XML_TITLE_CLOSE);
@@ -722,7 +724,7 @@ const scanWiktionaryLine = (state: WiktionaryScanState, line: string): Wiktionar
       }
       rest = tag.slice(end + 1);
       current = tag.slice(0, end).endsWith(XML_SELF_CLOSING)
-        ? finishWiktionaryText(current, [])
+        ? finishWiktionaryText(rows, current, [])
         : { ...current, text: [] };
     }
   }
@@ -731,13 +733,17 @@ const scanWiktionaryLine = (state: WiktionaryScanState, line: string): Wiktionar
 /** Parses a MediaWiki export stream line by line, keeping no more than the current text block. */
 const scanWiktionaryPages = (fileSystem: FileSystem.FileSystem, path: string) => {
   const hash = sha256.create();
-  const initial: WiktionaryScanState = { ns: '', rows: [], text: null, title: '' };
+  const rows: CsSourceRow[] = [];
+  const initial: WiktionaryScanState = { ns: '', text: null, title: '' };
   return fileSystem.stream(path).pipe(
     Stream.tap((chunk) => Effect.sync(() => hash.update(chunk))),
     Stream.decodeText(),
     Stream.splitLines,
-    Stream.runFold(() => initial, scanWiktionaryLine),
-    Effect.map((state) => ({ hex: bytesToHex(hash.digest()), rows: state.rows })),
+    Stream.runFold(
+      () => initial,
+      (state, line) => scanWiktionaryLine(rows, state, line),
+    ),
+    Effect.map(() => ({ hex: bytesToHex(hash.digest()), rows })),
   );
 };
 
