@@ -1,6 +1,6 @@
 /// <reference types="node" />
 
-import { readMigrations } from '../packages/core-runtime/src/testing/migration-reader.ts';
+import { readMigrations } from './migration-reader.mts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 

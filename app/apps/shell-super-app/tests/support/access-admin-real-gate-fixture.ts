@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { PgClient as PgClientService } from '@effect/sql-pg';

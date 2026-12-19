@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { fileURLToPath } from 'node:url';
 import { NodeFileSystem } from '@effect/platform-node';
 import { getTableConfig, PgDialect, PgRole } from 'drizzle-orm/pg-core';

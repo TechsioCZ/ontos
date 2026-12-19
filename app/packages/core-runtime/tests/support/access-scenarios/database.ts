@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '../../../src/testing/migration-reader.ts';
+import { readMigrationStatements } from '../../../../../scripts/migration-reader.mts';
 import type { PgClient } from '@effect/sql-pg';
 import { Context, Effect } from 'effect';
 

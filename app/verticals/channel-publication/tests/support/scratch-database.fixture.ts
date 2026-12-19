@@ -1,4 +1,4 @@
-import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { Context, Effect, Layer, Redacted, Scope } from 'effect';

@@ -1,4 +1,4 @@
-import { readMigrations } from '../../packages/core-runtime/src/testing/migration-reader.ts';
+import { readMigrations } from '../migration-reader.mts';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';

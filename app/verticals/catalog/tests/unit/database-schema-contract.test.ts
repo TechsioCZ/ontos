@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Migration contract reads checked-in Catalog SQL; expires: 2027-03-31.
-import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
+import { readMigrationStatements } from '../../../../scripts/migration-reader.mts';
 import { expect, it } from 'effect-rstest';
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Order } from 'effect';
