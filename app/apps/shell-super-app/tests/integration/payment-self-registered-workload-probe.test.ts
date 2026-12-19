@@ -523,8 +523,9 @@ it.live(
               verifiedProviderKeyId: shellProviderKey,
             });
           }).pipe(
-            Effect.provide(signer),
+            // Verifies with the signer's own signing configuration, which the signer provides.
             Effect.provide(GatewayDelegationVerificationLive),
+            Effect.provide(signer),
             Effect.provide(GatewayOriginatorEvidenceLive),
             Effect.provideService(OperationalScopeResolver, scopeResolver),
             Effect.provide(services),

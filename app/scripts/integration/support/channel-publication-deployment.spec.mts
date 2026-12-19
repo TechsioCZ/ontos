@@ -1563,8 +1563,9 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
             requestCorrelation: 'e2e-owner-admission',
             verifiedProviderKeyId: providerKey,
           }).pipe(
-            Effect.provide(w.signer),
+            // Verifies with the signer's own signing configuration, which the signer provides.
             Effect.provide(GatewayDelegationVerificationLive),
+            Effect.provide(w.signer),
             Effect.provide(staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...APP_IDS])),
             Effect.provide(GatewayOriginatorEvidenceLive),
             Effect.provide(w.issuance),

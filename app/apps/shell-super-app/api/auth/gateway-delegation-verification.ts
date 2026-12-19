@@ -3,7 +3,7 @@ import { createLocalJWKSet } from 'jose';
 import type { LocalJWKSet } from 'jose';
 
 import { delegationUnavailable } from './gateway-delegation-errors.ts';
-import { loadGatewayIssuerConfig } from './gateway-issuer-config.ts';
+import { GatewayIssuerConfig } from './gateway-issuer-config-service.ts';
 import type { GatewayIssuerConfigError, GatewayIssuerConfigValue } from './gateway-issuer-config.ts';
 
 export class GatewayDelegationVerification extends Context.Service<
@@ -60,5 +60,10 @@ export const makeGatewayDelegationVerificationLayer = (
     }),
   );
 
-/** Verifies with the signing configuration the Shell's own issuer loads. */
-export const GatewayDelegationVerificationLive = makeGatewayDelegationVerificationLayer(loadGatewayIssuerConfig());
+/**
+ * Verifies with the signing configuration the Shell's own issuer provides, never a second load of the environment: a
+ * Shell given its own issuer verifies a delegated subject with the key that signed it.
+ */
+export const GatewayDelegationVerificationLive = Layer.unwrap(
+  GatewayIssuerConfig.pipe(Effect.map(({ load }) => makeGatewayDelegationVerificationLayer(load))),
+);

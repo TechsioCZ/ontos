@@ -319,7 +319,9 @@ const serve = Effect.scoped(
       Layer.provide(LegalEntityContextLive.pipe(Layer.provide(runtimeCore))),
     );
     const [productionAuthentication, productionIssuer, ...productionArguments] = shellProductionRuntimeArguments;
-    const observedProductionIssuer = observeProductionIssuer(issuerOutcomes).pipe(Layer.provide(productionIssuer));
+    // provideMerge keeps the production issuer's signing configuration, which the runtime verifies with; the observed
+    // issuer still replaces the production issuer, because a layer's own services win over the ones it is given.
+    const observedProductionIssuer = observeProductionIssuer(issuerOutcomes).pipe(Layer.provideMerge(productionIssuer));
     const runtimeConfiguration = ShellAuthenticationApiRuntimeConfiguration.of(
       productionGate
         ? [productionAuthentication, observedProductionIssuer, ...productionArguments]

@@ -14,6 +14,7 @@ import { logDelegationRefusal } from './auth/gateway-delegation-errors.ts';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
 import { withShellGatewayReleaseDiagnostic } from './auth/gateway-release-diagnostic.ts';
 import { GatewayDelegationVerificationLive } from './auth/gateway-delegation-verification.ts';
+import type { GatewayIssuerConfig } from './auth/gateway-issuer-config-service.ts';
 import { gatewayReleaseRefusal } from './auth/gateway-release-refusal.ts';
 import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusal.ts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -5480,7 +5481,11 @@ const approvedGatewayIssuerLive = GatewayIssuerLive.pipe(
   Layer.provide(GatewayScopeGrantRegistrarLive.pipe(Layer.provide(Reactivity.layer))),
   Layer.provide(databaseIdentitiesLive),
 );
-type ShellGatewayIssuerLayer = Layer.Layer<GatewayIssuer, Layer.Error<typeof approvedGatewayIssuerLive>>;
+/** The Shell's issuer with the signing configuration it signs with: the runtime verifies with that configuration. */
+type ShellGatewayIssuerLayer = Layer.Layer<
+  GatewayIssuer | GatewayIssuerConfig,
+  Layer.Error<typeof approvedGatewayIssuerLive>
+>;
 
 /** Production provider projection: encode only canonical principal fields, never operational correlation/trace.
  * The real issuer still strictly decodes, binds the admitted audience/revision, signs and registers every assertion.
@@ -6058,7 +6063,8 @@ export const makeShellAuthenticationApiRuntime = (
     nativeGatewayEvidenceLayer,
     Layer.succeed(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
     moduleCredentialEnrolmentLayer,
-    GatewayDelegationVerificationLive,
+    // Verifies the Shell's own assertions with the signing configuration of the issuer this runtime was given.
+    GatewayDelegationVerificationLive.pipe(Layer.provide(issuerLayer)),
     authenticationLayer,
     runtimeAuthPersistenceLive,
     actionRuntimeLayer,

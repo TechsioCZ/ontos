@@ -67,6 +67,7 @@ import { SignJWT, importJWK } from 'jose';
 import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
 import type { InstalledModuleCatalogUnavailableError } from '../modules/installed-module-catalog.ts';
 import { loadGatewayIssuerConfig } from './gateway-issuer-config.ts';
+import { GatewayIssuerConfig } from './gateway-issuer-config-service.ts';
 import type { GatewayIssuerConfigError, GatewayIssuerConfigValue } from './gateway-issuer-config.ts';
 import { readAdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
 import type { AdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
@@ -921,8 +922,12 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
   } satisfies GatewayIssuerService;
 });
 
+/** The issuer, and the signing configuration it signs with for whatever verifies the Shell's own assertions. */
 export const makeGatewayIssuerLayer = (options: GatewayIssuerLayerOptions) =>
-  Layer.effect(GatewayIssuer, makeGatewayIssuer(options));
+  Layer.merge(
+    Layer.effect(GatewayIssuer, makeGatewayIssuer(options)),
+    Layer.succeed(GatewayIssuerConfig, GatewayIssuerConfig.of({ load: options.loadConfig })),
+  );
 
 export const GatewayIssuerLive = Layer.unwrap(
   ShellInstalledModuleCatalog.pipe(
