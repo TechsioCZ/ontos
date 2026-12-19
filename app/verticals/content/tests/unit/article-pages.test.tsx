@@ -439,7 +439,7 @@ const typeInto = (selector: string, value: string) =>
   });
 const pasteText = (index: number, value: string) =>
   Effect.gen(function* paste() {
-    yield* waitUntil(() => document.querySelectorAll('[contenteditable="true"]').length === 2);
+    yield* waitUntil(() => document.querySelectorAll('[contenteditable="true"]').length > index);
     yield* acted(() => {
       const clipboardData = new DataTransfer();
       clipboardData.setData('text/plain', value);
