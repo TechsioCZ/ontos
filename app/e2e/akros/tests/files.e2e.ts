@@ -35,11 +35,13 @@ for (const format of ['CSV', 'XLSX']) {
       await shop.openCart();
       // The storefront revokes its object URL immediately after the anchor click.
       await browser.evaluate(() => {
+        const isAnchor = (target: EventTarget | null): target is HTMLAnchorElement =>
+          target !== null && 'tagName' in target && target.tagName === 'A';
         document.addEventListener(
           'click',
           (event) => {
             const link = event.target;
-            if (link instanceof HTMLAnchorElement && link.download && link.href.startsWith('blob:')) {
+            if (isAnchor(link) && link.download && link.href.startsWith('blob:')) {
               window.cartDownload = fetch(link.href)
                 .then((response) => response.blob())
                 .then((blob) => new File([blob], link.download, { type: blob.type }));

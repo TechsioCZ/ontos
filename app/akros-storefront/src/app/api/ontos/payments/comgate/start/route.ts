@@ -1,5 +1,5 @@
 import { createOperation } from "@ontos/storefront-runtime";
-import { Option, Schema } from "effect";
+import { Option, Schema, Match } from "effect";
 import "server-only";
 import { portalCookie, readAccount } from "@/ontos/account";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
@@ -127,7 +127,7 @@ export const startComgatePayment = async (
       market.locale,
     );
     const returnUrl = `${requestOrigin(request)}${confirmationPath}`;
-    const created = await createPayment(comgate, {
+    const result = await createPayment(comgate, {
       amountMinor: order.totalMinor,
       currency: order.currency,
       email: payer.email,
@@ -135,7 +135,12 @@ export const startComgatePayment = async (
       orderNumber: order.orderNumber,
       returnUrls: { cancelled: returnUrl, paid: returnUrl, pending: returnUrl },
     });
-    if (created._tag === "REFUSED") {
+    const created = Match.value(result).pipe(
+      Match.tag("CREATED", (payment) => payment),
+      Match.tag("REFUSED", () => null),
+      Match.exhaustive,
+    );
+    if (created === null) {
       return Response.json(
         { message: t.server.payment.failed },
         { headers: responseHeaders, status: 502 },
