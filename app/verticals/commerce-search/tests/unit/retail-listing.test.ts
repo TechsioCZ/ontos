@@ -18,6 +18,7 @@ import {
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   CoreSearchStructuredStore,
+  coreSearchStableDigest,
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
@@ -32,8 +33,11 @@ import { expect, it } from 'effect-rstest';
 import { storefrontListingQueryOptions } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import { validateMerchandising } from '../../src/configuration/merchandising/rules.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import type { DiscoveryContext } from '../../src/query/context.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { StorefrontAddressesLookupService } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
@@ -44,6 +48,7 @@ import {
   discoveryReadRegistration,
 } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
+import type { EffectiveSearchConfiguration } from '../../src/query/configuration.ts';
 import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -56,6 +61,8 @@ import type { ReleasedPopulationReader } from '../../src/query/released-populati
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { RetailAdmission } from '../../src/services/retail-admission.ts';
+import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -1259,4 +1266,73 @@ it.effect(
       expect(t3.events).toContain('catalog');
       expect(t3.events.filter((event) => event === 'catalog')).toHaveLength(1);
     }),
+);
+
+it.effect('refuses listing terms without scope facts and names ScopeFactsMissing on the Guest timing record', () =>
+  Effect.gen(function* missingScopeFacts() {
+    const unsupportedLanguage = 'de';
+    const deScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+      languageTag: unsupportedLanguage,
+      storefrontAppId,
+      tenantId,
+    });
+    const policy = yield* resolveEffectivePolicy({
+      businessDefaults: discoveryDefaultsV1,
+      revisionId: 'options',
+      scope: deScope,
+      section: { layers: [], schemaVersion: 1 },
+    });
+    const merchandising = yield* validateMerchandising({ rules: [], tenantId });
+    const assembled = {
+      ...policy,
+      capabilitiesRevision: 'test',
+      generation: 0,
+      lexicon: [],
+      merchandising,
+    };
+    const configuration: EffectiveSearchConfiguration = {
+      ...assembled,
+      basis: coreSearchStableJson(assembled),
+      lexiconRevision: coreSearchStableDigest(assembled.lexicon),
+    };
+    const now = DateTime.makeUnsafe(1_800_000_000_000);
+    const discovery: DiscoveryContext = {
+      configurationGeneration: 0,
+      guest: { ...slice, channel: 'B2C', languageTag: unsupportedLanguage },
+      lane: {
+        analyzerIdentity: 'none',
+        attributeRoleBindings: {},
+        catalogBasis,
+        classificationBasis: formatDiscoveryClassificationBasis(classification),
+        coreActiveRevision: '0',
+        coreInvalidationRevision: '0',
+        coverageDigest: null,
+        coverageSetId: null,
+        laneId,
+        policyEpoch: '1',
+        profileFingerprint: 'missing-scope-facts',
+        reclaimFailedAttempts: 0,
+        reclaimFailure: null,
+        reclaimRetryAt: null,
+        reclamation: null,
+        releaseDeadline: null,
+        sealRevision: 1n,
+        sliceBasisKey: null,
+        sliceId: id(16),
+        state: 'SERVING',
+        successor: null,
+        tenantId,
+        validFrom: now,
+        validUntil: DateTime.add(now, { minutes: 1 }),
+      },
+    };
+    const observed = yield* observeGuestRefusal(
+      storefrontListingQueryOptions(listing)
+        .resolveTerms(discovery, configuration)
+        .pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    );
+    expect(observed.refusal).toBe('ScopeFactsMissing');
+    expect(Schema.is(QueryUnavailable)(observed.failure)).toBe(true);
+    expect(observed.failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
+  }),
 );
