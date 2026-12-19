@@ -11,7 +11,8 @@ import { appRoot, staticImportGraph } from '../support/static-import-graph.ts';
  * inside the bundle. The loader refuses entries over 16 MiB (DEFAULT_MAX_ENTRY_BYTES in
  * @modern-js/server-runtime-extensions backend-federation-security), and the proof then reports only
  * 'could not load ./effect-api'. A 6.48 MB generated TypeScript dictionary pushed the remote over
- * that limit.
+ * that limit. The remote is about 9.8 MB without data and must stay under 16,777,216 bytes.
+ * The payload is split into part modules, so a per-file check alone no longer bounds the remote.
  */
 describe('Commerce Search backend federation bundle', () => {
   const root = path.join(appRoot, 'verticals/commerce-search');
@@ -29,5 +30,14 @@ describe('Commerce Search backend federation bundle', () => {
       .filter((file) => statSync(file).size >= 1_000_000)
       .map((file) => `${path.relative(appRoot, file)}: ${statSync(file).size}`);
     expect(offenders).toEqual([]);
+  });
+
+  it('keeps the bundled dictionary data far below the 16 MiB remote entry limit', () => {
+    const dictionaryModule =
+      /packages\/core-runtime\/src\/search\/lexical\/morphology\/cs-data-v\d+(?:-part-\d+)?\.ts$/u;
+    const total = [...graph.keys()]
+      .filter((file) => dictionaryModule.test(file))
+      .reduce((bytes, file) => bytes + statSync(file).size, 0);
+    expect(total).toBeLessThan(2_000_000);
   });
 });
