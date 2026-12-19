@@ -122,26 +122,25 @@ export const renderCsSourceTsv = (rows: readonly CsSourceRow[], comment: string)
 const MAJKA_HEADER_SIZE = 20;
 const MAJKA_VERSION = 5;
 const MAJKA_MARKER = 1;
+const MAJKA_SEPARATOR = 0x3a;
+const MAJKA_WORD_START = 0x5e;
+const MAJKA_PATH_LENGTH = 512;
 const MAJKA_ASCII_A = 65;
 const MAJKA_FINAL_FLAG = 1;
 const MAJKA_LAST_FLAG = 2;
 const MAJKA_NEXT_FLAG = 4;
-const MAJKA_COMPOUND_BANG = 0x21;
-const MAJKA_COMPOUND_CARET = 0x5e;
 const MAJKA_HEADER_REASON = 'majka-header';
 const MAJKA_TYPE_REASON = 'majka-type';
 const MAJKA_LAYOUT_REASON = 'majka-layout';
 
 interface MajkaHeader {
-  readonly annotSep: number;
   readonly gtl: number;
   readonly type: 1 | 129;
 }
 
 interface MajkaWalkFrame {
-  readonly node: number;
-  readonly path: readonly number[];
-  readonly root: boolean;
+  depth: number;
+  nextArc: number;
 }
 
 interface MajkaArc {
@@ -179,6 +178,9 @@ const readMajkaHeader = (bytes: Uint8Array): Result.Result<MajkaHeader, CsLexico
   if (bytes[4] !== MAJKA_VERSION || bytes[9] !== MAJKA_MARKER) {
     return failMajka(MAJKA_HEADER_REASON);
   }
+  if ((bytes[7] ?? 0) >= 16) {
+    return failMajka(MAJKA_HEADER_REASON);
+  }
   const gtl = (bytes[7] ?? 0) % 16;
   if (gtl < 1 || gtl > 6) {
     return failMajka(MAJKA_HEADER_REASON);
@@ -187,7 +189,7 @@ const readMajkaHeader = (bytes: Uint8Array): Result.Result<MajkaHeader, CsLexico
   if (type !== 1 && type !== 129) {
     return failMajka(MAJKA_TYPE_REASON);
   }
-  return Result.succeed({ annotSep: bytes[6] ?? 0, gtl, type });
+  return Result.succeed({ gtl, type });
 };
 
 const readMajkaArc = (
@@ -264,11 +266,11 @@ const readMajkaRawEntry = (
   header: MajkaHeader,
 ): Result.Result<MajkaRawEntry, CsLexiconSourceInvalid> =>
   Result.gen(function* readMajkaEntryFields() {
-    const firstSeparator = entry.indexOf(header.annotSep);
+    const firstSeparator = entry.indexOf(MAJKA_SEPARATOR);
     if (firstSeparator === -1) {
       return yield* failMajka(MAJKA_LAYOUT_REASON);
     }
-    const secondSeparator = entry.indexOf(header.annotSep, firstSeparator + 1);
+    const secondSeparator = entry.indexOf(MAJKA_SEPARATOR, firstSeparator + 1);
     if (secondSeparator === -1) {
       return yield* failMajka(MAJKA_LAYOUT_REASON);
     }
@@ -295,41 +297,68 @@ const readMajkaRawEntry = (
     };
   });
 
-const readMajkaEntriesResult = (bytes: Uint8Array): Result.Result<readonly CsLexiconEntry[], CsLexiconSourceInvalid> =>
-  Result.gen(function* readMajkaAutomaton() {
+const readMajkaRootChild = (dict: Uint8Array, header: MajkaHeader): Result.Result<number, CsLexiconSourceInvalid> =>
+  Result.gen(function* readMajkaRoot() {
+    const arc = yield* readMajkaArc(dict, 1 + header.gtl, header.gtl);
+    if (arc.label !== MAJKA_WORD_START || !arc.last || arc.child === 0) {
+      return yield* failMajka(MAJKA_LAYOUT_REASON);
+    }
+    return arc.child;
+  });
+
+/**
+ * Visits every final arc reachable from the word-start child, passing a view of the shared path
+ * buffer from depth 0 through the arc's depth. Fails 'majka-layout' when a path would exceed
+ * MAJKA_PATH_LENGTH bytes.
+ */
+export const walkMajkaAutomaton = (
+  bytes: Uint8Array,
+  visit: (entry: CsLexiconEntry) => void,
+): Result.Result<number, CsLexiconSourceInvalid> =>
+  Result.gen(function* walkMajka() {
     const header = yield* readMajkaHeader(bytes);
     const dict = bytes.subarray(MAJKA_HEADER_SIZE);
+    const rootChild = yield* readMajkaRootChild(dict, header);
     const decoder = new TextDecoder('iso-8859-2');
-    const entries: CsLexiconEntry[] = [];
-    const stack: MajkaWalkFrame[] = [{ node: 1 + header.gtl, path: [], root: true }];
-    while (stack.length > 0) {
-      const frame = stack.pop();
-      if (frame === undefined) {
-        break;
-      }
-      let offset = frame.node;
-      let finished = false;
-      while (!finished) {
-        const arc = yield* readMajkaArc(dict, offset, header.gtl);
-        finished = arc.last;
-        offset += arc.size;
-        const compound = frame.root && (arc.label === MAJKA_COMPOUND_BANG || arc.label === MAJKA_COMPOUND_CARET);
-        if (!compound) {
-          const path = [...frame.path, arc.label];
-          if (arc.final) {
-            const { formBytes, lemmaBytes, tagBytes } = yield* readMajkaRawEntry(Uint8Array.from(path), header);
-            entries.push({
-              form: decoder.decode(formBytes),
-              lemma: decoder.decode(lemmaBytes),
-              tag: decoder.decode(tagBytes),
-            });
-          }
-          if (arc.child !== 0) {
-            stack.push({ node: arc.child, path, root: false });
-          }
+    const path = new Uint8Array(MAJKA_PATH_LENGTH);
+    const stack: MajkaWalkFrame[] = [{ depth: -1, nextArc: rootChild }];
+    let count = 0;
+    let frame = stack.at(-1);
+    while (frame !== undefined) {
+      if (frame.nextArc === 0) {
+        stack.pop();
+      } else {
+        const arc = yield* readMajkaArc(dict, frame.nextArc, header.gtl);
+        frame.nextArc = arc.last ? 0 : frame.nextArc + arc.size;
+        const depth = frame.depth + 1;
+        if (depth >= MAJKA_PATH_LENGTH) {
+          return yield* failMajka(MAJKA_LAYOUT_REASON);
+        }
+        path[depth] = arc.label;
+        if (arc.final) {
+          const { formBytes, lemmaBytes, tagBytes } = yield* readMajkaRawEntry(path.subarray(0, depth + 1), header);
+          count += 1;
+          visit({
+            form: decoder.decode(formBytes),
+            lemma: decoder.decode(lemmaBytes),
+            tag: decoder.decode(tagBytes),
+          });
+        }
+        if (arc.child !== 0) {
+          stack.push({ depth, nextArc: arc.child });
         }
       }
+      frame = stack.at(-1);
     }
+    return count;
+  });
+
+const readMajkaEntriesResult = (bytes: Uint8Array): Result.Result<readonly CsLexiconEntry[], CsLexiconSourceInvalid> =>
+  Result.gen(function* readMajkaAutomaton() {
+    const entries: CsLexiconEntry[] = [];
+    yield* walkMajkaAutomaton(bytes, (entry) => {
+      entries.push(entry);
+    });
     return entries;
   });
 
@@ -402,14 +431,15 @@ const classifyMajkaEntry = ({ form, lemma, tag }: CsLexiconEntry): MajkaEntryOut
 
 /** Turns Majka entries into lexeme rows, dropping tag, part-of-speech and name rejects and negated conflicts. */
 export const convertMajka = Effect.fn('CsLexiconSources.convertMajka')(function* convertMajka(bytes: Uint8Array) {
-  const entries = yield* readMajkaEntries(bytes);
   const skipped: MajkaSkipCounts = { name: 0, 'negated-conflict': 0, 'no-forms': 0, pos: 0, tag: 0 };
   const groups = new Map<string, { forms: Set<string>; lemma: string; negated: Set<string>; pos: CsPartOfSpeech }>();
-  for (const entry of entries) {
-    const outcome = classifyMajkaEntry(entry);
-    if (outcome.kind === 'skip') {
-      skipped[outcome.reason] += 1;
-    } else {
+  const entries = yield* Effect.fromResult(
+    walkMajkaAutomaton(bytes, (entry) => {
+      const outcome = classifyMajkaEntry(entry);
+      if (outcome.kind === 'skip') {
+        skipped[outcome.reason] += 1;
+        return;
+      }
       let group = groups.get(outcome.key);
       if (group === undefined) {
         group = { forms: new Set(), lemma: outcome.lemma, negated: new Set(), pos: outcome.pos };
@@ -420,8 +450,8 @@ export const convertMajka = Effect.fn('CsLexiconSources.convertMajka')(function*
       } else {
         group.forms.add(outcome.form);
       }
-    }
-  }
+    }),
+  );
   const rows: CsSourceRow[] = [];
   const withForms: { forms: Set<string>; lemma: string; negated: Set<string>; pos: CsPartOfSpeech }[] = [];
   for (const group of groups.values()) {
@@ -448,7 +478,7 @@ export const convertMajka = Effect.fn('CsLexiconSources.convertMajka')(function*
       pos,
     });
   }
-  return { entries: entries.length, rows: rows.toSorted(rowOrder), skipped };
+  return { entries, rows: rows.toSorted(rowOrder), skipped };
 });
 
 const WIKTIONARY_CZECH_HEADING = '== čeština ==';

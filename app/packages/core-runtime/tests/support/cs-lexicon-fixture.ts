@@ -7,14 +7,15 @@ import { buildCsLexiconData } from '../../src/search/lexical/morphology/cs-lexic
 
 /**
  * Encodes hand-written Majka "Czech Limited" 2.0 automaton entries into the binary format read by
- * scripts/convert-cs-lexicon-sources.mts. Every entry is a form, `+`, the clue, `+` and the tag.
+ * scripts/convert-cs-lexicon-sources.mts. Every entry is a form, `:`, the clue, `:` and the tag,
+ * behind a single `^` word-start arc at the root.
  */
 
 const MAJKA_GTL = 3;
-const MAJKA_ANNOTATION_SEPARATOR = 0x2b;
 const MAJKA_FINAL = 1;
 const MAJKA_LAST = 2;
 const MAJKA_NEXT = 4;
+const MAJKA_HEADER = [0x5c, 0x66, 0x73, 0x61, 5, 0x5f, 0x2b, MAJKA_GTL, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 interface MajkaTrieArc {
   child?: MajkaTrieNode;
@@ -104,48 +105,27 @@ const emitMajkaNode = (node: MajkaTrieNode, dict: number[]): void => {
 
 export const encodeMajkaAutomaton = (entries: readonly string[], type: 1 | 129): Uint8Array => {
   const root = buildMajkaTrie(entries);
-  const dict = [0, 0, 0, 0];
+  const dict = [0, 0, 0, 0, 0x5e, 6];
   emitMajkaNode(root, dict);
-  const header = [
-    0x5c,
-    0x66,
-    0x73,
-    0x61,
-    5,
-    0x5f,
-    MAJKA_ANNOTATION_SEPARATOR,
-    MAJKA_GTL,
-    type,
-    1,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-  ];
+  const header = [...MAJKA_HEADER];
+  header[8] = type;
   return Uint8Array.from([...header, ...dict]);
 };
 
 export const MAJKA_FIXTURE_ENTRIES: readonly string[] = [
-  'lampa+A+k1gFnSc1',
-  'lampy+Ba+k1gFnSc2',
-  'lampami+Da+k1gFnPc7',
-  'lampou+Ca+k1gFnSc',
-  'stolní+A+k2eAgFnSc1d1',
-  'stolních+C+k2eAgFnPc2d1',
-  'nestolní+Istolní+k2eNgFnSc1d1',
-  'svítit+A+k5eAaImF',
-  'svítí+Bit+k5eAaImIp3nS',
-  'nesvítí+Hsvítit+k5eNaImIp3nS',
-  'židlemi+De+k1gFnPc7',
-  'Praha+A+k1gFnSc1',
-  'rychle+A+k6eAd1',
-  '!lampo+A+k1gFnSc1',
+  'lampa:A:k1gFnSc1',
+  'lampy:Ba:k1gFnSc2',
+  'lampami:Da:k1gFnPc7',
+  'lampou:Ca:k1gFnSc',
+  'stolní:A:k2eAgFnSc1d1',
+  'stolních:C:k2eAgFnPc2d1',
+  'nestolní:Istolní:k2eNgFnSc1d1',
+  'svítit:A:k5eAaImF',
+  'svítí:Bit:k5eAaImIp3nS',
+  'nesvítí:Hsvítit:k5eNaImIp3nS',
+  'židlemi:De:k1gFnPc7',
+  'Praha:A:k1gFnSc1',
+  'rychle:A:k6eAd1',
 ];
 
 const fixturePath = (name: string): string => fileURLToPath(new URL(`../fixtures/cs-lexicon/${name}`, import.meta.url));

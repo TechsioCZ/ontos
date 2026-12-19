@@ -92,7 +92,7 @@ describe('Czech lexicon source converter', () => {
     }),
   );
 
-  it.effect('reads every type 1 Majka entry and skips compound-word parts', () =>
+  it.effect('reads every type 1 Majka entry after the word-start arc', () =>
     Effect.gen(function* readTypeOneEntries() {
       const entries = yield* readMajkaEntries(encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1));
       expect(sortedEntries(entries)).toEqual(
@@ -112,14 +112,14 @@ describe('Czech lexicon source converter', () => {
           { form: 'židlemi', lemma: 'židle', tag: 'k1gFnPc7' },
         ]),
       );
-      expect(entries.map(({ form }) => form)).not.toContain('lampo');
+      expect(entries.filter(({ form }) => form.startsWith('^'))).toEqual([]);
     }),
   );
 
   it.effect('reads type 129 Majka entries whose form marks the head and the cut', () =>
     Effect.gen(function* readTypeOneTwoNineEntries() {
       const entries = yield* readMajkaEntries(
-        encodeMajkaAutomaton(['nestolní+CA+k2eNgFnSc1d1', 'stolní+AA+k2eAgFnSc1d1'], 129),
+        encodeMajkaAutomaton(['nestolní:CA:k2eNgFnSc1d1', 'stolní:AA:k2eAgFnSc1d1'], 129),
       );
       expect(sortedEntries(entries)).toEqual(
         sortedEntries([
@@ -136,9 +136,17 @@ describe('Czech lexicon source converter', () => {
       badMagic[0] = 0;
       expect((yield* Effect.flip(readMajkaEntries(badMagic))).reason).toBe('majka-header');
 
+      const badGtl = encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1);
+      badGtl[7] = 0x13;
+      expect((yield* Effect.flip(readMajkaEntries(badGtl))).reason).toBe('majka-header');
+
       const badType = encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1);
       badType[8] = 7;
       expect((yield* Effect.flip(readMajkaEntries(badType))).reason).toBe('majka-type');
+
+      const badRootArc = encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1);
+      badRootArc[24] = 0x21;
+      expect((yield* Effect.flip(readMajkaEntries(badRootArc))).reason).toBe('majka-layout');
 
       const nextWithoutLast = Uint8Array.from([
         ...encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1).subarray(0, 20),
@@ -172,7 +180,7 @@ describe('Czech lexicon source converter', () => {
   it.effect('keeps the negated form of a type 129 entry next to its plain form', () =>
     Effect.gen(function* convertTypeOneTwoNine() {
       const converted = yield* convertMajka(
-        encodeMajkaAutomaton(['nestolní+CA+k2eNgFnSc1d1', 'stolní+AA+k2eAgFnSc1d1'], 129),
+        encodeMajkaAutomaton(['nestolní:CA:k2eNgFnSc1d1', 'stolní:AA:k2eAgFnSc1d1'], 129),
       );
       expect(converted.rows).toEqual([{ forms: ['stolní'], lemma: 'stolní', negated: ['nestolní'], pos: 'adjective' }]);
     }),
@@ -180,7 +188,7 @@ describe('Czech lexicon source converter', () => {
 
   it.effect('drops a negated form that folds to a plain form of the same group', () =>
     Effect.gen(function* dropNegatedConflict() {
-      const converted = yield* convertMajka(encodeMajkaAutomaton(['dobrý+A+k2eAgMnSc1d1', 'dobrý+A+k2eNgMnSc1d1'], 1));
+      const converted = yield* convertMajka(encodeMajkaAutomaton(['dobrý:A:k2eAgMnSc1d1', 'dobrý:A:k2eNgMnSc1d1'], 1));
       expect(converted.rows).toEqual([{ forms: ['dobrý'], lemma: 'dobrý', negated: [], pos: 'adjective' }]);
       expect(converted.skipped['negated-conflict']).toBe(1);
     }),
@@ -188,7 +196,7 @@ describe('Czech lexicon source converter', () => {
 
   it.effect('drops a group that has no plain form', () =>
     Effect.gen(function* dropFormlessGroup() {
-      const converted = yield* convertMajka(encodeMajkaAutomaton(['nedobrý+Hdobrý+k2eNgMnSc1d1'], 1));
+      const converted = yield* convertMajka(encodeMajkaAutomaton(['nedobrý:Hdobrý:k2eNgMnSc1d1'], 1));
       expect(converted.rows).toEqual([]);
       expect(converted.skipped['no-forms']).toBe(1);
     }),
