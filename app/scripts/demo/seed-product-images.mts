@@ -7,7 +7,7 @@
 // Without --apply it only reports. Each upload is an audited ChangeProductImages Action of the signed-in person;
 // running it again changes nothing, because migrated or photographed products are skipped.
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Exit, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import { Config, Console, Effect, Exit, FileSystem, Layer, Path, Schema } from 'effect';
 import type { Types } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { Base64 } from 'effect/encoding';
@@ -178,9 +178,7 @@ if (import.meta.main) {
           Config.withDefault('.scratch/demo-seed'),
         );
         const checkpoint = seedWriteCheckpoint(fs, seedCheckpointDirectory({ ...target, shellUrl: origin }, root));
-        const password = yield* Config.Redacted('ONTOS_DEMO_SEED_PASSWORD').pipe(
-          Config.withDefault(Redacted.make('password1234')),
-        );
+        const password = yield* Config.Redacted('ONTOS_DEMO_SEED_PASSWORD');
         const email = company === 'akros' ? 'eshop@sroubarna.demo' : 'eshop@kavarna.demo';
         const client = yield* connectSeedClient(target, email, password, checkpoint);
         yield* company === 'akros' ? migrateAkros(client, apply) : photographKavarna(client, apply);

@@ -11,7 +11,7 @@
 //            photo library holds what the copied product shows: a stage library photo nothing shows has no API.
 //   samples  the 8 synthetic sales-bootstrap products (SALES_PRODUCTS) hidden and archived out of the admin list
 //   verify   products, in-stock products and stock differences versus stage
-// Reads app/.zerops-stable/config.json and bootstrap-bundle.json (owner passwords; never printed). Every step is
+// Needs ONTOS_STAGE_SOURCE_PASSWORD (the stage demo personas' password). Reads app/.zerops-stable/config.json and bootstrap-bundle.json (owner passwords; never printed). Every step is
 // idempotent; rerun until catalog reports 0 failed and verify reports 0 differences. Work dir: ONTOS_COPY_DIR.
 // ŠroubShop's stage photos are stage-only media; it takes the AKROS photos of the same SKU instead.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -48,6 +48,11 @@ const log = (...a) => {
 };
 const SOURCE = { akros: 'eshop@akros.demo', n1: 'admin@n1.ontos.demo', sroubshop: 'eshop@sroubarna.demo' }[slug];
 const stageOrigin = 'https://ontos-stage.web-revolution.cz';
+// The stage demo persona password is operator input, never a literal in the repository.
+const stagePassword = process.env.ONTOS_STAGE_SOURCE_PASSWORD;
+if (!stagePassword) {
+  throw new Error('ONTOS_STAGE_SOURCE_PASSWORD is required');
+}
 const config = await loadStableConfig(`${STABLE}config.json`);
 const bundle = parseBootstrapBundle(readFileSync(`${STABLE}bootstrap-bundle.json`, 'utf-8'), {
   catalog: loadCatalog(),
@@ -57,7 +62,7 @@ const written = bundle.accounts.tenants.find((t) => t.slug === slug);
 const owner = written.accounts.find(({ grants }) => grants.owner);
 const stageIdentity = async (email) => {
   const signIn = await fetch(`${stageOrigin}/shell-super-app-api/auth/sign-in`, {
-    body: JSON.stringify({ email, password: 'password1234' }),
+    body: JSON.stringify({ email, password: stagePassword }),
     headers: { 'content-type': 'application/json', origin: stageOrigin },
     method: 'POST',
   });
@@ -164,7 +169,7 @@ const stageClient = (email) =>
         connectSeedClient(
           { legalEntityId: id.legalEntityId, shellUrl: `${stageOrigin}/`, tenantId: id.tenantId },
           email,
-          Redacted.make('password1234'),
+          Redacted.make(stagePassword),
         ),
       ),
     ),

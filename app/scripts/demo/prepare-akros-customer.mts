@@ -135,7 +135,7 @@ export const proveAkrosCustomerLink = (evidence: AkrosCustomerLinkEvidence) =>
 const withAkrosCustomerOperator = <A, E, R>(use: (client: SeedClient) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* useRealAkrosOperator() {
     const password = yield* Config.Redacted('ONTOS_AKROS_PLAYGROUND_PASSWORD').pipe(
-      Config.withDefault(Redacted.make('password1234')),
+      Effect.mapError(() => failed('akros_owner_password_required')),
     );
     return yield* Effect.acquireUseRelease(
       connectSeedClient(
