@@ -8685,6 +8685,92 @@
         }
       }
     },
+    "storefront-catalog-reads.inventory-on-hand": {
+      "method": "POST",
+      "path": "/storefront/v1/catalog-reads/inventory-on-hand",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.customerConfigurationId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.variantIds": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "body.variantIds[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.items": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.items[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.items[].positions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.items[].positions[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.items[].positions[].locationName": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.items[].positions[].quantity": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "storefront-catalog-reads.market-catalog": {
       "method": "POST",
       "path": "/storefront/v1/catalog-reads/market-catalog",
@@ -8950,92 +9036,6 @@
           "type": "string"
         },
         "200.mimeType": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        }
-      }
-    },
-    "storefront-catalog-reads.inventory-on-hand": {
-      "method": "POST",
-      "path": "/storefront/v1/catalog-reads/inventory-on-hand",
-      "request": {
-        "body": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "body.customerConfigurationId": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "body.variantIds": {
-          "enum": [],
-          "required": true,
-          "type": "array"
-        },
-        "body.variantIds[]": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "header.ontos-channel": {
-          "enum": [
-            "B2B",
-            "B2C"
-          ],
-          "required": true,
-          "type": "string"
-        },
-        "header.traceparent": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "header.x-correlation-id": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        }
-      },
-      "response": {
-        "200": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.items": {
-          "enum": [],
-          "required": true,
-          "type": "array"
-        },
-        "200.items[]": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.items[].positions": {
-          "enum": [],
-          "required": true,
-          "type": "array"
-        },
-        "200.items[].positions[]": {
-          "enum": [],
-          "required": true,
-          "type": "object"
-        },
-        "200.items[].positions[].locationName": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.items[].positions[].quantity": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.items[].variantId": {
           "enum": [],
           "required": true,
           "type": "string"
@@ -11198,6 +11198,18 @@
           "required": true,
           "type": "string"
         },
+        "200.products[].sourceOrderMultiple": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
+        "200.products[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceProductId": {
           "enum": [],
           "required": false,
@@ -11207,6 +11219,13 @@
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
         },
         "200.products[].stockOnHand": {
           "enum": [],
@@ -11397,9 +11416,13 @@
             "1",
             "bal",
             "hod",
+            "kg",
             "ks",
+            "l",
             "lic",
             "m",
+            "pár",
+            "sada",
             "set",
             "tab"
           ],
@@ -11692,6 +11715,18 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variantRecords[].sourceOrderMultiple": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
+        "200.products[].variantRecords[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variantRecords[].sourceUnit": {
           "enum": [],
           "required": false,
@@ -11978,10 +12013,29 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceOrderMultiple": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
+        "200.products[].variants[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceUnit": {
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.products[].variants[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
         },
         "200.products[].variants[].unit": {
           "enum": [],
@@ -12346,6 +12400,11 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "body.view.storefrontCatalog.offset": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "body.view.storefrontCatalog.page": {
           "enum": [],
@@ -14415,6 +14474,18 @@
           "required": true,
           "type": "string"
         },
+        "200.products[].sourceOrderMultiple": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
+        "200.products[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceProductId": {
           "enum": [],
           "required": false,
@@ -14424,6 +14495,13 @@
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
         },
         "200.products[].stockOnHand": {
           "enum": [],
@@ -14614,9 +14692,13 @@
             "1",
             "bal",
             "hod",
+            "kg",
             "ks",
+            "l",
             "lic",
             "m",
+            "pár",
+            "sada",
             "set",
             "tab"
           ],
@@ -14909,6 +14991,18 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variantRecords[].sourceOrderMultiple": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
+        "200.products[].variantRecords[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variantRecords[].sourceUnit": {
           "enum": [],
           "required": false,
@@ -15195,10 +15289,29 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceOrderMultiple": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
+        "200.products[].variants[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceUnit": {
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.products[].variants[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
         },
         "200.products[].variants[].unit": {
           "enum": [],

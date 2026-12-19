@@ -29280,6 +29280,12 @@
                               true
                             ]
                           },
+                          "sourceUnitOwned": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "symmyLinkRefusedAt": {
                             "type": "string"
                           },
@@ -29831,6 +29837,12 @@
                                   "enum": [
                                     true
                                   ]
+                                },
+                                "sourceUnitOwned": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -29956,6 +29968,10 @@
                               "m",
                               "tab",
                               "set",
+                              "kg",
+                              "l",
+                              "pár",
+                              "sada",
                               "0",
                               "1"
                             ]
@@ -31123,6 +31139,11 @@
                                   "products",
                                   "categories"
                                 ]
+                              },
+                              "offset": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
                               },
                               "page": {
                                 "type": "integer",
@@ -33349,6 +33370,12 @@
                               true
                             ]
                           },
+                          "sourceUnitOwned": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "symmyLinkRefusedAt": {
                             "type": "string"
                           },
@@ -33900,6 +33927,12 @@
                                   "enum": [
                                     true
                                   ]
+                                },
+                                "sourceUnitOwned": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -34025,6 +34058,10 @@
                               "m",
                               "tab",
                               "set",
+                              "kg",
+                              "l",
+                              "pár",
+                              "sada",
                               "0",
                               "1"
                             ]
