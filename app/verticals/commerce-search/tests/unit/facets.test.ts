@@ -1089,6 +1089,31 @@ it.effect('names each listing refusal on the Guest timing record and keeps the p
   }),
 );
 
+it.effect('names a duplicate Variant Axis mapping as FacetMappingUnavailable on the Guest timing record', () =>
+  Effect.gen(function* duplicateAxisMapping() {
+    const duplicateAxisPolicy = {
+      ...listingPolicy,
+      options: {
+        ...listingPolicy.options,
+        facetSelections: [
+          ...listingPolicy.options.facetSelections,
+          { enabled: true, key: { definitionRef, kind: 'VARIANT_AXIS' as const }, order: 6 },
+          { enabled: true, key: { definitionRef, kind: 'VARIANT_AXIS' as const }, order: 7 },
+        ],
+      },
+    };
+    const observed = yield* observeGuestRefusal(
+      resolveLaneListing(
+        { ...listingRequest, filters: { attributes: [{ definitionRef, range: { min: '1', unitRef } }] } },
+        duplicateAxisPolicy,
+        emptyDictionary,
+      ),
+    );
+    expect(observed.refusal).toBe('FacetMappingUnavailable');
+    expect(observed.failure).toEqual(unavailableCoreQuery());
+  }),
+);
+
 it.effect('answers a cm range on a Variant Axis stored in mm through its Catalog equivalent', () =>
   Effect.gen(function* convertedAxisRange() {
     const measured = { amount: '800', dimension, kind: 'MEASUREMENT', unit: { revision: 1, unitRef } } as const;
