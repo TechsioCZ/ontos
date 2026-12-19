@@ -410,6 +410,69 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
     );
 
     suite.effect(
+      'a disposed asset is 410 on download, HEAD and byte upload, and its metadata says so, without a byte read or written',
+      (ctx) =>
+        withMediaE2eWorld(ctx, platform, (world) =>
+          Effect.scoped(
+            Effect.gen(function* disposedOverHttp() {
+              const uploader = person(world, 'uploader');
+              const reader = person(world, 'downloader');
+              const stranger = person(world, 'outsider');
+              yield* world.grant(uploader, uploaderCapabilities);
+              yield* world.grant(reader, readerCapabilities);
+              const edge = yield* world.shell;
+              const bytes = patternBytes(512);
+              const id = assetIdOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'disposed' }));
+              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(200);
+              // The accepted request as the disposal Action leaves it: the gate fact and its record. The reservation's
+              // own invocation, which the asset id is, stands in for the request's.
+              yield* world.admin
+                .unsafe(
+                  `update core.media_assets set content_disposal_requested_at = now(), display_filename = 'erased'
+                    where tenant_id = $1 and media_asset_id = $2`,
+                  [world.tenantId, id],
+                )
+                .pipe(Effect.orDie);
+              yield* world.admin
+                .unsafe(
+                  `insert into core.media_asset_disposals (tenant_id, media_asset_id, decision_ref, decision_revision,
+                     blocker_assessed_by_ref, requested_by_principal_id, request_action_invocation_id, requested_at, status)
+                   select tenant_id, media_asset_id, 'privacy-decision-1', 1, 'assessment-1', ingested_by_principal_id,
+                     media_asset_id, content_disposal_requested_at, 'requested'
+                     from core.media_assets where tenant_id = $1 and media_asset_id = $2`,
+                  [world.tenantId, id],
+                )
+                .pipe(Effect.orDie);
+
+              const download = yield* downloadOf(edge, reader, id);
+              expect(download.status).toBe(410);
+              // The problem, and none of the file's bytes.
+              expect(new TextDecoder().decode(download.bytes)).toContain('https://ontos.dev/problems/content-erased');
+              const head = yield* edge.request({
+                actor: reader,
+                method: 'HEAD',
+                path: `/core/media/assets/${id}/content`,
+              });
+              expect(head.status).toBe(410);
+              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(410);
+              expect((yield* confirmOverHttp(edge, uploader, id, 'confirm-disposed')).status).toBe(410);
+              // Whoever the asset is absent for learns nothing of the disposal.
+              expect((yield* putBytes(edge, stranger, id, bytes)).status).toBe(404);
+
+              const metadata = yield* metadataOf(edge, reader, id);
+              expect(metadata.status).toBe(200);
+              expect(metadata.json).toMatchObject({
+                contentDisposal: { copies: 'not_covered', status: 'requested' },
+                contentVerified: false,
+                displayFilename: 'erased',
+              });
+              expect(metadata.json).not.toHaveProperty('contentSha256');
+            }),
+          ),
+        ),
+    );
+
+    suite.effect(
       'a scanning asset passes the real metadata gate as unverified content: only a metadata holder reads it, and it is neither downloadable nor confirmable',
       (ctx) =>
         withMediaE2eWorld(ctx, platform, (world) =>

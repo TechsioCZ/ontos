@@ -42,6 +42,16 @@ import { DateTime, Effect, Option, Predicate, Redacted } from 'effect';
  *    minimum part 5 MiB (EntityTooSmall) except the last; "All parts except the last must be the same size"
  *    (InvalidPart); at most 10,000 parts; ListMultipartUploads and AbortMultipartUpload are implemented
  *      https://developers.cloudflare.com/r2/objects/multipart-objects/ , https://developers.cloudflare.com/r2/api/s3/api/
+ *  - No version listing: ListObjectVersions is in neither the implemented nor the unimplemented table, and
+ *    "Unsupported search parameters to `ListObjects`/ `ListObjectsV2` are now rejected with `501 Not Implemented`"
+ *    (release note 2022-07-01), so `GET /<bucket>?versions` answers 501
+ *      https://developers.cloudflare.com/r2/api/s3/api/ , https://developers.cloudflare.com/r2/platform/release-notes/
+ *  - DeleteObject is implemented; ListMultipartUploads takes `prefix` (fetched 2026-12-18)
+ *      https://developers.cloudflare.com/r2/api/s3/api/
+ *  - Bucket lock rules: a single-object request that would delete or overwrite a protected object "fails with HTTP
+ *    `409` and the `ObjectLockedByBucketPolicy` error code", checked before the conditional headers; the object is
+ *    not modified (fetched 2026-12-18)
+ *      https://developers.cloudflare.com/r2/buckets/bucket-locks/ , https://developers.cloudflare.com/r2/api/error-codes/
  *  - Limits: key 1,024 bytes, metadata 8,192 bytes, object 4.995 TiB, single upload / part 4.995 GiB, 10,000 parts
  *      https://developers.cloudflare.com/r2/platform/limits/
  *  - Content-MD5 on PutObject and UploadPart (BadDigest, InvalidDigest)
@@ -59,7 +69,8 @@ import { DateTime, Effect, Option, Predicate, Redacted } from 'effect';
  *  - whether `x-amz-content-sha256` is verified against the body, `UNSIGNED-PAYLOAD`, aws-chunked bodies;
  *  - `x-amz-checksum-*` request headers, the single-PutObject ETag value (the mock sends the MD5, no test asserts it),
  *    ETag mismatches in CompleteMultipartUpload, the order of parts there, an empty part list, a part number outside
- *    1..10,000, Range reads, ListParts, ListObjectsV2, copy operations, the 7-day expiry of unfinished uploads;
+ *    1..10,000, Range reads, ListParts, ListObjectsV2, copy operations, the 7-day expiry of unfinished uploads,
+ *    pagination of ListMultipartUploads and its other parameters;
  *  - whether a Content-Length-less request other than PutObject/UploadPart is refused with 411;
  *  - the status of DeleteObject and AbortMultipartUpload (the mock answers 204 as S3 does; the pages only mark them implemented)
  *    and DeleteObject of a key that does not exist (the mock succeeds with 204);
@@ -147,6 +158,8 @@ export interface R2BehaviourMock {
   readonly admin: {
     readonly get: (bucket: string, key: string) => Uint8Array | undefined;
     readonly keys: (bucket: string) => readonly string[];
+    /** A bucket lock rule over the object under the key, as an account owner would set one. */
+    readonly lock: (bucket: string, key: string) => void;
     /** An out-of-band write (as an operator or a second writer would do), never through the S3 API checks. */
     readonly put: (bucket: string, key: string, bytes: Uint8Array) => void;
     /** An unfinished multipart upload, as a crashed writer would leave one. Returns its upload id. */
@@ -276,6 +289,7 @@ const header = (request: IncomingMessage, name: string): string | undefined => {
 class MockState {
   readonly buckets: Map<string, Map<string, StoredObject>>;
   readonly lastWrite = new Map<string, number>();
+  readonly locked = new Set<string>();
   readonly log: RecordedRequest[] = [];
   readonly uploads = new Map<string, PendingUpload>();
 
@@ -414,6 +428,13 @@ const preconditionOf = (request: IncomingMessage, existing: StoredObject | undef
   return undefined;
 };
 
+/** A bucket lock rule protects an object that exists; it is checked before any condition of the request. */
+const lockRefusal = (context: Context, target: Target): Refusal | undefined =>
+  context.state.locked.has(`${target.bucket}\0${target.key}`) &&
+  context.state.buckets.get(target.bucket)?.has(target.key) === true
+    ? refuse(409, 'ObjectLockedByBucketPolicy', 'the object is protected by a bucket lock rule')
+    : undefined;
+
 const metadataBytes = (request: IncomingMessage): number =>
   Object.entries(request.headers)
     .filter(([name]) => name.startsWith('x-amz-meta-'))
@@ -481,6 +502,7 @@ const putObject = (context: Context, request: IncomingMessage, target: Target, b
   }
   const refusal =
     uploadRefusal(context, request, body) ??
+    lockRefusal(context, target) ??
     preconditionOf(request, context.state.buckets.get(target.bucket)?.get(target.key));
   if (refusal !== undefined) {
     return refusal;
@@ -589,7 +611,8 @@ const completeUpload = (context: Context, request: IncomingMessage, target: Targ
   if (joined.byteLength > context.limits.maximumObjectBytes) {
     return refuse(400, 'EntityTooLarge', 'the object exceeds the maximum size');
   }
-  const failed = preconditionOf(request, context.state.buckets.get(target.bucket)?.get(target.key));
+  const failed =
+    lockRefusal(context, target) ?? preconditionOf(request, context.state.buckets.get(target.bucket)?.get(target.key));
   if (failed !== undefined) {
     return failed;
   }
@@ -630,18 +653,24 @@ const abortUpload = (context: Context, target: Target): Answer | Refusal => {
   return { status: 204 };
 };
 
-const deleteObject = (context: Context, target: Target): Answer => {
+const deleteObject = (context: Context, target: Target): Answer | Refusal => {
+  const locked = lockRefusal(context, target);
+  if (locked !== undefined) {
+    return locked;
+  }
   context.state.buckets.get(target.bucket)?.delete(target.key);
   return { status: 204 };
 };
 
 const listUploads = (context: Context, target: Target): Answer => {
+  const prefix = target.query.get('prefix') ?? '';
   const entries = [...context.state.uploads.entries()]
-    .filter(([, upload]) => upload.bucket === target.bucket)
+    .filter(([, upload]) => upload.bucket === target.bucket && upload.key.startsWith(prefix))
+    .toSorted(([, left], [, right]) => compareText(left.key, right.key))
     .map(
       ([uploadId, upload]) => `<Upload><Key>${escapeXml(upload.key)}</Key><UploadId>${uploadId}</UploadId></Upload>`,
     );
-  const result = `<Bucket>${escapeXml(target.bucket)}</Bucket>${entries.join('')}`;
+  const result = `<Bucket>${escapeXml(target.bucket)}</Bucket><IsTruncated>false</IsTruncated>${entries.join('')}`;
   return {
     body: `${XML_PROLOG}<ListMultipartUploadsResult>${result}</ListMultipartUploadsResult>`,
     headers: XML_HEADERS,
@@ -670,8 +699,16 @@ const hasOnly = (call: Call, ...expected: readonly string[]) =>
 /** Every request the adapter or its tests use that the documentation names as implemented. Any other request is `unverified`. */
 const ROUTES: readonly Route[] = [
   {
-    applies: (call) => call.target.key === '' && call.method === 'GET' && hasOnly(call, 'uploads'),
+    applies: (call) =>
+      call.target.key === '' &&
+      call.method === 'GET' &&
+      call.names.includes('uploads') &&
+      call.names.every((name) => name === 'uploads' || name === 'prefix'),
     run: ({ context, target }) => listUploads(context, target),
+  },
+  {
+    applies: (call) => call.target.key === '' && call.method === 'GET' && call.names.includes('versions'),
+    run: () => refuse(501, 'NotImplemented', 'ListObjectVersions is not implemented'),
   },
   {
     applies: (call) =>
@@ -765,6 +802,9 @@ const randomHex = (bytes: number) => nodeCrypto.randomBytes(bytes).toString('hex
 const adminOf = (context: Context): R2BehaviourMock['admin'] => ({
   get: (bucket, key) => context.state.buckets.get(bucket)?.get(key)?.bytes,
   keys: (bucket) => [...(context.state.buckets.get(bucket)?.keys() ?? [])],
+  lock: (bucket, key) => {
+    context.state.locked.add(`${bucket}\0${key}`);
+  },
   put: (bucket, key, bytes) => {
     context.state.buckets.get(bucket)?.set(key, {
       bytes: Buffer.from(bytes),

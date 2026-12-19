@@ -64,8 +64,8 @@ export const AssetCurrentResponseSchema = Schema.Struct({ entries: Schema.Array(
  * (also another tenant's id: the two are one answer), or a stat of a stored object judged it:
  * - `present` is the only AVAILABLE: a ready, sealed identity whose stored object the provider confirms now;
  * - a provider that cannot answer is UNAVAILABLE (retry; nothing durable changes);
- * - every other result (not ready, failed, object missing, size or version pin differs) is CURRENT_UNVERIFIED:
- *   the asset exists, but V1 is not confirmed usable, and nothing is claimed about corruption.
+ * - every other result (disposed, not ready, failed, object missing, size or version pin differs) is
+ *   CURRENT_UNVERIFIED: the asset exists, but V1 is not confirmed usable, and nothing is claimed about corruption.
  */
 export const currentEntryOf = (resourceRef: MediaAssetRef, found: 'absent' | MediaStatOutcome): AssetCurrentEntry => {
   if (found === 'absent') {

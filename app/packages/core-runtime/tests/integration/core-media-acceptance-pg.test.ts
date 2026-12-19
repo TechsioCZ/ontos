@@ -121,8 +121,8 @@ const cleanTenant = (admin: PgClient.PgClient, tenantId: string) =>
 const insertActor = (admin: PgClient.PgClient, tenantId: string, actor: Actor) =>
   Effect.gen(function* insertActorRows() {
     yield* admin.unsafe(
-      `insert into core.principals (principal_id, tenant_id, kind, display_name, status) values ($1, $2, $3, 'Media actor', 'active')`,
-      [actor.principalId, tenantId, actor.kind],
+      `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key) values ($1, $2, $3, 'Media actor', 'active', $4)`,
+      [actor.principalId, tenantId, actor.kind, actor.kind === 'system' ? 'core.media.integrity' : null],
     );
     yield* admin.unsafe(
       `insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
@@ -392,6 +392,7 @@ const hopAssetOf = Effect.fn('CoreMediaAcceptance.hopAsset')(function* hopAssetO
   }
   return {
     byteSize: asset.byte_size,
+    contentDisposalRequestedAt: null,
     contentSha256: asset.content_sha256,
     ingestedByPrincipalId: asset.ingested_by_principal_id,
     mimeType: asset.mime_type,

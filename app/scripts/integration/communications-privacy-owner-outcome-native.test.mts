@@ -146,8 +146,9 @@ const makeFixture = Effect.fn('CommunicationsPrivacyOutcomeNative.fixture')(func
     providerUserId?: string,
   ) {
     const principalId = randomUUID();
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-      values(${principalId},${tenantId},${kind},'active','INTERNAL owner outcome fixture')`;
+    const systemWorkloadKey = kind === 'system' ? 'internal-fixture.owner-outcome-job' : null;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+      values(${principalId},${tenantId},${kind},'active','INTERNAL owner outcome fixture',${systemWorkloadKey})`;
     if (providerUserId !== undefined) {
       yield* bind(principalId, 'user', providerUserId);
     }

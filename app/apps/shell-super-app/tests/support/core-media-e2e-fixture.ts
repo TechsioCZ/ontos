@@ -163,8 +163,10 @@ const PEOPLE = ['owner', 'metadataOnly', 'downloader', 'uploader', 'currentOnly'
 const MEDIA_CAPABILITIES = {
   confirm: 'core.media.asset.confirm',
   current: 'core.media.asset-current.read',
+  dispose: 'core.media.asset.dispose',
   download: 'core.media.asset-download.read',
   metadata: 'core.media.asset-metadata.read',
+  recordDisposal: 'core.media.asset.disposal.record',
   rename: 'core.media.display-filename.rename',
   upload: 'core.media.asset.upload',
 } as const;
@@ -547,6 +549,8 @@ export interface MediaE2eWorld {
   readonly people: ReadonlyMap<string, E2eActor>;
   /** The Read runtime over the same database and engine (the Core owner reads that have no Shell route). */
   readonly reads: ReadRuntimeService;
+  /** CONTROLLED FAULT INJECTION: deletes one stored object out of band, a disposal marker included. */
+  readonly removeStoredObject: (key: string) => Effect.Effect<void>;
   /** CONTROLLED FAULT INJECTION: replaces the stored bytes of an asset out of band (the row and the digest stay). */
   readonly replaceStoredObject: (mediaAssetId: string, bytes: Uint8Array) => Effect.Effect<void>;
   /** A real command: ends one assignment, then the tenant is reconciled. */
@@ -768,6 +772,8 @@ const recordMembers = (
 export interface SystemWorkloadEnrolmentOptions {
   readonly kind?: 'service' | 'system';
   readonly status?: 'active' | 'archived' | 'disabled';
+  /** The workload a `system` principal records it is enrolled for: the bound one unless another is named. */
+  readonly systemWorkloadKey?: string;
 }
 
 /** A principal of the tenant (a `system` one by default) with one active binding for one workload key, written as the operator's install would. */
@@ -783,10 +789,18 @@ const enrolSystemWorkloadOf = (admin: PgClient.PgClient) =>
       crypto.uuidV4(),
       crypto.uuidV4(),
     ]);
+    const kind = options.kind ?? 'system';
     yield* admin.unsafe(
-      `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-           values ($1::uuid, $2::uuid, $3, $4, $5)`,
-      [principalId, tenantId, options.kind ?? 'system', `E2E workload ${workloadKey}`, options.status ?? 'active'],
+      `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+           values ($1::uuid, $2::uuid, $3, $4, $5, $6)`,
+      [
+        principalId,
+        tenantId,
+        kind,
+        `E2E workload ${workloadKey}`,
+        options.status ?? 'active',
+        kind === 'system' ? (options.systemWorkloadKey ?? workloadKey) : null,
+      ],
     );
     yield* admin.unsafe(
       `insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
@@ -812,12 +826,11 @@ const bindSystemWorkloadOf = (
     return { principal, principalId };
   }, Effect.orDie);
 
-/** CONTROLLED FAULT INJECTION: the stored bytes of one asset are replaced at the emulator, outside every Core path. */
-const replaceStored = (storage: OpenedStorage, tenantId: string) =>
-  Effect.fn('MediaE2e.replaceStoredObject')(
-    function* replaceStoredObject(mediaAssetId: string, bytes: Uint8Array) {
+/** CONTROLLED FAULT INJECTION: one object is deleted at the emulator, outside every Core path. */
+const removeStored = (storage: OpenedStorage) =>
+  Effect.fn('MediaE2e.removeStoredObject')(
+    function* removeStoredObject(key: string) {
       const settings = storage.direct;
-      const key = deriveMediaStorageKey({ mediaAssetId, tenantId });
       const client = yield* HttpClient.HttpClient;
       const url = new URL(`${settings.endpoint.origin}/${settings.bucket}/${key}`);
       const clock = yield* client.execute(HttpClientRequest.get(settings.endpoint.href));
@@ -832,11 +845,20 @@ const replaceStored = (storage: OpenedStorage, tenantId: string) =>
         url,
       });
       yield* client.execute(HttpClientRequest.make('DELETE')(url.href).pipe(HttpClientRequest.setHeaders(headers)));
-      yield* storage.directStorage.put({ body: Stream.make(bytes), contentType: 'application/octet-stream', key });
     },
     Effect.provide(FetchHttpClient.layer),
     Effect.orDie,
   );
+
+/** CONTROLLED FAULT INJECTION: the stored bytes of one asset are replaced at the emulator, outside every Core path. */
+const replaceStored = (storage: OpenedStorage, tenantId: string) =>
+  Effect.fn('MediaE2e.replaceStoredObject')(function* replaceStoredObject(mediaAssetId: string, bytes: Uint8Array) {
+    const key = deriveMediaStorageKey({ mediaAssetId, tenantId });
+    yield* removeStored(storage)(key);
+    yield* storage.directStorage
+      .put({ body: Stream.make(bytes), contentType: 'application/octet-stream', key })
+      .pipe(Effect.orDie);
+  });
 
 /** What the run must be configured with; without it the scenario is skipped (BLOCKED), never run against a guess. */
 const REQUIRED_ENVIRONMENT = [
@@ -965,6 +987,7 @@ export const withMediaE2eWorld = <Value, Failure>(
         legalEntityId: roster.bootstrap.tenant.legalEntity.legalEntityId,
         people: roster.actors,
         reads: runtimes.reads,
+        removeStoredObject: removeStored(storage),
         replaceStoredObject: replaceStored(storage, tenantId),
         revoke: commands.revoke,
         shell: mountShell(platform, { databases, principals }),

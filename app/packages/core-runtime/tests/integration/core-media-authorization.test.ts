@@ -65,6 +65,7 @@ import { MediaDownloadSource } from '../../src/media/download-contract.ts';
 import { MediaDownloadAborted, streamConfirmedBytes } from '../../src/media/download.ts';
 import {
   MediaAssetNotFound,
+  MediaContentErased,
   MediaForbidden,
   MediaIntegrityFailed,
   MediaNotReady,
@@ -84,6 +85,8 @@ import { changeDocumentLinkAction } from '../../src/modules/actions/change-docum
 import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.action.ts';
 import { recordAssetIntegrityFailureAction } from '../../src/modules/actions/record-asset-integrity-failure.action.ts';
 import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
+import { recordAssetDisposalOutcomeAction } from '../../src/modules/actions/record-asset-disposal-outcome.action.ts';
+import { requestAssetDisposalAction } from '../../src/modules/actions/request-asset-disposal.action.ts';
 import { uploadAssetAction } from '../../src/modules/actions/upload-asset.action.ts';
 import { defineSystemModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { bindLiveAccessGate } from '../../src/operations/access-gate.ts';
@@ -150,6 +153,7 @@ const INTEGRITY_HOLDER = uid(15);
 const DOWNLOAD_HOLDER = uid(16);
 const OTHER_DOWNLOAD_HOLDER = uid(17);
 const CURRENT_HOLDER = uid(18);
+const DISPOSE_HOLDER = uid(19);
 const SYSTEM_MACHINE = uid(20);
 const INTEGRATION_MACHINE = uid(21);
 const IMPORT_MACHINE = uid(22);
@@ -165,8 +169,12 @@ const INGEST = 'core.media.ingest';
 const INTEGRITY_WORKLOAD = 'core.media.integrity';
 const DOCUMENT_OWNER_WORKLOAD = 'core.media.catalog-document-download';
 const LINK = 'core.media.document-link.change';
+const DISPOSE = 'core.media.asset.dispose';
+const RECORD_DISPOSAL = 'core.media.asset.disposal.record';
+/** What disposing takes: the request's capability and the one that records its outcome. */
+const DISPOSER = [DISPOSE, RECORD_DISPOSAL];
 
-/** The catalog a bootstrap releases: the seven real Core Media declarations, taken from the real descriptors. */
+/** The catalog a bootstrap releases: the real Core Media declarations, taken from the real descriptors. */
 const mediaModules: readonly AccessCatalogModule[] = [
   {
     descriptors: [
@@ -178,6 +186,8 @@ const mediaModules: readonly AccessCatalogModule[] = [
       assetDownloadRead.descriptor,
       assetCurrentRead.descriptor,
       changeDocumentLinkAction.descriptor,
+      requestAssetDisposalAction.descriptor,
+      recordAssetDisposalOutcomeAction.descriptor,
     ].flatMap((descriptor) =>
       descriptor.accessDeclaration === undefined
         ? []
@@ -197,6 +207,12 @@ const failureOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>): Failure | u
 /** Whatever typed failure an effect ended with, or none when it succeeded. */
 const failedWith = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
   Effect.exit(effect).pipe(Effect.map(failureOf));
+
+/** Whether an effect ended as disposed content, and whether it ended as the answer of an asset that is not there. */
+const erased = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+  failedWith(effect).pipe(Effect.map(Schema.is(MediaContentErased)));
+const absent = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+  failedWith(effect).pipe(Effect.map(Schema.is(ReadHandlerNotFound)));
 
 /** The refusal an Action ended with, or none when it ran (or failed for another reason). */
 const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
@@ -501,6 +517,7 @@ const seedMediaTenant = Effect.fn('CoreMediaAuthorizationTest.seed')(function* s
       { kind: 'human', principalId: DOWNLOAD_HOLDER },
       { kind: 'human', principalId: OTHER_DOWNLOAD_HOLDER },
       { kind: 'human', principalId: CURRENT_HOLDER },
+      { kind: 'human', principalId: DISPOSE_HOLDER },
       { kind: 'system', principalId: SYSTEM_MACHINE },
       { kind: 'integration', principalId: INTEGRATION_MACHINE },
       { kind: 'service', principalId: IMPORT_MACHINE },
@@ -790,6 +807,7 @@ const storeAndVerify = Effect.fn('CoreMediaAuthorizationTest.storeAndVerify')(fu
   yield* streamMediaObject({
     asset: {
       byteSize: asset.byte_size,
+      contentDisposalRequestedAt: null,
       contentSha256: asset.content_sha256,
       ingestedByPrincipalId: asset.ingested_by_principal_id,
       mimeType: asset.mime_type,
@@ -975,6 +993,43 @@ const linkAs = (
     ),
     Effect.provideService(MediaRestoreHold, hold),
   );
+
+/** One disposal request through the real Action, with a decision that no blocker stands against. */
+const disposeAs = (
+  world: MediaWorld,
+  principalId: string,
+  mediaAssetRef: MediaRef,
+  key: string,
+  options: { readonly intent?: 'propose'; readonly legalEntityId?: string } = {},
+) =>
+  world.scenario.scopeFor(principalId, options.legalEntityId).pipe(
+    Effect.flatMap((principal) =>
+      world.live.runAction({
+        payload: {
+          decision: {
+            blockerAssessment: { assessedByRef: 'assessment-1', blockers: [] },
+            decisionRef: 'privacy-decision-1',
+            decisionRevision: 1,
+            disposition: 'DELETE',
+          },
+          mediaAssetRef,
+        },
+        principal,
+        registration: requestAssetDisposalAction,
+        transport: withOptional(transport(key), 'intent', options.intent),
+      }),
+    ),
+  );
+
+const disposalCount = (world: MediaWorld) =>
+  world.scenario.admin
+    .unsafe<{ count: string }>(
+      `select (select count(*) from core.media_asset_disposals where tenant_id = $1)
+            + (select count(*) from core.media_assets
+                where tenant_id = $1 and content_disposal_requested_at is not null) as count`,
+      [world.scenario.tenantId],
+    )
+    .pipe(Effect.map((rows) => Number(rows[0]?.count ?? '-1')));
 
 const activeLinkCount = (world: MediaWorld, ref: MediaRef) =>
   world.scenario.admin
@@ -2688,6 +2743,37 @@ it.layer(suiteLayer, { excludeTestServices: true })(
         ),
     );
     suite.effect(
+      'a new document link needs the download permission of the linking person on that asset; ending one does not',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* linkNeedsDownload() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [LINK], principalId: RENAME_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: [LINK, DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 2 });
+            yield* reconcile(scenario);
+            const asset = yield* seedAsset(world);
+
+            // An existing and a missing asset are refused alike, and nothing is recorded.
+            for (const [ref, key] of [
+              [asset, 'link-without-download'],
+              [refOf(scenario.tenantId, uid(999)), 'link-missing-without-download'],
+            ] as const) {
+              expect(Schema.is(MediaForbidden)(yield* failedWith(linkAs(world, RENAME_HOLDER, ref, 'LINK', key)))).toBe(
+                true,
+              );
+            }
+            expect(yield* activeLinkCount(world, asset)).toBe(0);
+
+            yield* linkAs(world, DOWNLOAD_HOLDER, asset, 'LINK', 'link-with-download');
+            expect(yield* activeLinkCount(world, asset)).toBe(1);
+            // Ending a link discloses nothing.
+            yield* linkAs(world, RENAME_HOLDER, asset, 'END', 'end-without-download');
+            expect(yield* activeLinkCount(world, asset)).toBe(0);
+          }),
+        ),
+    );
+    suite.effect(
       'a restore hold refuses a new document link only: a link restored from the backup can still be ended while the tenant is held',
       () =>
         withMediaWorld((world) =>
@@ -2715,6 +2801,234 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, asset)))).toBe(
               true,
             );
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a disposed asset answers every governed reader as erased or unverified, without the provider, and stays absent to whoever it was absent for',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* disposedReaders() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: [METADATA], principalId: METADATA_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: [CURRENT], principalId: CURRENT_HOLDER, slot: 3 });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 4 });
+            yield* reconcile(scenario);
+            const linked = yield* readyWithBytes(world, 'disposed-linked');
+            const inCompanyA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            yield* linkAs(world, OWNER, linked, 'LINK', 'link-before');
+            yield* disposeAs(world, DISPOSE_HOLDER, linked, 'dispose-linked');
+            yield* disposeAs(world, DISPOSE_HOLDER, inCompanyA, 'dispose-company');
+            const callsBefore = yield* providerCalls(world);
+
+            // Download and HEAD are this one Read: a person and the linked document's owner alike.
+            for (const principalId of [DOWNLOAD_HOLDER, SYSTEM_MACHINE]) {
+              expect(yield* erased(downloadAs(world, principalId, linked))).toBe(true);
+            }
+            expect(yield* absent(downloadAs(world, SYSTEM_MACHINE, linked, { document: 'another' }))).toBe(true);
+            expect(yield* erased(downloadAs(world, OWNER, inCompanyA, { legalEntityId: COMPANY_A }))).toBe(true);
+            for (const ref of [inCompanyA, refOf(uid(998), linked.resourceId), refOf(scenario.tenantId, uid(999))]) {
+              expect(yield* absent(downloadAs(world, OWNER, ref, { legalEntityId: COMPANY_B }))).toBe(true);
+            }
+
+            const metadata = yield* readAs(world, METADATA_HOLDER, linked);
+            expect(metadata).toMatchObject({
+              contentDisposal: { copies: 'not_covered', status: 'requested' },
+              contentVerified: false,
+              displayFilename: 'erased',
+              processingStatus: 'ready',
+            });
+            expect(metadata).not.toHaveProperty('byteSize');
+            expect(metadata).not.toHaveProperty('contentSha256');
+            expect(yield* absent(readAs(world, OWNER, inCompanyA, { legalEntityId: COMPANY_B }))).toBe(true);
+
+            expect((yield* currentAs(world, CURRENT_HOLDER, [linked])).entries).toEqual([
+              { kind: 'CURRENT_UNVERIFIED', resourceRef: linked },
+            ]);
+            expect((yield* currentAs(world, OWNER, [inCompanyA], { legalEntityId: COMPANY_B })).entries).toEqual([
+              { kind: 'ABSENT', resourceRef: inCompanyA },
+            ]);
+
+            // No new link; the link that was there before can still be ended.
+            const relink = linkAs(world, OWNER, linked, 'LINK', 'link-after', { resourceId: 'another' });
+            expect(yield* erased(relink)).toBe(true);
+            expect(yield* activeLinkCount(world, linked)).toBe(1);
+            yield* linkAs(world, OWNER, linked, 'END', 'end-after');
+            expect(yield* activeLinkCount(world, linked)).toBe(0);
+            expect(yield* providerCalls(world)).toBe(callsBefore);
+          }),
+        ),
+    );
+
+    suite.effect(
+      'disposal is its own critical permission: every other media grant, a member, an admin and an owner without a role are refused and nothing is written, while its holder disposes',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* disposalPermission() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            const others = [UPLOAD, CONFIRM, METADATA, RENAME, DOWNLOAD, CURRENT, LINK];
+            yield* grantOnly(world, seeded, { keys: others, principalId: RENAME_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: [DISPOSE], principalId: CONFIRM_HOLDER, slot: 3 });
+            yield* memberWithoutRole(world, seeded, PLAIN, 'member');
+            yield* memberWithoutRole(world, seeded, ADMIN_ONLY, 'member');
+            yield* memberWithoutRole(world, seeded, ADMIN_ONLY, 'owner');
+            yield* reconcile(scenario);
+            const asset = yield* seedAsset(world);
+
+            for (const principalId of [RENAME_HOLDER, PLAIN, ADMIN_ONLY]) {
+              const refusal = yield* refusalOf(
+                disposeAs(world, principalId, asset, `dispose-${principalId.slice(-2)}`),
+              );
+              expect(reasonsOfAction(refusal), principalId.slice(-2)).toContain('deny.insufficient_grant');
+            }
+            // Who may request but not record is told so by the gate before anything is withheld or cleared.
+            const unrecordable = yield* failedWith(disposeAs(world, CONFIRM_HOLDER, asset, 'dispose-unrecordable'));
+            expect(Schema.is(MediaForbidden)(unrecordable)).toBe(true);
+            expect(yield* disposalCount(world)).toBe(0);
+            expect((yield* rowOf(world, asset.resourceId))?.display_filename).toBe('Brochure.pdf');
+
+            expect(yield* disposeAs(world, DISPOSE_HOLDER, asset, 'dispose-holder')).toMatchObject({
+              status: 'requested',
+            });
+            expect((yield* rowOf(world, asset.resourceId))?.display_filename).toBe('erased');
+            // The disposal grant reads and renames nothing.
+            expect(yield* attemptOf(readAs(world, DISPOSE_HOLDER, asset))).toMatchObject({ gateRefused: true });
+            expect(yield* attemptOf(renameAs(world, DISPOSE_HOLDER, asset, 'dispose-rename'))).toMatchObject({
+              gateRefused: true,
+            });
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a proposal-only holder, an agent and every machine are stopped before the disposal handler, a bound workload included',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* notRunnable() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [DISPOSE], mode: 'propose', principalId: PROPOSE_HOLDER, slot: 1 });
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: INGEST });
+            yield* reconcile(scenario);
+            const asset = yield* seedAsset(world);
+
+            const proposal = yield* refusalOf(disposeAs(world, PROPOSE_HOLDER, asset, 'propose-holder'));
+            expect(Schema.is(ActionPermissionDenied)(proposal) ? proposal.code : undefined).toBe(
+              'action_approval_required',
+            );
+            // This host parks no proposal for a Core Action, so asking for one fails closed too.
+            expect(
+              Exit.isFailure(
+                yield* disposeAs(world, PROPOSE_HOLDER, asset, 'propose-intent', { intent: 'propose' }).pipe(
+                  Effect.exit,
+                ),
+              ),
+            ).toBe(true);
+            // An agent holds no Assignment of its own, and no machine carrier admits disposal.
+            for (const principalId of [AGENT, SYSTEM_MACHINE, INTEGRATION_MACHINE, IMPORT_MACHINE]) {
+              const exit = yield* disposeAs(world, principalId, asset, `machine-${principalId.slice(-2)}`).pipe(
+                Effect.exit,
+              );
+              expect(Exit.isFailure(exit), principalId.slice(-2)).toBe(true);
+              const failure = failureOf(exit);
+              expect(Schema.is(ActionPermissionDenied)(failure), principalId.slice(-2)).toBe(true);
+            }
+            expect(yield* disposalCount(world)).toBe(0);
+            expect((yield* rowOf(world, asset.resourceId))?.display_filename).toBe('Brochure.pdf');
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a disposal grant reaches no other tenant, a company role none at all, and a selected company only its own and company-less assets',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* disposalScope() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            const foreignTenantId = uid(90);
+            yield* world.bootstrapForeign({
+              legalEntityIds: [uid(91)],
+              principalId: FOREIGN_OWNER,
+              tenantId: foreignTenantId,
+            });
+            yield* grantOnly(world, seeded, {
+              keys: [DISPOSE],
+              legalEntityId: COMPANY_A,
+              principalId: UPLOAD_HOLDER,
+              slot: 1,
+            });
+            yield* grantOnly(world, seeded, { keys: DISPOSER, principalId: DISPOSE_HOLDER, slot: 2 });
+            yield* reconcile(scenario);
+            const inA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
+            const inB = yield* seedAsset(world, { legalEntityId: COMPANY_B });
+            const foreign = yield* seedAsset(world, { tenantId: foreignTenantId });
+
+            for (const legalEntityId of [COMPANY_A, undefined]) {
+              const refusal = yield* refusalOf(
+                disposeAs(world, UPLOAD_HOLDER, inA, `company-role-${legalEntityId ?? 'none'}`, {
+                  ...withOptional({}, 'legalEntityId', legalEntityId),
+                }),
+              );
+              expect(reasonsOfAction(refusal)).toContain('deny.insufficient_grant');
+            }
+            for (const [key, ref] of [
+              ['other-company', inB],
+              ['foreign-ref', foreign],
+              ['foreign-id', refOf(scenario.tenantId, foreign.resourceId)],
+              ['unknown-id', refOf(scenario.tenantId, uid(92))],
+            ] as const) {
+              const failure = yield* failedWith(
+                disposeAs(world, DISPOSE_HOLDER, ref, key, { legalEntityId: COMPANY_A }),
+              );
+              expect(Schema.is(MediaAssetNotFound)(failure), key).toBe(true);
+            }
+            expect(yield* disposalCount(world)).toBe(0);
+
+            yield* disposeAs(world, DISPOSE_HOLDER, inA, 'own-company', { legalEntityId: COMPANY_A });
+            // With no company selected the tenant-wide grant reaches every company's asset.
+            yield* disposeAs(world, DISPOSE_HOLDER, inB, 'tenant-wide');
+            expect((yield* rowOf(world, inB.resourceId))?.display_filename).toBe('erased');
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a disposal grant revoked before the request runs stops it, and a committed reply is not replayed to the former holder',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* revokedBeforeRun() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            const granted = yield* grantOnly(world, seeded, {
+              keys: DISPOSER,
+              principalId: DISPOSE_HOLDER,
+              slot: 1,
+            });
+            yield* reconcile(scenario);
+            const first = yield* seedAsset(world);
+            const second = yield* seedAsset(world);
+            yield* disposeAs(world, DISPOSE_HOLDER, first, 'while-granted');
+            const written = yield* disposalCount(world);
+
+            yield* scenario.admin.unsafe(
+              `update core.access_assignments set status = 'revoked' where tenant_id = $1 and incarnation_id = $2`,
+              [scenario.tenantId, granted.assignmentId],
+            );
+            yield* reconcile(scenario);
+
+            const refusal = yield* refusalOf(disposeAs(world, DISPOSE_HOLDER, second, 'after-revocation'));
+            expect(reasonsOfAction(refusal)).toContain('deny.insufficient_grant');
+            expect(
+              Exit.isFailure(yield* disposeAs(world, DISPOSE_HOLDER, first, 'while-granted').pipe(Effect.exit)),
+            ).toBe(true);
+            expect(yield* disposalCount(world)).toBe(written);
           }),
         ),
     );

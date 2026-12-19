@@ -150,6 +150,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     currentSession: '/auth/session',
     decideAccessApproval: '/shell/access/approvals/decide',
     decideAccessChanges: '/shell/access/changes/decide',
+    disposeAsset: '/core/media/assets/:mediaAssetId/disposal',
     downloadAsset: '/core/media/assets/:mediaAssetId/content',
     downloadDocumentAsset: '/core/media/document-downloads',
     executeAccessApproval: '/shell/access/approvals/execute',
@@ -283,6 +284,12 @@ it('publishes the Media Asset metadata answer without verified content values fo
   expect(unfinished).not.toHaveProperty('contentSha256');
   expect(Object.keys(AssetMetadataResponseSchema.fields)).not.toEqual(
     expect.arrayContaining(['storageKey', 'storageProvider', 'storageObjectVersionRef']),
+  );
+  // The disposal of a tombstone reaches the client: the Shell schema does not strip it.
+  const contentDisposal = { copies: 'not_covered', status: 'requested' };
+  expect(Schema.decodeUnknownSync(AssetMetadataResponseSchema)({ ...unfinished, contentDisposal })).toHaveProperty(
+    'contentDisposal',
+    contentDisposal,
   );
 });
 

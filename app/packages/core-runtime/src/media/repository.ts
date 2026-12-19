@@ -3,7 +3,7 @@ import { DateTime, Effect, Option } from 'effect';
 
 import { mediaAssets, principals } from '../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
-import { mediaAssetNotFound, mediaUnavailable } from './errors.ts';
+import { mediaAssetNotFound, mediaContentErased, mediaUnavailable } from './errors.ts';
 import type { MediaUnavailable } from './errors.ts';
 import type { MediaAssetId } from './identity.ts';
 import { deriveMediaStorageKey } from './storage-key.ts';
@@ -54,6 +54,10 @@ export type MediaAssetTransition =
 const persistenceUnavailable = (cause: unknown): MediaUnavailable =>
   mediaUnavailable('Media asset persistence is temporarily unavailable', cause);
 
+/** The row itself, or `MediaContentErased` once a disposal of its content was accepted (ADR-0042). */
+const present = (asset: MediaAssetRecord) =>
+  asset.contentDisposalRequestedAt === null ? Effect.succeed(asset) : Effect.fail(mediaContentErased());
+
 /**
  * The Media repository for one Core-owned scoped transaction; its members are the only operations a handler can
  * perform. It is built from the trusted transaction, takes
@@ -88,6 +92,28 @@ export const mediaAssetRepositoryFromTransaction = (transaction: ScopedTransacti
     return row;
   });
 
+  /** `find` that holds the row until the transaction ends. */
+  const findForUpdate = Effect.fn('MediaAssetRepository.findForUpdate')(function* findForUpdate(
+    mediaAssetId: MediaAssetId,
+  ) {
+    const [row] = yield* transaction
+      .select()
+      .from(mediaAssets)
+      .where(scopePredicate(mediaAssetId))
+      .for('update')
+      .pipe(Effect.mapError(persistenceUnavailable));
+    return row ?? (yield* mediaAssetNotFound());
+  });
+
+  /*
+   * The central write gate (ADR-0042): a disposed asset is a tombstone no other write touches. Every update below
+   * carries the predicate, so a writer that read the row before a disposal committed changes nothing either.
+   */
+  const notDisposed = (mediaAssetId: MediaAssetId) =>
+    and(scopePredicate(mediaAssetId), isNull(mediaAssets.contentDisposalRequestedAt));
+  /** The asset for a caller about to write against it: a disposed one is `MediaContentErased`. */
+  const findPresent = (mediaAssetId: MediaAssetId) => find(mediaAssetId).pipe(Effect.flatMap(present));
+
   return {
     find,
     findByStorageIdentity: Effect.fn('MediaAssetRepository.findByStorageIdentity')(function* findByStorageIdentity({
@@ -114,6 +140,11 @@ export const mediaAssetRepositoryFromTransaction = (transaction: ScopedTransacti
       }
       return Option.fromUndefinedOr(row);
     }),
+    /** A disposal takes the row first, so it waits for a transaction writing against this asset and then sees it. */
+    findForUpdate,
+    findPresent,
+    /** For a write that is not an update of this row: the row is held, so no disposal can commit before it. */
+    findPresentForUpdate: (mediaAssetId: MediaAssetId) => findForUpdate(mediaAssetId).pipe(Effect.flatMap(present)),
     /**
      * The one regression a ready asset has: PROVEN corruption closes it as `failed`. It only applies to the very
      * identity the proof was made against, so a stale or foreign finding can never close a different content.
@@ -129,7 +160,7 @@ export const mediaAssetRepositoryFromTransaction = (transaction: ScopedTransacti
         .set({ processingStatus: 'failed' satisfies MediaProcessingStatus, updatedAt: now })
         .where(
           and(
-            scopePredicate(mediaAssetId),
+            notDisposed(mediaAssetId),
             eq(mediaAssets.processingStatus, 'ready' satisfies MediaProcessingStatus),
             eq(mediaAssets.byteSize, BigInt(recorded.byteSize)),
             eq(mediaAssets.contentSha256, recorded.contentSha256),
@@ -139,7 +170,7 @@ export const mediaAssetRepositoryFromTransaction = (transaction: ScopedTransacti
         .returning()
         .pipe(Effect.mapError(persistenceUnavailable));
       return row === undefined
-        ? ({ current: yield* find(mediaAssetId), kind: 'rejected' } as const)
+        ? ({ current: yield* findPresent(mediaAssetId), kind: 'rejected' } as const)
         : ({ asset: row, kind: 'applied' } as const);
     }),
     renameDisplayFilename: Effect.fn('MediaAssetRepository.renameDisplayFilename')(function* rename(
@@ -150,10 +181,15 @@ export const mediaAssetRepositoryFromTransaction = (transaction: ScopedTransacti
       const [row] = yield* transaction
         .update(mediaAssets)
         .set({ displayFilename, updatedAt: now })
-        .where(scopePredicate(mediaAssetId))
+        .where(notDisposed(mediaAssetId))
         .returning()
         .pipe(Effect.mapError(persistenceUnavailable));
-      return row ?? (yield* mediaAssetNotFound());
+      if (row === undefined) {
+        // Nothing matched: the asset is missing (not found) or disposed (erased).
+        yield* findPresent(mediaAssetId);
+        return yield* mediaAssetNotFound();
+      }
+      return row;
     }),
     /**
      * The kind Core identity records for a principal of this tenant (a fact of the identity rows, never a caller
@@ -216,7 +252,7 @@ export const mediaAssetRepositoryFromTransaction = (transaction: ScopedTransacti
         .set(changes)
         .where(
           and(
-            scopePredicate(mediaAssetId),
+            notDisposed(mediaAssetId),
             inArray(mediaAssets.processingStatus, [...mediaStatusesThatMayEnter(transition.to)]),
           ),
         )
@@ -225,8 +261,8 @@ export const mediaAssetRepositoryFromTransaction = (transaction: ScopedTransacti
       if (row !== undefined) {
         return { asset: row, kind: 'applied' } as const;
       }
-      // Nothing matched: the asset is missing (not found) or its status forbids the move (rejected, untouched).
-      return { current: yield* find(mediaAssetId), kind: 'rejected' } as const;
+      // Nothing matched: the asset is missing (not found), disposed (erased) or its status forbids the move.
+      return { current: yield* findPresent(mediaAssetId), kind: 'rejected' } as const;
     }),
   };
 };

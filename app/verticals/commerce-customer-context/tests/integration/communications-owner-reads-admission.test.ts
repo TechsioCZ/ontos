@@ -152,7 +152,7 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
   const personWithKey = readerPrincipal([], personId(), randomUUID());
   const unbound = readerPrincipal([]);
   const principals = [
-    { ...handoffSystem, kind: 'system', subjectType: '' },
+    { ...handoffSystem, kind: 'system', subjectType: '', systemWorkloadKey: 'communications.core.message-handoff' },
     { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     { ...sourceRelay, kind: 'integration', subjectType: 'api_key' },
     { ...person, kind: 'human', subjectType: 'user' },

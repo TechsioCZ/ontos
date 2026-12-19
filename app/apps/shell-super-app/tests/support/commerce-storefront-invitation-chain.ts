@@ -151,7 +151,7 @@ export const makeInvitationOwnerReads = Effect.fn('InvitationChain.ownerReads')(
   );
   const prepare = yield* Effect.gen(function* seedCaller() {
     yield* seedReaderPrincipals(tenantId, [
-      { ...handoffSystem, kind: 'system', subjectType: '' },
+      { ...handoffSystem, kind: 'system', subjectType: '', systemWorkloadKey: 'communications.core.message-handoff' },
       { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     ]);
     return yield* claimDelivery(tenantId, PREPARE_WORKER);

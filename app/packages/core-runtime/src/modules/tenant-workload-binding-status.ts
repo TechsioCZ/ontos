@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
 
 import { CoreDatabase } from '../db/client.ts';
@@ -57,6 +57,8 @@ const readHeldBindings = Effect.fnUntraced(function* readHeldBindings(
         eq(accessWorkloadBindings.status, 'active'),
         inArray(accessWorkloadBindings.workloadKey, workloadKeys),
         eq(principals.status, 'active'),
+        // A system Principal counts only for the workload it records, so what is asked of one is its job's own key.
+        or(ne(principals.kind, 'system'), eq(principals.systemWorkloadKey, accessWorkloadBindings.workloadKey)),
       ),
     );
 });

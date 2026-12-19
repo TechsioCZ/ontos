@@ -158,6 +158,7 @@ const verifiableRowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
   world.admin
     .unsafe<{
       readonly byte_size: string;
+      readonly content_disposal_requested_at: Date | null;
       readonly content_sha256: string;
       readonly processing_status: 'ready';
       readonly sealed_at: Date;
@@ -165,8 +166,8 @@ const verifiableRowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
       readonly storage_object_version_ref: string | null;
       readonly storage_provider: string;
     }>(
-      `select byte_size::text as byte_size, content_sha256, processing_status, sealed_at, storage_key,
-              storage_object_version_ref, storage_provider
+      `select byte_size::text as byte_size, content_disposal_requested_at, content_sha256, processing_status,
+              sealed_at, storage_key, storage_object_version_ref, storage_provider
          from core.media_assets where tenant_id = $1 and media_asset_id = $2`,
       [world.tenantId, mediaAssetId],
     )
@@ -174,6 +175,7 @@ const verifiableRowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
       Effect.flatMap((rows) => needed(rows[0], `asset ${mediaAssetId}`)),
       Effect.map((row) => ({
         byteSize: BigInt(row.byte_size),
+        contentDisposalRequestedAt: row.content_disposal_requested_at,
         contentSha256: row.content_sha256,
         processingStatus: row.processing_status,
         sealedAt: row.sealed_at,
@@ -277,8 +279,17 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { kind: 'service' });
               yield* expectUnrecorded(2);
               // 3. A system principal that is not active.
-              yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { status: 'disabled' });
+              const disabled = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { status: 'disabled' });
               yield* expectUnrecorded(3);
+              // A tenant holds one live enrolment of a workload, so each look-alike is archived before the next.
+              const archive = (principalId: string) =>
+                world.admin
+                  .unsafe(`update core.principals set status = 'archived' where tenant_id = $1 and principal_id = $2`, [
+                    world.tenantId,
+                    principalId,
+                  ])
+                  .pipe(Effect.orDie);
+              yield* archive(disabled.principalId);
               // 4. A system principal whose binding was revoked.
               const revoked = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
               yield* world.admin
@@ -289,6 +300,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 )
                 .pipe(Effect.orDie);
               yield* expectUnrecorded(4);
+              yield* archive(revoked.principalId);
 
               // The exact enrolment: the next download of the same asset records the same corruption.
               yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);

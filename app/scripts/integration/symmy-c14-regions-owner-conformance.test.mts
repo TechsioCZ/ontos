@@ -125,8 +125,8 @@ it.live(
           values(${legalEntityId},${tenantId},'INTERNAL_C14 explicit CZ selling legal entity','CZ','INTERNAL_C14_REGIONS','active')`;
         const integration = yield* seedPrincipal(admin, tenantId, 'integration', shell.providerUserId);
         const systemId = yield* uuid;
-        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-          values(${systemId},${tenantId},'system','active','INTERNAL_C14 Regions enrolled system')`;
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+          values(${systemId},${tenantId},'system','active','INTERNAL_C14 Regions enrolled system','integration.symmy.execute-symmy-job')`;
         for (const module of snapshot.composition.modules) {
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
         }

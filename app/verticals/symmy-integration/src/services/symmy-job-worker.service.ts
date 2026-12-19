@@ -38,11 +38,7 @@ export {
   SymmyJobExecutionPersistenceLive,
 } from './symmy-job-execution-persistence.service.ts';
 export { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
-export {
-  SymmyWorkerIdentity,
-  SymmyWorkerIdentityLive,
-  makeSymmyWorkerIdentity,
-} from './symmy-worker-identity.service.ts';
+export { SymmyWorkerIdentity, SymmyWorkerIdentityLive } from './symmy-worker-identity.service.ts';
 
 const owner = 'integration.symmy';
 const topic = 'integration.symmy.job-admitted.v1';

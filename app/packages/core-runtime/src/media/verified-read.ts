@@ -28,7 +28,8 @@ import { MediaProviderIdSchema, isSameStoredObject } from './verification.ts';
  *   an absent Media Asset nor proof of corruption.
  * - `inconsistent_metadata`: the Core row is not a sealed ready identity, or (for a consumer that must not read
  *   a byte it would refuse to deliver) the provider's own stat already disagrees with the confirmed identity.
- *   Delivery is refused; nothing is claimed about the bytes.
+ *   Delivery is refused; nothing is claimed about the bytes. A disposed asset is refused here too, before the
+ *   provider is asked.
  * - `integrity_failed`: PROVEN corruption, and only that (#1434 BR-06): the whole object was read, the stream
  *   ended with exactly the length the provider declared, the object did not change while it was read, and its
  *   size or its digest differs from the confirmed identity. A different size of a completely read object is
@@ -49,6 +50,8 @@ const UnavailableReasonSchema = Schema.Literals([
 ]);
 
 const InconsistentMetadataReasonSchema = Schema.Literals([
+  /** A disposal request was accepted (ADR-0042): whatever the store still holds is withheld from every reader. */
+  'content_disposed',
   /** The asset is not `ready`: its bytes are not a confirmed identity yet, or no longer. */
   'not_ready',
   /** A ready row without a seal or a digest contradicts itself. */
@@ -114,6 +117,7 @@ export type MediaVerifiedReadOutcome = MediaUnverifiedRead | MediaVerifiedBytes;
 export type MediaVerifiableAsset = Pick<
   MediaAssetRecord,
   | 'byteSize'
+  | 'contentDisposalRequestedAt'
   | 'contentSha256'
   | 'processingStatus'
   | 'sealedAt'
@@ -155,10 +159,13 @@ const RecordedIdentitySchema = Schema.Struct({
   storageKey: MediaStorageKeySchema,
 });
 
-/** The recorded identity of a ready asset, or why the row is not one. */
+/** The recorded identity of a ready asset, or why the row is not one or may not be read. */
 const recordedIdentityOf = Effect.fn('MediaVerifiedRead.recordedIdentity')(function* recordedIdentityOf(
   asset: MediaVerifiableAsset,
 ) {
+  if (asset.contentDisposalRequestedAt !== null) {
+    return yield* interrupted({ outcome: 'inconsistent_metadata', reason: 'content_disposed' });
+  }
   if (asset.processingStatus !== 'ready') {
     return yield* interrupted({ outcome: 'inconsistent_metadata', reason: 'not_ready' });
   }

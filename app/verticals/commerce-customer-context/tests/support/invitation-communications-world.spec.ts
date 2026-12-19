@@ -111,7 +111,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
   );
   const prepare = yield* Effect.gen(function* seedCaller() {
     yield* seedReaderPrincipals(realm.tenantId, [
-      { ...handoffSystem, kind: 'system', subjectType: '' },
+      { ...handoffSystem, kind: 'system', subjectType: '', systemWorkloadKey: 'communications.core.message-handoff' },
       { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
     ]);
     return yield* claimDelivery(realm.tenantId, PREPARE_WORKER);

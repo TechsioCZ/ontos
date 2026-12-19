@@ -1152,9 +1152,10 @@ const pinSyncEffect = Effect.fn('SymmyJobStore.pinSyncEffect')(function* pinSync
   if (workload === undefined) {
     return yield* routeDenied();
   }
-  const enrollment = yield* readScopedSystemWorkloadEnrollment(transaction, workload).pipe(
-    Effect.mapError(unavailable),
-  );
+  const enrollment = yield* readScopedSystemWorkloadEnrollment(transaction, {
+    jobKey: symmyExecutionRegistration.jobKey,
+    workloadKey: workload,
+  }).pipe(Effect.mapError(unavailable));
   if (
     Option.isNone(enrollment) ||
     effect.intent === undefined ||

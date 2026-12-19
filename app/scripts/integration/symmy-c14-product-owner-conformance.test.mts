@@ -376,7 +376,7 @@ it.live(
         const governanceLegalEntityId = randomUUID();
         yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status) values(${governanceLegalEntityId},${tenantId},'INTERNAL_C14 Privacy governance fixture','CZ','INTERNAL_C14','active')`;
         const systemId = randomUUID();
-        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name) values(${systemId},${tenantId},'system','active','INTERNAL_C14 actual enrolled system')`;
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key) values(${systemId},${tenantId},'system','active','INTERNAL_C14 actual enrolled system',${workerKey})`;
         for (const module of snapshot.composition.modules) {
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
         }
@@ -1743,7 +1743,9 @@ it.live(
           observedMs: currentPrice.observed_ms,
         });
         const recoveryReaderId = randomUUID();
-        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name) values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 separate current recovery reader')`;
+        // The recovery reader succeeds the job's enrollment: a Tenant holds one live principal per job.
+        yield* admin`update core.principals set status='archived' where tenant_id=${tenantId} and principal_id=${systemId}`;
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key) values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 separate current recovery reader',${workerKey})`;
         yield* admin`update core.access_workload_bindings set status='revoked',revoked_at=now() where tenant_id=${tenantId} and ((principal_id=${systemId} and workload_key in (${catalogImport},${catalogRead})) or (principal_id=${integration.principalId} and workload_key=${catalogImport}))`;
         yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status) values(${randomUUID()},${randomUUID()},${tenantId},${recoveryReaderId},${catalogRead},'active')`;
         const issueRecovery = (tuple: typeof originalTuple, deliveryId: string, invocationId: string) =>

@@ -515,7 +515,15 @@ it.layer(NodeCrypto.layer)('the S3 object storage adapter against a scripted pro
     Effect.gen(function* surface() {
       const { storage } = storageOn(configWith(), () => ok());
       const service = yield* storage;
-      expect(Object.keys(service).toSorted()).toStrictEqual(['get', 'maximumObjectBytes', 'providerId', 'put', 'stat']);
+      expect(Object.keys(service).toSorted()).toStrictEqual([
+        'erase',
+        'get',
+        'holds',
+        'maximumObjectBytes',
+        'providerId',
+        'put',
+        'stat',
+      ]);
       expect(jsonText(Object.values(service).map(String))).not.toContain(SECRET);
     }),
   );

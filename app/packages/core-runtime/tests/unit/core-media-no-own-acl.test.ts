@@ -42,6 +42,33 @@ const REGISTRATIONS = [
   'src/resources/media-asset.ts',
 ] as const;
 
+/*
+ * The two exceptions, each one file that asks the gate for a second capability on behalf of one Action and keeps every
+ * other rule here: a new document link discloses an asset to its document owner, so the linking person must also be
+ * allowed to download it; a disposal is recorded by a second Action, so the person who disposes must be allowed that
+ * one before anything changes (ADR-0042).
+ */
+const DOWNLOAD_DISCLOSURE = 'src/modules/core-media-link-disclosure.ts';
+const DISPOSAL_ADMISSION = 'src/modules/core-media-disposal-admission.ts';
+const GATE_CALLS = [
+  {
+    carrier: 'carrier: assetDownloadRead.descriptor,',
+    declarations: ['generated-reads/asset-download.ts'],
+    declaredIn: /generated-reads\/[^']+/gu,
+    file: DOWNLOAD_DISCLOSURE,
+    imported: /from\s+'[^']*core-media-link-disclosure\.ts'/u,
+    onlyImporter: 'modules/actions/change-document-link.action.ts',
+  },
+  {
+    carrier: 'carrier: recordAssetDisposalOutcomeAction.descriptor,',
+    declarations: ['actions/record-asset-disposal-outcome.action.ts'],
+    declaredIn: /(?<='\.\/)actions\/[^']+/gu,
+    file: DISPOSAL_ADMISSION,
+    imported: /from\s+'[^']*core-media-disposal-admission\.ts'/u,
+    onlyImporter: 'modules/actions/request-asset-disposal.action.ts',
+  },
+] as const;
+
 /** Only identifiers and operators: string and template literals (the human-readable reasons) are blanked as well. */
 const bareOf = (code: string): string =>
   code
@@ -59,10 +86,10 @@ const PUBLIC_USE_SOURCES: ReadonlySet<string> = new Set([
   'src/media/public-use-store.ts',
 ]);
 
-/** Every shipped Core Media source: the media directory and the registrations. */
+/** Every shipped Core Media source: the media directory, the registrations and the two gate questions. */
 const mediaSources = Effect.gen(function* mediaSources() {
   const media = yield* listFiles('src/media');
-  const files = [...media, ...REGISTRATIONS];
+  const files = [...media, ...REGISTRATIONS, ...GATE_CALLS.map(({ file }) => file)];
   return yield* Effect.all(
     files.map((file) => readText(file).pipe(Effect.map((text) => [file, codeOf(text)] as const))),
     { concurrency: 'unbounded' },
@@ -105,7 +132,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
     'never calls the gate or reads an access decision itself: the runners ask it, media code only declares',
     () =>
       Effect.gen(function* noGateCalls() {
-        const sources = yield* mediaSources;
+        const sources = (yield* mediaSources).filter(([file]) => !GATE_CALLS.some((call) => call.file === file));
         // The sources import nothing from the access engine; the declaration shape comes from the entrypoint helpers.
         // The download alone asks which admitted branch it runs in (#1791): a fact about the gate's own admission,
         // used to narrow the document owner workload to linked assets, never to allow what the gate refused.
@@ -134,6 +161,28 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
       }),
   );
 
+  suite.effect('asks the gate in two files only, each for one other declaration on behalf of one Action only', () =>
+    Effect.gen(function* twoGateQuestions() {
+      const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
+      const root = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
+      const names = (yield* fileSystem.readDirectory(root, { recursive: true })).filter((name) => name.endsWith('.ts'));
+      for (const call of GATE_CALLS) {
+        const code = codeOf(yield* readText(call.file));
+        expect(bareOf(code).match(/decideOwnAccess\s*\(/gu)).toHaveLength(1);
+        expect(bareOf(code)).not.toMatch(/\.\s*decide|decideMany|\.\s*list\s*\(/u);
+        expect(code.match(/carrier:.*$/gmu)).toEqual([call.carrier]);
+        expect(code.match(call.declaredIn)).toEqual(call.declarations);
+        const importers: string[] = [];
+        for (const name of names) {
+          if (call.imported.test(codeOf(yield* fileSystem.readFileString(path.join(root, name))))) {
+            importers.push(name);
+          }
+        }
+        expect(importers).toEqual([call.onlyImporter]);
+      }
+    }),
+  );
+
   suite.effect('caches no decision and reuses no earlier answer as a grant', () =>
     Effect.gen(function* noDecisionCache() {
       const sources = yield* mediaSources;
@@ -159,7 +208,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
   );
 
   suite.effect(
-    'adds only the two media tables and the public-use record, and no role, ACL or permission table or column',
+    'adds only the two media tables, the public-use and the disposal record, and no role, ACL or permission table or column',
     () =>
       Effect.gen(function* noPermissionTable() {
         const schema = yield* readText('src/db/schema.ts');
@@ -167,6 +216,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
           (match) => match.groups?.['table'] ?? '',
         );
         expect(tables.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
+          'media_asset_disposals',
           'media_assets',
           'media_links',
           'media_public_grants',
@@ -194,9 +244,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
           .slice(1)
           .filter((block) => /mediaAssetId\(|mediaAssets\.|'media_asset_id'/u.test(block))
           .map((block) => /^\s*'(?<table>[^']+)'/u.exec(block)?.groups?.['table'] ?? '');
-        // `evidence_references` is the Evidence module's older table that may point at an asset; it is not a permission store.
+        // `evidence_references` is the Evidence module's older table that may point at an asset; it is not a permission
+        // store, and neither is the record of a disposal (ADR-0042).
         expect(keyedOnAsset.toSorted()).toEqual([
           'evidence_references',
+          'media_asset_disposals',
           'media_assets',
           'media_links',
           'media_public_grants',
@@ -204,31 +256,34 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
       }),
   );
 
-  suite.effect('creates no media table beyond the two and the public-use record, and none for permissions', () =>
-    Effect.gen(function* noMigrationTable() {
-      const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
-      const directory = yield* path.fromFileUrl(new URL('../../drizzle/', import.meta.url));
-      const created: string[] = [];
-      for (const name of yield* fileSystem.readDirectory(directory)) {
-        const file = `${directory}/${name}/migration.sql`;
-        if (yield* fileSystem.exists(file)) {
-          const sql = yield* fileSystem.readFileString(file);
-          created.push(
-            ...[...sql.matchAll(/CREATE TABLE "core"\."(?<table>[^"]+)"/gu)].map(
-              (match) => match.groups?.['table'] ?? '',
-            ),
-          );
+  suite.effect(
+    'creates no media table beyond the two, the public-use and the disposal record, and none for permissions',
+    () =>
+      Effect.gen(function* noMigrationTable() {
+        const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
+        const directory = yield* path.fromFileUrl(new URL('../../drizzle/', import.meta.url));
+        const created: string[] = [];
+        for (const name of yield* fileSystem.readDirectory(directory)) {
+          const file = `${directory}/${name}/migration.sql`;
+          if (yield* fileSystem.exists(file)) {
+            const sql = yield* fileSystem.readFileString(file);
+            created.push(
+              ...[...sql.matchAll(/CREATE TABLE "core"\."(?<table>[^"]+)"/gu)].map(
+                (match) => match.groups?.['table'] ?? '',
+              ),
+            );
+          }
         }
-      }
-      expect(created.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
-        'media_assets',
-        'media_links',
-        'media_public_grants',
-      ]);
-      expect(created.filter((table) => /(?:acl|media.*(?:grant|role|permission))/iu.test(table))).toEqual([
-        'media_public_grants',
-      ]);
-    }),
+        expect(created.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
+          'media_asset_disposals',
+          'media_assets',
+          'media_links',
+          'media_public_grants',
+        ]);
+        expect(created.filter((table) => /(?:acl|media.*(?:grant|role|permission))/iu.test(table))).toEqual([
+          'media_public_grants',
+        ]);
+      }),
   );
 
   suite.effect('leaves the SpiceDB model untouched: no media definition, relation or bootstrap fixture', () =>

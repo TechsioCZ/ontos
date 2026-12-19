@@ -8,13 +8,17 @@ import { Hex } from 'effect/encoding';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { commitActionThenReject } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
+import { MediaDisposalStatusSchema } from '../../media/disposal-contract.ts';
+import { mediaDisposalRepositoryFromTransaction } from '../../media/disposal-repository.ts';
 import {
   MediaAssetNotFound,
   MediaContentConflict,
+  MediaContentErased,
   MediaIngestUncertain,
   MediaIntegrityFailed,
   MediaNotReady,
   MediaUnavailable,
+  mediaContentErased,
   mediaUnavailable,
 } from '../../media/errors.ts';
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, resolveMediaAssetRef } from '../../media/identity.ts';
@@ -41,19 +45,33 @@ import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
  *   provider's own length): nothing changes and the answer is uncertain, so the intent stays recoverable.
  *
  * `scanning` is never produced: no mandatory scanner exists, and none is introduced here.
+ *
+ * A disposed asset is `MediaContentErased`. The one write left for it: a `late_write_left` finding of the byte edge
+ * lowers the disposal record, committed, then rejected the same way (ADR-0042). The row is held from the first read, so
+ * a disposal either waits for this confirm and clears its saved reply, or is seen by it.
  */
 
 const domainEvents = {};
 interface ConfirmAssetServices {
+  readonly disposals: ReturnType<typeof mediaDisposalRepositoryFromTransaction>;
   readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction>;
   readonly verification: MediaStoredObjectVerification;
 }
 
 type ConfirmAssetContext = ActionHandlerContext<typeof domainEvents, ConfirmAssetServices>;
 
+/** Recorded only when a confirm lowers a disposal record, in the shape the outcome Action records. */
+const ConfirmAssetAuditEvidenceSchema = Schema.Struct({
+  copies: Schema.Literal('not_covered'),
+  decisionRef: Schema.String,
+  decisionRevision: Schema.Int,
+  status: MediaDisposalStatusSchema,
+});
+
 const MediaConfirmFailureSchema = Schema.Union([
   MediaAssetNotFound,
   MediaContentConflict,
+  MediaContentErased,
   MediaIngestUncertain,
   MediaIntegrityFailed,
   MediaNotReady,
@@ -64,6 +82,13 @@ const queryHashOf = (tenantId: string, mediaAssetId: string): string =>
   Hex.encode(sha256(utf8ToBytes(`${CORE_MEDIA_ASSET_RESOURCE_TYPE}\u0000${tenantId}\u0000${mediaAssetId}`)));
 
 const integrityFailed = (reason: string) => new MediaIntegrityFailed({ code: 'media_integrity_failed', reason });
+
+/** Evidence about another object is a wiring defect of the caller, not an outage: definite, never retryable. */
+const anotherObject = () =>
+  new MediaContentConflict({
+    code: 'media_content_conflict',
+    reason: 'The verification does not describe this asset',
+  });
 
 /** The success an upload has: the sealed identity of a `ready` row. */
 const readyResultOf = Effect.fn('ConfirmAssetAction.readyResult')(function* readyResultOf(
@@ -83,9 +108,9 @@ const handleConfirmAsset = Effect.fn('ConfirmAssetAction.handle')(function* hand
   payload: ConfirmAssetPayload,
   context: ConfirmAssetContext,
 ) {
-  const { repository, verification } = context.services;
+  const { disposals, repository, verification } = context.services;
   const mediaAssetId = yield* resolveMediaAssetRef(payload.mediaAssetRef, context.scope.tenantId);
-  const asset = yield* repository.find(mediaAssetId);
+  const asset = yield* repository.findForUpdate(mediaAssetId);
   yield* context.recordDataAccess({
     accessKind: 'read',
     queryHash: queryHashOf(context.scope.tenantId, mediaAssetId),
@@ -95,6 +120,26 @@ const handleConfirmAsset = Effect.fn('ConfirmAssetAction.handle')(function* hand
     targetResourceId: mediaAssetId,
     targetResourceType: CORE_MEDIA_ASSET_RESOURCE_TYPE,
   });
+
+  const describesAnotherObject =
+    verification.providerId !== asset.storageProvider || verification.storageKey !== asset.storageKey;
+  if (asset.contentDisposalRequestedAt !== null) {
+    if (verification.outcome !== 'late_write_left') {
+      return yield* mediaContentErased();
+    }
+    if (describesAnotherObject) {
+      return yield* anotherObject();
+    }
+    const { decisionRef, decisionRevision } = yield* disposals.findAccepted(mediaAssetId);
+    yield* disposals.recordOutcome(mediaAssetId, verification.status);
+    yield* context.recordAuditEvidence({
+      copies: 'not_covered',
+      decisionRef,
+      decisionRevision,
+      status: verification.status,
+    });
+    return commitActionThenReject(mediaContentErased());
+  }
 
   /** Another confirm moved the row first: follow the row, which is the truth, and never flip it. */
   const followRow = Effect.fn('ConfirmAssetAction.followRow')(function* followRow(current: MediaAssetRecord) {
@@ -109,11 +154,13 @@ const handleConfirmAsset = Effect.fn('ConfirmAssetAction.handle')(function* hand
   if (asset.processingStatus !== 'uploaded') {
     return yield* followRow(asset);
   }
-  if (verification.providerId !== asset.storageProvider || verification.storageKey !== asset.storageKey) {
-    // Evidence about another object is a wiring defect of the caller, not an outage: definite, never retryable.
-    return yield* new MediaContentConflict({
-      code: 'media_content_conflict',
-      reason: 'The verification does not describe this asset',
+  if (describesAnotherObject) {
+    return yield* anotherObject();
+  }
+  if (verification.outcome === 'late_write_left') {
+    return yield* new MediaIngestUncertain({
+      code: 'media_ingest_uncertain',
+      reason: 'No disposal of this content is recorded',
     });
   }
   if (verification.outcome === 'unverifiable') {
@@ -176,6 +223,7 @@ export const confirmAssetAction = defineAction(
       workloads: ['core.media.ingest'],
     },
     actionKey: 'core.media.confirm-asset',
+    auditEvidenceSchema: ConfirmAssetAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: MediaConfirmFailureSchema,
     domainEvents,
@@ -203,6 +251,10 @@ export const confirmAssetAction = defineAction(
         reason: 'The stored-object verification was not produced by Core',
       });
     }
-    return { repository: mediaAssetRepositoryFromTransaction(transaction), verification };
+    return {
+      disposals: mediaDisposalRepositoryFromTransaction(transaction),
+      repository: mediaAssetRepositoryFromTransaction(transaction),
+      verification,
+    };
   }),
 );

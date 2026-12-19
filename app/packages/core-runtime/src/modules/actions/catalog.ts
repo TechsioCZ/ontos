@@ -12,9 +12,11 @@ import { changeTenantModuleStateAction } from './change-tenant-module-state.acti
 import { confirmAssetAction } from './confirm-asset.action.ts';
 import { createNonHumanPrincipalAction } from './create-non-human-principal.action.ts';
 import { grantPublicUseAction } from './grant-public-use.action.ts';
+import { recordAssetDisposalOutcomeAction } from './record-asset-disposal-outcome.action.ts';
 import { recordAssetIntegrityFailureAction } from './record-asset-integrity-failure.action.ts';
 import { recordSupportImpersonationAction } from './record-support-impersonation.action.ts';
 import { renameDisplayFilenameAction } from './rename-display-filename.action.ts';
+import { requestAssetDisposalAction } from './request-asset-disposal.action.ts';
 import { reservePrincipalBindingAction } from './reserve-principal-binding.action.ts';
 import { revokePublicUseAction } from './revoke-public-use.action.ts';
 import { saveTenantThemeAction } from './save-tenant-theme.action.ts';
@@ -39,9 +41,11 @@ export const coreActionCatalog: readonly CoreActionDescriptor[] = Object.freeze(
   confirmAssetAction.descriptor,
   createNonHumanPrincipalAction.descriptor,
   grantPublicUseAction.descriptor,
+  recordAssetDisposalOutcomeAction.descriptor,
   recordAssetIntegrityFailureAction.descriptor,
   recordSupportImpersonationAction.descriptor,
   renameDisplayFilenameAction.descriptor,
+  requestAssetDisposalAction.descriptor,
   reservePrincipalBindingAction.descriptor,
   revokePublicUseAction.descriptor,
   saveTenantThemeAction.descriptor,

@@ -172,9 +172,10 @@ export const seedTenantRows = (admin: PgClient.PgClient, input: SeedTenantInput)
       );
     }
     for (const principal of input.principals) {
+      const systemWorkloadKey = principal.kind === 'system' ? `'fixture.system.${principal.principalId}'` : 'null';
       yield* admin.unsafe(
-        `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-           values ('${principal.principalId}', '${input.tenantId}', '${principal.kind}', 'C20 principal', 'active')`,
+        `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+           values ('${principal.principalId}', '${input.tenantId}', '${principal.kind}', 'C20 principal', 'active', ${systemWorkloadKey})`,
       );
       // The runtimes persist the request's auth binding, so a scope's binding id must name a real
       // binding row of this tenant (the invocation evidence carries the foreign key).

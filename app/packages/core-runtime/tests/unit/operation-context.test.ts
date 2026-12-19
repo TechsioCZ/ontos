@@ -187,8 +187,8 @@ it.layer(NodeCrypto.layer)('operation context', (suite) => {
             principalStatus: 'active' as const,
             tenantStatus: 'active' as const,
           }).pipe(Effect.asSome),
-      }).resolve({
-        principalId: principal.principalId,
+        loadEnrolled: () => Effect.succeed([{ principalId: principal.principalId }]),
+      }).resolveEnrolled({
         registration: registerSystemWorkload({
           jobKey: 'operation-scope-test',
         }),

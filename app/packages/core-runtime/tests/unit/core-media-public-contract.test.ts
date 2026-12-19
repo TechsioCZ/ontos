@@ -21,6 +21,7 @@ const digest = 'a'.repeat(64);
 const source = {
   ...key,
   byteSize: 1234n,
+  contentDisposalRequestedAt: null,
   contentSha256: digest,
   displayFilename: 'Brochure.pdf',
   ingestionSource: 'user',
@@ -159,3 +160,27 @@ it('accepts only a byte count and a digest the database and the public contract 
     expect(Schema.is(MediaContentSha256Schema)(invalid)).toBe(false);
   }
 });
+
+it.effect('keeps a disposed asset readable as a record: its disposal status and no verified content', () =>
+  Effect.gen(function* disposed() {
+    const tombstone = {
+      ...source,
+      contentDisposalRequestedAt: source.sealedAt,
+      displayFilename: 'erased',
+      originalFilename: null,
+    };
+    const metadata = yield* toMediaAssetMetadata(tombstone, 'requested');
+    expect(metadata).toMatchObject({
+      contentDisposal: { copies: 'not_covered', status: 'requested' },
+      contentVerified: false,
+      displayFilename: 'erased',
+      processingStatus: 'ready',
+    });
+    expect(metadata).not.toHaveProperty('byteSize');
+    expect(metadata).not.toHaveProperty('contentSha256');
+    // Without its disposal record, or with a status Core never writes, the row is refused rather than shown.
+    for (const status of [undefined, 'erased-for-good']) {
+      expect(Exit.isFailure(yield* Effect.exit(toMediaAssetMetadata(tombstone, status)))).toBe(true);
+    }
+  }),
+);

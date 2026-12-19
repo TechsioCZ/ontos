@@ -15,6 +15,7 @@ import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.
 import type { GatewayDelegationRequestPayload } from './gateway-delegation-issuer.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
 import {
+  gatewayExecutorJobKey,
   gatewayPublishedOperationAccess,
   gatewayRegisteredAdmissionOperationContractAllows,
   gatewayRegisteredOperationContractAllows,
@@ -428,6 +429,7 @@ export const admitRegisteredGatewayRecovery = Effect.fn('GatewayDelegation.admit
         select b.principal_id as "principalId", b.incarnation as "bindingIncarnation"
         from core.access_workload_bindings b
         join core.principals p on p.tenant_id=b.tenant_id and p.principal_id=b.principal_id and p.kind='system' and p.status='active'
+          and p.system_workload_key=coalesce(${gatewayExecutorJobKey(installed, rule.jobKey)}::text, p.system_workload_key)
         join core.tenants t on t.tenant_id=b.tenant_id and t.status='active'
         where b.tenant_id=${proof.tenantId}::uuid and b.workload_key=${rule.workloadKey} and b.status='active'
           and (${proof.legalEntityId ?? null}::uuid is null or exists(select 1 from core.legal_entities l where l.tenant_id=t.tenant_id and l.legal_entity_id=${proof.legalEntityId ?? null}::uuid and l.status='active'))

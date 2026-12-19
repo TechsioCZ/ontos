@@ -1,12 +1,13 @@
 import { v1 } from '@authzed/authzed-node';
 import { and, asc, eq } from 'drizzle-orm';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Match, Predicate, Ref, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
 import { makeAccessWorkloadBindingDrizzleStore } from '../../src/access/workloads/binding-store.ts';
+import { readScopedSystemWorkloadEnrollment } from '../../src/access/workloads/system-enrollment.ts';
 import { AccessWorkloadBindingIdSchema } from '../../src/access/workloads/store.ts';
 import { makeActionRepository } from '../../src/actions/repository.ts';
 import { makeActionRuntime } from '../../src/actions/runtime.ts';
@@ -31,7 +32,10 @@ import {
   tenantModuleStates,
   tenants,
 } from '../../src/db/schema.ts';
+import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import { stageScopeOf } from '../../src/install/stage-context-bootstrap.ts';
+import { makeTenantWorkloadBindingStatus } from '../../src/modules/tenant-workload-binding-status.ts';
+import { readWorkerWorkloadPrincipalEligibility } from '../../src/outbox/workload-principal-eligibility.ts';
 import { changePrincipalStatusAction } from '../../src/modules/actions/change-principal-status.action.ts';
 import { changeSystemWorkloadEnrollmentAction } from '../../src/modules/actions/change-system-workload-enrollment.action.ts';
 import { InstalledModuleCatalogService, buildInstalledModuleCatalog } from '../../src/modules/catalog.ts';
@@ -165,6 +169,17 @@ const pendingWhileDormant = [
   },
 ];
 const [pendingAbsent] = pendingWhileDormant;
+
+/** The enrollment read as an owner makes it: inside its own transaction under the installed operational scope. */
+const readEnrollmentInScope = (
+  scope: Parameters<typeof installOperationalScope>[1],
+  query: Parameters<typeof readScopedSystemWorkloadEnrollment>[1],
+) =>
+  Effect.fn('SystemWorkloadEnrollmentTest.readEnrollment')(function* readEnrollment(
+    transaction: Parameters<typeof installOperationalScope>[0],
+  ) {
+    return yield* readScopedSystemWorkloadEnrollment(yield* installOperationalScope(transaction, scope), query);
+  });
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrollment', (suite) => {
   suite.effect('enrolls, keeps, ends and re-enrolls exactly one system Principal per Tenant and workload', () =>
@@ -421,6 +436,13 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrol
         }),
       );
       expect(second).toBeDefined();
+      // It refuses a system Principal that records no workload at all, which no enrollment writes.
+      const unrecorded = yield* Effect.flip(
+        admin
+          .insert(principals)
+          .values({ displayName: 'Unrecorded system principal', kind: 'system', status: 'disabled', tenantId }),
+      );
+      expect(Predicate.isTagged(unrecorded, 'EffectDrizzleQueryError')).toBe(true);
       // The worker's own reader now finds exactly this Principal.
       expect((yield* workerIdentity(tenantId)).principalId).toBe(first.principalId);
 
@@ -546,6 +568,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrol
           kind: 'system',
           principalId: secondSystem,
           status: 'active',
+          systemWorkloadKey: 'enrollment.second.execute-job',
           tenantId,
         },
         { displayName: 'Service principal', kind: 'service', principalId: service, status: 'active', tenantId },
@@ -714,35 +737,103 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('system workload enrol
       expect(reclaimAudits).toContainEqual({
         evidence: expect.objectContaining({ change: 'ENROLLED', reclaimedFrom: [borrower.principalId] }),
       });
+    }),
+  );
 
-      // A system Principal with no recorded workload, as one made before the record existed: END never ends it and
-      // ENROLL never adopts it, but ENROLL takes the key from it and leaves its other bindings.
-      const ownEnded = yield* change(yield* sessionOf(administrator), { ...owner, _tag: 'END' });
-      expect(Predicate.isTagged(ownEnded, 'ENDED')).toBe(true);
-      const unrecorded = yield* nextUuid;
-      yield* admin.insert(principals).values({
-        displayName: 'Unrecorded system principal',
-        kind: 'system',
-        principalId: unrecorded,
+  suite.effect('reads the Principal enrolled for the job, whoever else holds the same owner workload', () =>
+    Effect.gen(function* enrollmentOfOneJob() {
+      const connections = yield* loadDatabaseConnectionPair();
+      const admin = yield* makeTestDatabaseFromClient(
+        yield* makeTestPgClient(connections.admin.connectionString),
+        coreRelations,
+      );
+      const runtimeDatabase = yield* makeTestDatabaseFromClient(
+        yield* makeTestPgClient(connections.runtime.connectionString),
+        coreRelations,
+      );
+      const tenantId = yield* nextUuid;
+      yield* admin.insert(tenants).values({
+        defaultLocale: 'en',
+        name: 'System workload enrollment tenant',
+        slug: `system-workload-enrollment-${tenantId}`,
         status: 'active',
         tenantId,
       });
-      yield* leftBinding(unrecorded, enrollmentDormantJob);
-      yield* leftBinding(unrecorded, readerRead);
-      expect((yield* ownerIdentity()).principalId).toBe(unrecorded);
-      const notEnded = yield* change(yield* sessionOf(administrator), { ...owner, _tag: 'END' });
-      expect(Predicate.isTagged(notEnded, 'NOT_ENROLLED')).toBe(true);
-      expect(yield* principalStatus(unrecorded)).toEqual([{ status: 'active' }]);
-      const replacing = yield* change(yield* sessionOf(administrator), { ...owner, _tag: 'ENROLL' });
-      expect(Predicate.isTagged(replacing, 'ENROLLED')).toBe(true);
-      const replacement = yield* enrollmentOf(replacing);
-      expect(replacement.principalId).not.toBe(unrecorded);
-      expect((yield* ownerIdentity()).principalId).toBe(replacement.principalId);
-      expect(yield* principalBindings(unrecorded)).toEqual([
-        { status: 'revoked', workloadKey: enrollmentDormantJob },
-        { status: 'active', workloadKey: readerRead },
-      ]);
-      expect(yield* principalStatus(unrecorded)).toEqual([{ status: 'active' }]);
+      /** A system Principal enrolled for the job that holds the shared owner workload. */
+      const holderFor = Effect.fn('SystemWorkloadEnrollmentTest.holderFor')(function* holderFor(
+        systemWorkloadKey: string,
+      ) {
+        const principalId = yield* nextUuid;
+        const bindingIncarnation = yield* nextUuid;
+        yield* admin.insert(principals).values({
+          displayName: 'Shared owner workload holder',
+          kind: 'system',
+          principalId,
+          status: 'active',
+          systemWorkloadKey,
+          tenantId,
+        });
+        yield* admin.insert(accessWorkloadBindings).values({
+          bindingId: yield* nextUuid,
+          createdAt: DateTime.toDateUtc(yield* DateTime.now),
+          incarnation: bindingIncarnation,
+          principalId,
+          status: 'active',
+          tenantId,
+          workloadKey: receiverWrite,
+        });
+        return { bindingIncarnation, principalId };
+      });
+      const first = yield* holderFor(workerKey);
+      const second = yield* holderFor(enrollmentDormantJob);
+      const scope = yield* stageScopeOf({ principalId: first.principalId, tenantId });
+      const read = (jobKey: string) =>
+        runtimeDatabase.transaction(readEnrollmentInScope(scope, { jobKey, workloadKey: receiverWrite }));
+      expect(yield* read(workerKey)).toEqual(Option.some(first));
+      expect(yield* read(enrollmentDormantJob)).toEqual(Option.some(second));
+      expect(yield* read('enrollment.reader.execute-job')).toEqual(Option.none());
+
+      // Both hold a binding of the first job's key, as a borrowed key: only the Principal that records it counts.
+      const borrow = Effect.fn('SystemWorkloadEnrollmentTest.borrow')(function* borrow(principalId: string) {
+        yield* admin.insert(accessWorkloadBindings).values({
+          bindingId: yield* nextUuid,
+          createdAt: DateTime.toDateUtc(yield* DateTime.now),
+          incarnation: yield* nextUuid,
+          principalId,
+          status: 'active',
+          tenantId,
+          workloadKey: enrollmentDormantJob,
+        });
+      });
+      yield* borrow(first.principalId);
+      const bound = makeTenantWorkloadBindingStatus({ executor: runtimeDatabase });
+      const eligible = (principalId: string) =>
+        runtimeDatabase.transaction(
+          Effect.fn('SystemWorkloadEnrollmentTest.eligibility')(function* eligibility(transaction) {
+            return yield* readWorkerWorkloadPrincipalEligibility(
+              yield* installOperationalScope(transaction, scope),
+              tenantId,
+              { kind: 'system', principalId, workloadKey: enrollmentDormantJob },
+            );
+          }),
+        );
+      const resolveDormant = makeSystemPrincipalContextResolver({ executor: runtimeDatabase }).resolveEnrolled({
+        registration: registerSystemWorkload({ jobKey: enrollmentDormantJob }),
+        runReference: yield* nextUuid,
+        tenantId,
+      });
+      expect(yield* eligible(first.principalId)).toBe(false);
+      expect(yield* bound.allBound(tenantId, [{ principalKind: 'system', workloadKey: enrollmentDormantJob }])).toBe(
+        false,
+      );
+      expect(Predicate.isTagged(yield* Effect.flip(resolveDormant), 'SystemPrincipalContextDeniedError')).toBe(true);
+      // The Principal enrolled for that job, once it holds the key, is the one that counts.
+      yield* borrow(second.principalId);
+      expect(yield* eligible(second.principalId)).toBe(true);
+      expect(yield* bound.allBound(tenantId, [{ principalKind: 'system', workloadKey: enrollmentDormantJob }])).toBe(
+        true,
+      );
+      expect((yield* resolveDormant).principalId).toBe(second.principalId);
     }),
   );
 });

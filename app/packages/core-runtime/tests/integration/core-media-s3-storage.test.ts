@@ -22,7 +22,8 @@ import type { ObjectStorageFailure, ObjectStorageService } from '../../src/media
 import type { S3ObjectStorageConfigValue } from '../../src/media/s3-config.ts';
 import { makeS3ObjectStorage } from '../../src/media/s3-object-storage.ts';
 import { EMPTY_PAYLOAD_SHA256, signS3Request } from '../../src/media/s3-signing.ts';
-import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import type { MediaStorageKey } from '../../src/media/storage-key.ts';
 import { verifyStoredMediaObject } from '../../src/media/verification.ts';
 import { loopbackOrigin, startS3FaultProxy } from '../support/s3-fault-proxy.ts';
 import {
@@ -53,12 +54,15 @@ const digestOf = (bytes: Uint8Array) => Hex.encode(sha256(bytes));
 const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
-const freshKey = Effect.gen(function* freshKeyEffect() {
-  const identity = yield* Schema.decodeUnknownEffect(TenantMediaAssetKeySchema)({
+const freshIdentity = Effect.gen(function* freshIdentityEffect() {
+  return yield* Schema.decodeUnknownEffect(TenantMediaAssetKeySchema)({
     mediaAssetId: yield* nextUuid,
     tenantId: yield* nextUuid,
   }).pipe(Effect.orDie);
-  const key = deriveMediaStorageKey(identity);
+});
+
+const freshKey = Effect.gen(function* freshKeyEffect() {
+  const key = deriveMediaStorageKey(yield* freshIdentity);
   yield* recordKey(key);
   return key;
 });
@@ -88,13 +92,16 @@ const tallyOf = <Failure>(body: Stream.Stream<Uint8Array, Failure>) =>
 
 const storageFor = makeS3ObjectStorage;
 
+const storedSize = (storage: ObjectStorageService, key: MediaStorageKey) =>
+  storage.stat(key).pipe(Effect.map(({ byteSize }) => byteSize));
+
 const failureOf = <Value>(effect: Effect.Effect<Value, ObjectStorageFailure>) =>
   Effect.flip(effect).pipe(Effect.map((failure) => failure));
 
 /** One signed request straight to the provider, outside the adapter (used to observe and to seed the emulator). */
 const rawProviderRequest = Effect.fn('S3IntegrationTest.raw')(function* rawProviderRequest(
   settings: S3ObjectStorageConfigValue,
-  method: 'DELETE' | 'GET' | 'POST',
+  method: 'DELETE' | 'GET' | 'POST' | 'PUT',
   url: URL,
 ) {
   const client = yield* HttpClient.HttpClient;
@@ -406,7 +413,9 @@ for (const provider of s3Providers) {
           expect((yield* S3ProviderUnderTest).anonymousStatuses).toContain(anonymousRead.status);
           // The port exposes no URL, no signing and no listing: a credential holder behind it cannot mint one either.
           expect(Object.keys(storage).toSorted()).toStrictEqual([
+            'erase',
             'get',
+            'holds',
             'maximumObjectBytes',
             'providerId',
             'put',
@@ -568,6 +577,86 @@ for (const provider of s3Providers) {
                   storageProvider: storage.providerId,
                 }).pipe(Effect.provideService(ObjectStorage, storage));
                 expect(outage.outcome).toBe('unverifiable');
+              }),
+            ),
+          ),
+      );
+
+      emulatorIt('erases exactly one key: its object and unfinished uploads, never another key or its marker', (ctx) =>
+        Effect.gen(function* eraseOneKey() {
+          const base = yield* s3ProviderConfig(ctx);
+          const storage = yield* storageFor(base);
+          const identity = yield* freshIdentity;
+          const key = deriveMediaStorageKey(identity);
+          const marker = deriveMediaDisposalMarkerKey(identity);
+          const other = yield* freshKey;
+          // A key that starts with the erased one is returned by the prefix listings and must survive.
+          const longer = `${key}-other`;
+          yield* recordKey(key);
+          yield* recordKey(marker);
+          yield* recordKey(longer);
+          const bytes = encoder.encode('content to be disposed');
+          for (const stored of [key, marker, other]) {
+            yield* storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key: stored });
+          }
+          const objectAt = (name: string) => new URL(`${base.endpoint.origin}/${base.bucket}/${name}`);
+          expect((yield* rawProviderRequest(base, 'PUT', objectAt(longer))).status).toBe(200);
+          for (const name of [key, other]) {
+            const started = yield* rawProviderRequest(base, 'POST', new URL(`${objectAt(name).href}?uploads`));
+            expect(started.status).toBe(200);
+          }
+
+          expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
+
+          expect(Schema.is(ObjectStorageObjectMissing)(yield* failureOf(storage.stat(key)))).toBe(true);
+          expect(yield* unfinishedUploadKeys(base)).not.toContain(key);
+          expect(yield* unfinishedUploadKeys(base)).toContain(other);
+          expect((yield* storage.stat(other)).byteSize).toBe(bytes.byteLength);
+          expect((yield* storage.stat(marker)).byteSize).toBe(bytes.byteLength);
+          expect((yield* rawProviderRequest(base, 'GET', objectAt(longer))).status).toBe(200);
+          // A repeat, and a key nothing was ever stored under, are erased too.
+          expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
+          expect(yield* storage.erase(yield* freshKey)).toStrictEqual({ kind: 'erased' });
+        }),
+      );
+
+      emulatorIt(
+        'CONTROLLED FAULT: an erase is erased only by proof, and a refusal or failure keeps the object',
+        (ctx) =>
+          Effect.scoped(
+            withProxy(ctx, (proxy) =>
+              Effect.gen(function* eraseFaults() {
+                const base = yield* s3ProviderConfig(ctx);
+                const storage = yield* storageFor(pointAt(base, proxy.origin));
+                const key = yield* freshKey;
+                const bytes = encoder.encode('content to be disposed');
+                yield* storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key });
+                const stored = storedSize(storage, key);
+
+                proxy.setRules([{ fault: { code: 'AccessDenied', kind: 'status', status: 403 }, method: 'DELETE' }]);
+                expect(yield* storage.erase(key)).toStrictEqual({ kind: 'blocked' });
+                expect(yield* stored).toBe(bytes.byteLength);
+
+                proxy.setRules([{ fault: { code: 'InternalError', kind: 'status', status: 500 }, method: 'DELETE' }]);
+                expect(Schema.is(ObjectStorageServerError)(yield* failureOf(storage.erase(key)))).toBe(true);
+                expect(yield* stored).toBe(bytes.byteLength);
+
+                // Never answered: it may still be carried out, so nothing definite is claimed.
+                proxy.setRules([{ fault: { kind: 'reset-before' }, method: 'DELETE' }]);
+                expect(yield* storage.erase(key)).toStrictEqual({ kind: 'indeterminate' });
+                expect(yield* stored).toBe(bytes.byteLength);
+
+                // The provider removed the object and its answer was lost: the read back is the proof.
+                proxy.setRules([{ fault: { kind: 'drop-answer-after-commit' }, method: 'DELETE' }]);
+                expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
+                expect(proxy.injected()).toContainEqual({ fault: 'drop-answer-after-commit', method: 'DELETE' });
+
+                yield* spaceSameKeyWrites;
+                yield* storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key });
+                proxy.setRules([{ fault: { code: 'InternalError', kind: 'status', status: 500 }, method: 'HEAD' }]);
+                expect(yield* storage.erase(key)).toStrictEqual({ kind: 'indeterminate' });
+                // The retry settles it.
+                expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
               }),
             ),
           ),

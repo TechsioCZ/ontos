@@ -17,8 +17,10 @@ import {
   confirmAssetAction,
   coreActionCatalog,
   grantPublicUseAction,
+  recordAssetDisposalOutcomeAction,
   recordAssetIntegrityFailureAction,
   renameDisplayFilenameAction,
+  requestAssetDisposalAction,
   revokePublicUseAction,
   uploadAssetAction,
 } from '../../src/index.ts';
@@ -64,7 +66,20 @@ const current = assetCurrentRead.descriptor;
 const publish = grantPublicUseAction.descriptor;
 const unpublish = revokePublicUseAction.descriptor;
 const documentLink = changeDocumentLinkAction.descriptor;
-const ACTIONS = [upload, confirm, rename, integrity, documentLink, publish, unpublish] as const;
+// Disposal of one asset's content (ADR-0042, #1558).
+const dispose = requestAssetDisposalAction.descriptor;
+const recordDisposal = recordAssetDisposalOutcomeAction.descriptor;
+const ACTIONS = [
+  upload,
+  confirm,
+  rename,
+  integrity,
+  documentLink,
+  publish,
+  unpublish,
+  dispose,
+  recordDisposal,
+] as const;
 const ALL = [
   upload,
   confirm,
@@ -73,12 +88,14 @@ const ALL = [
   documentLink,
   publish,
   unpublish,
+  dispose,
+  recordDisposal,
   metadata,
   download,
   current,
 ] as const;
 
-/** The declarations of the ten capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
+/** The declarations of the twelve capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
 const EXPECTED = {
   confirm: {
     key: 'core.media.asset.confirm',
@@ -98,6 +115,26 @@ const EXPECTED = {
     placement: { group: 'media', level: 'basic' },
     risk: 'routine',
     selectors: [],
+  },
+  // Erasing content cannot be undone, so it is critical; a person or a proposing agent holds it, never a machine.
+  dispose: {
+    key: 'core.media.asset.dispose',
+    kind: 'action',
+    meaningVersion: 'scope.optional',
+    modes: ['run', 'propose', 'approve'],
+    placement: { group: 'media', level: 'extended' },
+    risk: 'critical',
+    selectors: ['all'],
+  },
+  // Recording what an erasure proved: its own key beside `dispose`, run only because a proposal keeps no proof.
+  recordDisposal: {
+    key: 'core.media.asset.disposal.record',
+    kind: 'action',
+    meaningVersion: 'scope.optional',
+    modes: ['run'],
+    placement: { group: 'media', level: 'extended' },
+    risk: 'routine',
+    selectors: ['all'],
   },
   // Which document of a document owner an asset is (#1791): it bounds what the owner workload may download, so it is
   // critical and held by a person.
@@ -189,11 +226,13 @@ it('declares each existing capability under its own key with the audited kind, r
   expect(current.accessDeclaration).toEqual(EXPECTED.current);
   expect(publish.accessDeclaration).toEqual(EXPECTED.publish);
   expect(unpublish.accessDeclaration).toEqual(EXPECTED.unpublish);
+  expect(dispose.accessDeclaration).toEqual(EXPECTED.dispose);
+  expect(recordDisposal.accessDeclaration).toEqual(EXPECTED.recordDisposal);
 });
 
-it('gives the ten capabilities ten distinct keys, all prefixed by the Core Media owner and none shared', () => {
+it('gives the twelve capabilities twelve distinct keys, all prefixed by the Core Media owner and none shared', () => {
   const keys = ALL.map((descriptor) => descriptor.accessDeclaration?.key ?? '');
-  expect(new Set(keys).size).toBe(10);
+  expect(new Set(keys).size).toBe(12);
   for (const key of keys) {
     expect(key.startsWith('core.media.')).toBe(true);
   }
@@ -226,12 +265,13 @@ it('is protected and Core-owned on every entrypoint, so the one gate always asks
   expect(current.entrypoint).toMatchObject({ access: 'read', role: 'api' });
 });
 
-it('is routine on every capability but the download, the link and public use', () => {
+it('is routine on every capability but the download, the link, public use and disposal', () => {
   // The integrity record is run-only too: a proposal keeps no proof, and a proof is a service, never a payload.
   expect(integrity.accessDeclaration?.modes).toEqual(['run']);
   for (const [name, declaration] of Object.entries(EXPECTED)) {
     // Bytes leaving Core are never routine: the download and public use are sensitive (design-part-2, D-H; D27).
     const raised = new Map<string, string>([
+      ['dispose', 'critical'],
       ['documentLink', 'critical'],
       ['download', 'sensitive'],
       ['publish', 'sensitive'],
@@ -248,6 +288,7 @@ it('is routine on every capability but the download, the link and public use', (
   expect(current.accessDeclaration?.modes).toEqual(['run']);
   expect(rename.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
   expect(documentLink.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
+  expect(dispose.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
 });
 
 it('names the one exact record on exactly the record-scoped capabilities, never a name, key or storage location', () => {
@@ -284,6 +325,25 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
     moduleKey: 'core.media',
     recordKey: mediaAssetId,
   });
+  const decision = {
+    blockerAssessment: { assessedByRef: 'assessment-1', blockers: [] },
+    decisionRef: 'decision-1',
+    decisionRevision: 1,
+    disposition: 'DELETE',
+  } as const;
+  expect(dispose.accessTarget?.({ decision, mediaAssetRef }, scope)).toEqual({
+    moduleKey: 'core.media',
+    recordKey: mediaAssetId,
+  });
+  expect(recordDisposal.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
+    moduleKey: 'core.media',
+    recordKey: mediaAssetId,
+  });
+  expect(recordDisposal.accessWorkload).toBeUndefined();
+  expect(recordDisposal.accessActor).toBeUndefined();
+  // No bound machine disposes of content, and no module relays it.
+  expect(dispose.accessWorkload).toBeUndefined();
+  expect(dispose.accessActor).toBeUndefined();
   // Publishing is a person's or agent's decision: no bound machine holds it.
   expect(publish.accessWorkload).toBeUndefined();
   expect(unpublish.accessWorkload).toBeUndefined();
@@ -312,7 +372,7 @@ it('rides the machine carrier on the upload legs, the integrity record and the d
   }
 });
 
-it('lists exactly the ten existing keys in the access catalog, with no duplicate and no workload entry', () => {
+it('lists exactly the twelve existing keys in the access catalog, with no duplicate and no workload entry', () => {
   const descriptors = ALL.flatMap((descriptor) =>
     descriptor.accessDeclaration === undefined
       ? []
@@ -326,6 +386,8 @@ it('lists exactly the ten existing keys in the access catalog, with no duplicate
     'core.media.asset-integrity.fail',
     'core.media.asset-metadata.read',
     'core.media.asset.confirm',
+    'core.media.asset.disposal.record',
+    'core.media.asset.dispose',
     'core.media.asset.upload',
     'core.media.display-filename.rename',
     'core.media.document-link.change',
@@ -340,8 +402,10 @@ it('has no Core Media Action beyond the audited ones', () => {
     'core.media.change-document-link',
     'core.media.confirm-asset',
     'core.media.grant-public-use',
+    'core.media.record-asset-disposal-outcome',
     'core.media.record-asset-integrity-failure',
     'core.media.rename-display-filename',
+    'core.media.request-asset-disposal',
     'core.media.revoke-public-use',
     'core.media.upload-asset',
   ]);
@@ -377,7 +441,7 @@ const allSources = Effect.fn('CoreMediaAuthorizationAudit.sources')(function* al
 });
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarations in the source tree', (suite) => {
-  suite.effect('are exactly the ten audited keys, and none of the still-open keys exists before its operation', () =>
+  suite.effect('are exactly the twelve audited keys, and none of the still-open keys exists before its operation', () =>
     Effect.gen(function* sourceKeys() {
       const declared = new Set<string>();
       for (const [, text] of yield* allSources()) {
@@ -391,6 +455,8 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarat
         'core.media.asset-integrity.fail',
         'core.media.asset-metadata.read',
         'core.media.asset.confirm',
+        'core.media.asset.disposal.record',
+        'core.media.asset.dispose',
         'core.media.asset.upload',
         'core.media.display-filename.rename',
         'core.media.document-link.change',

@@ -42,6 +42,7 @@ const FORBIDDEN: readonly (readonly [string, RegExp])[] = [
   ['a Duration', /\bDuration\b/u],
   ['a delete call', /\.delete\(|\bdeleteObject\b|\bremoveObject\b|\bunlink\b/u],
   ['a delete statement', /\bdelete\s+from\b/iu],
+  ['an erase call', /\berase\(/u],
 ];
 
 /** The numbers recovery code may carry: zero, one, and the length of the redacted log reference. */
@@ -69,6 +70,7 @@ it('flags every retry, repeat, timeout, schedule and number shape it exists to c
     'setTimeout(f, 0)',
     'Schedule.exponential(x)',
     'repository.delete(id)',
+    'storage.erase(key)',
   ]) {
     expect(violationsOf(code).length, code).toBeGreaterThan(0);
   }
@@ -96,28 +98,69 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media recovery
     }),
   );
 
-  suite.effect('keeps the provider port without a delete, so no recovery code can remove bytes', () =>
+  suite.effect('lets nothing but the disposal executor call the erase of the port', () =>
+    Effect.gen(function* oneCaller() {
+      const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
+      const app = yield* path.fromFileUrl(new URL('../../../../', import.meta.url));
+      const callers: string[] = [];
+      let scanned = 0;
+      for (const root of [
+        'packages/core-runtime/src',
+        'apps/shell-super-app/api',
+        'apps/shell-super-app/src',
+        'scripts',
+      ]) {
+        const names = yield* fileSystem.readDirectory(path.join(app, root), { recursive: true });
+        for (const name of names.filter((entry) => /\.m?tsx?$/u.test(entry) && !entry.includes('node_modules'))) {
+          const code = withoutComments(yield* fileSystem.readFileString(path.join(app, root, name)));
+          scanned += 1;
+          if (/(?:\.\s*erase|\[\s*['"]erase['"]\s*\])\s*(?:\?\.)?\(/u.test(code)) {
+            callers.push(`${root}/${name}`);
+          }
+        }
+      }
+      expect(scanned).toBeGreaterThan(100);
+      // The other caller is the labelled test double's fault wrapper, which only forwards to the port it wraps.
+      expect(callers.toSorted()).toEqual([
+        'packages/core-runtime/src/media/disposal-executor.ts',
+        'packages/core-runtime/src/testing/media-object-storage.ts',
+      ]);
+    }),
+  );
+
+  suite.effect('gives the provider port one way to remove bytes, the erase of one key, and no delete', () =>
     Effect.gen(function* port() {
       const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
       const root = yield* path.fromFileUrl(new URL('../../src/media/', import.meta.url));
       const code = withoutComments(yield* fileSystem.readFileString(path.join(root, 'object-storage.ts')));
       expect(/\b(?:delete|remove|purge)\w*\s*:/iu.test(code)).toBe(false);
+      expect([...code.matchAll(/readonly erase: \(key: MediaStorageKey\) =>/gu)]).toHaveLength(1);
+      expect([...code.matchAll(/\berase\w*\s*:/gu)]).toHaveLength(2);
     }),
   );
 
-  suite.effect('lets the S3 adapter send one HTTP DELETE only: the abort of its own unfinished multipart upload', () =>
+  suite.effect('lets the S3 adapter send one HTTP DELETE only: of one object key, to abort or to erase', () =>
     Effect.gen(function* adapter() {
       const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
       const root = yield* path.fromFileUrl(new URL('../../src/media/', import.meta.url));
       const code = withoutComments(yield* fileSystem.readFileString(path.join(root, 's3-object-storage.ts')));
       const deletes = [...code.matchAll(/method:\s*'DELETE'(?!\s*\|)/gu)];
       expect(deletes).toHaveLength(1);
-      // The one DELETE names the multipart upload id: it can never address an object key on its own.
-      const [declaration] = deletes;
-      const call = code.slice(Math.max(0, (declaration?.index ?? 0) - 40), (declaration?.index ?? 0) + 200);
-      expect(call).toContain('Operations.abort');
-      expect(call).toContain('{ uploadId }');
-      expect(/\bDeleteObject|\bdeleteObjects?\b|\?delete\b/iu.test(code)).toBe(false);
+      // The one DELETE is built from the object address of one key: never the bucket address or a prefix.
+      expect(code).toContain(
+        "send(wiring, { method: 'DELETE', operation, url: objectUrl(wiring.config, key, query) })",
+      );
+      // Two senders: the abort of an unfinished upload, and the removals of `erase`, which nothing else starts.
+      expect([...code.matchAll(/\bsendDelete\(wiring,/gu)]).toHaveLength(2);
+      expect(code).toContain('sendDelete(wiring, Operations.abort, key, { uploadId })');
+      expect([...code.matchAll(/\brequestRemoval\(wiring,/gu)]).toHaveLength(1);
+      expect([...code.matchAll(/\bremoveOne\(wiring,[^)]*\)/gu)].map(([call]) => call)).toStrictEqual([
+        'removeOne(wiring, Operations.abort, key, { uploadId })',
+        'removeOne(wiring, Operations.deleteObject, key, {})',
+        'removeOne(wiring, Operations.deleteVersion, key, { versionId })',
+      ]);
+      // The multi-object delete is a POST with a `delete` query.
+      expect(/\bDeleteObjects\b|\bDeleteBucket\b|\?delete\b|\bdelete\s*:|bypass-governance/iu.test(code)).toBe(false);
     }),
   );
 });

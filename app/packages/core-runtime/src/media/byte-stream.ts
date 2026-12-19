@@ -7,6 +7,7 @@ import {
   MediaIngestUncertain,
   MediaIntegrityFailed,
   MediaNotReady,
+  mediaContentErased,
   mediaUnavailable,
 } from './errors.ts';
 import { ObjectStorage, ObjectStorageFailureSchema } from './object-storage.ts';
@@ -26,6 +27,7 @@ import { MediaStorageKeySchema } from './storage-key.ts';
 export type MediaByteHopAsset = Pick<
   MediaAssetRecord,
   | 'byteSize'
+  | 'contentDisposalRequestedAt'
   | 'contentSha256'
   | 'ingestedByPrincipalId'
   | 'mimeType'
@@ -113,7 +115,8 @@ const reservedContentStream = <BodyError>(
  *   provider can verify it, and a provider that cannot would fail every upload as uncertain.
  * - `ready`: the stored object is never written again. The body is read once to compare: identical bytes are a
  *   harmless replay, different bytes are a conflict.
- * - `failed` and `scanning` accept no bytes.
+ * - `failed` and `scanning` accept no bytes, and neither does an asset whose content was disposed of. A disposal
+ *   accepted while the bytes are on their way is the ingest's to settle, after the put.
  * - A provider failure is uncertain, never "nothing stored" and never "failed": the object may be there.
  *
  * Two cases stay provider-dependent: a put that races a sealed `ready` after this hop read the row as
@@ -132,6 +135,9 @@ export const streamMediaObject = Effect.fn('MediaByteHop.stream')(function* stre
       code: 'media_forbidden',
       reason: 'Bytes can only be sent by the principal that reserved the asset',
     });
+  }
+  if (asset.contentDisposalRequestedAt !== null) {
+    return yield* mediaContentErased();
   }
   if (asset.processingStatus === 'failed') {
     return yield* new MediaIntegrityFailed({

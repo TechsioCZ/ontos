@@ -12,7 +12,7 @@ import type { ObjectStorageService } from '../../src/media/object-storage.ts';
 import { verifyRestoredMediaAsset } from '../../src/media/restore-verification.ts';
 import type { RestoredMediaAssetRow } from '../../src/media/restore-verification.ts';
 import { makeS3ObjectStorage } from '../../src/media/s3-object-storage.ts';
-import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { recordKey, s3ProviderConfig, s3Providers, spaceSameKeyWrites } from '../support/s3-provider-under-test.ts';
 
 /*
@@ -22,8 +22,8 @@ import { recordKey, s3ProviderConfig, s3Providers, spaceSameKeyWrites } from '..
  * The read-only verification pass of a restore (#1792) through the REAL S3 adapter and a real HTTP exchange: an
  * object restored byte for byte is verified (and a rewrite of the same bytes, which changes the ETag, is verified
  * with a changed pin and is not corruption), an older or shorter object and a same-length substitute are reported as
- * failing the sealed size or SHA-256, a missing object is its own answer, and the pass leaves the stored object
- * exactly as it found it. The emulator row runs only when CORE_MEDIA_S3_* points at a LOOPBACK server.
+ * failing the sealed size or SHA-256, a missing object is its own answer, a recorded disposal is `erased` only beside
+ * its marker, and the pass leaves the stored object exactly as it found it. The emulator row runs only when CORE_MEDIA_S3_* points at a LOOPBACK server.
  */
 
 const MIB = 1024 * 1024;
@@ -50,6 +50,7 @@ const rowOf = (
   sealed: { readonly bytes: Uint8Array; readonly versionRef: string | null },
 ): RestoredMediaAssetRow => ({
   byteSize: BigInt(sealed.bytes.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(sealed.bytes),
   mediaAssetId: identity.mediaAssetId,
   processingStatus: 'ready',
@@ -125,6 +126,32 @@ for (const provider of s3Providers) {
             const keptBytes = Buffer.concat(yield* Stream.runCollect(kept.body));
             expect(digestOf(keptBytes)).toBe(digestOf(substitute));
           }).pipe(Effect.scoped),
+      );
+
+      suite.effect('reports a recorded disposal as erased only while the store holds its marker', (ctx) =>
+        Effect.gen(function* disposed() {
+          const base = yield* s3ProviderConfig(ctx);
+          const storage = yield* makeS3ObjectStorage(base);
+          const identity = yield* freshIdentity;
+          const row: RestoredMediaAssetRow = {
+            ...rowOf(storage, identity, { bytes: encoder.encode('disposed of'), versionRef: null }),
+            contentDisposalRequestedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+          };
+          const verify = verifyRestoredMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
+
+          // Nothing under either key, as in a store rebuilt without its markers.
+          expect(yield* verify).toMatchObject({ status: 'disposal_without_marker' });
+
+          const marker = deriveMediaDisposalMarkerKey(identity);
+          yield* recordKey(marker);
+          yield* storage.put({
+            body: Stream.succeed(encoder.encode('marker')),
+            byteSize: 6,
+            contentType: 'text/plain',
+            key: marker,
+          });
+          expect(yield* verify).toMatchObject({ status: 'erased' });
+        }).pipe(Effect.scoped),
       );
 
       suite.effect('reports an object the restore never brought back as missing_object', (ctx) =>

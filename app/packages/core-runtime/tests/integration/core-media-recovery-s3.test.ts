@@ -91,6 +91,7 @@ const readyRow = (
   content: { readonly byteSize: number; readonly contentSha256: string },
 ): MediaVerifiableAsset => ({
   byteSize: BigInt(content.byteSize),
+  contentDisposalRequestedAt: null,
   contentSha256: content.contentSha256,
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),

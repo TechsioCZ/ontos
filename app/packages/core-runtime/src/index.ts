@@ -1113,9 +1113,11 @@ export { changeTenantModuleStateAction } from './modules/actions/change-tenant-m
 export { confirmAssetAction } from './modules/actions/confirm-asset.action.ts';
 export { createNonHumanPrincipalAction } from './modules/actions/create-non-human-principal.action.ts';
 export { grantPublicUseAction } from './modules/actions/grant-public-use.action.ts';
+export { recordAssetDisposalOutcomeAction } from './modules/actions/record-asset-disposal-outcome.action.ts';
 export { recordAssetIntegrityFailureAction } from './modules/actions/record-asset-integrity-failure.action.ts';
 export { recordSupportImpersonationAction } from './modules/actions/record-support-impersonation.action.ts';
 export { renameDisplayFilenameAction } from './modules/actions/rename-display-filename.action.ts';
+export { requestAssetDisposalAction } from './modules/actions/request-asset-disposal.action.ts';
 export { reservePrincipalBindingAction } from './modules/actions/reserve-principal-binding.action.ts';
 export { revokePublicUseAction } from './modules/actions/revoke-public-use.action.ts';
 export { saveTenantThemeAction } from './modules/actions/save-tenant-theme.action.ts';

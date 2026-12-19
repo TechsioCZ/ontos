@@ -122,6 +122,8 @@ import {
   confirmAssetAction,
   confirmAssetRequest,
   confirmReservedUpload,
+  disposalAttemptKey,
+  disposeMediaContent,
   downloadResponseHeaders,
   ingestMediaBytes,
   integrityRecordRequest,
@@ -139,8 +141,11 @@ import {
   mediaUnavailable,
   ObjectStorage,
   parseContentLength,
+  ProvenMediaDisposalFinding,
   ProvenMediaIntegrityFinding,
+  recordAssetDisposalOutcomeAction,
   recordAssetIntegrityFailureAction,
+  requestAssetDisposalAction,
   StoredMediaObjectVerification,
   streamConfirmedBytes,
   unconfiguredObjectStorage,
@@ -277,6 +282,8 @@ import type {
   ShellAuthenticationRequiredProblem,
   ShellCapabilityUnavailableProblem,
   ShellInternalProblem,
+  MediaActionProblem,
+  ShellContentErasedProblem,
   ShellLengthRequiredProblem,
   ShellInvalidRequestProblem,
   ShellPolicyConflictProblem,
@@ -559,7 +566,7 @@ const failApiKeyGatewayProblem = <Failure extends GatewayContextProblem>(gateway
     Effect.andThen(Effect.fail(gatewayProblem)),
   );
 
-const failIdentityProblem = (problem: IdentityProblem) =>
+const failIdentityProblem = <Problem extends MediaActionProblem>(problem: Problem) =>
   (Predicate.isTagged(problem, 'ShellAuthenticationRequiredProblem') ? bearerChallenge : Effect.void).pipe(
     Effect.andThen(Effect.fail(problem)),
   );
@@ -905,6 +912,15 @@ const shellLengthRequiredProblem = (): ShellLengthRequiredProblem =>
     411,
     'Content length required',
     'https://ontos.dev/problems/content-length-required',
+  );
+
+const shellContentErasedProblem = (): ShellContentErasedProblem =>
+  problemDetails(
+    'ShellContentErasedProblem',
+    'The content of this file was erased.',
+    410,
+    'Content erased',
+    'https://ontos.dev/problems/content-erased',
   );
 
 const shellSelectionRequiredProblem = (): ShellSelectionRequiredProblem =>
@@ -2967,11 +2983,12 @@ const provideConfirmAssetEvidence =
 // @ontos-core-action rename-display-filename
 const coreActionRenameDisplayFilenameProblem = (
   error: ActionCoreError | typeof renameDisplayFilenameAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(renameDisplayFilenameAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
         }),
         Match.exhaustive,
@@ -3015,12 +3032,13 @@ const coreActionRenameDisplayFilenameGroupLive = HttpApiBuilder.group(
 // @ontos-core-action confirm-asset
 const coreActionConfirmAssetProblem = (
   error: ActionCoreError | typeof confirmAssetAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(confirmAssetAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
           MediaContentConflict: shellPolicyConflictProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaIngestUncertain: shellCapabilityUnavailableProblem,
           MediaIntegrityFailed: shellPolicyUnprocessableProblem,
           MediaNotReady: shellPolicyConflictProblem,
@@ -3216,11 +3234,12 @@ const coreActionAttachTenantThemeGroupLive = HttpApiBuilder.group(
 // @ontos-core-action change-document-link
 const coreActionChangeDocumentLinkProblem = (
   error: ActionCoreError | typeof changeDocumentLinkAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(changeDocumentLinkAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaForbidden: shellTargetForbiddenProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
         }),
@@ -3265,11 +3284,12 @@ const coreActionChangeDocumentLinkGroupLive = HttpApiBuilder.group(
 // @ontos-core-action grant-public-use
 const coreActionGrantPublicUseProblem = (
   error: ActionCoreError | typeof grantPublicUseAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(grantPublicUseAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaNotReady: shellPolicyConflictProblem,
           MediaTypeNotPublic: shellPolicyUnprocessableProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
@@ -3397,9 +3417,11 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
           }),
       }),
       Effect.catch((error) =>
-        Predicate.isTagged(error, 'MediaNotReady')
-          ? failIdentityProblem(shellPolicyConflictProblem())
-          : pipe(error, identityProblem, failIdentityProblem),
+        Match.value(error).pipe(
+          Match.tag('MediaContentErased', () => failIdentityProblem(shellContentErasedProblem())),
+          Match.tag('MediaNotReady', () => failIdentityProblem(shellPolicyConflictProblem())),
+          Match.orElse((other) => pipe(other, identityProblem, failIdentityProblem)),
+        ),
       ),
     );
   // The Read offered the stored object's facts after its decision; they are used only now that it completed.
@@ -3411,6 +3433,7 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
   if (input.statOnly === true || input.request.method === 'HEAD') {
     yield* checkConfirmedBytes(offered.value).pipe(
       Effect.catchTags({
+        MediaContentErased: () => failIdentityProblem(shellContentErasedProblem()),
         MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
         MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
       }),
@@ -3419,6 +3442,7 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
   }
   const download = yield* streamConfirmedBytes(offered.value, authorization).pipe(
     Effect.catchTags({
+      MediaContentErased: () => failIdentityProblem(shellContentErasedProblem()),
       MediaIntegrityFailed: () => failIdentityProblem(shellPolicyUnprocessableProblem()),
       MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
       MediaUnavailable: () => failIdentityProblem(shellCapabilityUnavailableProblem()),
@@ -3556,7 +3580,8 @@ const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
 
 /**
  * The failure of a Core Media upload as the client sees it: the media outcomes keep the status ERRORS.md gives them
- * (403 refused capability, 404 absent, foreign or another principal's, 409 state or content conflict, 411 body of unstated length,
+ * (403 refused capability, 404 absent, foreign or another principal's, 409 state or content conflict, 410 disposed content,
+ * 411 body of unstated length,
  * 422 proven corruption, 503 uncertain or unavailable), and every Action or Read failure of the confirm step keeps
  * its identity mapping. No problem carries a key, a digest, a locator or a provider message.
  */
@@ -3569,6 +3594,8 @@ const mediaUploadProblem = (error: IdentityRuntimeError | MediaFailure): MediaUp
       ActionRequestHashConflict: shellPolicyConflictProblem,
       MediaAssetNotFound: shellTargetNotFoundProblem,
       MediaContentConflict: shellPolicyConflictProblem,
+      MediaContentErased: shellContentErasedProblem,
+      MediaDisposalBlocked: shellPolicyConflictProblem,
       MediaForbidden: shellTargetForbiddenProblem,
       MediaIngestUncertain: shellCapabilityUnavailableProblem,
       MediaIntegrityFailed: shellPolicyUnprocessableProblem,
@@ -3616,23 +3643,27 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
       } as const;
       const correlationId = correlationFromRequest(request);
       const reads = yield* ReadRuntime;
-      let offered = Option.none<MediaByteSourceOffer>();
-      yield* reads
-        .runRead({
-          input: { mediaAssetRef },
-          principal: withoutSelectedLegalEntity(principal),
-          registration: assetByteSourceRead,
-          transport: { correlationId },
-        })
-        .pipe(
-          Effect.provideService(MediaByteSource, {
-            offer: (asset) =>
-              Effect.sync(() => {
-                offered = Option.some(asset);
-              }),
-          }),
-          Effect.mapError(mediaUploadProblem),
-        );
+      // The row as it is now: read before the bytes move, and again after, when a disposal may have been accepted.
+      const readReservedAsset = Effect.gen(function* readReservedAsset() {
+        let offered = Option.none<MediaByteSourceOffer>();
+        yield* reads
+          .runRead({
+            input: { mediaAssetRef },
+            principal: withoutSelectedLegalEntity(principal),
+            registration: assetByteSourceRead,
+            transport: { correlationId },
+          })
+          .pipe(
+            Effect.provideService(MediaByteSource, {
+              offer: (asset) =>
+                Effect.sync(() => {
+                  offered = Option.some(asset);
+                }),
+            }),
+          );
+        return offered;
+      });
+      const offered = yield* readReservedAsset.pipe(Effect.mapError(mediaUploadProblem));
       // The Read offered the reserved row after its decision; it is used only now that the Read completed.
       if (Option.isNone(offered)) {
         return yield* Effect.fail(shellCapabilityUnavailableProblem());
@@ -3659,6 +3690,9 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
             }),
             Effect.provideService(StoredMediaObjectVerification, verification),
           ),
+        contentDisposed: readReservedAsset.pipe(
+          Effect.map(Option.exists((asset) => asset.contentDisposalRequestedAt !== null)),
+        ),
         contentLength: parseContentLength(headerValue(request.headers, 'content-length')),
         mediaAssetRef,
         principalId: principal.principalId,
@@ -3667,6 +3701,90 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
     }).pipe(
       recoverUnexpectedDefect(request, 'Unexpected Core Media upload defect', () =>
         Effect.fail(shellInternalProblem()),
+      ),
+    ),
+  ),
+);
+
+/** The failures of the two disposal Actions as the client sees them, with the status ERRORS.md gives them. */
+const coreMediaDisposalProblem = (
+  error: ActionCoreError | typeof requestAssetDisposalAction.descriptor.domainErrorSchema.Type,
+): IdentityProblem =>
+  Schema.is(requestAssetDisposalAction.descriptor.domainErrorSchema)(error)
+    ? Match.value(error).pipe(
+        Match.tags({
+          MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentConflict: shellPolicyConflictProblem,
+          MediaDisposalBlocked: shellPolicyConflictProblem,
+          MediaForbidden: shellTargetForbiddenProblem,
+          MediaUnavailable: shellCapabilityUnavailableProblem,
+        }),
+        Match.exhaustive,
+      )
+    : identityProblem(error);
+
+/**
+ * Core Media content disposal (ADR-0042, #1558). Every call is the caller's own: the request Action under the client's
+ * idempotency key, then the erasure with no Core transaction held, recorded by the outcome Action with the erasure as
+ * its request-scoped proof. A key that already committed authorizes nothing, so the request is then decided again under
+ * a key of this call: the same decision changes nothing and lets the disposal resume. A restore hold does not apply:
+ * a disposal only takes content away.
+ */
+const coreMediaDisposalGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'coreMediaDisposal', (handlers) =>
+  handlers.handle('disposeAsset', ({ headers, params, payload, request }) =>
+    Effect.gen(function* disposeCoreMediaAsset() {
+      const authentication = yield* AuthenticationService;
+      const resolved = yield* authentication
+        .resolveTenantContext(requestHeaders(request.headers))
+        .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+      yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+      if (resolved.state !== 'authenticated') {
+        return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+      }
+      const idempotencyKey = yield* requiredIdempotencyKey(headers);
+      const { principal } = resolved;
+      // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
+      const mediaAssetRef = {
+        moduleId: 'core.media',
+        resourceId: params.mediaAssetId,
+        resourceType: 'core.media.asset',
+        tenantId: principal.tenantId,
+      } as const;
+      const correlationId = correlationFromRequest(request);
+      const actions = yield* ActionRuntime;
+      const attemptKey = Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
+        Effect.map(([nanos, first, second]) =>
+          disposalAttemptKey(mediaAssetRef, `${correlationId}\0${nanos}\0${first}\0${second}`),
+        ),
+      );
+      const requestDisposal = (key: string) =>
+        actions.runAction({
+          payload: { decision: payload.decision, mediaAssetRef },
+          principal,
+          registration: requestAssetDisposalAction,
+          transport: { correlationId, idempotencyKey: key },
+        });
+      return yield* disposeMediaContent({
+        mediaAssetRef,
+        record: (finding) =>
+          attemptKey.pipe(
+            Effect.flatMap((key) =>
+              actions.runAction({
+                payload: { mediaAssetRef },
+                principal,
+                registration: recordAssetDisposalOutcomeAction,
+                transport: { correlationId, idempotencyKey: key },
+              }),
+            ),
+            Effect.provideService(ProvenMediaDisposalFinding, finding),
+          ),
+        request: requestDisposal(idempotencyKey).pipe(
+          Effect.catchTag('ActionAlreadyCommitted', () => attemptKey.pipe(Effect.flatMap(requestDisposal))),
+        ),
+      }).pipe(Effect.catch((error) => pipe(error, coreMediaDisposalProblem, failIdentityProblem)));
+    }).pipe(
+      recoverUnexpectedDefect(request, 'Unexpected Core Media disposal defect', () =>
+        failIdentityProblem(shellInternalProblem()),
       ),
     ),
   ),
@@ -3817,6 +3935,8 @@ const coreMediaDocumentDownloadHandlersLive = coreMediaDocumentDownloadGroupLive
 const processConfigurationLive = Layer.effectDiscard(Effect.void);
 /** The upload route with its composed dependency: the object store. The confirm Action runs under the caller. */
 const coreMediaUploadHandlersLive = coreMediaUploadGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
+/** The disposal route with its composed dependency: the object store it erases from. Both Actions run as the caller. */
+const coreMediaDisposalHandlersLive = coreMediaDisposalGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 const publicMediaHandlersLive = publicMediaGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 
 // @ontos-codesmith-core-action-server-handlers:start
@@ -4459,6 +4579,7 @@ export const makeShellAuthenticationApiRuntime = (
     coreMediaDownloadHandlersLive,
     documentDownloadHandlersLive,
     coreMediaUploadHandlersLive,
+    coreMediaDisposalHandlersLive,
     publicMediaHandlersLive,
     coreHostedOperationsHandlersLive,
     externalIdentityGroupLive,

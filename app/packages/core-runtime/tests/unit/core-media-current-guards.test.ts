@@ -114,8 +114,10 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
         'core.media.change-document-link',
         'core.media.confirm-asset',
         'core.media.grant-public-use',
+        'core.media.record-asset-disposal-outcome',
         'core.media.record-asset-integrity-failure',
         'core.media.rename-display-filename',
+        'core.media.request-asset-disposal',
         'core.media.revoke-public-use',
         'core.media.upload-asset',
       ]);

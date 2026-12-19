@@ -80,6 +80,7 @@ const readCustomerSourceRouteRoutine = defineScopedRoutine({
 });
 
 /** Source writes of this owner run as the source-write workload; Profile and Group source reads as source-read. */
+const SOURCE_WRITE_JOB = 'integration.symmy.execute-symmy-job';
 const SOURCE_WRITE_WORKLOAD = 'commerce.customer-context.source-write';
 const SOURCE_READ_WORKLOAD = 'commerce.customer-context.source-read';
 
@@ -119,17 +120,18 @@ export interface CustomerSourceRouteServices {
 /** The routines read and write the one registry row under the trusted Tenant and legal entity, in one transaction. */
 export const customerSourceRouteServices: ReadServiceFactory<CustomerSourceRouteServices> = (transaction) => {
   /**
-   * Core's enrollment for the route, read in this transaction after the route's lock is held: the Tenant's one
-   * enrolled system principal of the source-write workload, and those requested Profile or Group definition
+   * Core's enrollment for the route, read in this transaction after the route's lock is held: the system principal
+   * enrolled for the source job that holds the source-write workload, and those requested Profile or Group definition
    * readers Core binds as active integration principals to the source-read workload. The routine compares the
    * route with them.
    */
   const enrolledPrincipals = Effect.fn('CustomerSourceRoute.enrolledPrincipals')(function* enrolledPrincipals(
     route: CustomerSourceRoute,
   ) {
-    const writer = yield* readScopedSystemWorkloadEnrollment(transaction, SOURCE_WRITE_WORKLOAD).pipe(
-      Effect.mapError(unavailable),
-    );
+    const writer = yield* readScopedSystemWorkloadEnrollment(transaction, {
+      jobKey: SOURCE_WRITE_JOB,
+      workloadKey: SOURCE_WRITE_WORKLOAD,
+    }).pipe(Effect.mapError(unavailable));
     const readers = yield* Effect.forEach(
       Match.value(route).pipe(
         Match.tag('PROFILE', 'GROUP_DEFINITION', ({ sourceReaderPrincipalIds }) => sourceReaderPrincipalIds),

@@ -100,6 +100,7 @@ export default {
     const key = deriveMediaStorageKey({ mediaAssetId: ASSET, tenantId: TENANT });
     const asset = {
       byteSize: BigInt(size),
+      contentDisposalRequestedAt: null,
       contentSha256: query('sha'),
       processingStatus: 'ready',
       sealedAt: new Date(0),

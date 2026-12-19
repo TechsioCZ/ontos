@@ -170,6 +170,9 @@ const componentsOf = Effect.fn('CoreMediaScopeGuards.components')(function* comp
   return found;
 });
 
+/** The one media source that may send a DELETE. */
+const isAdapter = ([file]: readonly [string, string]) => file.endsWith('/s3-object-storage.ts');
+
 const forbid = (sources: readonly (readonly [string, string])[], name: string, pattern: RegExp) => {
   for (const [file, code] of sources) {
     expect(code, `${file} must not contain ${name}`).not.toMatch(pattern);
@@ -220,20 +223,25 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media scope gu
   );
 
   suite.effect(
-    'has no physical delete: the one HTTP DELETE is the adapter aborting its own unfinished multipart upload',
+    'has no physical delete beyond the adapter removing one object key, to abort an upload or to erase (ADR-0042)',
     () =>
       Effect.gen(function* noDelete() {
         const media = yield* loadCoreMediaCode();
-        forbid(media, 'a DeleteObject or removal', /DeleteObject|deleteObject|removeObject|\bpurge\w*|\.delete\(/u);
-        const adapter = media.find(([file]) => file.endsWith('s3-object-storage.ts'));
+        const adapter = media.find(isAdapter);
         expect(adapter).toBeDefined();
+        forbid(
+          media.filter((source) => !isAdapter(source)),
+          'a DeleteObject',
+          /DeleteObject|deleteObject/u,
+        );
+        forbid(media, 'another removal', /DeleteObjects|DeleteBucket|removeObject|\bpurge\w*|\.delete\(/u);
         const deletes = media.flatMap(([file, code]) =>
           [...code.matchAll(/method:\s*'DELETE'(?!\s*\|)/gu)].map(() => file),
         );
         expect(deletes).toEqual([adapter?.[0]]);
-        // It sits inside `abortUpload`, which only ever names an upload id: never a stored object's key alone.
-        expect(adapter?.[1]).toMatch(
-          /const abortUpload = \([^)]*uploadId: string\)[\s\S]{0,300}method:\s*'DELETE'[\s\S]{0,200}\{ uploadId \}/u,
+        // The one DELETE addresses one object key, never the bucket address or a prefix.
+        expect(adapter?.[1]).toContain(
+          "send(wiring, { method: 'DELETE', operation, url: objectUrl(wiring.config, key, query) })",
         );
         // No Shell route of Core Media is a DELETE route either.
         forbid(yield* loadShellMediaCode, 'a DELETE route', /method:\s*'DELETE'|\.delete\(\s*['"`]\//u);
@@ -255,7 +263,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media scope gu
   );
 
   suite.effect(
-    'adds no Core table beyond media assets and media links, no revision-like column on them, and no document or revision table in any migration',
+    'adds no Core table beyond media assets, links, public use and disposals, no revision-like column of an asset, and no document or revision table in any migration',
     () =>
       Effect.gen(function* noExtraTables() {
         const migrations = (yield* walk('packages/core-runtime/drizzle')).filter((file) =>
@@ -274,15 +282,17 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media scope gu
             columns.add(column);
           }
         }
-        // The only media tables ever created in Core: the asset, the link a business owner writes and the public use grant
-        // that publishes one image anonymously (D27).
+        // The only media tables ever created in Core: the asset, the link a business owner writes, the public use grant
+        // that publishes one image anonymously (D27) and the record of one content disposal (ADR-0042).
         expect([...created].filter((name) => /media/iu.test(name)).toSorted()).toEqual([
+          'media_asset_disposals',
           'media_assets',
           'media_links',
           'media_public_grants',
         ]);
-        // Both tables' columns were read, and the one revision-like name among them is the provider's technical pin of
-        // the stored object: integrity evidence, never a version of the asset.
+        // The tables' columns were read, and the revision-like names among them are the provider's technical pin of the
+        // stored object (integrity evidence) and the revision of the Privacy decision a disposal executes: neither is a
+        // version of the asset.
         expect([...columns]).toEqual(
           expect.arrayContaining(['media_assets.processing_status', 'media_links.link_kind']),
         );
@@ -290,6 +300,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media scope gu
         // one by one instead, and none is a revision or a version of the asset.
         expect([...columns].filter((column) => !isGrantColumn(column) && REVISION_LIKE.test(column))).toEqual([
           'media_assets.storage_object_version_ref',
+          'media_asset_disposals.decision_revision',
         ]);
         expect([...columns].filter(isGrantColumn).toSorted()).toEqual([
           'media_public_grants.granted_at',

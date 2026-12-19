@@ -139,11 +139,11 @@ const seedTenant = (admin: PgClient.PgClient, tenantId: TenantId) =>
          (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status) values
          ('${company}', '${tenantId}', 'Obchod s.r.o.', 'CZ', '12345678', 'active'),
          ('${unscopedCompany}', '${tenantId}', 'Sklad s.r.o.', 'CZ', '87654321', 'active')`,
-      `insert into core.principals (tenant_id, principal_id, kind, display_name, status) values
-         ('${tenantId}', '${owner}', 'human', 'Vlastník', 'active'),
-         ('${tenantId}', '${customer}', 'human', 'Zákazník', 'active'),
-         ('${tenantId}', '${storefront}', 'service', 'Storefront', 'active'),
-         ('${tenantId}', '${worker}', 'system', 'Worker', 'active')`,
+      `insert into core.principals (tenant_id, principal_id, kind, display_name, status, system_workload_key) values
+         ('${tenantId}', '${owner}', 'human', 'Vlastník', 'active', null),
+         ('${tenantId}', '${customer}', 'human', 'Zákazník', 'active', null),
+         ('${tenantId}', '${storefront}', 'service', 'Storefront', 'active', null),
+         ('${tenantId}', '${worker}', 'system', 'Worker', 'active', 'fixture.portal-worker-job')`,
       `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state) values
          ('${uid(8)}', '${tenantId}', '${MODULE}', 'active')`,
     ],

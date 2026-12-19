@@ -5,7 +5,7 @@ import { Effect, Schema } from 'effect';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
 import { MediaAssetNotFound, MediaUnavailable } from '../../media/errors.ts';
-import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
+import { resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { RevokePublicUsePayloadSchema, RevokePublicUseResultSchema } from '../../media/public-use-contract.ts';
 import type { RevokePublicUsePayload } from '../../media/public-use-contract.ts';
 import { mediaPublicUseStoreFromTransaction } from '../../media/public-use-store.ts';
@@ -51,7 +51,7 @@ export const revokePublicUseAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.revoke-public-use.access.v1',
     },
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.revoke-public-use',
     auditProfile: 'standard',
     domainErrorSchema: RevokePublicUseFailureSchema,

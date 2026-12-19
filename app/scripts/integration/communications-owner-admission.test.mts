@@ -473,16 +473,16 @@ const world = Effect.gen(function* admissionWorld() {
         values (${tenantId}::uuid, ${moduleId}, 'active')`;
     }
     const principals = [
-      [adminPrincipal, 'human'],
-      [handoffSystem, 'system'],
-      [sourceSystem, 'system'],
-      [handoffRelay, 'integration'],
-      [sourceRelay, 'integration'],
-      [invitationRelay, 'integration'],
+      [adminPrincipal, 'human', null],
+      [handoffSystem, 'system', HANDOFF_JOB],
+      [sourceSystem, 'system', PORTAL_AUTH_SOURCE_WORKER_KEY],
+      [handoffRelay, 'integration', null],
+      [sourceRelay, 'integration', null],
+      [invitationRelay, 'integration', null],
     ] as const;
-    for (const [principalId, kind] of principals) {
-      yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-        values (${principalId}::uuid, ${tenantId}::uuid, ${kind}, 'FICTIONAL', 'active')`;
+    for (const [principalId, kind, systemWorkloadKey] of principals) {
+      yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+        values (${principalId}::uuid, ${tenantId}::uuid, ${kind}, 'FICTIONAL', 'active', ${systemWorkloadKey})`;
     }
     // the relay's own API key, which its invocations record (an Originator call needs this evidence)
     yield* sql`insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
