@@ -192,16 +192,10 @@ describe('Category group unit', () => {
       }),
   );
 
-  /*
-   * C12 review points 3 and 6: an owner with nothing to publish for the group still gives the storefront a unit that
-   * serves, empty, so it never holds a lane's promotion back. That is also the Tenant whose Content module is not
-   * active: Content's runner reads answer its Tenant under Content's tenant RLS only, with no module check, so they
-   * answer empty there rather than refusing.
-   */
-  it.effect('catches a Category inserted behind the read cursor while the inventory page is held', () =>
+  it.effect('catches a Category inserted behind the read cursor between inventory pages', () =>
     Effect.gen(function* insertedBehindCursor() {
       const { binding, core, row, unit } = yield* fixture;
-      const inventory = inventoryOf(3);
+      const inventory = inventoryOf(600);
       const answers: unknown[] = [changesAnswer()];
       const catalog = catalogOf(inventory, answers);
       const insertedId = categoryIdOf(0);
@@ -211,9 +205,9 @@ describe('Category group unit', () => {
         categoryDocuments: (_locale, page, limit) =>
           catalog.owners.categoryDocuments(_locale, page, limit).pipe(
             Effect.map((rows) => {
-              if (duringPage && Option.isNone(page.ids)) {
+              if (duringPage && Option.isNone(page.ids) && Option.isSome(page.after)) {
                 duringPage = false;
-                // Sorts before the read cursor, so the page already answered cannot carry it.
+                // Sorts before the read cursor, so the pages already answered cannot carry it.
                 inventory.set(insertedId, { label: 'Vložená kategorie', labelRevision: 1 });
                 answers.push(changesAnswer({ categoryIds: [insertedId], sourceEpoch: '8', watermark: '8' }));
               }
@@ -233,19 +227,26 @@ describe('Category group unit', () => {
       ).toEqual({
         pending: false,
       });
+      expect(catalog.reads).toEqual(['changes:0:0', 'page:500', 'page:500']);
       expect(seller.current().coveredPosition).toEqual(Option.some('7'));
-      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(3);
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(600);
       expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'vlozena'), scope)).total).toBe(0);
 
       // Catch-up from the epoch read before the traversal applies the inserted Category.
       yield* catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
       expect(catalog.reads.slice(-2)).toEqual(['changes:7:1000', 'keyed:1']);
       expect(seller.current().coveredPosition).toEqual(Option.some('8'));
-      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(4);
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(601);
       expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'vlozena'), scope)).total).toBe(1);
     }),
   );
 
+  /*
+   * C12 review points 3 and 6: an owner with nothing to publish for the group still gives the storefront a unit that
+   * serves, empty, so it never holds a lane's promotion back. That is also the Tenant whose Content module is not
+   * active: Content's runner reads answer its Tenant under Content's tenant RLS only, with no module check, so they
+   * answer empty there rather than refusing.
+   */
   it.effect('an owner with no public Category or published Content gives an empty unit that serves', () =>
     Effect.gen(function* emptyUnits() {
       const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
