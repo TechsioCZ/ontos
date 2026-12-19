@@ -29,7 +29,7 @@ import type {
 } from './release.ts';
 import { decideLivePage } from './live-decision.ts';
 import { timeGuestPhase } from './guest-timing.ts';
-import { catalogSourceStamp, decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
+import { decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
 import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } from './slice-directory.ts';
 
 /*
@@ -543,7 +543,7 @@ const makeHandle = ({
       const fresh = yield* Effect.exit(Effect.provideContext(recheck(served.success), environment));
       return Exit.isSuccess(fresh) && sameIdentity(evidence.identity, fresh.value);
     });
-    // Read groups only after the final fence. A title withdrawn while the Product page awaits
+    // Check the group hits only after the final fence. A hit withdrawn while the Product page awaits
     // a live Assortment decision must not be served from an earlier, request-local result.
     const observed = yield* Effect.exit(
       context.transaction(
@@ -565,17 +565,6 @@ const makeHandle = ({
               return null;
             }
             yield* groupReads.read(services);
-            // READ COMMITTED: the Category statement can see a withdrawal the Product fence missed.
-            if (groupReads.checkCategories && services.groups !== undefined && services.storefrontFence !== undefined) {
-              const before = catalogSourceStamp(fence.catalog);
-              const after = yield* services.storefrontFence.catalogStamp();
-              if (Option.isNone(before) || Option.isNone(after)) {
-                return yield* new TransactionAborted({ reason: 'owner_unavailable' });
-              }
-              if (before.value !== after.value) {
-                return null;
-              }
-            }
           }
           return fence;
         }),

@@ -45,7 +45,6 @@ import {
 import { groupRegistration } from '../projection/groups/units.ts';
 import type { DiscoveryGroupKind } from '../projection/groups/units.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
-import type { OptionalGroupReaders } from './full-search.ts';
 import type { LexicalPlan } from './lexical-plan.ts';
 import { unavailableCoreQuery } from './order.ts';
 import type { QueryUnavailable } from './outcome.ts';
@@ -192,7 +191,7 @@ const questionOf = (intent: { readonly query: string }, binding: DiscoveryQueryB
  */
 export const storefrontGroupReaders = (context: {
   readonly transaction: TransactionCapability<{ readonly groups?: GroupRoutineReads | undefined }>;
-}): OptionalGroupReaders<ReturnType<typeof unavailableCoreQuery>, never> => {
+}) => {
   const read = <Hit>(
     question: (reads: GroupRoutineReads) => Effect.Effect<readonly Hit[], ReturnType<typeof unavailableCoreQuery>>,
   ) =>
@@ -208,11 +207,11 @@ export const storefrontGroupReaders = (context: {
       ),
     );
   return {
-    categories: (intent, binding, limit) =>
+    categories: (intent: { readonly query: string }, binding: DiscoveryQueryBinding, limit: number) =>
       titleMatched(binding, 'CATEGORY_TITLE')
         ? read((reads) => reads.categories(questionOf(intent, binding, limit)))
         : Effect.succeed([]),
-    content: (intent, binding, limit) =>
+    content: (intent: { readonly query: string }, binding: DiscoveryQueryBinding, limit: number) =>
       titleMatched(binding, 'CONTENT_TITLE')
         ? read((reads) => reads.content(questionOf(intent, binding, limit)))
         : Effect.succeed([]),

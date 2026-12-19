@@ -17,12 +17,18 @@ type StoreServices =
   | Layer.Success<typeof CzechMorphologyDictionaryLive>;
 
 /**
- * The Core structured store a storefront read pages one lane with. Its registration binds exactly the lane the read
- * validated (the profile the worker indexed it under), over the host's Core database and installed morphology lexicons.
+ * The Core structured store a storefront read pages one Product lane and its Category and Content group pages with.
+ * Its registrations bind exactly the units the read validated (the profile each worker indexed them under), over the
+ * host's Core database and installed morphology lexicons.
  */
 export class DiscoveryReadStores extends Context.Service<
   DiscoveryReadStores,
-  { readonly forLane: (structured: Structured) => Effect.Effect<CoreSearchStructuredStoreService> }
+  {
+    readonly forLane: (
+      structured: Structured,
+      groups: readonly CoreSearchProjectionRegistration[],
+    ) => Effect.Effect<CoreSearchStructuredStoreService>;
+  }
 >()('@app/commerce-search/query/lane-store/DiscoveryReadStores') {}
 
 /*
@@ -47,8 +53,10 @@ export const DiscoveryReadStoresLive = Layer.effect(
     const services = yield* Effect.context<StoreServices>();
     const outside = yield* coreSearchReadOutsideTransaction;
     return {
-      forLane: (structured) =>
-        Effect.scoped(Layer.build(makeCoreSearchStructuredStoreLive([discoveryReadRegistration(structured)]))).pipe(
+      forLane: (structured, groups) =>
+        Effect.scoped(
+          Layer.build(makeCoreSearchStructuredStoreLive([discoveryReadRegistration(structured), ...groups])),
+        ).pipe(
           Effect.map((built) => laneReadsOutsideTransaction(built, outside)),
           Effect.provideContext(services),
         ),

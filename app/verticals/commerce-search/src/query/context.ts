@@ -28,8 +28,6 @@ import type {
 } from './slice-directory.ts';
 
 export interface DiscoveryContext {
-  /** Only on the coverage path when the same response reads Catalog titles. */
-  readonly categoryStamp?: string;
   readonly configurationGeneration: number;
   /**
    * The serving Category and Content group units of the slice, read in the lane's own statement; an asked group
