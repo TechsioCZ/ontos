@@ -17,6 +17,7 @@ import {
   storefrontOpenApiResponse,
   storefrontSwaggerResponse,
 } from '@app/commerce-storefront-api-contracts/openapi';
+import { STOREFRONT_CONSENT_ID_MAX_LENGTH } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   CoreDatabasePool,
@@ -244,6 +245,8 @@ export const makeCommerceStorefrontApiApiRuntime = (
         ),
       ),
     ),
+    // Consent IDs are the longest path parameter. Let the endpoint schemas reject shorter fields such as useKey.
+    routerConfig: { maxParamLength: STOREFRONT_CONSENT_ID_MAX_LENGTH },
   });
 // The server entry reaches contract values only through this bundled composition, never by a plain require.
 export { storefrontMethodCarriesBody } from '@app/commerce-storefront-api-contracts/channel-request';

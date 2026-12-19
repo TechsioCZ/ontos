@@ -1,0 +1,144 @@
+diff --git a/dist/cjs/effect/handler/definition.js b/dist/cjs/effect/handler/definition.js
+index 79fafcf79f8bdff2a3efb0d47c12d5c09f614d36..a677840ea1d64ae561c4c4e502aa034dc9898b02 100644
+--- a/dist/cjs/effect/handler/definition.js
++++ b/dist/cjs/effect/handler/definition.js
+@@ -48,6 +48,7 @@ function defineEffectBff(definition) {
+         return (0, external_http_js_namespaceObject.createHttpApiHandler)({
+             api: definition.api,
+             layer: definition.layer,
++            routerConfig: definition.routerConfig,
+             openapi: options?.openapi,
+             rpc: mergedRpcOptions,
+             dataPlatform: (0, external_envelope_js_namespaceObject.mergeDataPlatformOptions)(definition.dataPlatform, options?.dataPlatform),
+diff --git a/dist/cjs/effect/handler/http.js b/dist/cjs/effect/handler/http.js
+index 2e0044419684e6c76058b0acad8724c15c2590e3..0c854bd3036e30027358a8e7a085e01b67a848e9 100644
+--- a/dist/cjs/effect/handler/http.js
++++ b/dist/cjs/effect/handler/http.js
+@@ -45,7 +45,7 @@ function createHttpApiHandler(options) {
+     const apiLayer = options.layer.pipe(Layer_namespaceObject.provide(http_namespaceObject.HttpServer.layerServices));
+     const openApiLayer = (0, external_openapi_js_namespaceObject.createOpenApiLayer)(options.api, options.openapi);
+     const mergedLayer = openApiLayer ? Layer_namespaceObject.mergeAll(apiLayer, openApiLayer) : apiLayer;
+-    const httpApiHandler = http_namespaceObject.HttpRouter.toWebHandler(mergedLayer);
++    const httpApiHandler = http_namespaceObject.HttpRouter.toWebHandler(mergedLayer, { routerConfig: options.routerConfig });
+     const dispatchHttpApiRequest = async (request, context)=>{
+         const preparedRequest = await (0, external_batch_js_namespaceObject.prepareJsonRequestBody)(request);
+         if (preparedRequest instanceof Response) return preparedRequest;
+diff --git a/dist/esm/effect/handler/definition.mjs b/dist/esm/effect/handler/definition.mjs
+index 179189e2fa8f78fc1566e77db7b9e531050aed08..70155048116506718d1b5012a605eb5cee66bbab 100644
+--- a/dist/esm/effect/handler/definition.mjs
++++ b/dist/esm/effect/handler/definition.mjs
+@@ -13,6 +13,7 @@ function defineEffectBff(definition) {
+         return createHttpApiHandler({
+             api: definition.api,
+             layer: definition.layer,
++            routerConfig: definition.routerConfig,
+             openapi: options?.openapi,
+             rpc: mergedRpcOptions,
+             dataPlatform: mergeDataPlatformOptions(definition.dataPlatform, options?.dataPlatform),
+diff --git a/dist/esm/effect/handler/http.mjs b/dist/esm/effect/handler/http.mjs
+index 0da97099cc1b72a776ff4cedb7787daa540c92ec..a9a32a6280f79ff2bbcac279d9688c387744d017 100644
+--- a/dist/esm/effect/handler/http.mjs
++++ b/dist/esm/effect/handler/http.mjs
+@@ -11,7 +11,7 @@ function createHttpApiHandler(options) {
+     const apiLayer = options.layer.pipe(__rspack_external_effect_Layer_69c46453.provide(HttpServer.layerServices));
+     const openApiLayer = createOpenApiLayer(options.api, options.openapi);
+     const mergedLayer = openApiLayer ? __rspack_external_effect_Layer_69c46453.mergeAll(apiLayer, openApiLayer) : apiLayer;
+-    const httpApiHandler = HttpRouter.toWebHandler(mergedLayer);
++    const httpApiHandler = HttpRouter.toWebHandler(mergedLayer, { routerConfig: options.routerConfig });
+     const dispatchHttpApiRequest = async (request, context)=>{
+         const preparedRequest = await prepareJsonRequestBody(request);
+         if (preparedRequest instanceof Response) return preparedRequest;
+diff --git a/dist/esm-node/effect/handler/definition.mjs b/dist/esm-node/effect/handler/definition.mjs
+index 4d829c59d80d4ea37ad321fd574cc6a051012ab0..aace0de942717ac912ea05e4be7be0e8cf486383 100644
+--- a/dist/esm-node/effect/handler/definition.mjs
++++ b/dist/esm-node/effect/handler/definition.mjs
+@@ -14,6 +14,7 @@ function defineEffectBff(definition) {
+         return createHttpApiHandler({
+             api: definition.api,
+             layer: definition.layer,
++            routerConfig: definition.routerConfig,
+             openapi: options?.openapi,
+             rpc: mergedRpcOptions,
+             dataPlatform: mergeDataPlatformOptions(definition.dataPlatform, options?.dataPlatform),
+diff --git a/dist/esm-node/effect/handler/http.mjs b/dist/esm-node/effect/handler/http.mjs
+index 13787670921d1ad735a4b7cc77752ac35b46bce2..02e9571c364432d32c90f3f0e3cff7732a3bbdae 100644
+--- a/dist/esm-node/effect/handler/http.mjs
++++ b/dist/esm-node/effect/handler/http.mjs
+@@ -12,7 +12,7 @@ function createHttpApiHandler(options) {
+     const apiLayer = options.layer.pipe(__rspack_external_effect_Layer_69c46453.provide(HttpServer.layerServices));
+     const openApiLayer = createOpenApiLayer(options.api, options.openapi);
+     const mergedLayer = openApiLayer ? __rspack_external_effect_Layer_69c46453.mergeAll(apiLayer, openApiLayer) : apiLayer;
+-    const httpApiHandler = HttpRouter.toWebHandler(mergedLayer);
++    const httpApiHandler = HttpRouter.toWebHandler(mergedLayer, { routerConfig: options.routerConfig });
+     const dispatchHttpApiRequest = async (request, context)=>{
+         const preparedRequest = await prepareJsonRequestBody(request);
+         if (preparedRequest instanceof Response) return preparedRequest;
+diff --git a/dist/types/effect/handler/http.d.ts b/dist/types/effect/handler/http.d.ts
+index 39a0bba5fd1167b4e8bada306ff8e61e54cb555d..1ead8a7531800bea62c49ff979e2d587891667d0 100644
+--- a/dist/types/effect/handler/http.d.ts
++++ b/dist/types/effect/handler/http.d.ts
+@@ -3,6 +3,7 @@ import type { Rpc } from 'effect/rpc';
+ import type { EffectBffOpenApiConfig, EffectDataPlatformValidationOptions, EffectRequestInterceptor, EffectRequestValidator, EffectRpcBffDefinition, EffectRuntimeLayer } from './types.js';
+ export declare function createHttpApiHandler<TApi extends HttpApi.Constraint = HttpApi.Top, TRpcs extends Rpc.Any = Rpc.Any>(options: {
+     api: TApi;
++    routerConfig?: Partial<import('effect/http/FindMyWay').RouterConfig>;
+     layer: EffectRuntimeLayer;
+     openapi?: EffectBffOpenApiConfig;
+     rpc?: EffectRpcBffDefinition<TRpcs>;
+diff --git a/dist/types/effect/handler/types.d.ts b/dist/types/effect/handler/types.d.ts
+index f3845d7fd0ff18e49b435d83f9f5c7290b6b1322..5d0fb1116f166d63cf4761881e7fb16c22633532 100644
+--- a/dist/types/effect/handler/types.d.ts
++++ b/dist/types/effect/handler/types.d.ts
+@@ -25,6 +25,7 @@ export type EffectRpcBffHandlerOptions = Pick<EffectRpcBffDefinition, 'path' | '
+ export type EffectApiClientFromApi<TApi extends HttpApi.Constraint = HttpApi.Top> = TApi extends HttpApi.HttpApi<infer _ApiId, infer Groups> ? HttpApiClient.Client<Extract<Groups, HttpApiGroup.Constraint>, never, never> : never;
+ export type EffectBffDefinition<TApi extends HttpApi.Constraint = HttpApi.Top, TLayer extends EffectRuntimeLayer = EffectRuntimeLayer, TRpcs extends Rpc.Any = Rpc.Any> = {
+     api: TApi;
++    routerConfig?: Partial<import('effect/http/FindMyWay').RouterConfig>;
+     layer: TLayer;
+     rpc?: EffectRpcBffDefinition<TRpcs>;
+     dataPlatform?: EffectDataPlatformValidationOptions;
+diff --git a/src/effect/handler/definition.ts b/src/effect/handler/definition.ts
+index ecb7023e8e9a7bc31b6f0ae3ea33d61feb736496..5b923685d8281fd20a50ba1673848a150322fcf9 100644
+--- a/src/effect/handler/definition.ts
++++ b/src/effect/handler/definition.ts
+@@ -39,6 +39,7 @@ export function defineEffectBff<
+     return createHttpApiHandler<TApi, TRpcs>({
+       api: definition.api,
+       layer: definition.layer,
++      routerConfig: definition.routerConfig,
+       openapi: options?.openapi,
+       rpc: mergedRpcOptions,
+       dataPlatform: mergeDataPlatformOptions(
+diff --git a/src/effect/handler/http.ts b/src/effect/handler/http.ts
+index 28f759b6596240107f32eff0cd4985680950cd14..3d30f6897c6e6c64647ede08aadea0c79f0d2f13 100644
+--- a/src/effect/handler/http.ts
++++ b/src/effect/handler/http.ts
+@@ -26,6 +26,7 @@ export function createHttpApiHandler<
+   TRpcs extends Rpc.Any = Rpc.Any,
+ >(options: {
+   api: TApi;
++  routerConfig?: Partial<import('effect/http/FindMyWay').RouterConfig>;
+   layer: EffectRuntimeLayer;
+   openapi?: EffectBffOpenApiConfig;
+   rpc?: EffectRpcBffDefinition<TRpcs>;
+@@ -38,7 +39,7 @@ export function createHttpApiHandler<
+   const mergedLayer = openApiLayer
+     ? Layer.mergeAll(apiLayer, openApiLayer)
+     : apiLayer;
+-  const httpApiHandler = HttpRouter.toWebHandler(mergedLayer);
++  const httpApiHandler = HttpRouter.toWebHandler(mergedLayer, { routerConfig: options.routerConfig });
+ 
+   const dispatchHttpApiRequest = async (
+     request: Request,
+diff --git a/src/effect/handler/types.ts b/src/effect/handler/types.ts
+index efaa9cac63e3a9fe96020bbbf7d01b99cda07741..ba610b63cd985b03b3f556a08bdd6c7924c50cbe 100644
+--- a/src/effect/handler/types.ts
++++ b/src/effect/handler/types.ts
+@@ -88,6 +88,7 @@ export type EffectBffDefinition<
+   TRpcs extends Rpc.Any = Rpc.Any,
+ > = {
+   api: TApi;
++  routerConfig?: Partial<import('effect/http/FindMyWay').RouterConfig>;
+   layer: TLayer;
+   rpc?: EffectRpcBffDefinition<TRpcs>;
+   dataPlatform?: EffectDataPlatformValidationOptions;
