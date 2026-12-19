@@ -41,8 +41,7 @@ const guestRefusals = [
   'GroupDisabledImplicitly',
   'ProductsDisabled',
 ] as const;
-const guestRefusalSchema = Schema.Literals(guestRefusals);
-export type GuestRefusal = typeof guestRefusalSchema.Type;
+export type GuestRefusal = (typeof guestRefusals)[number];
 type Timings = Partial<Record<Phase, bigint>> & Readonly<Record<Counter, number>> & { readonly refusal?: GuestRefusal };
 const currentTiming = Context.Reference<Option.Option<Ref.Ref<Timings>>>('@app/commerce-search/query/guest-timing', {
   defaultValue: Option.none,
@@ -73,12 +72,11 @@ export const timeGuestPhase = (phase: Phase) =>
 
 /**
  * Record the refusal that ended a timed Guest read. A tag names a refusal site and never carries request, Product,
- * value or Tenant data. Only the first refusal is kept; outside a timed read, or for a tag outside the closed list,
- * this changes nothing.
+ * value or Tenant data. Only the first refusal is kept; outside a timed read this changes nothing.
  */
 export const noteGuestRefusal = Effect.fn('GuestRefusal.note')(function* noteGuestRefusal(tag: GuestRefusal) {
   const timing = yield* currentTiming;
-  if (Option.isNone(timing) || !Schema.is(guestRefusalSchema)(tag)) {
+  if (Option.isNone(timing)) {
     return;
   }
   yield* Ref.update(timing.value, (state) => (state.refusal === undefined ? { ...state, refusal: tag } : state));
@@ -98,9 +96,7 @@ const measurements = (state: Timings, total: bigint) => {
       durations[counter] = state[counter];
     }
   }
-  return state.refusal !== undefined && Schema.is(guestRefusalSchema)(state.refusal)
-    ? { ...durations, refusal: state.refusal }
-    : durations;
+  return state.refusal === undefined ? durations : { ...durations, refusal: state.refusal };
 };
 
 /** Only the verified storefront relay can supply the join key. Never inherit question data into this record. */

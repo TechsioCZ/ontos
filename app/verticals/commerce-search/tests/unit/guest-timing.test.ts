@@ -248,15 +248,12 @@ describe('guest timing', () => {
     }),
   );
 
-  it.effect('ignores a refusal outside a timed read and a tag outside the closed list', () =>
+  it.effect('ignores a refusal outside a timed read', () =>
     Effect.gen(function* ignoredRefusal() {
       const { entries, record } = capture();
       yield* noteGuestRefusal('RangeUnitNotIndexed').pipe(record);
-      yield* Effect.gen(function* outside() {
-        // SAFETY: the closed-list check is what this test exercises, so a tag outside the type is passed at runtime.
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberate out-of-list tag proves noteGuestRefusal ignores it.
-        yield* noteGuestRefusal(`Injected-${id('a')}` as never);
-      }).pipe(withGuestTiming(scope(), 'listing'), record);
+      expect(entries).toEqual([]);
+      yield* Effect.void.pipe(withGuestTiming(scope(), 'listing'), record);
       expect(entries).toEqual([timing({ correlationId, operation: 'listing', totalMillis: 0 })]);
     }),
   );
