@@ -171,7 +171,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
         for (const table of MEDIA_TABLES) {
           const start = schema.indexOf(`'${table}'`);
           const end = schema.indexOf('export const', start);
-          const definition = schema.slice(start, end === -1 ? undefined : end);
+          const definition = codeOf(schema.slice(start, end === -1 ? undefined : end));
           expect(definition, `${table} must carry no permission column`).not.toMatch(
             /(?:^|[^a-zA-Z])(?:acl|grants?|permissions?|roles?|owner_principal)/u,
           );
@@ -207,7 +207,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
   );
 
   suite.effect(
-    'creates no media table in any migration beyond assets, renditions and links, and none for permissions',
+    'creates no media table in any migration beyond assets, renditions, links and public use, and none for permissions',
     () =>
       Effect.gen(function* noMigrationTable() {
         const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
