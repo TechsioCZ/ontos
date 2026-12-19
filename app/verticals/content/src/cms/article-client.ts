@@ -427,7 +427,7 @@ const selectBlogUse = Effect.fn('ArticleClient.selectBlogUse')(function* selectB
 const upsertBy = <A>(items: readonly A[], next: A, same: (item: A) => boolean): readonly A[] =>
   items.some(same) ? items.map((item) => (same(item) ? next : item)) : [...items, next];
 
-/** Saves the draft through Content's Actions: the Content, its Tenant variant, a revision and the blog use. */
+/** Saves the draft through Content's Actions: the Content, its Tenant variant, a revision (the blog address changes only on publication). */
 export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(function* saveArticleDraftOf(
   input: SaveArticleDraftInput,
 ) {
@@ -437,7 +437,6 @@ export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(func
   const existing = Arr.findFirst(workspace.variants, (variant) => variant.language === language);
   const created = yield* ensureVariant(content.contentId, language, Option.getOrNull(existing));
   const variant = yield* saveRevision(content.contentId, created, documentFromDraft(draft));
-  const selection = yield* selectBlogUse(workspace, variant, draft.slug.trim());
   const savedAt = yield* DateTime.now;
   return {
     savedAt,
@@ -446,11 +445,7 @@ export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(func
       contentId: content.contentId,
       contentVersion: content.contentVersion,
       internalName: title,
-      selections: upsertBy(
-        workspace.selections,
-        selection,
-        (item) => item.language === language && item.useKey.startsWith(BLOG_USE_PREFIX),
-      ),
+      selections: workspace.selections,
       variants: upsertBy(workspace.variants, variant, (item) => item.variantId === variant.variantId),
     },
   } satisfies SavedArticle;
@@ -488,6 +483,23 @@ export const publishVariant = Effect.fn('ArticleClient.publishVariant')(function
     },
   } satisfies ArticleVariantState;
 }, Effect.mapError(failureOf));
+
+export const publishArticle = Effect.fn('ArticleClient.publishArticle')(function* publishArticleOf(
+  workspace: ArticleWorkspace,
+  contentId: string,
+  variant: ArticleVariantState,
+  slug: string,
+) {
+  const published = yield* publishVariant(contentId, variant);
+  const selection = yield* selectBlogUse(workspace, published, slug).pipe(Effect.mapError(failureOf));
+  const selections = [
+    ...workspace.selections.filter(
+      (item) => item.language !== variant.language || !item.useKey.startsWith(BLOG_USE_PREFIX),
+    ),
+    selection,
+  ];
+  return { at: yield* DateTime.now, published, selections };
+});
 
 /** Withdraws the variant from the shop; a variant that is not published is left as it is. */
 export const withdrawVariant = Effect.fn('ArticleClient.withdrawVariant')(function* withdrawVariantOf(

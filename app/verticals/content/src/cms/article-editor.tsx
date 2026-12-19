@@ -3,7 +3,8 @@ import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { DateTime, Effect, Fiber, Option, Schema } from 'effect';
+import type { DateTime } from 'effect';
+import { Effect, Fiber, Option, Schema } from 'effect';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -11,18 +12,12 @@ import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import {
   loadArticleEditor,
   newArticleWorkspace,
-  publishVariant,
+  publishArticle,
   saveArticleDraft,
   slugOfVariant,
   withdrawVariant,
 } from './article-client.ts';
-import type {
-  ArticleFailure,
-  ArticleWorkspace,
-  EditorData,
-  SaveArticleDraftInput,
-  SavedArticle,
-} from './article-client.ts';
+import type { ArticleFailure, ArticleWorkspace, EditorData, SavedArticle } from './article-client.ts';
 import { editorKey, failureKey } from './article-copy.ts';
 import { ArticleForm } from './article-form.tsx';
 import {
@@ -52,6 +47,7 @@ interface EditorState {
   readonly lastChange: Option.Option<DateTime.Utc>;
   readonly lastPublishedAt: Option.Option<DateTime.Utc>;
   readonly notice: Notice | null;
+  readonly savedDrafts: Readonly<Record<string, ArticleDraft>>;
   readonly submitted: boolean;
   readonly workspace: ArticleWorkspace;
 }
@@ -75,16 +71,20 @@ const draftsOf = (data: EditorData): Readonly<Record<string, ArticleDraft>> =>
 const initialLanguageOf = (variants: readonly ArticleVariantState[]): string =>
   (variants.find((variant) => variant.language === 'cs') ?? variants[0])?.language ?? 'cs';
 
-const initialStateOf = (data: EditorData): EditorState => ({
-  busy: null,
-  drafts: draftsOf(data),
-  language: initialLanguageOf(data.workspace.variants),
-  lastChange: data.lastChange,
-  lastPublishedAt: data.lastPublishedAt,
-  notice: null,
-  submitted: false,
-  workspace: data.workspace,
-});
+const initialStateOf = (data: EditorData): EditorState => {
+  const drafts = draftsOf(data);
+  return {
+    busy: null,
+    drafts,
+    language: initialLanguageOf(data.workspace.variants),
+    lastChange: data.lastChange,
+    lastPublishedAt: data.lastPublishedAt,
+    notice: null,
+    savedDrafts: drafts,
+    submitted: false,
+    workspace: data.workspace,
+  };
+};
 
 const upsertVariant = (variants: readonly ArticleVariantState[], next: ArticleVariantState) =>
   variants.some((variant) => variant.variantId === next.variantId)
@@ -93,6 +93,7 @@ const upsertVariant = (variants: readonly ArticleVariantState[], next: ArticleVa
 
 const EditorHeader = ({
   busy,
+  canPublish,
   canWithdraw,
   isNew,
   onBack,
@@ -101,6 +102,7 @@ const EditorHeader = ({
   onWithdraw,
 }: {
   readonly busy: Busy | null;
+  readonly canPublish: boolean;
   readonly canWithdraw: boolean;
   readonly isNew: boolean;
   readonly onBack: () => void;
@@ -151,7 +153,7 @@ const EditorHeader = ({
           </Button>
           <Button
             appearance="solid"
-            disabled={busy !== null}
+            disabled={busy !== null || !canPublish}
             isLoading={busy === 'publish'}
             loadingText={t(editorKey('actions.publishing'))}
             onClick={onPublish}
@@ -237,16 +239,6 @@ const editorRunner =
     );
   };
 
-/** Saves the draft and publishes what was saved, so the shop never gets a text staff did not see. */
-const saveAndPublish = Effect.fn('ArticleEditor.saveAndPublish')(function* saveAndPublishOf(
-  input: SaveArticleDraftInput,
-) {
-  const saved = yield* saveArticleDraft(input);
-  const published = yield* publishVariant(saved.workspace.contentId, saved.variant);
-  const at = yield* DateTime.now;
-  return { at, published, saved };
-});
-
 const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const { language: uiLanguage, t } = useModernI18n();
   const navigate = useNavigate();
@@ -259,12 +251,15 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const status = variant === null ? 'draft' : articleStatusOf([variant]);
   const blocked = articleDraftIssues(draft).length > 0;
 
+  const canPublish =
+    !blocked && variant !== null && variant.headRevisionId !== null && state.savedDrafts[language] === draft;
   const applySaved = (saved: SavedArticle, notice: string) =>
     setState((current) => ({
       ...current,
       busy: null,
       lastChange: Option.some(saved.savedAt),
       notice: { kind: 'success', messageKey: editorKey(notice) },
+      savedDrafts: { ...current.savedDrafts, [language]: draft },
       workspace: saved.workspace,
     }));
 
@@ -277,18 +272,21 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
 
   const publish = () => {
     patch({ submitted: true });
-    if (blocked) {
+    if (!canPublish || workspace.contentId === null || variant === null) {
       return;
     }
-    run('publish', saveAndPublish({ draft, language, workspace }), ({ at, published, saved }) =>
-      setState((current) => ({
-        ...current,
-        busy: null,
-        lastChange: Option.some(at),
-        lastPublishedAt: Option.some(at),
-        notice: { kind: 'success', messageKey: editorKey('actions.published') },
-        workspace: { ...saved.workspace, variants: upsertVariant(saved.workspace.variants, published) },
-      })),
+    run(
+      'publish',
+      publishArticle(workspace, workspace.contentId, variant, draft.slug.trim()),
+      ({ at, published, selections }) =>
+        setState((current) => ({
+          ...current,
+          busy: null,
+          lastChange: Option.some(at),
+          lastPublishedAt: Option.some(at),
+          notice: { kind: 'success', messageKey: editorKey('actions.published') },
+          workspace: { ...workspace, selections, variants: upsertVariant(workspace.variants, published) },
+        })),
     );
   };
 
@@ -327,6 +325,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-250 px-200 py-400 sm:px-400 lg:px-550">
       <EditorHeader
         busy={state.busy}
+        canPublish={canPublish}
         canWithdraw={workspace.contentId !== null && status === 'published'}
         isNew={workspace.contentId === null}
         onBack={() => {
