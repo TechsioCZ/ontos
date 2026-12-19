@@ -83,7 +83,7 @@ const content = ['Rady', 'Tipy'].map((name, index) => ({
   useKey: 'article',
 }));
 const answerOf = (question: SearchQuestion): SearchAnswer => {
-  const identity = { audience, question };
+  const identity = { audience: question.query === 'zmena' ? { ...audience, signedIn: true } : audience, question };
   const { kind, query } = question;
   if (query === 'chyba') {
     return { identity, outcome: 'REFUSED', reason: 'SEARCH_UNAVAILABLE' };
@@ -291,10 +291,21 @@ test.describe('interactive search', () => {
     await expect(facet).toBeFocused();
     expect(await page.evaluate(() => window.__marker)).toBe(1);
     expect(await page.evaluate(() => Math.abs(window.scrollY - 300))).toBeLessThanOrEqual(2);
-    await main.getByRole('combobox').click();
+    const beforeSort = await page.evaluate(() => window.scrollY);
+    const sort = main.getByRole('combobox');
+    await sort.click();
     await page.getByRole('option', { name: 'Název A–Z' }).click();
     await expect(page).toHaveURL(/sort=TITLE_ASC/u);
     expect(await page.evaluate(() => window.__marker)).toBe(1);
+    expect(await page.evaluate((prior) => Math.abs(window.scrollY - prior), beforeSort)).toBeLessThanOrEqual(2);
+    await expect(sort).toBeFocused();
+  });
+  test('withholds products when the current answer echoes a different audience', async ({ page }) => {
+    await serve(page);
+    await page.goto(search.replace('drz', 'zmena'));
+    const main = page.getByRole('main');
+    await expect(main).toContainText('Změnilo se přihlášení nebo firma. Načtěte stránku znovu.');
+    await expect(main.getByRole('link')).toHaveCount(0);
   });
   test('unavailable is not empty', async ({ page }) => {
     await serve(page);
