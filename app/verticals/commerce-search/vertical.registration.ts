@@ -35,6 +35,7 @@ import { observeMarketCatalogMarketSuspendedWorker } from './src/workers/observe
 import { observeMarketCatalogStorefrontAssociatedWorker } from './src/workers/observe-market-catalog-storefront-associated.worker.ts';
 import { observeMarketCatalogStorefrontAssociationRemovedWorker } from './src/workers/observe-market-catalog-storefront-association-removed.worker.ts';
 import { observeMarketCatalogStorefrontAssociationRevisedWorker } from './src/workers/observe-market-catalog-storefront-association-revised.worker.ts';
+import { observeStorefrontRegistryStorefrontApplicationChangedWorker } from './src/workers/observe-storefront-registry-storefront-application-changed.worker.ts';
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
 import { requestSearchProjectionWorkAction } from './src/actions/request-search-projection-work.action.ts';
@@ -145,6 +146,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     observeMarketCatalogStorefrontAssociatedWorker,
     observeMarketCatalogStorefrontAssociationRemovedWorker,
     observeMarketCatalogStorefrontAssociationRevisedWorker,
+    observeStorefrontRegistryStorefrontApplicationChangedWorker,
     runSearchProjectionWorkWorker,
     // </generated-module-registration-workers>
   ],

@@ -1,3 +1,5 @@
+import { observeStorefrontRegistryStorefrontApplicationChangedWorker } from '../../src/workers/observe-storefront-registry-storefront-application-changed.worker.ts';
+import { outboxTopic as applicationChangedTopic } from '@app/storefront-registry-contracts/outbox/commerce-storefront-registry-storefront-application-changed-v1';
 import { observeMarketCatalogStorefrontAssociatedWorker } from '../../src/workers/observe-market-catalog-storefront-associated.worker.ts';
 import { outboxTopic as StorefrontAssociatedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-storefront-associated-v1';
 import { observeMarketCatalogStorefrontAssociationRemovedWorker } from '../../src/workers/observe-market-catalog-storefront-association-removed.worker.ts';
@@ -639,6 +641,27 @@ it.effect('a Catalog Product lifecycle notice wakes the runner of every verified
       `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
     ]);
     expect(delivered.advanced).toEqual([sellerWake]);
+  }),
+);
+
+it.effect('a storefront application notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* applicationWakesTheRunner() {
+    const { descriptor } = observeStorefrontRegistryStorefrontApplicationChangedWorker;
+    expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+      'commerce.storefront-registry',
+      applicationChangedTopic,
+      'required',
+    ]);
+    expect(outboxWorkers).toContain(observeStorefrontRegistryStorefrontApplicationChangedWorker);
+    const delivered = yield* deliverNotice(observeStorefrontRegistryStorefrontApplicationChangedWorker, tenantId);
+    expect(delivered.noted).toEqual([
+      `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+      `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+    ]);
+    expect(delivered.advanced).toEqual([sellerWake]);
+    expect(yield* deliverNotice(observeStorefrontRegistryStorefrontApplicationChangedWorker, tenantId)).toEqual(
+      delivered,
+    );
   }),
 );
 

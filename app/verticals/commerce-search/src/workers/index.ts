@@ -32,6 +32,7 @@ import { observeMarketCatalogMarketSuspendedWorker } from './observe-market-cata
 import { observeMarketCatalogStorefrontAssociatedWorker } from './observe-market-catalog-storefront-associated.worker.ts';
 import { observeMarketCatalogStorefrontAssociationRemovedWorker } from './observe-market-catalog-storefront-association-removed.worker.ts';
 import { observeMarketCatalogStorefrontAssociationRevisedWorker } from './observe-market-catalog-storefront-association-revised.worker.ts';
+import { observeStorefrontRegistryStorefrontApplicationChangedWorker } from './observe-storefront-registry-storefront-application-changed.worker.ts';
 import { runSearchProjectionWorkWorker } from './run-search-projection-work.worker.ts';
 // </generated-outbox-worker-imports>
 
@@ -68,6 +69,7 @@ export const outboxWorkers = Object.freeze([
   observeMarketCatalogStorefrontAssociatedWorker,
   observeMarketCatalogStorefrontAssociationRemovedWorker,
   observeMarketCatalogStorefrontAssociationRevisedWorker,
+  observeStorefrontRegistryStorefrontApplicationChangedWorker,
   runSearchProjectionWorkWorker,
   // </generated-outbox-worker-registrations>
 ]) satisfies readonly AnyOutboxWorkerRegistration[];
