@@ -2,6 +2,7 @@
 import { Effect, Order, Result, Schema } from 'effect';
 
 import type { CsPartOfSpeech } from '../src/search/lexical/morphology/cs-lexicon.ts';
+import { normalizeLexicalText } from '../src/search/lexical/text.ts';
 
 /**
  * Converts the Majka "Czech Limited" 2.0 automaton and a Czech Wiktionary pages-articles dump into
@@ -329,4 +330,115 @@ export const readMajkaEntries = Effect.fn('CsLexiconSources.readMajkaEntries')(f
   bytes: Uint8Array,
 ) {
   return yield* Effect.fromResult(readMajkaEntriesResult(bytes));
+});
+
+const MAJKA_TAG_PAIR_SIZE = 2;
+const MAJKA_NEGATED_PAIR = 'eN';
+const CS_LOWERCASE_WORD = /^\p{Ll}+$/u;
+
+interface MajkaSkipCounts {
+  name: number;
+  'negated-conflict': number;
+  'no-forms': number;
+  pos: number;
+  tag: number;
+}
+
+const MAJKA_POS = new Map<string, CsPartOfSpeech>([
+  ['k1', 'noun'],
+  ['k2', 'adjective'],
+  ['k5', 'verb'],
+]);
+
+const majkaTagPairs = (tag: string): readonly string[] => {
+  const pairs: string[] = [];
+  for (let offset = 0; offset < tag.length; offset += MAJKA_TAG_PAIR_SIZE) {
+    pairs.push(tag.slice(offset, offset + MAJKA_TAG_PAIR_SIZE));
+  }
+  return pairs;
+};
+
+type MajkaEntryOutcome =
+  | {
+      readonly form: string;
+      readonly key: string;
+      readonly kind: 'form';
+      readonly lemma: string;
+      readonly negated: boolean;
+      readonly pos: CsPartOfSpeech;
+    }
+  | { readonly kind: 'skip'; readonly reason: keyof MajkaSkipCounts };
+
+const classifyMajkaEntry = ({ form, lemma, tag }: CsLexiconEntry): MajkaEntryOutcome => {
+  if (tag.length % MAJKA_TAG_PAIR_SIZE !== 0) {
+    return { kind: 'skip', reason: 'tag' };
+  }
+  const pairs = majkaTagPairs(tag);
+  const posPair = pairs.find((pair) => pair.startsWith('k'));
+  const pos = posPair === undefined ? undefined : MAJKA_POS.get(posPair);
+  if (pos === undefined) {
+    return { kind: 'skip', reason: 'pos' };
+  }
+  if (!CS_LOWERCASE_WORD.test(lemma) || !CS_LOWERCASE_WORD.test(form)) {
+    return { kind: 'skip', reason: 'name' };
+  }
+  return {
+    form,
+    key: keyOf({ forms: [], lemma, negated: [], pos }),
+    kind: 'form',
+    lemma,
+    negated: pairs.includes(MAJKA_NEGATED_PAIR),
+    pos,
+  };
+};
+
+/** Turns Majka entries into lexeme rows, dropping tag, part-of-speech and name rejects and negated conflicts. */
+export const convertMajka = Effect.fn('CsLexiconSources.convertMajka')(function* convertMajka(bytes: Uint8Array) {
+  const entries = yield* readMajkaEntries(bytes);
+  const skipped: MajkaSkipCounts = { name: 0, 'negated-conflict': 0, 'no-forms': 0, pos: 0, tag: 0 };
+  const groups = new Map<string, { forms: Set<string>; lemma: string; negated: Set<string>; pos: CsPartOfSpeech }>();
+  for (const entry of entries) {
+    const outcome = classifyMajkaEntry(entry);
+    if (outcome.kind === 'skip') {
+      skipped[outcome.reason] += 1;
+    } else {
+      let group = groups.get(outcome.key);
+      if (group === undefined) {
+        group = { forms: new Set(), lemma: outcome.lemma, negated: new Set(), pos: outcome.pos };
+        groups.set(outcome.key, group);
+      }
+      if (outcome.negated) {
+        group.negated.add(outcome.form);
+      } else {
+        group.forms.add(outcome.form);
+      }
+    }
+  }
+  const rows: CsSourceRow[] = [];
+  const withForms: { forms: Set<string>; lemma: string; negated: Set<string>; pos: CsPartOfSpeech }[] = [];
+  for (const group of groups.values()) {
+    if (group.forms.size === 0) {
+      skipped['no-forms'] += 1;
+    } else {
+      withForms.push(group);
+    }
+  }
+  for (const { forms, lemma, negated, pos } of withForms) {
+    const folded = new Set([...forms].map(normalizeLexicalText));
+    const keptNegated: string[] = [];
+    for (const form of negated) {
+      if (folded.has(normalizeLexicalText(form))) {
+        skipped['negated-conflict'] += 1;
+      } else {
+        keptNegated.push(form);
+      }
+    }
+    rows.push({
+      forms: [...forms].toSorted(Order.String),
+      lemma,
+      negated: keptNegated.toSorted(Order.String),
+      pos,
+    });
+  }
+  return { entries: entries.length, rows: rows.toSorted(rowOrder), skipped };
 });

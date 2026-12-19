@@ -2,7 +2,12 @@ import { Effect, Order } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CS_SEED_SOURCE } from '../../scripts/build-cs-morphology.mts';
-import { mergeCsSources, readMajkaEntries, renderCsSourceTsv } from '../../scripts/convert-cs-lexicon-sources.mts';
+import {
+  convertMajka,
+  mergeCsSources,
+  readMajkaEntries,
+  renderCsSourceTsv,
+} from '../../scripts/convert-cs-lexicon-sources.mts';
 import { buildCsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import { encodeMajkaAutomaton, MAJKA_FIXTURE_ENTRIES } from '../support/cs-lexicon-fixture.ts';
 
@@ -135,6 +140,47 @@ describe('Czech lexicon source converter', () => {
         0x04,
       ]);
       expect((yield* Effect.flip(readMajkaEntries(nextWithoutLast))).reason).toBe('majka-layout');
+    }),
+  );
+
+  it.effect('turns Majka fixture tags into sorted noun, adjective and verb rows with skip counts', () =>
+    Effect.gen(function* convertFixture() {
+      const converted = yield* convertMajka(encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1));
+      expect(converted).toEqual({
+        entries: 13,
+        rows: [
+          { forms: ['lampa', 'lampami', 'lampy'], lemma: 'lampa', negated: [], pos: 'noun' },
+          { forms: ['stolní', 'stolních'], lemma: 'stolní', negated: ['nestolní'], pos: 'adjective' },
+          { forms: ['svítit', 'svítí'], lemma: 'svítit', negated: ['nesvítí'], pos: 'verb' },
+          { forms: ['židlemi'], lemma: 'židle', negated: [], pos: 'noun' },
+        ],
+        skipped: { name: 1, 'negated-conflict': 0, 'no-forms': 0, pos: 1, tag: 1 },
+      });
+    }),
+  );
+
+  it.effect('keeps the negated form of a type 129 entry next to its plain form', () =>
+    Effect.gen(function* convertTypeOneTwoNine() {
+      const converted = yield* convertMajka(
+        encodeMajkaAutomaton(['nestolní+CA+k2eNgFnSc1d1', 'stolní+AA+k2eAgFnSc1d1'], 129),
+      );
+      expect(converted.rows).toEqual([{ forms: ['stolní'], lemma: 'stolní', negated: ['nestolní'], pos: 'adjective' }]);
+    }),
+  );
+
+  it.effect('drops a negated form that folds to a plain form of the same group', () =>
+    Effect.gen(function* dropNegatedConflict() {
+      const converted = yield* convertMajka(encodeMajkaAutomaton(['dobrý+A+k2eAgMnSc1d1', 'dobrý+A+k2eNgMnSc1d1'], 1));
+      expect(converted.rows).toEqual([{ forms: ['dobrý'], lemma: 'dobrý', negated: [], pos: 'adjective' }]);
+      expect(converted.skipped['negated-conflict']).toBe(1);
+    }),
+  );
+
+  it.effect('drops a group that has no plain form', () =>
+    Effect.gen(function* dropFormlessGroup() {
+      const converted = yield* convertMajka(encodeMajkaAutomaton(['nedobrý+Hdobrý+k2eNgMnSc1d1'], 1));
+      expect(converted.rows).toEqual([]);
+      expect(converted.skipped['no-forms']).toBe(1);
     }),
   );
 });
