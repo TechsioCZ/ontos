@@ -130,14 +130,14 @@ export const planGroupPages = Effect.fn('CommerceSearch.planGroupPages')(functio
 });
 
 /** A presented Category hit: the owner's whole label, its revision and the Category it labels. */
-export interface PresentedCategory {
+interface PresentedCategory {
   readonly categoryId: string;
   readonly labelRevision: number;
   readonly title: string;
 }
 
 /** A presented Content hit: the page use and the publication identity the owner check presents back. */
-export interface PresentedContent {
+interface PresentedContent {
   readonly contentId: string;
   readonly revisionId: string;
   readonly title: string;
