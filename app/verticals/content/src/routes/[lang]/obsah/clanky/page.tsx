@@ -39,7 +39,10 @@ const ArticleRow = ({
 }) => {
   const { language, t } = useModernI18n();
   const published = article.status === 'published';
-  const canPublish = published || article.variants.some((variant) => variant.headRevisionId !== null);
+  const canPublish =
+    published ||
+    ((article.kind === 'ARTICLE' || Option.isSome(article.slug)) &&
+      article.variants.some((variant) => variant.headRevisionId !== null));
   return (
     <Table.Row>
       <Table.Cell>

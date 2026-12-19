@@ -48,6 +48,12 @@ const selection = (useKey: string, scope: ArticleSelectionState['target']): Arti
 });
 
 describe('article draft validation', () => {
+  it('keeps the first paragraph in place in a page body even after editing a preceding heading', () => {
+    const original = { blocks: valid.body, title: 'O nás' };
+    const draft = draftFromDocument(original, 'PAGE');
+    expect(draft.body).toEqual(original.blocks);
+    expect(documentFromDraft({ ...draft, body: draft.body.slice(1) }).blocks).toEqual(original.blocks.slice(1));
+  });
   it('accepts a complete article', () => {
     expect(articleDraftIssues(valid)).toEqual([]);
   });

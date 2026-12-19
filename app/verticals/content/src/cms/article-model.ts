@@ -63,12 +63,16 @@ export const emptyArticleDraft = (): ArticleDraft => ({
 });
 
 /** The editor's view of a stored document: the first paragraph is the perex, every other block is the body. */
-export const draftFromDocument = (document: ContentDocument): ArticleDraft => {
-  const perexIndex = document.blocks.findIndex((block) => block.type === 'paragraph');
-  const perex = document.blocks.find((block) => block.type === 'paragraph') ?? {
-    ...emptyArticleDraft().perex,
-    blockId: `b-${SecureRandom.uuidV4Unsafe()}`,
-  };
+export const draftFromDocument = (document: ContentDocument, kind: EditorialKind = ARTICLE_KIND): ArticleDraft => {
+  const perexIndex = kind === ARTICLE_KIND ? document.blocks.findIndex((block) => block.type === 'paragraph') : -1;
+  const first = document.blocks[perexIndex];
+  const perex =
+    first?.type === 'paragraph'
+      ? first
+      : {
+          ...emptyArticleDraft().perex,
+          blockId: `b-${SecureRandom.uuidV4Unsafe()}`,
+        };
   const body = document.blocks.filter((_, index) => index !== perexIndex);
   const entries = document.seo?.entries ?? [];
   const entryText = (field: SeoEntry['field']) => entries.find((entry) => entry.field === field)?.text ?? '';

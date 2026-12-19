@@ -680,7 +680,7 @@ it.live('publishes the saved page under its own root address without requiring a
     yield* networkIdle;
     yield* typeInto('#article-title', 'O nás');
     yield* typeInto('#article-slug', 'o-nas');
-    yield* pasteText(1, 'Historie firmy');
+    yield* pasteText(0, 'Historie firmy');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => text().includes('Stránka byla uložena.'));

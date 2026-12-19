@@ -70,16 +70,20 @@ const HeadFields = ({
         value={draft.slug}
         {...(slugIssues === '' ? {} : { validateStatus: 'error' as const })}
       />
-      <ArticleBodyEditor
-        blocks={[draft.perex]}
-        compact
-        key={language}
-        label={t(editorKey('fields.perex'))}
-        onChange={([first]) =>
-          onDraftChange({ ...draft, perex: first?.type === 'paragraph' ? first : { ...draft.perex, spans: [] } })
-        }
-      />
-      {issuesFor('perex') && <p role="alert">{issuesFor('perex')}</p>}
+      {!pages && (
+        <>
+          <ArticleBodyEditor
+            blocks={[draft.perex]}
+            compact
+            key={language}
+            label={t(editorKey('fields.perex'))}
+            onChange={([first]) =>
+              onDraftChange({ ...draft, perex: first?.type === 'paragraph' ? first : { ...draft.perex, spans: [] } })
+            }
+          />
+          {issuesFor('perex') && <p role="alert">{issuesFor('perex')}</p>}
+        </>
+      )}
     </section>
   );
 };

@@ -35,6 +35,9 @@ const PageSlot = ({
   slug: string;
 }) => {
   switch (slug) {
+    case "faq": {
+      return <ContactForm compact />;
+    }
     case "kontakty": {
       return <ContactSlot searchParams={searchParams} />;
     }

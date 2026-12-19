@@ -68,7 +68,10 @@ const draftsOf = (data: EditorData): Readonly<Record<string, ArticleDraft>> =>
   Object.fromEntries(
     data.workspace.variants.map((variant) => {
       const document = Option.fromNullishOr(data.documents.get(variant.variantId));
-      const base = Option.match(document, { onNone: emptyArticleDraft, onSome: draftFromDocument });
+      const base = Option.match(document, {
+        onNone: emptyArticleDraft,
+        onSome: (value) => draftFromDocument(value, data.workspace.kind),
+      });
       return [variant.language, { ...base, slug: Option.getOrElse(slugOfVariant(data.workspace, variant), () => '') }];
     }),
   );
