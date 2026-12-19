@@ -176,7 +176,7 @@ export const contentRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
             scope: 'tenant',
           },
           groupKey: 'shell.navigation.commerce',
-          icon: 'icon-[mdi--post-outline]',
+          icon: 'icon-[mdi--file-document-outline]',
           label: { cs: 'Články', en: 'Articles' },
           order: 510,
           pageKey: articlesPageKey,

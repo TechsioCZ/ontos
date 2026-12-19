@@ -114,7 +114,7 @@ const EditorHeader = ({
       actions={
         <div className="flex flex-wrap items-center gap-100">
           <Button
-            appearance="outline"
+            appearance="ghost"
             disabled={busy !== null}
             onClick={onBack}
             severity="secondary"
@@ -123,6 +123,20 @@ const EditorHeader = ({
           >
             {t(editorKey('backToList'))}
           </Button>
+          {canWithdraw ? (
+            <Button
+              appearance="outline"
+              disabled={busy !== null}
+              isLoading={busy === 'withdraw'}
+              loadingText={t(editorKey('actions.withdrawing'))}
+              onClick={onWithdraw}
+              severity="danger"
+              size="sm"
+              type="button"
+            >
+              {t(editorKey('actions.unpublish'))}
+            </Button>
+          ) : null}
           <Button
             appearance="outline"
             disabled={busy !== null}
@@ -136,6 +150,7 @@ const EditorHeader = ({
             {t(editorKey('actions.save'))}
           </Button>
           <Button
+            appearance="solid"
             disabled={busy !== null}
             isLoading={busy === 'publish'}
             loadingText={t(editorKey('actions.publishing'))}
@@ -146,19 +161,6 @@ const EditorHeader = ({
           >
             {t(editorKey('actions.publish'))}
           </Button>
-          {canWithdraw ? (
-            <Button
-              disabled={busy !== null}
-              isLoading={busy === 'withdraw'}
-              loadingText={t(editorKey('actions.withdrawing'))}
-              onClick={onWithdraw}
-              severity="danger"
-              size="sm"
-              type="button"
-            >
-              {t(editorKey('actions.unpublish'))}
-            </Button>
-          ) : null}
         </div>
       }
       description={t(editorKey('description'))}
@@ -170,7 +172,7 @@ const EditorHeader = ({
 const MetadataRow = ({ children, label }: { readonly children: ReactNode; readonly label: string }) => (
   <div className="flex flex-col gap-50">
     <dt className="text-fg-secondary text-xs">{label}</dt>
-    <dd className="break-words">{children}</dd>
+    <dd className="break-words font-medium">{children}</dd>
   </div>
 );
 
@@ -339,22 +341,26 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
           {t(state.notice.messageKey)}
         </StatusText>
       )}
-      <ArticleForm
-        draft={draft}
-        issuesShown={state.submitted}
-        language={language}
-        languages={articleLanguagesFor(workspace.variants.map((candidate) => candidate.language))}
-        onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
-        onLanguageChange={changeLanguage}
-      />
-      <ArticleMetadata
-        language={language}
-        lastChange={state.lastChange}
-        lastPublishedAt={state.lastPublishedAt}
-        slug={draft.slug.trim()}
-        status={status}
-        uiLanguage={uiLanguage}
-      />
+      <div className="grid grid-cols-1 items-start gap-300 lg:grid-cols-3">
+        <ArticleForm
+          draft={draft}
+          issuesShown={state.submitted}
+          language={language}
+          languages={articleLanguagesFor(workspace.variants.map((candidate) => candidate.language))}
+          onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
+          onLanguageChange={changeLanguage}
+        />
+        <aside className="min-w-0">
+          <ArticleMetadata
+            language={language}
+            lastChange={state.lastChange}
+            lastPublishedAt={state.lastPublishedAt}
+            slug={draft.slug.trim()}
+            status={status}
+            uiLanguage={uiLanguage}
+          />
+        </aside>
+      </div>
     </div>
   );
 };
@@ -415,7 +421,7 @@ const ArticleLoader = ({ contentId, onRetry }: { readonly contentId: string; rea
           <PageHeader
             actions={
               <Button
-                appearance="outline"
+                appearance="ghost"
                 onClick={() => {
                   void navigate({ to: `/${language}/obsah/clanky` });
                 }}

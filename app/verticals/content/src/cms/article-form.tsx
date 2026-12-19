@@ -1,4 +1,3 @@
-import { SectionCard } from '@app/admin-ui';
 import { FormInput, FormTextarea } from '@app/admin-ui/form-controls';
 import { SelectTemplate } from '@app/admin-ui/select-template';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
@@ -61,7 +60,7 @@ const AddBlockButtons = ({
     <div className="flex flex-wrap gap-100">
       {NEW_BLOCK_ORDER.map((kind) => (
         <Button
-          appearance="outline"
+          appearance="ghost"
           key={kind}
           onClick={() => onChange([...body, NEW_BLOCKS[kind].make(freshBlockId(body, kind))])}
           severity="secondary"
@@ -169,13 +168,17 @@ const BodyEditor = ({
   const { t } = useModernI18n();
   const setBody = (body: readonly ArticleBodyBlock[]) => onDraftChange({ ...draft, body });
   return (
-    <SectionCard actions={<AddBlockButtons body={draft.body} onChange={setBody} />} title={t(editorKey('body.title'))}>
+    <section className="flex flex-col gap-200">
+      <div className="flex flex-wrap items-center justify-between gap-100">
+        <h2 className="font-semibold text-md">{t(editorKey('body.title'))}</h2>
+        <AddBlockButtons body={draft.body} onChange={setBody} />
+      </div>
       {draft.body.length === 0 ? (
         <p className="text-fg-secondary text-sm">{t(editorKey('body.empty'))}</p>
       ) : (
         <div className="flex flex-col gap-200">
           {draft.body.map((block) => (
-            <div className="flex flex-col gap-150 rounded-md border border-border-primary/60 p-200" key={block.id}>
+            <div className="flex flex-col gap-100" key={block.id}>
               <BodyBlockField
                 block={block}
                 issues={issuesFor(block.id)}
@@ -196,7 +199,7 @@ const BodyEditor = ({
           ))}
         </div>
       )}
-    </SectionCard>
+    </section>
   );
 };
 
@@ -217,8 +220,17 @@ const HeadFields = ({
   const { t } = useModernI18n();
   const slugIssues = issuesFor('slug');
   return (
-    <SectionCard title={t(editorKey('fields.title'))}>
-      <div className="flex flex-col gap-200">
+    <section className="flex flex-col gap-200">
+      <div className="grid grid-cols-1 gap-200 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <FormInput
+          id="article-title"
+          label={t(editorKey('fields.title'))}
+          onChange={(event) => onDraftChange({ ...draft, title: event.target.value })}
+          placeholder={t(editorKey('placeholders.title'))}
+          required
+          value={draft.title}
+          {...invalidProps(issuesFor('title'))}
+        />
         <SelectTemplate
           items={languages.map((value) => ({ label: t(`content.languages.${value}`, { defaultValue: value }), value }))}
           label={t(editorKey('language'))}
@@ -229,38 +241,29 @@ const HeadFields = ({
           }}
           value={[language]}
         />
-        <FormInput
-          id="article-title"
-          label={t(editorKey('fields.title'))}
-          onChange={(event) => onDraftChange({ ...draft, title: event.target.value })}
-          placeholder={t(editorKey('placeholders.title'))}
-          required
-          value={draft.title}
-          {...invalidProps(issuesFor('title'))}
-        />
-        <FormInput
-          helpText={slugIssues === '' ? t(editorKey('help.slug'), { slug: draft.slug.trim() || '...' }) : slugIssues}
-          id="article-slug"
-          label={t(editorKey('fields.slug'))}
-          maxLength={ARTICLE_SLUG_MAX_LENGTH}
-          onChange={(event) => onDraftChange({ ...draft, slug: event.target.value })}
-          placeholder={t(editorKey('placeholders.slug'))}
-          required
-          value={draft.slug}
-          {...(slugIssues === '' ? {} : { validateStatus: 'error' as const })}
-        />
-        <FormTextarea
-          id="article-perex"
-          label={t(editorKey('fields.perex'))}
-          onChange={(event) => onDraftChange({ ...draft, perex: event.target.value })}
-          placeholder={t(editorKey('placeholders.perex'))}
-          required
-          rows={3}
-          value={draft.perex}
-          {...invalidProps(issuesFor('perex'))}
-        />
       </div>
-    </SectionCard>
+      <FormInput
+        helpText={slugIssues === '' ? t(editorKey('help.slug'), { slug: draft.slug.trim() || '...' }) : slugIssues}
+        id="article-slug"
+        label={t(editorKey('fields.slug'))}
+        maxLength={ARTICLE_SLUG_MAX_LENGTH}
+        onChange={(event) => onDraftChange({ ...draft, slug: event.target.value })}
+        placeholder={t(editorKey('placeholders.slug'))}
+        required
+        value={draft.slug}
+        {...(slugIssues === '' ? {} : { validateStatus: 'error' as const })}
+      />
+      <FormTextarea
+        id="article-perex"
+        label={t(editorKey('fields.perex'))}
+        onChange={(event) => onDraftChange({ ...draft, perex: event.target.value })}
+        placeholder={t(editorKey('placeholders.perex'))}
+        required
+        rows={3}
+        value={draft.perex}
+        {...invalidProps(issuesFor('perex'))}
+      />
+    </section>
   );
 };
 
@@ -274,7 +277,8 @@ const SeoFields = ({
 }) => {
   const { t } = useModernI18n();
   return (
-    <SectionCard title={t(editorKey('fields.seoTitle'))}>
+    <section className="flex flex-col gap-200">
+      <h2 className="font-semibold text-md">{t(editorKey('seoHeading'))}</h2>
       <div className="flex flex-col gap-200">
         <FormInput
           id="article-seo-title"
@@ -294,7 +298,7 @@ const SeoFields = ({
           {...invalidProps(issuesFor('seoDescription'))}
         />
       </div>
-    </SectionCard>
+    </section>
   );
 };
 
@@ -315,7 +319,7 @@ export const ArticleForm = ({ draft, issuesShown, onDraftChange: handleDraftChan
   const issuesFor = (field: string): string =>
     issues.flatMap((issue) => (issue.field === field ? [t(editorKey(`validation.${issue.code}`))] : [])).join(' ');
   return (
-    <div className="flex flex-col gap-250">
+    <div className="flex min-w-0 flex-col gap-400 lg:col-span-2">
       <HeadFields draft={draft} issuesFor={issuesFor} onDraftChange={handleDraftChange} {...rest} />
       <BodyEditor draft={draft} issuesFor={issuesFor} onDraftChange={handleDraftChange} />
       <SeoFields draft={draft} issuesFor={issuesFor} onDraftChange={handleDraftChange} />

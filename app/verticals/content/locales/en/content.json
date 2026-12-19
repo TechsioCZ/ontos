@@ -62,6 +62,7 @@
         "notFound": "Article was not found.",
         "retry": "Try again",
         "language": "Article language",
+        "seoHeading": "Search and sharing",
         "fields": {
           "title": "Title",
           "slug": "Article address (slug)",
@@ -108,7 +109,7 @@
           "slugPreviewEmpty": "The address appears after saving."
         },
         "actions": {
-          "save": "Save",
+          "save": "Save draft",
           "saving": "Saving…",
           "saved": "Article was saved.",
           "publish": "Publish",

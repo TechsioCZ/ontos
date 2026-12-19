@@ -9,7 +9,7 @@ const SEVERITY = { draft: 'neutral', published: 'success', withdrawn: 'warning' 
 export const ArticleStatusBadge = ({ status }: { readonly status: ArticleStatus }) => {
   const { t } = useModernI18n();
   return (
-    <Badge severity={SEVERITY[status]} size="sm">
+    <Badge severity={SEVERITY[status]} size="md">
       {t(listKey(`status.${status}`))}
     </Badge>
   );

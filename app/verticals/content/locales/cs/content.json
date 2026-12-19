@@ -62,6 +62,7 @@
         "notFound": "Článek nebyl nalezen.",
         "retry": "Zkusit znovu",
         "language": "Jazyk článku",
+        "seoHeading": "Vyhledávání a sdílení",
         "fields": {
           "title": "Název",
           "slug": "Adresa článku (slug)",
@@ -108,13 +109,13 @@
           "slugPreviewEmpty": "Adresa se zobrazí po uložení."
         },
         "actions": {
-          "save": "Uložit",
+          "save": "Uložit koncept",
           "saving": "Ukládám…",
           "saved": "Článek byl uložen.",
           "publish": "Publikovat",
           "publishing": "Publikuji…",
           "published": "Článek byl publikován.",
-          "unpublish": "Stáhnout",
+          "unpublish": "Stáhnout z webu",
           "withdrawing": "Stahuji…",
           "withdrawn": "Článek byl stažen z e-shopu."
         },
