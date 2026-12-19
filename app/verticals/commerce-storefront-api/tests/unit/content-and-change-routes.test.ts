@@ -62,7 +62,7 @@ import {
   clearPreferencePayload,
   setPreferencePayload,
 } from '../../api/ingress/retail-payment-term-preference-ingress.ts';
-import { decodeJson, json, makeWire } from './storefront-wire-edge.ts';
+import { decodeJson, json, makeWire, unroutedStorefront } from './storefront-wire-edge.ts';
 
 /*
  * The Content routes answer only what the storefront's public visibility shows, and the two change routes forward one
@@ -403,6 +403,10 @@ describe('Content routes', () => {
     Effect.gen(function* useKeyBoundary() {
       const useKey = 'a'.repeat(120);
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) => {
+        // The Content read completes verified URLs from the Registry's hosts; this storefront has no public address.
+        if (pathname.endsWith('/reads/storefront-application-hosts')) {
+          return unroutedStorefront();
+        }
         if (pathname === publishedRead) {
           return Response.json(publishedOf({ use: { useKey } }));
         }
