@@ -23,6 +23,7 @@ import {
   readinessOperations,
   symmyProductVariantSalesTerms,
 } from '../../src/persistence/symmy-product-plan.ts';
+import { priceContextOf } from '../../src/persistence/symmy-price-list-plan.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -708,7 +709,7 @@ describe('Symmy product plan from the public rows', () => {
           product({}, [variant()]),
         );
         const plan = Option.getOrThrow(yield* build(stated));
-        const terms = yield* symmyProductVariantSalesTerms({ digest, rows: stated, tenantId });
+        const terms = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows: stated, tenantId });
         const initial = created(plan)?.variantId;
         const further = variantCreateOf(effectOf(plan, 'product-0-variant-1', 'variant-create'))?.payload.variantRef;
         assert.isDefined(initial);
@@ -721,7 +722,9 @@ describe('Symmy product plan from the public rows', () => {
         const unstated = rowsOf(product({}, [variant(), variant(), variant()]), product({}, [variant()]));
         const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
         expect(encode(plan)).toEqual(encode(Option.getOrThrow(yield* build(unstated))));
-        expect(yield* symmyProductVariantSalesTerms({ digest, rows: unstated, tenantId })).toEqual([]);
+        expect(
+          yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows: unstated, tenantId }),
+        ).toEqual([]);
       }),
   );
 
@@ -746,7 +749,7 @@ describe('Symmy product plan from the public rows', () => {
           product({}, [variant({ unitCode: 'Xyz' })]),
         );
         const plan = Option.getOrThrow(yield* build(stated));
-        const terms = yield* symmyProductVariantSalesTerms({ digest, rows: stated, tenantId });
+        const terms = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows: stated, tenantId });
         const initial = created(plan)?.variantId;
         const further = variantCreateOf(effectOf(plan, 'product-0-variant-1', 'variant-create'))?.payload.variantRef;
         assert.isDefined(initial);
@@ -1071,26 +1074,109 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
-  it.effect('writes only the base price of a variant with quantity tiers and reports the tiers as a PriceHint', () =>
-    Effect.gen(function* tiers() {
+  it.effect(
+    'writes only the base price of a variant with quantity tiers and keeps the base table tiers for the shop',
+    () =>
+      Effect.gen(function* tiers() {
+        const rows = rowsOf(
+          product({}, [
+            variant({
+              prices: [
+                price({ amount: '3.90' }),
+                price({ amount: '3.60', minimumQuantity: '100' }),
+                price({ amount: '3.46', minimumQuantity: '1000' }),
+              ],
+            }),
+          ]),
+        );
+        const plan = Option.getOrThrow(yield* build(rows));
+        expect(itemKeys(plan)).toEqual(['product-0', 'product-0-variant-0-price-0']);
+        expect(priceRequestOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'))?.monetaryAmount).toEqual({
+          amount: '3.90',
+          currencyCode: 'CZK',
+        });
+        expect(itemOf(plan, 'product-0').unsupportedBranches).toBeUndefined();
+        const kept = yield* symmyProductVariantSalesTerms({
+          digest,
+          prices: priceContextOf(template, legalEntityId),
+          rows,
+          tenantId,
+        });
+        expect(kept[0]?.salesTerms).toEqual({
+          priceTiers: [
+            { minimumQuantity: '100', priceNetMinor: 360 },
+            { minimumQuantity: '1000', priceNetMinor: 346 },
+          ],
+        });
+      }),
+  );
+
+  it.effect('reports a tier outside the shop base price table as a PriceHint and keeps only the base table tiers', () =>
+    Effect.gen(function* outsideTable() {
       const rows = rowsOf(
         product({}, [
           variant({
             prices: [
               price({ amount: '3.90' }),
               price({ amount: '3.60', minimumQuantity: '100' }),
-              price({ amount: '3.46', minimumQuantity: '1000' }),
+              price({ amount: '3.50', minimumQuantity: '100', priceGroupCode: 'wholesale' }),
+              price({
+                amount: '3.40',
+                commercialScope: { channelId: 'B2C', marketId: 'cz-market' },
+                minimumQuantity: '100',
+              }),
             ],
           }),
         ]),
       );
-      const plan = Option.getOrThrow(yield* build(rows));
-      expect(itemKeys(plan)).toEqual(['product-0', 'product-0-variant-0-price-0']);
-      expect(priceRequestOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'))?.monetaryAmount).toEqual({
-        amount: '3.90',
-        currencyCode: 'CZK',
-      });
+      const plan = Option.getOrThrow(yield* build(rows, { groups: [{ code: 'wholesale', priceGroupRef: groupRef }] }));
       expect(itemOf(plan, 'product-0').unsupportedBranches).toEqual([{ branchKey: 'PriceHint', kind: 'PriceHint' }]);
+      const kept = yield* symmyProductVariantSalesTerms({
+        digest,
+        prices: priceContextOf(template, legalEntityId),
+        rows,
+        tenantId,
+      });
+      expect(kept[0]?.salesTerms).toEqual({
+        priceTiers: [{ minimumQuantity: '100', priceNetMinor: 360 }],
+      });
+    }),
+  );
+
+  it.effect('keeps an imprecise tier without an amount and clears kept tiers when the ERP states none', () =>
+    Effect.gen(function* impreciseAndCleared() {
+      const rows = rowsOf(
+        product({}, [
+          variant({
+            prices: [price({ amount: '3.90' }), price({ amount: '3.605', minimumQuantity: '100' })],
+          }),
+        ]),
+      );
+      const kept = yield* symmyProductVariantSalesTerms({
+        digest,
+        prices: priceContextOf(template, legalEntityId),
+        rows,
+        tenantId,
+      });
+      expect(kept[0]?.salesTerms).toEqual({
+        priceTiers: [{ minimumQuantity: '100' }],
+      });
+      const baseOnly = rowsOf(product({}, [variant({ prices: [price({ amount: '3.90' })] })]));
+      const cleared = yield* symmyProductVariantSalesTerms({
+        digest,
+        prices: priceContextOf(template, legalEntityId),
+        rows: baseOnly,
+        tenantId,
+      });
+      expect(cleared[0]?.salesTerms).toEqual({ priceTiers: [] });
+      expect(
+        yield* symmyProductVariantSalesTerms({
+          digest,
+          prices: priceContextOf(template, legalEntityId),
+          rows: rowsOf(product()),
+          tenantId,
+        }),
+      ).toEqual([]);
     }),
   );
 

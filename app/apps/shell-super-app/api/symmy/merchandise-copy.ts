@@ -14,7 +14,7 @@ import {
 import { CatalogPagePricesApi, CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
-import type { SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
+import type { SymmyKeptPriceTier, SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
 import { SymmyJobStatusRequestSchema } from '@app/symmy-integration/api/symmy-job-status';
 import { executeSymmyJobStatusWithAuthorization } from '@app/symmy-integration/api/symmy-job-status/client';
 import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
@@ -90,6 +90,8 @@ export interface SymmyVariantFigures {
   /** The ERP's pieces per pack (decimal text), or null when it states none; absent when it stated nothing. */
   readonly packageQuantity?: string | null;
   readonly priceNetMinor?: number | null;
+  /** The ERP's quantity breaks of the shop's base price table; absent when it stated none. */
+  readonly priceTiers?: readonly SymmyKeptPriceTier[];
   readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
   readonly stockOnHand?: string;
@@ -232,19 +234,39 @@ const variantFieldsOf = (
 /** A sales term the ERP stated: a decimal text of at most six places, which a number holds exactly enough. */
 const termNumber = (text: string | null) => (text === null ? null : Number(text));
 
+/**
+ * Whether the ERP stated a tier whose amount is not exact hundredths: it is never rounded, the product goes off sale
+ * through the base price's PRICE_PRECISION rule and the tiers are cleared.
+ */
+const hasImpreciseTier = (priceTiers: readonly SymmyKeptPriceTier[] | undefined): boolean =>
+  priceTiers?.some((tier) => tier.priceNetMinor === undefined) === true;
+
+/** The ERP's exact quantity tiers as the command carries them; an empty list states the ERP has none. */
+const priceTiersOf = (priceTiers: readonly SymmyKeptPriceTier[]) =>
+  priceTiers.flatMap((tier) =>
+    tier.priceNetMinor === undefined
+      ? []
+      : [{ minimumQuantity: Number(tier.minimumQuantity), priceNetMinor: tier.priceNetMinor }],
+  );
+
 /** The sales terms an UpsertSourceProduct Variant carries. */
 type SalesTermsFields = {
-  -readonly [Term in 'orderMultiple' | 'packageQuantity' | 'unit']?: UpsertCommand['variants'][number][Term];
+  -readonly [
+    Term in 'orderMultiple' | 'packageQuantity' | 'priceTiers' | 'unit'
+  ]?: UpsertCommand['variants'][number][Term];
 };
 
 /** The ERP's sales terms of one Variant as the command carries them; a term never stated is left out (kept). */
-const salesTermsFieldsOf = ({ orderMultiple, packageQuantity, unit }: SymmyVariantFigures) => {
+const salesTermsFieldsOf = ({ orderMultiple, packageQuantity, priceTiers, unit }: SymmyVariantFigures) => {
   const fields: SalesTermsFields = {};
   if (orderMultiple !== undefined) {
     fields.orderMultiple = termNumber(orderMultiple);
   }
   if (packageQuantity !== undefined) {
     fields.packageQuantity = termNumber(packageQuantity);
+  }
+  if (priceTiers !== undefined) {
+    fields.priceTiers = hasImpreciseTier(priceTiers) ? [] : priceTiersOf(priceTiers);
   }
   if (unit !== undefined) {
     fields.unit = unit;
@@ -278,7 +300,8 @@ export const symmyUpsertSourceProductCommand = (
     const variantFigures = figures.get(catalogVariantId) ?? {};
     const { priceNetMinor, stockObservations, stockOnHand } = variantFigures;
     const fields = { ...variantFieldsOf(item, variant, name, sku), ...salesTermsFieldsOf(variantFigures) };
-    const priced = priceNetMinor === undefined ? fields : { ...fields, priceNetMinor };
+    const exactPriceNetMinor = hasImpreciseTier(variantFigures.priceTiers) ? null : priceNetMinor;
+    const priced = exactPriceNetMinor === undefined ? fields : { ...fields, priceNetMinor: exactPriceNetMinor };
     if (stockOnHand === undefined) {
       variants.push(priced);
     } else {

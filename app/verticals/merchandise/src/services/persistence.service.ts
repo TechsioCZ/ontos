@@ -635,8 +635,8 @@ const repriced = Effect.fn('Merchandise.repriced')(function* repricedProduct(
     return product;
   }
   const priceTiers =
-    product.priceTiers === undefined
-      ? undefined
+    product.priceTiers === undefined || product.sourcePriceTiers === true
+      ? product.priceTiers
       : yield* repriceTiers(product.priceTiers, {
           newNet: priceMinor,
           oldGross: baseGrossOf(product, product.currentPriceMinor, enteredRateOf(input.tax, product)),
@@ -822,6 +822,8 @@ const carriedVariantTiers = (
 interface SourceSalesTerms {
   readonly orderMultiple?: number | null | undefined;
   readonly packageQuantity?: number | null | undefined;
+  /** The ERP's quantity breaks of the shop's base price table: undefined keeps the stored ones, [] states none. */
+  readonly priceTiers?: readonly { readonly minimumQuantity: number; readonly priceNetMinor: number }[] | undefined;
 }
 
 /** The order rule and pack of one product or variant. */
@@ -909,6 +911,71 @@ const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms
   return { ...rest, ...ruledOrderTerms(variant, terms) };
 };
 
+/** The ERP's tier net prices with the gross each shows at `rate` (0 while the product has no sellable rate). */
+const sourcePriceTiersAtRate = (
+  tiers: NonNullable<SourceSalesTerms['priceTiers']>,
+  rate: number | undefined,
+): NonNullable<Product['priceTiers']> =>
+  tiers
+    .toSorted((left, right) => left.minimumQuantity - right.minimumQuantity)
+    .map((tier) => ({
+      minimumQuantity: tier.minimumQuantity,
+      priceExcludingVatMinor: tier.priceNetMinor,
+      priceMinor: rate === undefined ? 0 : grossUnitPriceMinor(tier.priceNetMinor, rate),
+    }));
+
+/** The tier fields of a row whose tiers the ERP states: ERP-owned, and none at all when the ERP states no break. */
+const sourceTierFields = (tiers: NonNullable<SourceSalesTerms['priceTiers']>, rate: number | undefined) => {
+  const shown = sourcePriceTiersAtRate(tiers, rate);
+  return shown.length === 0
+    ? { sourcePriceTiers: true as const }
+    : { priceTiers: shown, sourcePriceTiers: true as const };
+};
+
+/** Tiers the ERP states replace (or clear) the stored ones and become the ERP's; left out, the stored ones stay. */
+const productWithSourceTiers = (product: Product, terms: SourceSalesTerms, rate: number | undefined): Product => {
+  if (terms.priceTiers === undefined) {
+    return product;
+  }
+  const { priceTiers: _stored, ...rest } = product;
+  return { ...rest, ...sourceTierFields(terms.priceTiers, rate) };
+};
+
+const variantWithSourceTiers = (
+  variant: ProductVariant,
+  terms: SourceSalesTerms,
+  rate: number | undefined,
+): ProductVariant => {
+  if (terms.priceTiers === undefined) {
+    return variant;
+  }
+  const { priceTiers: _stored, ...rest } = variant;
+  return { ...rest, ...sourceTierFields(terms.priceTiers, rate) };
+};
+
+/** The tiers the ERP owns stay as stored through a staff edit; a client marker or tier list never takes their place. */
+const withStoredProductTiers = (next: Product, stored: Product): Product => {
+  const { sourcePriceTiers: _clientOwned, ...rest } = next;
+  if (stored.sourcePriceTiers !== true) {
+    return rest;
+  }
+  const { priceTiers: _clientTiers, ...untiered } = rest;
+  return stored.priceTiers === undefined
+    ? { ...untiered, sourcePriceTiers: true }
+    : { ...untiered, priceTiers: stored.priceTiers, sourcePriceTiers: true };
+};
+
+const withStoredVariantTiers = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
+  const { sourcePriceTiers: _clientOwned, ...rest } = variant;
+  if (previous?.sourcePriceTiers !== true) {
+    return rest;
+  }
+  const { priceTiers: _clientTiers, ...untiered } = rest;
+  return previous.priceTiers === undefined
+    ? { ...untiered, sourcePriceTiers: true }
+    : { ...untiered, priceTiers: previous.priceTiers, sourcePriceTiers: true };
+};
+
 /**
  * The ERP owns a unit once it sends one (the shop unit its card's unit code maps to). The storefront reads the storefront
  * unit (`sourceUnit`) before `unit`, so a storefront unit staff set would hide the ERP's: the ERP's unit clears it.
@@ -957,7 +1024,10 @@ const withStoredVariantSource = (variant: ProductVariant, previous: ProductVaria
     previous?.catalogVariantId === undefined
       ? withoutSource
       : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
-  return variantWithSourceTerms(withStoredVariantUnit(sourced, previous), storedSourceTerms(previous));
+  return variantWithSourceTerms(
+    withStoredVariantTiers(withStoredVariantUnit(sourced, previous), previous),
+    storedSourceTerms(previous),
+  );
 };
 
 const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
@@ -1184,6 +1254,8 @@ const sourceOwnedKey = (product: Product) =>
     product.catalogVariantId,
     // Both signs of zero represent the same monetary value, as in the former JSON comparison.
     product.currentPriceMinor === 0 ? 0 : product.currentPriceMinor,
+    product.priceTiers,
+    product.sourcePriceTiers,
     product.stockTracked,
     product.symmyStock,
     product.images,
@@ -1196,6 +1268,8 @@ const sourceOwnedKey = (product: Product) =>
       variant.unit,
       variant.sourceUnit,
       variant.sourceUnitOwned,
+      variant.priceTiers,
+      variant.sourcePriceTiers,
       variant.priceMinor === 0 ? 0 : variant.priceMinor,
       variant.catalogVariantId,
       variant.minimumQuantity,
@@ -1307,7 +1381,11 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
   const plainPrice = plain?.priceNetMinor ?? undefined;
   const repricedTarget = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
   // The ERP's sales terms go with its price: onto the plain product, or onto each linked variant below.
-  const base = plain === undefined ? repricedTarget : productWithSourceTerms(repricedTarget, plain);
+  const rate = enteredRateOf(input.tax, repricedTarget);
+  const base =
+    plain === undefined
+      ? repricedTarget
+      : productWithSourceTerms(productWithSourceTiers(repricedTarget, plain, rate), plain);
   const variants =
     target.variants === undefined
       ? undefined
@@ -1326,7 +1404,11 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
                 ? [native]
                 : yield* normalizeVariants(target, [{ ...untiered, priceMinor: price }], input);
             return variantWithSourceTerms(
-              { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId },
+              variantWithSourceTiers(
+                { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId },
+                pair.source,
+                rate,
+              ),
               pair.source,
             );
           }),
@@ -1411,9 +1493,11 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
     { concurrency: 1 },
   );
   const normalized = yield* reconciledVariants(state, repricedSingle, incoming, input);
+  const rate = enteredRateOf(input.tax, repricedSingle);
   return normalized.map((variant, index) => {
     const source = value.variants[index];
-    const ruled = source === undefined ? variant : variantWithSourceTerms(variant, source);
+    const ruled =
+      source === undefined ? variant : variantWithSourceTerms(variantWithSourceTiers(variant, source, rate), source);
     const owned = source?.unit === undefined ? ruled : withErpVariantUnit(ruled, source.unit);
     return source === undefined ? owned : { ...owned, catalogVariantId: source.catalogVariantId };
   });
@@ -1530,7 +1614,14 @@ const sourceProductPresentation = (
   const sourced =
     single === undefined
       ? illustrated
-      : productWithSourceTerms({ ...illustrated, catalogVariantId: single.catalogVariantId }, single);
+      : productWithSourceTerms(
+          productWithSourceTiers(
+            { ...illustrated, catalogVariantId: single.catalogVariantId },
+            single,
+            enteredRateOf(input.tax, repricedSingle),
+          ),
+          single,
+        );
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
@@ -1936,10 +2027,13 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
   // The order rule, pack and unit the ERP owns stay: a staff edit keeps them.
-  const patched = withStoredProductUnit(
-    productWithSourceTerms(
-      { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
-      storedSourceTerms(product),
+  const patched = withStoredProductTiers(
+    withStoredProductUnit(
+      productWithSourceTerms(
+        { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
+        storedSourceTerms(product),
+      ),
+      product,
     ),
     product,
   );
@@ -1988,8 +2082,8 @@ const changePrice = Effect.fn('Merchandise.changePrice')(function* changePrice(
     return { entityIds: [entity], state };
   }
   const priceTiers =
-    variant.priceTiers === undefined
-      ? undefined
+    variant.priceTiers === undefined || variant.sourcePriceTiers === true
+      ? variant.priceTiers
       : yield* repriceTiers(variant.priceTiers, {
           newNet: value.priceMinor,
           oldGross:
@@ -2195,13 +2289,18 @@ const addOrderLine = Effect.fn('Merchandise.addOrderLine')(function* addOrderLin
   if (available < normalizeQuantity(request.quantity)) {
     return yield* conflict(`Insufficient stock for ${variant?.sku ?? product.sku}`);
   }
+  const priced = variant ?? product;
   const line: OrderLine = {
     productId: product.id,
     productName: product.name,
     quantity: normalizeQuantity(request.quantity),
     sku: variant?.sku ?? product.sku,
     unit: variant?.unit ?? product.unit,
-    unitPriceMinor: variant?.priceMinor ?? product.currentPriceMinor,
+    unitPriceMinor: netForQuantity(
+      priced.priceTiers,
+      variant?.priceMinor ?? product.currentPriceMinor,
+      request.quantity,
+    ),
     ...variantFields(variant?.id, variant?.name),
     ...(yield* lineTaxOf(context.input, product)),
   };

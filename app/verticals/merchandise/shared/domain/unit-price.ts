@@ -1,6 +1,7 @@
 // The prices one sellable unit (a product without variants, or a variant) sells at for a quantity. Every checkout and
 // staff line is charged its net (`netForQuantity`, net first); the gross is what its record shows next to it.
 import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { quantityTierForQuantity, unitNetForQuantity } from '@app/shared-contracts/order-line-amounts';
 import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import type { OrderQuantityUnit } from '@app/merchandise-storefront-contracts/order-quantity';
 import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -13,18 +14,15 @@ export interface BasePriced extends OrderQuantityUnit {
   readonly priceTiers?: PriceTiers;
 }
 
-/** The gross of the highest quantity break `quantity` reaches; undefined below the first break. */
-export const priceTierForQuantity = (tiers: PriceTiers, quantity: number) =>
-  tiers
-    ?.filter((tier) => tier.minimumQuantity <= quantity)
-    .toSorted((a, b) => b.minimumQuantity - a.minimumQuantity)[0];
+/** The highest quantity break `quantity` reaches; undefined below the first break. */
+export const priceTierForQuantity = (tiers: PriceTiers, quantity: number) => quantityTierForQuantity(tiers, quantity);
 
 /**
  * The net unit price `quantity` of the unit is charged at (net first, `order-line-amounts.ts`): the net of the highest
  * quantity break it reaches, else the unit's own net price.
  */
 export const netForQuantity = (tiers: PriceTiers, baseNetMinor: number, quantity: number): number =>
-  priceTierForQuantity(tiers, quantity)?.priceExcludingVatMinor ?? baseNetMinor;
+  unitNetForQuantity(tiers, baseNetMinor, quantity);
 
 export const tierPriceForQuantity = (tiers: PriceTiers, quantity: number): number | undefined =>
   priceTierForQuantity(tiers, quantity)?.priceMinor;

@@ -615,7 +615,15 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * Left out, the stored pack stays.
        */
       packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
+      /**
+       * The ERP's quantity breaks of the shop's base price table: each a minimum quantity and a net unit price in exact
+       * haléře. The ERP then owns the variant's (or plain product's) tiers (`sourcePriceTiers`). An empty list states
+       * the ERP has no breaks (what it set goes); a list replaces them; left out, the stored tiers stay.
+       */
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
+      priceTiers: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema })),
+      ),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),
       stockOnHand: Schema.optionalKey(

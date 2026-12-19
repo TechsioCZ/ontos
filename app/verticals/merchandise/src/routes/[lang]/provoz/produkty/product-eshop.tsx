@@ -156,6 +156,7 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   sourceUnit: '',
   tiers: [],
   tiersEdited: false,
+  tiersFromErp: false,
   tiersMinimumText: '',
   unit: '',
   unitFromErp: false,
@@ -217,6 +218,7 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
   sourceUnit: variant.sourceUnit ?? '',
   tiers: tierDraftsOf(variant.priceTiers),
   tiersEdited: false,
+  tiersFromErp: variant.sourcePriceTiers === true,
   tiersMinimumText: optionalText(variant.minimumQuantity),
   unit: variant.unit ?? '',
   unitFromErp: variant.sourceUnitOwned === true,
@@ -653,6 +655,9 @@ const optionalQuantityInvalid = (text: string) => text.trim() !== '' && parseQua
 
 /** The draft with the tier rows it saves: rows that followed a changed minimum are sent like edited ones. */
 const withShownTiers = <Draft extends VariantDetailDraft>(draft: Draft): Draft => {
+  if (draft.tiersFromErp === true) {
+    return draft;
+  }
   const tiers = variantTiersShown(draft);
   return tiers === draft.tiers ? draft : { ...draft, tiers, tiersEdited: true };
 };
@@ -668,7 +673,9 @@ const variantDetailsInvalid = (draft: VariantDetailDraft) => {
     draft.parameters.some((parameter) => parameter.label.trim() === '' && parameter.value.trim() !== '') ||
     optionalQuantityInvalid(draft.minimumQuantityText) ||
     optionalQuantityInvalid(draft.packageQuantityText) ||
-    (saved.tiersEdited && tierRowsInvalid(saved.tiers, parseQuantityText(draft.minimumQuantityText) ?? 1)) ||
+    (saved.tiersFromErp !== true &&
+      saved.tiersEdited &&
+      tierRowsInvalid(saved.tiers, parseQuantityText(draft.minimumQuantityText) ?? 1)) ||
     weightInvalid(draft.weightGramsText) ||
     (draft.originalPriceText.trim() !== '' && parseCzkText(draft.originalPriceText) === null) ||
     invalidCuttingDraft(draft.cutting) ||
@@ -775,7 +782,7 @@ const withVariantDetails = (kept: ProductVariant | EditableVariant, draft: Varia
   if (original !== null && original > 0) {
     variant.originalPriceMinor = original;
   }
-  if (draft.tiersEdited) {
+  if (draft.tiersEdited && draft.tiersFromErp !== true) {
     variant.priceTiers = priceTiersOf(draft.tiers);
   }
   return variant;

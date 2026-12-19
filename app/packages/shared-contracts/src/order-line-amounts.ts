@@ -69,6 +69,34 @@ export interface OrderTotalsSummary {
   readonly vatSummary: readonly VatRateAmounts[];
 }
 
+/** A quantity-break net price: the minimum quantity from which it applies and its net unit price in minor units. */
+export interface UnitNetTier {
+  readonly minimumQuantity: number;
+  readonly priceExcludingVatMinor: number;
+}
+
+/**
+ * The tier with the highest minimum quantity at most `quantity`: the whole line's quantity selects one unit price,
+ * as ABRA's "N. prodejní cena" by quantity does. Undefined below the first tier.
+ */
+export const quantityTierForQuantity = <Tier extends { readonly minimumQuantity: number }>(
+  tiers: readonly Tier[] | undefined,
+  quantity: number,
+): Tier | undefined =>
+  tiers
+    ?.filter((tier) => tier.minimumQuantity <= quantity)
+    .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity)[0];
+
+/**
+ * The net unit price a line's whole quantity is charged at: the tier of the highest minimum quantity it reaches,
+ * otherwise the unit's base net price.
+ */
+export const unitNetForQuantity = (
+  tiers: readonly UnitNetTier[] | undefined,
+  baseNetMinor: number,
+  quantity: number,
+): number => quantityTierForQuantity(tiers, quantity)?.priceExcludingVatMinor ?? baseNetMinor;
+
 const QUANTITY_SCALE = 1_000_000n;
 
 /**

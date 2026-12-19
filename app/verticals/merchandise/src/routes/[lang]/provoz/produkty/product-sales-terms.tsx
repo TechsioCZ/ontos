@@ -36,6 +36,7 @@ import {
   tiersAtMinimumNote,
   erpOrderMultipleHelp,
   erpPackageHelp,
+  erpTiersHelp,
   erpUnitHelp,
   orderModeLockedOf,
   orderModeOf,
@@ -201,7 +202,7 @@ const salesTermsInvalid = (draft: SalesTermsDraft, product: ProductRecord): bool
   return (
     minimum === null ||
     (draft.packageText.trim() !== '' && parseQuantityText(draft.packageText) === null) ||
-    tierRowsInvalid(shownTiersOf(draft), minimum)
+    (product.sourcePriceTiers !== true && tierRowsInvalid(shownTiersOf(draft), minimum))
   );
 };
 
@@ -285,6 +286,14 @@ const SourceUnitField = ({ disabled, product }: { readonly disabled: boolean; re
   );
 };
 
+/** Tiers the ERP owns are shown, never edited. */
+const tiersLockedOf = (product: ProductRecord, disabled: boolean): boolean =>
+  disabled || product.sourcePriceTiers === true;
+
+/** The note under the tier rows: why the ERP's tiers cannot be edited, else what the rows follow. */
+const tiersHelpOf = (product: ProductRecord, tiersNote: string | null): string | null =>
+  product.sourcePriceTiers === true ? erpTiersHelp : tiersNote;
+
 const SalesTermsFields = ({
   active = true,
   canWrite,
@@ -332,7 +341,7 @@ const SalesTermsFields = ({
   )?.ratePercent;
   const invalid = salesTermsInvalid(form, product);
   const shownTiers = shownTiersOf(form);
-  const tiersNote = tiersAtMinimumNote(form.tiers, shownTiers, minimum);
+  const tiersHelp = tiersHelpOf(product, tiersAtMinimumNote(form.tiers, shownTiers, minimum));
   const shownOf = (value: SalesTiers) => tiersAtMinimum(value.rows, parseQuantityText(value.minimumText), minimum);
   const editTiers = (value: SalesTiers, next: readonly TierDraft[]): SalesTiers => ({
     minimumText: minimum === null ? value.minimumText : form.minimumText,
@@ -404,7 +413,7 @@ const SalesTermsFields = ({
       {variants ? null : (
         <SectionCard title={`Množstevní ceny (${shownTiers.length})`}>
           <PriceTierRows
-            disabled={disabled}
+            disabled={tiersLockedOf(product, disabled)}
             edit={editTiers}
             field={salesTermsForm.tiers}
             idPrefix="product"
@@ -414,7 +423,7 @@ const SalesTermsFields = ({
             tiers={shownTiers}
             vatRate={vatRate}
           />
-          {tiersNote === null ? null : <p className="mt-150 text-fg-secondary text-sm">{tiersNote}</p>}
+          {tiersHelp === null ? null : <p className="mt-150 text-fg-secondary text-sm">{tiersHelp}</p>}
         </SectionCard>
       )}
       {invalid ? (

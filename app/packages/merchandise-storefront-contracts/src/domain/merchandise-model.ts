@@ -199,6 +199,11 @@ export const ProductVariantSchema = Schema.Struct({
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
   /** Server-owned: the ERP owns `unit` (and the storefront unit is cleared); a staff edit keeps both. A client value is ignored. */
   sourceUnitOwned: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Server-owned: the ERP set the variant's quantity tiers through Symmy, so they are shown read-only and a staff edit
+   * keeps them. A client value is ignored.
+   */
+  sourcePriceTiers: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ProductVariant = typeof ProductVariantSchema.Type;
 
@@ -398,6 +403,11 @@ export const ProductSchema = Schema.Struct({
   /** Server-owned: the ERP owns the unit of a product sold without variants (`unit`); a staff edit keeps it. */
   sourceUnitOwned: Schema.optionalKey(Schema.Literal(true)),
   /**
+   * Server-owned: the ERP set the quantity tiers of a product sold without variants through Symmy, so they are shown
+   * read-only and a staff edit keeps them. A client value is ignored.
+   */
+  sourcePriceTiers: Schema.optionalKey(Schema.Literal(true)),
+  /**
    * Server-owned: when staff unlinked this shop product from Symmy ("Odpojit od Symmy"). The Symmy copy does not link
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.
    */
@@ -440,7 +450,7 @@ export const sameSku = (left: string, right: string): boolean =>
   left.trim().toLowerCase() === right.trim().toLowerCase();
 
 /** Unit price including VAT shown next to the net one (information only, never multiplied by a quantity). */
-export { grossUnitPriceMinor } from '@app/shared-contracts/order-line-amounts';
+export { grossUnitPriceMinor, quantityTierForQuantity } from '@app/shared-contracts/order-line-amounts';
 
 /** Variant plus derived stock, availability and gross price. */
 export const VariantRecordSchema = Schema.Struct({

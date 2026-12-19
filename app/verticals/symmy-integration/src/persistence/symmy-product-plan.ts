@@ -1,3 +1,5 @@
+import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
+import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/quantity-tier';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -12,6 +14,7 @@ import {
   isSymmyBasePrice,
 } from '../../shared/domain/symmy-product-batch.ts';
 import type {
+  SymmyKeptPriceTier,
   SymmyKeptVariantSalesTerms,
   SymmyProductHintKind,
   SymmyProductPriceGroupFacts,
@@ -254,26 +257,90 @@ const catalogVariantIdOf = <Failure>(
   digest: Digest<Failure>,
 ) => digest(`variant\u0000${tenantId}\u0000${productRecord}\u0000${variantRecord}`).pipe(Effect.map(uuidFromDigest));
 
+/** Whether a price names the route's default scope and unit basis (every price does when the route states none). */
+const inDefaultTable = (resolved: ResolvedPrice, defaults: PriceContext['priceSource']['defaults']): boolean =>
+  defaults === undefined ||
+  (resolved.channelId === defaults.commercialScope.channelId &&
+    resolved.marketId === defaults.commercialScope.marketId &&
+    resolved.unitBasis.unitRef.resourceId === defaults.unitBasis.unitRef.resourceId &&
+    compareQuantityTierDecimalValues(resolved.unitBasis.quantity, defaults.unitBasis.quantity) === 0);
+
+/** Whether two resolved prices are entries of one price table: the same currency, scope and unit basis. */
+const sameTable = (left: ResolvedPrice, right: ResolvedPrice): boolean =>
+  left.price.currencyCode === right.price.currencyCode &&
+  left.channelId === right.channelId &&
+  left.marketId === right.marketId &&
+  left.unitBasis.unitRef.resourceId === right.unitBasis.unitRef.resourceId &&
+  compareQuantityTierDecimalValues(left.unitBasis.quantity, right.unitBasis.quantity) === 0;
+
+/**
+ * The quantity breaks of the shop's base price table, in exact haléře (`priceNetMinor` left out when the amount is not
+ * exact hundredths). The table is the route's default scope and unit basis without a Price Group, the table of the
+ * variant's base price; the base price itself is not a break. Undefined when the variant has no base price in it, so
+ * nothing is stated about its breaks.
+ */
+export const symmyShopPriceTiersOf = (
+  prices: readonly VariantPrice[],
+  context: PriceContext,
+): readonly SymmyKeptPriceTier[] | undefined => {
+  const table = prices.flatMap((price) => {
+    const resolved = price.priceGroupCode === undefined ? resolvePrice(price, context, []) : Option.none();
+    return Option.isSome(resolved) && inDefaultTable(resolved.value, context.priceSource.defaults)
+      ? [resolved.value]
+      : [];
+  });
+  const base = table.find(({ price }) => isSymmyBasePrice(price));
+  if (base === undefined) {
+    return undefined;
+  }
+  return table
+    .filter((entry) => !isSymmyBasePrice(entry.price) && sameTable(entry, base))
+    .toSorted((left, right) =>
+      compareQuantityTierDecimalValues(left.price.minimumQuantity ?? '1', right.price.minimumQuantity ?? '1'),
+    )
+    .map(({ price }) => {
+      const minimumQuantity = price.minimumQuantity ?? '1';
+      const exact = exactHundredthsOf(price.amount);
+      return exact === undefined ? { minimumQuantity } : { minimumQuantity, priceNetMinor: exact };
+    });
+};
+
+/** The sales terms one variant states: its packaging, the shop unit of its unit code and its quantity tiers. */
+const statedSalesTerms = (
+  variant: Variant,
+  prices: Option.Option<PriceContext>,
+): SymmyKeptVariantSalesTerms | undefined => {
+  const unit = variant.unitCode === undefined ? Option.none() : symmyShopUnitOf(variant.unitCode);
+  const withUnit: SymmyKeptVariantSalesTerms | undefined = Option.match(unit, {
+    onNone: () => variant.salesTerms,
+    onSome: (shopUnit) => ({ ...variant.salesTerms, unit: shopUnit }),
+  });
+  const priceTiers =
+    Option.isSome(prices) && variant.prices.length > 0
+      ? symmyShopPriceTiersOf(variant.prices, prices.value)
+      : undefined;
+  return priceTiers === undefined ? withUnit : { ...withUnit, priceTiers };
+};
+
 /**
  * The sales terms the rows state, by the Catalog Variant each one is for: the Variant the plan of the same rows
- * creates or replays. A variant that states no terms is left out, so whatever was kept for it stays.
+ * creates or replays. A variant that states no terms is left out, so whatever was kept for it stays. Quantity tiers
+ * are the breaks of the shop's base price table, kept only where the route prices (`prices`); a stated price table
+ * with no breaks clears the kept ones.
  */
 export const symmyProductVariantSalesTerms = Effect.fn('SymmyProductPlan.salesTerms')(
   function* symmyProductVariantSalesTerms<Failure>(input: {
     readonly digest: Digest<Failure>;
+    readonly prices: Option.Option<PriceContext>;
     readonly rows: SymmyProductRows;
     readonly tenantId: string;
   }) {
-    const { digest, rows, tenantId } = input;
+    const { digest, prices, rows, tenantId } = input;
     const terms = yield* Effect.forEach(
       rows,
       Effect.fnUntraced(function* productTerms(row: SymmyProductRow) {
         const stated = row.variants.flatMap((variant) => {
-          const unit = variant.unitCode === undefined ? Option.none() : symmyShopUnitOf(variant.unitCode);
-          const kept: SymmyKeptVariantSalesTerms | undefined = Option.match(unit, {
-            onNone: () => variant.salesTerms,
-            onSome: (shopUnit) => ({ ...variant.salesTerms, unit: shopUnit }),
-          });
+          const kept = statedSalesTerms(variant, prices);
           return kept === undefined ? [] : [{ salesTerms: kept, variant }];
         });
         if (stated.length === 0) {
@@ -754,7 +821,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
       onNone: () => Effect.succeed([]),
       onSome: (context) =>
         Effect.forEach(
-          // Quantity tiers are not written yet: only the base prices are planned, and the tiers stay in the PriceHint count.
+          // Only the base prices go to Pricing; the quantity tiers are kept per Variant (`symmyProductVariantSalesTerms`).
           variants.flatMap((variant, variantPosition) =>
             variant.row.prices.flatMap((price, pricePosition) =>
               isSymmyBasePrice(price) ? [{ price, pricePosition, variant, variantPosition }] : [],
@@ -783,14 +850,22 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   );
   const planned = yield* priceItems;
   const written = planned.length - planned.filter(Option.isNone).length;
+  const allPrices = variants.flatMap(({ row: variantRow }) => variantRow.prices);
+  const basePriceCount = allPrices.filter(isSymmyBasePrice).length;
+  const tierPriceCount = allPrices.length - basePriceCount;
+  const keptTiers = Option.isNone(prices)
+    ? 0
+    : variants.reduce(
+        (total, { row: variantRow }) => total + (symmyShopPriceTiersOf(variantRow.prices, prices.value)?.length ?? 0),
+        0,
+      );
   const unsupported = [
     ...new Set(row.unsupported),
     ...(row.variants.some(({ unitCode }) => unitCode !== undefined && Option.isNone(symmyShopUnitOf(unitCode)))
       ? ['VariantUnitHint' as const]
       : []),
-    ...(written < variants.reduce((total, { row: variantRow }) => total + variantRow.prices.length, 0)
-      ? ['PriceHint' as const]
-      : []),
+    // A base price Pricing did not take, or a tier outside the shop's base price table, is reported, never dropped.
+    ...(written < basePriceCount || keptTiers < tierPriceCount ? ['PriceHint' as const] : []),
   ];
   const provisionEffects = [];
   let stockKeyMissing = false;

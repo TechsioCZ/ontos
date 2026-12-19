@@ -19,6 +19,7 @@ import { PriceTierRows } from './product-sales-terms.tsx';
 import {
   erpOrderMultipleHelp,
   erpPackageHelp,
+  erpTiersHelp,
   erpUnitHelp,
   nextTierKey,
   orderModeOf,
@@ -377,11 +378,12 @@ const VariantTierRows = ({
     minimumText: writtenFor(value.minimumText),
     rows: next,
   });
+  const tiersHelp = draft.tiersFromErp === true ? erpTiersHelp : tiersNote;
   return (
     <div className="flex flex-col gap-100">
       <h3 className="font-semibold text-sm">Množstevní ceny varianty</h3>
       <PriceTierRows
-        disabled={disabled}
+        disabled={disabled || draft.tiersFromErp === true}
         edit={edit}
         field={variantsFields.rows.tiers}
         idPrefix={idPrefix}
@@ -393,8 +395,12 @@ const VariantTierRows = ({
         tiers={tiers}
         vatRate={vatRate}
       />
-      {tiersNote === null ? null : <p className="text-fg-secondary text-xs">{tiersNote}</p>}
-      {draft.tiers.length > 0 && nextTierKey(draft.tiers) > 0 && !draft.tiersEdited && tiers === draft.tiers ? (
+      {tiersHelp === null ? null : <p className="text-fg-secondary text-xs">{tiersHelp}</p>}
+      {draft.tiersFromErp !== true &&
+      draft.tiers.length > 0 &&
+      nextTierKey(draft.tiers) > 0 &&
+      !draft.tiersEdited &&
+      tiers === draft.tiers ? (
         <p className="text-fg-secondary text-xs">Při změně ceny varianty se množstevní ceny přepočítají.</p>
       ) : null}
     </div>
