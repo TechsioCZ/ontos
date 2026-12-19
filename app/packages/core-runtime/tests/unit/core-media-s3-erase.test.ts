@@ -172,9 +172,15 @@ const fakeProvider = (options: FakeOptions) => {
       Effect.provideService(HttpClient.HttpClient, client),
     );
 
+  const holds = makeS3ObjectStorage(config).pipe(
+    Effect.flatMap((storage) => storage.holds(key)),
+    Effect.provideService(HttpClient.HttpClient, client),
+  );
+
   return {
     erase: eraseOf(key),
     eraseOf,
+    holds,
     remaining: () => ({ object, uploads, versions }),
     removals: () => requests.filter((seen) => seen.method === 'DELETE'),
     requests,
@@ -518,4 +524,24 @@ it.effect('sends nothing for a key that is not the key of stored content', () =>
       }),
     { concurrency: 1, discard: true },
   ),
+);
+
+it.effect('says something is held for a version, a marker or an upload of the key, and changes nothing', () =>
+  Effect.gen(function* probe() {
+    for (const [options, held] of [
+      [{ versions: oneVersion }, true],
+      [{ versions: [{ id: 'm1', key, marker: true }] }, true],
+      [{ uploads: [{ id: 'u1', key }], versions: [] }, true],
+      [{ versions: [{ id: 'v1', key: longerKey }] }, false],
+      // A provider with no version listing is asked for the object and the uploads.
+      [{ object: true }, true],
+      [{}, false],
+    ] as const) {
+      const provider = fakeProvider(options);
+      expect(yield* provider.holds).toBe(held);
+      expect(provider.removals()).toHaveLength(0);
+    }
+    const refused = fakeProvider({ override: refuseHead, versions: [] });
+    expect(Schema.is(ObjectStorageServerError)(yield* Effect.flip(refused.holds))).toBe(true);
+  }),
 );

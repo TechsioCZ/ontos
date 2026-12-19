@@ -17,10 +17,12 @@ import { MediaStorageKeySchema } from '../packages/core-runtime/src/media/storag
  * docs/architecture/CORE_MEDIA.md). It reads a manifest of Media Asset rows exported from the restored database (JSON
  * Lines on standard input, one row per line; the runbook gives the read-only query), stats each object and reads it once
  * to compare its size and SHA-256 with the sealed identity, and prints a JSON report. It uses the object store credentials
- * of CORE_MEDIA_S3_*, and only the port's stat and get: it deletes nothing, writes nothing, re-pins nothing, records no
- * integrity failure and lifts no restore hold.
+ * of CORE_MEDIA_S3_*, and only the port's stat, get and holds: it deletes nothing, writes nothing, re-pins nothing, records no
+ * integrity failure and lifts no restore hold. A disposed asset is only looked for (its object and its disposal marker):
+ * content that came back is reported, and erasing it again is the disposal route's job.
  *
- * Usage: pnpm media:verify-restored < manifest.jsonl      (exit code 1 unless there was a row and every row verified)
+ * Usage: pnpm media:verify-restored < manifest.jsonl
+ * Exit code 1 unless there was a row and every row verified, or is a disposed asset with nothing left under its key.
  */
 
 const ManifestRowSchema = Schema.Struct({
@@ -87,12 +89,12 @@ const readStandardInput = Effect.gen(function* readInput() {
 const verifyStandardInput = Effect.gen(function* verifyInput() {
   const report = yield* verifyRestoredMedia(yield* readStandardInput);
   yield* Console.log(yield* Schema.encodeEffect(ReportTextSchema)(report));
-  return report.summary.everyAssetVerified;
+  return report.summary.everyAssetAccountedFor;
 });
 
 const runVerification = Effect.matchEffect(verifyStandardInput, {
   onFailure: (error) => Console.error('The restore verification did not run:', error).pipe(Effect.as(false)),
-  onSuccess: (everyAssetVerified) => Effect.succeed(everyAssetVerified),
+  onSuccess: (everyAssetAccountedFor) => Effect.succeed(everyAssetAccountedFor),
 });
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

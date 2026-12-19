@@ -496,6 +496,9 @@ it.effect('erases what it wrote when the disposal was accepted while the bytes w
     expect(failureTag(exit)).toBe('MediaContentErased');
     expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
     expect((yield* callsOf).at(-1)).toBe('erase');
+    // The marker is there although no executor ran: a database restore cannot forget this disposal silently.
+    const markerKey = deriveMediaDisposalMarkerKey({ mediaAssetId: assetId, tenantId });
+    expect(Option.isSome(yield* storage.peek(markerKey))).toBe(true);
   }),
 );
 
@@ -539,8 +542,13 @@ it.effect('erases its write when the request is interrupted after the provider t
     const stored = yield* Deferred.make<boolean>();
     const hanging: typeof storage.service = {
       ...storage.service,
+      // Only the transfer of the content never returns; the marker is written as usual.
       put: (request) =>
-        storage.service.put(request).pipe(Effect.andThen(Deferred.succeed(stored, true)), Effect.andThen(Effect.never)),
+        request.key === storageKey
+          ? storage.service
+              .put(request)
+              .pipe(Effect.andThen(Deferred.succeed(stored, true)), Effect.andThen(Effect.never))
+          : storage.service.put(request),
     };
     const transfer = yield* Effect.forkChild(
       ingest({ contentDisposed: Effect.succeed(true), storageOverride: hanging }),

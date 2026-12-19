@@ -940,6 +940,15 @@ const erase = Effect.fn('S3ObjectStorage.erase')(function* erase(wiring: Wiring,
   return yield* eraseResultOf(outcomes, yield* Effect.result(readBack(wiring, key, Option.isSome(versions))));
 });
 
+/** The read back of an erase without a removal before it: listings and a HEAD, nothing that changes the key. */
+const holds = Effect.fn('S3ObjectStorage.holds')(function* holds(wiring: Wiring, key: MediaStorageKey) {
+  const found = yield* readBack(wiring, key, false);
+  if (found === 'refused') {
+    return yield* serverError('holds: the provider refused to say what is under the key');
+  }
+  return found === 'present';
+});
+
 /** The adapter, ready to be composed: it needs the Effect `HttpClient` and host WebCrypto services and nothing else. */
 export const makeS3ObjectStorage = Effect.fn('S3ObjectStorage.make')(function* makeS3ObjectStorage(
   config: S3ObjectStorageConfigValue,
@@ -948,6 +957,7 @@ export const makeS3ObjectStorage = Effect.fn('S3ObjectStorage.make')(function* m
   const service: ObjectStorageService = {
     erase: (key) => erase(wiring, key),
     get: (key) => get(wiring, key),
+    holds: (key) => holds(wiring, key),
     maximumObjectBytes: S3_MAXIMUM_PARTS * S3_MAXIMUM_PART_BYTES,
     providerId: config.providerId,
     put: (request) => put(wiring, request),

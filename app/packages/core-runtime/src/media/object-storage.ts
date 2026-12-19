@@ -147,6 +147,12 @@ export interface ObjectStorageService {
   /** Opens the stored object as a stream with its stat, or fails with the typed provider failure. */
   readonly get: (key: MediaStorageKey) => Effect.Effect<ObjectBody, ObjectStorageFailure>;
   /**
+   * Whether the provider holds anything under exactly this key: an object, an earlier version, a delete marker or an
+   * unfinished upload. It changes nothing. A `stat` sees only the current object, so only this says nothing is left.
+   * A provider that will not say fails.
+   */
+  readonly holds: (key: MediaStorageKey) => Effect.Effect<boolean, ObjectStorageFailure>;
+  /**
    * The largest object this provider's protocol can take, absent when it states none. It is what the provider can
    * write, never a product size limit: the reserve Action refuses a declared size above it.
    */
@@ -187,6 +193,7 @@ const notConfigured = () =>
 export const unconfiguredObjectStorage: ObjectStorageService = {
   erase: notConfigured,
   get: notConfigured,
+  holds: notConfigured,
   providerId: 'core-media-unconfigured',
   put: notConfigured,
   stat: notConfigured,

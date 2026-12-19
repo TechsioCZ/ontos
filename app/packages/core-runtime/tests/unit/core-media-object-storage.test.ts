@@ -139,8 +139,8 @@ it.effect('gives every stored version, an overwrite included, a fresh technical 
 it.effect('has one way to remove bytes, the erase of one key, and no delete or revision operation', () =>
   Effect.gen(function* surface() {
     const storage = yield* makeInMemoryObjectStorage();
-    // `providerId` is the provider's identity, not an operation: the operations are erase, get, put and stat only.
-    expect(Object.keys(storage.service).toSorted()).toEqual(['erase', 'get', 'providerId', 'put', 'stat']);
+    // `providerId` is the provider's identity, not an operation: the operations are erase, get, holds, put and stat only.
+    expect(Object.keys(storage.service).toSorted()).toEqual(['erase', 'get', 'holds', 'providerId', 'put', 'stat']);
   }),
 );
 
