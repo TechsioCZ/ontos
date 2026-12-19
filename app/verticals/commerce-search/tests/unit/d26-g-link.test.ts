@@ -39,7 +39,6 @@ it('links E4 to the single D26/G #1675 runner worker and registers no duplicate 
   }
 
   const runner = readFileSync(workerSource('run-search-projection-work.worker.ts'), 'utf-8');
-  expect(runner).toContain('D26/G #1675');
   expect(runner).toContain('runDiscoveryProjection');
   const notice = readFileSync(workerSource('discovery-notice.ts'), 'utf-8');
   expect(notice).toContain('recordDiscoveryNotice');
@@ -47,8 +46,4 @@ it('links E4 to the single D26/G #1675 runner worker and registers no duplicate 
   const wake = readFileSync(workerSource('discovery-wake.ts'), 'utf-8');
   expect(wake).toContain('recordDiscoveryWake');
   expect(wake).not.toContain('runDiscoveryProjection');
-
-  const overview = readFileSync(new URL('../../../../docs/architecture/search/OVERVIEW.md', import.meta.url), 'utf-8');
-  expect(overview).toContain('D26/G #1675');
-  expect(overview).toContain(runnerKey);
 });

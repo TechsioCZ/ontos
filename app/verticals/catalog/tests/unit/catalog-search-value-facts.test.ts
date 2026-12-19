@@ -790,6 +790,18 @@ it.effect(
         label: { locale: page.locale, revision: 2, text: 'Tmavě modrá', uses: ['FACET'] },
         revision: 2,
       });
+
+      // Retiring a controlled value keeps its retained Current Product use, identity and label; only the owner revision moves.
+      const retired = yield* assembleCatalogSearchValues(
+        page,
+        { ...rows, rules: [controlledRule], sets: [controlledSet(changed, { definitionRevision: 2, revision: 3 })] },
+        afterRename,
+      );
+      expect(retired.productValues.get(productId)?.[0]?.value).toEqual({
+        ...controlledItem(changed),
+        label: { locale: page.locale, revision: 2, text: 'Tmavě modrá', uses: ['FACET'] },
+        revision: 3,
+      });
     }),
 );
 
