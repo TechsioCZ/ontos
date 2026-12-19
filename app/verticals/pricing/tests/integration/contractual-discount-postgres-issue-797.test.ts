@@ -375,7 +375,7 @@ it.live('rejects wrong-Tenant routine parameters at the runtime RLS fence', () =
           }),
         )
         .pipe(Effect.flip);
-      expect(Option.getOrUndefined(findPostgresFailure(failure))?.code).toBe('42501');
+      expect(failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('42501');
 
       const wrongTenantRows = yield* admin.execute<{ readonly count: number }>(
         sql`select count(*)::integer as count from pricing.contractual_discounts
@@ -853,7 +853,7 @@ it.live('binds a verified-empty Counterparty set to the start of its scheduled D
       // Discount starts shortly after that observation and before the fence re-check.
       const readAt = DateTime.subtract(observedBeforeCreate, { seconds: 1 });
       const boundaryMargin = Math.max(8 * ownerRoundTripMillis, 500);
-      const boundary = DateTime.formatIso(DateTime.add(observedBeforeCreate, { milliseconds: boundaryMargin }));
+      const boundary = observedBeforeCreate.pipe(DateTime.add({ milliseconds: boundaryMargin }), DateTime.formatIso);
       const scheduledCreateCommand = createCommand('e7970000-0000-4000-8000-000000000090', '10');
       if (scheduledCreateCommand.intent !== 'CREATE') {
         throw new Error('Expected the scheduled fixture to use the create command');

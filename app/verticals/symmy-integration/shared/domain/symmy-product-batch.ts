@@ -164,13 +164,13 @@ export const symmyProductBatchLimit = (products: readonly SizedProduct[]): strin
  */
 export const SymmyProductPlanSizeSchema = Schema.Array(
   Schema.Struct({
-    categories: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+    categories: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
     lifecycle: Schema.optionalKey(ProductLifecycleSchema),
     variants: Schema.Array(
       Schema.Struct({
         gtin: Schema.optionalKey(Schema.Unknown),
-        localized: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-        prices: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+        localized: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
+        prices: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
       }),
     ),
   }),

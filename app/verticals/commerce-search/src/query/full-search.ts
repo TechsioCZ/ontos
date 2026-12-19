@@ -61,7 +61,7 @@ export type OptionalGroupReaders<E, R> = { readonly [Group in OptionalGroup]?: G
 // Adapters receive values, not the operation's admission or another adapter's objects.
 const copyAdapterValue = <A>(value: A): A => {
   if (DateTime.isDateTime(value) && DateTime.isUtc(value)) {
-    const instant = DateTime.makeUnsafe(DateTime.toEpochMillis(value));
+    const instant = value.pipe(DateTime.toEpochMillis, DateTime.makeUnsafe);
     return Object.assign(instant, value, { partsUtc: instant.partsUtc });
   }
   if (Array.isArray(value)) {

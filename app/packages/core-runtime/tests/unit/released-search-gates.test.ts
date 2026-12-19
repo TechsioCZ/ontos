@@ -168,10 +168,13 @@ const visible = (groups: readonly AccessFieldGroup[]) =>
 
 /** Which refusal a failed read is: the unknown-paths one that withholds a unit, or an unavailable read. */
 const refusedAs = (cause: Cause.Cause<AccessDecisionUnavailable>) =>
-  Option.match(Cause.findErrorOption(cause), {
-    onNone: () => 'defect',
-    onSome: (error) => (error.unknownFieldMapping === true ? 'unknown-field-mapping' : 'unavailable'),
-  });
+  cause.pipe(
+    Cause.findErrorOption,
+    Option.match({
+      onNone: () => 'defect',
+      onSome: (error) => (error.unknownFieldMapping === true ? 'unknown-field-mapping' : 'unavailable'),
+    }),
+  );
 
 const decided = (exit: Exit.Exit<ReleasedSearchUnitGates, AccessDecisionUnavailable>) =>
   Exit.isSuccess(exit)

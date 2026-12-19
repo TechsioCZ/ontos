@@ -263,8 +263,8 @@ const sqlFailure = (failure: SqlError | EffectDrizzleQueryError): StoreRefusal =
 const durable = <Value>(effect: Effect.Effect<Value, StoreFailure>): Effect.Effect<Value, StoreRefusal> =>
   effect.pipe(
     Effect.catchTags({
-      EffectDrizzleQueryError: (failure) => Effect.fail(sqlFailure(failure)),
-      SqlError: (failure) => Effect.fail(sqlFailure(failure)),
+      EffectDrizzleQueryError: (failure) => failure.pipe(sqlFailure, Effect.fail),
+      SqlError: (failure) => failure.pipe(sqlFailure, Effect.fail),
     }),
   );
 

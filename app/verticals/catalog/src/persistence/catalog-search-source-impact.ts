@@ -48,7 +48,7 @@ const LedgerEntrySchema = Schema.Union([
     impactSeq: CatalogSearchEpochSchema,
     kind: Schema.Literal('SHARED_FAMILY'),
     productId: Schema.Null,
-    subtreeProductIds: Schema.OptionFromNullOr(Schema.Array(CatalogSearchProductIdSchema)),
+    subtreeProductIds: CatalogSearchProductIdSchema.pipe(Schema.Array, Schema.OptionFromNullOr),
   }),
 ]);
 type LedgerEntry = typeof LedgerEntrySchema.Type;

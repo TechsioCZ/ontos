@@ -930,7 +930,7 @@ it.live('attributes the governed action invocation to the api_key workload Princ
     // No impersonation key present: this is the workload's own identity, not a delegated/impersonated one.
     expect(
       Predicate.hasProperty(recordedPrincipal, 'impersonatedByPrincipalId') &&
-        recordedPrincipal['impersonatedByPrincipalId'] !== undefined,
+        recordedPrincipal.impersonatedByPrincipalId !== undefined,
     ).toBe(false);
   }),
 );

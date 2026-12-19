@@ -85,7 +85,7 @@ export interface OutboxWorkerHealthServer {
 }
 
 // Node supplies only the server constructor; the Effect adapter owns all socket I/O and cleanup.
-const createNodeHealthServer = () => process.getBuiltinModule('http').createServer();
+const createNodeHealthServer = () => process.getBuiltinModule('node:http').createServer();
 
 export const serveOutboxWorkerHealth: (
   health: OutboxWorkerReadiness,

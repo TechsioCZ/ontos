@@ -160,11 +160,9 @@ const staffIndexCodes = (
  */
 const privacyNoticeVersionStaffIndexUpsert = (entry: PrivacyNoticeVersionStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.map(
-    Effect.map(Effect.all([staffIndexCodes('notice-code', fields.noticeCode, entry.resourceId, version)]), (kinds) =>
-      kinds.flat(),
-    ),
-    (codes): StaffIndexUpsert => {
+  return Effect.all([staffIndexCodes('notice-code', fields.noticeCode, entry.resourceId, version)]).pipe(
+    Effect.map((kinds) => kinds.flat()),
+    Effect.map((codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           legalEntityId: entry.legalEntityId,
@@ -194,7 +192,7 @@ const privacyNoticeVersionStaffIndexUpsert = (entry: PrivacyNoticeVersionStaffIn
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    },
+    }),
   );
 };
 

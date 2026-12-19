@@ -22,7 +22,9 @@ const complete: S3ObjectStorageEnvironment = {
 
 const failureOf = (environment: S3ObjectStorageEnvironment) =>
   Effect.exit(parseS3ObjectStorageConfig(environment)).pipe(
-    Effect.map((exit) => (Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined)),
+    Effect.map((exit) =>
+      Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined,
+    ),
   );
 
 /** A deliberately insecure origin, built so that the test text names no clear-text URL. */

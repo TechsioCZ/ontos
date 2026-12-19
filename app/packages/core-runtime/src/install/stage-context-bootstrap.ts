@@ -556,7 +556,7 @@ const runTenantTransaction = (
 ): Effect.Effect<void, StageContextBootstrapError> =>
   executor.transaction(body).pipe(
     Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
-    Effect.catchTag('SqlError', (sqlFailure) => Effect.fail(bootstrapFailureFromCause(sqlFailure))),
+    Effect.catchTag('SqlError', (sqlFailure) => sqlFailure.pipe(bootstrapFailureFromCause, Effect.fail)),
   );
 
 /** Only an opted-in tenant installs the live contracts, never every declaration in the repository. */

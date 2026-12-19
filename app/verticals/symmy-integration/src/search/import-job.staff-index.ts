@@ -160,18 +160,15 @@ const staffIndexCodes = (
  */
 const importJobStaffIndexUpsert = (entry: ImportJobStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.map(
-    Effect.map(
-      Effect.all(
-        [
-          staffIndexCodes('job-id', fields.jobId, entry.resourceId, version),
-          staffIndexCodes('partner', fields.partner, entry.resourceId, version),
-        ],
-        { concurrency: 1 },
-      ),
-      (kinds) => kinds.flat(),
-    ),
-    (codes): StaffIndexUpsert => {
+  return Effect.all(
+    [
+      staffIndexCodes('job-id', fields.jobId, entry.resourceId, version),
+      staffIndexCodes('partner', fields.partner, entry.resourceId, version),
+    ],
+    { concurrency: 1 },
+  ).pipe(
+    Effect.map((kinds) => kinds.flat()),
+    Effect.map((codes): StaffIndexUpsert => {
       const listAccessBase = {
         recordKey: listAccess.recordKey,
         teamIds: [],
@@ -207,7 +204,7 @@ const importJobStaffIndexUpsert = (entry: ImportJobStaffIndexEntry) => {
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    },
+    }),
   );
 };
 

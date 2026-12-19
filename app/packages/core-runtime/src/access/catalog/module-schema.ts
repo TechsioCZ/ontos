@@ -19,7 +19,7 @@ import { ModuleEntrypointSchema } from '../../modules/module-entrypoint.ts';
  */
 export const AccessCatalogDescriptorSchema = Schema.Struct({
   accessDeclaration: AccessDeclarationSchema,
-  accessFieldGroups: Schema.optionalKey(Schema.Array(AccessFieldGroupSchema)),
+  accessFieldGroups: AccessFieldGroupSchema.pipe(Schema.Array, Schema.optionalKey),
   entrypoint: ModuleEntrypointSchema,
 });
 export type AccessCatalogDescriptorInput = typeof AccessCatalogDescriptorSchema.Type;

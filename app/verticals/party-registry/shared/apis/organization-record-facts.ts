@@ -395,7 +395,7 @@ const organizationFacts = {
   typeAssertionId: Schema.String.check(Schema.isUUID()),
   typeAssertionRevision: revision,
   typeValidFrom: instant,
-  typeValidTo: Schema.toEncoded(Schema.OptionFromNullOr(instant)),
+  typeValidTo: instant.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   typeRecordedAt: instant,
 };
 
@@ -416,7 +416,7 @@ export type OrganizationRecordFactsRequest = typeof OrganizationRecordFactsReque
 export const CurrentOrganizationRecordFactsSchema = Schema.Struct({
   outcome: Schema.Literal('CURRENT_ORGANIZATION'),
   ...organizationFacts,
-  sourceCitation: Schema.toEncoded(Schema.OptionFromNullOr(sourceCitation)),
+  sourceCitation: sourceCitation.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export const CurrentOrganizationCustomerRecordFactsSchema = Schema.Struct({
   outcome: Schema.Literal('CURRENT_ORGANIZATION_CUSTOMER'),

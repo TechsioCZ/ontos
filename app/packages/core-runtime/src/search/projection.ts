@@ -573,7 +573,7 @@ export const coreSearchGenerationDigest = (previous: string, pageFingerprint: st
   Hex.encode(sha256(utf8ToBytes(`${previous}:${pageFingerprint}`)));
 export const CORE_SEARCH_EMPTY_GENERATION_DIGEST = Hex.encode(sha256(utf8ToBytes('')));
 
-const projectionUnitKeyCodec = Schema.fromJsonString(Schema.Array(Schema.String));
+const projectionUnitKeyCodec = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const encodeProjectionUnitKey = Schema.encodeUnknownResult(projectionUnitKeyCodec);
 const projectionUnitKey = (
   tenant: string,
@@ -908,24 +908,14 @@ const validateMutation = (
 export const decodeCoreSearchProjectionReplacement = (
   input: UnparsedCoreSearchInput,
 ): CoreSearchProjectionReplacement =>
-  Result.getOrThrow(
-    Result.flatMap(
-      Schema.decodeUnknownResult(CoreSearchProjectionReplacementSchema, {
-        onExcessProperty: 'error',
-      })(input),
-      validateReplacement,
-    ),
-  );
+  Schema.decodeUnknownResult(CoreSearchProjectionReplacementSchema, {
+    onExcessProperty: 'error',
+  })(input).pipe(Result.flatMap(validateReplacement), Result.getOrThrow);
 
 export const decodeCoreSearchProjectionMutation = (input: UnparsedCoreSearchInput): CoreSearchProjectionMutation =>
-  Result.getOrThrow(
-    Result.flatMap(
-      Schema.decodeUnknownResult(CoreSearchProjectionMutationSchema, {
-        onExcessProperty: 'error',
-      })(input),
-      validateMutation,
-    ),
-  );
+  Schema.decodeUnknownResult(CoreSearchProjectionMutationSchema, {
+    onExcessProperty: 'error',
+  })(input).pipe(Result.flatMap(validateMutation), Result.getOrThrow);
 
 /**
  * Private persistence identity using code-unit total order, never locale collation.

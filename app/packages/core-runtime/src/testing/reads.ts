@@ -145,9 +145,11 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         return [{ phase: 'active', revision: options.compositionRevision, unexpired: true }];
       }
       if (text === "select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', $2, true)") {
-        [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(
+        const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(params).pipe(
           Effect.orDie,
         );
+        scope.tenantId = tenantId;
+        scope.legalEntityId = legalEntityId;
         return [];
       }
       if (
@@ -220,8 +222,10 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       executeValuesUnprepared: values,
     } satisfies Connection;
   });
-  const clientContext = yield* Layer.build(
-    scriptedPgClientLayer(acquireConnection).pipe(Layer.provide(Reactivity.layer)),
+  const clientContext = yield* acquireConnection.pipe(
+    scriptedPgClientLayer,
+    Layer.provide(Reactivity.layer),
+    Layer.build,
   );
   const executor = yield* makeWithDefaults({ relations: coreRelations }).pipe(
     Effect.provideService(PgClient.PgClient, Context.get(clientContext, PgClient.PgClient)),

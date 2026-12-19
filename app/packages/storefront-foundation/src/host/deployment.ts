@@ -47,12 +47,15 @@ const credential = Effect.fn('StorefrontDeployment.credential')(function* readCr
 const statedProfile = Config.Redacted(STOREFRONT_DEPLOYMENT_PROFILE_ENV).pipe(
   Effect.mapError(invalid(`The storefront deployment profile ${STOREFRONT_DEPLOYMENT_PROFILE_ENV} is missing`)),
   Effect.flatMap((source) =>
-    decodeProfile(Redacted.value(source)).pipe(
+    source.pipe(
+      Redacted.value,
+      decodeProfile,
       Effect.catchTag('SchemaError', (mismatch) =>
-        Effect.fail(
+        mismatch.pipe(
           invalid(
             `The storefront deployment profile ${STOREFRONT_DEPLOYMENT_PROFILE_ENV} is not valid at: ${mismatchedMembers(mismatch)}`,
-          )(mismatch),
+          ),
+          Effect.fail,
         ),
       ),
     ),

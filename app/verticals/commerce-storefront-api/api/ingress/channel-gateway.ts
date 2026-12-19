@@ -838,7 +838,7 @@ const challengeOf = (problem: StorefrontProblem): string =>
 
 const addResponseHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
+    response.pipe(HttpServerResponse.setHeader(name, value), Effect.succeed),
   );
 
 /**

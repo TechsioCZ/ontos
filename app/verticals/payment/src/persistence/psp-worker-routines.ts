@@ -191,7 +191,7 @@ const PspDispatchRecordSchema = Schema.Struct({
   providerFamily: PaymentGatewayProviderFamilySchema,
   providerPaymentRef: Schema.optionalKey(PspProviderObjectRefTextSchema),
   /** GoPay REFUND only: the refund-history row ids read before the send. */
-  providerRefundBaseline: Schema.optionalKey(Schema.Array(boundedText)),
+  providerRefundBaseline: boundedText.pipe(Schema.Array, Schema.optionalKey),
   providerRefundRef: Schema.optionalKey(PspProviderObjectRefTextSchema),
   recordedAt: Schema.DateTimeUtcFromString,
   replayExpiresAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
@@ -200,7 +200,7 @@ const PspDispatchRecordSchema = Schema.Struct({
   requestBody: Schema.optionalKey(Schema.Uint8ArrayFromBase64),
   requestHash: Schema.optionalKey(sha256Hex),
   /** The non-secret request headers covered by the request hash; present exactly when `requestBody` is. */
-  requestHeaders: Schema.optionalKey(Schema.Array(PspRequestHeaderSchema)),
+  requestHeaders: PspRequestHeaderSchema.pipe(Schema.Array, Schema.optionalKey),
   respondedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   returnToken: Schema.optionalKey(GatewayReturnTokenSchema),
   state: ProviderDispatchStateSchema,

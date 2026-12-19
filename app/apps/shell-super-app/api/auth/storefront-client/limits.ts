@@ -28,7 +28,7 @@ export type StorefrontClientTokenLimits = typeof StorefrontClientTokenLimitsSche
 const limitsJson = Schema.fromJsonString(StorefrontClientTokenLimitsSchema);
 
 export const loadStorefrontClientTokenLimits = Config.Redacted(STOREFRONT_TOKEN_LIMITS_VARIABLE).pipe(
-  Effect.flatMap((value) => Schema.decodeEffect(limitsJson, { onExcessProperty: 'error' })(Redacted.value(value))),
+  Effect.flatMap((value) => value.pipe(Redacted.value, Schema.decodeEffect(limitsJson, { onExcessProperty: 'error' }))),
 );
 
 /** Every request whose source no trusted party named shares this key. */

@@ -136,7 +136,7 @@ export const GroupBuildSchema = Schema.Struct({
   done: Schema.optionalKey(Schema.Boolean),
   page: Schema.optionalKey(Schema.Int),
   /** Owner keys of the rows skipped so far, each once. */
-  skipped: Schema.optionalKey(Schema.Array(Schema.String)),
+  skipped: Schema.String.pipe(Schema.Array, Schema.optionalKey),
 });
 export type GroupBuild = typeof GroupBuildSchema.Type;
 

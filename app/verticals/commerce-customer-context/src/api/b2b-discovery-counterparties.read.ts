@@ -74,7 +74,10 @@ export const runB2bDiscoveryCounterparties = Effect.fn('B2bDiscoveryCounterparti
         })
       : decodeAnswer({ counterparties: shown, generation, outcome });
   // Rows the owner contract cannot state (out of order, repeated) are unverifiable, never a shorter list.
-  return answer(Option.getOrElse(result, () => unavailable));
+  return result.pipe(
+    Option.getOrElse(() => unavailable),
+    answer,
+  );
 });
 
 const b2bDiscoveryCounterpartiesEntrypoint = defineTenantModuleEntrypoint({

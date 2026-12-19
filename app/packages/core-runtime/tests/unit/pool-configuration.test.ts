@@ -273,7 +273,7 @@ it.effect('a checkout beyond the explicit size waits in the pool and fails at it
     const held = yield* Effect.scoped(
       Effect.gen(function* holdOnlyConnection() {
         yield* client.reserve;
-        const waiting = yield* Effect.forkChild(Effect.flip(client.unsafe(probe)));
+        const waiting = yield* client.unsafe(probe).pipe(Effect.flip, Effect.forkChild);
         yield* awaitOneWaitingCheckout(client.poolStats, QUEUE_POLL_LIMIT);
 
         yield* TestClock.adjust(Duration.millis(SAMPLE_INTERVAL_MILLIS));

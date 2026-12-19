@@ -1053,7 +1053,7 @@ it.live('switches the fail-closed seam to the generated runtime facade once the 
       const { dependencies } = yield* Schema.decodeUnknownEffect(PackageDependenciesSchema)(
         contentOf(runtime, packageManifest),
       );
-      expect(dependencies['@effect/sql-pg']).toBe('4.1.4');
+      expect(dependencies['@effect/sql-pg']).toBe('4.2.1');
       yield* applyMutations(runtime);
 
       expect(yield* planBoundary(root)).toEqual([]);

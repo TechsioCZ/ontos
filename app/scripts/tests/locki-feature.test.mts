@@ -1,3 +1,4 @@
+import workspacePackage from '../../package.json' with { type: 'json' };
 import { spawnSync } from 'node:child_process';
 import { chmod, cp, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -15,7 +16,10 @@ it.live('pins pnpm to the native mise backend for cross-platform sandbox install
   Effect.gen(function* testEffect1() {
     const miseConfiguration = yield* Effect.tryPromise(() => readFile(path.join(workspaceRoot, '.mise.toml'), 'utf-8'));
     expect(miseConfiguration).not.toMatch(/\[tool_alias\]/u);
-    expect(miseConfiguration).toMatch(/\[tools\][\s\S]*pnpm = \{ version = "12\.21\.0", allow_builds = \["pnpm"\] \}/u);
+    const pnpm = /\[tools\][\s\S]*pnpm = \{ version = "(?<version>\d+\.\d+\.\d+)", allow_builds = \["pnpm"\] \}/u.exec(
+      miseConfiguration,
+    );
+    expect(`pnpm@${pnpm?.groups?.['version']}`).toBe(workspacePackage.packageManager);
   }),
 );
 

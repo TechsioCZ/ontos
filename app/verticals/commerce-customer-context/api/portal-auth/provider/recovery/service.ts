@@ -113,10 +113,11 @@ const unavailable = (operation: string, cause: unknown): CommercePortalAuthRecov
   );
 
 const expirationFrom = (now: Date): Date =>
-  DateTime.toDate(
-    DateTime.add(DateTime.makeUnsafe(now), {
+  DateTime.makeUnsafe(now).pipe(
+    DateTime.add({
       seconds: COMMERCE_PORTAL_AUTH_POLICY.emailVerification.expiresInSeconds,
     }),
+    DateTime.toDate,
   );
 
 export class CommercePortalAuthRecoveryService extends Context.Service<

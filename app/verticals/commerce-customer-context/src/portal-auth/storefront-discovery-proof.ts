@@ -138,7 +138,7 @@ export const makeDiscoveryCipher = Effect.fn('StorefrontDiscovery.makeCipher')(f
   const random = yield* SecureRandom.SecureRandom;
   const { subtle } = globalThis.crypto;
   const key = cipher(
-    subtle.importKey.bind(subtle, 'raw', utf8(Redacted.value(secret)), 'HKDF', false, ['deriveKey']),
+    subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
   ).pipe(
     Effect.flatMap((base) =>
       cipher(

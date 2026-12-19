@@ -516,8 +516,9 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
   suite.effect('rejects a deployed environment before database or process I/O', () =>
     Effect.scoped(
       Effect.gen(function* deployedEnvironmentGuard() {
-        const context = yield* Layer.build(
-          ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' })),
+        const context = yield* ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' }).pipe(
+          ConfigProvider.layer,
+          Layer.build,
         );
         const failure = yield* Effect.flip(
           makeIsolatedNativeDatabaseFixture({

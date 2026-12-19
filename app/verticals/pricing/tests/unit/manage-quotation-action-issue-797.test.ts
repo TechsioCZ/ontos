@@ -282,8 +282,9 @@ describe('Quotation management Action', () => {
       const { decision } = issuanceRequest.currentResult.commercialTotal;
       // Producers retain the instant captured before their per-line Catalog requests, so it can predate
       // every Catalog assessment. Pricing must replace it before any quantity-basis temporal binding runs.
-      const retainedOperationTime = DateTime.formatIso(
-        DateTime.subtract(DateTime.makeUnsafe(decision.operationTime), { minutes: 1 }),
+      const retainedOperationTime = DateTime.makeUnsafe(decision.operationTime).pipe(
+        DateTime.subtract({ minutes: 1 }),
+        DateTime.formatIso,
       );
       const actionPayload = yield* Schema.decodeEffect(ManageQuotationPayloadSchema)({
         candidateRef: issuanceRequest.binding.candidateRef,

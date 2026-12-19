@@ -59,7 +59,7 @@ const EchoFields = {
   facts: Schema.Struct({
     bindingRef: Schema.String,
     channel: Schema.String,
-    dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+    dataCategoryRefs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
     recipientRef: CommunicationResourceRefSchema,
     sourcePurposeRef: Schema.String,
   }),

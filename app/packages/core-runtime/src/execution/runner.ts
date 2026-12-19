@@ -223,7 +223,7 @@ const admitAndOpen = Effect.fnUntraced(function* admitAndOpen<
   }
   // A decided denial is the typed answer of whatever settlement followed; an interruption stays one.
   return yield* deniedHere && !Cause.hasInterruptsOnly(exit.cause)
-    ? Effect.fail(ownerDeniedFrom(exit.cause))
+    ? exit.cause.pipe(ownerDeniedFrom, Effect.fail)
     : Effect.failCause(exit.cause);
 });
 
@@ -434,7 +434,7 @@ const openSession = Effect.fn('KernelSessions.open')(function* openSession<
         ),
   );
   if (Exit.isFailure(checkExit)) {
-    return yield* deniedAtOpen ? Effect.fail(ownerDeniedFrom(checkExit.cause)) : Effect.failCause(checkExit.cause);
+    return yield* deniedAtOpen ? checkExit.cause.pipe(ownerDeniedFrom, Effect.fail) : Effect.failCause(checkExit.cause);
   }
 
   const workScope = yield* Scope.fork(sessionScope, 'parallel');

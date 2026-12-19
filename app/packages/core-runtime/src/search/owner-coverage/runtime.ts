@@ -236,7 +236,7 @@ const releasePage = Effect.fn('OwnerCoverage.releasePage')(function* releasePage
   if ((yield* currentScope(input)) !== scopeRevision) {
     return restart();
   }
-  const permitted = Chunk.toReadonlyArray(verified.rows);
+  const permitted = verified.rows.pipe(Chunk.toReadonlyArray);
   if (
     verified.changed ||
     coverage.kind !== 'owner-set' ||

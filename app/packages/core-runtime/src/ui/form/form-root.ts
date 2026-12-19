@@ -15,7 +15,7 @@ const HasFormRegistry = createContext(false);
 const subscribe = () => EffectFunction.constVoid;
 
 /** A fresh atom registry per Shell render. Server defaults must never enter the process-wide registry. */
-export const FormRegistry = ({ children }: { readonly children: ReactNode }) =>
+export const FormRegistry: FC<{ readonly children: ReactNode }> = ({ children }) =>
   createElement(RegistryProvider, null, createElement(HasFormRegistry, { value: true }, children));
 
 /** True while the form's submit runs: every bound control and the submit button are disabled. */

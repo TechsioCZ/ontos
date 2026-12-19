@@ -282,7 +282,7 @@ const portOfUrl = (endpoint: URL): number => (endpoint.port === '' ? 0 : Number(
 
 const listenOn = (port: number, document: string) =>
   Effect.callback<Server>((resume) => {
-    const http = process.getBuiltinModule('http');
+    const http = process.getBuiltinModule('node:http');
     const created = http.createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(document);

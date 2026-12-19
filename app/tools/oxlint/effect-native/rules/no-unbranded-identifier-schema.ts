@@ -543,7 +543,7 @@ export const rule = defineRule({
       return isSchemaConstructorArgument(current) || isSpreadFieldBag(node);
     };
 
-    const propertyKey = (property: ESTree.ObjectProperty): string | null => {
+    const propertyKey = (property: ESTree.ObjectMethodProperty | ESTree.ObjectProperty): string | null => {
       return keyName(property.key, property.computed);
     };
 

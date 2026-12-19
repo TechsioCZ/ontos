@@ -58,11 +58,10 @@ export const GroupUnitStoresLive = Layer.effect(
     const services = yield* Effect.context<StoreServices>();
     return {
       forRegistration: (registration) =>
-        Effect.scoped(
-          Layer.build(
-            Layer.merge(makeCoreSearchProjectionStoreLive([registration]), makeCoreSearchCatchUpLive([registration])),
-          ),
-        ).pipe(
+        makeCoreSearchProjectionStoreLive([registration]).pipe(
+          Layer.merge(makeCoreSearchCatchUpLive([registration])),
+          Layer.build,
+          Effect.scoped,
           Effect.map((built) => ({
             catchUp: Context.get(built, CoreSearchCatchUpStore),
             projection: Context.get(built, CoreSearchProjectionStore),

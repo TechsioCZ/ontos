@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/party-registry",
     "version": "0.1.0",
-    "buildMarker": "19c1c4375b709fbd",
-    "build": "19c1c4375b709fbd"
+    "buildMarker": "630b2a1fd758a02d",
+    "build": "630b2a1fd758a02d"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/party-registry",
       "version": "0.1.0",
-      "buildMarker": "19c1c4375b709fbd",
-      "build": "19c1c4375b709fbd",
+      "buildMarker": "630b2a1fd758a02d",
+      "build": "630b2a1fd758a02d",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/party-registry",
       "version": "0.1.0",
-      "buildMarker": "19c1c4375b709fbd",
-      "build": "19c1c4375b709fbd",
+      "buildMarker": "630b2a1fd758a02d",
+      "build": "630b2a1fd758a02d",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "party-registry",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "19c1c4375b709fbd"
+        "buildId": "630b2a1fd758a02d"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {

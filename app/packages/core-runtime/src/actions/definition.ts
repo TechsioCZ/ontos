@@ -139,7 +139,7 @@ const ActionDefinitionInvariantError = Schema.TaggedError<Error>()('ActionDefini
   message: Schema.String,
 });
 
-const failActionDefinition = (message: string): never => {
+const failActionDefinition: (message: string) => never = (message) => {
   throw new ActionDefinitionInvariantError({ message });
 };
 
@@ -506,22 +506,20 @@ const validateActionEntrypoint = <Policy>(descriptor: ActionDescriptorValidation
     descriptor.entrypoint.scope !== (descriptor.owningModuleKey.startsWith('core.') ? 'system' : 'tenant') ||
     !Object.isFrozen(descriptor.entrypoint)
   ) {
-    return failActionDefinition(
+    failActionDefinition(
       'Action entrypoint must be an immutable action/write descriptor with the required owner scope',
     );
   }
 };
 const validateActionLegalEntityScope = <Policy>(descriptor: ActionDescriptorValidationInput<Policy>): void => {
   if (!LEGAL_ENTITY_SCOPES.some((scope) => scope === descriptor.legalEntityScope)) {
-    return failActionDefinition('Action legal-entity scope must be required, optional, or forbidden');
+    failActionDefinition('Action legal-entity scope must be required, optional, or forbidden');
   }
   if (
     descriptor.legalEntityPermission !== undefined &&
     (descriptor.legalEntityPermission !== 'manage_counterparty' || descriptor.legalEntityScope !== 'required')
   ) {
-    return failActionDefinition(
-      'Action Legal Entity permission must be supported and require trusted Legal Entity scope',
-    );
+    failActionDefinition('Action Legal Entity permission must be supported and require trusted Legal Entity scope');
   }
 };
 const validateActionPermissions = <Policy>(descriptor: ActionDescriptorValidationInput<Policy>): void => {
@@ -533,7 +531,7 @@ const validateActionPermissions = <Policy>(descriptor: ActionDescriptorValidatio
       !Schema.is(ActionResourcePermissionDeclarationSchema)(descriptor.resourcePermission)) ||
     (descriptor.tenantPermission !== undefined && !Predicate.isFunction(descriptor.tenantPermission))
   ) {
-    return failActionDefinition('Action permission declarations and resolvers must be valid');
+    failActionDefinition('Action permission declarations and resolvers must be valid');
   }
 };
 const validateActionPolicies = <Policy>(
@@ -541,15 +539,15 @@ const validateActionPolicies = <Policy>(
   policies: readonly Policy[] | undefined,
 ): void => {
   if (!Array.isArray(policies)) {
-    return failActionDefinition('Action policies must be an explicit readonly array of Policy references');
+    failActionDefinition('Action policies must be an explicit readonly array of Policy references');
   }
   validateActionPermissions(descriptor);
   for (const policy of policies) {
     if (!isActionPolicy(policy)) {
-      return failActionDefinition('Action policies must contain direct Policy object references');
+      failActionDefinition('Action policies must contain direct Policy object references');
     }
     if (policy.scope === 'microvertical' && policy.owningModuleKey !== descriptor.owningModuleKey) {
-      return failActionDefinition('A MicroVertical Policy must be owned by the Action owning module');
+      failActionDefinition('A MicroVertical Policy must be owned by the Action owning module');
     }
   }
 };
@@ -573,42 +571,40 @@ const validateActionAccessBinding = <Policy>(
 ): void => {
   const { accessAmount, accessOwnerFacts, accessReducesAuthority, accessTarget } = descriptor;
   if (accessTarget !== undefined && !Predicate.isFunction(accessTarget)) {
-    return failActionDefinition('Action access target must be a resolver function');
+    failActionDefinition('Action access target must be a resolver function');
   }
   if (accessAmount !== undefined && !Predicate.isFunction(accessAmount)) {
-    return failActionDefinition('Action access amount must be a resolver function');
+    failActionDefinition('Action access amount must be a resolver function');
   }
   if (accessReducesAuthority !== undefined) {
     if (!Predicate.isFunction(accessReducesAuthority)) {
-      return failActionDefinition('Action access reduces-authority declaration must be a resolver function');
+      failActionDefinition('Action access reduces-authority declaration must be a resolver function');
     }
     if (declaration === undefined) {
-      return failActionDefinition(
+      failActionDefinition(
         'Action accessReducesAuthority requires the descriptor to declare its own accessDeclaration',
       );
     }
   }
   if (accessOwnerFacts !== undefined) {
     if (!Predicate.isFunction(accessOwnerFacts)) {
-      return failActionDefinition('Action access owner facts must be a resolver function');
+      failActionDefinition('Action access owner facts must be a resolver function');
     }
     if (declaration === undefined) {
-      return failActionDefinition(
-        'Action accessOwnerFacts requires the descriptor to declare its own accessDeclaration',
-      );
+      failActionDefinition('Action accessOwnerFacts requires the descriptor to declare its own accessDeclaration');
     }
   }
   if (accessTarget !== undefined) {
     if (declaration === undefined) {
-      return failActionDefinition('Action accessTarget requires the descriptor to declare its own accessDeclaration');
+      failActionDefinition('Action accessTarget requires the descriptor to declare its own accessDeclaration');
     }
     if (declaration.selectors.length === 0) {
-      return failActionDefinition(
+      failActionDefinition(
         'Action accessTarget requires a record-scoped declaration: a scope-wide capability acts on no single record (Q2)',
       );
     }
     if (declaration.selectors.some((selector) => selector !== 'all')) {
-      return failActionDefinition(
+      failActionDefinition(
         'Action accessTarget decides one record, which no holder-relative selector (assigned, entrusted, team) can be checked against yet (R5a-7)',
       );
     }
@@ -617,14 +613,14 @@ const validateActionAccessBinding = <Policy>(
     return;
   }
   if (declaration === undefined) {
-    return failActionDefinition('Action accessAmount requires the descriptor to declare its own accessDeclaration');
+    failActionDefinition('Action accessAmount requires the descriptor to declare its own accessDeclaration');
   }
   const { amountInput } = declaration;
   if (amountInput === undefined) {
-    return failActionDefinition('Action accessAmount requires the declaration to declare its amountInput');
+    failActionDefinition('Action accessAmount requires the declaration to declare its amountInput');
   }
   if (!amountInput.startsWith(derivedAmountInputPrefix)) {
-    return failActionDefinition(
+    failActionDefinition(
       `Action accessAmount requires amountInput to name a server-derived total (${derivedAmountInputPrefix}*), never a client-supplied amount (O18)`,
     );
   }

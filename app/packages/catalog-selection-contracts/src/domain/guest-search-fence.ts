@@ -87,12 +87,12 @@ export const guestSearchFenceVerdict = (
     sourceEpoch,
     tenantId: expectedBasis.tenantId,
   };
-  return decodeBasis(
-    Option.match(nextBoundary, {
+  return nextBoundary.pipe(
+    Option.match({
       onNone: () => unbounded,
       onSome: (boundary) => ({ ...unbounded, nextBoundary: boundary }),
     }),
-  ).pipe(
+    decodeBasis,
     Option.map((owner): GuestSearchFenceVerdict => {
       const classificationBasis = formatDiscoveryClassificationBasis(fence.value);
       if (

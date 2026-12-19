@@ -45,17 +45,20 @@ interface SchemaNode {
 }
 
 const SchemaNodeSchema: Schema.Codec<SchemaNode> = Schema.Struct({
-  anyOf: Schema.optionalKey(Schema.Array(Schema.suspend(() => SchemaNodeSchema))),
-  enum: Schema.optionalKey(Schema.Array(Schema.Union([Schema.Boolean, Schema.Number, Schema.String, Schema.Null]))),
+  anyOf: Schema.suspend(() => SchemaNodeSchema).pipe(Schema.Array, Schema.optionalKey),
+  enum: Schema.Union([Schema.Boolean, Schema.Number, Schema.String, Schema.Null]).pipe(
+    Schema.Array,
+    Schema.optionalKey,
+  ),
   items: Schema.optionalKey(Schema.suspend(() => SchemaNodeSchema)),
-  oneOf: Schema.optionalKey(Schema.Array(Schema.suspend(() => SchemaNodeSchema))),
+  oneOf: Schema.suspend(() => SchemaNodeSchema).pipe(Schema.Array, Schema.optionalKey),
   properties: Schema.optionalKey(
     Schema.Record(
       Schema.String,
       Schema.suspend(() => SchemaNodeSchema),
     ),
   ),
-  required: Schema.optionalKey(Schema.Array(Schema.String)),
+  required: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   type: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
 });
 
@@ -65,16 +68,12 @@ const OperationIdSchema = Schema.String.pipe(Schema.brand('OpenApiOperationId'))
 
 const OperationSchema = Schema.Struct({
   operationId: Schema.optionalKey(OperationIdSchema),
-  parameters: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        in: Schema.String,
-        name: Schema.String,
-        required: Schema.optionalKey(Schema.Boolean),
-        schema: Schema.optionalKey(SchemaNodeSchema),
-      }),
-    ),
-  ),
+  parameters: Schema.Struct({
+    in: Schema.String,
+    name: Schema.String,
+    required: Schema.optionalKey(Schema.Boolean),
+    schema: Schema.optionalKey(SchemaNodeSchema),
+  }).pipe(Schema.Array, Schema.optionalKey),
   requestBody: Schema.optionalKey(Schema.Struct({ content: Schema.optionalKey(ContentSchema) })),
   responses: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Struct({ content: Schema.optionalKey(ContentSchema) })),

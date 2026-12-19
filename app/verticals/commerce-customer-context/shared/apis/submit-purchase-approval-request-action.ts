@@ -32,7 +32,7 @@ export const SubmitPurchaseApprovalRequestActionForbiddenProblemSchema = makePro
       'BUYER_PERMISSION_DENIED',
       'PERMISSION_DENIED',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const SubmitPurchaseApprovalRequestActionNotFoundProblemSchema = makeProblemDetailsSchema(

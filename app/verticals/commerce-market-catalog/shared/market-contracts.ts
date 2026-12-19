@@ -142,7 +142,7 @@ export const EligibleMarketTupleSetSchema = Schema.Struct({
    */
   guestPredicateCoveredToObservation: Schema.optionalKey(Schema.Boolean),
   /** The Market of each tuple once, as its definition revision states it. */
-  markets: Schema.optionalKey(Schema.Array(EligibleMarketSchema)),
+  markets: EligibleMarketSchema.pipe(Schema.Array, Schema.optionalKey),
   nextApplicabilityBoundary: Schema.optionalKey(Schema.DateTimeUtcFromString),
   outcome: Schema.Literal('ELIGIBLE_MARKET_TUPLES'),
   tuples: Schema.Array(EligibleMarketTupleSchema),

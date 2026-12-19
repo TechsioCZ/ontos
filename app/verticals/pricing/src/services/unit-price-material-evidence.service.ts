@@ -27,7 +27,7 @@ const encodePriceIdentityKey = Schema.encodeUnknownResult(Schema.fromJsonString(
 
 /** Stable owner predicate for the complete Current set at one exact Group Price key. */
 export const unitPriceGroupAbsencePredicateRef = (request: ExactPriceLookupRequest): string =>
-  `commerce.pricing.current-exact-group-price:${Hex.encode(sha256(utf8ToBytes(Result.getOrThrow(encodePriceIdentityKey(request.exactKey)))))}`;
+  `commerce.pricing.current-exact-group-price:${encodePriceIdentityKey(request.exactKey).pipe(Result.getOrThrow, utf8ToBytes, sha256, Hex.encode)}`;
 
 /**
  * The Group-price absence proof a Tier path must retain when the no-group Price was used after proven Group absence:

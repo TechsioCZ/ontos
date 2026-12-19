@@ -50,7 +50,7 @@ interface MigrationSchema {
 const query = <Row extends object>(client: PgClient.PgClient, text: string, values: readonly unknown[] = []) =>
   client.unsafe<Row>(text, values);
 
-const failedConstraint = (failure: SqlError) => Option.getOrUndefined(findPostgresFailure(failure))?.constraint;
+const failedConstraint = (failure: SqlError) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.constraint;
 
 const dropSchema = (pool: PgClient.PgClient, schema: MigrationSchema) =>
   query(pool, `drop schema if exists ${schema.quotedName} cascade`).pipe(Effect.orDie);
@@ -377,7 +377,7 @@ const migrationProgram = Effect.gen(function* migrationProgramEffect() {
   yield* Effect.gen(function* lateFailureFixture() {
     const statements = yield* migrationStatements(fileSystem, lateFailure);
     const failure = yield* Effect.flip(runMigration(pool, [...statements, 'select 1 / 0']));
-    expect(Option.getOrUndefined(findPostgresFailure(failure))?.code).toBe('22012');
+    expect(failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('22012');
 
     const namespaceColumn = yield* query<{ column_name: string }>(
       pool,

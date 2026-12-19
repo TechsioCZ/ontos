@@ -79,7 +79,7 @@ const noRecorder = Effect.gen(function* noRecorder() {
 /** Serves one download whose provider is `storage`, and returns the loopback URL. */
 const serveDownload = (storage: ObjectStorageService, recorder: typeof MediaIntegrityRecorder.Service) =>
   Effect.gen(function* serving() {
-    const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+    const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
       host: '127.0.0.1',
       port: 0,
     });

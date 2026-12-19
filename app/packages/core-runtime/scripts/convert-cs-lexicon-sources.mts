@@ -992,8 +992,10 @@ export const convertCsLexiconSourcesCommand = Command.make(
 
 const [, invokedPath] = process.argv;
 if (invokedPath !== undefined && import.meta.url === pathToFileURL(invokedPath).href) {
-  const mainLayer = Layer.effectDiscard(Command.run(convertCsLexiconSourcesCommand, { version: '1.0.0' })).pipe(
+  const mainLayer = convertCsLexiconSourcesCommand.pipe(
+    Command.run({ version: '1.0.0' }),
+    Layer.effectDiscard,
     Layer.provide(NodeServices.layer),
   );
-  NodeRuntime.runMain(Effect.scoped(Layer.build(mainLayer)).pipe(Effect.asVoid));
+  NodeRuntime.runMain(mainLayer.pipe(Layer.build, Effect.scoped, Effect.asVoid));
 }

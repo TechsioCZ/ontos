@@ -104,9 +104,12 @@ export class ContentDigest {
         this.#pure.update(chunk);
       });
     }
-    return Effect.flatMap(Effect.service(DigestStepTimeout), (guard) =>
-      Effect.promise(native.writer.write.bind(native.writer, chunk)).pipe(
-        Effect.timeoutOrElse({ duration: guard, orElse: stuckDigestStep }),
+    return DigestStepTimeout.pipe(
+      Effect.service,
+      Effect.flatMap((guard) =>
+        Effect.promise(native.writer.write.bind(native.writer, chunk)).pipe(
+          Effect.timeoutOrElse({ duration: guard, orElse: stuckDigestStep }),
+        ),
       ),
     );
   }
@@ -126,18 +129,21 @@ export class ContentDigest {
     // The digest of the platform stream settles only once it is closed.
     const { stream, writer } = native;
     const digest: unknown = Predicate.hasProperty(stream, 'digest') ? stream.digest : undefined;
-    return Effect.flatMap(Effect.service(DigestStepTimeout), (guard) =>
-      Effect.promise(writer.close.bind(writer)).pipe(
-        Effect.andThen(Effect.promise(Promise.resolve.bind(Promise, digest))),
-        Effect.flatMap(Schema.decodeUnknownEffect(ArrayBufferSchema)),
-        Effect.map((bytes) => identityOf(this.#byteSize, new Uint8Array(bytes))),
-        Effect.tap((identity) =>
-          Effect.sync(() => {
-            this.#identity = identity;
-          }),
+    return DigestStepTimeout.pipe(
+      Effect.service,
+      Effect.flatMap((guard) =>
+        Effect.promise(writer.close.bind(writer)).pipe(
+          Effect.andThen(Effect.promise(Promise.resolve.bind(Promise, digest))),
+          Effect.flatMap(Schema.decodeUnknownEffect(ArrayBufferSchema)),
+          Effect.map((bytes) => identityOf(this.#byteSize, new Uint8Array(bytes))),
+          Effect.tap((identity) =>
+            Effect.sync(() => {
+              this.#identity = identity;
+            }),
+          ),
+          Effect.orDie,
+          Effect.timeoutOrElse({ duration: guard, orElse: stuckDigestStep }),
         ),
-        Effect.orDie,
-        Effect.timeoutOrElse({ duration: guard, orElse: stuckDigestStep }),
       ),
     );
   }

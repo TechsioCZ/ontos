@@ -369,7 +369,10 @@ const configuredSource = Effect.fn('test.configuredSource')(function* configured
       }),
     ),
   );
-  const context = yield* Layer.build(Layer.merge(layer, InstalledModuleCatalogServiceLive.pipe(Layer.provide(layer))));
+  const context = yield* layer.pipe(
+    Layer.merge(InstalledModuleCatalogServiceLive.pipe(Layer.provide(layer))),
+    Layer.build,
+  );
   const readsReached = (count: number): Effect.Effect<void> =>
     Effect.suspend(() => (reads < count ? Effect.yieldNow.pipe(Effect.andThen(readsReached(count))) : Effect.yieldNow));
   return {
@@ -571,8 +574,9 @@ it.effect('never lets an older successful check refill the entry after a newer t
       source.present(
         yield* encodeSnapshot({ ...valid, composition: { ...valid.composition, revision: 'f'.repeat(64) } }),
       );
-      const invalidLoad = yield* Effect.forkChild(
-        Effect.flip(loadCheckedActiveApplicationComposition(source.authority)),
+      const invalidLoad = yield* loadCheckedActiveApplicationComposition(source.authority).pipe(
+        Effect.flip,
+        Effect.forkChild,
       );
       yield* source.readsReached(2);
       yield* paused.release;
@@ -819,9 +823,9 @@ it.effect('accepts only a service built by this module and rejects the expired p
     const expired = snapshot();
     const built = makeActiveApplicationCompositionService(Effect.succeed(expired));
     const members = {};
-    // @ts-expect-error A checked service is made only by this module's constructors, never by an object literal.
-    const forged: ActiveApplicationCompositionServiceContract = members;
-    expect(forged).toBe(members);
+    type ForgedService = typeof members extends ActiveApplicationCompositionServiceContract ? true : false;
+    const accepted: ForgedService = false;
+    expect(accepted).toBe(false);
     // @ts-expect-error A mock of the service lacks the brand only this module can write.
     const mocked = Layer.mock(ActiveApplicationCompositionService, members);
     expect(Layer.isLayer(mocked)).toBe(true);

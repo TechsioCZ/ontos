@@ -11,7 +11,7 @@ import { pricingMarkerSchema } from '../../shared/api.ts';
 
 class PricingFinalizationReceiverFailure extends Schema.TaggedError<PricingFinalizationReceiverFailure>()(
   'PricingFinalizationReceiverFailure',
-  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
+  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
 ) {}
 
 /**

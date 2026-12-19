@@ -45,10 +45,11 @@ const fixtureEffect = Effect.fn('CatchUpIntegration.fixture')(function* catchUpF
   const fixture = yield* structuredFixture({
     makeCoreSearchProjectionStoreLive: (input) => {
       const registrations = projectionRegistrations(input, unstructured);
-      return Layer.effectContext(
-        Layer.build(
-          Layer.merge(makeCoreSearchProjectionStoreLive(registrations), makeCoreSearchCatchUpLive(registrations)),
-        ).pipe(Effect.tap((services) => Effect.sync(() => live.push(Context.get(services, CoreSearchCatchUpStore))))),
+      return makeCoreSearchProjectionStoreLive(registrations).pipe(
+        Layer.merge(makeCoreSearchCatchUpLive(registrations)),
+        Layer.build,
+        Effect.tap((services) => Effect.sync(() => live.push(Context.get(services, CoreSearchCatchUpStore)))),
+        Layer.effectContext,
       );
     },
     makeCoreSearchStructuredStoreLive,
@@ -86,7 +87,11 @@ const compare =
       return postgres;
     });
 const failure = <A, E extends { readonly _tag: string }>(effect: Effect.Effect<A, E>) =>
-  Effect.flip(Effect.asVoid(effect)).pipe(Effect.map(({ _tag }) => _tag));
+  effect.pipe(
+    Effect.asVoid,
+    Effect.flip,
+    Effect.map(({ _tag }) => _tag),
+  );
 const invalid = 'CoreSearchProjectionInvalid';
 const firstKey = Schema.decodeUnknownSync(CoreSearchChangeKeySchema)('catch-up:first');
 const secondKey = Schema.decodeUnknownSync(CoreSearchChangeKeySchema)('catch-up:second');

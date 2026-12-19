@@ -50,14 +50,14 @@ const readFailure = <Value>(
 ): Effect.Effect<Value, ReadHandlerNotFound | ReadHandlerUnavailable> =>
   effect.pipe(
     Effect.catchTags({
-      PaymentConflict: (failure) => Effect.fail(unavailable(failure)),
+      PaymentConflict: (failure) => failure.pipe(unavailable, Effect.fail),
       PaymentRejected: (failure) =>
         Effect.fail(
           failure.code === 'payment_not_found'
             ? new ReadHandlerNotFound({ code: 'read_handler_not_found', reason: 'The Payment does not exist' })
             : unavailable(failure),
         ),
-      PaymentUnavailable: (failure) => Effect.fail(unavailable(failure)),
+      PaymentUnavailable: (failure) => failure.pipe(unavailable, Effect.fail),
     }),
   );
 

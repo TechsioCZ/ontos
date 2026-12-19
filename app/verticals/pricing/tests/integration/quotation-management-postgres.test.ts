@@ -312,7 +312,7 @@ it.live('round-trips complete Quotation-backed Confirmation evidence through nat
       yield* cleanup;
       yield* Effect.addFinalizer(() => cleanup.pipe(Effect.orDie));
       const encoded = yield* Schema.encodeEffect(
-        Schema.fromJsonString(Schema.toCodecJson(PricingCommitmentConfirmationIssuedSchema)),
+        PricingCommitmentConfirmationIssuedSchema.pipe(Schema.toCodecJson, Schema.fromJsonString),
       )(confirmation);
       const persist = () =>
         runtime.transaction((transaction) =>

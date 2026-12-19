@@ -919,7 +919,7 @@ for (const variant of [
 ] as const) {
   it.effect(`retains ${variant} through successful actual Catalog reader and whole monetary consumer #1225`, () =>
     Effect.gen(function* successfulWholeCatalog1225() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-28T12:00:00.500Z')));
+      yield* DateTime.makeUnsafe('2026-09-28T12:00:00.500Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const first = yield* unitPriceCalculationAttempt({
         groupPath: false,
         occurrenceId: 'TEST:1225:original-A',
