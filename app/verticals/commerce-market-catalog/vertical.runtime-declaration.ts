@@ -283,6 +283,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
             scope: 'tenant',
           },
           expose: './PageFeeds',
+          legalEntityScope: 'optional',
           routePath: '/prodej/feedy',
         }),
         pageContribution({
