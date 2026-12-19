@@ -2,6 +2,7 @@
 // @ontos-deployment-app-id commerce-storefront-api
 // @ontos-module-id commerce.storefront-api
 import { defineOntosModuleManifest } from '@app/core-runtime';
+import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
@@ -35,7 +36,44 @@ import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 // </generated-module-manifest-imports>
 
-export const commerceStorefrontApiManifest = defineOntosModuleManifest({
+interface CommerceStorefrontApiManifest extends Omit<OntosModuleManifestInput, 'publicSurface'> {
+  readonly publicSurface: Omit<OntosModuleManifestInput['publicSurface'], 'api'> & {
+    readonly api: {
+      readonly contents: typeof ContentsChannelApi;
+      readonly context: typeof ContextChannelApi;
+      readonly 'counterparty-access': typeof CounterpartyAccessChannelApi;
+      readonly 'counterparty-access-change': typeof CounterpartyAccessChangeChannelApi;
+      readonly 'counterparty-address-book': typeof CounterpartyAddressBookChannelApi;
+      readonly 'counterparty-invitation': typeof CounterpartyInvitationChannelApi;
+      readonly 'counterparty-invitation-detail': typeof CounterpartyInvitationDetailChannelApi;
+      readonly 'counterparty-payment-terms': typeof CounterpartyPaymentTermsChannelApi;
+      readonly 'counterparty-profile': typeof CounterpartyProfileChannelApi;
+      readonly 'customer-enrollment-detail': typeof CustomerEnrollmentDetailChannelApi;
+      readonly 'customer-enrollments': typeof CustomerEnrollmentsChannelApi;
+      readonly 'invitation-acceptance': typeof InvitationAcceptanceChannelApi;
+      readonly markets: typeof MarketsChannelApi;
+      readonly me: typeof MeChannelApi;
+      readonly 'portal-account': typeof PortalAccountChannelApi;
+      readonly 'portal-account-changes': typeof PortalAccountChangesChannelApi;
+      readonly products: typeof ProductsChannelApi;
+      readonly 'retail-address-book': typeof RetailAddressBookChannelApi;
+      readonly 'retail-consent-change': typeof RetailConsentChangeChannelApi;
+      readonly 'retail-consents': typeof RetailConsentsChannelApi;
+      readonly 'retail-payment-term-preference': typeof RetailPaymentTermPreferenceChannelApi;
+      readonly 'retail-payment-terms': typeof RetailPaymentTermsChannelApi;
+      readonly 'retail-product-price': typeof RetailProductPriceChannelApi;
+      readonly 'retail-profile': typeof RetailProfileChannelApi;
+      readonly search: typeof SearchChannelApi;
+      readonly 'storefront-catalog-reads': typeof StorefrontCatalogReadsChannelApi;
+      readonly 'storefront-inquiries': typeof StorefrontInquiriesChannelApi;
+      readonly 'storefront-live-changes': typeof StorefrontLiveChangesChannelApi;
+      readonly 'storefront-merchandise': typeof StorefrontMerchandiseChannelApi;
+      readonly 'storefront-orders': typeof StorefrontOrdersChannelApi;
+    };
+  };
+}
+
+export const commerceStorefrontApiManifest: CommerceStorefrontApiManifest = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
     preservesHistoryWhenInactive: true,
