@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 import { buildAccountsFile, loadCatalog, storefrontServiceVariables } from './bootstrap.mjs';
 import { validateStableConfig } from './config.mjs';
-import { applySecrets } from './secrets.mjs';
 import {
   REMOTE_COMPOSITION_URL,
   accessReleaseScript,
