@@ -195,3 +195,25 @@ which uses the runner's existing admission to narrow by uploader; neither read c
 engine. Controls retain failures for access-engine imports, additional imported bindings and the
 same witness in unrelated Media sources. The guard, metadata and declaration suites passed 28/28
 across three files. Runtime authorization and metadata behavior are unchanged by this guard repair.
+
+
+## Provider proof completeness follow-up
+
+The next analyzer review identified six remaining proof defects. Explicit arguments that may be
+undefined now require a safe parameter default; native configuration pipelines have their own
+receiver/transform proof; imported pipeline values need program-origin evidence; package factory
+proofs select the static import export rather than a CommonJS target; every closed owner-group use
+retains strict provider checks; and closed pipeline traversal shares a bounded work budget while
+retaining cycle refusal. Regressions pair unsafe cases with supported native compositions, import-only
+packages, conditional-export fallback and small versus excessive conditional alias chains.
+
+The earlier managed-constructor review comment was acknowledged as addressed; these repairs cover
+additional edge cases without changing machine ingress or metadata runtime authorization.
+
+Validation: the full analyzer run passed 5,386 tests across 34 files; the remaining
+`production-config` file failed initialization when a native Node subprocess timed out. Its isolated
+retry passed 10/10 without changing timeouts. Final targeted resolver/traversal controls passed 5/5:
+three conditional alias levels were accepted in 18 ms, while eighteen levels were refused in 45 ms.
+The earlier focused constructor run passed 647/647. Final analyzer typecheck, scoped typed lint
+(zero warnings/errors) and formatting passed. Independent review's import-only package and nested
+condition-fallback findings were repaired with paired controls. Exact-head CI remains required.

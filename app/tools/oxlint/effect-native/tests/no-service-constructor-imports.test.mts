@@ -20,6 +20,8 @@ import { withTemporaryWorkspace } from './temporary-workspace.mts';
 const nativeEffectImport = "import { Effect } from 'effect';";
 const nativeEdgeLayerImport = "import { Layer } from '@modern-js/bff-effect/effect-edge';";
 const nativeBffHandlerComposition = 'const handlers = Layer.mergeAll(group).pipe(Layer.provide(group), Layer.orDie);';
+const safeProgramExport = 'export const makeProvider = () => Effect.void;';
+const eagerProgramExport = 'export const makeProvider = () => { makeContextualService(); return Effect.void; };';
 const emptyProviderDeclaration = 'const dependency = Layer.mergeAll();';
 const importedProviderDeclaration =
   "import { makeProvider } from './layer-factory.ts'; const dependency = makeProvider();";
@@ -3025,6 +3027,138 @@ describe('proves scoped native owner handler pipelines with configuration-only d
       source: scopedOwnerGroupBffSource.replace(emptyProviderDeclaration, declaration),
     })),
 
+    ...[
+      {
+        declaration:
+          "import { unset } from './unset.ts'; const factory = (value = makeContextualService()) => Effect.void; const dependency = Layer.effectDiscard(factory(unset));",
+        expected: 1,
+        name: 'possibly-undefined-eager-default',
+      },
+      {
+        declaration:
+          "import { unset } from './unset.ts'; const factory = (value = {}) => Effect.void; const dependency = Layer.effectDiscard(factory(unset));",
+        expected: 0,
+        name: 'possibly-undefined-safe-default',
+      },
+      {
+        declaration:
+          'const factory = (value = makeContextualService()) => Effect.void; const dependency = Layer.effectDiscard(factory({}));',
+        expected: 0,
+        name: 'defined-argument-unused-default',
+      },
+      {
+        declaration:
+          "import { ConfigProvider } from 'effect'; const fileProvider = () => ConfigProvider.fromUnknown({}); const dependency = Layer.effectDiscard(Effect.succeed(ConfigProvider.fromEnv().pipe(ConfigProvider.orElse(fileProvider))));",
+        expected: 0,
+        name: 'configuration-pipeline',
+      },
+      {
+        declaration:
+          "import { ConfigProvider } from 'effect'; const dependency = Layer.effectDiscard(Effect.succeed(ConfigProvider.fromEnv().pipe(() => { makeContextualService(); return ConfigProvider.fromEnv(); })));",
+        expected: 1,
+        name: 'configuration-eager-transform',
+      },
+      {
+        declaration: "import { program } from './unset.ts'; const dependency = Layer.effectDiscard(program.pipe());",
+        expected: 1,
+        name: 'imported-custom-pipe',
+      },
+      {
+        declaration:
+          "import { native } from './unset.ts'; const dependency = Layer.effectDiscard(native.pipe(Effect.asVoid));",
+        expected: 0,
+        name: 'imported-native-pipe',
+      },
+    ].map(({ declaration, expected, name }) => ({
+      expected,
+      files: {
+        'api/unset.ts':
+          "import { Effect } from 'effect'; export const unset = undefined; export const native = Effect.void; export const program = { pipe: () => { makeContextualService(); return Effect.void; } };",
+      },
+      name: `bff-scoped-provider-${name}`,
+      source: scopedOwnerGroupBffSource.replace(emptyProviderDeclaration, declaration),
+    })),
+    ...[
+      {
+        conditions: '{"import":"./import.ts"}',
+        expected: 0,
+        imported: safeProgramExport,
+        name: 'import-only',
+        required: '',
+      },
+      {
+        conditions: '{"node":{"require":"./require.ts"},"import":"./import.ts"}',
+        expected: 0,
+        imported: safeProgramExport,
+        name: 'nested-condition-fallthrough',
+        required: eagerProgramExport,
+      },
+      {
+        conditions: '{"import":"./import.ts"}',
+        expected: 1,
+        imported: safeProgramExport,
+        name: 'unexported-subpath',
+        required: '',
+      },
+      {
+        expected: 0,
+        imported: safeProgramExport,
+        name: 'conditional-import-safe',
+        required: eagerProgramExport,
+      },
+      {
+        expected: 1,
+        imported: eagerProgramExport,
+        name: 'conditional-import-unsafe',
+        required: safeProgramExport,
+      },
+    ].map(({ conditions, expected, imported, name, required }) => {
+      const exports: unknown =
+        conditions === undefined ? { import: './import.ts', require: './require.ts' } : JSON.parse(conditions);
+      return {
+        expected,
+        files: {
+          'node_modules/conditional-provider/import.ts': `import { Effect } from 'effect'; ${imported}`,
+          'node_modules/conditional-provider/package.json': JSON.stringify({
+            exports,
+            name: 'conditional-provider',
+            type: 'module',
+          }),
+          'node_modules/conditional-provider/require.ts': `import { Effect } from 'effect'; ${required}`,
+        },
+        name: `bff-scoped-provider-${name}`,
+        source: scopedOwnerGroupBffSource.replace(
+          emptyProviderDeclaration,
+          `import { makeProvider } from '${name === 'unexported-subpath' ? 'conditional-provider/hidden' : 'conditional-provider'}'; const dependency = Layer.effectDiscard(makeProvider());`,
+        ),
+      };
+    }),
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-unsafe-sibling',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const unsafe = makeContextualService(); const dependency = Layer.mergeAll(); const sibling = group.pipe(Layer.provide(unsafe)); Layer.mergeAll(sibling);',
+      ),
+    },
+    ...[
+      { expected: 0, levels: 3 },
+      { expected: 1, levels: 18 },
+    ].map(({ expected, levels }) => ({
+      expected,
+      name: `bff-layer-value-conditional-budget-${levels}`,
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        [
+          'const branch0 = Layer.empty;',
+          ...Array.from(
+            { length: levels },
+            (_, index) => `const branch${index + 1} = enabled ? branch${index} : branch${index};`,
+          ),
+          `Layer.mergeAll(branch${levels}); const dependency = Layer.mergeAll();`,
+        ].join(' '),
+      ),
+    })),
     { expected: 0, name: 'bff-scoped-owner-handler-configuration', source: scopedOwnerGroupBffSource },
     ...[
       {
