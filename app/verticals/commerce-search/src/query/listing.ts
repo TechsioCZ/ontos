@@ -671,7 +671,7 @@ export const listingStockRoster = (
  * Search reads and keeps no stock. A page without hits names an empty roster without asking Catalog; a read that
  * supplies no Catalog roster reader cannot name one.
  */
-const pageStockRoster = Effect.fnUntraced(function* pageStockRoster(
+export const pageStockRoster = Effect.fnUntraced(function* pageStockRoster(
   read: CatalogStockRosterRead | undefined,
   options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
   pageHits: Parameters<typeof listingStockRoster>[1],
