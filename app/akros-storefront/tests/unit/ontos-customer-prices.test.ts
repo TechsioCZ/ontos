@@ -3,7 +3,8 @@ import { createOperation } from "@ontos/storefront-runtime";
 import { Layer, ManagedRuntime } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProducts } from "@/ontos/catalog-projection";
-import { createCustomerPriceReader } from "@/ontos/customer-prices";
+import { inChannel } from "@/ontos/channel";
+import { createCustomerPriceReader, groupPriceClaimOf } from "@/ontos/customer-prices";
 import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
 
 const portalRequest = vi.fn<CustomerPriceAccountPort["portalRequest"]>();
@@ -194,4 +195,29 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     await expect(readPrices(page, true)).resolves.toBe(page);
     expect(portalRequest).not.toHaveBeenCalled();
   });
+});
+
+it("uses the B2B session's ERP amount and group for the quote claim without changing the shared catalog", async () => {
+  vi.stubEnv(
+    "AKROS_B2B_ERP_OFFERS",
+    `{"${legalEntityId}":{"channelId":"B2B","currencyCode":"CZK","marketId":"wholesale","unitId":"${unitId}","unitQuantity":"1"}}`,
+  );
+  const original = sharedPage();
+  answer([{ ...groupPrice, netAmount: "0.750000000" }]);
+  const priced = await inChannel("B2B", () => readPrices(original, true));
+  const line = { productId: "fixture-product" };
+  expect(groupPriceClaimOf(priced, line)).toEqual({
+    catalogVariantId: variantId,
+    netMinor: 75,
+    priceGroupId: groupId,
+  });
+  expect(groupPriceClaimOf(original, line)).toBeUndefined();
+  expect(portalRequest).toHaveBeenCalledWith(
+    "prices",
+    fixtureOrigin,
+    "commerce-portal.session_token=fixture-only",
+    expect.objectContaining({ marketId: "wholesale" }),
+    undefined,
+    expect.anything(),
+  );
 });
