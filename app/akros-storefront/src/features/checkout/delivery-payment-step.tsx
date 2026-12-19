@@ -37,6 +37,15 @@ const placeholderOf = (
   return status === "loading" ? copy.loading : "";
 };
 
+/** The payment note, naming the test card gateway only while it is offered. */
+const paymentNoteOf = (
+  copy: { cardNote: string; paymentNote: string },
+  paymentMethods: readonly { id: string }[],
+) =>
+  paymentMethods.some((method) => method.id === "ONLINE_GATEWAY")
+    ? `${copy.paymentNote} ${copy.cardNote}`
+    : copy.paymentNote;
+
 /** A polite live region that stays mounted, so screen readers announce its text as it changes. */
 const LiveText = ({ id, text }: { id: string; text: string }) => (
   <p aria-live="polite" data-sf-checkout-methods-state={text === "" ? undefined : id} id={id}>
@@ -217,7 +226,7 @@ export const DeliveryPaymentStep = () => {
           </RadioGroup>
           <LiveText id="payment-methods-state" text={paymentState} />
           <StatusText className="sf-checkout-section-note" size="sm">
-            {copy.paymentNote}
+            {paymentNoteOf(copy, paymentMethods)}
           </StatusText>
         </section>
       </div>

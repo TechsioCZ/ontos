@@ -173,6 +173,9 @@ it("offers cash at the store only with personal pickup and cash on delivery only
   await screen.findByRole("radio", { name: /Osobní odběr v prodejně/u });
   // Before a delivery is chosen every payment is listed.
   expect(paymentNames()).toHaveLength(3);
+  // No card gateway is offered, so the step never promises one.
+  expect(screen.getByText("Zvolený způsob platby se uloží k objednávce.")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("platební brán");
   await user.click(screen.getByRole("radio", { name: /Dobírka/u }));
   await user.click(screen.getByRole("radio", { name: /Osobní odběr v prodejně/u }));
   // Pickup drops dobírka and offers cash at the store; the dropped choice is no longer selected.

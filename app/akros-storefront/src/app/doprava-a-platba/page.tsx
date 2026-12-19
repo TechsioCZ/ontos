@@ -68,6 +68,9 @@ const ShippingPage = async () => {
             </div>
             {!options.paymentMethods.length && <p>{copy.noPayment}</p>}
             <p>{copy.paymentText}</p>
+            {options.paymentMethods.some((method) => method.id === "ONLINE_GATEWAY") && (
+              <p>{copy.cardText}</p>
+            )}
           </section>
         </div>
       </article>
