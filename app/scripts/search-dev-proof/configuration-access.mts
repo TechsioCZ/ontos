@@ -9,6 +9,7 @@ import {
 } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import type { ListAccessChangesResponse } from '../../apps/shell-super-app/shared/access-admin-api.ts';
 import {
+  CurrentSessionSchema,
   ShellAuthenticationApi,
   shellAuthenticationApiContract,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
@@ -26,7 +27,7 @@ import type { StaffSession } from '../search-local/session.mts';
 import type { DevProofConfig, ProofAccountKey } from './config.mts';
 import { liveConfigurationOwner } from './configuration.mts';
 import type { ConfigurationOwner, SaveCandidate, ValidateCandidate } from './configuration.mts';
-import { decodeAnswer, httpStatusField, problemOf, shellPost, statusField } from './http.mts';
+import { decodeAnswer, httpStatusField, problemOf, shellGet, shellPost, statusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { check, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
@@ -64,6 +65,9 @@ const PAGE_SIZE = 100;
 const EXPLAIN = '/shell/access/explain';
 const NOVINKY = '/shell/access/changes/list';
 const GATEWAY_CONTEXT = '/auth/gateway-context';
+const SESSION = '/auth/session';
+const ACCESS_BLOCKED = 'access_blocked';
+const NOROLE_EXPECTED = 'demo-norole signed in, its session still read as access_blocked';
 
 /** The split Search configuration keys (#1771): a Storefront key is decided on one shop, a Tenant key on none. */
 const STOREFRONT_KEYS = [
@@ -433,12 +437,26 @@ const decodeGatewayRefusal = Schema.decodeUnknownOption(
 const noroleRefused = (input: ConfigurationAccessInput) =>
   Effect.gen(function* noroleContext() {
     if (Option.isNone(input.norole)) {
-      yield* record(
-        check(PHASE, noContextStep('demo-norole'), 'BLOCKED', { expected: 'demo-norole signed in (access_blocked)' }),
-      );
+      yield* record(check(PHASE, noContextStep('demo-norole'), 'BLOCKED', { expected: NOROLE_EXPECTED }));
       return;
     }
     const { value: norole } = input.norole;
+    // An expired session gets the same 401: only a session the Shell still reads as access_blocked proves it.
+    const sessionAnswer = yield* shellGet(norole.browser, SESSION);
+    const state = Option.match(decodeAnswer(CurrentSessionSchema, sessionAnswer), {
+      onNone: () => 'undecodable',
+      onSome: ({ state: current }) => current,
+    });
+    if (state !== ACCESS_BLOCKED) {
+      yield* record(
+        check(PHASE, noContextStep(norole.account.email), 'BLOCKED', {
+          expected: NOROLE_EXPECTED,
+          fields: { state },
+          ...statusField(sessionAnswer),
+        }),
+      );
+      return;
+    }
     const answer = yield* shellPost(norole.browser, GATEWAY_CONTEXT, {
       audience: AUDIENCE,
       compositionRevision: input.ownerRevision,

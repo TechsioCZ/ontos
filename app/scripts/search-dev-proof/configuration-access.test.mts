@@ -158,28 +158,46 @@ const ownerShell = (scenario: Scenario) =>
     return Effect.die(`Unexpected request to ${url.pathname}`);
   });
 
-/** demo-norole's Shell: its access-blocked session gets no gateway context. */
-const noroleShell = HttpClient.make((request, url) =>
-  url.pathname === `${SHELL_API}/auth/gateway-context`
-    ? Effect.succeed(
-        HttpClientResponse.fromWeb(
-          request,
-          Response.json(
-            {
-              _tag: 'GatewayAuthenticationRequiredProblem',
-              detail: 'A valid Shell session is required.',
-              status: 401,
-              title: 'Gateway authentication required',
-              type: 'https://ontos.dev/problems/gateway-authentication-required',
-            },
-            { status: 401 },
-          ),
-        ),
-      )
-    : Effect.die(`Unexpected request to ${url.pathname}`),
-);
+/** How the Shell treats demo-norole when the check runs. */
+interface NoroleSession {
+  /** Whether the Shell wrongly issues demo-norole a gateway context. */
+  readonly issues: boolean;
+  /** The state the Shell reads demo-norole's session in: `anonymous` once the session expired. */
+  readonly state: 'access_blocked' | 'anonymous';
+}
 
-const exercise = (scenario: Scenario, noroleClient: HttpClient.HttpClient = noroleShell) =>
+const REFUSED_NOROLE: NoroleSession = { issues: false, state: 'access_blocked' };
+const ISSUED_NOROLE: NoroleSession = { ...REFUSED_NOROLE, issues: true };
+const EXPIRED_NOROLE: NoroleSession = { issues: false, state: 'anonymous' };
+const NOROLE_IDENTITY = {
+  displayName: 'Demo norole',
+  email: 'norole@example.invalid',
+  principalId: 'norole',
+  tenantId,
+};
+const GATEWAY_REFUSAL = {
+  _tag: 'GatewayAuthenticationRequiredProblem',
+  detail: 'A valid Shell session is required.',
+  status: 401,
+  title: 'Gateway authentication required',
+  type: 'https://ontos.dev/problems/gateway-authentication-required',
+};
+
+/** demo-norole's Shell: its session in the scripted state, and the gateway context it answers. */
+const noroleShell = ({ issues, state }: NoroleSession) =>
+  HttpClient.make((request, url) => {
+    if (url.pathname === `${SHELL_API}/auth/session`) {
+      const body = state === 'anonymous' ? { state } : { identity: NOROLE_IDENTITY, state };
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body)));
+    }
+    if (url.pathname !== `${SHELL_API}/auth/gateway-context`) {
+      return Effect.die(`Unexpected request to ${url.pathname}`);
+    }
+    const answer = issues ? Response.json({ token: 'issued' }) : Response.json(GATEWAY_REFUSAL, { status: 401 });
+    return Effect.succeed(HttpClientResponse.fromWeb(request, answer));
+  });
+
+const exercise = (scenario: Scenario, norole: NoroleSession = REFUSED_NOROLE) =>
   Effect.gen(function* access() {
     const calls: string[] = [];
     const state = { draftVersion: 3 };
@@ -220,7 +238,7 @@ const exercise = (scenario: Scenario, noroleClient: HttpClient.HttpClient = noro
     };
     yield* runConfigurationAccess({
       configuration,
-      norole: Option.some(session('norole', noroleClient)),
+      norole: Option.some(session('norole', noroleShell(norole))),
       owner: session('owner', ownerShell(scenario)),
       ownerRevision: revision,
       sales: Option.some({ browser: session('sales', noHttp), writer }),
@@ -287,15 +305,24 @@ it.effect('fails a role that follows the release by itself but is not the Tenant
   }),
 );
 
-/** A Shell that wrongly issues demo-norole a gateway context. */
-const issuingShell = HttpClient.make((request) =>
-  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ token: 'issued' }))),
-);
-
 it.effect('fails an undeclared key of demo-sales and a gateway context issued to demo-norole', () =>
   Effect.gen(function* undeclared() {
-    const result = yield* exercise({ follow: 'automatic', sales: 'UNDECLARED', saveAdmitted: false }, issuingShell);
+    const result = yield* exercise({ follow: 'automatic', sales: 'UNDECLARED', saveAdmitted: false }, ISSUED_NOROLE);
     expect(result.steps).toEqual([...followSteps('PASS'), [SALES_ACCESS, 'FAIL'], [NOROLE_STEP, 'FAIL']]);
     expect(result.calls).toEqual([]);
+  }),
+);
+
+it.effect('blocks the gateway context check when the Shell no longer reads demo-norole as access_blocked', () =>
+  Effect.gen(function* expired() {
+    const result = yield* exercise({ follow: 'automatic', sales: 'DENIED', saveAdmitted: false }, EXPIRED_NOROLE);
+    expect(result.steps).toEqual([
+      ...followSteps('PASS'),
+      [SALES_ACCESS, 'PASS'],
+      [SALES_SAVE, 'PASS'],
+      [SALES_VALIDATE, 'PASS'],
+      [DRAFT_STEP, 'PASS'],
+      [NOROLE_STEP, 'BLOCKED'],
+    ]);
   }),
 );

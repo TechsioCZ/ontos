@@ -192,7 +192,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      draft and validates the active revision through Commerce Search's own Action clients: each must answer HTTP 403
      `action_permission_denied`. The save names the draft version after the head, so a save that a broken permission
      check let through is still refused as stale and writes nothing. demo-owner must then read the same draft
-     version and no revision after it. demo-norole's `access_blocked` session must get no Commerce Search gateway
+     version and no revision after it. demo-norole's session must still read `access_blocked` (`GET /auth/session`;
+     any other state BLOCKs, since an expired session gets the same 401) and must get no Commerce Search gateway
      context (`POST /auth/gateway-context`: HTTP 401 `GatewayAuthenticationRequiredProblem`), so it reaches no owner
      Action. demo-owner's own save, validation and activation are the lifecycle's checks above.
 
