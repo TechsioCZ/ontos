@@ -5412,9 +5412,13 @@ export type ShellAuthenticationApiRuntimeArguments = readonly [
 
 export { ShellAuthenticationApiRuntimeConfiguration } from './shell-authentication-api-runtime-configuration.ts';
 
+/** The runtime contract of the composed Shell API, named so declaration emit prints it instead of spelling it out. */
+export type ShellAuthenticationApiRuntimeDefinition = EffectBffDefinition<typeof ShellAuthenticationApi> &
+  EffectBffRuntime<typeof ShellAuthenticationApi>;
+
 export const makeShellAuthenticationApiRuntime = (
   ...args: ShellAuthenticationApiRuntimeArguments
-): EffectBffDefinition<typeof ShellAuthenticationApi> & EffectBffRuntime<typeof ShellAuthenticationApi> => {
+): ShellAuthenticationApiRuntimeDefinition => {
   const [
     authenticationLayer,
     issuerLayer,
@@ -6159,7 +6163,7 @@ export const makeShellAuthenticationApiRuntime = (
 
 export class ShellAuthenticationApiRuntime extends Context.Service<
   ShellAuthenticationApiRuntime,
-  ReturnType<typeof makeShellAuthenticationApiRuntime>
+  ShellAuthenticationApiRuntimeDefinition
 >()('@app/shell-super-app/api/ShellAuthenticationApiRuntime') {}
 
 export const ShellAuthenticationApiRuntimeLive = Layer.effect(
@@ -6219,7 +6223,9 @@ export const shellProductionRuntimeArguments = Object.freeze([
   ExternalIdentityProviderDeploymentLive.pipe(Layer.provide(approvedModuleCatalogLive)),
 ] as const satisfies ShellAuthenticationApiRuntimeArguments);
 
-const apiRuntime = makeShellAuthenticationApiRuntime(...shellProductionRuntimeArguments);
+const apiRuntime: ShellAuthenticationApiRuntimeDefinition = makeShellAuthenticationApiRuntime(
+  ...shellProductionRuntimeArguments,
+);
 
 export default apiRuntime;
 
