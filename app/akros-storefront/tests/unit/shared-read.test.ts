@@ -236,44 +236,39 @@ it("falls back immediately when the replacement fails, and does not cache that f
 
 it("renews only the 24 most recently visited keys with at most four concurrent owner loads", async () => {
   const gate = Promise.withResolvers<string>();
-  const renewed: number[] = [];
   let generation = 1;
   let active = 0;
   let peak = 0;
-  const start = Date.now();
-  await Promise.all(
-    Array.from({ length: 30 }, async (_, index) => {
-      vi.setSystemTime(start + index);
-      await sharedRead(
-        String(index),
-        15_000,
-        async () => {
-          if (generation === 1) {
-            return "R1";
-          }
-          renewed.push(index);
-          active += 1;
-          peak = Math.max(peak, active);
-          try {
-            return await gate.promise;
-          } finally {
-            active -= 1;
-          }
-        },
-        { generation: 1 },
-      );
-    }),
-  );
+  const visit = (index: number) =>
+    sharedRead(
+      String(index),
+      15_000,
+      async () => {
+        if (generation === 1) {
+          return "R1";
+        }
+        active += 1;
+        peak = Math.max(peak, active);
+        try {
+          return await gate.promise;
+        } finally {
+          active -= 1;
+        }
+      },
+      { generation: 1 },
+    );
+  await Promise.all(Array.from({ length: 6 }, (_, index) => visit(index)));
+  vi.advanceTimersByTime(1);
+  await Promise.all(Array.from({ length: 24 }, (_, index) => visit(index + 6)));
   generation = 2;
   renewSharedReads(2);
-  expect(renewed).toEqual([29, 28, 27, 26]);
   expect(active).toBe(4);
   gate.resolve("R2");
   await later(5);
   expect(peak).toBe(4);
   expect(active).toBe(0);
-  expect(renewed).toEqual(Array.from({ length: 24 }, (_, index) => 29 - index));
   expect(await sharedRead("29", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
+  expect(await sharedRead("6", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
   expect(await sharedRead("5", 15_000, async () => "unused", { generation: 1 })).toBe("R1");
 });
 

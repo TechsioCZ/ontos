@@ -176,7 +176,12 @@ it("with the stream open, never serves an answer whose read started before its o
   const streamed = { ...timing, owners: ERP_OWNERS };
   setLiveConnected(true, Date.now() - 1);
   const { promise, resolve: finish } = Promise.withResolvers<string>();
-  const running = read(async () => await promise, streamed);
+  const started = Promise.withResolvers<null>();
+  const running = read(async () => {
+    started.resolve(null);
+    return await promise;
+  }, streamed);
+  await started.promise;
   vi.advanceTimersByTime(1);
   applyLiveFrame("event: change\ndata: pricing");
   finish("N");

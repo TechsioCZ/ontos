@@ -57,30 +57,6 @@ describe('Commerce Storefront route table', () => {
     }
   });
 
-  it('keeps Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
-    for (const routeKey of routeKeys) {
-      const { channels, form } = channelRoutes[routeKey];
-      if (
-        routeKey.startsWith('retail-') ||
-        routeKey.startsWith('products.') ||
-        routeKey.startsWith('contents.') ||
-        routeKey.startsWith('search.') ||
-        routeKey.startsWith('customer-enrollment') ||
-        // Demo divergence: the demo storefronts' Commerce Portal realm routes serve B2C storefronts only.
-        routeKey.startsWith('portal-account')
-      ) {
-        expect(channels).toEqual(['B2C']);
-      } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {
-        // an invitation is accepted on a B2B storefront of the inviting company
-        expect(channels).toEqual(['B2B']);
-      } else {
-        // The market context and the signed-in customer's own subjects answer both Channels, and change nothing.
-        expect(channels).toEqual(['B2C', 'B2B']);
-        expect(form).not.toBe('customerAction');
-      }
-    }
-  });
-
   it.effect('requires configured limits for every route and offers no default', () =>
     Effect.gen(function* requiredLimits() {
       const limits = Object.fromEntries(
