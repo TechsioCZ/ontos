@@ -137,6 +137,18 @@ const isCustomerOrders = Schema.is(
     totalOrders: Schema.Int,
   }),
 );
+export const customerOrderPage = (
+  account: CustomerAccount,
+  body: { orders: CustomerOrder[]; totalOrders: number },
+) => {
+  for (const order of body.orders) {
+    if (order.customerAccountId !== account.id) {
+      throw new Error("OntOS customer order response is malformed");
+    }
+  }
+  return { orders: body.orders, total: body.totalOrders };
+};
+
 /**
  * The orders of the customer the presented portal session proves: the edge asks the portal realm for the account and
  * reads only its orders (`GET /storefront/v1/merchandise/customer-orders`); the storefront never names the customer.
@@ -159,10 +171,53 @@ export const readCustomerOrders = async (
   if (!isCustomerOrders(body)) {
     throw new Error("OntOS customer order response is malformed");
   }
-  for (const order of body.orders) {
-    if (order.customerAccountId !== account.id) {
-      throw new Error("OntOS customer order response is malformed");
-    }
+  return customerOrderPage(account, body);
+};
+
+const invoicesOf = (order: CustomerOrder) => {
+  const summary: Pick<CustomerOrder, "id" | "number" | "market"> = {
+    id: order.id,
+    number: order.number,
+  };
+  if (order.market !== undefined) {
+    summary.market = order.market;
   }
-  return { orders: body.orders, total: body.totalOrders };
+  return (order.erpState?.documents ?? []).flatMap((document) =>
+    document.kind === "INVOICE" || document.kind === "DEPOSIT_INVOICE"
+      ? [{ document, order: summary }]
+      : [],
+  );
+};
+
+/** Issue dates can cross order pages, so paginate only after merging the session's orders. */
+export const readCustomerInvoices = async (
+  account: CustomerAccount,
+  requestedPage: number,
+  readOrders = readCustomerOrders,
+) => {
+  const invoices: ReturnType<typeof invoicesOf> = [];
+  const collect = async (offset: number): Promise<void> => {
+    const { orders, total } = await readOrders(account, undefined, offset);
+    invoices.push(...orders.flatMap(invoicesOf));
+    const next = offset + orders.length;
+    if (next < total && orders.length > 0) {
+      await collect(next);
+    }
+  };
+  await collect(0);
+  const issued = ({ document }: (typeof invoices)[number]) =>
+    document.issuedAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(document.issuedAt);
+  invoices.sort(
+    (a, b) =>
+      issued(b) - issued(a) ||
+      b.document.number.localeCompare(a.document.number) ||
+      a.order.id.localeCompare(b.order.id),
+  );
+  const size = 20;
+  const pages = Math.ceil(invoices.length / size);
+  const page =
+    Number.isSafeInteger(requestedPage) && requestedPage > 0
+      ? Math.min(requestedPage, Math.max(1, pages))
+      : 1;
+  return { invoices: invoices.slice((page - 1) * size, page * size), page, pages };
 };

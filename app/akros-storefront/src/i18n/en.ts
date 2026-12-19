@@ -24,6 +24,11 @@ export const en: Dictionary = {
       openOrders: "Open orders",
       pageTitle: "Complaints in your account",
     },
+    invoices: {
+      empty: "You have no invoices yet.",
+      newer: "Newer invoices",
+      older: "Older invoices",
+    },
     newsletter: {
       acknowledgement:
         "By ticking the box I confirm that I have read the information above. Consent is voluntary and can be withdrawn here at any time by unticking the box. It is not related to accepting the terms and conditions.",

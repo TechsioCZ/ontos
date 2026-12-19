@@ -23,6 +23,7 @@ export const ROUTE_PATHS = {
   "/kosik/doprava-platba": { en: "/cart/shipping-payment", sk: "/kosik/doprava-platba" },
   "/kosik/shrnuti": { en: "/cart/summary", sk: "/kosik/zhrnutie" },
   "/muj-ucet": { en: "/my-account", sk: "/moj-ucet" },
+  "/muj-ucet/faktury": { en: "/my-account/invoices", sk: "/moj-ucet/faktury" },
   "/muj-ucet/prehled": { en: "/my-account/overview", sk: "/moj-ucet/prehlad" },
   "/muj-ucet/reklamace": { en: "/my-account/complaints", sk: "/moj-ucet/reklamacie" },
   "/novinky-a-akce": { en: "/news-and-offers", sk: "/novinky-a-akcie" },

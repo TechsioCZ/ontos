@@ -24,6 +24,11 @@ export const sk: Dictionary = {
       openOrders: "Otvoriť objednávky",
       pageTitle: "Reklamácie v účte",
     },
+    invoices: {
+      empty: "Zatiaľ nemáte žiadne faktúry.",
+      newer: "Novšie faktúry",
+      older: "Staršie faktúry",
+    },
     newsletter: {
       acknowledgement:
         "Zaškrtnutím potvrdzujem oboznámenie sa s uvedenými informáciami. Súhlas je dobrovoľný a možno ho tu kedykoľvek odvolať zrušením zaškrtnutia. Nesúvisí s prijatím obchodných podmienok.",

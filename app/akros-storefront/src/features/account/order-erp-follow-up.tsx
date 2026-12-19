@@ -89,6 +89,39 @@ export const OrderShipments = ({
   );
 };
 
+export const OrderDocument = ({
+  copy,
+  document,
+  locale,
+  money,
+  orderId,
+}: {
+  copy: Copy;
+  document: CustomerOrderDocument;
+  locale: string;
+  money: MoneyFormat;
+  orderId: string;
+}) => {
+  const facts = documentFacts(document, copy, locale, money);
+  return (
+    <>
+      <p className="font-bold">
+        {copy.erpDocumentKinds[document.kind]} {document.number}
+      </p>
+      {facts.length > 0 && <p>{facts.join(" · ")}</p>}
+      {document.file !== undefined && (
+        <a
+          className="underline"
+          download={document.file.filename}
+          href={orderDocumentHref(orderId, document)}
+        >
+          {copy.erpDocumentDownload}
+        </a>
+      )}
+    </>
+  );
+};
+
 /**
  * The order's ERP documents (invoices, advance invoices, credit notes, delivery notes) by kind and number; a document
  * whose PDF the ERP delivered downloads from the order (the signed-in customer's own order only).
@@ -113,21 +146,13 @@ export const OrderDocuments = ({
       <ul className="grid gap-(--dimension-16)" data-order-documents>
         {documents.map((document) => (
           <li className="wrap-anywhere" key={`${document.kind}|${document.number}`}>
-            <p className="font-bold">
-              {copy.erpDocumentKinds[document.kind]} {document.number}
-            </p>
-            {documentFacts(document, copy, locale, money).length > 0 && (
-              <p>{documentFacts(document, copy, locale, money).join(" · ")}</p>
-            )}
-            {document.file !== undefined && (
-              <a
-                className="underline"
-                download={document.file.filename}
-                href={orderDocumentHref(order.id, document)}
-              >
-                {copy.erpDocumentDownload}
-              </a>
-            )}
+            <OrderDocument
+              copy={copy}
+              document={document}
+              locale={locale}
+              money={money}
+              orderId={order.id}
+            />
           </li>
         ))}
       </ul>

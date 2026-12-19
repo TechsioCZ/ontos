@@ -13,13 +13,20 @@ const navigation = [
   { href: "/muj-ucet/prehled", key: "overview" },
   { href: "/muj-ucet", key: "profile" },
   { href: "/historie-objednavek", key: "orders" },
-  { key: "invoices" },
+  { href: "/muj-ucet/faktury", key: "invoices" },
   { key: "watchdog" },
   { href: "/muj-ucet/reklamace", key: "claims" },
   { key: "commission" },
   { key: "service" },
 ] as const;
-type AccountSection = "overview" | "profile" | "orders" | "favorites" | "tracking" | "claims";
+type AccountSection =
+  | "overview"
+  | "profile"
+  | "orders"
+  | "favorites"
+  | "tracking"
+  | "claims"
+  | "invoices";
 export const AccountShell = ({
   active,
   children,

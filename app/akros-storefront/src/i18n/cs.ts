@@ -22,6 +22,11 @@ export const cs = {
       openOrders: "Otevřít objednávky",
       pageTitle: "Reklamace v účtu",
     },
+    invoices: {
+      empty: "Zatím nemáte žádné faktury.",
+      newer: "Novější faktury",
+      older: "Starší faktury",
+    },
     newsletter: {
       acknowledgement:
         "Zaškrtnutím potvrzuji seznámení s uvedenými informacemi. Souhlas je dobrovolný a lze jej zde kdykoli odvolat odškrtnutím. Nesouvisí s přijetím obchodních podmínek.",
