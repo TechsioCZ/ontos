@@ -15,6 +15,7 @@ import { assertPublishedCrossMicroVerticalContractUsage } from '../published-out
 const SHELL_TSCONFIG_PATH = 'apps/shell-super-app/tsconfig.json';
 const SHARED_CONTRACTS_LINK_PATH = 'node_modules/@app/shared-contracts';
 const TAX_VERTICAL_PATH = 'verticals/tax';
+const TAX_CONTRACTS_PACKAGE_PATH = 'packages/tax-contracts';
 export const PRIVATE_COLOCATED_CALLABLE_CASE = 'private co-located callable';
 export const PARTY_VERTICAL_PATH = 'verticals/party-registry';
 
@@ -1851,9 +1852,12 @@ export const makeActualTaxClientFixture = Effect.fn(function* actualTaxClientFix
       ],
     }),
   );
-  const sources = yield* readPricingSourceTree(workspace, TAX_VERTICAL_PATH);
-  for (const [file, source] of sources) {
-    yield* write(root, file, source);
+  // Tax mounts its public gross price Read from its contracts package (D27), so the package is copied with it.
+  for (const folder of [TAX_VERTICAL_PATH, TAX_CONTRACTS_PACKAGE_PATH]) {
+    const sources = yield* readPricingSourceTree(workspace, folder);
+    for (const [file, source] of sources) {
+      yield* write(root, file, source);
+    }
   }
   for (const file of [
     SHARED_CONTRACTS_PACKAGE_JSON_PATH,
@@ -1872,6 +1876,7 @@ export const makeActualTaxClientFixture = Effect.fn(function* actualTaxClientFix
   yield* Effect.promise(
     async () => await symlink(path.join(root, TAX_VERTICAL_PATH), path.join(root, 'node_modules/@app/tax'), 'dir'),
   );
+  yield* linkWorkspacePackages(root, [TAX_CONTRACTS_PACKAGE_PATH]);
   yield* Effect.promise(
     async () =>
       await symlink(
