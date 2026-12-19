@@ -1,9 +1,10 @@
 import { Duration, Effect, Fiber } from 'effect';
-import { HttpClient } from 'effect/http';
+import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { disclosedMembers, leakedIn } from './disclosure.mts';
+import { exchange } from './http.mts';
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { OTHER_WHITESPACE, QUERY_MAXIMUM, boundCases, runQuestionBoundChecks, wordsOfLength } from './questions.mts';
@@ -141,6 +142,23 @@ it('reports internal metadata and any hidden value in the body, its decoded form
   const both = ok({ items: [], meta: { partial: true }, name: marker, total: 0 });
   expect(leakedIn(both, [marker])).toEqual(['partial', leaked]);
 });
+
+it.effect('captures response headers so the shared leak check scans them', () =>
+  Effect.gen(function* capturedHeaders() {
+    const marker = 'titan-exkluziv';
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response('{"items":[]}', { headers: { 'x-ontos-debug': marker }, status: 200 }),
+        ),
+      ),
+    );
+    const answer = yield* exchange(client, HttpClientRequest.get('https://storefront.invalid/search'));
+    expect(answer.headers).toContainEqual(['x-ontos-debug', marker]);
+    expect(leakedIn(answer, [marker])).toEqual(['hidden-value']);
+  }),
+);
 
 it.effect('passes each bound question only with its own outcome and an answer that discloses nothing', () =>
   Effect.gen(function* bounds() {

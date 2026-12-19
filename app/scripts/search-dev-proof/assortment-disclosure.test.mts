@@ -126,6 +126,29 @@ it.effect('fails a total or bucket that still counts the hidden Product once its
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
+it.effect('fails a header or a hit name that leaks the hidden Product after the rule hides it', () =>
+  Effect.gen(function* sharedLeakCheck() {
+    const headerLeak = { ...listing(visible, 2, 1), headers: [['x-ontos-debug', hidden] as const] };
+    const fullBodyLeak: Exchange = {
+      ...full(visible),
+      body: JSON.stringify({
+        categories: { items: [], state: 'ready' },
+        content: { items: [], state: 'ready' },
+        groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+        products: { items: visible.map((id) => ({ ...hit(id), name: hidden })), total: visible.length },
+        state: 'results',
+      }),
+    };
+    const { verdicts } = yield* runScripted([
+      listing([...visible, hidden], 3, 1),
+      ...Array.from({ length: 3 }, () => headerLeak),
+      ...Array.from({ length: 3 }, () => listing(visible, 2, 1)),
+      ...Array.from({ length: 3 }, () => fullBodyLeak),
+    ]);
+    expect(verdicts).toEqual(['PASS', 'FAIL', 'PASS', 'FAIL', 'BLOCKED']);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
 it.effect('never hides a Product the storefront did not serve first, nor judges answers without the rule', () =>
   Effect.gen(function* notServed() {
     const neverServed = yield* runScripted(Array.from({ length: 3 }, () => listing(visible, 2, 1)));

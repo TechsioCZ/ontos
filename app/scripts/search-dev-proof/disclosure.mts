@@ -6,8 +6,8 @@ import type { Exchange } from './http.mts';
  * What a Guest answer may never carry (#1630, #1625): the internal Partial of Assortment Discovery, an omitted or
  * hidden count, a degraded flag or an index total are no public metadata, on any status. A refusal or an unavailable
  * answer is a problem and nothing else: it carries no items, groups, totals or facets, so a 503 can never be read as
- * an empty page. Only member names are reported, never their values. This is the one leak check every Search E2E
- * (DEV and CI, Guest, Retail and B2B) uses.
+ * an empty page. Only member names are reported, never their values. This is the one leak check the DEV Search E2E
+ * proof uses (Guest, Retail and B2B).
  */
 
 /** Members that would publish the internal Partial or what it left out; none is part of a public Search answer. */
@@ -61,14 +61,11 @@ export const disclosedField = (members: readonly string[]) => members.join(',') 
 
 const normalize = (value: string) => value.normalize('NFC').toLowerCase();
 
-/** One header name or value of an answer; absent from `Exchange` until an E2E captures headers. */
-export type AnswerHeader = readonly [name: string, value: string | undefined];
-
 const decodeJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
 const encodeJson = Schema.encodeResult(Schema.fromJsonString(Schema.Json));
 
 /** Every text an answer publishes: its body, the body with JSON escapes decoded, and every header name and value. */
-const publishedTexts = (answer: { readonly body: string; readonly headers?: readonly AnswerHeader[] }) => {
+const publishedTexts = (answer: Pick<Exchange, 'body' | 'headers'>) => {
   const texts = [answer.body];
   // A body that is not JSON has no escape-decoded form; it is scanned as it came.
   const decoded = decodeJson(answer.body);
@@ -90,11 +87,7 @@ const publishedTexts = (answer: { readonly body: string; readonly headers?: read
  * returned, never a value.
  */
 export const leakedIn = (
-  answer: {
-    readonly body: string;
-    readonly headers?: readonly AnswerHeader[];
-    readonly status: number | null;
-  },
+  answer: Pick<Exchange, 'body' | 'headers' | 'status'>,
   hidden: readonly string[],
 ): readonly string[] => {
   const fields = publishedTexts(answer);
