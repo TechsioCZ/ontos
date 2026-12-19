@@ -23093,6 +23093,384 @@
         "x-ontos-permission": "commerce.customer-context.saved-address.defaults-read; Retail grant retail.address_book.use on the bound profile"
       }
     },
+    "/storefront/v1/article-image": {
+      "get": {
+        "tags": [
+          "contents"
+        ],
+        "operationId": "contents.article-image",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "assetId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": true
+          },
+          {
+            "name": "rendition",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "full",
+                "thumbnail"
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "revisionId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "useKey",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+            },
+            "required": true
+          },
+          {
+            "name": "variantId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "contentBase64": {
+                      "type": "string"
+                    },
+                    "mimeType": {
+                      "type": "string",
+                      "enum": [
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "contentBase64",
+                    "mimeType"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "One linked image shown in the current publication of an article, after product visibility checks.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-detail-components.test.ts",
+              "rows": [
+                "RD-07"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "CONTENT_LANGUAGE_MISSING",
+          "CONTENT_NOT_FOUND",
+          "CONTENT_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 5,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.content.api.published-content",
+          "commerce.content.api.article-image",
+          "commerce.assortment.api.storefront-product-listing"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
     "/storefront/v1/contents/{useKey}": {
       "get": {
         "tags": [
@@ -59516,7 +59894,6 @@
                           }
                         },
                         "required": [
-                          "header",
                           "key",
                           "subjects"
                         ],
@@ -59524,6 +59901,12 @@
                       },
                       "minItems": 1,
                       "maxItems": 12
+                    },
+                    "firstRowIsHeader": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
                     },
                     "rows": {
                       "type": "array",
@@ -60248,7 +60631,6 @@
                         },
                         "required": [
                           "cells",
-                          "label",
                           "rowId",
                           "subjects"
                         ],
@@ -63340,6 +63722,35 @@
                       "enum": [
                         "mediaPlacement"
                       ]
+                    },
+                    "image": {
+                      "type": "object",
+                      "properties": {
+                        "alt": {
+                          "type": "string"
+                        },
+                        "height": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^\\/obrazky\\/clanky\\/"
+                        },
+                        "width": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "alt",
+                        "height",
+                        "path",
+                        "width"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -66957,7 +67368,6 @@
                                             }
                                           },
                                           "required": [
-                                            "header",
                                             "key",
                                             "subjects"
                                           ],
@@ -66965,6 +67375,12 @@
                                         },
                                         "minItems": 1,
                                         "maxItems": 12
+                                      },
+                                      "firstRowIsHeader": {
+                                        "type": "boolean",
+                                        "enum": [
+                                          true
+                                        ]
                                       },
                                       "rows": {
                                         "type": "array",
@@ -67689,7 +68105,6 @@
                                           },
                                           "required": [
                                             "cells",
-                                            "label",
                                             "rowId",
                                             "subjects"
                                           ],
@@ -70781,6 +71196,35 @@
                                         "enum": [
                                           "mediaPlacement"
                                         ]
+                                      },
+                                      "image": {
+                                        "type": "object",
+                                        "properties": {
+                                          "alt": {
+                                            "type": "string"
+                                          },
+                                          "height": {
+                                            "type": "integer",
+                                            "minimum": -9007199254740991,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "path": {
+                                            "type": "string",
+                                            "pattern": "^\\/obrazky\\/clanky\\/"
+                                          },
+                                          "width": {
+                                            "type": "integer",
+                                            "minimum": -9007199254740991,
+                                            "maximum": 9007199254740991
+                                          }
+                                        },
+                                        "required": [
+                                          "alt",
+                                          "height",
+                                          "path",
+                                          "width"
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     },
                                     "required": [
@@ -73982,6 +74426,35 @@
               ]
             }
           },
+          "coverImage": {
+            "type": "object",
+            "properties": {
+              "alt": {
+                "type": "string"
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/obrazky\\/clanky\\/"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "alt",
+              "height",
+              "path",
+              "width"
+            ],
+            "additionalProperties": false
+          },
           "destinations": {
             "type": "array",
             "items": {
@@ -74010,6 +74483,35 @@
               "additionalProperties": false
             },
             "maxItems": 16
+          },
+          "ogImage": {
+            "type": "object",
+            "properties": {
+              "alt": {
+                "type": "string"
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/obrazky\\/clanky\\/"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "alt",
+              "height",
+              "path",
+              "width"
+            ],
+            "additionalProperties": false
           },
           "changePosition": {
             "type": "integer",
@@ -78018,7 +78520,6 @@
                           }
                         },
                         "required": [
-                          "header",
                           "key",
                           "subjects"
                         ],
@@ -78026,6 +78527,12 @@
                       },
                       "minItems": 1,
                       "maxItems": 12
+                    },
+                    "firstRowIsHeader": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
                     },
                     "rows": {
                       "type": "array",
@@ -78750,7 +79257,6 @@
                         },
                         "required": [
                           "cells",
-                          "label",
                           "rowId",
                           "subjects"
                         ],
@@ -81842,6 +82348,35 @@
                       "enum": [
                         "mediaPlacement"
                       ]
+                    },
+                    "image": {
+                      "type": "object",
+                      "properties": {
+                        "alt": {
+                          "type": "string"
+                        },
+                        "height": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^\\/obrazky\\/clanky\\/"
+                        },
+                        "width": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "alt",
+                        "height",
+                        "path",
+                        "width"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -85459,7 +85994,6 @@
                                             }
                                           },
                                           "required": [
-                                            "header",
                                             "key",
                                             "subjects"
                                           ],
@@ -85467,6 +86001,12 @@
                                         },
                                         "minItems": 1,
                                         "maxItems": 12
+                                      },
+                                      "firstRowIsHeader": {
+                                        "type": "boolean",
+                                        "enum": [
+                                          true
+                                        ]
                                       },
                                       "rows": {
                                         "type": "array",
@@ -86191,7 +86731,6 @@
                                           },
                                           "required": [
                                             "cells",
-                                            "label",
                                             "rowId",
                                             "subjects"
                                           ],
@@ -89283,6 +89822,35 @@
                                         "enum": [
                                           "mediaPlacement"
                                         ]
+                                      },
+                                      "image": {
+                                        "type": "object",
+                                        "properties": {
+                                          "alt": {
+                                            "type": "string"
+                                          },
+                                          "height": {
+                                            "type": "integer",
+                                            "minimum": -9007199254740991,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "path": {
+                                            "type": "string",
+                                            "pattern": "^\\/obrazky\\/clanky\\/"
+                                          },
+                                          "width": {
+                                            "type": "integer",
+                                            "minimum": -9007199254740991,
+                                            "maximum": 9007199254740991
+                                          }
+                                        },
+                                        "required": [
+                                          "alt",
+                                          "height",
+                                          "path",
+                                          "width"
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     },
                                     "required": [
@@ -92484,6 +93052,35 @@
               ]
             }
           },
+          "coverImage": {
+            "type": "object",
+            "properties": {
+              "alt": {
+                "type": "string"
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/obrazky\\/clanky\\/"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "alt",
+              "height",
+              "path",
+              "width"
+            ],
+            "additionalProperties": false
+          },
           "destinations": {
             "type": "array",
             "items": {
@@ -92512,6 +93109,35 @@
               "additionalProperties": false
             },
             "maxItems": 16
+          },
+          "ogImage": {
+            "type": "object",
+            "properties": {
+              "alt": {
+                "type": "string"
+              },
+              "height": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/obrazky\\/clanky\\/"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "alt",
+              "height",
+              "path",
+              "width"
+            ],
+            "additionalProperties": false
           },
           "changePosition": {
             "type": "integer",
