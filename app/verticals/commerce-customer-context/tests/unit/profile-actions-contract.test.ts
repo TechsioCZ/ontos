@@ -309,57 +309,74 @@ describe('customer profile Actions', () => {
             : [[0, opened]],
         );
       }
-      const registration = resolveProfileReconciliationAction.descriptor;
-      const collector = createActionCollector(
-        registration.domainEvents,
-        'commerce.customer-context',
-        registration.accessEvidencePolicy,
-        registration.auditEvidenceSchema,
-      );
-      const ownerOutcomes = RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({ owner, status: 'RESOLVED' as const }));
-      const survivorProfileRef = profileRef('profile-1');
-      const payload = Schema.decodeUnknownSync(registration.payloadSchema)({
-        caseRef,
-        effectiveAt: base.detectedAt,
-        expectedEventVersion: '3',
-        expectedRevision: 1,
-        ownerOutcomes,
-        reason: base.reason,
-        resultingState: 'ACTIVE',
-        survivorProfileRef,
-      });
-      yield* getActionHandler(resolveProfileReconciliationAction)(payload, {
-        ...common,
-        ...collector,
-        services: {
-          ownerReconciler: {
-            finalize: () =>
-              Effect.succeed({
-                caseRef,
-                outcome: 'RECONCILIATION_RESOLVED' as const,
-                revision: 2,
-                state: 'COMPLETED' as const,
-                survivorProfileRef,
-              }),
-            load: () =>
-              Effect.succeed({
-                caseRef,
-                lastProcessedEventVersion: payload.expectedEventVersion,
-                ownerOutcomes: ownerOutcomes.map((outcome) => ({ ...outcome, evidenceRef: `proof:${outcome.owner}` })),
-                revision: 1,
-                state: 'OPEN' as const,
-              }),
-            record: () => Effect.die('already recorded'),
+      const completed = 'commerce.customer-context.profile-reconciliation-completed.v1';
+      for (const kind of ['COUNTERPARTY', 'RETAIL'] as const) {
+        const registration = resolveProfileReconciliationAction.descriptor;
+        const collector = createActionCollector(
+          registration.domainEvents,
+          'commerce.customer-context',
+          registration.accessEvidencePolicy,
+          registration.auditEvidenceSchema,
+        );
+        const ownerOutcomes = RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({ owner, status: 'RESOLVED' as const }));
+        const survivorProfileRef =
+          kind === 'COUNTERPARTY'
+            ? profileRef('profile-1')
+            : ({
+                ...profileRef('profile-1'),
+                kind,
+                resourceType: 'commerce.customer-context.retail-customer-profile',
+              } as const);
+        const payload = Schema.decodeUnknownSync(registration.payloadSchema)({
+          caseRef,
+          effectiveAt: base.detectedAt,
+          expectedEventVersion: '3',
+          expectedRevision: 1,
+          ownerOutcomes,
+          reason: base.reason,
+          resultingState: 'ACTIVE',
+          survivorProfileRef,
+        });
+        yield* getActionHandler(resolveProfileReconciliationAction)(payload, {
+          ...common,
+          ...collector,
+          services: {
+            ownerReconciler: {
+              finalize: () =>
+                Effect.succeed({
+                  caseRef,
+                  outcome: 'RECONCILIATION_RESOLVED' as const,
+                  revision: 2,
+                  state: 'COMPLETED' as const,
+                  survivorProfileRef,
+                }),
+              load: () =>
+                Effect.succeed({
+                  caseRef,
+                  lastProcessedEventVersion: payload.expectedEventVersion,
+                  ownerOutcomes: ownerOutcomes.map((outcome) => ({
+                    ...outcome,
+                    evidenceRef: `proof:${outcome.owner}`,
+                  })),
+                  revision: 1,
+                  state: 'OPEN' as const,
+                }),
+              record: () => Effect.die('already recorded'),
+            },
+            ownerVerifier: { verify: () => Effect.die('already verified') },
           },
-          ownerVerifier: { verify: () => Effect.die('already verified') },
-        },
-      });
-      expect(
-        collector.snapshot().outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
-      ).toEqual([
-        [0, 'commerce.customer-context.profile-reconciliation-completed.v1'],
-        [0, notice],
-      ]);
+        });
+        expect(
+          collector.snapshot().outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
+        ).toEqual(
+          kind === 'COUNTERPARTY'
+            ? [
+                [0, completed],
+                [0, notice],
+              ]
+            : [[0, completed]],
+        );
+      }
     }).pipe(Effect.provide(profileTestLayer), Effect.provide(nodeCryptoLayer)),
   );
 
