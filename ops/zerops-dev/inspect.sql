@@ -162,3 +162,65 @@ join core.tenants tenant on tenant.tenant_id = decision.tenant_id
 where tenant.slug = 'ontos-demo'
 order by decision.decided_at desc
 limit 60;
+
+-- Commerce Search after the D26 deploy (#1599): ids, states, flags, times and counts only.
+-- Catalog Search source impacts per shared kind.
+select impact.shared_kind, count(*) as impacts
+from catalog.search_source_impacts impact
+group by impact.shared_kind
+order by 1;
+
+-- Migration journal names of Content from 20261214 and Commerce Search from 20261217 (never the hash).
+select 'content' as owner, journal.name
+from drizzle.__drizzle_migrations_content journal
+where journal.name >= '20261214'
+union all
+select 'commerce_search' as owner, journal.name
+from drizzle.__drizzle_migrations_commerce_search journal
+where journal.name >= '20261217'
+order by 1, 2;
+
+-- Discovery slices that are not retired, with their serving lane's state (the group unit pointers need commerce_search
+-- 20261217163241_discovery_group_units).
+select slice.tenant_id, slice.storefront_app_id, slice.language_tag, slice.channel, slice.state as slice_state,
+  lane.state as lane_state, slice.counterparty_id is not null as counterparty_scoped,
+  slice.category_unit_id is not null as has_category_unit, slice.content_unit_id is not null as has_content_unit,
+  slice.updated_at
+from commerce_search.discovery_slices slice
+left join commerce_search.slice_lanes lane
+  on lane.tenant_id = slice.tenant_id and lane.lane_id = slice.serving_lane_id
+where slice.state <> 'RETIRED'
+order by slice.tenant_id, slice.storefront_app_id, slice.language_tag
+limit 100;
+
+-- Discovery group units that are not retired.
+select unit.tenant_id, unit.storefront_app_id, unit.group_kind, unit.language_tag, unit.state, unit.covered_at,
+  unit.skipped_count, unit.updated_at
+from commerce_search.discovery_group_units unit
+where unit.state <> 'RETIRED'
+order by unit.tenant_id, unit.storefront_app_id, unit.language_tag, unit.group_kind
+limit 100;
+
+-- Content rows per Storefront binding (counts only). Kept last: it runs only after the Content migration
+-- 20261214095946_determination-storefront-registration has added storefront_application_id. Rows bound to the nil
+-- UUID are the Storefront rows that had no Registry application when that migration ran.
+select 'content_change' as table_name,
+  count(*) filter (where storefront_app_id is null) as without_storefront,
+  count(*) filter (where storefront_application_id = '00000000-0000-0000-0000-000000000000') as nil_bound,
+  count(*) filter (where storefront_app_id is not null
+    and storefront_application_id <> '00000000-0000-0000-0000-000000000000') as registration_bound
+from content.content_change
+union all
+select 'selection_event' as table_name,
+  count(*) filter (where storefront_app_id is null) as without_storefront,
+  count(*) filter (where storefront_application_id = '00000000-0000-0000-0000-000000000000') as nil_bound,
+  count(*) filter (where storefront_app_id is not null
+    and storefront_application_id <> '00000000-0000-0000-0000-000000000000') as registration_bound
+from content.selection_event
+union all
+select 'use_selection' as table_name,
+  count(*) filter (where storefront_app_id is null) as without_storefront,
+  count(*) filter (where storefront_application_id = '00000000-0000-0000-0000-000000000000') as nil_bound,
+  count(*) filter (where storefront_app_id is not null
+    and storefront_application_id <> '00000000-0000-0000-0000-000000000000') as registration_bound
+from content.use_selection;
