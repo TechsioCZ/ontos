@@ -33,7 +33,9 @@ const run = Effect.fn('test.search')(function* run(
     ...referenceApiRules,
   ]);
   const response = yield* answerSearch(req).pipe(withNewD24Page(3), Effect.provide(world.layer));
-  const body: unknown = yield* Effect.promise(() => response.json());
+  const body: unknown = yield* Effect.promise(() =>
+    response.headers.get('content-type')?.includes(SEARCH_MEDIA_TYPE) === true ? response.json() : response.text(),
+  );
   return { body, calls: world.network.seen.filter((s) => s.url.pathname.includes('search')), response };
 });
 it.effect('echoes the signed-in identity but asks as Guest on B2C', () =>
@@ -109,3 +111,54 @@ it('recognizes only the search POST and reserves the path segment', () => {
   expect(exemptionOf({ reservedPaths: [] }, '/search')).toBe('RESERVED');
   expect(exemptionOf({ reservedPaths: [] }, '/searching')).toBe('NONE');
 });
+it.effect('blocks cross-site search before calling the API', () =>
+  Effect.gen(function* check() {
+    const req = request();
+    req.headers.set('sec-fetch-site', 'cross-site');
+    const { calls, response } = yield* run(req);
+    expect(response.status).toBe(403);
+    expect(calls).toEqual([]);
+  }),
+);
+it.effect('rejects oversized declared and actual bodies before searching', () =>
+  Effect.gen(function* check() {
+    const declared = request();
+    declared.headers.set('content-length', '70000');
+    const actual = request('', 'x'.repeat(70_000));
+    expect(actual.headers.has('content-length')).toBe(false);
+    for (const req of [declared, actual]) {
+      const { calls, response } = yield* run(req);
+      expect(response.status).toBe(413);
+      expect(calls).toEqual([]);
+    }
+  }),
+);
+it.effect('rejects malformed JSON without reflecting it', () =>
+  Effect.gen(function* check() {
+    const { body, calls, response } = yield* run(request('', 'not json'));
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(body)).not.toContain('not json');
+    expect(calls).toEqual([]);
+  }),
+);
+it.effect('ignores a forged audience on a guest B2C request', () =>
+  Effect.gen(function* check() {
+    const { body, response } = yield* run(
+      request('', JSON.stringify({ ...question, audience: { company, signedIn: true } })),
+    );
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ identity: { audience: { company: null, market: null, signedIn: false } } });
+  }),
+);
+for (const invalid of [
+  { ...question, query: 'x'.repeat(201) },
+  { ...question, kind: 'other' },
+]) {
+  it.effect(`rejects invalid ${invalid.kind} input before searching`, () =>
+    Effect.gen(function* check() {
+      const { calls, response } = yield* run(request('', JSON.stringify(invalid)));
+      expect(response.status).toBe(400);
+      expect(calls).toEqual([]);
+    }),
+  );
+}
