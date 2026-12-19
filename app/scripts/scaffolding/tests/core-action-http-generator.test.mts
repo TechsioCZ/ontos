@@ -28,6 +28,7 @@ const DOMAIN_ERROR_KIND = '--domain-error-kind';
 const NOT_READY_KIND = 'MediaNotReady=conflict';
 const UNCERTAIN_KIND = 'MediaIngestUncertain=unavailable';
 const REQUEST_SERVICES = '--request-services';
+const PRINCIPAL_RESOLVER = '--principal-resolver';
 const HOST_LAYER = '--host-layer';
 const SAVED_REPLY = "savedReply: 'answer',";
 const HOST_LAYER_NAME = 'coreMediaObjectStorageLive';
@@ -382,3 +383,67 @@ it('resolves one Shell problem kind per domain error tag and refuses what it can
     /twice/u,
   );
 });
+
+it.effect('Core ACTION authentication resolver is opt-in and keeps the governed runtime and idempotency', () =>
+  fixture((root) =>
+    Effect.gen(function* customAuthentication() {
+      yield* run(root, [...coreFlags, PRINCIPAL_RESOLVER, 'resolveCoreMediaIngressPrincipal']);
+      const server = yield* read(root, SERVER);
+      expect(server).toContain('const resolved = yield* resolveCoreMediaIngressPrincipal(request);');
+      expect(server).toContain('principal: resolved.principal,');
+      expect(server).toContain('registration: uploadAssetAction,');
+      expect(server).toContain(SAVED_REPLY);
+      const before = yield* readAll(root, roots);
+      yield* run(root, [...coreFlags, PRINCIPAL_RESOLVER, 'resolveCoreMediaIngressPrincipal']);
+      expect(yield* readAll(root, roots)).toEqual(before);
+    }),
+  ),
+);
+it.effect('Core ACTION authentication resolver refuses missing and injected host names before writing', () =>
+  fixture((root) =>
+    Effect.gen(function* invalidAuthentication() {
+      const before = yield* readAll(root, roots);
+      expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, 'missingResolver'])).toMatch(/does not define/u);
+      expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, '../escape'])).toMatch(/host-owned function/u);
+      expect(yield* readAll(root, roots)).toEqual(before);
+    }),
+  ),
+);
+
+it.effect('Core ACTION resolvers reject generated local names, nested declarations and comments without writes', () =>
+  fixture((root) =>
+    Effect.gen(function* resolverDeclarations() {
+      const serverPath = path.join(root, SERVER);
+      const original = yield* read(root, SERVER);
+      yield* Effect.promise(() =>
+        writeFile(
+          serverPath,
+          `${
+            original
+          }\n// const commentResolver = () => undefined;\nfunction resolverContainer() { const nestedResolver = () => undefined; }\n`,
+        ),
+      );
+      const before = yield* readAll(root, roots);
+      for (const name of [
+        'resolved',
+        'request',
+        'payload',
+        'headers',
+        'runtime',
+        'idempotencyKey',
+        'correlationId',
+        'handlers',
+        'executeUploadAssetCoreAction',
+        'coreActionUploadAssetGroupLive',
+        'coreActionUploadAssetProblem',
+        'coreActionUploadAssetHandlersLive',
+      ]) {
+        expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, name])).toMatch(/generated handler binding/u);
+      }
+      for (const name of ['nestedResolver', 'commentResolver']) {
+        expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, name])).toMatch(/does not define/u);
+      }
+      expect(yield* readAll(root, roots)).toEqual(before);
+    }),
+  ),
+);

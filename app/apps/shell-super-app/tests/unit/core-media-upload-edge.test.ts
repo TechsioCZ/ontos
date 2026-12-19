@@ -102,8 +102,10 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('the Shell sources o
       const end = index.indexOf('The Core operations the Shell host serves to modules');
       expect(start).toBeGreaterThan(0);
       const handler = index.slice(start, end);
-      expect(handler.indexOf('resolveTenantContext')).toBeGreaterThan(0);
-      expect(handler.indexOf('resolveTenantContext')).toBeLessThan(handler.indexOf('assetByteSourceRead'));
+      // Session and native-key authentication share the ingress resolver; admission still precedes every byte read.
+      const authenticated = handler.indexOf('resolveCoreMediaIngressPrincipal(request)');
+      expect(authenticated).toBeGreaterThan(0);
+      expect(authenticated).toBeLessThan(handler.indexOf('assetByteSourceRead'));
       expect(handler.indexOf('assetByteSourceRead')).toBeLessThan(handler.indexOf('ingestMediaBytes'));
       // The tenant of the ref is the authenticated principal's, never the request's.
       expect(handler).toContain('tenantId: principal.tenantId');
@@ -114,7 +116,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('the Shell sources o
       expect(handler).toContain('registration: confirmAssetAction');
       expect(handler).not.toMatch(/redirect|presign|signedUrl|x-amz/iu);
       // Every answer, the failures too, is private and no-store, before anything can fail.
-      expect(handler.indexOf('privateUploadResponse')).toBeLessThan(handler.indexOf('resolveTenantContext'));
+      expect(handler.indexOf('privateUploadResponse')).toBeLessThan(authenticated);
     }),
   );
 });

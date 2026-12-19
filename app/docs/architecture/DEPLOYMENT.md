@@ -694,6 +694,7 @@ commerce.storefront-registry.address-reader
 commerce.search.discovery-projection
 core.identity-provider
 core.media.ingest
+core.media.own-upload-metadata
 payment.source-ingress
 payment.provider-notification-ingress
 payment.provider-reconciliation

@@ -80,6 +80,14 @@ const forbid = (
   }
 };
 
+const ACCESS_ENGINE_IMPORT = /from\s+['"][^'"]*\/access\/[^'"]*['"]/u;
+
+/** These reads inspect only the runner's sealed branch fact; neither may ask the access engine. */
+const withoutAdmissionFact = (file: string, code: string): string =>
+  file === 'src/generated-reads/asset-download.ts' || file === 'src/generated-reads/asset-metadata.ts'
+    ? code.replace("import { readScopedAdmittedWorkload } from '../access/enforcement/workload-admission.ts';", '')
+    : code;
+
 it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no permission model', (suite) => {
   suite.effect('has no media-specific permission check, grant, ACL or per-file rule in its code', () =>
     Effect.gen(function* noOwnPermissionCheck() {
@@ -106,18 +114,12 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
     () =>
       Effect.gen(function* noGateCalls() {
         const sources = yield* mediaSources;
-        // The sources import nothing from the access engine; the declaration shape comes from the entrypoint helpers.
-        // The download alone asks which admitted branch it runs in (#1791): a fact about the gate's own admission,
-        // used to narrow the document owner workload to linked assets, never to allow what the gate refused.
-        const branchFact = "import { readScopedAdmittedWorkload } from '../access/enforcement/workload-admission.ts';";
+        // Only the exact sealed branch witness is allowed. Downloads narrow to linked assets; metadata
+        // narrows to the uploader. Both consume an admission already made by the runner, never make a decision.
         forbid(
-          sources.map(([file, code]) =>
-            file === 'src/generated-reads/asset-download.ts'
-              ? ([file, code.replace(branchFact, '')] as const)
-              : ([file, code] as const),
-          ),
+          sources.map(([file, code]) => [file, withoutAdmissionFact(file, code)] as const),
           'an access engine import',
-          /from\s+['"][^'"]*\/access\/[^'"]*['"]/u,
+          ACCESS_ENGINE_IMPORT,
           'code',
         );
         forbid(sources, 'an AccessDecision', /AccessDecision/u);
@@ -132,6 +134,21 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
           'code',
         );
       }),
+  );
+
+  suite.effect('allows only the sealed admission import on the two narrowing reads', () =>
+    Effect.sync(() => {
+      const branchFact = "import { readScopedAdmittedWorkload } from '../access/enforcement/workload-admission.ts';";
+      const engine = "import { AccessDecisionService } from '../access/decision/service.ts';";
+      const extraBinding =
+        "import { readScopedAdmittedWorkload, decide } from '../access/enforcement/workload-admission.ts';";
+      for (const file of ['src/generated-reads/asset-download.ts', 'src/generated-reads/asset-metadata.ts']) {
+        expect(withoutAdmissionFact(file, branchFact)).not.toMatch(ACCESS_ENGINE_IMPORT);
+        expect(withoutAdmissionFact(file, `${branchFact}\n${engine}`)).toMatch(ACCESS_ENGINE_IMPORT);
+        expect(withoutAdmissionFact(file, extraBinding)).toMatch(ACCESS_ENGINE_IMPORT);
+      }
+      expect(withoutAdmissionFact('src/media/repository.ts', branchFact)).toMatch(ACCESS_ENGINE_IMPORT);
+    }),
   );
 
   suite.effect('caches no decision and reuses no earlier answer as a grant', () =>

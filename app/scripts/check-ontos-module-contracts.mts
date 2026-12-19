@@ -133,8 +133,8 @@ export const walkSourceFiles = (
     const files = yield* Effect.all(
       entries.map((entry) =>
         Effect.gen(function* inspectSourceEntry() {
-          // Installed dependencies and gitignored build output (`.output`, `dist*`) are not the module's source.
-          if (entry === 'node_modules' || entry === '.output' || entry.startsWith('dist')) {
+          // Installed dependencies, verification artifacts and build output are not the module's source.
+          if (entry === 'node_modules' || entry === '.output' || entry === '.codex' || entry.startsWith('dist')) {
             return [];
           }
           const target = path.join(directory, entry);

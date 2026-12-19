@@ -202,6 +202,8 @@ export interface CoreActionHttpScaffoldConfig {
    */
   readonly hostLayer?: string | undefined;
   readonly module: string;
+  /** Optional host-owned authentication resolver; default remains the Shell session. */
+  readonly principalResolver?: string | undefined;
   /**
    * `./file.ts#exportName` under `apps/shell-super-app/api`: an owner-written provider of the request-scoped
    * service the Action needs and no host layer can supply (for example verification evidence).
@@ -1424,6 +1426,27 @@ interface OwnerSource {
 const ownerSource = (source: string): OwnerSource => {
   const parsed = parseSync('owner.ts', source, { astType: 'ts', lang: 'ts', sourceType: 'module' });
   return { program: parsed.program, source, valid: parsed.errors.length === 0 };
+};
+
+/** Runtime declarations at module scope only; comments and nested declarations cannot define a host hook. */
+export const definesModuleValue = (source: string, name: string): boolean => {
+  const parsed = ownerSource(source);
+  return (
+    parsed.valid &&
+    parsed.program.body.some((statement) => {
+      const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+      if (declaration?.type === 'FunctionDeclaration') {
+        return declaration.id?.name === name && declaration.body !== null;
+      }
+      return (
+        declaration?.type === 'VariableDeclaration' &&
+        declaration.kind === 'const' &&
+        declaration.declarations.some(
+          (entry) => entry.id.type === 'Identifier' && entry.id.name === name && entry.init !== null,
+        )
+      );
+    })
+  );
 };
 
 const ownerImport = (source: OwnerSource, binding: string, specifier: string, allowTypeOnly = false): boolean =>

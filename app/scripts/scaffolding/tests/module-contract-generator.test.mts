@@ -6,7 +6,7 @@ import { parseSync } from 'oxc-parser';
 import type { Program, ObjectExpression, Span } from 'oxc-parser';
 
 import { NodeServices } from '@effect/platform-node';
-import { Cause, Effect, Schema } from 'effect';
+import { Cause, Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { hasValidGovernedHttpCompositionRoot } from '../../generated-governed-http-boundary.mts';
@@ -31,7 +31,7 @@ const OUTBOX_WORKER_COMMAND = 'outbox-worker';
 const RUNTIME_DECLARATION_FILE = 'vertical.runtime-declaration.ts';
 const MODULE_MANIFEST_FILE = 'vertical.manifest.ts';
 
-const { checkOntosModuleContracts, OntosModuleContractCheckError } = await import(
+const { checkOntosModuleContracts, OntosModuleContractCheckError, walkSourceFiles } = await import(
   /* webpackIgnore: true */
   '../../check-ontos-module-contracts.mts'
 );
@@ -1706,4 +1706,46 @@ it.live(
       }),
     );
   }),
+);
+
+it.live('owner bundling leaves concurrent authored-source walks unchanged', () =>
+  withFixture((root) =>
+    Effect.gen(function* concurrentSourceWalk() {
+      yield* scaffold(root);
+      const fileSystem = yield* FileSystem.FileSystem;
+      const verticalDirectory = path.join(root, 'verticals', APP_ID);
+      // Self imports must keep the owner's package scope while the bundle is outside the source walk.
+      yield* fileSystem.makeDirectory(path.join(verticalDirectory, 'src'), { recursive: true });
+      yield* fileSystem.writeFileString(path.join(verticalDirectory, 'src/index.ts'), 'export const marker = true;\n');
+      const manifestPath = path.join(verticalDirectory, MODULE_MANIFEST_FILE);
+      const manifest = yield* fileSystem.readFileString(manifestPath);
+      yield* fileSystem.writeFileString(
+        manifestPath,
+        manifest.replace('\n', `\nimport ${JSON.stringify(PROPERTY_PACKAGE_NAME)};\n`),
+      );
+      const authored = yield* walkSourceFiles(verticalDirectory);
+      const duringGeneration: (readonly string[])[] = [];
+      yield* generateOntosModuleContract({ target: 'dist', vertical: APP_ID, workspaceRoot: root }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          writeFileString: Effect.fn(function* recordBundleWrite(
+            ...args: Parameters<typeof fileSystem.writeFileString>
+          ) {
+            yield* fileSystem.writeFileString(...args);
+            if (path.basename(args[0]) === 'entry.mts') {
+              const files = yield* walkSourceFiles(verticalDirectory).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+              );
+              duringGeneration.push(files);
+            }
+          }),
+        }),
+      );
+      expect(duringGeneration.length).toBeGreaterThan(0);
+      for (const files of duringGeneration) {
+        expect(files).toEqual(authored);
+      }
+      expect(yield* walkSourceFiles(verticalDirectory)).toEqual(authored);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
 );

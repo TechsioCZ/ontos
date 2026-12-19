@@ -32,6 +32,7 @@ import {
   textOf,
   untilStatus,
 } from '../support/core-media-e2e-steps.ts';
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 
 /*
  * EVIDENCE: INTEGRATION EXECUTED on the real composition (#1446, rows 4-5 of the #1428 minimal acceptance): the
@@ -100,26 +101,36 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const id = yield* readyAsset(world, edge, bytes, 'denied-1');
 
               // Entitled: both. Metadata-only: the facts but never the bytes. A member with no role: neither.
-              expect((yield* metadataOf(edge, downloader, id)).status).toBe(200);
-              expect((yield* downloadOf(edge, downloader, id)).bytes).toEqual(bytes);
-              expect((yield* metadataOf(edge, metadataOnly, id)).status).toBe(200);
+              observeOutcome(ctx, 'metadata, entitled', 200, (yield* metadataOf(edge, downloader, id)).status);
+              observeContent(ctx, 'download, entitled', bytes, (yield* downloadOf(edge, downloader, id)).bytes);
+              observeOutcome(ctx, 'metadata, metadata-only', 200, (yield* metadataOf(edge, metadataOnly, id)).status);
               const withheld = yield* downloadOf(edge, metadataOnly, id);
-              expect(withheld.status).toBe(403);
+              observeOutcome(ctx, 'download, metadata-only', 403, withheld.status);
               expect(withheld.bytes.byteLength).toBeLessThan(2048);
               expect(textOf(withheld.bytes)).not.toContain(digestOf(bytes));
-              expect((yield* metadataOf(edge, outsider, id)).status).toBe(403);
-              expect((yield* downloadOf(edge, outsider, id)).status).toBe(403);
+              observeOutcome(
+                ctx,
+                'metadata, member without a role',
+                403,
+                (yield* metadataOf(edge, outsider, id)).status,
+              );
+              observeOutcome(
+                ctx,
+                'download, member without a role',
+                403,
+                (yield* downloadOf(edge, outsider, id)).status,
+              );
 
               // A foreign tenant, even with full access in its own tenant, learns nothing of the asset: the answer
               // is the one an id that never existed gets.
               const unknownId = '8d0e5b0e-2c61-4f43-a5a3-5f7b3c0d9a11';
               const foreignMetadata = yield* metadataOf(edge, foreignOwner, id);
               const unknownMetadata = yield* metadataOf(edge, foreignOwner, unknownId);
-              expect(foreignMetadata.status).toBe(404);
+              observeOutcome(ctx, 'metadata, foreign tenant', 404, foreignMetadata.status);
               expect(foreignMetadata.status).toBe(unknownMetadata.status);
               const foreignDownload = yield* downloadOf(edge, foreignOwner, id);
               const unknownDownload = yield* downloadOf(edge, foreignOwner, unknownId);
-              expect(foreignDownload.status).toBe(404);
+              observeOutcome(ctx, 'download, foreign tenant', 404, foreignDownload.status);
               expect(problemOf(foreignDownload)).toBe(problemOf(unknownDownload));
               expect(foreignDownload.bytes.byteLength).toBeLessThan(2048);
               // And nothing of the foreign tenant exists under the asset's tenant either.
@@ -143,7 +154,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             const bytes = bytesOf('capabilities are separate');
             const id = yield* readyAsset(world, edge, bytes, 'separate-1');
             expect((yield* downloadOf(edge, downloadOnly, id)).bytes).toEqual(bytes);
-            expect((yield* metadataOf(edge, downloadOnly, id)).status).toBe(403);
+            observeOutcome(
+              ctx,
+              'metadata for download-only caller',
+              403,
+              (yield* metadataOf(edge, downloadOnly, id)).status,
+            );
             // The rename capability reads and downloads nothing.
             expect((yield* metadataOf(edge, renamer, id)).status).toBe(403);
             expect((yield* downloadOf(edge, renamer, id)).status).toBe(403);
@@ -179,7 +195,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const proposed = yield* failureCodeOf(
                 renameAs(world, proposer, reservation.mediaAssetRef, 'Proposed.pdf', 'rename-p'),
               );
-              expect(proposed).toBe('action_approval_required');
+              observeOutcome(ctx, 'rename by a proposer', 'action_approval_required', proposed);
               // Nothing changed: the proposal is not the rename.
               expect((yield* metadataOf(edge, owner, id)).json).toMatchObject({ displayFilename: 'Original.pdf' });
 
@@ -224,8 +240,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               expect((yield* downloadOf(edge, reader, id)).bytes).toEqual(bytes);
               yield* world.revoke(grant.incarnationId);
               // The knowledge of the asset (its id, its name, a page the UI still shows) grants nothing now.
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(403);
-              expect((yield* metadataOf(edge, reader, id)).status).toBe(403);
+              observeOutcome(ctx, 'download after the revoke', 403, (yield* downloadOf(edge, reader, id)).status);
+              observeOutcome(ctx, 'metadata after the revoke', 403, (yield* metadataOf(edge, reader, id)).status);
               expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
               // A new decision is a new answer.
               yield* world.grant(reader, readerCapabilities);
@@ -280,17 +296,17 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 offset += chunk.byteLength;
               }
               expect(total).toBe(bytes.byteLength);
-              expect(digestOf(joined)).toBe(digestOf(bytes));
+              observeContent(ctx, 'transfer authorized before the revoke', bytes, joined);
 
               // The next request is its own decision, and a resumed range is one too: both fail.
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(403);
+              observeOutcome(ctx, 'new request after the revoke', 403, (yield* downloadOf(edge, reader, id)).status);
               const resumed = yield* edge.request({
                 actor: reader,
                 headers: { range: 'bytes=1024-', 'x-correlation-id': 'e2e-range' },
                 method: 'GET',
                 path: `/core/media/assets/${id}/content`,
               });
-              expect(resumed.status).toBe(403);
+              observeOutcome(ctx, 'resumed range after the revoke', 403, resumed.status);
             }),
           ),
         ),
@@ -311,7 +327,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(200);
               yield* world.revoke(grant.incarnationId);
-              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(403);
+              observeOutcome(
+                ctx,
+                'byte replay after revocation',
+                403,
+                (yield* putBytes(edge, uploader, id, bytes)).status,
+              );
               expect(yield* rowOf(world, id)).toEqual(sealed);
             }),
           ),
@@ -339,8 +360,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const download = yield* downloadOf(edge, reader, id);
               injection.engine.setDown(false);
               // Fail closed and retryable: never an ALLOWED, never a bytes answer, never a "not found".
-              expect(metadata.status).toBe(503);
-              expect(download.status).toBe(503);
+              observeOutcome(ctx, 'metadata, injected engine partition', 503, metadata.status);
+              observeOutcome(ctx, 'download, injected engine partition', 503, download.status);
               expect(download.bytes.byteLength).toBeLessThan(2048);
               expect(yield* rowOf(world, id)).toEqual(rowBefore);
 
@@ -372,7 +393,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               injection.engine.setDown(false);
               // Whether or not any byte reached the store (decision 5 accepts bytes before confirm is decided), a
               // missing decision is a retryable refusal: nothing is sealed and nothing is closed.
-              expect(put.status).toBe(503);
+              observeOutcome(ctx, 'byte upload during engine partition', 503, put.status);
               expect(yield* rowOf(world, id)).toMatchObject({ processing_status: 'uploaded', sealed_at: null });
 
               const recovered = yield* untilStatus(world, putBytes(edge, uploader, id, bytes), 200);
@@ -403,8 +424,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const reserved = yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'engine-reserve' });
               const renamed = yield* renameOverHttp(edge, renamer, id, 'Renamed.pdf', 'engine-rename');
               injection.engine.setDown(false);
-              expect(reserved.status).toBe(503);
-              expect(renamed.status).toBe(503);
+              observeOutcome(ctx, 'reserve during engine partition', 503, reserved.status);
+              observeOutcome(ctx, 'rename during engine partition', 503, renamed.status);
               expect(yield* rowsOf(world)).toHaveLength(1);
               expect(yield* rowOf(world, id)).toEqual(sealed);
 
@@ -444,7 +465,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 '8d0e5b0e-2c61-4f43-a5a3-5f7b3c0d9a11',
                 world.tenantId,
               );
-              expect(crossTenant.status).toBe(404);
+              observeOutcome(ctx, 'metadata with foreign principal', 404, crossTenant.status);
               expect(problemOf(crossTenant)).toBe(problemOf(unknown));
               const crossCurrent = yield* currentOf(world, foreignOwner, [refOf(world.tenantId, a)]);
               expect(crossCurrent.entries.map(({ kind }) => kind)).toEqual(['ABSENT']);
@@ -480,7 +501,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const b = yield* readyAsset(world, edge, second, 'earlier-b');
               expect(b).not.toBe(a);
               // The later bytes aimed at the earlier asset are a conflict, never an overwrite.
-              expect((yield* putBytes(edge, uploader, a, second)).status).toBe(409);
+              observeOutcome(
+                ctx,
+                'new bytes aimed at earlier asset',
+                409,
+                (yield* putBytes(edge, uploader, a, second)).status,
+              );
               expect((yield* putBytes(edge, uploader, b, first)).status).toBe(409);
 
               expect(yield* rowOf(world, a)).toEqual(rowA);

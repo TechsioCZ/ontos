@@ -21,6 +21,8 @@ import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import type { HttpClientResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
+import { observeOutcome } from './support/core-media-observations.mts';
+
 import {
   buildProductOwner,
   c14AppRoot,
@@ -462,11 +464,15 @@ it.live(
           without(pending, 'CURRENT_UNVERIFIED'),
           without(unknown, 'ABSENT'),
         ]);
-        expect(yield* current(variantRef)).toEqual([without(pending, 'CURRENT_UNVERIFIED')]);
+        const pendingCurrent = yield* current(variantRef);
+        observeOutcome(ctx, 'variant before storage', 'CURRENT_UNVERIFIED', pendingCurrent[0]?.kind ?? 'MISSING');
+        expect(pendingCurrent).toEqual([without(pending, 'CURRENT_UNVERIFIED')]);
 
         // Only Core's own state changes: the same Catalog assignments now answer AVAILABLE.
         yield* media.store(pending.resourceId, pendingBytes);
-        expect(yield* current(variantRef)).toEqual([available(pending)]);
+        const readyCurrent = yield* current(variantRef);
+        observeOutcome(ctx, 'variant after storage', 'AVAILABLE', readyCurrent[0]?.kind ?? 'MISSING');
+        expect(readyCurrent).toEqual([available(pending)]);
         expect(yield* current(productRef)).toEqual([available(ready), available(pending), without(unknown, 'ABSENT')]);
 
         // Storing another file changes no assignment: the Product stays on what it was given (#1446 D.15).

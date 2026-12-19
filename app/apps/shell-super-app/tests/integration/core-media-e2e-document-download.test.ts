@@ -1,3 +1,4 @@
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { catalogDocumentLink } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import {
   CatalogDocumentAssetCheck,
@@ -343,8 +344,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                   targets: [linked],
                 });
                 const read = yield* openAs(recipient);
-                expect(read.status).toBe(200);
-                expect(read.bytes).toEqual(content);
+                observeOutcome(ctx, 'recipient download', 200, read.status);
+                observeContent(ctx, 'recipient download', content, read.bytes);
                 expect((yield* openAs()).status).toBe(401);
                 expect((yield* openAs(nobody)).status).toBe(403);
                 expect((yield* downloadOf(edge, recipient, unlinked)).status).toBe(403);
@@ -455,7 +456,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
                 // The credential of a live service principal in the platform tenant, not the asset's, is served.
                 const served = yield* fetchWith('live');
-                expect(served.status).toBe(200);
+                observeOutcome(ctx, 'live Catalog credential download', 200, served.status);
                 expect(served.bytes).toEqual(content);
                 // A key with no Core principal or binding at all is not a credential of anyone.
                 expect((yield* fetchWith('unbound')).status).toBe(403);
