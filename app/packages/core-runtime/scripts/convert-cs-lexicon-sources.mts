@@ -299,7 +299,8 @@ const readMajkaEntriesResult = (bytes: Uint8Array): Result.Result<readonly CsLex
   Result.gen(function* readMajkaAutomaton() {
     const header = yield* readMajkaHeader(bytes);
     const dict = bytes.subarray(MAJKA_HEADER_SIZE);
-    const rawEntries: MajkaRawEntry[] = [];
+    const decoder = new TextDecoder('iso-8859-2');
+    const entries: CsLexiconEntry[] = [];
     const stack: MajkaWalkFrame[] = [{ node: 1 + header.gtl, path: [], root: true }];
     while (stack.length > 0) {
       const frame = stack.pop();
@@ -316,7 +317,12 @@ const readMajkaEntriesResult = (bytes: Uint8Array): Result.Result<readonly CsLex
         if (!compound) {
           const path = [...frame.path, arc.label];
           if (arc.final) {
-            rawEntries.push(yield* readMajkaRawEntry(Uint8Array.from(path), header));
+            const { formBytes, lemmaBytes, tagBytes } = yield* readMajkaRawEntry(Uint8Array.from(path), header);
+            entries.push({
+              form: decoder.decode(formBytes),
+              lemma: decoder.decode(lemmaBytes),
+              tag: decoder.decode(tagBytes),
+            });
           }
           if (arc.child !== 0) {
             stack.push({ node: arc.child, path, root: false });
@@ -324,12 +330,7 @@ const readMajkaEntriesResult = (bytes: Uint8Array): Result.Result<readonly CsLex
         }
       }
     }
-    const decoder = new TextDecoder('iso-8859-2');
-    return rawEntries.map(({ formBytes, lemmaBytes, tagBytes }) => ({
-      form: decoder.decode(formBytes),
-      lemma: decoder.decode(lemmaBytes),
-      tag: decoder.decode(tagBytes),
-    }));
+    return entries;
   });
 
 /** Reads the entries of a Majka "Czech Limited" 2.0 automaton from its raw bytes without running it. */
