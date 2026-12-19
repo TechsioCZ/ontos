@@ -17700,7 +17700,9 @@
               "level": "basic"
             },
             "risk": "sensitive",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17778,7 +17780,9 @@
               "level": "basic"
             },
             "risk": "routine",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -18032,7 +18036,9 @@
               "level": "manage"
             },
             "risk": "sensitive",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {

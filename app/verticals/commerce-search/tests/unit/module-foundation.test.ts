@@ -366,7 +366,7 @@ describe('native Commerce Search consumer module', () => {
       modes: ['run'],
       placement: { group: 'staff-preview-authorize', level: 'basic' },
       risk: 'sensitive',
-      selectors: [],
+      selectors: ['all'],
     });
     expect(descriptor.accessActor).toBeUndefined();
     expect(Object.hasOwn(descriptor, 'accessWorkload')).toBe(false);
