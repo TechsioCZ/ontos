@@ -390,6 +390,11 @@ export const en: Dictionary = {
     file: {
       added: (lines: number) => `Items added to the cart: ${formatCount(lines)}.`,
       addValid: (lines: number) => `Add valid rows (${formatCount(lines)})`,
+      adjustment: {
+        minimum: (limit: string, unit: string) => `Minimum order is ${limit} ${unit}.`,
+        multiple: (limit: string, unit: string) => `Ordered in multiples of ${limit} ${unit}.`,
+        stock: (limit: string, unit: string) => `At most ${limit} ${unit} in stock.`,
+      },
       cancel: "Cancel",
       checking: "Checking items…",
       chooseFile: "CSV or XLSX file",

@@ -207,9 +207,16 @@ export const CartImportDialog = () => {
                           {row.quantity > 0 ? `${quantity(row.quantity)} ${row.unit ?? ""}` : "—"}
                         </td>
                         <td>
-                          <Badge severity={severityOf[row.status]} size="sm">
-                            {statusLabel(cs, row.status)}
-                          </Badge>
+                          <div className="grid gap-(--dimension-4) justify-items-start">
+                            <Badge severity={severityOf[row.status]} size="sm">
+                              {statusLabel(cs, row.status)}
+                            </Badge>
+                            {row.reason !== undefined && row.limit !== undefined && (
+                              <span className="text-xs text-(--color-fg-secondary)">
+                                {copy.adjustment[row.reason](quantity(row.limit), row.unit ?? "")}
+                              </span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}

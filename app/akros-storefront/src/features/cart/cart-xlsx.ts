@@ -112,11 +112,11 @@ const xmlOf = (text: string) => {
 const firstSheetPath = (parts: Unzipped) => {
   const sheetId = xmlOf(partText(parts, "xl/workbook.xml"))
     .querySelector("sheet")
-    ?.getAttribute('r:id');
+    ?.getAttributeNode("r:id")?.value;
   const target =
     [...xmlOf(partText(parts, "xl/_rels/workbook.xml.rels")).querySelectorAll("Relationship")]
-      .find((relation) => relation.getAttribute('id') === sheetId)
-      ?.getAttribute('target') ?? "";
+      .find((relation) => relation.getAttributeNode("Id")?.value === sheetId)
+      ?.getAttributeNode("Target")?.value ?? "";
   if (target === "") {
     throw new Error("XLSX has no first sheet");
   }

@@ -1,6 +1,6 @@
 import "server-only";
 import type { OperationOptions } from "@ontos/storefront-runtime";
-import { normalizeOrderQuantity } from "@/features/cart/cart-state";
+import { getMaximumOrderQuantity, normalizeOrderQuantity } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { createCatalog } from "./catalog-model";
 import { readCartProducts, readProducts } from "./catalog-server";
@@ -21,12 +21,19 @@ export type CartImportStatus =
   | "price-unavailable"
   | "availability-unknown";
 
+/** Why the allowed quantity differs from the requested one. */
+export type CartImportReason = "minimum" | "multiple" | "stock";
+
 export interface CartImportRow {
   code: string;
+  /** The minimum, order multiple or stock limit that decided the adjusted quantity. */
+  limit?: number;
   /** Present for a code that names an orderable product or variant. */
   name?: string;
   /** The quantity that goes into the cart (0 when nothing does). */
   quantity: number;
+  /** Which rule adjusted the quantity; absent when the requested quantity is allowed as is. */
+  reason?: CartImportReason;
   requested: number;
   /** File lines that carried the code (repeated codes are added up). */
   rows: number[];
@@ -103,6 +110,21 @@ const labelOf = (line: CartLine) =>
     ? line.name
     : `${line.name} – ${line.variantLabel}`;
 
+/** The rule that changed the requested quantity, with the limit that decided it. */
+const adjustmentOf = (line: CartLine, requested: number, quantity: number) => {
+  if (quantity === requested) {
+    return {};
+  }
+  if (requested < line.minimumQuantity) {
+    return { limit: line.minimumQuantity, reason: "minimum" as const };
+  }
+  const maximum = getMaximumOrderQuantity(line);
+  if (requested > maximum) {
+    return { limit: maximum, reason: "stock" as const };
+  }
+  return { limit: line.quantityStep ?? line.minimumQuantity, reason: "multiple" as const };
+};
+
 /**
  * Resolves an imported order list (code = storefront SKU, quantity in sales units) against the current catalogue of
  * the active market: exact SKU matches only, quantities corrected to the item's minimum, multiple and stock with the
@@ -155,7 +177,11 @@ export const resolveCartImport = async (
       return { ...base, status: skipStatus[line.reason] };
     }
     items.push(line);
-    return { ...described, status: quantity === group.requested ? "ok" : "adjusted" };
+    return {
+      ...described,
+      ...adjustmentOf(resolved, group.requested, quantity),
+      status: quantity === group.requested ? "ok" : "adjusted",
+    };
   });
   return { items, rows };
 };

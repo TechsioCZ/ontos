@@ -384,6 +384,11 @@ export const cs = {
     file: {
       added: (lines: number) => `Do košíku přidáno položek: ${formatCount(lines)}.`,
       addValid: (lines: number) => `Přidat platné řádky (${formatCount(lines)})`,
+      adjustment: {
+        minimum: (limit: string, unit: string) => `Minimální odběr je ${limit} ${unit}.`,
+        multiple: (limit: string, unit: string) => `Objednává se v násobcích ${limit} ${unit}.`,
+        stock: (limit: string, unit: string) => `Skladem je nejvýše ${limit} ${unit}.`,
+      },
       cancel: "Zrušit",
       checking: "Ověřuji položky…",
       chooseFile: "Soubor CSV nebo XLSX",

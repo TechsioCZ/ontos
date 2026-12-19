@@ -41,6 +41,35 @@ const variants = {
     stockOnHand: 0,
     unit: "ks",
   },
+  c: {
+    active: true,
+    availability: "IN_STOCK",
+    grossPriceMinor: 121,
+    id: "c",
+    minimumQuantity: 10,
+    name: "M 10 × 20",
+    orderQuantityMode: "MINIMUM_MULTIPLE",
+    priceMinor: 100,
+    priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 }],
+    sku: "SKU-C",
+    stockOnHand: 25,
+    unit: "ks",
+  },
+  d: {
+    active: true,
+    availability: "IN_STOCK",
+    grossPriceMinor: 121,
+    id: "d",
+    minimumQuantity: 10,
+    name: "M 12 × 20",
+    orderQuantityMode: "MINIMUM_MULTIPLE",
+    packageQuantity: 200,
+    priceMinor: 100,
+    priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 }],
+    sku: "SKU-D",
+    stockOnHand: 450,
+    unit: "ks",
+  },
 };
 const product = {
   active: true,
@@ -53,7 +82,7 @@ const product = {
   published: true,
   sku: "GROUP-P",
   slug: "srouby",
-  variantSummary: { count: 2, minGrossPriceMinor: 121, stockOnHand: 1000, units: ["ks"] },
+  variantSummary: { count: 4, minGrossPriceMinor: 121, stockOnHand: 1475, units: ["ks"] },
   vatRate: 21,
 };
 /** The owner's search evidence carries the offer fields only, never the variant's tiers. */
@@ -61,7 +90,7 @@ const offer = ({
   active: _active,
   priceTiers: _tiers,
   ...variant
-}: (typeof variants)["a" | "b"]) => ({
+}: (typeof variants)["a" | "b" | "c" | "d"]) => ({
   ...variant,
   currency: "CZK",
   displayPriceExcludingVatMinor: variant.priceMinor,
@@ -188,8 +217,10 @@ describe("POST /api/ontos/cart/import", () => {
     expect(body?.rows).toStrictEqual([
       {
         code: "sku-a",
+        limit: 10,
         name: "Šrouby DIN 933 – M 6 × 20",
         quantity: 100,
+        reason: "multiple",
         requested: 105,
         rows: [2, 3],
         status: "adjusted",
@@ -220,6 +251,42 @@ describe("POST /api/ontos/cart/import", () => {
       },
     ]);
     expect(searches.toSorted()).toStrictEqual(["GROUP-P", "NOPE", "SKU-B", "sku-a"]);
+  });
+
+  it("reports why a quantity was adjusted and keeps loose pieces when the order multiple is smaller", async () => {
+    const minimumResponse = await request({ rows: [{ code: "SKU-C", quantity: 5, row: 2 }] });
+    const minimum = parseCartImportResolution(await minimumResponse.json());
+    expect(minimum?.rows).toStrictEqual([
+      {
+        code: "SKU-C",
+        limit: 10,
+        name: "Šrouby DIN 933 – M 10 × 20",
+        quantity: 10,
+        reason: "minimum",
+        requested: 5,
+        rows: [2],
+        status: "adjusted",
+        unit: "ks",
+      },
+    ]);
+    const stockResponse = await request({ rows: [{ code: "SKU-C", quantity: 50, row: 2 }] });
+    const stock = parseCartImportResolution(await stockResponse.json());
+    expect(stock?.rows[0]).toMatchObject({
+      limit: 20,
+      quantity: 20,
+      reason: "stock",
+      requested: 50,
+      status: "adjusted",
+    });
+    const looseResponse = await request({ rows: [{ code: "SKU-D", quantity: 15, row: 2 }] });
+    const loose = parseCartImportResolution(await looseResponse.json());
+    expect(loose?.rows[0]).toMatchObject({
+      limit: 10,
+      quantity: 10,
+      reason: "multiple",
+      requested: 15,
+      status: "adjusted",
+    });
   });
 
   it("refuses foreign origins and malformed rows before reading the catalogue", async () => {

@@ -386,6 +386,11 @@ export const sk: Dictionary = {
     file: {
       added: (lines: number) => `Do košíka pridané položky: ${formatCount(lines)}.`,
       addValid: (lines: number) => `Pridať platné riadky (${formatCount(lines)})`,
+      adjustment: {
+        minimum: (limit: string, unit: string) => `Minimálny odber je ${limit} ${unit}.`,
+        multiple: (limit: string, unit: string) => `Objednáva sa v násobkoch ${limit} ${unit}.`,
+        stock: (limit: string, unit: string) => `Skladom je najviac ${limit} ${unit}.`,
+      },
       cancel: "Zrušiť",
       checking: "Overujem položky…",
       chooseFile: "Súbor CSV alebo XLSX",

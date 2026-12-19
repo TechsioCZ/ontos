@@ -1,5 +1,5 @@
 import { flow, Option, Schema } from "effect";
-import type { CartImportStatus } from "@/ontos/cart-import";
+import type { CartImportReason, CartImportStatus } from "@/ontos/cart-import";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import type { CartFileParse } from "./cart-file";
 import type { CartLine } from "./cart-state";
@@ -12,6 +12,8 @@ const statuses = [
   "price-unavailable",
   "availability-unknown",
 ] as const satisfies readonly CartImportStatus[];
+
+const reasons = ["minimum", "multiple", "stock"] as const satisfies readonly CartImportReason[];
 
 // Like the repeat order boundary: the fields the cart needs are checked, the snapshot is kept whole.
 const isImportItem = Schema.is(
@@ -31,8 +33,10 @@ const decodeResolution = Schema.decodeUnknownOption(
     rows: Schema.Array(
       Schema.Struct({
         code: Schema.String,
+        limit: Schema.optionalKey(Schema.Number),
         name: Schema.optionalKey(Schema.String),
         quantity: Schema.Number,
+        reason: Schema.optionalKey(Schema.Literals(reasons)),
         requested: Schema.Number,
         rows: Schema.Array(Schema.Number),
         status: Schema.Literals(statuses),

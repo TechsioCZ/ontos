@@ -192,7 +192,7 @@ export const parseCartRecords = (lines: readonly CartFileRecord[]): CartFilePars
   for (const record of data.slice(0, CART_FILE_MAX_ROWS)) {
     const entry = {
       // An exported code the spreadsheet guard prefixed (`'-X`) reads back as the code.
-      code: (record.cells[code] ?? "").trim().replace(/^'(?=[=+\-@])/u, ""),
+      code: (record.cells[code] ?? "").trim().replace(/^'(?=[=+\-@\t\r])/u, ""),
       quantity: quantityOf(record.cells[quantity] ?? ""),
       row: record.row,
     };

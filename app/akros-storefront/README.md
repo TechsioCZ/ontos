@@ -243,9 +243,11 @@ utilities. Header, footer and checkout keep their existing layout.
   (`src/ontos/variant-weights.ts`) because OntOS has no variant weight; Smart Address calls the public
   Smart Suggest v1 API through `/api/address-suggestions` (CZ only); reorder re-reads the signed-in
   customer's OntOS order (`/api/ontos/account/reorder`); the cart page exports the active cart as CSV
-  (`src/features/cart/cart-file.ts`, `;`, UTF-8 BOM) and imports a code + quantity CSV through
-  `/api/ontos/cart/import`, which resolves exact SKUs against the market catalogue and corrects quantities to the
-  item's minimum, multiple and stock before the shopper adds the valid rows.
+  (`src/features/cart/cart-file.ts`, `;`, UTF-8 BOM) or XLSX (`src/features/cart/cart-xlsx.ts`) and imports a
+  code + quantity CSV or XLSX through `/api/ontos/cart/import`, which resolves exact SKUs against the market
+  catalogue and corrects quantities to the item's minimum, multiple and stock before the shopper adds the valid
+  rows; unknown codes and every quantity adjustment (with the minimum, multiple or stock limit) are shown in the
+  preview.
 - `pnpm run check` runs formatting, linting, type checking, tests, and the production build.
 
 Original checkout implementation history: [CHECKOUT-PLAN.md](CHECKOUT-PLAN.md).
