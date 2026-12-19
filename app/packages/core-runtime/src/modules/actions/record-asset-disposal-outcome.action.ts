@@ -26,7 +26,7 @@ import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
  * Records what the erasure of one disposed Media Asset proved (ADR-0042, #1558). The status is a request-scoped proof
  * of the composing host, never a payload field, so no caller can claim that content is gone. A `requested` proof
  * records nothing on the disposal: the host runs it before it erases, so that the permission to record is decided, and
- * the attempt is on the audit trail, before a byte is removed. The latest attempt's outcome is the recorded one.
+ * the attempt is on the audit trail, before a byte is removed. The latest write is the recorded outcome: an attempt's here, or a confirm lowering it after a late upload.
  */
 
 const domainEvents = {};
