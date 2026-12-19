@@ -1,3 +1,4 @@
+import { MIGRATION_EQUIVALENCES } from '../../../../scripts/migration-equivalence.mts';
 import { verifyStorefrontExchange } from './storefront-operation.ts';
 import { createHash } from 'node:crypto';
 import { apiKey } from '@better-auth/api-key';
@@ -218,11 +219,18 @@ const applyMigration = (connectionString: string, file: string) =>
     Effect.asVoid,
   );
 
+/*
+ * The app-host migrator applies exactly one lineage of each reviewed equivalent pair, and a database without a journal
+ * starts on the `main` lineage; these case databases are built from raw committed SQL with no journal, so the demo twin
+ * (a byte-identical copy) is never applied, exactly as `access-admin-real-gate-fixture.ts` does for Core.
+ */
+const retiredMigrationDirectories: ReadonlySet<string> = new Set(MIGRATION_EQUIVALENCES.map((pair) => pair.demo));
+
 const applyMigrations = Effect.fn(function* applyMigrations(accessCase: AccessAdminCase, directory: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
     const migration = `${directory}/${name}/migration.sql`;
-    if (yield* fileSystem.exists(migration)) {
+    if (!retiredMigrationDirectories.has(name) && (yield* fileSystem.exists(migration))) {
       yield* applyMigration(accessCase.databases.admin.connectionString, migration);
     }
   }
@@ -243,7 +251,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     const directory = `${c14AppRoot}/verticals/${vertical}/drizzle`;
     for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
       const migration = `${directory}/${name}/migration.sql`;
-      if (yield* fileSystem.exists(migration)) {
+      if (!retiredMigrationDirectories.has(name) && (yield* fileSystem.exists(migration))) {
         yield* applyMigration(accessCase.databases.admin.connectionString, migration);
       }
     }
@@ -259,7 +267,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
   const portal = `${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`;
   for (const name of (yield* fileSystem.readDirectory(portal)).toSorted()) {
     const migration = `${portal}/${name}/migration.sql`;
-    if (yield* fileSystem.exists(migration)) {
+    if (!retiredMigrationDirectories.has(name) && (yield* fileSystem.exists(migration))) {
       yield* applyMigration(accessCase.databases.admin.connectionString, migration);
     }
   }
