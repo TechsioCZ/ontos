@@ -49,6 +49,17 @@ const enrolled = (request: SymmyRouteEnrollmentRequest) => ({
   legalEntityId: request.legalEntityId ?? null,
 });
 
+const priceSettings = (mappingContractVersion: string) =>
+  Schema.decodeUnknownResult(SymmyRouteSettingsSchema)({
+    priceSource: {
+      mapping: { mappingContractRef: 'partner-prices', mappingContractVersion },
+      sourceAuthority: { sourceAuthorityRef: 'partner', sourceAuthorityVersion: '1' },
+    },
+    pricingSourceSystem: { ownerModuleId: 'external.symmy', sourceSystemRef: source.issuerId },
+    retentionDays: 30,
+    source,
+  });
+
 describe('Symmy routes a tenant administrator enables', () => {
   it('enrolls every bulk-import and read family as a route the enrollment accepts', () => {
     for (const routeKey of [...SYMMY_BULK_IMPORT_ROUTE_KEYS, 'adminRegions', 'adminCustomerExport'] as const) {
@@ -58,6 +69,15 @@ describe('Symmy routes a tenant administrator enables', () => {
       expect(request.legalEntityId).toBe(scope.legalEntityId);
       expect(request.routeId).toBe(symmyManagedRouteId(scope, routeKey));
     }
+  });
+
+  it('rejects a managed price mapping the job worker would refuse before dispatch', () => {
+    expect(Result.isFailure(priceSettings('1'))).toBe(true);
+    const routeKey = 'priceListPricesBatch';
+    const request = Result.getOrThrow(
+      symmyManagedRouteRequest({ routeKey, scope, settings: Result.getOrThrow(priceSettings('v1')) }),
+    );
+    expect(symmyRouteRequestRefusals(request, Option.getOrThrow(symmyRouteInventoryOf(routeKey)))).toEqual([]);
   });
 
   it('keeps the company customer export separate from the source-inspection route and job lifecycle', () => {

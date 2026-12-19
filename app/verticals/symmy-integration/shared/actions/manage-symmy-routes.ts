@@ -47,6 +47,9 @@ export const SYMMY_BULK_IMPORT_ROUTE_KEYS = [
 const routeCode = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
 const changeToken = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
+/** Managed routes pin this version on every source occurrence the price worker checks. */
+export const SYMMY_MANAGED_MAPPING_VERSION = 'v1';
+
 /** What one route is enabled with. Owner references are named only by the routes that need them. */
 export const SymmyRouteSettingsSchema = Schema.Struct({
   /** Only `inventoryStockBatch`, and `productsBatch` when it provisions stock items: the tenant Inventory policy. */
@@ -67,7 +70,18 @@ export const SymmyRouteSettingsSchema = Schema.Struct({
     issuerId: SymmyRouteContextSchema.fields.issuerId,
     sourceNamespace: SymmyRouteContextSchema.fields.sourceNamespace,
   }),
-});
+}).check(
+  Schema.makeFilter(({ priceSource }) =>
+    priceSource === undefined || priceSource.mapping.mappingContractVersion === SYMMY_MANAGED_MAPPING_VERSION
+      ? undefined
+      : [
+          {
+            issue: `Managed price routes require mapping version ${SYMMY_MANAGED_MAPPING_VERSION}`,
+            path: ['priceSource', 'mapping', 'mappingContractVersion'],
+          },
+        ],
+  ),
+);
 export type SymmyRouteSettings = typeof SymmyRouteSettingsSchema.Type;
 
 /**
