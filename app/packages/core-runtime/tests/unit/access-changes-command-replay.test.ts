@@ -198,6 +198,7 @@ const memoryStore = (calls: string[], scenario: Scenario): AccessChangesStoreSer
     loadReleaseHistory: () => Effect.succeed(scenario.history ?? [scenario.release ?? RELEASE]),
     loadTenantChanges: () => Effect.sync(() => state),
     publishCatalog: unused,
+    publishSuccessor: unused,
     recordAdoption: ({ catalogSnapshotId, plan }) => record(plan, catalogSnapshotId),
     recordChangeItems: unused,
     recordDecline: ({ catalogSnapshotId, plan }) => record({ ...plan, roleEdits: [] }, catalogSnapshotId),

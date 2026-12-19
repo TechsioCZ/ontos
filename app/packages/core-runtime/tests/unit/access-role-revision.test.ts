@@ -556,6 +556,7 @@ const storeService = (
   loadReleaseHistory: () => Effect.succeed([catalog]),
   loadTenantChanges: () => Effect.succeed(changesOf(roles)),
   publishCatalog: unusedCall,
+  publishSuccessor: unusedCall,
   recordAdoption: unusedCall,
   recordChangeItems: unusedCall,
   recordDecline: unusedCall,

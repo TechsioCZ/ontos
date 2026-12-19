@@ -368,6 +368,7 @@ const fixture = (input: FixtureInput = {}) => {
     loadReleaseHistory: () => Effect.succeed([catalog]),
     loadTenantChanges: () => Effect.succeed(changesState(fixtures)),
     publishCatalog: unusedCall,
+    publishSuccessor: unusedCall,
     recordAdoption: unusedCall,
     recordChangeItems: unusedCall,
     recordDecline: unusedCall,

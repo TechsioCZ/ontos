@@ -4,7 +4,7 @@ import { recordedFieldPaths } from '../../catalog/reviewed-entry.ts';
 import type { AdoptionPlan } from '../adoption.ts';
 import type { AccessConfigureBasis } from '../authority.ts';
 import { configuredCell, releaseForCell } from '../../catalog/compatibility.ts';
-import { joinedTenantIntentLoader } from '../../intent/tenant-intent-loader.ts';
+import { TenantIntentLoader } from '../../intent/tenant-intent-loader.ts';
 import { planReleaseRoles } from '../release-roles.ts';
 import { releaseProjectionIssueOf } from '../prospective-projection.ts';
 import { publicationScope } from '../publication-scope.ts';
@@ -79,6 +79,7 @@ import type {
   AccessChangesStoreService,
   CatalogPublication,
   PublishCatalogInput,
+  PublishSuccessorInput,
   RecordAdoptionInput,
   RecordChangeItemsInput,
   RecordDeclineInput,
@@ -154,9 +155,9 @@ const sqlFailure = (failure: SqlError | EffectDrizzleQueryError): AccessChangesS
 type StoreFailure = EffectDrizzleQueryError | SqlError | AccessChangesStoreError;
 
 /** Only the driver failures this store understands are named; a bug stays a defect and is never retried. */
-export const durable = <Value>(
-  effect: Effect.Effect<Value, StoreFailure>,
-): Effect.Effect<Value, AccessChangesStoreError> =>
+export const durable = <Value, Requirements = never>(
+  effect: Effect.Effect<Value, StoreFailure, Requirements>,
+): Effect.Effect<Value, AccessChangesStoreError, Requirements> =>
   effect.pipe(
     Effect.catchTags({
       EffectDrizzleQueryError: (failure) => Effect.fail(sqlFailure(failure)),
@@ -1387,14 +1388,17 @@ const requireComposition = Effect.fn('AccessChangesStore.requireComposition')(fu
   return yield* Effect.void;
 });
 
-/** The operator preflight can race a Role save. Re-plan after taking the publication fence. */
+/**
+ * The operator preflight can race a Role save. Re-plan after taking the publication fence. Each tenant's intent is read
+ * under that tenant's scope by the publisher's loader, because the release writer's login installs no scope. Role saves
+ * take the fence shared, so none commits while it is held here.
+ */
 const requireCompatible = Effect.fn('AccessChangesStore.requireCompatible')(function* requireCompatibleEffect(
   transaction: CoreTransaction,
-  enrollment: DatabaseIdentityEnrollment,
   snapshot: CatalogSnapshot,
   publishing: boolean,
 ) {
-  const loader = joinedTenantIntentLoader(transaction, enrollment);
+  const loader = yield* TenantIntentLoader;
   const rows = yield* transaction.select({ tenantId: tenants.tenantId }).from(tenants).orderBy(tenants.tenantId);
   return yield* Effect.forEach(
     rows,
@@ -1680,14 +1684,11 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
   });
 
   const publishCatalog: AccessChangesStoreService['publishCatalog'] = Effect.fn('AccessChangesStore.publishCatalog')(
-    function* publishCatalogEffect({ approvedCompositionRevision, expectedCurrentId, snapshot }: PublishCatalogInput) {
+    function* publishCatalogEffect({ approvedCompositionRevision, snapshot }: PublishCatalogInput) {
       return yield* durable(
         database.executor.transaction(
           Effect.fnUntraced(function* publishUnderFence(transaction: CoreTransaction) {
-            const currentId = yield* requireCurrentRelease(transaction, expectedCurrentId, snapshot.id);
-            if (expectedCurrentId !== undefined) {
-              yield* requireCompatible(transaction, database.enrollment, snapshot, currentId !== snapshot.id);
-            }
+            yield* requireCurrentRelease(transaction, undefined, snapshot.id);
             if (approvedCompositionRevision !== undefined) {
               yield* requireComposition(transaction, approvedCompositionRevision);
             }
@@ -1697,6 +1698,24 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
       );
     },
   );
+
+  const publishSuccessor: AccessChangesStoreService['publishSuccessor'] = Effect.fn(
+    'AccessChangesStore.publishSuccessor',
+  )(function* publishSuccessorEffect(input: PublishSuccessorInput) {
+    const { approvedCompositionRevision, expectedCurrentId, snapshot } = input;
+    return yield* durable(
+      database.executor.transaction(
+        Effect.fnUntraced(function* publishSuccessorUnderFence(transaction: CoreTransaction) {
+          const currentId = yield* requireCurrentRelease(transaction, expectedCurrentId, snapshot.id);
+          yield* requireCompatible(transaction, snapshot, currentId !== snapshot.id);
+          if (approvedCompositionRevision !== undefined) {
+            yield* requireComposition(transaction, approvedCompositionRevision);
+          }
+          return yield* publishRelease(transaction, snapshot);
+        }),
+      ),
+    );
+  });
 
   const recordRole: AccessChangesStoreService['recordRole'] = Effect.fn('AccessChangesStore.recordRole')(
     function* recordRoleEffect(input: RecordRoleInput) {
@@ -1874,6 +1893,7 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
     loadReleaseHistory,
     loadTenantChanges,
     publishCatalog,
+    publishSuccessor,
     recordAdoption,
     recordChangeItems,
     recordDecline,

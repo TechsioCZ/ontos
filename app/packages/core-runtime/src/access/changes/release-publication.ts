@@ -483,7 +483,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     }
     if (successor !== undefined) {
       yield* store
-        .publishCatalog(
+        .publishSuccessor(
           withOptional(
             { expectedCurrentId: current.id, snapshot: successor },
             'approvedCompositionRevision',

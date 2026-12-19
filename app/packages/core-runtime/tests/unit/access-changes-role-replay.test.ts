@@ -123,6 +123,7 @@ const storeService = (recordRole: AccessChangesStoreService['recordRole']): Acce
   loadReleaseHistory: unusedStoreCall,
   loadTenantChanges: unusedStoreCall,
   publishCatalog: unusedStoreCall,
+  publishSuccessor: unusedStoreCall,
   recordAdoption: unusedStoreCall,
   recordChangeItems: unusedStoreCall,
   recordDecline: unusedStoreCall,

@@ -56,7 +56,7 @@ import {
 } from '../../src/access/ids.ts';
 import { AccessMembershipSchema, AccessMembershipStore } from '../../src/access/intent/memberships.ts';
 import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
-import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
+import { makeTenantIntentLoader, TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessScopeRecordSchema, CatalogRetirementSchema } from '../../src/access/model.ts';
 import type {
   AccessChangeItem,
@@ -327,6 +327,8 @@ const backendPid = (client: PgClient.PgClient) =>
 
 interface AccessSchema {
   readonly admin: PgClient.PgClient;
+  /** The runtime login's intent reader: a successor's publication re-plans every tenant through it. */
+  readonly intent: (typeof TenantIntentLoader)['Service'];
   readonly otherRuntime: PgClient.PgClient;
   readonly otherStore: AccessChangesStoreService;
   readonly runtime: PgClient.PgClient;
@@ -401,6 +403,7 @@ const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
   const otherDatabase = yield* makeTestDatabaseFromClient(otherRuntime, coreRelations);
   const schema: AccessSchema = Object.freeze({
     admin,
+    intent: makeTenantIntentLoader({ enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, executor: runtimeDatabase }),
     otherRuntime,
     otherStore: makeAccessChangesDrizzleStore({
       enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
@@ -514,7 +517,9 @@ const seedSharedOffer = Effect.fn('seedSharedOffer')(function* seedSharedOfferEf
   const firstRelease = release(snapshot1, NOW, []);
   const secondRelease = release(snapshot2, LATER, (yield* catalogOf([routineRead(noteKey)])).entries);
   yield* store.publishCatalog({ snapshot: firstRelease });
-  yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease });
+  yield* store
+    .publishSuccessor({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })
+    .pipe(Effect.provideService(TenantIntentLoader, schema.intent));
   for (const [ofRole, revision, cells, name] of [
     [roleA, roleARevision1, heldByFirstRole, 'Účetní'],
     [roleB, roleBRevision1, [], 'Fakturantka'],
@@ -770,17 +775,23 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
       const competing = yield* failureOf(store.publishCatalog({ snapshot: secondRelease }));
       expect(competing?.code).toBe('access_changes_catalog_conflict');
       expect(
-        (yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })).inserted,
+        (yield* store
+          .publishSuccessor({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })
+          .pipe(Effect.provideService(TenantIntentLoader, schema.intent))).inserted,
       ).toBe(true);
       expect(
-        (yield* store.publishCatalog({ expectedCurrentId: secondRelease.id, snapshot: thirdRelease })).inserted,
+        (yield* store
+          .publishSuccessor({ expectedCurrentId: secondRelease.id, snapshot: thirdRelease })
+          .pipe(Effect.provideService(TenantIntentLoader, schema.intent))).inserted,
       ).toBe(true);
       // A second snapshot under a digest that already names a release is a different release claim.
       const foreignClaim = yield* failureOf(
-        store.publishCatalog({
-          expectedCurrentId: thirdRelease.id,
-          snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) },
-        }),
+        store
+          .publishSuccessor({
+            expectedCurrentId: thirdRelease.id,
+            snapshot: { ...firstRelease, id: snapshotIdOf(uid(90)) },
+          })
+          .pipe(Effect.provideService(TenantIntentLoader, schema.intent)),
       );
       expect(foreignClaim?.code).toBe('access_changes_catalog_conflict');
       expect(Option.getOrUndefined(yield* store.loadPublishedCatalog())?.entries.map(({ key }) => key)).toEqual([
@@ -1074,7 +1085,9 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         role: roleOf(roleA, tenantA, principalA, NOW),
         scope: scopeA,
       });
-      yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease });
+      yield* store
+        .publishSuccessor({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })
+        .pipe(Effect.provideService(TenantIntentLoader, schema.intent));
       yield* admin.unsafe(
         `insert into "core"."access_assignments"
            (incarnation_id, tenant_id, scope_id, role_id, role_revision_id, principal_id, assigned_by, status, valid_from)
@@ -1238,7 +1251,9 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         role: roleOf(roleA, tenantA, principalA, NOW),
         scope: scopeA,
       });
-      yield* store.publishCatalog({ expectedCurrentId: firstRelease.id, snapshot: secondRelease });
+      yield* store
+        .publishSuccessor({ expectedCurrentId: firstRelease.id, snapshot: secondRelease })
+        .pipe(Effect.provideService(TenantIntentLoader, schema.intent));
       const blueprints = yield* attempt(
         blueprintChangeItems({
           drafts: yield* attempt(diffCatalogSnapshots(firstRelease, secondRelease)),
@@ -1400,7 +1415,9 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         FINAL,
         (yield* catalogOf([routineRead(noteKey), routineRead(tagKey), routineRead(labelKey)])).entries,
       );
-      yield* store.publishCatalog({ expectedCurrentId: secondRelease.id, snapshot: labelRelease });
+      yield* store
+        .publishSuccessor({ expectedCurrentId: secondRelease.id, snapshot: labelRelease })
+        .pipe(Effect.provideService(TenantIntentLoader, schema.intent));
       const adoptedBeforeLabel = yield* store.loadTenantChanges(scopeA);
       yield* store.recordChangeItems({
         plan: yield* attempt(

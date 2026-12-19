@@ -214,6 +214,7 @@ const harnessWith = (storedWorkload: string | null) =>
       loadReleaseHistory: () => Effect.succeed([previous, newest]),
       loadTenantChanges: () => Effect.sync(() => ({ decisions: [], items: [], revisions: [], roles })),
       publishCatalog: unused,
+      publishSuccessor: unused,
       recordAdoption: unused,
       recordChangeItems: unused,
       recordDecline: unused,

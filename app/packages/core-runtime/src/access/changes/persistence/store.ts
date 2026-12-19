@@ -8,6 +8,7 @@ import type { CoreTransaction } from '../../../db/types.ts';
 import type { AssignmentIncarnationId, CatalogSnapshotId } from '../../ids.ts';
 import type { GrantorCover } from '../authority.ts';
 import type { StoredRelease } from '../../catalog/release.ts';
+import type { TenantIntentLoader } from '../../intent/tenant-intent-loader.ts';
 import type { AccessChangeDecision, AccessChangeItem, CatalogSnapshot, Cell, Role, RoleRevision } from '../../model.ts';
 import { DecisionSelectionSchema } from '../adoption.ts';
 import type { AdoptionPlan, DeclinePlan } from '../adoption.ts';
@@ -53,16 +54,20 @@ export interface CatalogPublication {
   readonly inserted: boolean;
 }
 
+/** The first release of an empty catalog (bootstrap), or an exact replay of the current release. */
 export interface PublishCatalogInput {
   readonly approvedCompositionRevision?: string;
-  /**
-   * The release this one succeeds. Omission requires an empty catalog (bootstrap) or an exact replay.
-   * Under the publication lock the store refuses the write when another
-   * release became current meanwhile, so two promotions never fork the catalog's history.
-   */
-  readonly expectedCurrentId?: CatalogSnapshotId;
   /** The release as the module's published declarations produced it; entries are the catalog only. */
   readonly snapshot: CatalogSnapshot;
+}
+
+/** A release that succeeds the current one. */
+export interface PublishSuccessorInput extends PublishCatalogInput {
+  /**
+   * The release this one succeeds. Under the publication lock the store refuses the write when another
+   * release became current meanwhile, so two promotions never fork the catalog's history.
+   */
+  readonly expectedCurrentId: CatalogSnapshotId;
 }
 
 export interface RecordRoleInput {
@@ -168,8 +173,16 @@ export interface AccessChangesStoreService {
   ) => Effect.Effect<readonly StoredRelease[], AccessChangesStoreError>;
   /** One tenant's intent, visible only under that tenant's installed scope. */
   readonly loadTenantChanges: (scope: OperationalScope) => Effect.Effect<AccessChangesState, AccessChangesStoreError>;
-  /** Publishes one release; a retry of the same digest is a no-op, a different one is refused. */
+  /** Publishes the first release; a retry of the same digest is a no-op, a different one is refused. */
   readonly publishCatalog: (input: PublishCatalogInput) => Effect.Effect<CatalogPublication, AccessChangesStoreError>;
+  /**
+   * Publishes a successor the same way, after re-planning every tenant's roles against it under the publication
+   * fence. Each tenant's intent is read through the `TenantIntentLoader` the publisher provides: it installs that
+   * tenant's scope over an enrolled login, which the release writer's administrative login is not.
+   */
+  readonly publishSuccessor: (
+    input: PublishSuccessorInput,
+  ) => Effect.Effect<CatalogPublication, AccessChangesStoreError, TenantIntentLoader>;
   readonly recordAdoption: (input: RecordAdoptionInput) => Effect.Effect<void, AccessChangesStoreError>;
   /** Records the pending items a release created. Listing an item grants nothing (guarantee 2). */
   readonly recordChangeItems: (input: RecordChangeItemsInput) => Effect.Effect<void, AccessChangesStoreError>;

@@ -1858,10 +1858,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             }),
           ).pipe(Effect.orDie);
           // The header keeps the identity of the whole release while one row that no other entry names is gone.
-          yield* store.publishCatalog({
-            expectedCurrentId: first.id,
-            snapshot: { ...successor, entries: successor.entries.filter(({ key }) => key !== NOTE_ADD) },
-          });
+          yield* stage.run(
+            store.publishSuccessor({
+              expectedCurrentId: first.id,
+              snapshot: { ...successor, entries: successor.entries.filter(({ key }) => key !== NOTE_ADD) },
+            }),
+          );
 
           const lateTenantId = yield* stage.uuid;
           const input = {
@@ -1975,7 +1977,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           if (first === undefined) {
             return yield* Effect.die(new Error('The bootstrap published no release'));
           }
-          const forked = yield* Effect.flip(store.publishCatalog({ expectedCurrentId: first.id, snapshot: first }));
+          const forked = yield* Effect.flip(
+            stage.run(store.publishSuccessor({ expectedCurrentId: first.id, snapshot: first })),
+          );
           expect(forked.code).toBe('access_changes_catalog_conflict');
           return yield* Effect.void;
         }),
@@ -2186,7 +2190,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
 
           // A Role appeared after the clean preflight. Even a direct commit with the right
           // predecessor must recheck compatibility in the transaction holding the fence.
-          const stale = yield* Effect.flip(store.publishCatalog({ expectedCurrentId: first.id, snapshot: candidate }));
+          const stale = yield* Effect.flip(
+            stage.run(store.publishSuccessor({ expectedCurrentId: first.id, snapshot: candidate })),
+          );
           expect(stale.code).toBe('access_changes_catalog_conflict');
           expect(stale.reason).toContain('access_projection_delegation_containment');
           const checked = yield* publish(stage, withAmount, 'refuse', { check: true });

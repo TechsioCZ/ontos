@@ -1578,8 +1578,8 @@ it.layer(scenarioSuiteLayer, { excludeTestServices: true })('access cutover scen
           Effect.tapError((failure) => Effect.logWarning(`c20 release refusal: ${failure.code} ${failure.reason}`)),
         );
         yield* scenario.changes
-          .publishCatalog({ expectedCurrentId: releaseOne.id, snapshot: releaseTwo })
-          .pipe(Effect.orDie);
+          .publishSuccessor({ expectedCurrentId: releaseOne.id, snapshot: releaseTwo })
+          .pipe(Effect.provideService(TenantIntentLoader, intent), Effect.orDie);
         // The release the export was added in: the one entry this scenario adopts, or a defect.
         const releaseTwoEntry = yield* Option.match(
           Option.fromNullishOr(releaseTwo.entries.find(({ key }) => key === LEDGER_EXPORT)),

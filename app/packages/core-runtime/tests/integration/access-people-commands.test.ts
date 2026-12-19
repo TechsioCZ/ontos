@@ -54,7 +54,7 @@ import {
 import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import { AccessTeamStore, makeAccessTeamDrizzleStore } from '../../src/access/intent/teams.ts';
-import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
+import { TenantIntentLoader, TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { AccessPeopleCommands, AccessPeopleCommandsLive } from '../../src/access/lifecycle/people-service.ts';
 import type { GrantDelegationCommand } from '../../src/access/lifecycle/people-service.ts';
@@ -209,6 +209,8 @@ interface Tenant {
   ) => Effect.Effect<{ roleId: RoleId; roleRevisionId: RoleRevisionId }>;
   readonly directory: (typeof AccessPeopleDirectory)['Service'];
   readonly gate: (typeof AccessDecisionGate)['Service'];
+  /** The runtime login's intent reader: a successor's publication re-plans every tenant through it. */
+  readonly intent: (typeof TenantIntentLoader)['Service'];
   readonly newIncarnationId: Effect.Effect<AssignmentIncarnationId>;
   /** Two fresh membership ids, as the BFF mints them for one admission. */
   readonly newMembershipIds: Effect.Effect<{
@@ -332,6 +334,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
       createRole,
       directory: Context.get(context, AccessPeopleDirectory),
       gate: Context.get(context, AccessDecisionGate),
+      intent: Context.get(context, TenantIntentLoader),
       newIncarnationId: crypto.uuidV4().pipe(
         Effect.map((uuid) => AssignmentIncarnationIdSchema.make(uuid)),
         Effect.orDie,
@@ -678,8 +681,8 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         ).pipe(Effect.orDie);
         expect(
           (yield* tenant.changes
-            .publishCatalog({ expectedCurrentId: tenant.release.id, snapshot: next })
-            .pipe(Effect.orDie)).inserted,
+            .publishSuccessor({ expectedCurrentId: tenant.release.id, snapshot: next })
+            .pipe(Effect.provideService(TenantIntentLoader, tenant.intent), Effect.orDie)).inserted,
         ).toBe(true);
 
         // Both releases carry the capabilities they share, so the newest one is read without the first's entries.
@@ -730,7 +733,9 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             publishedAt: nextReleaseAt,
           }),
         );
-        yield* tenant.changes.publishCatalog({ expectedCurrentId: tenant.release.id, snapshot: next });
+        yield* tenant.changes
+          .publishSuccessor({ expectedCurrentId: tenant.release.id, snapshot: next })
+          .pipe(Effect.provideService(TenantIntentLoader, tenant.intent));
         // A newer release is current at once: the header is read every time, only its decoded content is kept.
         const newest = Option.getOrThrow(yield* tenant.peopleStore.loadCatalogSnapshot(tenant.owner));
         expect(newest.id).toBe(next.id);
@@ -945,8 +950,9 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         const parked = yield* Deferred.make<null>();
         const release = yield* Deferred.make<null>();
         const publisher = yield* tenant.changes
-          .publishCatalog({ expectedCurrentId: tenant.release.id, snapshot: next })
+          .publishSuccessor({ expectedCurrentId: tenant.release.id, snapshot: next })
           .pipe(
+            Effect.provideService(TenantIntentLoader, tenant.intent),
             Effect.andThen(Deferred.succeed(parked, null)),
             Effect.andThen(Deferred.await(release)),
             tenant.runtime.withTransaction,

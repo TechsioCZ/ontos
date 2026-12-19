@@ -105,7 +105,7 @@ const storesOver = (history: CatalogSnapshot[]) =>
   Layer.mergeAll(
     Layer.mock(AccessChangesStore, {
       loadReleaseHistory: () => Effect.sync(() => [...history]),
-      publishCatalog: ({ snapshot }) =>
+      publishSuccessor: ({ snapshot }) =>
         Effect.sync(() => {
           history.push(snapshot);
           return { catalogSnapshotId: snapshot.id, inserted: true };
