@@ -104,15 +104,28 @@ it.effect(
       });
 
       // Only the initial HEAD advertises encryption. That fact cannot speak for the later verified read.
-      const responses = [service, storage.service];
+      const contentHeads: boolean[] = [];
       const replaced: ObjectStorageService = {
         ...service,
-        stat: (objectKey) => (responses.shift() ?? storage.service).stat(objectKey),
+        stat: (objectKey) => {
+          if (objectKey !== key) {
+            return storage.service.stat(objectKey);
+          }
+          const source = contentHeads.length === 0 ? service : storage.service;
+          return source.stat(objectKey).pipe(
+            Effect.tap((stat) =>
+              Effect.sync(() => {
+                contentHeads.push(stat.advertisesAtRestEncryption === true);
+              }),
+            ),
+          );
+        },
       };
       expect(yield* verify({ service: replaced })).toMatchObject({
         atRestEncryption: 'unverified',
         status: 'verified',
       });
+      expect(contentHeads).toEqual([true, false]);
     }),
 );
 
