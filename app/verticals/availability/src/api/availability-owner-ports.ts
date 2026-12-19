@@ -13,6 +13,7 @@ import { availabilityConsumerOwnerService } from '../services/availability-consu
 import { availabilityCustomerConfigurationFor } from '../services/availability-customer-configuration.service.ts';
 import { availabilityEvaluationService } from '../services/availability-evaluation.service.ts';
 import { availabilityPromisePolicyService } from '../services/availability-promise-policy.service.ts';
+import type { AvailabilitySelectionOwners } from '../services/availability-public-evidence-owners.service.ts';
 import { availabilityPurchasingContextOwnerService } from '../services/availability-purchasing-context-owner.service.ts';
 
 /** The owner calls the shared ports relay for every read that answers current availability of a Selection. */
@@ -34,16 +35,16 @@ type AvailabilityOwnerContext = Pick<
   'call' | 'scope'
 >;
 
-export const availabilityOwnerPorts = Effect.fn('AvailabilityOwnerPorts.make')(function* availabilityOwnerPorts(
+export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionOwnerPorts.make')(function* make(
   context: AvailabilityOwnerContext,
+  owners: AvailabilitySelectionOwners,
 ) {
   const purchasingContext = availabilityPurchasingContextOwnerService(
     (request) => context.call('purchasingContext', request),
     context.scope,
   );
   const owner = availabilityConsumerOwnerService({
-    assortment: availabilityAssortmentOwnerService((request) => context.call('assortment', request)),
-    catalog: availabilityCatalogOwnerService((request) => context.call('selectionMeaning', request)),
+    ...owners,
     customerConfigurationId: yield* availabilityCustomerConfigurationFor(context.scope),
     inventory: {
       backendConfiguration: (request) => context.call('backendConfiguration', request),
@@ -63,4 +64,13 @@ export const availabilityOwnerPorts = Effect.fn('AvailabilityOwnerPorts.make')(f
     Context.add(AvailabilityCurrentnessPolicy, availabilityPromisePolicyService),
   );
   return { ports, purchasingContext };
+});
+
+export const availabilityOwnerPorts = Effect.fn('AvailabilityOwnerPorts.make')(function* availabilityOwnerPorts(
+  context: AvailabilityOwnerContext,
+) {
+  return yield* availabilitySelectionOwnerPorts(context, {
+    assortment: availabilityAssortmentOwnerService((request) => context.call('assortment', request)),
+    catalog: availabilityCatalogOwnerService((request) => context.call('selectionMeaning', request)),
+  });
 });
