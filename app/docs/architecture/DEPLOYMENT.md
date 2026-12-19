@@ -1348,12 +1348,26 @@ An existing base-schema authority first receives the additive opt-in Core comple
 
 Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
 
+## Shell staff sign-in upgrade
+
+Apply Shell Auth migration `20261216223627_staff-sign-in-limits` before starting the new Shell.
+All replicas must share the same Auth database and authentication secret. If the limiter cannot
+reserve an attempt, sign-in returns 503 rather than bypassing it. Existing sessions are unaffected.
+
+The first attempt for a normalized login starts a 60-second window. Five failed or in-flight
+attempts exhaust it across replicas; new attempts return 429 without extending the window.
+Successful verification releases its slot. This is not a permanent account lock or an IP limit.
+The counter key is an HMAC, never a raw address. Expired counters no longer count and are
+reclaimed in bounded batches as new windows open. The Commerce Portal has its own limits.
+
 ## Portal Auth password reset upgrade
 
-Apply `20261216021127_retire-reset-email-fingerprint` before starting the new Portal Auth API.
-The new writer omits `identifier_digest`, so the column must be nullable. Keep the column while an
-older writer can still run, including during rollback. Check both an existing reset link and a newly
-issued one; see the [operator notes](../../../docs/runbooks/commerce-portal-auth-fresh-deploy.md#operator-notes).
+Drain and stop all Portal Auth writers that still map `identifier_digest` **before** running the
+Portal Auth migrations. `20261216223526_drop-reset-email-fingerprint` drops that column from
+`commerce_auth.recovery_reset_ledger`. Even a writer that omits the value can name the column in
+generated SQL. Start only the new writers after migration. **Roll forward only:** do not restart
+old writers. Existing reset links keep their token digests and account bindings; verify both old
+and new links as described in the [operator notes](../../../docs/runbooks/commerce-portal-auth-fresh-deploy.md#operator-notes).
 
 ## Portal Auth e-mail route
 

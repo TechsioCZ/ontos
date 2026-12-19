@@ -21,6 +21,7 @@ const AuthenticationPhaseSchema = Schema.Literals([
   'session.update',
   'sign-in.credentials',
   'sign-in.principal',
+  'sign-in.throttle',
   'sign-out',
   'tenant-switch.principal',
   'tenants.list',

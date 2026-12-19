@@ -334,6 +334,7 @@ it('preserves migrated Shell Problem Details wire shapes and ordered membership'
   expect([...ShellAuthenticationApi.groups.authentication.endpoints.signIn.error].map(problemTag)).toEqual([
     'InvalidCredentialsProblem',
     'OntosIdentityForbiddenProblem',
+    'ShellRateLimitedProblem',
     'AuthenticationUnavailableProblem',
     'AuthenticationInternalProblem',
   ]);

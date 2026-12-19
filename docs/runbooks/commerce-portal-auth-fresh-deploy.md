@@ -179,14 +179,17 @@ portal_enrollment_attempt_id)` order, so a backlog of such Attempts cannot crowd
   `token_digest`), so a customer with two unexpired links
   has two rows; a row reaches `consumed` when the reset succeeds and `expired` when the sweep
   retires it, and both terminal states clear `provider_subject_id` and `email`.
-- Apply `retire-reset-email-fingerprint` before starting the new Auth writers. This drops the
-  unused index and makes `identifier_digest` nullable; new reset tokens no longer record an
-  email fingerprint. Older writers may still populate it during rollout or rollback. Existing
-  token keys and active bindings do not change. Check redemption of a pre-deploy test link and
-  issuance of a new one. Do not roll back the schema while new writers are running.
-- Historical fingerprints remain until cleanup. Once no older writer can run, drop the retired
-  column in a later migration rather than rewriting the whole ledger during deployment. Backups
-  age out separately under their retention policy.
+- The full migration chain drops `identifier_digest` in `20261216223526_drop-reset-email-fingerprint`.
+  The ledger no longer has an email fingerprint column. Pending links keep their token digests,
+  expiry and bindings; dispatched resets keep their reconciliation evidence. Backups age out
+  under their own retention policy.
+- Prepare the release before issuing a test link. If cutover may exceed the 15-minute token
+  lifetime, rehearse the upgrade and redemption first. Issue the live test link immediately
+  before draining and stopping all old Auth writers. Run the
+  Portal Auth migrations, then start only writers that no longer map the column. **No old-writer
+  rollback:** roll forward if the upgrade fails after the drop. Redeem the unexpired pre-upgrade
+  link within 15 minutes of issuance. If it expires, record that check as inconclusive. Then
+  issue and redeem a new link. Completing a reset invalidates other pending links for that account.
 - Sign-in, password reset and email verification now write a strict `…-requested.v1` intent row
   before calling the provider, so an unreachable `commerce_auth.portal_auth_audit_event` table makes
   those three operations answer 503 instead of changing state without evidence — treat an audit

@@ -1,5 +1,9 @@
 import { Schema } from 'effect';
 
+export class StaffSignInThrottled extends Schema.TaggedError<StaffSignInThrottled>()('StaffSignInThrottled', {
+  retryAfterSeconds: Schema.Int,
+}) {}
+
 const InvalidCredentialsErrorSchema = Schema.TaggedStruct('InvalidCredentialsError', {});
 export type InvalidCredentialsFailure = typeof InvalidCredentialsErrorSchema.Type;
 export const InvalidCredentialsError = Schema.TaggedError<InvalidCredentialsFailure>()('InvalidCredentialsError', {});

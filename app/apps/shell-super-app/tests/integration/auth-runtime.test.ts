@@ -84,11 +84,12 @@ import { renderActionPrincipalServer } from '../../../../scripts/scaffolding/mic
 import { AuthConfig, loadAuthConfig } from '../../api/auth/config.ts';
 import { makeApiKeyService } from '../../api/auth/api-key-service.ts';
 import { AuthDatabase, makeAuthDatabase } from '../../api/auth/db/client.ts';
-import { account, apikey, authRelations, session, user } from '../../api/auth/db/schema.ts';
+import { account, apikey, authRelations, session, staffSignInLimits, user } from '../../api/auth/db/schema.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import type { GatewayIssuerLayerOptions } from '../../api/auth/gateway-issuer.ts';
 import { AuthenticationService, makeAuthenticationService } from '../../api/auth/service.ts';
+import { staffSignInDigest } from '../../api/auth/db/staff-sign-in-throttle.ts';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, GateInput } from '@app/core-runtime/access/enforcement';
 import { makeShellAuthenticationApiRuntime as makeProductionShellAuthenticationApiRuntime } from '../../api/index.ts';
@@ -96,6 +97,7 @@ import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-mo
 import { ShellProviderUnavailableError } from '../../api/modules/shell-resources.ts';
 import {
   ResolvedModuleTargetSchema,
+  ShellRateLimitedProblemSchema,
   ShellTargetForbiddenProblemSchema,
   ShellTargetNotFoundProblemSchema,
 } from '../../shared/browser-api.ts';
@@ -707,6 +709,41 @@ it.live(
       yield* Effect.tryPromise(() => invalidSignInResponse.json()),
     );
     expect(invalidSignInProblem.status).toBe(401);
+    // Both the direct service and the HTTP route spent an attempt. Even the correct password
+    // cannot mint a session once this login's window is full, regardless of forwarded headers.
+    const loginBudget = eq(
+      staffSignInLimits.subjectDigest,
+      staffSignInDigest(email, Redacted.make(configuration.secret)),
+    );
+    const [budget] = yield* authDatabase.select().from(staffSignInLimits).where(loginBudget);
+    expect(budget?.attempts).toBe(2);
+    yield* authDatabase.update(staffSignInLimits).set({ attempts: 5 }).where(loginBudget);
+    const throttled = yield* Effect.tryPromise(() =>
+      unavailableHandler.handler(
+        new Request(`${configuration.baseUrl}/auth/sign-in`, {
+          body: JSON.stringify({ email: email.toUpperCase(), password }),
+          headers: {
+            'content-type': 'application/json',
+            origin: configuration.baseUrl,
+            'x-forwarded-for': '192.0.2.1',
+          },
+          method: 'POST',
+        }),
+      ),
+    );
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get('retry-after')).toBe('60');
+    expect(throttled.headers.get('cache-control')).toBe('no-store');
+    expect(throttled.headers.getSetCookie()).toHaveLength(0);
+    const refusal = yield* Schema.decodeUnknownEffect(ShellRateLimitedProblemSchema)(
+      yield* Effect.tryPromise(() => throttled.json()),
+    );
+    expect(refusal.retryAfterSeconds).toBe(60);
+    expect(yield* authDatabase.select().from(session).where(eq(session.userId, betterAuthUserId))).toHaveLength(0);
+    yield* authDatabase
+      .update(staffSignInLimits)
+      .set({ expiresAt: sql`now()` })
+      .where(loginBudget);
     const signInResponse = yield* Effect.tryPromise(() =>
       unavailableHandler.handler(
         new Request(`${configuration.baseUrl}/auth/sign-in`, {
@@ -720,6 +757,8 @@ it.live(
       ),
     );
     expect(signInResponse.status).toBe(200);
+    const [afterSuccess] = yield* authDatabase.select().from(staffSignInLimits).where(loginBudget);
+    expect(afterSuccess?.attempts).toBe(0);
     const signedIn = Schema.decodeUnknownSync(IdentityResponseSchema)(
       yield* Effect.tryPromise(() => signInResponse.json()),
     );
