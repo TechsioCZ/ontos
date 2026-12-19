@@ -491,8 +491,6 @@ describe('guest discovery context', () => {
       yield* fence.generations();
       expect(statements).toHaveLength(2);
       expect(statements[1]?.sql).not.toContain('commerce_search');
-      expect(yield* fence.catalogStamp()).toEqual(Option.none());
-      expect(statements[2]?.sql).toContain('"catalog"."guest_search_fence_v2"(null::bigint, null::uuid[])');
     }),
   );
 
@@ -619,8 +617,7 @@ describe('guest discovery context', () => {
       const basis = { activeRevision: '9007199254740993', invalidationRevision: '0', scopeId: '23' };
       yield* fence.observe(guest, laneId, { productIds: [principalId], sourceEpoch: '7' }, { basis, unit });
       yield* fence.generations();
-      yield* fence.catalogStamp();
-      expect(statements).toHaveLength(4);
+      expect(statements).toHaveLength(3);
       const groupNames = ['discovery_group_units', 'category_unit_id', 'content_unit_id'];
       for (const groupName of groupNames) {
         expect(statements[0]?.sql).toContain(groupName);

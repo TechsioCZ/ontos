@@ -1,5 +1,4 @@
-import { PUBLIC_CATEGORY_SEARCH_LIMIT } from '@app/catalog-selection-contracts/public-category-search-routine';
-import { PUBLISHED_CONTENT_SEARCH_LIMIT } from '@app/content-contracts/published-content-search-routine';
+import { CORE_SEARCH_MAX_GROUP_PAGE_SIZE } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Schema } from 'effect';
 
 import type { CapabilityRequirement } from '../../capabilities/validation.ts';
@@ -259,12 +258,12 @@ const UnsupportedFieldProblemSchema = Schema.Struct({
 export type UnsupportedFieldProblem = typeof UnsupportedFieldProblemSchema.Type;
 
 /**
- * The most suggestions one group answers: the Product page bound of the Product query and the read limit of the
- * Category and Content owners. Their sum is the supported total; 24/24/24 is the verified maximum combination.
+ * The most suggestions one group answers: the Product page bound of the Product query and the most hits one Core group
+ * page returns. Their sum is the supported total; 24/24/24 is the verified maximum combination.
  */
 export const SUGGESTION_LIMIT_MAXIMA = {
-  [CATEGORIES]: PUBLIC_CATEGORY_SEARCH_LIMIT,
-  [CONTENT]: PUBLISHED_CONTENT_SEARCH_LIMIT,
+  [CATEGORIES]: CORE_SEARCH_MAX_GROUP_PAGE_SIZE,
+  [CONTENT]: CORE_SEARCH_MAX_GROUP_PAGE_SIZE,
   products: 24,
 } as const;
 const suggestionGroups = Schema.Literals([CATEGORIES, CONTENT, 'products']);

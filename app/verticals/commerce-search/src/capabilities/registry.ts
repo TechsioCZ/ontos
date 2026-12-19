@@ -1,9 +1,7 @@
 import { catalogRetailSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
-import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
 import { b2bDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { publishedContentSearchRoutine } from '@app/content-contracts/published-content-search-routine';
 import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 
@@ -151,23 +149,15 @@ const b2bDiscoveryInstalled: CapabilityState = {
   kind: installedKind,
 };
 
-/** An owner-published SQL read, named by its owner, schema and function. */
-const routineRevisionOf = ({
-  name,
-  ownerModuleKey,
-  schema,
-}: Pick<typeof publicCategorySearchRoutine, 'name' | 'ownerModuleKey' | 'schema'>) =>
-  `${ownerModuleKey}.${schema}.${name}`;
-
-/** Full Search and suggestions read Categories through Catalog's published `public_category_search`. */
+/** Full Search and suggestions read from the Category group unit and released through Catalog's keyed public_category_hits. */
 const categoryPublicInstalled: CapabilityState = {
-  adapterRevision: routineRevisionOf(publicCategorySearchRoutine),
+  adapterRevision: 'commerce.catalog.catalog.public_category_hits',
   kind: installedKind,
 };
 
-/** Full Search and suggestions read Content through Content's published `published_content_search`. */
+/** Full Search and suggestions read from the Content group unit and released through Content's keyed published_page_hits. */
 const contentPublicationInstalled: CapabilityState = {
-  adapterRevision: routineRevisionOf(publishedContentSearchRoutine),
+  adapterRevision: 'commerce.content.content.published_page_hits',
   kind: installedKind,
 };
 

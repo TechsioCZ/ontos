@@ -12,14 +12,7 @@ import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { alias } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { ASSORTMENT_DECISION_SET_GENERATION_FUNCTION } from '@app/assortment-contracts/storefront-search-read-functions';
-import {
-  CatalogSearchEpochSchema,
-  CatalogSearchIncarnationSchema,
-} from '@app/catalog-selection-contracts/catalog-search-basis';
-import {
-  CATALOG_GUEST_SEARCH_FENCE_FUNCTION,
-  decodeGuestSearchFenceRow,
-} from '@app/catalog-selection-contracts/guest-search-fence';
+import { CATALOG_GUEST_SEARCH_FENCE_FUNCTION } from '@app/catalog-selection-contracts/guest-search-fence';
 import {
   CUSTOMER_CONTEXT_GUEST_ADMISSION_GENERATION_FUNCTION,
   MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION,
@@ -256,16 +249,6 @@ const generationColumns = {
   registry: sql<string>`${sql.raw(STOREFRONT_REGISTRY_GENERATION_FUNCTION)}()::text`,
 };
 
-/** Catalog's incarnation and change sequence together identify the public Category facts. */
-export const catalogSourceStamp = (row: ReturnType<typeof decodeGuestSearchFenceRow>) =>
-  row.pipe(
-    Option.filter(
-      ({ incarnation, sourceEpoch }) =>
-        Schema.is(CatalogSearchIncarnationSchema)(incarnation) && Schema.is(CatalogSearchEpochSchema)(sourceEpoch),
-    ),
-    Option.map(({ incarnation, sourceEpoch }) => `${incarnation}:${sourceEpoch}`),
-  );
-
 /** What the one storefront fence statement observed at one instant. */
 export interface StorefrontFenceObservation {
   /** The value of Catalog's `guest_search_fence_v2` for the page; decoded and decided by the caller. */
@@ -282,8 +265,6 @@ export interface StorefrontFenceObservation {
  * scope.
  */
 export interface StorefrontFenceReads {
-  /** No named Products: Catalog skips the recursive impact query. */
-  readonly catalogStamp: () => Effect.Effect<Option.Option<string>, EffectDrizzleQueryError>;
   /** The owner generations a Guest admission depends on, in one statement. */
   readonly generations: () => Effect.Effect<Option.Option<OwnerGenerations>, EffectDrizzleQueryError>;
   /**
@@ -302,15 +283,6 @@ export interface StorefrontFenceReads {
 export const makeStorefrontFenceReads = (
   tx: Pick<ScopedTransactionExecutor, 'scope' | 'select'>,
 ): StorefrontFenceReads => ({
-  catalogStamp: () =>
-    tx
-      .select({ catalog: sql<unknown>`${sql.raw(CATALOG_GUEST_SEARCH_FENCE_FUNCTION)}(null::bigint, null::uuid[])` })
-      .from(sql`(select 1) as category_instant`)
-      .pipe(
-        Effect.map((rows) =>
-          rows.length === 1 ? catalogSourceStamp(decodeGuestSearchFenceRow(rows[0]?.catalog)) : Option.none(),
-        ),
-      ),
   generations: () =>
     tx
       .select(generationColumns)
