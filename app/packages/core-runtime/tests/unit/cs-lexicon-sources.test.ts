@@ -1,9 +1,23 @@
-import { Effect } from 'effect';
+import { Effect, Order } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CS_SEED_SOURCE } from '../../scripts/build-cs-morphology.mts';
-import { mergeCsSources, renderCsSourceTsv } from '../../scripts/convert-cs-lexicon-sources.mts';
+import { mergeCsSources, readMajkaEntries, renderCsSourceTsv } from '../../scripts/convert-cs-lexicon-sources.mts';
 import { buildCsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
+import { encodeMajkaAutomaton, MAJKA_FIXTURE_ENTRIES } from '../support/cs-lexicon-fixture.ts';
+
+interface MajkaEntry {
+  readonly form: string;
+  readonly lemma: string;
+  readonly tag: string;
+}
+
+const entryOrder = Order.combine(
+  Order.mapInput(Order.String, ({ form }: MajkaEntry) => form),
+  Order.mapInput(Order.String, ({ tag }: MajkaEntry) => tag),
+);
+
+const sortedEntries = (entries: readonly MajkaEntry[]): readonly MajkaEntry[] => entries.toSorted(entryOrder);
 
 describe('Czech lexicon source converter', () => {
   it('renders a sorted TSV with distinct forms and a negated column only when present', () => {
@@ -60,6 +74,67 @@ describe('Czech lexicon source converter', () => {
       expect(data.lexemes).toContain('lampa:noun:1');
       expect(data.lexemes).toContain('pohovka:noun:1');
       expect(data.lexemes).toContain('židle:noun:1');
+    }),
+  );
+
+  it.effect('reads every type 1 Majka entry and skips compound-word parts', () =>
+    Effect.gen(function* readTypeOneEntries() {
+      const entries = yield* readMajkaEntries(encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1));
+      expect(sortedEntries(entries)).toEqual(
+        sortedEntries([
+          { form: 'Praha', lemma: 'Praha', tag: 'k1gFnSc1' },
+          { form: 'lampa', lemma: 'lampa', tag: 'k1gFnSc1' },
+          { form: 'lampami', lemma: 'lampa', tag: 'k1gFnPc7' },
+          { form: 'lampou', lemma: 'lampa', tag: 'k1gFnSc' },
+          { form: 'lampy', lemma: 'lampa', tag: 'k1gFnSc2' },
+          { form: 'nestolní', lemma: 'stolní', tag: 'k2eNgFnSc1d1' },
+          { form: 'nesvítí', lemma: 'svítit', tag: 'k5eNaImIp3nS' },
+          { form: 'rychle', lemma: 'rychle', tag: 'k6eAd1' },
+          { form: 'stolní', lemma: 'stolní', tag: 'k2eAgFnSc1d1' },
+          { form: 'stolních', lemma: 'stolní', tag: 'k2eAgFnPc2d1' },
+          { form: 'svítit', lemma: 'svítit', tag: 'k5eAaImF' },
+          { form: 'svítí', lemma: 'svítit', tag: 'k5eAaImIp3nS' },
+          { form: 'židlemi', lemma: 'židle', tag: 'k1gFnPc7' },
+        ]),
+      );
+      expect(entries.map(({ form }) => form)).not.toContain('lampo');
+    }),
+  );
+
+  it.effect('reads type 129 Majka entries whose form marks the head and the cut', () =>
+    Effect.gen(function* readTypeOneTwoNineEntries() {
+      const entries = yield* readMajkaEntries(
+        encodeMajkaAutomaton(['nestolní+CA+k2eNgFnSc1d1', 'stolní+AA+k2eAgFnSc1d1'], 129),
+      );
+      expect(sortedEntries(entries)).toEqual(
+        sortedEntries([
+          { form: 'nestolní', lemma: 'stolní', tag: 'k2eNgFnSc1d1' },
+          { form: 'stolní', lemma: 'stolní', tag: 'k2eAgFnSc1d1' },
+        ]),
+      );
+    }),
+  );
+
+  it.effect('rejects a Majka automaton with a bad header, type or arc layout', () =>
+    Effect.gen(function* rejectInvalidAutomata() {
+      const badMagic = encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1);
+      badMagic[0] = 0;
+      expect((yield* Effect.flip(readMajkaEntries(badMagic))).reason).toBe('majka-header');
+
+      const badType = encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1);
+      badType[8] = 7;
+      expect((yield* Effect.flip(readMajkaEntries(badType))).reason).toBe('majka-type');
+
+      const nextWithoutLast = Uint8Array.from([
+        ...encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1).subarray(0, 20),
+        0,
+        0,
+        0,
+        0,
+        0x61,
+        0x04,
+      ]);
+      expect((yield* Effect.flip(readMajkaEntries(nextWithoutLast))).reason).toBe('majka-layout');
     }),
   );
 });
