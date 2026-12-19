@@ -38,6 +38,8 @@ export interface SelectedRolesView {
 export interface ChangeItemView {
   readonly addedCells: readonly { readonly cell: ChangeCellView; readonly roleId: string }[];
   readonly affectedHolders: readonly string[];
+  /** Unchanged Full access Roles that already hold this capability through the release step; never offered for Adoption. */
+  readonly automaticRoleIds?: readonly string[];
   readonly batchEligible: boolean;
   readonly capabilityKey: string;
   readonly catalogSnapshotId: string;
@@ -46,6 +48,8 @@ export interface ChangeItemView {
   readonly declaration: { readonly after?: DeclarationView; readonly before?: DeclarationView };
   /** Roles with nothing to preserve or carry over; selecting one needs modes and a scope. */
   readonly emptyRoleIds?: readonly string[];
+  /** Every unchanged Full access Role of the Tenant; it receives the capability at the access release and is never offered. */
+  readonly followingRoleIds?: readonly string[];
   readonly history?: readonly {
     readonly decision: ChangeDecision;
     readonly id: string;
@@ -165,8 +169,12 @@ export const targetDeclaration = (item: ChangeItemView) =>
     ? item.declaration.after
     : undefined;
 
-export const targetRoles = (item: ChangeItemView): readonly string[] =>
-  targetDeclaration(item) === undefined ? item.suggestedRoleIds : Object.keys(item.roleNames);
+export const targetRoles = (item: ChangeItemView): readonly string[] => {
+  const following = new Set(item.followingRoleIds);
+  return (targetDeclaration(item) === undefined ? item.suggestedRoleIds : Object.keys(item.roleNames)).filter(
+    (roleId) => !following.has(roleId),
+  );
+};
 
 export const offersRoleChoice = (item: ChangeItemView) =>
   targetDeclaration(item) !== undefined || item.suggestedRoleIds.length > 1;

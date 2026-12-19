@@ -34,6 +34,7 @@ import {
   canPreviewDecision,
   isBatchEligible,
   previewMatchesSelection,
+  targetRoles,
 } from '../../src/routes/access-admin/changes/changes-model.ts';
 import type { ChangeItemView, ChangePreviewView } from '../../src/routes/access-admin/changes/changes-model.ts';
 import {
@@ -1029,6 +1030,26 @@ const declaredAfter: typeof AccessDeclarationFactsSchema.Encoded = {
   risk: 'routine',
   selectors: ['all', 'assigned'],
 };
+
+it('keeps unchanged Full access out of adoption even before the release adds the capability', () => {
+  for (const item of wireList(false, { declaration: { after: declaredAfter }, suggestedRoleIds: [] }).items) {
+    const full = {
+      ...wireRole('role-full', 'Plný přístup'),
+      cells: [{ capabilityKey: item.capabilityKey, mode: 'run', selector: { _tag: 'all' } }],
+      provenance: 'template',
+      templateKey: 'full_access',
+    } as const;
+    const copy = { ...full, id: 'role-copy', provenance: 'customer_changed' };
+    const view = changeItemView(item, [full, copy]);
+    expect(view.automaticRoleIds).toEqual(['role-full']);
+    expect(view.followingRoleIds).toEqual(['role-full']);
+    expect(targetRoles(view)).not.toContain('role-full');
+    expect(targetRoles(view)).toContain('role-copy');
+    const pending = changeItemView(item, [{ ...full, cells: [] }, copy]);
+    expect(pending.automaticRoleIds).toEqual([]);
+    expect(pending.followingRoleIds).toEqual(['role-full']);
+  }
+});
 
 it.effect('asks for a stated effect, or a cleared Role, when a selected Role has nothing to preserve', () =>
   Effect.gen(function* emptyRoleNeedsEffect() {
