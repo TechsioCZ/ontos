@@ -23,6 +23,7 @@ import { EndContactPointPayloadSchema } from '../../../../../shared/actions/end-
 import { UpdatePartyPayloadSchema } from '../../../../../shared/actions/update-party.ts';
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
+import { CompanyAccess } from './company-access.tsx';
 import { NAME_KEY, contactDraftKey, contactFieldNames, identifierDraftKey } from './customer-detail-draft.ts';
 import type { CustomerDetailSnapshot, useCustomerDetail } from './customers-data.ts';
 import {
@@ -331,6 +332,26 @@ export const CustomerDetailSaveBar = ({ detail }: { readonly detail: CustomerDet
 };
 
 /** The complete customer detail body. The side panel and the full page render this one component. */
+const CustomerCompanyAccess = ({
+  archived,
+  detail,
+  snapshot,
+  subject,
+}: {
+  readonly archived: boolean;
+  readonly detail: CustomerDetailModel;
+  readonly snapshot: CustomerDetailSnapshot;
+  readonly subject: CustomerDetailSubject;
+}) =>
+  archived || snapshot.counterparty.party.partyType !== 'ORGANIZATION' ? null : (
+    <CompanyAccess
+      contacts={detail.contactRows}
+      counterpartyRef={subject.counterpartyRef}
+      disabled={detail.busy || detail.stale || detail.dirty}
+      key={`${subject.counterpartyRef.tenantId}:${subject.counterpartyId}`}
+    />
+  );
+
 export const CustomerDetailContent = ({
   detail,
   failure,
@@ -432,6 +453,7 @@ export const CustomerDetailContent = ({
             )}
             <CustomerFacts detail={detail} shown={shown} snapshot={snapshot} />
             {saveBar}
+            <CustomerCompanyAccess archived={archived} detail={detail} snapshot={snapshot} subject={subject} />
             {/* A dated list only: with no ended fact the panel and the page render no empty section title. */}
             {history.length > 0 && (
               <>

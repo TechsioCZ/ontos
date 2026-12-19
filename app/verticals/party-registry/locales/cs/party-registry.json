@@ -92,6 +92,20 @@
           "vatId": "DIČ"
         },
         "description": "Zákazníci s IČO, DIČ a kontakty. Při zakládání nového zákazníka se údaje doplní z ARES podle IČO.",
+        "companyAccess": {
+          "title": "Přístupy k firemnímu účtu",
+          "load": "Načíst přístupy",
+          "empty": "Žádný aktivní uživatel.",
+          "invite": "Pozvat: {{email}}",
+          "revoke": "Odebrat přístup",
+          "created": "Pozvánka byla vytvořena. Doručení zatím není potvrzeno.",
+          "pending": "Pozvánka již čeká na přijetí.",
+          "revoked": "Přístup byl odebrán.",
+          "unavailable": "Přístupy se nepodařilo načíst. Zkontrolujte svá oprávnění.",
+          "failed": "Změnu se nepodařilo dokončit. Načtěte přístupy znovu.",
+          "noEmail": "Pro pozvání nejprve uložte kontaktní e-mail firmy.",
+          "inactive": "Nákupní profil firmy není aktivní nebo čeká na schválení."
+        },
         "detail": {
           "cancel": "Zavřít",
           "city": "Město",
@@ -173,6 +187,7 @@
         },
         "filters": {
           "allSegments": "Všechny segmenty",
+          "companies": "B2B firmy",
           "allStatuses": "Všechny stavy"
         },
         "identityReview": {
