@@ -23,7 +23,8 @@ the stored bytes, so the effect has to be Core Media's.
 2. Only `DELETE` is executed. A retention expiry is a `DELETE` decision that arrives the same way.
    `ANONYMIZE` and `RESTRICT` are not offered.
 3. A disposal is requested by a principal holding `core.media.asset.dispose` (critical; run, propose,
-   approve). The request names the decision reference and revision and a blocker assessment. No
+   approve). Recording its outcome needs `core.media.asset.disposal.record`; the two are granted
+   together, and nothing is erased for a caller without both. The request names the decision reference and revision and a blocker assessment. No
    assessment, or any blocker in it, refuses the request. Core Media records these references and does
    not verify them with Privacy.
 4. From the moment the request is accepted the content is withheld from every reader, public delivery
