@@ -356,6 +356,61 @@ export const observeDiscoveryNoticesSettled = <E, R>(
     );
   });
 
+interface SellerWakes {
+  readonly open_wakes: number;
+  readonly terminal_wakes: number;
+}
+
+/**
+ * Every projection wake of the seller except the lease holder's continuation. A superseded continuation (an older
+ * runner key, or one a notice brought due) completes without the lease on its next claim and writes only its own
+ * attempt and settlement, so the seller is quiescent only once none of them is open.
+ */
+export const discoverySellerWakesStatement = ({
+  admin,
+  legalEntityId,
+  tenantId,
+}: {
+  readonly admin: Statement.Constructor;
+  readonly legalEntityId: string;
+  readonly tenantId: string;
+}) => {
+  const { producerModuleKey, topic, workerKey } = discoveryProjectionWorker;
+  return admin<SellerWakes>`
+    select count(*) filter (where d.status <> 'done'
+        and lpad(e.tenant_sequence_no::text, 19, '0') || ':' || d.outbox_delivery_id::text is distinct from r.lease_owner)::int as open_wakes,
+      count(*) filter (where d.status in ('dead','released'))::int as terminal_wakes
+    from commerce_search.projection_runners r
+    join core.outbox_messages m on m.tenant_id = r.tenant_id
+      and m.payload_json->>'sellingLegalEntityId' = r.selling_legal_entity_id::text
+    join core.domain_events e on e.tenant_id = m.tenant_id and e.domain_event_id = m.domain_event_id
+    join core.outbox_deliveries d on d.outbox_message_id = m.outbox_message_id
+    where r.tenant_id = ${tenantId} and r.selling_legal_entity_id = ${legalEntityId}
+      and m.producer_module_key = ${producerModuleKey} and m.topic = ${topic}
+      and d.consumer_module_key = ${producerModuleKey} and d.worker_key = ${workerKey}
+  `;
+};
+
+/**
+ * The holder rows count as idle only when, read after them, no other wake of the seller is open. A takeover between
+ * the two reads leaves the former holder open, so an idle row with zero open wakes is one quiescent seller.
+ */
+export const withDiscoverySellerWakesSettled = <D extends { readonly idle: boolean }, E1, R1, E2, R2>(
+  deliveries: Effect.Effect<readonly D[], E1, R1>,
+  wakes: Effect.Effect<readonly SellerWakes[], E2, R2>,
+) =>
+  Effect.gen(function* sellerWakesSettled() {
+    const rows = yield* deliveries;
+    const [wake] = yield* wakes;
+    if (wake === undefined) {
+      return yield* Effect.fail(new Error('Discovery seller wakes unreadable'));
+    }
+    if (wake.terminal_wakes > 0) {
+      return yield* Effect.fail(new Error('Discovery seller wake terminal: a projection wake of the seller is dead'));
+    }
+    return rows.map((row) => ({ ...row, idle: row.idle && wake.open_wakes === 0 }));
+  });
+
 export const runDiscoveryUnservedCycle = (
   input: DiscoveryRunnerInput & {
     readonly awaitedNoticeWorkerKey: typeof observeMarketCatalogMarketSuspendedWorker.descriptor.workerKey;
@@ -368,7 +423,14 @@ export const runDiscoveryUnservedCycle = (
         waitMs,
       );
       // The idle holder must have started after the last Search notice of the Tenant settled, so its latched reconciliation and woken continuation are already part of B's state.
-      return yield* observeDiscoveryUnservedIdle(discoveryDeliveryStatement(input, settledAt), waitMs);
+      // The notice also brings every superseded wake of the seller due; each completes once without the lease, so B is quiescent only when none is open.
+      return yield* observeDiscoveryUnservedIdle(
+        withDiscoverySellerWakesSettled(
+          discoveryDeliveryStatement(input, settledAt),
+          discoverySellerWakesStatement(input),
+        ),
+        waitMs,
+      );
     }),
   );
 

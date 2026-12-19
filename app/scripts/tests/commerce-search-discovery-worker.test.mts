@@ -12,15 +12,17 @@ import { discoveryProjectionWorker } from '../../verticals/commerce-search/src/p
 import {
   discoveryDeliveryStatement,
   discoveryNoticesStatement,
+  discoverySellerWakesStatement,
   observeDiscoveryIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 import { waitForDiscoveryWorker } from '../integration/support/commerce-search-discovery-worker.mts';
 import { hostProofTeardown } from '../outbox-worker-host-proof-fixture.mts';
 
+const admin = Statement.make(Effect.die('offline statement only'), PgClient.makeCompiler(), [], (rows) => rows);
+const tenantId = '00000000-0000-4000-8000-000000000002';
+
 it.effect('scopes settled Search notices to the Tenant and excludes projection work', () =>
   Effect.gen(function* noticeQuery() {
-    const admin = Statement.make(Effect.die('offline statement only'), PgClient.makeCompiler(), [], (rows) => rows);
-    const tenantId = '00000000-0000-4000-8000-000000000002';
     const awaitedWorkerKey = 'commerce.search.observe-market-catalog-market-suspended';
     const [sql, parameters] = discoveryNoticesStatement(
       { admin, awaitedWorkerKey, tenantId },
@@ -35,16 +37,37 @@ it.effect('scopes settled Search notices to the Tenant and excludes projection w
   }),
 );
 
+it.effect('counts open seller wakes other than the lease holder key', () =>
+  Effect.gen(function* sellerWakesQuery() {
+    const legalEntityId = '00000000-0000-4000-8000-000000000003';
+    const [sql, parameters] = discoverySellerWakesStatement({ admin, legalEntityId, tenantId }).compile();
+    const { stmts } = yield* Effect.tryPromise(() => parse(sql));
+    expect(stmts).toHaveLength(1);
+    expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
+    for (const value of [
+      tenantId,
+      legalEntityId,
+      discoveryProjectionWorker.workerKey,
+      discoveryProjectionWorker.topic,
+    ]) {
+      expect(parameters).toContain(value);
+    }
+    expect(sql.replaceAll(/\s+/gu, ' ')).toContain(
+      "lpad(e.tenant_sequence_no::text, 19, '0') || ':' || d.outbox_delivery_id::text is distinct from r.lease_owner",
+    );
+    expect(sql).toContain("m.payload_json->>'sellingLegalEntityId' = r.selling_legal_entity_id::text");
+  }),
+);
+
 it.effect('joins the governed wake, ordered lease and serving lane revision in one observation', () =>
   Effect.gen(function* checkObservationStatement() {
-    const admin = Statement.make(Effect.die('offline statement only'), PgClient.makeCompiler(), [], (rows) => rows);
     const basis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
       incarnation: '00000000-0000-4000-8000-000000000001',
       inventoryEpoch: '3',
       locale: 'cs-CZ',
       schemaVersion: '1',
       sourceEpoch: '7',
-      tenantId: '00000000-0000-4000-8000-000000000002',
+      tenantId,
     });
     const [sql, parameters] = discoveryDeliveryStatement(
       {
