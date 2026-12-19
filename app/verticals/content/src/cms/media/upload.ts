@@ -1,12 +1,18 @@
 import {
   detectImageMimeType,
   MEDIA_IMAGE_LIMITS,
+  MEDIA_IMAGE_MIME_TYPES,
   MediaImageUploadSchema,
 } from '@app/core-runtime/media/image-contract';
 import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
 import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
 import { Effect, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
+
+export const articleImageConstraints = {
+  accept: [...MEDIA_IMAGE_MIME_TYPES],
+  maxFileSize: MEDIA_IMAGE_LIMITS.fullMaxBytes,
+};
 
 const UploadStageSchema = Schema.Literals(['reading', 'uploading', 'ready']);
 export type UploadStage = typeof UploadStageSchema.Type;
@@ -41,7 +47,7 @@ export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImag
   measure: typeof dimensions = dimensions,
 ) {
   yield* Effect.sync(() => progress('reading'));
-  if (file.size > MEDIA_IMAGE_LIMITS.fullMaxBytes) {
+  if (file.size > articleImageConstraints.maxFileSize) {
     return yield* Effect.fail('too-large');
   }
   const buffer = yield* Effect.tryPromise(file.arrayBuffer.bind(file)).pipe(Effect.timeout('30 seconds'));

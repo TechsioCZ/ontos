@@ -1,6 +1,5 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { editorKey } from '../article-copy.ts';
-import { MEDIA_IMAGE_LIMITS, MEDIA_IMAGE_MIME_TYPES } from '@app/core-runtime/media/image-contract';
 import { constVoid } from 'effect/Function';
 import { FileUpload, FormInput, Switch } from '@app/admin-ui/form-controls';
 import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
@@ -13,7 +12,7 @@ import { storeImage } from '../article-client.ts';
 import type { MediaOwner } from '../article-client.ts';
 import { downloadImage } from './media-client.ts';
 import type { UploadStage } from './upload.ts';
-import { uploadImage } from './upload.ts';
+import { articleImageConstraints, uploadImage } from './upload.ts';
 import { captionOf, describePlacement } from './placement.ts';
 import type { Placement } from './placement.ts';
 
@@ -195,11 +194,11 @@ export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, origina
               <p>Nejdříve uložte koncept článku, pak můžete nahrát obrázek.</p>
             ) : (
               <FileUpload
-                accept={[...MEDIA_IMAGE_MIME_TYPES]}
+                accept={articleImageConstraints.accept}
                 acceptedFiles={[]}
                 disabled={busy}
                 maxFiles={1}
-                maxFileSize={MEDIA_IMAGE_LIMITS.fullMaxBytes}
+                maxFileSize={articleImageConstraints.maxFileSize}
                 name="articleImage"
                 onFileAccept={({ files }) => {
                   if (metadataTitle !== undefined) {
