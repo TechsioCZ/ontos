@@ -8,6 +8,7 @@ import { Effect, Match, Option, Schema } from 'effect';
 
 import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
 import {
+  gatewayExecutorJobKey,
   gatewayRegisteredAdmissionOperationContractAllows,
   gatewayRegisteredOperationContractAllows,
   gatewayRegisteredWorkerOperationContractAllows,
@@ -317,6 +318,7 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
       from core.access_workload_bindings b
       join core.tenants t on t.tenant_id = b.tenant_id and t.status = 'active'
       join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id and p.kind = 'system' and p.status = 'active'
+        and p.system_workload_key = coalesce(${gatewayExecutorJobKey(installed, rule.jobKey)}::text, p.system_workload_key)
       where b.tenant_id = ${subject.tenantId}::uuid and b.workload_key = ${rule.workloadKey} and b.status = 'active'
       limit 2
     `,

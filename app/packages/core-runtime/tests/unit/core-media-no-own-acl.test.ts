@@ -42,6 +42,12 @@ const REGISTRATIONS = [
   'src/resources/media-asset.ts',
 ] as const;
 
+/*
+ * The one exception: a new document link discloses an asset to its document owner, so this file asks the gate whether
+ * the linking person may also download it. It keeps every other rule here, and the link Action is its only caller.
+ */
+const DOWNLOAD_DISCLOSURE = 'src/modules/core-media-link-disclosure.ts';
+
 /** Only identifiers and operators: string and template literals (the human-readable reasons) are blanked as well. */
 const bareOf = (code: string): string =>
   code
@@ -59,10 +65,10 @@ const PUBLIC_USE_SOURCES: ReadonlySet<string> = new Set([
   'src/media/public-use-store.ts',
 ]);
 
-/** Every shipped Core Media source: the media directory and the registrations. */
+/** Every shipped Core Media source: the media directory, the registrations and the disclosure check. */
 const mediaSources = Effect.gen(function* mediaSources() {
   const media = yield* listFiles('src/media');
-  const files = [...media, ...REGISTRATIONS];
+  const files = [...media, ...REGISTRATIONS, DOWNLOAD_DISCLOSURE];
   return yield* Effect.all(
     files.map((file) => readText(file).pipe(Effect.map((text) => [file, codeOf(text)] as const))),
     { concurrency: 'unbounded' },
@@ -105,7 +111,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
     'never calls the gate or reads an access decision itself: the runners ask it, media code only declares',
     () =>
       Effect.gen(function* noGateCalls() {
-        const sources = yield* mediaSources;
+        const sources = (yield* mediaSources).filter(([file]) => file !== DOWNLOAD_DISCLOSURE);
         // The sources import nothing from the access engine; the declaration shape comes from the entrypoint helpers.
         // The download alone asks which admitted branch it runs in (#1791): a fact about the gate's own admission,
         // used to narrow the document owner workload to linked assets, never to allow what the gate refused.
@@ -131,6 +137,30 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
           /['"]UNAVAILABLE['"]/u,
           'code',
         );
+      }),
+  );
+
+  suite.effect(
+    'asks the gate in one file only, for the download capability only, on behalf of the document link Action only',
+    () =>
+      Effect.gen(function* oneDisclosureCheck() {
+        const code = codeOf(yield* readText(DOWNLOAD_DISCLOSURE));
+        expect(bareOf(code).match(/decideOwnAccess\s*\(/gu)).toHaveLength(1);
+        expect(bareOf(code)).not.toMatch(/\.\s*decide|decideMany|\.\s*list\s*\(/u);
+        expect(code.match(/carrier:.*$/gmu)).toEqual(['carrier: assetDownloadRead.descriptor,']);
+        expect(code.match(/generated-reads\/[^']+/gu)).toEqual(['generated-reads/asset-download.ts']);
+        const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
+        const root = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
+        const importers: string[] = [];
+        for (const name of yield* fileSystem.readDirectory(root, { recursive: true })) {
+          if (name.endsWith('.ts')) {
+            const text = codeOf(yield* fileSystem.readFileString(path.join(root, name)));
+            if (/from\s+'[^']*core-media-link-disclosure\.ts'/u.test(text)) {
+              importers.push(name);
+            }
+          }
+        }
+        expect(importers).toEqual(['modules/actions/change-document-link.action.ts']);
       }),
   );
 

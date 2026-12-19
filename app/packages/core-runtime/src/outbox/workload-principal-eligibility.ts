@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, ne, or } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 
 import { PrincipalIdSchema } from '../access/ids.ts';
@@ -50,6 +50,8 @@ export const readWorkerWorkloadPrincipalEligibility = Effect.fn('OutboxWorker.re
           eq(principals.tenantId, tenantId),
           eq(principals.principalId, query.principalId),
           eq(principals.kind, query.kind),
+          // A system Principal is eligible only for the workload it records, never for one it merely holds a binding of.
+          or(ne(principals.kind, 'system'), eq(principals.systemWorkloadKey, query.workloadKey)),
           eq(principals.status, 'active'),
           eq(tenants.status, 'active'),
           eq(accessWorkloadBindings.workloadKey, query.workloadKey),

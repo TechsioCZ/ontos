@@ -33,10 +33,7 @@ import type {
   CustomerSourceRouteResponse,
 } from '../../shared/apis/customer-source-route.ts';
 import { AddressBookProfileSchema, SavedAddressPurposesSchema } from '../../shared/domain/address-book.ts';
-import {
-  CustomerSourceRouteUnavailable,
-  StoredCustomerSourceRouteSchema,
-} from '../../shared/domain/customer-source-route.ts';
+import { StoredCustomerSourceRouteSchema } from '../../shared/domain/customer-source-route.ts';
 import { CustomerProfileSourceAssertionSchema } from '../../shared/domain/customer-profile-source.ts';
 import { SavedAddressSourceAssertionSchema } from '../../shared/domain/saved-address-source.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
@@ -85,6 +82,8 @@ const storedOf = (response: CustomerSourceRouteResponse) =>
   );
 const SOURCE_WRITE = 'commerce.customer-context.source-write';
 const SOURCE_READ = 'commerce.customer-context.source-read';
+/** The job whose enrolled system principal writes this owner's source. */
+const SYMMY_JOB = 'integration.symmy.execute-symmy-job';
 type Decision = typeof ConfigureCustomerSourceRoutePayloadSchema.Encoded;
 type Route = Extract<Decision, { readonly _tag: 'CONFIGURE' }>['route'];
 type RouteKind = Route['_tag'];
@@ -166,11 +165,18 @@ const setup = Effect.fn('CustomerSourceRouteTest.setup')(function* setup() {
     tenant: string,
     kind: 'integration' | 'system',
     workloadKey: string,
+    jobKey = SYMMY_JOB,
   ) {
     const principalId = randomUUID();
-    yield* core
-      .insert(principals)
-      .values({ displayName: 'Commerce source workload', kind, principalId, status: 'active', tenantId: tenant });
+    yield* core.insert(principals).values({
+      displayName: 'Commerce source workload',
+      kind,
+      principalId,
+      status: 'active',
+      // A system Principal records the job it was enrolled for.
+      systemWorkloadKey: kind === 'system' ? jobKey : null,
+      tenantId: tenant,
+    });
     yield* bindWorkload(tenant, principalId, workloadKey);
     return principalId;
   });
@@ -620,19 +626,17 @@ it.live(
           expect(Exit.isFailure(yield* owner(statement).pipe(Effect.exit))).toBe(true);
         }
 
-        // With two system principals enrolled for source writes Core reports the enrollment as ambiguous, so a
-        // configuration is answered unavailable before the owner routine runs; a pause needs no enrollment and still
-        // succeeds.
-        const secondWriter = yield* enroll(tenantId, 'system', SOURCE_WRITE);
-        const ambiguous = yield* Effect.flip(configure(3, 'Resume under an ambiguous enrollment', route));
-        expect(Schema.is(CustomerSourceRouteUnavailable)(ambiguous)).toBe(true);
-        expect(ambiguous).toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
-        expect(yield* pause('GROUP_DEFINITION', route.route.id, 3, 'Pause during the ambiguous enrollment')).toEqual(
+        // Another job's system principal may hold the same owner workload: the source writer stays the one principal
+        // enrolled for the source job, and the other one is not eligible for the route.
+        const otherJobPrincipal = yield* enroll(tenantId, 'system', SOURCE_WRITE, 'integration.other.execute-job');
+        expect(yield* pause('GROUP_DEFINITION', route.route.id, 3, 'Pause beside another job')).toEqual(
           resultOf({ _tag: 'PAUSED', generation: 4 }),
         );
-        yield* revokeWorkload(secondWriter, SOURCE_WRITE);
-        expect(yield* configure(4, 'Resume once one writer is enrolled', route)).toEqual(
+        expect(yield* configure(4, 'Resume beside another job', route)).toEqual(
           resultOf({ _tag: 'CONFIGURED', generation: 5, route }),
+        );
+        expect(yield* configure(5, 'Name the other job principal', groupRoute(otherJobPrincipal, [], '2'))).toEqual(
+          resultOf({ _tag: 'REJECTED', currentGeneration: 5, reason: 'PRINCIPAL_INELIGIBLE' }),
         );
         // Once Core revokes the writer's enrollment, the stored route cannot be revised for it, yet it can be paused.
         yield* revokeWorkload(writer, SOURCE_WRITE);
@@ -662,9 +666,9 @@ it.live(
               currentRoute: paused,
               generation: 4,
               previousRoute: route,
-              reason: 'Pause during the ambiguous enrollment',
+              reason: 'Pause beside another job',
             },
-            { currentRoute: route, generation: 5, previousRoute: paused, reason: 'Resume once one writer is enrolled' },
+            { currentRoute: route, generation: 5, previousRoute: paused, reason: 'Resume beside another job' },
             { currentRoute: paused, generation: 6, previousRoute: route, reason: 'Pause the unenrolled writer' },
           ].map((entry) => ({ ...entry, routeId: route.route.id, routeKind: route._tag })),
         );
@@ -710,7 +714,7 @@ it.live(
         expect(storedOf(yield* groupPage(null, 2))).toEqual(
           Option.some({
             generation: 6,
-            history: [entry(6, 'Pause the unenrolled writer'), entry(5, 'Resume once one writer is enrolled')],
+            history: [entry(6, 'Pause the unenrolled writer'), entry(5, 'Resume beside another job')],
             nextCursor: Option.some(5),
             route: storedRouteOf(paused),
           }),
@@ -718,7 +722,7 @@ it.live(
         expect(storedOf(yield* groupPage(5, 2))).toEqual(
           Option.some({
             generation: 6,
-            history: [entry(4, 'Pause during the ambiguous enrollment'), entry(3, 'Resume')],
+            history: [entry(4, 'Pause beside another job'), entry(3, 'Resume')],
             nextCursor: Option.some(3),
             route: storedRouteOf(paused),
           }),

@@ -76,8 +76,10 @@ const seedPrincipal = Effect.fn('PrivacyDispatchNative.principal')(function* see
   providerUserId?: string,
 ) {
   const principalId = randomUUID();
-  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-    values(${principalId},${tenantId},${kind},'active','INTERNAL Privacy dispatch fixture')`;
+  // A system Principal records the job it was enrolled for.
+  const jobKey = kind === 'system' ? workerKey : null;
+  yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+    values(${principalId},${tenantId},${kind},'active','INTERNAL Privacy dispatch fixture',${jobKey})`;
   if (providerUserId !== undefined) {
     yield* admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)
       values(${randomUUID()},${tenantId},${principalId},${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','user',${providerUserId},'active')`;

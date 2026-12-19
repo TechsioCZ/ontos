@@ -47,6 +47,18 @@ export const mediaAssetRefFor = (key: TenantMediaAssetKey): CoreMediaOwnerResour
 });
 
 /**
+ * A uuid matches in any case in the database but not in the text of an audit row or an access target, so a
+ * caller's spelling is never carried further: every id is used in its canonical lower case.
+ */
+const canonicalMediaAssetId = (resourceId: string): string => resourceId.toLowerCase();
+
+/** The record a Media Asset operation is about, as the access decision and its evidence name it. */
+export const mediaAssetTarget = (ref: { readonly resourceId: string }) => ({
+  moduleKey: CORE_MEDIA_MODULE_ID,
+  recordKey: canonicalMediaAssetId(ref.resourceId),
+});
+
+/**
  * Resolves a client-supplied ref inside the trusted scope tenant. A ref of another tenant fails with the
  * very error a missing asset gets, so a caller cannot probe another tenant's assets.
  */
@@ -55,5 +67,7 @@ export const resolveMediaAssetRef = (
   scopeTenantId: string,
 ): Effect.Effect<MediaAssetId, MediaAssetNotFound> =>
   ref.tenantId === scopeTenantId
-    ? Schema.decodeUnknownEffect(MediaAssetIdSchema)(ref.resourceId).pipe(Effect.mapError(mediaAssetNotFound))
+    ? Schema.decodeUnknownEffect(MediaAssetIdSchema)(canonicalMediaAssetId(ref.resourceId)).pipe(
+        Effect.mapError(mediaAssetNotFound),
+      )
     : Effect.fail(mediaAssetNotFound());

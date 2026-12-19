@@ -586,6 +586,7 @@ const runGeneratedReservationThroughActionRuntime = Effect.scoped(
         kind: 'system',
         principalId: actorPrincipalId,
         status: 'active',
+        systemWorkloadKey: 'core.identity.fixture-actor',
         tenantId,
       },
       {
@@ -1021,6 +1022,7 @@ const runCoreIdentitySubjectReads = Effect.gen(function* governedCoreIdentitySub
     kind: 'system',
     principalId: scope.principalId,
     status: 'active',
+    systemWorkloadKey: 'core.identity.fixture-reader',
     tenantId,
   });
   yield* Effect.addFinalizer(() =>

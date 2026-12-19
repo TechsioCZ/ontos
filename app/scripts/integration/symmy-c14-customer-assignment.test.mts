@@ -309,8 +309,9 @@ it.live(
           and action_key=${priceGroupCreateAction}`;
         expect(producer?.count).toBe(1);
         const recoveryReaderId = yield* uuid;
-        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-          values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 independent assignment recovery actor')`;
+        // Records no job of its own yet: the original executor stays the job's enrollment until its delivery ends.
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+          values(${recoveryReaderId},${tenantId},'system','active','INTERNAL_C14 independent assignment recovery actor','internal-c14.assignment-recovery')`;
         const occurrenceId = yield* uuid;
         const source = { ...fixture.flatSource, occurrenceId };
         const target = {
@@ -507,6 +508,10 @@ it.live(
         );
         yield* worker.child.kill();
         yield* worker.child.exitCode;
+        // The recovery actor succeeds the job's enrollment: a Tenant holds one live principal per job.
+        yield* admin`update core.principals set status='archived' where tenant_id=${tenantId} and principal_id=${systemId}`;
+        yield* admin`update core.principals set system_workload_key=${customerWorkerKey}
+          where tenant_id=${tenantId} and principal_id=${recoveryReaderId}`;
         const [requirement] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ key: Schema.String })]))(
           (fixture.symmy.manifest.requirements?.operations ?? []).filter(
             (operation) =>

@@ -24,6 +24,7 @@ const resolverFor = (record: {
 }) =>
   systemPrincipalContextResolverFromRepository({
     load: () => Effect.succeedSome(record),
+    loadEnrolled: () => Effect.succeed([{ principalId }]),
   });
 
 it.effect('constructs one immutable trusted system context from a branded registration', () =>
@@ -35,8 +36,7 @@ it.effect('constructs one immutable trusted system context from a branded regist
       kind: 'system',
       principalStatus: 'active',
       tenantStatus: 'active',
-    }).resolve({
-      principalId,
+    }).resolveEnrolled({
       registration,
       runReference: 'run-42',
       tenantId,
@@ -67,8 +67,7 @@ it.effect('rejects forged registrations, unsafe refs, wrong kinds, and inactive 
         kind: 'system',
         principalStatus: 'active',
         tenantStatus: 'active',
-      }).resolve({
-        principalId,
+      }).resolveEnrolled({
         registration: forged,
         runReference: 'run-42',
         tenantId,
@@ -79,8 +78,7 @@ it.effect('rejects forged registrations, unsafe refs, wrong kinds, and inactive 
         kind: 'human',
         principalStatus: 'active',
         tenantStatus: 'active',
-      }).resolve({
-        principalId,
+      }).resolveEnrolled({
         registration,
         runReference: 'run-42',
         tenantId,
@@ -91,8 +89,7 @@ it.effect('rejects forged registrations, unsafe refs, wrong kinds, and inactive 
         kind: 'system',
         principalStatus: 'disabled',
         tenantStatus: 'active',
-      }).resolve({
-        principalId,
+      }).resolveEnrolled({
         registration,
         runReference: 'run-42',
         tenantId,
@@ -113,8 +110,7 @@ it.effect('permits service principals only when the trusted registration opts in
         kind: 'service',
         principalStatus: 'active',
         tenantStatus: 'active',
-      }).resolve({
-        principalId,
+      }).resolveEnrolled({
         registration: registerSystemWorkload({ jobKey: 'service-job' }),
         runReference: 'run-1',
         tenantId,
@@ -124,8 +120,7 @@ it.effect('permits service principals only when the trusted registration opts in
       kind: 'service',
       principalStatus: 'active',
       tenantStatus: 'active',
-    }).resolve({
-      principalId,
+    }).resolveEnrolled({
       registration: registerSystemWorkload({
         allowServicePrincipal: true,
         jobKey: 'service-job',
@@ -189,11 +184,19 @@ it('enforces mode-specific trusted context cross-field invariants', () => {
   ).toThrow();
 });
 
-it.effect('provides the native resolver through the public Core capability', () =>
+it.effect('provides the native enrolled resolver, and no other, through the public Core capability', () =>
   Effect.scoped(
     Effect.gen(function* resolveThroughCoreCapability() {
       let active = true;
-      const executor = yield* makeTestDatabase((_statement, parameters) => {
+      const executor = yield* makeTestDatabase((statement, parameters) => {
+        if (statement.includes('access_workload_bindings')) {
+          expect(parameters).toContain('fixture-worker');
+          return Effect.succeed([{ principalId }]);
+        }
+        // The enrollment read's own transaction statements.
+        if (!statement.includes('"principals"')) {
+          return Effect.succeed([]);
+        }
         expect(parameters).toEqual([tenantId, principalId, 1]);
         return Effect.succeed([
           { kind: 'system', principalStatus: active ? 'active' : 'disabled', tenantStatus: 'active' },
@@ -204,8 +207,9 @@ it.effect('provides the native resolver through the public Core capability', () 
       );
       const services = yield* Layer.build(resolverLayer);
       const resolver = Context.get(services, SystemPrincipalContextResolver);
-      const resolve = resolver.resolve({
-        principalId,
+      // A caller names a workload and a Tenant, never the Principal.
+      expect(Object.keys(resolver)).toEqual(['resolveEnrolled']);
+      const resolve = resolver.resolveEnrolled({
         registration: registerSystemWorkload({ jobKey: 'fixture-worker' }),
         runReference: 'fixture-run',
         tenantId,
@@ -285,4 +289,40 @@ it.effect('derives admission auth references only from registered workload and i
       ),
     ).toBe(true);
   }),
+);
+
+it.effect('looks up a system principal only by its recorded workload, and a service principal only without one', () =>
+  Effect.scoped(
+    Effect.gen(function* enrolledLookupPredicate() {
+      const lookups: string[] = [];
+      const executor = yield* makeTestDatabase((statement) => {
+        if (statement.includes('access_workload_bindings')) {
+          // Parentheses are the query builder's business; the pairing of kind and recorded workload is not.
+          lookups.push(statement.replaceAll(/\$\d+/gu, '?').replaceAll(/[()]/gu, ''));
+        }
+        return Effect.succeed([]);
+      });
+      const services = yield* Layer.build(
+        SystemPrincipalContextResolverLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, { executor }))),
+      );
+      const resolver = Context.get(services, SystemPrincipalContextResolver);
+      for (const allowServicePrincipal of [false, true]) {
+        const denied = yield* Effect.flip(
+          resolver.resolveEnrolled({
+            registration: registerSystemWorkload({ allowServicePrincipal, jobKey: 'fixture-worker' }),
+            runReference: 'fixture-run',
+            tenantId,
+          }),
+        );
+        expect(Predicate.isTagged(denied, 'SystemPrincipalContextDeniedError')).toBe(true);
+      }
+      const [systemOnly, withService] = lookups;
+      const recorded = '"principals"."system_workload_key" = ?';
+      const unrecorded = '"principals"."system_workload_key" is null';
+      expect(systemOnly).toContain(recorded);
+      expect(systemOnly).not.toContain(unrecorded);
+      expect(withService).toContain(`"core"."principals"."kind" = ? and "core".${recorded}`);
+      expect(withService).toContain(`"core"."principals"."kind" = ? and "core".${unrecorded}`);
+    }),
+  ),
 );
