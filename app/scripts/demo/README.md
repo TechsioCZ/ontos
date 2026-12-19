@@ -591,10 +591,11 @@ already registered for another company. It writes no Role, grant, membership or 
 `stage-tenant-modules.mts` holds the manual list and the release rules. The manual list (`activate-market-stage.mts`):
 the demo Tenant market catalogue, storefront registry, Projekty and `commerce.tax`; N1 Tasks and `commerce.tax`; the
 AKROS playground `commerce.tax`. The release rules name a module and the modules that require it, never a Tenant:
-today one rule, `commerce.tax` wherever `demo.merchandise` or `finance.billing` is active. The Tenants are derived
-from Core's module states at every release, so any Tenant that sells or invoices gets Tax; the platform's own tenant
-and the local development (`…0010`) and verification (`…0090`) Tenants have neither module and get nothing. Adding a
-module to the manual list never makes a release install it.
+today two rules: `commerce.tax` wherever `demo.merchandise` or `finance.billing` is active, and `commerce.content` wherever
+`integration.symmy` is active (only the AKROS playground, so its blog reads Content after a deploy). The Tenants are
+derived from Core's module states at every release, so any Tenant that sells or invoices gets Tax; the platform's own
+tenant and the local development (`…0010`) and verification (`…0090`) Tenants have neither module and get nothing.
+Adding a module to the manual list never makes a release install it.
 
 Finance Billing and Merchandise also declare `installsWith: ['commerce.tax']` in their manifests: whoever installs
 either of them later, through the module-state Action or a release, gets Tax in the same transaction.
@@ -628,6 +629,34 @@ node scripts/demo/activate-market-stage.mts --module commerce.tax --plan "$WORK/
 
 It refuses a module the active composition does not publish, a company-scoped or non-session operator, a changed
 composition, and any explicit lifecycle state other than inactive/active. A refusal prints its reason.
+
+### AKROS blog articles (Content) on stage
+
+The AKROS storefront renders `/blog` and `/blog/<slug>` from Content: an `ARTICLE` selected for the use
+`blog-<slug>` (Tenant target), one variant per market language (`cs`, `sk`, `en`). Content is Tenant level and
+`inactive` by default; the release installs it for the AKROS playground because `integration.symmy` is active there,
+and the reviewed scope also allows `activate-market-stage.mts --module commerce.content` as above. Content has no editor
+screen yet, so `seed-akros-blog.mts` writes the demo articles through Content's Actions under the person's own
+short-lived API key:
+
+```bash
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <AKROS staff e-mail>     # publish the articles
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --withdraw srouby-pro-venkovni-pouziti
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --publish srouby-pro-venkovni-pouziti
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --edit srouby-pro-venkovni-pouziti \
+  --language cs --title 'Nerez A2, nebo A4? Jak vybrat šroub ven'                              # edit one article live
+```
+
+The person needs Content's editor rights in the AKROS Tenant. The texts are in `akros-blog-articles.mts`. A rerun
+resumes per language: it reuses the `ARTICLE` of the same internal name and whatever variant, revision and publication
+an interrupted run left, and leaves a selected language as it is. `--edit <slug>` saves the current texts of the file
+(with `--title` for the one `--language`) as a new revision over each selected variant's head and publishes it; a
+withdrawn language keeps the edit as its head until `--publish`.
+
+Release order: `/blog` reads Content and shows the error page while Content is not reachable for the AKROS storefront.
+Before this storefront reaches a stage, Content must be active for the AKROS Tenant, the Storefront API edge must hold
+`ONTOS_GATEWAY_MODULE_API_KEY_CONTENT` and Content's entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, and the `akros-storefront`
+workload must be admitted to `contents.list` and `contents.read`; then run the seed and check `/cs/blog` shows the cards.
 
 ### VAT baseline (`commerce.tax`) on stage
 

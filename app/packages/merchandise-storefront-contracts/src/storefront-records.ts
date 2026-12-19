@@ -13,6 +13,8 @@ import {
   CustomerAccountIdSchema,
   MinorAmountSchema,
   OrderIdReferenceSchema,
+  OrderErpDocumentFileSchema,
+  OrderErpDocumentReportSchema,
   OrderErpStateSchema,
   OrderIdSchema,
   OrderPaymentStatusSchema,
@@ -32,7 +34,10 @@ import {
  * includeCategories true, source order unless `sort`. `availability` in-stock = IN_STOCK|LOW_STOCK,
  * out-of-stock = OUT_OF_STOCK|UNKNOWN. `minMinor`/`maxMinor` compare the gross `grossPriceMinor`.
  * `fields: 'card'` omits variantRecords, description, descriptionParagraphs and parameters (listing pages); every
- * product carries `variantSummary`. A `full` page holds at most 2 products unless `variantIds` narrows the variants.
+ * product carries `variantSummary`. A `full` page holds up to `pageSize` products while their variants fit the variant
+ * budget (the first product always fits); `productsNextOffset` is the `offset` of the next page when products remain,
+ * so a walk reads on from it. `offset` (a product row, instead of `page`) starts the page.
+ * With `variantIds` a `full` page holds up to 50 products, and each product's variants are only those ids.
  * Cards also carry `storefrontVariantPreview`: at most three active sellable variant names in owner order,
  * plus their total count; an empty preview means no active sellable variants. Raw variant records stay omitted.
  * `mode: 'categories'` skips product reads/counts and returns `products: []` without product paging/featured metadata;
@@ -51,6 +56,7 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
   maxMinor: Schema.optionalKey(MinorAmountSchema),
   minMinor: Schema.optionalKey(MinorAmountSchema),
   mode: Schema.optionalKey(Schema.Literals(['products', 'categories'])),
+  offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   page: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 250, minimum: 1 }))),
   productIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema).check(Schema.isMaxLength(200))),
@@ -61,7 +67,7 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
   storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
   /**
    * Cart/checkout: with `fields: 'full'`, each product's `variantRecords` hold only these variants and up to 50
-   * products are returned. Without it a `full` page holds at most 2 products (one product can carry 400 variants).
+   * products are returned. Without it a `full` page is bounded by the variant budget (see above).
    */
   includeCategories: Schema.optionalKey(Schema.Boolean),
   variantIds: Schema.optionalKey(Schema.Array(VariantIdReferenceSchema).check(Schema.isMaxLength(200))),
@@ -71,7 +77,21 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
 export type StorefrontCatalogQuery = typeof StorefrontCatalogQuerySchema.Type;
 
 /** Customer-safe order status: no contact, address, lines or totals. `statusLabel` is Czech. */
+/** An ERP document's PDF as a shopper sees it: its name and size, never where Core Media stores it. */
+export const StorefrontOrderDocumentFileSchema = Schema.Struct(
+  Struct.pick(OrderErpDocumentFileSchema.fields, ['byteSize', 'filename']),
+);
+
+/** An ERP document of the order whose PDF the shopper can download (`storefront-merchandise.order-document`). */
+export const StorefrontOrderStatusDocumentSchema = Schema.Struct({
+  file: StorefrontOrderDocumentFileSchema,
+  kind: OrderErpDocumentReportSchema.fields.kind,
+  number: OrderErpDocumentReportSchema.fields.number,
+});
+
 export const StorefrontOrderStatusSchema = Schema.Struct({
+  /** The ERP documents of the order with a PDF to download; absent while there is none. */
+  documents: Schema.optionalKey(Schema.Array(StorefrontOrderStatusDocumentSchema)),
   id: OrderIdReferenceSchema,
   number: Schema.String,
   payment: Schema.optionalKey(
@@ -163,6 +183,8 @@ export const akrosStorefrontKeyMayRead = (
 export const StorefrontPaymentMethodOptionSchema = Schema.Struct({
   id: StorefrontPaymentMethodSchema,
   priceMinor: MinorAmountSchema,
+  /** The offered shipping methods this payment goes with (`paymentFitsShipping`); an order pairing others is refused. */
+  shippingMethodIds: Schema.Array(ShippingMethodSchema),
   title: Schema.String,
 });
 
@@ -176,10 +198,17 @@ export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   ),
 });
 
+/** An ERP document as the customer sees it: its PDF by name and size, never where Core Media stores it. */
+const StorefrontOrderErpDocumentSchema = Schema.Struct({
+  ...OrderErpDocumentReportSchema.fields,
+  file: Schema.optionalKey(StorefrontOrderDocumentFileSchema),
+});
+
 /** What the customer sees of the ERP's report: shipments and document numbers, never the ERP's ids or raw state. */
-const StorefrontOrderErpStateSchema = Schema.Struct(
-  Struct.omit(OrderErpStateSchema.fields, ['abraStatus', 'erpDocumentId', 'status']),
-);
+const StorefrontOrderErpStateSchema = Schema.Struct({
+  ...Struct.omit(OrderErpStateSchema.fields, ['abraStatus', 'documents', 'erpDocumentId', 'status']),
+  documents: Schema.optionalKey(Schema.Array(StorefrontOrderErpDocumentSchema)),
+});
 
 /**
  * The order a storefront answers: every field but `erpImport`, which only staff and the ERP integrator see, with the

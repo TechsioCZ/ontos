@@ -202,6 +202,8 @@ export const claimsCopy: PerLocale<{ intro: (name: string) => string; title: str
 
 /** Doprava a platba (delivery and payment) page. */
 export const shippingCopy: PerLocale<{
+  /** Shown only while the card gateway is offered. */
+  cardText: string;
   metadataTitle: string;
   methodNote: string;
   methodsHeading: string;
@@ -209,9 +211,13 @@ export const shippingCopy: PerLocale<{
   noPayment: string;
   paymentHeading: string;
   paymentText: string;
+  /** Before the shipping names a payment goes with, when it does not go with every one. */
+  paymentWith: string;
   title: string;
 }> = {
   cs: {
+    cardText:
+      "Platba kartou otevře testovací platební bránu, kde se nezadávají skutečné platební údaje.",
     metadataTitle: "Doprava a platba",
     methodNote: "Aktuální ceník OntOS. Termín doručení ani rezervace dopravce nejsou dostupné.",
     methodsHeading: "Způsoby dopravy",
@@ -219,10 +225,13 @@ export const shippingCopy: PerLocale<{
     noPayment: "Žádný způsob platby není dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Způsob platby vyberete v košíku. Bankovní převod a dobírka se evidují jako neuhrazené do potvrzení úhrady. Platba kartou otevře testovací platební bránu, kde se nezadávají skutečné platební údaje.",
+      "Způsob platby vyberete v košíku. Bankovní převod, dobírka a platba v prodejně se evidují jako neuhrazené, dokud úhradu nepotvrdí náš účetní systém.",
+    paymentWith: "Jen s dopravou:",
     title: "Informace o dopravě a možnostech platby",
   },
   en: {
+    cardText:
+      "Card payment opens a test payment gateway where no real payment details are entered.",
     metadataTitle: "Delivery and payment",
     methodNote:
       "Current price list from OntOS. Delivery dates and carrier bookings are not available.",
@@ -231,10 +240,13 @@ export const shippingCopy: PerLocale<{
     noPayment: "No payment method is available.",
     paymentHeading: "Payment",
     paymentText:
-      "Choose the payment method in the checkout. Bank transfer and cash on delivery are recorded as unpaid until payment is confirmed. Card payment opens a test payment gateway where no real payment details are entered.",
+      "Choose the payment method in the checkout. Bank transfer, cash on delivery and cash at the store are recorded as unpaid until our accounting system confirms the payment.",
+    paymentWith: "Only with:",
     title: "Delivery and payment information",
   },
   sk: {
+    cardText:
+      "Platba kartou otvorí testovaciu platobnú bránu, kde sa nezadávajú skutočné platobné údaje.",
     metadataTitle: "Doprava a platba",
     methodNote:
       "Aktuálny cenník z OntOS. Termín doručenia ani rezervácia dopravcu nie sú dostupné.",
@@ -243,7 +255,8 @@ export const shippingCopy: PerLocale<{
     noPayment: "Žiadny spôsob platby nie je dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Spôsob platby vyberiete v košíku. Bankový prevod a dobierka sa evidujú ako neuhradené do potvrdenia úhrady. Platba kartou otvorí testovaciu platobnú bránu, kde sa nezadávajú skutočné platobné údaje.",
+      "Spôsob platby vyberiete v košíku. Bankový prevod, dobierka a platba v predajni sa evidujú ako neuhradené, kým úhradu nepotvrdí náš účtovný systém.",
+    paymentWith: "Len s dopravou:",
     title: "Informácie o doprave a možnostiach platby",
   },
 };
@@ -302,85 +315,33 @@ export const newsCopy: PerLocale<{
   },
 };
 
-/** Blog page chrome and the featured story (the four article cards come from `blogArticles`). */
+/** Blog chrome; the articles themselves are OntOS Content (`src/ontos/articles.ts`). */
 export const blogCopy: PerLocale<{
-  badge: string;
-  date: string;
-  featuredAlt: string;
-  featuredExcerpt: string;
-  featuredTitle: string;
-  latest: string;
-  popularHeading: string;
-  readFull: string;
-  readingTime: string;
+  backToBlog: string;
+  empty: string;
+  intro: string;
   readMore: string;
-  searchHeading: string;
-  searchLabel: string;
-  searchPlaceholder: string;
-  tags: readonly string[];
   title: string;
-  toolsLabel: string;
 }> = {
   cs: {
-    badge: "NÁVODY A RADY",
-    date: "12. února 2026",
-    featuredAlt: "Nerezové šrouby třídy A2 a A4",
-    featuredExcerpt:
-      "Často se setkáváme s otázkou, který nerezový spojovací materiál zvolit. Je pro venkovní terasu lepší A2, nebo kyselinovzdorná A4? Podíváme se na odolnost vůči solím a praktické příklady z praxe.",
-    featuredTitle: "Nerezová ocel A2 vs A4: Kompletní průvodce pro správnou volbu",
-    latest: "Nejnovější příspěvky",
-    popularHeading: "Populární témata",
-    readFull: "Přečíst celý článek",
-    readingTime: "Doba čtení: 6 min",
-    readMore: "Číst více →",
-    searchHeading: "Hledat v článcích",
-    searchLabel: "Hledat v článcích",
-    searchPlaceholder: "Zadejte hledané slovo…",
-    tags: ["# nerez-a2-vs-a4", "# fotovoltaika-montaz", "# utahovaci-momenty", "# normy-din-iso"],
+    backToBlog: "← Zpět na blog",
+    empty: "Zatím zde nejsou žádné články.",
+    intro: "Návody, rady a novinky ze světa spojovacího a nerezového materiálu.",
+    readMore: "Číst článek →",
     title: "Blog",
-    toolsLabel: "Nástroje blogu",
   },
   en: {
-    badge: "GUIDES AND ADVICE",
-    date: "12 February 2026",
-    featuredAlt: "A2 and A4 stainless steel screws",
-    featuredExcerpt:
-      "We are often asked which stainless steel fasteners to choose. Which is better for an outdoor terrace: A2 or acid-resistant A4? We look at resistance to salt and at practical examples.",
-    featuredTitle: "Stainless steel A2 vs A4: the complete guide to choosing the right one",
-    latest: "Latest posts",
-    popularHeading: "Popular topics",
-    readFull: "Read the full article",
-    readingTime: "Reading time: 6 min",
-    readMore: "Read more →",
-    searchHeading: "Search articles",
-    searchLabel: "Search articles",
-    searchPlaceholder: "Enter a search term…",
-    tags: [
-      "# stainless-a2-vs-a4",
-      "# solar-mounting",
-      "# tightening-torques",
-      "# din-iso-standards",
-    ],
+    backToBlog: "← Back to the blog",
+    empty: "There are no articles here yet.",
+    intro: "Guides, advice and news about fasteners and stainless steel.",
+    readMore: "Read the article →",
     title: "Blog",
-    toolsLabel: "Blog tools",
   },
   sk: {
-    badge: "NÁVODY A RADY",
-    date: "12. februára 2026",
-    featuredAlt: "Nerezové skrutky triedy A2 a A4",
-    featuredExcerpt:
-      "Často sa stretávame s otázkou, aký nerezový spojovací materiál zvoliť. Je pre vonkajšiu terasu lepšia A2, alebo kyselinovzdorná A4? Pozrieme sa na odolnosť voči soliam a praktické príklady z praxe.",
-    featuredTitle: "Nerezová oceľ A2 vs A4: kompletný sprievodca správnou voľbou",
-    latest: "Najnovšie príspevky",
-    popularHeading: "Populárne témy",
-    readFull: "Prečítať celý článok",
-    readingTime: "Čas čítania: 6 min",
-    readMore: "Čítať viac →",
-    searchHeading: "Hľadať v článkoch",
-    searchLabel: "Hľadať v článkoch",
-    searchPlaceholder: "Zadajte hľadané slovo…",
-    tags: ["# nerez-a2-vs-a4", "# fotovoltaika-montaz", "# utahovacie-momenty", "# normy-din-iso"],
+    backToBlog: "← Späť na blog",
+    empty: "Zatiaľ tu nie sú žiadne články.",
+    intro: "Návody, rady a novinky zo sveta spojovacieho a nerezového materiálu.",
+    readMore: "Čítať článok →",
     title: "Blog",
-    toolsLabel: "Nástroje blogu",
   },
 };

@@ -71,6 +71,9 @@ const mapPrice = (price: Price): PriceRow => {
   if (price.effectiveFrom !== undefined) {
     mapped.effectiveFrom = DateTime.formatIso(price.effectiveFrom);
   }
+  if (price.minimumQuantity !== undefined) {
+    mapped.minimumQuantity = price.minimumQuantity;
+  }
   if (price.priceGroupCode !== undefined) {
     mapped.priceGroupCode = price.priceGroupCode;
   }
@@ -89,6 +92,9 @@ const mapVariant = Effect.fn('SymmyProductsBatch.mapVariant')(function* mapVaria
   // The ERP item number is the Variant's SKU in Catalog.
   if (variant.sku !== undefined) {
     mapped.sku = variant.sku;
+  }
+  if (variant.unitCode !== undefined) {
+    mapped.unitCode = variant.unitCode;
   }
   if (variant.packaging !== undefined) {
     mapped.salesTerms = variant.packaging;

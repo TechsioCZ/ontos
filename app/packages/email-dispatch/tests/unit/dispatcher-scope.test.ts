@@ -25,6 +25,10 @@ describe('delivery ids', () => {
     expect(parseDeliveryId('storefront-inquiry:task-1')).toEqual({ source: 'storefront-inquiry', subjectId: 'task-1' });
     expect(parseDeliveryId('rent-reminder:r-1')).toEqual({ source: 'rent-reminder', subjectId: 'r-1' });
     expect(parseDeliveryId('akros-order:o:1:SHIPPED')).toEqual({ source: 'akros-order', subjectId: 'o:1' });
+    expect(parseDeliveryId('akros-order:o1:ERP_DOCUMENT:INVOICE:FV:12/2026')).toEqual({
+      source: 'akros-order',
+      subjectId: 'o1',
+    });
     expect(parseDeliveryId('facility-agenda:p-1:2026-10-22T07:00:00.000Z')).toEqual({
       source: 'facility-agenda',
       subjectId: 'p-1',

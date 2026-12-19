@@ -117,6 +117,12 @@ import {
 import { readSymmyDemoOrder, readSymmyDemoOrders } from './demo-orders.ts';
 import { executeSymmyDemoOrderErpImport } from './demo-order-erp-import.ts';
 import { executeSymmyDemoOrderErpState } from './demo-order-erp-state.ts';
+import { executeSymmyDemoOrderErpDocument } from './demo-order-erp-documents.ts';
+import {
+  SymmyDemoOrderErpDocumentErrors,
+  SymmyDemoOrderErpDocumentRequestSchema,
+  SymmyDemoOrderErpDocumentResponseSchema,
+} from './demo-order-erp-documents-contract.ts';
 import {
   SymmyDemoOrderErpStateErrors,
   SymmyDemoOrderErpStateRequestSchema,
@@ -553,6 +559,7 @@ const demoOrdersProblems = Schema.Union([...symmyReadOptions.error, SymmyDemoOrd
 const demoCatalogProblems = Schema.Union([...symmyWriteOptions.error, ...importSourceCatalogActionErrors]);
 const demoOrderErpImportProblems = Schema.Union(SymmyDemoOrderErpImportErrors);
 const demoOrderErpStateProblems = Schema.Union(SymmyDemoOrderErpStateErrors);
+const demoOrderErpDocumentProblems = Schema.Union(SymmyDemoOrderErpDocumentErrors);
 const demoRevisionPayload = Schema.Struct({});
 const demoOrderParams = Schema.Struct({ id: SymmyDemoOrderIdSchema });
 interface DemoExchangeContext {
@@ -901,6 +908,19 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
         routeKey: 'productsBatch',
         run: (context: SymmyDemoCatalogContext) => executeSymmyDemoOrderErpState(context, params.id, payload),
         success: SymmyDemoOrderErpStateResponseSchema,
+      }),
+    )
+    .handle('demoOrderErpDocument', ({ headers, params, payload, request }) =>
+      handleDemoExchange({
+        idempotencyKey: headers['idempotency-key'],
+        mode: 'write',
+        payload,
+        payloadSchema: SymmyDemoOrderErpDocumentRequestSchema,
+        problems: demoOrderErpDocumentProblems,
+        request,
+        routeKey: 'productsBatch',
+        run: (context: SymmyDemoCatalogContext) => executeSymmyDemoOrderErpDocument(context, params.id, payload),
+        success: SymmyDemoOrderErpDocumentResponseSchema,
       }),
     )
     .handle('demoCategories', ({ headers, payload, request }) =>

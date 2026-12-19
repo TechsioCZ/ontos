@@ -366,7 +366,8 @@ name. (The OntOS request ids were renamed afterwards, see below.)
 ### Rendering stays dynamic
 
 The root layout is `force-dynamic`, so every page renders per request. `next build` prerenders only `/robots.txt`
-(brand-free: disallow all). There is no sitemap or manifest. `/_not-found` and `icon` are no longer static.
+(brand-free: disallow all). `/sitemap.xml` and the product feeds are read per request (see ONTOS-INTEGRATION.md,
+"Product feeds and sitemap"); there is no manifest. `/_not-found` and `icon` are no longer static.
 
 ### Tests and proof
 

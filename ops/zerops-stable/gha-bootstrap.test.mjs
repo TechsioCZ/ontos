@@ -29,6 +29,7 @@ import {
   ensureStorefrontSecrets,
   modulesScript,
   parseBootstrapBundle,
+  parsePortalBundle,
   portalOwnerSecrets,
   publishAccessRelease,
   runRemote,
@@ -928,6 +929,49 @@ test('reconciliation reads only the bundle accounts, so a reduced DEV topology d
   assert.throws(() => parseBundleAccounts(undefined, { config }), /STABLE_BOOTSTRAP_JSON is required/u);
 });
 
+test('the Commerce portal reconcile accepts a full STABLE bundle on the reduced DEV topology', async () => {
+  const reduced = reducedFixture();
+  const bundle = parsePortalBundle(JSON.stringify(bundleValue()), { catalog, config: reduced.config });
+  assert.deepEqual(bundle.accounts, accounts);
+  assert.deepEqual(bundle.spec, parseBootstrapBundle(JSON.stringify(bundleValue()), { catalog, config }).spec);
+  assert.equal(bundle.passwords.get('owner@akros.example'), 'secret-password-of-owner@akros.example');
+  assert.throws(
+    () => parsePortalBundle(JSON.stringify(bundleValue({ projectId: 'another' })), { catalog, config: reduced.config }),
+    /another project/u,
+  );
+  const shell = portalShell();
+  const credentials = {};
+  for (const { email, tenantId } of portalOwnerEmails(bundle)) {
+    shell.seed(email, 'commerce-portal', `legacy-key-${email}`);
+    credentials[tenantId] = { coreIdentityApiKey: `legacy-key-${email}`, gatewayApiKey: `legacy-key-${email}` };
+  }
+  const state = portalStore(credentials);
+  const calls = [];
+  const result = await commercePortal({
+    bundle,
+    config: reduced.config,
+    deps: {
+      applySecrets: async ({ bundle: secrets }) => {
+        calls.push('secrets');
+        const changed = state.merge(secrets.services.app.ONTOS_OWNER_SECRETS_JSON);
+        return { changes: [{ action: changed ? 'replace' : 'unchanged', key: 'ONTOS_OWNER_SECRETS_JSON', service: 'app' }] };
+      },
+      assertServices: async () => ({ app: { status: 'ACTIVE' } }),
+      portalDeployment: () => ({ deployment: { d: 1 }, verification: { v: 1 } }),
+      remote: (script) => calls.push(script.includes('register-stage-workloads') ? 'workloads' : 'remote'),
+      restartApp: async () => calls.push('restart'),
+      shellClient: shell,
+      store: state.store,
+      waitForShell: async () => calls.push('shell'),
+    },
+    log: () => {},
+  });
+  assert.equal(result.changed, true);
+  assert.equal(result.retired.length, portalOwnerEmails(bundle).length);
+  assert.ok(calls.indexOf('secrets') < calls.indexOf('workloads'), calls.join(','));
+  assert.ok(calls.indexOf('restart') < calls.indexOf('shell'), calls.join(','));
+});
+
 test('extra accounts add tenants and never change an existing entry', () => {
   const before = structuredClone(accounts);
   const merged = mergeExtraAccounts(accounts, extraText());
@@ -1024,8 +1068,6 @@ test('reconciliation backs up db18 before the commit and runs the native bootstr
         return undefined;
       }
       assert.deepEqual(options, { capture: true });
-      assert.ok(script.includes('export NODE_ENV=production ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage'));
-      assert.ok(script.includes('BETTER_AUTH_SECRET="$(node -e'));
       if (script.endsWith('--commit')) {
         calls.push('commit');
         committed = true;

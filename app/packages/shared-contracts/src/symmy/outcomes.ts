@@ -36,6 +36,7 @@ const unsupportedEffect = Schema.Struct({
       'VariantUpdateHint',
       'DescriptiveHint',
       'ClassificationHint',
+      'VariantUnitHint',
       'PriceHint',
       'StockProvisioningHint',
       'IdentifierHint',

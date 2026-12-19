@@ -31,6 +31,8 @@ export interface CatalogQuery {
   label?: "action" | "recommended" | "sale" | "new";
   maxMinor?: number;
   minMinor?: number;
+  /** Product row to start from (instead of `page`): a `full` walk reads on from the page's `productsNextOffset`. */
+  offset?: number;
   page?: number;
   pageSize?: number;
   productIds?: string[];
@@ -115,7 +117,7 @@ const parseProductKey = Schema.decodeUnknownEffect(
   Schema.fromJsonString(StorefrontCatalogQuerySchema),
 );
 const parseRevision = Schema.decodeUnknownOption(Schema.Struct({ revision: Schema.Number }));
-const readCatalog = async (
+export const readCatalog = async (
   marketId: string | undefined,
   storefrontCatalog: OwnerCatalogQuery,
   operation: Operation,

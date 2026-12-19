@@ -14,9 +14,11 @@ import { symmyIntegrationManifest } from '../../verticals/symmy-integration/vert
 import { AKROS_CUSTOMER_TARGET } from './prepare-akros-customer.mts';
 import {
   AKROS_PLAYGROUND_TENANT_ID,
+  contentModuleKey,
   sellingModuleKeys,
   stageActivationScopes,
   stageReleaseModuleRules,
+  symmyModuleKey,
   symmyAkrosModuleKeys,
   taxModuleKey,
 } from './stage-tenant-modules.mts';
@@ -27,10 +29,13 @@ const appHostSource = () => readFileSync(new URL('../zerops/app-host.mts', impor
 /** Where the app host starts the release module step. */
 const RELEASE_STEP_MARKER = "'release-modules',";
 
-it('the release derives its Tenants from a rule, never from a list: Tax wherever a Tenant sells or invoices', () => {
-  expect(stageReleaseModuleRules).toEqual([{ moduleKey: tax, whereActive: selling }]);
+it('the release derives its Tenants from a rule, never from a list: Tax wherever a Tenant sells or invoices, Content wherever Symmy feeds the AKROS playground', () => {
+  expect(stageReleaseModuleRules).toEqual([
+    { moduleKey: tax, whereActive: selling },
+    { moduleKey: contentModuleKey, whereActive: [symmyModuleKey] },
+  ]);
   expect([...sellingModuleKeys]).toEqual(selling);
-  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([taxModuleKey]);
+  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([taxModuleKey, contentModuleKey]);
 });
 
 it('Finance Billing and Merchandise install Tax with them, exactly the modules the release rule names', () => {
@@ -104,13 +109,13 @@ it('the AKROS playground activates exactly Symmy and the native owners its agree
   expect(AKROS_PLAYGROUND_TENANT_ID).toBe('bceaa540-13eb-5508-9ac0-9ed7e40a2ee9');
 });
 
-it('only the AKROS playground scope grows: Tax plus the Symmy modules, and every other Tenant keeps its reviewed list', () => {
-  expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).toEqual([tax, ...symmyAkrosModuleKeys]);
+it('only the AKROS playground scope grows: Tax, the Symmy modules and Content, and every other Tenant keeps its reviewed list', () => {
+  expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).toEqual([tax, ...symmyAkrosModuleKeys, contentModuleKey]);
   expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).not.toContain('commerce.assortment');
   expect(scopeOf(demoTenantId)).toEqual([marketCatalog, 'commerce.storefront-registry', tax, 'projects.core']);
   expect(scopeOf(N1_TENANT_ID)).toEqual([tax, 'work.tasks']);
-  // A release still installs Tax only: activating Symmy is a reviewed operator step, never a release rule.
-  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([tax]);
+  // A release installs Tax and Content only: activating Symmy itself is a reviewed operator step, never a release rule.
+  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([tax, contentModuleKey]);
 });
 
 it('reports every decision in one line and fails only on a module it could not install or project', () => {

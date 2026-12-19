@@ -11065,6 +11065,7 @@
         "200.checkout.paymentMethods[].id": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -11075,6 +11076,23 @@
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds[]": {
+          "enum": [
+            "CESKA_POSTA",
+            "DPD",
+            "OSOBNI_ODBER",
+            "PPL",
+            "TOPTRANS",
+            "ZASILKOVNA"
+          ],
+          "required": true,
+          "type": "string"
         },
         "200.checkout.paymentMethods[].title": {
           "enum": [],
@@ -11094,8 +11112,10 @@
         "200.checkout.shippingMethods[].id": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -11351,6 +11371,21 @@
         "200.orders[].erpState.documents[].dueAt": {
           "enum": [],
           "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents[].file.byteSize": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].file.filename": {
+          "enum": [],
+          "required": true,
           "type": "string"
         },
         "200.orders[].erpState.documents[].issuedAt": {
@@ -11780,6 +11815,7 @@
         "200.orders[].payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -11837,8 +11873,10 @@
         "200.orders[].shipping.method": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -11886,6 +11924,46 @@
           "required": false,
           "type": "null|object"
         },
+        "200.orderStatus.documents": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orderStatus.documents[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file.byteSize": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.documents[].file.filename": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].number": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orderStatus.id": {
           "enum": [],
           "required": false,
@@ -11909,6 +11987,7 @@
         "200.orderStatus.payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -13715,6 +13794,89 @@
         }
       }
     },
+    "storefront-merchandise.order-document": {
+      "method": "POST",
+      "path": "/storefront/v1/merchandise/order-document",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.clientRequestId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "body.number": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.orderId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.contentBase64": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.contentSha256": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.filename": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.mimeType": {
+          "enum": [
+            "application/pdf"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "storefront-merchandise.records": {
       "method": "POST",
       "path": "/storefront/v1/merchandise/records",
@@ -14120,6 +14282,7 @@
         "200.checkout.paymentMethods[].id": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -14130,6 +14293,23 @@
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds[]": {
+          "enum": [
+            "CESKA_POSTA",
+            "DPD",
+            "OSOBNI_ODBER",
+            "PPL",
+            "TOPTRANS",
+            "ZASILKOVNA"
+          ],
+          "required": true,
+          "type": "string"
         },
         "200.checkout.paymentMethods[].title": {
           "enum": [],
@@ -14149,8 +14329,10 @@
         "200.checkout.shippingMethods[].id": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -14406,6 +14588,21 @@
         "200.orders[].erpState.documents[].dueAt": {
           "enum": [],
           "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents[].file.byteSize": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].file.filename": {
+          "enum": [],
+          "required": true,
           "type": "string"
         },
         "200.orders[].erpState.documents[].issuedAt": {
@@ -14835,6 +15032,7 @@
         "200.orders[].payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -14892,8 +15090,10 @@
         "200.orders[].shipping.method": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -14941,6 +15141,46 @@
           "required": false,
           "type": "null|object"
         },
+        "200.orderStatus.documents": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orderStatus.documents[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file.byteSize": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.documents[].file.filename": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].number": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orderStatus.id": {
           "enum": [],
           "required": false,
@@ -14964,6 +15204,7 @@
         "200.orderStatus.payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -17016,6 +17257,7 @@
         "body.command.paymentMethod": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -17030,8 +17272,10 @@
         "body.command.shippingMethod": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": false,
@@ -17116,10 +17360,12 @@
             "OUT_OF_STOCK",
             "PACKAGE_QUANTITY",
             "PAYMENT_PRICE_CHANGED",
+            "PAYMENT_SHIPPING_MISMATCH",
             "PAYMENT_UNAVAILABLE",
             "PRICE_CHANGED",
             "PRICE_UNAVAILABLE",
             "SHIPPING_PRICE_CHANGED",
+            "SHIPPING_UNAVAILABLE",
             "TOTAL_CHANGED",
             "VARIANT_REQUIRED"
           ],
@@ -17394,6 +17640,7 @@
         "200.payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],

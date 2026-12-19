@@ -1,0 +1,302 @@
+// @vitest-environment node
+import { Schema } from "effect";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { POST } from "@/app/api/ontos/cart/import/route";
+import { parseCartImportResolution } from "@/features/cart/cart-import-resolution";
+import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
+import { serveHttp } from "../support/http";
+import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import { storefrontApiDouble } from "../support/storefront-api";
+import { nextRequest } from "../support/next-request";
+
+/** Variant `a` sells from 10 pieces in multiples of 10; `b` is sold out. */
+const variants = {
+  a: {
+    active: true,
+    availability: "IN_STOCK",
+    grossPriceMinor: 121,
+    id: "a",
+    minimumQuantity: 10,
+    name: "M 6 × 20",
+    orderQuantityMode: "MINIMUM_MULTIPLE",
+    priceMinor: 100,
+    priceTiers: [
+      { minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 },
+      { minimumQuantity: 100, priceExcludingVatMinor: 90, priceMinor: 109 },
+    ],
+    sku: "SKU-A",
+    stockOnHand: 1000,
+    unit: "ks",
+  },
+  b: {
+    active: true,
+    availability: "OUT_OF_STOCK",
+    grossPriceMinor: 121,
+    id: "b",
+    minimumQuantity: 1,
+    name: "M 8 × 20",
+    priceMinor: 100,
+    priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 }],
+    sku: "SKU-B",
+    stockOnHand: 0,
+    unit: "ks",
+  },
+  c: {
+    active: true,
+    availability: "IN_STOCK",
+    grossPriceMinor: 121,
+    id: "c",
+    minimumQuantity: 10,
+    name: "M 10 × 20",
+    orderQuantityMode: "MINIMUM_MULTIPLE",
+    priceMinor: 100,
+    priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 }],
+    sku: "SKU-C",
+    stockOnHand: 25,
+    unit: "ks",
+  },
+  d: {
+    active: true,
+    availability: "IN_STOCK",
+    grossPriceMinor: 121,
+    id: "d",
+    minimumQuantity: 10,
+    name: "M 12 × 20",
+    orderQuantityMode: "MINIMUM_MULTIPLE",
+    packageQuantity: 200,
+    priceMinor: 100,
+    priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 }],
+    sku: "SKU-D",
+    stockOnHand: 450,
+    unit: "ks",
+  },
+};
+const product = {
+  active: true,
+  availability: "IN_STOCK",
+  grossPriceMinor: 121,
+  id: "p",
+  imageSrc: "/akros/products/product-02.jpg",
+  name: "Šrouby DIN 933",
+  priceMinor: 100,
+  published: true,
+  sku: "GROUP-P",
+  slug: "srouby",
+  variantSummary: { count: 4, minGrossPriceMinor: 121, stockOnHand: 1475, units: ["ks"] },
+  vatRate: 21,
+};
+/** The owner's search evidence carries the offer fields only, never the variant's tiers. */
+const offer = ({
+  active: _active,
+  priceTiers: _tiers,
+  ...variant
+}: (typeof variants)["a" | "b" | "c" | "d"]) => ({
+  ...variant,
+  currency: "CZK",
+  displayPriceExcludingVatMinor: variant.priceMinor,
+});
+const market = {
+  configured: true,
+  currency: "CZK",
+  marketCode: "CZ",
+  marketId: "71000000-0000-4000-8000-000000000025",
+};
+
+const decodeCatalogQuery = Schema.decodeUnknownSync(
+  Schema.Struct({
+    view: Schema.Struct({
+      storefrontCatalog: Schema.Struct({
+        productIds: Schema.optionalKey(Schema.Array(Schema.String)),
+        q: Schema.optionalKey(Schema.String),
+        variantIds: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+    }),
+  }),
+);
+
+describe("POST /api/ontos/cart/import", () => {
+  const searches: string[] = [];
+  const owners = storefrontApiDouble(
+    () => Response.json({ state: "anonymous" }),
+    ownerDouble((owner) => {
+      if (owner.owner === "commerce-market-catalog") {
+        return Response.json({ associations: [], markets: [] });
+      }
+      if (owner.owner === "merchandise" && owner.readName !== undefined) {
+        const query = decodeCatalogQuery(owner.query).view.storefrontCatalog;
+        if (query.q !== undefined) {
+          searches.push(query.q);
+          // The catalogue search matches codes case-insensitively.
+          const term = query.q.toUpperCase();
+          const hit = Object.values(variants).find((variant) => variant.sku === term);
+          const groupHit =
+            term === product.sku ? [{ ...product, searchMatch: { kind: "product" } }] : [];
+          const products =
+            hit === undefined
+              ? groupHit
+              : [{ ...product, searchMatch: { kind: "single", variant: offer(hit) } }];
+          return Response.json({
+            market,
+            page: 1,
+            pageSize: 6,
+            products,
+            revision: 1,
+            total: products.length,
+          });
+        }
+        const records = Object.values(variants).filter(
+          (variant) => query.variantIds?.includes(variant.id) === true,
+        );
+        return Response.json({
+          products:
+            query.productIds?.includes("p") === true
+              ? [{ ...product, variantRecords: records }]
+              : [],
+          revision: 1,
+        });
+      }
+      return Response.json({ message: `Unexpected request: ${owner.path}` }, { status: 404 });
+    }),
+  );
+  let network: Awaited<ReturnType<typeof serveHttp>>;
+  const request = (
+    body: { rows: { code: string; quantity: number; row: number }[] },
+    origin?: string,
+  ) =>
+    fetch(`${network.origin}/api/ontos/cart/import`, {
+      body: JSON.stringify(body),
+      headers: {
+        "content-type": "application/json",
+        [MARKET_LOCALE_HEADER]: "cs",
+        origin: origin ?? network.origin,
+      },
+      method: "POST",
+    });
+
+  beforeEach(async () => {
+    searches.length = 0;
+    network = await serveHttp(async (incoming) => {
+      if (new URL(incoming.url).pathname === "/api/ontos/cart/import") {
+        const context = nextRequest(incoming.url, {
+          body: await incoming.text(),
+          headers: incoming.headers,
+          method: incoming.method,
+        });
+        try {
+          return await context.run(() => POST(context.request));
+        } finally {
+          await context.close();
+        }
+      }
+      return await owners(incoming);
+    });
+    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    stubStorefrontClient();
+  });
+
+  afterEach(async () => {
+    try {
+      await network.close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("previews every code against the catalogue and returns the lines the cart may take", async () => {
+    const response = await request({
+      rows: [
+        { code: "sku-a", quantity: 95, row: 2 },
+        { code: "SKU-A", quantity: 10, row: 3 },
+        { code: "SKU-B", quantity: 5, row: 4 },
+        { code: "GROUP-P", quantity: 1, row: 5 },
+        { code: "NOPE", quantity: 1, row: 6 },
+      ],
+    });
+    expect(response.status).toBe(200);
+    const body = parseCartImportResolution(await response.json());
+    expect(body?.rows).toStrictEqual([
+      {
+        code: "sku-a",
+        limit: 10,
+        name: "Šrouby DIN 933 – M 6 × 20",
+        quantity: 100,
+        reason: "multiple",
+        requested: 105,
+        rows: [2, 3],
+        status: "adjusted",
+        unit: "ks",
+      },
+      {
+        code: "SKU-B",
+        name: "Šrouby DIN 933 – M 8 × 20",
+        quantity: 0,
+        requested: 5,
+        rows: [4],
+        status: "out-of-stock",
+        unit: "ks",
+      },
+      { code: "GROUP-P", quantity: 0, requested: 1, rows: [5], status: "unknown" },
+      { code: "NOPE", quantity: 0, requested: 1, rows: [6], status: "unknown" },
+    ]);
+    // The corrected quantity reaches the 100-piece price tier, as it will in the cart.
+    expect(body?.items).toMatchObject([
+      {
+        minimumQuantity: 10,
+        priceExcludingVatMinor: 90,
+        productId: "p",
+        quantity: 100,
+        quantityStep: 10,
+        sku: "SKU-A",
+        variantId: "a",
+      },
+    ]);
+    expect(searches.toSorted()).toStrictEqual(["GROUP-P", "NOPE", "SKU-B", "sku-a"]);
+  });
+
+  it("reports why a quantity was adjusted and keeps loose pieces when the order multiple is smaller", async () => {
+    const minimumResponse = await request({ rows: [{ code: "SKU-C", quantity: 5, row: 2 }] });
+    const minimum = parseCartImportResolution(await minimumResponse.json());
+    expect(minimum?.rows).toStrictEqual([
+      {
+        code: "SKU-C",
+        limit: 10,
+        name: "Šrouby DIN 933 – M 10 × 20",
+        quantity: 10,
+        reason: "minimum",
+        requested: 5,
+        rows: [2],
+        status: "adjusted",
+        unit: "ks",
+      },
+    ]);
+    const stockResponse = await request({ rows: [{ code: "SKU-C", quantity: 50, row: 2 }] });
+    const stock = parseCartImportResolution(await stockResponse.json());
+    expect(stock?.rows[0]).toMatchObject({
+      limit: 20,
+      quantity: 20,
+      reason: "stock",
+      requested: 50,
+      status: "adjusted",
+    });
+    const looseResponse = await request({ rows: [{ code: "SKU-D", quantity: 15, row: 2 }] });
+    const loose = parseCartImportResolution(await looseResponse.json());
+    expect(loose?.rows[0]).toMatchObject({
+      limit: 10,
+      quantity: 10,
+      reason: "multiple",
+      requested: 15,
+      status: "adjusted",
+    });
+  });
+
+  it("refuses foreign origins and malformed rows before reading the catalogue", async () => {
+    const foreign = await request(
+      { rows: [{ code: "A", quantity: 1, row: 1 }] },
+      "https://evil.test",
+    );
+    const zero = await request({ rows: [{ code: "A", quantity: 0, row: 1 }] });
+    const empty = await request({ rows: [] });
+    expect([foreign.status, zero.status, empty.status]).toStrictEqual([403, 400, 400]);
+    expect(searches).toStrictEqual([]);
+  });
+});

@@ -33,9 +33,21 @@ const cart: CartState = {
 };
 
 const methods = [{ id: "PPL", priceMinor: 12_900, title: "Doprava z owneru" }];
-const paymentMethods = [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }];
+const paymentMethods = [
+  {
+    id: "CASH_ON_DELIVERY",
+    priceMinor: 0,
+    shippingMethodIds: ["PPL"],
+    title: "Platba v hotovosti",
+  },
+];
 const feePaymentMethods = [
-  { id: "ONLINE_GATEWAY", priceMinor: 250, title: "Platba kartou (demo)" },
+  {
+    id: "ONLINE_GATEWAY",
+    priceMinor: 250,
+    shippingMethodIds: ["PPL"],
+    title: "Platba kartou (demo)",
+  },
 ];
 const validDraft = () => ({
   ...createCheckoutDraft(),
@@ -84,6 +96,27 @@ describe("checkout state with owner-supplied methods", () => {
       validateMethods({ ...validDraft(), deliveryId: "zasilkovna" }, methods, paymentMethods),
     ).toHaveProperty("deliveryId");
     expect(selectDelivery(validDraft(), "CESKA_POSTA").deliveryId).toBe("CESKA_POSTA");
+  });
+  it("keeps a payment valid only with the deliveries the owner pairs it with", () => {
+    const online = [
+      {
+        id: "ONLINE_GATEWAY",
+        priceMinor: 0,
+        shippingMethodIds: ["PPL", "DPD", "OSOBNI_ODBER"],
+        title: "Platba kartou",
+      },
+    ];
+    const withToptrans = [...methods, { id: "TOPTRANS", priceMinor: 59_000, title: "Toptrans" }];
+    expect(
+      validateMethods({ ...validDraft(), paymentMethodId: "ONLINE_GATEWAY" }, withToptrans, online),
+    ).toEqual({});
+    expect(
+      validateMethods(
+        { ...validDraft(), deliveryId: "TOPTRANS", paymentMethodId: "ONLINE_GATEWAY" },
+        withToptrans,
+        online,
+      ),
+    ).toHaveProperty("paymentMethodId");
   });
   it("leaves payment to the shopper like delivery: nothing is pre-selected", () => {
     const draft = { ...createCheckoutDraft(), deliveryId: "PPL" };

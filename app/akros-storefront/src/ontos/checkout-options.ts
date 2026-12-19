@@ -16,6 +16,8 @@ const CheckoutOptions = Schema.Struct({
       Schema.Struct({
         id: Schema.String,
         priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        /** The offered shipping methods this payment goes with; OntOS refuses any other pairing. */
+        shippingMethodIds: Schema.Array(Schema.String),
         title: Schema.String,
       }),
     ),

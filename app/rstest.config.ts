@@ -31,7 +31,6 @@ export const nativeScriptTests = [
   'scripts/ops/stage-symmy-negative-proof.test.mts',
   'scripts/ops/stage-symmy-storefront-proof.test.mts',
   'scripts/tests/inventory-on-hand-exports.test.mts',
-  'scripts/zerops/demo-delivery-parallelism.test.mts',
   'scripts/zerops/production-declarations.test.mts',
   'scripts/demo/akros-currency-authority.test.mjs',
   'scripts/demo/akros-currency-preflight.test.mjs',

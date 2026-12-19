@@ -43,6 +43,7 @@ import { ProductUnitSchema } from '@app/merchandise-storefront-contracts/merchan
 import type { ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MONEY_FORMAT, WHOLE_NUMBER_FORMAT } from '../../../../form-number.ts';
 import { useProductDetailDraft } from './product-detail-save.ts';
+import { erpUnitHelp } from './product-sales-terms-draft.ts';
 import { detailDraftInvalid, measurementInvalid, detailGrossOf, detailVatOf } from './product-detail-draft.ts';
 import type { DetailDraft } from './product-detail-draft.ts';
 import {
@@ -464,7 +465,7 @@ const DetailFields = ({ canWrite, draft: recordDraft, onSave, product, setDraft,
       />
       <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
         <SelectTemplate
-          disabled={disabled}
+          disabled={disabled || product.sourceUnitOwned === true}
           items={UNITS.map((value) => selectItem(value, value))}
           label={k('fields.unit')}
           name="unit"
@@ -486,6 +487,7 @@ const DetailFields = ({ canWrite, draft: recordDraft, onSave, product, setDraft,
           vat={vat}
         />
       </div>
+      {product.sourceUnitOwned === true && <p className="text-fg-secondary text-sm">{erpUnitHelp}</p>}
       {detailVat.held && detailVat.appliedRate !== undefined && (
         <p className="text-fg-secondary text-sm">
           {k('detail.heldRate', { rate: detailVat.appliedRate })} {k('detail.heldRateExplanation')}

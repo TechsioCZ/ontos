@@ -1,6 +1,6 @@
-import { amountRuleOf, lineGrossMinor as orderLineGrossMinor } from '@app/shared-contracts/order-line-amounts';
+import { orderLineGrossesMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
-import type { AgendaNotificationInput, AkrosOrderInput, RentReminderInput } from './contract.ts';
+import type { AgendaNotificationInput, AkrosOrderDocument, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
 import type { OrderEmailCopy, OrderEmailLanguage } from './order-email-copy.ts';
 import { orderEmailCopy } from './order-email-copy.ts';
@@ -41,9 +41,9 @@ export const formatOrderMoney =
       currencySymbols[order.market?.currency ?? 'CZK']
     }`;
 
-/** A line's gross as the order shows it (net first; an order stored gross first shows its stored line gross). */
-export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number =>
-  orderLineGrossMinor(line, amountRuleOf(order));
+/** The lines' grosses as the order shows them: the lines, the shipping tariff and the fee add up to the order's total. */
+export const lineGrossesMinor = (order: AkrosOrderInput): readonly number[] =>
+  orderLineGrossesMinor({ lines: order.lines, pricesIncludeVat: order.pricesIncludeVat, shipping: order.shipping });
 
 const layout = (
   language: string,
@@ -119,11 +119,12 @@ export const akrosOrderEmail = (
   );
   const { numberLocale } = copy;
   const money = formatOrderMoney(order, numberLocale);
-  const lines = order.lines.map((line) => {
+  const lineGrosses = lineGrossesMinor(order);
+  const lines = order.lines.map((line, index) => {
     const hasVariant = line.variantName !== undefined && line.variantName !== '';
     return {
       name: hasVariant ? `${line.productName} – ${line.variantName}` : line.productName,
-      price: money(lineGrossMinor(order, line)),
+      price: money(lineGrosses[index] ?? 0),
       quantity:
         line.cut === undefined
           ? line.quantity.toLocaleString(numberLocale)
@@ -136,7 +137,7 @@ export const akrosOrderEmail = (
       : [`${copy.shipping} – ${shippingName}: ${money(shipping.priceMinor)} ${copy.inclVat}`];
   const paymentLine = payment === undefined ? [] : [`${copy.payment}: ${copy.paymentMethods[payment.method]}`];
   // The stored totals: VAT is computed once per rate over all the order's nets (shipping included), so the recap is
-  // net + VAT = total; line grosses and the shipping tariff are information and can differ from it by a rounding unit.
+  // net + VAT = total, and the line grosses, the shipping tariff and the fee add up to the same total.
   const totals = [
     `${copy.totalExclVat}: ${money(order.totalMinor - order.totalVatMinor)}`,
     `${copy.vat}: ${money(order.totalVatMinor)}`,
@@ -189,6 +190,59 @@ export const akrosOrderEmail = (
     `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
     `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
 
+  return {
+    html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    subject,
+    text,
+  };
+};
+
+/**
+ * Where the shopper downloads one ERP document of the order: the storefront's document route with the order's secret
+ * submission id as the proof, so the link works without signing in (akros-storefront `orderDocumentHref`).
+ */
+export const orderDocumentUrl = (
+  storefrontUrl: string,
+  order: Pick<AkrosOrderInput, 'id'>,
+  document: Pick<AkrosOrderDocument, 'kind' | 'number'>,
+  proof: string,
+): string =>
+  `${storefrontUrl.endsWith('/') ? storefrontUrl.slice(0, -1) : storefrontUrl}/api/ontos/orders/${encodeURIComponent(order.id)}/documents/${encodeURIComponent(
+    `${document.kind}~${document.number}`,
+  )}?proof=${encodeURIComponent(proof)}`;
+
+/** The e-mail of one ERP document whose PDF arrived, wholly in `language`, with its download link. */
+export const akrosOrderDocumentEmail = (
+  order: AkrosOrderInput,
+  document: AkrosOrderDocument,
+  options: {
+    readonly downloadUrl: string;
+    readonly language: OrderEmailLanguage;
+    readonly storefrontName?: 'AKROS' | 'ŠroubShop';
+    readonly storefrontUrl: string;
+  },
+): RenderedEmail => {
+  const copy = orderEmailCopy[options.language];
+  const brand = options.storefrontName ?? 'ŠroubShop';
+  const name = `${copy.document.kinds[document.kind]} ${document.number}`;
+  const subject = copy.document.subject(brand, name, order.number);
+  const lead = copy.document.lead(order.number, name);
+  const { downloadUrl, storefrontUrl } = options;
+  const text = [
+    copy.greeting,
+    lead,
+    `${copy.document.download}: ${downloadUrl}`,
+    `${copy.regards}\n${copy.team(brand)}`,
+    `${copy.demoNote}\n${copy.shop(brand)}: ${storefrontUrl}`,
+  ].join('\n\n');
+  const body =
+    `<p>${escapeHtml(copy.greeting)}</p>` +
+    `<p>${escapeHtml(lead)}</p>` +
+    `<p><a href="${escapeHtml(downloadUrl)}" style="font-weight:bold">${escapeHtml(copy.document.download)}: ${escapeHtml(name)}</a></p>` +
+    `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
+  const footer =
+    `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
+    `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
   return {
     html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
     subject,

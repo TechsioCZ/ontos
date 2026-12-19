@@ -104,6 +104,7 @@ const commandTests = <Payload extends Schema.ConstraintDecoder<unknown>, Owner e
                 writes += 1;
                 return result;
               }),
+            orderErpDocument: () => Effect.die('A command must not read documents'),
             productImage: () => Effect.die('A command must not read media'),
             records: () => Effect.die('A command must not read the catalog'),
             ...noStaffWrites,
@@ -410,6 +411,7 @@ it.effect('the AKROS storefront key opens a payment through the storefront order
               applied.push(command._tag);
               return { entityIds: [], revision: 1 };
             }),
+          orderErpDocument: () => Effect.die('Opening a payment must not read documents'),
           productImage: () => Effect.die('Opening a payment must not read media'),
           records: () => Effect.die('Opening a payment must not read the records'),
           ...noStaffWrites,

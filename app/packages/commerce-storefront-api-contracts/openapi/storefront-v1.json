@@ -33129,6 +33129,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -33137,6 +33138,20 @@
                                 "minimum": 0,
                                 "maximum": 9007199254740991
                               },
+                              "shippingMethodIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ZASILKOVNA",
+                                    "PPL",
+                                    "DPD",
+                                    "TOPTRANS",
+                                    "CESKA_POSTA",
+                                    "OSOBNI_ODBER"
+                                  ]
+                                }
+                              },
                               "title": {
                                 "type": "string"
                               }
@@ -33144,6 +33159,7 @@
                             "required": [
                               "id",
                               "priceMinor",
+                              "shippingMethodIds",
                               "title"
                             ],
                             "additionalProperties": false
@@ -33159,6 +33175,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -33758,6 +33776,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -33810,6 +33829,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -33860,6 +33881,34 @@
                           "erpState": {
                             "type": "object",
                             "properties": {
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              },
                               "documents": {
                                 "type": "array",
                                 "items": {
@@ -33895,6 +33944,26 @@
                                     },
                                     "variableSymbol": {
                                       "type": "string"
+                                    },
+                                    "file": {
+                                      "type": "object",
+                                      "properties": {
+                                        "byteSize": {
+                                          "type": "integer",
+                                          "maximum": 9007199254740991,
+                                          "exclusiveMinimum": 0
+                                        },
+                                        "filename": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 255
+                                        }
+                                      },
+                                      "required": [
+                                        "byteSize",
+                                        "filename"
+                                      ],
+                                      "additionalProperties": false
                                     }
                                   },
                                   "required": [
@@ -33902,36 +33971,7 @@
                                     "number"
                                   ],
                                   "additionalProperties": false
-                                },
-                                "maxItems": 50
-                              },
-                              "observedAt": {
-                                "type": "string"
-                              },
-                              "shipments": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "carrier": {
-                                      "type": "string"
-                                    },
-                                    "packageState": {
-                                      "type": "string"
-                                    },
-                                    "shippedAt": {
-                                      "type": "string"
-                                    },
-                                    "trackingNumber": {
-                                      "type": "string"
-                                    },
-                                    "trackingUrl": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                },
-                                "maxItems": 20
+                                }
                               }
                             },
                             "required": [
@@ -33959,6 +33999,52 @@
                         {
                           "type": "object",
                           "properties": {
+                            "documents": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "file": {
+                                    "type": "object",
+                                    "properties": {
+                                      "byteSize": {
+                                        "type": "integer",
+                                        "maximum": 9007199254740991,
+                                        "exclusiveMinimum": 0
+                                      },
+                                      "filename": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    },
+                                    "required": [
+                                      "byteSize",
+                                      "filename"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "DEPOSIT_INVOICE",
+                                      "INVOICE",
+                                      "CREDIT_NOTE",
+                                      "DELIVERY_NOTE"
+                                    ]
+                                  },
+                                  "number": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "file",
+                                  "kind",
+                                  "number"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "id": {
                               "type": "string"
                             },
@@ -33976,6 +34062,7 @@
                                   "enum": [
                                     "BANK_TRANSFER_ADVANCE",
                                     "CASH_ON_DELIVERY",
+                                    "CASH_AT_STORE",
                                     "ONLINE_GATEWAY"
                                   ]
                                 },
@@ -36527,6 +36614,349 @@
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
+    "/storefront/v1/merchandise/order-document": {
+      "post": {
+        "tags": [
+          "storefront-merchandise"
+        ],
+        "operationId": "storefront-merchandise.order-document",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "contentBase64": {
+                      "type": "string"
+                    },
+                    "contentSha256": {
+                      "type": "string",
+                      "pattern": "^[\\da-f]{64}$"
+                    },
+                    "filename": {
+                      "type": "string"
+                    },
+                    "mimeType": {
+                      "type": "string",
+                      "enum": [
+                        "application/pdf"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "contentBase64",
+                    "contentSha256",
+                    "filename",
+                    "mimeType"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "The PDF of one ERP document (invoice, deposit invoice, credit note, delivery note) of a storefront order, as base64 with its SHA-256, file name and media type, for the order’s own shopper only: the storefront names the order, its secret `clientRequestId` and the document by `kind` and `number`. Another order, a wrong `clientRequestId` or a document without a delivered PDF is `CONTENT_NOT_FOUND`. Merchandise records every delivery as access evidence of the exact asset.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "clientRequestId": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 120
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "DEPOSIT_INVOICE",
+                      "INVOICE",
+                      "CREDIT_NOTE",
+                      "DELIVERY_NOTE"
+                    ]
+                  },
+                  "number": {
+                    "type": "string"
+                  },
+                  "orderId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "clientRequestId",
+                  "kind",
+                  "number",
+                  "orderId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-merchandise.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-merchandise.test.ts",
+              "rows": [
+                "RD-09"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "CONTENT_NOT_FOUND",
+          "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "demo.merchandise.api.media"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
     "/storefront/v1/merchandise/customer-orders": {
       "get": {
         "tags": [
@@ -36770,6 +37200,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -36778,6 +37209,20 @@
                                 "minimum": 0,
                                 "maximum": 9007199254740991
                               },
+                              "shippingMethodIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ZASILKOVNA",
+                                    "PPL",
+                                    "DPD",
+                                    "TOPTRANS",
+                                    "CESKA_POSTA",
+                                    "OSOBNI_ODBER"
+                                  ]
+                                }
+                              },
                               "title": {
                                 "type": "string"
                               }
@@ -36785,6 +37230,7 @@
                             "required": [
                               "id",
                               "priceMinor",
+                              "shippingMethodIds",
                               "title"
                             ],
                             "additionalProperties": false
@@ -36800,6 +37246,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -37399,6 +37847,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -37451,6 +37900,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -37501,6 +37952,34 @@
                           "erpState": {
                             "type": "object",
                             "properties": {
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              },
                               "documents": {
                                 "type": "array",
                                 "items": {
@@ -37536,6 +38015,26 @@
                                     },
                                     "variableSymbol": {
                                       "type": "string"
+                                    },
+                                    "file": {
+                                      "type": "object",
+                                      "properties": {
+                                        "byteSize": {
+                                          "type": "integer",
+                                          "maximum": 9007199254740991,
+                                          "exclusiveMinimum": 0
+                                        },
+                                        "filename": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 255
+                                        }
+                                      },
+                                      "required": [
+                                        "byteSize",
+                                        "filename"
+                                      ],
+                                      "additionalProperties": false
                                     }
                                   },
                                   "required": [
@@ -37543,36 +38042,7 @@
                                     "number"
                                   ],
                                   "additionalProperties": false
-                                },
-                                "maxItems": 50
-                              },
-                              "observedAt": {
-                                "type": "string"
-                              },
-                              "shipments": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "carrier": {
-                                      "type": "string"
-                                    },
-                                    "packageState": {
-                                      "type": "string"
-                                    },
-                                    "shippedAt": {
-                                      "type": "string"
-                                    },
-                                    "trackingNumber": {
-                                      "type": "string"
-                                    },
-                                    "trackingUrl": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                },
-                                "maxItems": 20
+                                }
                               }
                             },
                             "required": [
@@ -37600,6 +38070,52 @@
                         {
                           "type": "object",
                           "properties": {
+                            "documents": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "file": {
+                                    "type": "object",
+                                    "properties": {
+                                      "byteSize": {
+                                        "type": "integer",
+                                        "maximum": 9007199254740991,
+                                        "exclusiveMinimum": 0
+                                      },
+                                      "filename": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    },
+                                    "required": [
+                                      "byteSize",
+                                      "filename"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "DEPOSIT_INVOICE",
+                                      "INVOICE",
+                                      "CREDIT_NOTE",
+                                      "DELIVERY_NOTE"
+                                    ]
+                                  },
+                                  "number": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "file",
+                                  "kind",
+                                  "number"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "id": {
                               "type": "string"
                             },
@@ -37617,6 +38133,7 @@
                                   "enum": [
                                     "BANK_TRANSFER_ADVANCE",
                                     "CASH_ON_DELIVERY",
+                                    "CASH_AT_STORE",
                                     "ONLINE_GATEWAY"
                                   ]
                                 },
@@ -39734,6 +40251,8 @@
                               "SHIPPING_PRICE_CHANGED",
                               "PAYMENT_PRICE_CHANGED",
                               "PAYMENT_UNAVAILABLE",
+                              "PAYMENT_SHIPPING_MISMATCH",
+                              "SHIPPING_UNAVAILABLE",
                               "ORDER_NOT_PAYABLE",
                               "ORDER_ALREADY_PAID",
                               "TOTAL_CHANGED",
@@ -40018,6 +40537,7 @@
                           "enum": [
                             "BANK_TRANSFER_ADVANCE",
                             "CASH_ON_DELIVERY",
+                            "CASH_AT_STORE",
                             "ONLINE_GATEWAY"
                           ]
                         },
@@ -40579,6 +41099,7 @@
                             "enum": [
                               "BANK_TRANSFER_ADVANCE",
                               "CASH_ON_DELIVERY",
+                              "CASH_AT_STORE",
                               "ONLINE_GATEWAY"
                             ]
                           },
@@ -40587,6 +41108,8 @@
                             "enum": [
                               "ZASILKOVNA",
                               "PPL",
+                              "DPD",
+                              "TOPTRANS",
                               "CESKA_POSTA",
                               "OSOBNI_ODBER"
                             ]

@@ -5,7 +5,7 @@ import type { CartState } from "@/features/cart/cart-state";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogProduct } from "@/ontos/catalog-types";
-import { quoteCart } from "@/ontos/quote";
+import { quantityBreakOf, quoteCart } from "@/ontos/quote";
 import { clearSharedReads } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
 import { testMarket } from "../support/market-fixture";
@@ -423,7 +423,11 @@ describe("server cart quote", () => {
     catalog = { products: [product({})], revision: 3 };
     const quote = await quoteInRequest(cart(500, 109), "PPL");
     expect(quote.priceChanged).toBe(false);
-    expect(quote.cart.lines[0]).toMatchObject({ priceExcludingVatMinor: 90, priceMinor: 109 });
+    expect(quote.cart.lines[0]).toMatchObject({
+      priceExcludingVatMinor: 90,
+      priceMinor: 109,
+      quantityPriceFrom: 500,
+    });
     expect(quote.canCheckout).toBe(true);
     expect(quote.totals).toEqual({
       netMinor: 45_041,
@@ -441,6 +445,43 @@ describe("server cart quote", () => {
       command: { _tag: "PlaceStorefrontOrder", dryRun: true, shippingMethod: "PPL" },
       expectedRevision: 3,
     });
+  });
+
+  it("moves a line whose quantity reached a break to that break without asking to accept a new price", async () => {
+    catalog = { products: [product({})], revision: 3 };
+    // The line kept its base price when the shopper raised the quantity in the cart.
+    const quote = await quoteInRequest(cart(500, 121), "PPL");
+    expect(quote.priceChanged).toBe(false);
+    expect(quote.canCheckout).toBe(true);
+    expect(quote.cart.lines[0]).toMatchObject({
+      priceExcludingVatMinor: 90,
+      priceMinor: 109,
+      quantityPriceFrom: 500,
+    });
+    // OntOS checks the line at the break price it is charged, never the stale one.
+    const payload = await actionRequests()[0]?.json();
+    expect(payload.command.lines[0]).toMatchObject({ expectedUnitPriceMinor: 90, quantity: 500 });
+  });
+
+  it("still asks to accept a price the catalog no longer publishes", async () => {
+    catalog = {
+      products: [
+        product({
+          grossPriceMinor: 133,
+          priceMinor: 110,
+          priceTiers: [
+            { minimumQuantity: 1, priceExcludingVatMinor: 110, priceMinor: 133 },
+            { minimumQuantity: 500, priceExcludingVatMinor: 99, priceMinor: 120 },
+          ],
+        }),
+      ],
+      revision: 3,
+    };
+    const quote = await quoteInRequest(cart(500, 121));
+    expect(quote.priceChanged).toBe(true);
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.cart.lines[0]).toMatchObject({ priceExcludingVatMinor: 99, priceMinor: 120 });
+    expect(actionRequests()).toHaveLength(0);
   });
 
   it("keeps the cart blocked when OntOS itself rejects a line", async () => {
@@ -463,6 +504,29 @@ describe("server cart quote", () => {
     expect(quote.totals).toBeNull();
     expect(quote.lineIssues[0]?.code).toBe("AVAILABILITY_UNKNOWN");
   });
+  it("refuses a shipping method the shop does not offer, as the owner's dry run answers it", async () => {
+    catalog = { products: [product({})], revision: 3 };
+    ownerAnswer = {
+      storefrontOrder: {
+        issues: [
+          {
+            code: "SHIPPING_UNAVAILABLE",
+            message: "Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný.",
+          },
+        ],
+        outcome: "REJECTED",
+      },
+    };
+    const quote = await quoteInRequest(cart(10, 121), "CESKA_POSTA");
+    const [actionRequest] = actionRequests();
+    expect(await actionRequest.json()).toMatchObject({
+      command: { _tag: "PlaceStorefrontOrder", dryRun: true, shippingMethod: "CESKA_POSTA" },
+    });
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.totals).toBeNull();
+    expect(quote.issues).toEqual(["Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný."]);
+  });
+
   it("asks the owner for the request's market and keeps a not-offered line blocked", async () => {
     catalog = { products: [product({})], revision: 3 };
     ownerAnswer = {
@@ -549,5 +613,19 @@ describe("cart quote messages follow the market language", () => {
     const csResponse = await ask({ cart: cart(10, 121) }, "cs");
     const cs = await csResponse.json();
     expect(cs.issues).toContain("Vruty (3,5 × 16): objednejte násobky 50 ks.");
+  });
+});
+
+describe("quantityBreakOf", () => {
+  const tiers = [
+    { minimumQuantity: 100, priceExcludingVatMinor: 95, priceMinor: 115 },
+    { minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 },
+    { minimumQuantity: 500, priceExcludingVatMinor: 100, priceMinor: 121 },
+  ];
+  it("names a break cheaper than the base tier, never the base tier or a break at the base price", () => {
+    expect(quantityBreakOf(tiers[0], tiers)).toBe(100);
+    expect(quantityBreakOf(tiers[1], tiers)).toBeUndefined();
+    expect(quantityBreakOf(tiers[2], tiers)).toBeUndefined();
+    expect(quantityBreakOf(undefined, tiers)).toBeUndefined();
   });
 });

@@ -89,7 +89,7 @@ const storefrontOrder = (
   deliveryAddress: { city: 'Brno', postalCode: '602 00', street: 'Ukázková 12' },
   lines,
   partyId: 'test-customer-party',
-  shippingMethod: 'ZASILKOVNA',
+  shippingMethod: 'PPL',
 });
 
 it.effect('a stock write preserves the stored gross; reclassification reprices it at the same net', () =>
@@ -136,8 +136,8 @@ it.effect('a storefront order is charged the net and records the rate and rule i
     const state = yield* bookIt;
     const placed = yield* apply(state, storefrontOrder(49_000), 'order-now');
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
-    // Net first: 2 × 490 Kč net + 12 % = 1 097,60 Kč, plus Zásilkovna 79 Kč (65,29 net + 13,71 VAT).
-    expect(placed.storefrontOrder?.totalMinor).toBe(117_660);
+    // Net first: 2 × 490 Kč net + 12 % = 1 097,60 Kč, plus PPL 129 Kč (106,61 net + 22,39 VAT).
+    expect(placed.storefrontOrder?.totalMinor).toBe(122_660);
     expect(placed.state.orders[0]?.lines).toEqual([
       expect.objectContaining({
         quantity: 2,
@@ -149,7 +149,7 @@ it.effect('a storefront order is charged the net and records the rate and rule i
     ]);
     // After Tax raises the reduced rate the net stays 490 Kč and the order adds 14 %.
     const raised = yield* apply(state, storefrontOrder(49_000), 'order-raised', RAISED_TAX);
-    expect(raised.storefrontOrder?.totalMinor).toBe(119_620);
+    expect(raised.storefrontOrder?.totalMinor).toBe(124_620);
     expect(raised.state.orders[0]?.lines[0]).toMatchObject({ unitPriceMinor: 49_000, vatRate: 14 });
   }),
 );

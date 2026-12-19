@@ -77,7 +77,7 @@ const order = (expectedUnitPriceMinor: number, variantId?: string): CommandInput
       : { expectedUnitPriceMinor, productId: 'book-it', quantity: 1, variantId },
   ],
   partyId: 'test-customer-party',
-  shippingMethod: 'ZASILKOVNA',
+  shippingMethod: 'PPL',
 });
 
 it.effect('a price entered for a held product stores its gross at the held rate, as it sells', () =>

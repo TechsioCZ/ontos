@@ -7,6 +7,8 @@
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import {
+  ORDER_ERP_DOCUMENTS_MAX,
+  OrderErpImportedSchema,
   OrderErpStateSchema,
   OrderPaymentSchema,
   OrderPaymentStatusSchema,
@@ -15,6 +17,9 @@ import {
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   Order,
+  OrderErpDocument,
+  OrderErpDocumentFile,
+  OrderErpDocumentReport,
   OrderErpState,
   OrderPayment,
   OrderPaymentErp,
@@ -70,6 +75,21 @@ type ErpStateDraft = Mutable<OrderErpState>;
 /** The ERP payment fact being assembled. */
 type ErpPaymentDraft = Mutable<OrderPaymentErp>;
 
+const sameDocument =
+  (document: Pick<OrderErpDocumentReport, 'kind' | 'number'>) =>
+  (candidate: Pick<OrderErpDocumentReport, 'kind' | 'number'>) =>
+    candidate.kind === document.kind && candidate.number === document.number;
+
+/** Reported documents keep the PDF already filed for the same kind and number: a state report never drops a file. */
+const withStoredFiles = (
+  reported: readonly OrderErpDocumentReport[],
+  stored: readonly OrderErpDocument[],
+): readonly OrderErpDocument[] =>
+  reported.map((document) => {
+    const file = stored.find(sameDocument(document))?.file;
+    return file === undefined ? document : { ...document, file };
+  });
+
 /** The stored ERP view after the report: a field the report leaves out keeps its stored value. */
 const nextErpState = (stored: OrderErpState | undefined, report: OrderErpStateReport): OrderErpState => {
   const next: ErpStateDraft = { erpDocumentId: report.erpDocument.id, observedAt: report.observedAt };
@@ -77,7 +97,8 @@ const nextErpState = (stored: OrderErpState | undefined, report: OrderErpStateRe
   if (abraStatus !== undefined) {
     next.abraStatus = abraStatus;
   }
-  const documents = report.documents ?? stored?.documents;
+  const documents =
+    report.documents === undefined ? stored?.documents : withStoredFiles(report.documents, stored?.documents ?? []);
   if (documents !== undefined) {
     next.documents = documents;
   }
@@ -154,13 +175,13 @@ const statusChange = (current: OrderStatus, reported: OrderStatus | undefined) =
 
 type PaymentReport = NonNullable<OrderErpStateReport['payment']>;
 
-/** Bank transfer and cash on delivery only, in the order's currency, never a lower amount than one recorded. */
+/** Bank transfer, cash on delivery and cash at the store only, in the order's currency, never a lower amount than one recorded. */
 const offlinePayment = (order: Order, paid: PaymentReport) => {
   const { payment } = order;
   if (payment === undefined) {
     return refuse(
       'order_erp_payment_missing',
-      'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+      'The order has no bank transfer, cash on delivery or cash at the store payment, so the ERP payment cannot be recorded.',
     );
   }
   if (payment.method === 'ONLINE_GATEWAY') {
@@ -263,4 +284,64 @@ export const orderErpStateOf = Effect.fn('Merchandise.orderErpStateOf')(function
     );
   }
   return OrderErpStateApplySchema.make({ erpState, payment, status });
+});
+
+/** What filing one document's PDF does: the order's ERP view after it, and the file it replaced, if any. */
+const OrderErpDocumentFilingApplySchema = Schema.TaggedStruct('Apply', {
+  erpState: OrderErpStateSchema,
+  replacedMediaAssetId: Schema.Option(Schema.String),
+});
+export const OrderErpDocumentFilingSchema = Schema.Union([
+  OrderErpStateUnchangedSchema,
+  OrderErpDocumentFilingApplySchema,
+]);
+export type OrderErpDocumentFiling = typeof OrderErpDocumentFilingSchema.Type;
+
+/**
+ * The order's ERP view after the PDF of one of its documents was stored: the document of the same kind and number takes
+ * the file and the metadata sent with it, or is added. Only an order whose ERP state was reported takes documents.
+ */
+export const orderErpDocumentFiled = Effect.fn('Merchandise.orderErpDocumentFiled')(function* orderErpDocumentFiled(
+  order: Order,
+  document: OrderErpDocumentReport,
+  file: OrderErpDocumentFile,
+) {
+  const stored = order.erpState;
+  if (!Schema.is(OrderErpImportedSchema)(order.erpImport)) {
+    return yield* refuse(
+      'order_erp_not_imported',
+      'The order has not been reported as imported yet; report its import first.',
+    );
+  }
+  if (stored === undefined) {
+    return yield* refuse(
+      'order_erp_state_missing',
+      'The order has no ERP state reported yet; report its erp-state before sending its documents.',
+    );
+  }
+  const documents = stored.documents ?? [];
+  const index = documents.findIndex(sameDocument(document));
+  const previous = documents[index];
+  const filed: OrderErpDocument = { ...previous, ...document, file };
+  if (previous !== undefined && computeCanonicalValueHash(previous) === computeCanonicalValueHash(filed)) {
+    return OrderErpStateUnchangedSchema.make({});
+  }
+  if (previous === undefined && documents.length >= ORDER_ERP_DOCUMENTS_MAX) {
+    return yield* refuse(
+      'order_erp_documents_limit',
+      `The order already holds ${ORDER_ERP_DOCUMENTS_MAX} ERP documents; another document is refused.`,
+    );
+  }
+  const replaced = previous?.file?.mediaAssetId;
+  return OrderErpDocumentFilingApplySchema.make({
+    erpState: {
+      ...stored,
+      documents:
+        previous === undefined
+          ? [...documents, filed]
+          : documents.map((candidate, position) => (position === index ? filed : candidate)),
+    },
+    replacedMediaAssetId:
+      replaced === undefined || replaced === file.mediaAssetId ? Option.none() : Option.some(replaced),
+  });
 });

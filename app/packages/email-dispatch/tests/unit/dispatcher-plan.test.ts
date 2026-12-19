@@ -49,7 +49,7 @@ const baseOrder: AkrosOrderInput = {
   ],
   number: 'OBJ-2026-0030',
   pricesIncludeVat: true,
-  shipping: { method: 'OSOBNI_ODBER', priceMinor: 0 },
+  shipping: { method: 'OSOBNI_ODBER', priceMinor: 0, vatRate: 21 },
   status: 'DELIVERED',
   totalMinor: 54_000,
   totalVatMinor: 9372,
@@ -108,6 +108,67 @@ describe('AKROS order e-mail', () => {
     expect(created?.text).toContain('314,40 Kč');
     expect(created?.html).toContain('https://akros.example.test');
     expect(created?.html).not.toContain('Tým e-shopu ŠroubShop');
+  });
+});
+
+describe('ERP document e-mails', () => {
+  const proof = 'sf-12345678-1234-4234-8234-123456789abc';
+  const withDocuments: AkrosOrderInput = {
+    ...baseOrder,
+    clientRequestId: proof,
+    erpState: {
+      documents: [
+        {
+          file: { filename: 'FV-12-2026.pdf' },
+          issuedAt: '2026-10-22T08:00:00.000Z',
+          kind: 'INVOICE',
+          number: 'FV-12/2026',
+        },
+        { kind: 'DELIVERY_NOTE', number: 'DL-3/2026' },
+        { file: { filename: 'DB-1.pdf' }, kind: 'CREDIT_NOTE', number: 'DB-1/2026' },
+      ],
+      observedAt: '2026-10-23T08:00:00.000Z',
+    },
+  };
+  const akros = { ...planOptions, storefrontName: 'AKROS' as const, storefrontUrl: 'https://akros.example.test/' };
+  const documentEmails = (order: AkrosOrderInput, options: Parameters<typeof planAkrosOrderEmails>[1] = akros) =>
+    planAkrosOrderEmails(order, options).filter((email) => email.event === 'ERP_DOCUMENT');
+
+  test('plans one e-mail per document with a PDF, once by its kind and number, with a link proven by the order', () => {
+    const emails = documentEmails(withDocuments);
+    expect(emails.map(({ dedupeKey, eventAt, eventLabel }) => ({ dedupeKey, eventAt, eventLabel }))).toEqual([
+      {
+        dedupeKey: `akros-order:${orderId}:ERP_DOCUMENT:INVOICE:FV-12/2026`,
+        eventAt: '2026-10-22T08:00:00.000Z',
+        eventLabel: 'Faktura FV-12/2026',
+      },
+      {
+        dedupeKey: `akros-order:${orderId}:ERP_DOCUMENT:CREDIT_NOTE:DB-1/2026`,
+        eventAt: '2026-10-23T08:00:00.000Z',
+        eventLabel: 'Dobropis DB-1/2026',
+      },
+    ]);
+    const [invoice] = emails;
+    const link = `https://akros.example.test/api/ontos/orders/${orderId}/documents/${encodeURIComponent('INVOICE~FV-12/2026')}?proof=${proof}`;
+    expect(invoice?.subject).toBe('AKROS – Faktura FV-12/2026 k objednávce OBJ-2026-0030');
+    expect(invoice?.text).toContain(`Stáhnout PDF: ${link}`);
+    expect(invoice?.html).toContain(`href="${link}"`);
+  });
+
+  test('writes the document e-mail in the order language', () => {
+    const [slovak] = documentEmails(withDocuments, { ...akros, language: 'sk' });
+    expect(slovak?.subject).toBe('AKROS – Faktúra FV-12/2026 k objednávke OBJ-2026-0030');
+    expect(slovak?.text).toContain('Stiahnuť PDF');
+    const [english] = documentEmails(withDocuments, { ...akros, language: 'en' });
+    expect(english?.subject).toBe('AKROS – Invoice FV-12/2026 for order OBJ-2026-0030');
+    expect(english?.text).toContain('Download PDF');
+  });
+
+  test('sends none without the order proof, after a demo cleanup or for an order outside the e-mails', () => {
+    const { clientRequestId: _proof, ...unproven } = withDocuments;
+    expect(documentEmails(unproven)).toEqual([]);
+    expect(documentEmails({ ...withDocuments, demoCleanup: { at: '2026-10-22T07:00:00.000Z' } })).toEqual([]);
+    expect(documentEmails({ ...withDocuments, channel: 'STAFF' })).toEqual([]);
   });
 });
 
@@ -232,7 +293,7 @@ describe('ŠroubShop order e-mail planning', () => {
   test('a carrier order is „předána dopravci“ with the method named by its code', () => {
     const order: AkrosOrderInput = {
       ...baseOrder,
-      shipping: { method: 'PPL', priceMinor: 12_900 },
+      shipping: { method: 'PPL', priceMinor: 12_900, vatRate: 21 },
     };
     const shipped = planAkrosOrderEmails(order, planOptions).find((e) => e.event === 'SHIPPED');
     expect(shipped?.subject).toBe('ŠroubShop – objednávka OBJ-2026-0030 byla předána dopravci');

@@ -36,6 +36,7 @@ import {
   tiersAtMinimumNote,
   erpOrderMultipleHelp,
   erpPackageHelp,
+  erpUnitHelp,
   orderModeLockedOf,
   orderModeOf,
   orderRulePreview,
@@ -269,6 +270,21 @@ export interface SalesTermsPanelProps {
   readonly vat: CompanyVat;
 }
 
+const SourceUnitField = ({ disabled, product }: { readonly disabled: boolean; readonly product: ProductRecord }) => {
+  const { t } = useModernI18n();
+  const erpOwned = product.sourceUnitOwned === true;
+  return (
+    <salesTermsForm.sourceUnit
+      disabled={disabled || erpOwned}
+      helpText={erpOwned ? erpUnitHelp : `Prázdné = jednotka produktu (${product.unit}).`}
+      id="sales-source-unit"
+      label={t('merchandise.ui.storefrontDisplayUnit')}
+      maxLength={40}
+      name="sourceUnit"
+    />
+  );
+};
+
 const SalesTermsFields = ({
   active = true,
   canWrite,
@@ -339,14 +355,7 @@ const SalesTermsFields = ({
               Jednotku zobrazenou v e-shopu nastavte u každé varianty v Varianty › Podrobnosti.
             </p>
           ) : (
-            <salesTermsForm.sourceUnit
-              disabled={disabled}
-              helpText={`Prázdné = jednotka produktu (${product.unit}).`}
-              id="sales-source-unit"
-              label={t('merchandise.ui.storefrontDisplayUnit')}
-              maxLength={40}
-              name="sourceUnit"
-            />
+            <SourceUnitField disabled={disabled} product={product} />
           )}
         </div>
         {variants ? (

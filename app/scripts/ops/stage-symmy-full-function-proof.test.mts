@@ -590,7 +590,8 @@ await test('customer group acceptance payload obeys the real native meaning-key 
   Schema.decodeUnknownSync(SymmyCustomerGroupsBatchRequestSchema, { onExcessProperty: 'error' })(second);
   const [a] = first.customerGroups;
   const [b] = second.customerGroups;
-  assert.ok(a !== undefined && b !== undefined);
+  assert.ok(a !== undefined);
+  assert.ok(b !== undefined);
   assert.notEqual(a.meaningKey, b.meaningKey);
   assert.equal(a.businessCode, a.code);
   assert.match(a.meaningKey, /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/u);
@@ -1095,7 +1096,8 @@ await test('order export needs real nonempty persisted orders, lines and consist
 });
 
 await test('a net-first order export is reproduced from its net unit prices, VAT rates and shipping net', () => {
-  // 1,5 × 1,01 = 1,515 → 1,52 net (its own VAT 0,32 is information only).
+  // 1,5 × 1,01 = 1,515 → 1,52 net. One 21 % base 1,52 + 1,00 = 2,52: VAT 0,5292 → 0,53.
+  // The shipping row keeps its 1,21 tariff (1,00 net + 0,21 VAT); the line carries the remaining 0,32 of the rate VAT.
   const line = {
     productId: 'p',
     quantity: 1.5,
@@ -1113,8 +1115,8 @@ await test('a net-first order export is reproduced from its net unit prices, VAT
     lines: [line],
     number: 'OBJ',
     pricesIncludeVat: false,
-    // 1,21 at 21 % contains 1,00 net; one 21 % base 1,52 + 1,00 = 2,52, VAT 0,5292 → 0,53, total 3,05.
-    shipping: { label: 'PPL', method: 'PPL', netMinor: 100, priceMinor: 121, vatRate: 21 },
+    // 1,21 at 21 % contains 1,00 net.
+    shipping: { label: 'PPL', method: 'PPL', netMinor: 100, priceMinor: 121, vatMinor: 21, vatRate: 21 },
     totalMinor: 305,
     totalNetMinor: 252,
     totalVatMinor: 53,
@@ -1136,6 +1138,17 @@ await test('a net-first order export is reproduced from its net unit prices, VAT
       ],
     },
     { ...order, shipping: { ...order.shipping, netMinor: 101 } },
+    { ...order, shipping: { ...order.shipping, vatMinor: 22 } },
+    // The shipping VAT and a line's share are fixed rows, not an arbitrary split of the rate VAT.
+    {
+      ...order,
+      lines: [{ ...line, totalMinor: 183, totalVatMinor: 31 }],
+      shipping: { ...order.shipping, vatMinor: 22 },
+    },
+    {
+      ...order,
+      shipping: Object.fromEntries(Object.entries(order.shipping).filter(([key]) => key !== 'vatMinor')),
+    },
   ]) {
     assert.throws(() => Result.getOrThrow(assertOrderSnapshots([wrong])), /FAIL order-export:/u);
   }

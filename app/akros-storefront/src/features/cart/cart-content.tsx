@@ -8,6 +8,7 @@ import { useCart } from "./cart-provider";
 import { CartItemsTable } from "@/features/checkout/cart-items-table";
 import { CartServices } from "@/features/checkout/cart-services";
 import { useDictionary } from "@/ontos/market-context";
+import { CartFileActions } from "./cart-file-actions";
 import { CartWeight } from "./cart-weight";
 
 export const CartContent = () => {
@@ -22,6 +23,7 @@ export const CartContent = () => {
         <h1 className="text-lg font-medium">{cs.cart.title}</h1>
         <p>{cs.cart.empty}</p>
         <CartRemovalNotice />
+        <CartFileActions />
         <LinkButton
           as={StoreLink}
           href="/kategorie/nerezovy-spojovaci-material"
@@ -39,6 +41,7 @@ export const CartContent = () => {
         {cs.cart.itemsTitle}
       </h1>
       <CartItemsTable />
+      <CartFileActions />
       <CartWeight />
       <CartServices />
     </section>

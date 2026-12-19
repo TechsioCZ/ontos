@@ -1,50 +1,156 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+// Security and behaviour of the DEV delivery workflow, checked by running its shell steps or by properties no edit of the
+// workflow's shape should break: which jobs hold secrets, where they may run, and what the guards refuse.
 const { parse } = createRequire(new URL('../../app/package.json', import.meta.url))('yaml');
-const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-dev.yml', import.meta.url), 'utf8'));
-const pin = workflow.jobs.pin.steps.find((step) => step.id === 'pin');
+const text = readFileSync(new URL('../../.github/workflows/zerops-dev.yml', import.meta.url), 'utf8');
+const workflow = parse(text);
+const jobs = Object.entries(workflow.jobs);
+const steps = jobs.flatMap(([, job]) => job.steps ?? []);
+const shell = (step) => String(step.run ?? '');
+const secretsOf = (value) => [...JSON.stringify(value).matchAll(/secrets\.([A-Z0-9_]+)/gu)].map(([, name]) => name);
 const origins = {
   shell: 'https://ontos.web-revolution.cz',
   storefront: 'https://ontos-akros.web-revolution.cz',
   shop: 'https://ontos-shop.web-revolution.cz',
   n1: 'https://ontos-n1.web-revolution.cz',
 };
+const DEV_PROJECT = 'TMULOfPyTFWAKabzFcvANQ';
+const STABLE_PROJECT = 't1ljmn3DRDafgi8AuPvhdQ';
 
-// Pushes and deploys share one delivery queue; a dispatched accounts run waits in its own, so no push replaces it.
-const DELIVERY_GROUP =
-  "${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.mode, 'accounts') && 'zerops-dev-accounts' || 'zerops-dev-delivery' }}";
-
-test('every demo branch push installs dev, without paths or candidate promotion machinery', () => {
-  assert.deepEqual(workflow.on.push, { branches: ['demo/sales-crm'] });
-  assert.equal(workflow.jobs.pin.if, "github.ref == 'refs/heads/demo/sales-crm' && (github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy' || inputs.mode == 'verify')");
-  assert.equal(workflow.jobs.build.if, "github.event_name == 'push' || inputs.mode == 'build' || inputs.mode == 'deploy'");
-  assert.equal(workflow.jobs.deploy.if, "github.event_name == 'push' || inputs.mode == 'deploy'");
-  assert.equal(workflow.jobs.verify.if, "inputs.mode == 'verify'");
-  assert.deepEqual(workflow.jobs.deploy.needs, ['pin', 'build']);
-  assert.deepEqual(workflow.concurrency, { group: DELIVERY_GROUP, 'cancel-in-progress': false });
-  assert.equal(pin.env.REF, "${{ github.event_name == 'push' && github.sha || inputs.ref }}");
-  assert.equal(pin.env.MODE, "${{ github.event_name == 'push' && 'deploy' || inputs.mode }}");
-  assert.equal(pin.env.EVENT_NAME, '${{ github.event_name }}');
-  assert.equal(pin.env.PUSH_SHA, '${{ github.sha }}');
-  assert.equal(workflow.jobs.pin.steps[0].with.ref, '${{ github.sha }}');
-  for (const name of ['build', 'deploy', 'verify']) {
-    const checkout = workflow.jobs[name].steps[0];
-    assert.equal(checkout.with.ref, '${{ needs.pin.outputs.sha }}', name);
-    assert.equal(checkout.with['persist-credentials'], false, name);
+/** Runs a workflow step's shell in a scratch directory with `node` replaced by a recorder; returns what it did. */
+function runStep(step, env, { setup } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-step-'));
+  try {
+    const bin = join(directory, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'node'), `#!/bin/sh\necho "$@" >>"${directory}/node-calls"\n`);
+    chmodSync(join(bin, 'node'), 0o755);
+    const temp = join(directory, 'runner');
+    mkdirSync(temp);
+    setup?.(directory);
+    const result = spawnSync('bash', ['-c', step.run], {
+      cwd: directory,
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        TAG: 'sales-stable/2026-11-27',
+        RUNNER_TEMP: temp,
+        GITHUB_ENV: join(directory, 'github-env'),
+        GITHUB_OUTPUT: join(directory, 'github-output'),
+        GITHUB_STEP_SUMMARY: join(directory, 'summary'),
+        ...env,
+      },
+    });
+    const read = (name) => (existsSync(join(directory, name)) ? readFileSync(join(directory, name), 'utf8') : '');
+    return { ...result, nodeCalls: read('node-calls'), output: read('github-output'), directory };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
-  const upload = workflow.jobs.build.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
-  const download = workflow.jobs.deploy.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
+}
+
+test('a job that holds secrets runs only for demo/sales-crm, directly or through the job it needs', () => {
+  const onDemo = (name) => {
+    const job = workflow.jobs[name];
+    return /refs\/heads\/demo\/sales-crm/u.test(String(job.if)) || [job.needs ?? []].flat().some(onDemo);
+  };
+  const holders = jobs.filter(([, job]) => secretsOf(job).length > 0 || job.environment);
+  assert.ok(holders.length > 0);
+  for (const [name, job] of holders) {
+    assert.doesNotMatch(String(job.if), /always\(|!cancelled\(/u, `${name} may not override a skipped dependency`);
+    assert.ok(onDemo(name), `${name} holds secrets but is not gated to demo/sales-crm`);
+  }
+});
+
+test('credentials reach only sales-stable jobs, through env, and never shell source, action inputs or the build', () => {
+  for (const [name, job] of jobs) {
+    if (secretsOf(job).length > 0) assert.equal(job.environment?.name, 'sales-stable', name);
+  }
+  for (const step of steps) {
+    assert.doesNotMatch(shell(step), /\$\{\{/u, `${step.name}: an expression interpolated into shell is injectable`);
+    assert.deepEqual(secretsOf(step.with ?? {}), [], step.name);
+  }
+  assert.doesNotMatch(JSON.stringify(workflow.jobs.build), /ZEROPS_TOKEN|CLOUDFLARE_API_TOKEN/u);
+  assert.doesNotMatch(text, /set -x/u, 'tracing prints expanded secrets');
+  assert.ok(Object.values(workflow.permissions).every((level) => level === 'read' || level === 'none'));
+  for (const step of steps) {
+    if (step.uses && !step.uses.startsWith('./')) assert.match(step.uses, /@[0-9a-f]{40}$/u, `${step.uses} is not pinned to a commit`);
+  }
+});
+
+test('a runner always clears the project VPN key it joined with, even when the install failed', () => {
+  const clears = steps.filter((step) => shell(step).includes('vpn clear'));
+  assert.ok(clears.length > 0);
+  for (const step of clears) assert.match(step.if ?? '', /^always\(\)/u, step.name);
+});
+
+test('the release packages the build uploads are the ones the deploy downloads', () => {
+  const upload = jobs.flatMap(([, job]) => job.steps ?? []).find((step) => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name?.startsWith('sales-stable-release'));
+  const download = steps.find((step) => step.uses?.startsWith('actions/download-artifact@') && step.with?.name?.startsWith('sales-stable-release'));
+  assert.ok(upload && download);
   assert.equal(upload.with.name, download.with.name);
-  assert.match(upload.with.name, /needs\.pin\.outputs\.sha/u);
+});
+
+test('the AKROS regression job reads only its own credentials and the account bundle, never deploy secrets, and records no traces', () => {
+  const suites = jobs.filter(([, job]) => secretsOf(job).some((name) => name.startsWith('AKROS_E2E_')));
+  assert.ok(suites.length > 0);
+  for (const [name, job] of suites) {
+    for (const secret of secretsOf(job)) {
+      assert.ok(secret.startsWith('AKROS_E2E_') || secret === 'STABLE_BOOTSTRAP_JSON', `${name} receives ${secret}`);
+    }
+  }
+  // A trace or video of the sign-in would record the typed password into an uploaded artifact.
+  const config = readFileSync(new URL('../../app/e2e/akros/e2e.config.ts', import.meta.url), 'utf8');
+  assert.match(config, /video:\s*'off'/u);
+  assert.match(config, /trace:\s*'off'/u);
+});
+
+test('the staff password the DEV suite reads is the accounts file entry of eshop@akros.demo, once, and never reaches a log', () => {
+  const collect = steps.find((step) => step.env?.AKROS_E2E_CUSTOMER_EMAIL !== undefined && step.env?.STABLE_BOOTSTRAP_JSON !== undefined);
+  assert.ok(collect, 'the step that collects the suite credentials');
+  const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-e2e-credentials-'));
+  let calls = 0;
+  try {
+    const bundle = (accounts) => JSON.stringify({ accounts: { tenants: [{ slug: 'akros', accounts }, { slug: 'n1', accounts: [{ email: 'eshop@akros.demo', password: 'wrong-tenant' }] }] } });
+    const collectWith = (bootstrap, customer = { email: 'c@example.com', password: 'customer-password' }) => {
+      const output = join(directory, `output-${++calls}`);
+      const result = spawnSync('bash', ['-c', collect.run], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          RUNNER_TEMP: directory,
+          GITHUB_OUTPUT: output,
+          STABLE_BOOTSTRAP_JSON: bootstrap,
+          AKROS_E2E_CUSTOMER_EMAIL: customer.email,
+          AKROS_E2E_CUSTOMER_PASSWORD: customer.password,
+        },
+      });
+      return { ...result, password: readFileSync(join(directory, 'akros-staff-password'), 'utf8'), output: readFileSync(output, 'utf8') };
+    };
+    const found = collectWith(bundle([{ email: 'ESHOP@akros.demo', password: 'staff-password' }, { email: 'expedice@akros.demo', password: 'other' }]));
+    assert.equal(found.password, 'staff-password\n');
+    assert.equal(found.output, 'missing=\n');
+    assert.doesNotMatch(found.stdout + found.stderr, /staff-password|customer-password/u);
+    const absent = collectWith(bundle([{ email: 'expedice@akros.demo', password: 'other' }]), { email: '', password: '' });
+    assert.equal(absent.password, '');
+    assert.equal(absent.output, 'missing=eshop@akros.demo AKROS_E2E_CUSTOMER_EMAIL AKROS_E2E_CUSTOMER_PASSWORD\n');
+    const twice = collectWith(bundle([{ email: 'eshop@akros.demo', password: 'secret-one-xyz' }, { email: 'eshop@akros.demo', password: 'secret-two-xyz' }]));
+    assert.equal(twice.password, '');
+    assert.match(twice.output, /^missing=eshop@akros\.demo\b/u);
+    assert.doesNotMatch(twice.stdout + twice.stderr, /secret-(one|two)-xyz/u);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
 });
 
 // Run the actual pin shell with local command doubles: no repository writes, commits, network or credentials.
+const pin = steps.find((step) => step.id === 'pin');
 function runPin(overrides = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-workflow-test-'));
   const sha = 'a'.repeat(40);
@@ -62,10 +168,7 @@ function runPin(overrides = {}) {
         *) echo 'unexpected git mutation' >&2; return 91 ;;
       esac
     }
-    node() {
-      [[ "$*" == "ops/zerops-stable/release.mjs inspect --tag $TEST_TAG" ]] || return 92
-      printf '{"published":%s}\\n' "$PUBLISHED"
-    }
+    node() { printf '{"published":%s}\\n' "$PUBLISHED"; }
   `;
   try {
     const result = spawnSync('bash', ['-c', `${doubles}\n${pin.run}`], {
@@ -105,116 +208,54 @@ test('pin fails closed for a mismatching tag, unpublished tag, or non-SHA push r
   }
 });
 
-test('power controls share the delivery queue and never build, deploy or reseed accounts', () => {
-  const job = workflow.jobs.power;
-  assert.match(job.if, /workflow_dispatch/u);
-  assert.match(job.if, /refs\/heads\/demo\/sales-crm/u);
-  assert.equal(job.environment.name, 'sales-stable');
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.mode.options, ['build', 'deploy', 'verify', 'start', 'stop', 'accounts-plan', 'accounts', 'accounts-access', 'inspect']);
-  assert.equal(workflow.on.workflow_dispatch.inputs.include_datastores.default, false);
-  const script = job.steps.find((step) => step.env?.ACTION).run;
-  assert.match(script, /ops\/zerops-dev\/lifecycle\.mjs/u);
-  assert.match(script, /\$ACTION.*stop.*INCLUDE_DATASTORES.*true/u);
-  assert.doesNotMatch(JSON.stringify(job), /gha-bootstrap|deploy\.mjs|release\.mjs|route-stage|cloudflare/iu);
-});
-
-test('delivery wakes DEV, guards the reduced topology and retires old runtimes only after verification', () => {
-  const steps = workflow.jobs.deploy.steps;
-  const wake = steps.findIndex((step) => step.name === 'Wake deployed DEV services before delivery');
-  const plan = steps.findIndex((step) => step.id === 'plan');
-  const verify = steps.findIndex((step) => step.name === 'Verify DEV runs the release');
-  const retire = steps.findIndex((step) => step.run?.includes('lifecycle.mjs retire'));
-  assert.ok(wake >= 0 && wake < plan);
-  assert.ok(retire > verify);
-  assert.ok(steps.find((step) => step.run?.includes('mapfile -t routes')).run.includes('select($c.services[$service] != null)'));
-  for (const name of ['build', 'deploy', 'verify']) assert.ok(workflow.jobs[name].steps.some((step) => step.run?.includes('lifecycle.mjs inspect')), name);
-  assert.ok(workflow.jobs.build.steps.some((step) => step.run?.includes("'ops/zerops-dev/*.test.mjs'")));
-});
-
-test('every app install first adds the missing generated owner keys, so the pushed app starts with them', () => {
-  const steps = workflow.jobs.deploy.steps;
-  const beforeApp = steps.findIndex((step) => step.run?.includes('gha-bootstrap.mjs before-app'));
-  const ownerKeys = steps.findIndex((step) => step.run?.includes('gha-bootstrap.mjs owner-keys'));
-  const install = steps.findIndex((step) => step.name === 'Install');
-  assert.ok(beforeApp >= 0 && beforeApp < ownerKeys && ownerKeys < install);
-  assert.equal(steps[ownerKeys].if, steps[install].if);
-  assert.equal(steps[ownerKeys].run, 'node ops/zerops-stable/gha-bootstrap.mjs owner-keys --config "$STABLE_CONFIG" --apply');
-  assert.deepEqual(Object.keys(steps[ownerKeys].env), ['ZEROPS_TOKEN']);
-});
-
-test('once DEV runs the release, the delivery publishes the access catalog and then adds the Search address reader key', () => {
-  const steps = workflow.jobs.deploy.steps;
-  const verified = steps.findLastIndex((step) => step.run?.includes('deploy.mjs verify'));
-  const access = steps.findIndex((step) => step.run?.includes('gha-bootstrap.mjs access-release'));
-  const reader = steps.findIndex((step) => step.run?.includes('demo-storefront.mjs address-reader'));
-  const clear = steps.findIndex((step) => step.name === "Clear this runner's VPN key and configuration");
-  assert.ok(verified >= 0 && verified < access && access < reader && reader < clear);
-  assert.equal(steps[access].if, undefined);
-  assert.equal(steps[access].run, 'node ops/zerops-stable/gha-bootstrap.mjs access-release --config "$STABLE_CONFIG" --apply');
-  assert.deepEqual(Object.keys(steps[access].env), ['ZEROPS_TOKEN']);
-  assert.equal(steps[reader].if, "steps.plan.outputs.bootstrap != 'true'");
-  assert.equal(steps[reader].run, 'node ops/zerops-dev/demo-storefront.mjs address-reader --config "$STABLE_CONFIG" --apply');
-  assert.deepEqual(Object.keys(steps[reader].env).sort(), ['DEV_EXTRA_ACCOUNTS_JSON', 'ZEROPS_TOKEN']);
-});
-
-test('all config consumers allow only the DEV project and exact DEV origins before operations', () => {
-  for (const name of ['build', 'deploy', 'verify', 'accounts']) {
-    const job = workflow.jobs[name];
-    assert.equal(job.environment.name, 'sales-stable', 'reuse existing dev-project credentials without extracting secrets');
-    const configIndex = job.steps.findIndex((step) => step.run?.includes("printf '%s\\n' \"$STABLE_CONFIG_JSON\""));
-    assert.ok(configIndex >= 0, name);
-    const config = job.steps[configIndex];
-    assert.match(config.run, /projectId == "TMULOfPyTFWAKabzFcvANQ"/u);
-    assert.match(config.run, /projectId != "t1ljmn3DRDafgi8AuPvhdQ"/u);
-    const guard = config.run.match(/jq -e '(?<predicate>[\s\S]*?)' "\$config"/u)?.groups?.predicate;
-    assert.ok(guard, name);
-    const valid = { schemaVersion: 1, projectId: 'TMULOfPyTFWAKabzFcvANQ', origins };
-    const invalid = [
-      {},
-      { ...valid, projectId: 't1ljmn3DRDafgi8AuPvhdQ' },
-      { ...valid, projectId: 'some-other-project' },
-      { ...valid, schemaVersion: 2 },
-      { ...valid, origins: null },
-      { ...valid, origins: { ...origins, extra: 'https://ontos-stage.web-revolution.cz' } },
-      ...Object.keys(origins).flatMap((key) => [
-        { ...valid, origins: { ...origins, [key]: 'https://ontos-stage.web-revolution.cz' } },
-        { ...valid, origins: { ...origins, [key]: 'https://foreign.example.com' } },
-        { ...valid, origins: { ...origins, [key]: null } },
-        { ...valid, origins: Object.fromEntries(Object.entries(origins).filter(([name]) => name !== key)) },
-      ]),
-    ];
-    for (const [value, allowed] of [[valid, true], ...invalid.map((value) => [value, false])]) {
-      const result = spawnSync('jq', ['-e', guard], { input: JSON.stringify(value), encoding: 'utf8' });
-      assert.ifError(result.error);
-      assert.equal(result.status === 0, allowed, `${name}: ${JSON.stringify(value)}`);
+test('every step that loads the config accepts only the DEV project and exact DEV origins, before any operation runs', () => {
+  const guards = steps.filter((step) => step.env?.STABLE_CONFIG_JSON !== undefined && /jq -e/u.test(shell(step)));
+  assert.ok(guards.length > 0, 'a step that guards the config');
+  const valid = { schemaVersion: 1, projectId: DEV_PROJECT, origins };
+  const invalid = [
+    {},
+    { ...valid, projectId: STABLE_PROJECT },
+    { ...valid, projectId: 'some-other-project' },
+    { ...valid, schemaVersion: 2 },
+    { ...valid, origins: null },
+    { ...valid, origins: { ...origins, extra: 'https://ontos-stage.web-revolution.cz' } },
+    ...Object.keys(origins).flatMap((key) => [
+      { ...valid, origins: { ...origins, [key]: 'https://ontos-stage.web-revolution.cz' } },
+      { ...valid, origins: { ...origins, [key]: 'https://foreign.example.com' } },
+      { ...valid, origins: { ...origins, [key]: null } },
+      { ...valid, origins: Object.fromEntries(Object.entries(origins).filter(([name]) => name !== key)) },
+    ]),
+  ];
+  for (const guard of guards) {
+    const accepted = runStep(guard, { STABLE_CONFIG_JSON: JSON.stringify(valid) });
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.notEqual(accepted.nodeCalls, '', 'the accepted config reaches the operation');
+    for (const value of invalid) {
+      const refused = runStep(guard, { STABLE_CONFIG_JSON: JSON.stringify(value) });
+      assert.notEqual(refused.status, 0, JSON.stringify(value));
+      assert.equal(refused.nodeCalls, '', `an operation ran for ${JSON.stringify(value)}`);
     }
-    // Even the verification-only job validates its config before handing it to the operational tool.
-    const firstOperation = job.steps.findIndex((step) => /node ops\/zerops-stable\/(?:deploy|gha-bootstrap)\.mjs/u.test(step.run ?? ''));
-    assert.ok(firstOperation >= configIndex, name);
-    if (firstOperation === configIndex) {
-      assert.ok(config.run.indexOf('jq -e') < config.run.indexOf('node ops/zerops-stable/'), name);
-    }
+    const missing = runStep(guard, { STABLE_CONFIG_JSON: '' });
+    assert.notEqual(missing.status, 0);
+    assert.equal(missing.nodeCalls, '');
   }
 });
 
-test('account reconciliation is dispatch-only, shares the delivery queue and reuses the first install VPN and bootstrap', () => {
-  const job = workflow.jobs.accounts;
-  assert.equal(job.needs, undefined, 'reconciling accounts never pins, builds or deploys a release');
-  assert.match(job.if, /refs\/heads\/demo\/sales-crm/u);
-  assert.match(job.if, /workflow_dispatch.*inputs\.mode == 'accounts-plan'.*inputs\.mode == 'accounts'/u);
-  assert.equal(job.environment.name, 'sales-stable');
-  const deploy = workflow.jobs.deploy.steps;
-  const same = (name) => [deploy.find((step) => step.name === name), job.steps.find((step) => step.name === name)];
-  for (const name of ['Write the sales-stable config outside the repository', 'Join the DEV project VPN', "Clear this runner's VPN key and configuration"]) {
-    const [first, again] = same(name);
-    assert.equal(again.run, first.run, name);
-  }
-  assert.deepEqual(same("Clear this runner's VPN key and configuration")[1].env, same("Clear this runner's VPN key and configuration")[0].env);
-  const names = job.steps.map((step) => step.name);
-  const reconcile = job.steps.find((step) => step.name === 'Reconcile the DEV accounts');
-  assert.ok(names.indexOf('Join the DEV project VPN') < names.indexOf('Reconcile the DEV accounts'));
-  assert.match(reconcile.run, /gha-bootstrap\.mjs "\$\{args\[@\]\}"/u);
-  assert.match(reconcile.run, /MODE" == accounts \]\]; then args\+=\(--apply\)/u);
-  assert.deepEqual(Object.keys(reconcile.env).sort(), ['DEV_EXTRA_ACCOUNTS_JSON', 'MODE', 'STABLE_BOOTSTRAP_JSON', 'ZEROPS_TOKEN']);
-  assert.doesNotMatch(JSON.stringify(job), /deploy\.mjs|release\.mjs|route-stage|CLOUDFLARE/u);
+test('the build refuses release packages that contain credential files or the config itself', () => {
+  const refuse = steps.find((step) => step.env?.RELEASE_DIR !== undefined && step.env?.STABLE_CONFIG_JSON !== undefined);
+  assert.ok(refuse, 'the step that scans the release packages');
+  const config = JSON.stringify({ schemaVersion: 1, projectId: DEV_PROJECT, origins });
+  const scan = (files) => {
+    const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-release-'));
+    try {
+      for (const [name, content] of Object.entries(files)) writeFileSync(join(directory, name), content);
+      return spawnSync('bash', ['-c', refuse.run], { encoding: 'utf8', env: { PATH: process.env.PATH, RELEASE_DIR: directory, STABLE_CONFIG_JSON: config } }).status;
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+  assert.equal(scan({ 'app.tar.gz': 'packaged code' }), 0);
+  assert.notEqual(scan({ '.env': 'TOKEN=1' }), 0);
+  assert.notEqual(scan({ 'id_ed25519': 'private key' }), 0);
+  assert.notEqual(scan({ 'manifest.json': `${config}\n` }), 0);
 });

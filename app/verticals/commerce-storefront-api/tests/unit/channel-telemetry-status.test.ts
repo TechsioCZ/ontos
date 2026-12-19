@@ -350,29 +350,35 @@ const revokeInvitation: Sent = {
 };
 
 describe('The status of the request record (T3-24)', () => {
-  it.live('is what the invitation create answered: 201 for a created invitation, 200 for a pending one', () =>
-    Effect.gen(function* recordedStatus() {
-      for (const [outcome, status] of [
-        ['CREATED', 201],
-        ['ALREADY_PENDING', 200],
-      ] as const) {
+  // One edge runtime per test: two of them in one test outlast its budget when the machine is busy.
+  for (const [outcome, status] of [
+    ['CREATED', 201],
+    ['ALREADY_PENDING', 200],
+  ] as const) {
+    it.live(`is what the invitation create answered: ${status} for a ${outcome} invitation`, () =>
+      Effect.gen(function* recordedStatus() {
         const wire = yield* makeWire(
           invitationOwners('/actions/create-counterparty-access-invitation', createdAnswer(outcome)),
         );
         const answered = yield* wire.send(createInvitation);
-        expect(answered.status, outcome).toBe(status);
-        expect(wire.records(), outcome).toMatchObject([{ routeKey: 'counterparty-invitation.create', status }]);
-      }
-    }).pipe(Effect.scoped),
-  );
+        expect(answered.status).toBe(status);
+        expect(wire.records()).toMatchObject([{ routeKey: 'counterparty-invitation.create', status }]);
+      }).pipe(Effect.scoped),
+    );
+  }
 
-  it.live('is 201 for the delivery, 204 for the revoke and 200 for a read, as each answered', () =>
-    Effect.gen(function* recordedStatuses() {
+  it.live('is 201 for the delivery as it answered', () =>
+    Effect.gen(function* recordedDelivery() {
       const delivered = yield* makeWire(
         invitationOwners('/actions/resend-counterparty-access-invitation', createdAnswer('RESENT')),
       );
       expect((yield* delivered.send(deliverInvitation)).status).toBe(201);
       expect(delivered.records()).toMatchObject([{ routeKey: 'counterparty-invitation.deliver', status: 201 }]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live('is 204 for the revoke as it answered', () =>
+    Effect.gen(function* recordedRevoke() {
       const revoked = yield* makeWire(
         invitationOwners(
           '/actions/revoke-counterparty-access-invitation',

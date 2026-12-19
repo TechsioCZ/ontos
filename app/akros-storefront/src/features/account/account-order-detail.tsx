@@ -1,10 +1,6 @@
 "use client";
 
-import {
-  amountRuleOf,
-  grossUnitPriceMinor,
-  lineGrossMinor,
-} from "@app/merchandise/domain/order-totals";
+import { grossUnitPriceMinor, orderLineGrossesMinor } from "@app/merchandise/domain/order-totals";
 import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Table } from "@techsio/ui-kit/organisms/table";
@@ -83,9 +79,10 @@ export const AccountOrderDetail = ({
   const status = cs.account.orderStatus[order.status];
   const lineQuantity = (line: CustomerOrder["lines"][number]) =>
     line.cut === undefined ? formatQuantity(line.quantity) : formatCartCut(line.cut, locale);
-  // Net first: a line's net plus its VAT; an order stored gross first shows its stored line gross.
-  const lineTotal = (line: CustomerOrder["lines"][number]) =>
-    formatPrice(lineGrossMinor(line, amountRuleOf(order)), money);
+  // Net first: a line's net plus its share of the order's VAT, so the lines, the shipping and the fee add up to the
+  // total; an order stored gross first shows its stored line gross.
+  const lineGrosses = orderLineGrossesMinor(order);
+  const lineTotal = (index: number) => formatPrice(lineGrosses[index] ?? 0, money);
   // The gross unit price shown next to a net one is information only; an order stored gross first stored it.
   const unitPrice = (line: CustomerOrder["lines"][number]) =>
     formatPrice(
@@ -254,7 +251,7 @@ export const AccountOrderDetail = ({
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {order.lines.map((line) => (
+              {order.lines.map((line, index) => (
                 <Table.Row key={cartLineKey(line)}>
                   <Table.Cell>
                     <p>{lineName(line)}</p>
@@ -269,7 +266,7 @@ export const AccountOrderDetail = ({
                     {line.cut === undefined ? unitPrice(line) : "—"}
                   </Table.Cell>
                   <Table.Cell className="whitespace-nowrap font-bold tabular-nums" numeric>
-                    {lineTotal(line)}
+                    {lineTotal(index)}
                   </Table.Cell>
                 </Table.Row>
               ))}
@@ -277,7 +274,7 @@ export const AccountOrderDetail = ({
           </Table>
         </div>
         <ul className="grid gap-(--dimension-24) xl:hidden">
-          {order.lines.map((line) => (
+          {order.lines.map((line, index) => (
             <li
               className="min-w-0 wrap-anywhere rounded-(--dimension-8) bg-(--sf-account-surface) p-(--dimension-24) max-sm:p-(--dimension-16)"
               key={cartLineKey(line)}
@@ -299,7 +296,7 @@ export const AccountOrderDetail = ({
                 )}
                 <div className="flex flex-wrap justify-between gap-(--dimension-8)">
                   <dt>{text.lineTotal}</dt>
-                  <dd className="font-bold tabular-nums">{lineTotal(line)}</dd>
+                  <dd className="font-bold tabular-nums">{lineTotal(index)}</dd>
                 </div>
               </dl>
             </li>

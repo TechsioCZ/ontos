@@ -146,6 +146,17 @@ it('carries the ERP order multiple the integration kept: a number, null for none
   expect(packed).not.toHaveProperty('orderMultiple');
 });
 
+it('carries the shop unit the ERP unit code maps to, and nothing when the integration kept none', () => {
+  const item = sourceItem();
+  const unitOf = (unit?: string) =>
+    symmyUpsertSourceProductCommand(
+      item,
+      new Map([[variantId, unit === undefined ? { priceNetMinor: 1234 } : { priceNetMinor: 1234, unit }]]),
+    )?.variants[0];
+  expect(unitOf('kg')).toEqual({ catalogVariantId: variantId, priceNetMinor: 1234, sku: 'ERP-V1', unit: 'kg' });
+  expect(unitOf()).not.toHaveProperty('unit');
+});
+
 it('carries Inventory observation times by position, not receipt time, Catalog time or display order', () => {
   const ref = (kind: string, resourceId: string) => ({
     moduleId: 'commerce.inventory',

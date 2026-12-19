@@ -28,6 +28,8 @@ export const orderStatusLabels = {
 /** A follow-up document the ERP issued for the order (invoice, advance invoice, credit note, delivery note). */
 export interface CustomerOrderDocument {
   dueAt?: string;
+  /** The ERP's PDF of the document, once the integrator delivered it: downloadable by the order's shopper. */
+  file?: { byteSize: number; filename: string };
   issuedAt?: string;
   kind: OrderErpDocumentKind;
   number: string;
@@ -36,6 +38,17 @@ export interface CustomerOrderDocument {
   totalMinor?: number;
   variableSymbol?: string;
 }
+
+/** Where the storefront serves one document of an order; `proof` is the order's secret submission id. */
+export const orderDocumentHref = (
+  orderId: string,
+  document: { kind: OrderErpDocumentKind; number: string },
+  proof?: string,
+) => {
+  const key = encodeURIComponent(`${document.kind}~${document.number}`);
+  const path = `/api/ontos/orders/${encodeURIComponent(orderId)}/documents/${key}`;
+  return proof === undefined ? path : `${path}?proof=${encodeURIComponent(proof)}`;
+};
 
 /** A parcel of the order as the ERP reported it; the tracking link is https only. */
 export interface CustomerOrderShipment {
@@ -48,6 +61,8 @@ export interface CustomerOrderShipment {
 
 /** Historical amounts are the saved order receipt, not a quote for a new purchase. */
 export interface CustomerOrder {
+  /** The order's secret submission id: the proof its documents are downloaded with. */
+  clientRequestId?: string;
   contact?: { email: string; name: string; phone?: string };
   createdAt: string;
   customerAccountId: string;

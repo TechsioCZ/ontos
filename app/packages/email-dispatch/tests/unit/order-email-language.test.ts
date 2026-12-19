@@ -127,7 +127,7 @@ describe('order e-mails in the language of the order Market', () => {
   }
 
   test('a pickup order names the e-shop pickup point in the shopper language', () => {
-    const pickup: AkrosOrderInput = { ...stored, shipping: { method: 'OSOBNI_ODBER', priceMinor: 0 } };
+    const pickup: AkrosOrderInput = { ...stored, shipping: { method: 'OSOBNI_ODBER', priceMinor: 0, vatRate: 21 } };
     const sk = akrosOrderEmail(pickup, 'SHIPPED', { language: 'sk', storefrontName: 'AKROS', storefrontUrl: 'x' });
     expect(sk.subject).toBe('AKROS – objednávka OBJ-2026-0101 je pripravená na vyzdvihnutie');
     expect(sk.text).toContain('je pripravená na vyzdvihnutie (Osobný odber – AKROS).');
@@ -136,11 +136,45 @@ describe('order e-mails in the language of the order Market', () => {
     expect(en.text).toContain('is ready for pickup (Personal pickup – AKROS).');
   });
 
+  test('DPD and Toptrans are named in the shopper language', () => {
+    const dpd: AkrosOrderInput = { ...stored, shipping: { method: 'DPD', priceMinor: 0, vatRate: 21 } };
+    const toptrans: AkrosOrderInput = { ...stored, shipping: { method: 'TOPTRANS', priceMinor: 0, vatRate: 21 } };
+    expect(renderCreated(dpd, 'sk')).toContain('Doprava – DPD – doručenie na adresu:');
+    expect(renderCreated(toptrans, 'cs')).toContain(
+      'Doprava – Toptrans – doručení na adresu (paletová a nadrozměrná zásilka):',
+    );
+    expect(renderCreated(toptrans, 'en')).toContain(
+      'Shipping – Toptrans – delivery to address (pallet and oversized freight):',
+    );
+  });
+
   test('cash on delivery and card payment are named in Slovak and English', () => {
     const cod: AkrosOrderInput = { ...stored, payment: { method: 'CASH_ON_DELIVERY' } };
     const card: AkrosOrderInput = { ...stored, payment: { method: 'ONLINE_GATEWAY' } };
     expect(renderCreated(cod, 'sk')).toContain('Platba: Dobierka (platba pri prevzatí)');
     expect(renderCreated(cod, 'en')).toContain('Payment: Cash on delivery (pay on receipt)');
     expect(renderCreated(card, 'en')).toContain('Payment: Card payment (demo)');
+    const store: AkrosOrderInput = { ...stored, payment: { method: 'CASH_AT_STORE' } };
+    expect(renderCreated(store, 'cs')).toContain('Platba: Platba v prodejně při převzetí');
+    expect(renderCreated(store, 'sk')).toContain('Platba: Platba v predajni pri prevzatí');
+    expect(renderCreated(store, 'en')).toContain('Payment: Cash at the store on pickup');
   });
+});
+
+// OBJ-2026-0084, the AKROS e2e guest order: 3 × 2,55 Kč net and PPL 129 Kč, total 138,25 Kč. Line 9,25 + shipping 129,00
+// = 138,25: the shopper adds up what the e-mail lists (a line at its own half-up VAT would read 9,26 and 138,26).
+test('the lines, the shipping and the total in an order e-mail add up', () => {
+  const guest: AkrosOrderInput = {
+    ...stored,
+    lines: [{ productName: 'Šroub', quantity: 3, sku: '10093300020005', unitPriceMinor: 255, vatRate: 21 }],
+    market: { currency: 'CZK', marketCode: 'AKROS-CZ', marketId: 'b1c2d3e4-0000-4000-8000-000000000002' },
+    shipping: { method: 'PPL', priceMinor: 12_900, vatRate: 21 },
+    totalMinor: 13_825,
+    totalVatMinor: 2399,
+  };
+  const text = renderCreated(guest, 'cs');
+  expect(text).toContain('9,25 Kč');
+  expect(text).not.toContain('9,26 Kč');
+  expect(text).toContain('129,00 Kč');
+  expect(text).toContain('138,25 Kč');
 });

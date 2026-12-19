@@ -226,14 +226,49 @@ operator has bound its principal to the workload `work.storefront-client`; the l
 `akros-storefront` (`scripts/demo/permissions.mts`), on stage the form stays unavailable until the
 operator binds it.
 
+## Product feeds and sitemap
+
+Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`, `sk`, `en`); an unknown one answers
+404, a suspended one 409.
+
+| URL                               | Format                                                                                                                                                                                  |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/api/feeds/<locale>/heureka.xml` | Heureka (`SHOP/SHOPITEM`): ITEM_ID, PRODUCTNAME, PRODUCT, DESCRIPTION, URL, IMGURL, PRICE_VAT, MANUFACTURER, CATEGORYTEXT, DELIVERY_DATE, ITEMGROUP_ID                                  |
+| `/api/feeds/<locale>/zbozi.xml`   | Zboží.cz (`http://www.zbozi.cz/ns/offer/1.0`), same fields; DELIVERY_DATE -1 when out of stock                                                                                          |
+| `/api/feeds/<locale>/google.xml`  | Google Merchant Center RSS 2.0 (`g:`): id, title, description, link, image_link, availability, price with currency, condition, brand, identifier_exists no, item_group_id, product_type |
+| `/sitemap.xml`                    | homepage, categories and products of every live market with hreflang alternates                                                                                                         |
+
+- One item per sellable variant (a product without variants is its own item), grouped by the product id. An offer
+  whose price is unavailable or whose availability is unknown stays out; unpublished products are never read.
+  There is no per-product feed opt-out yet: publishing is the switch.
+- Prices are the public gross prices of the market in its currency (no customer group prices). Links are the
+  market's own page words; a variant links to `/produkt/<slug>?variantDetail=<id>`.
+- OntOS holds no EAN/GTIN, so Google items say `identifier_exists` no. Categories are the shop's own path
+  (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
+- Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
+  (about 1–2 MB each). Each owner read returns products up to the variant budget (200 variants, at most 250 products)
+  with `productsNextOffset`; a walk reads the pages one after another, so a market's whole catalogue is tens of
+  reads, not one read per product. Walks of up to four markets share the gateway's four owner slots. The first
+  request streams the build as it goes (`cache-control: no-store`); later requests get the stored copy at once with
+  ETag/Last-Modified and `s-maxage=3600`; after an hour the next request refreshes it in the background. The sitemap
+  reads only the tree and listing cards, shared for an hour.
+- Cold build cost: one sequential walk per market over its variant-budget pages; the time follows the owner read
+  latency and the catalogue's variant count (the sitemap shares the owner slots). The copy lives only in process
+  memory, per container: warm `/api/feeds/{cs,sk,en}/heureka.xml` and `/sitemap.xml` before a demo, again after
+  every redeploy or restart, and treat a feed as warm only when a second `curl -sI` answers with an `etag`. Show
+  items with `curl -s --compressed <url> | head -c 4000`; a browser's XML viewer stalls on a feed of about 20 000
+  items.
+- robots.txt still disallows everything and every page says noindex: stage stays out of search engines.
+
 ## Honest demo boundaries
 
 **DEMO – objednávky se jen ukládají pro ukázku; nic neplatíte a nic vám nedoručíme.** Orders are
 real in OntOS and order e-mails are really sent (local Mailpit inbox `http://localhost:8025`, order
 confirmation and every status change, receipts on the confirmation page). Carriers, payment,
 account/login and parcel tracking are simulated. The top banner labels this on every live page.
-Checkout offers owner-supported personal pickup (0 Kč) or Zásilkovna (79 Kč) and only the inactive
-**Nic neplatíte (DEMO)** payment. Orders use the Czech staff note **Platba se neprovádí (DEMO).**
+Checkout offers the owner's carriers PPL, DPD and Toptrans, personal pickup at the store, and the
+payment methods the owner enables (online card gateway, cash on delivery, cash at the store, bank transfer);
+Zásilkovna is not offered. Orders use the Czech staff note **Platba se neprovádí (DEMO).**
 The CTA is **Potvrdit DEMO objednávku** with the exact notice before and after confirmation:
 **E-shop je prezentační demo. Žádné zboží vám nebude doručeno a nic neplatíte.**
 HTTP errors (including non-JSON), invalid success payloads and network failures show Czech retry
@@ -259,6 +294,68 @@ Edit a product name, description, image, label, category or variant net price, s
 shows a price-change acceptance state; new additions use the fresh price. Orders appear in
 `http://localhost:3020/cs/prodej/objednavky`; moving an order through the workflow there updates
 the open confirmation page within 10 seconds.
+
+## Comgate
+
+Comgate (REST v2, https://apidoc.comgate.cz/en/api/rest/) is the card gateway for `ONLINE_GATEWAY` when the storefront
+has a Comgate merchant. Without it the method is not offered. The demo gateway (`MOCK_HOSTED`, `ONTOS_DEMO_CARD_GATEWAY`)
+stays only where it is switched on today. The storefront has its own client in `src/ontos/comgate.ts`; the Payment
+vertical adapter (`app/verticals/payment/src/integrations/comgate`) is the reference for the wire shapes and the push
+rules, and it is not imported.
+
+Server environment (all three together, or none):
+
+| Variable                 | Meaning                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `AKROS_COMGATE_MERCHANT` | Comgate merchant id. Sent as the Basic authorization user with the secret; compared with every push and status.        |
+| `AKROS_COMGATE_SECRET`   | Comgate shop secret. Basic authorization password; the push carries it in plain text and it is compared, never stored. |
+| `AKROS_COMGATE_TEST`     | `true` for the Comgate test environment, `false` for production. Must match the merchant's mode.                       |
+
+Comgate has no webhook signature. The notify URL is configured in the Comgate merchant administration, not per payment:
+`POST /api/ontos/payments/comgate/notify`.
+
+Sequence:
+
+1. The shopper submits the order. OntOS places it with `payment.method: ONLINE_GATEWAY`, `status: PENDING` and no provider
+   reference yet.
+2. `POST /api/ontos/payments/comgate/start` proves the order to the owner with `StartStorefrontPayment` (the same proof as
+   the mock start route: the secret submission id for a guest, the portal account for a customer). The route then creates
+   the Comgate payment (`POST /v2.0/payment.json`, Basic authorization): `curr: "CZK"`, `price` = the order total in haléře
+   (100 to 100 000 000), `refId` = the order number, `email` and `fullName` from the order, `method: "ALL"`, `test` from
+   `AKROS_COMGATE_TEST`, and `url_paid` / `url_pending` / `url_cancelled` pointing at the shop's confirmation page.
+   It stores the returned `transId` on the order's payment through the owner (`payment.provider: "COMGATE"`,
+   `payment.providerRef: transId`, status stays PENDING) and answers the `redirect` URL to the shopper.
+3. The shopper pays at Comgate and returns to `/potvrzeni-objednavky?order=…`. That page shows the payment state the owner
+   holds. Query parameters are never read as the state, and the return alone records nothing.
+4. Comgate calls the notify endpoint server to server. It verifies the push (below), then reads the status of the
+   `transId` again with `GET /v2.0/payment/transId/{id}.json` and records only that answer with `RecordStorefrontPayment`.
+   The notify response is always a plain 200 for a verified push, so Comgate does not retry a settled one.
+
+Push verification (`verifyComgatePush`): the body decodes by its content type (JSON, or form-urlencoded with no repeated
+key); `secret` equals `AKROS_COMGATE_SECRET` (compared through SHA-256 digests); `merchant` equals
+`AKROS_COMGATE_MERCHANT`; `test` equals `AKROS_COMGATE_TEST`. Any failure answers an error and changes no order. A verified
+push only names the transaction. Its own `status` is kept for audit and never recorded.
+
+Status lookup verification (`verifyComgateStatus`): the answer must be the same `transId`, the same `refId` (order number),
+the same merchant and mode. For `PAID` the currency and `price` must also equal the order's total in haléře. A mismatch
+records nothing and answers an error.
+
+Status mapping (`mapComgateStatus`): `PAID` -> `PAID`; `CANCELLED` -> `CANCELLED`; `PENDING` and `AUTHORIZED` -> `PENDING`;
+any other status -> `FAILED`. Only `PAID` is a payment.
+
+Duplicate and out-of-order notifications: the owner's `RecordStorefrontPayment` replays the same outcome for the same
+provider reference without a change. A second notify for a transaction the order already has as `PAID` is answered as
+recorded and changes nothing. A notify for an unknown `transId`, or one whose `refId` is not the order's, answers an error
+and changes no order. A `PENDING` lookup after `PAID` never downgrades the order.
+
+Retry: after `FAILED` or `CANCELLED`, the checkout's "Zaplatit" calls `start` again. That creates a new Comgate payment
+with a new `transId`, stored as the order's `providerRef`. Comgate has no idempotency key, so the start is called once
+per press; a press whose answer was lost is answered by the owner's state (PENDING with the stored `transId`) before a
+new payment is created.
+
+Owner side (merchandise): `OrderPayment.provider` takes `COMGATE` besides `MOCK_HOSTED`; `RecordStorefrontPayment` names
+its provider and accepts a Comgate `transId`; a Comgate `PAID` is not gated by the demo switch but by the storefront's
+verified lookup. The order export reports `payment.provider` and `payment.status` as they are (see `docs.ts`).
 
 ## Screen matrix
 

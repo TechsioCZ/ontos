@@ -11,25 +11,24 @@ import {
 } from './demo-catalog-identity.ts';
 import type { SymmyDemoCatalogContext } from './demo-catalog.ts';
 import { symmyDemoOrderErpImportOwnerOperation as ownerOperation } from './demo-order-erp-import.ts';
-import {
-  SymmyDemoOrderErpStateResponseSchema,
-  symmyDemoOrderErpStateCommand,
-} from './demo-order-erp-state-contract.ts';
+import { SymmyDemoOrderErpStateResponseSchema, symmyDemoOrderErpStateResult } from './demo-order-erp-state-contract.ts';
 import type { SymmyDemoOrderErpStateRequest } from './demo-order-erp-state-contract.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 
 const ownerProblemSchema = Schema.Union(recordOrderErpImportActionErrors);
 const isOwnerProblem = Schema.is(ownerProblemSchema);
 const decodePayload = Schema.decodeUnknownEffect(Schema.toType(RecordOrderErpImportPayloadSchema));
+/** What the integrator reports on one order. */
+type OwnerReport = (typeof RecordOrderErpImportPayloadSchema.Type)['command']['result'];
 
 const forbidden = GatewayForbiddenProblemSchema.make({
-  detail: 'The current integration route cannot report the ERP state of orders for this company.',
+  detail: 'The current integration route cannot report the ERP state or documents of orders for this company.',
   status: GatewayForbiddenProblemSchema.fields.status.literal,
   title: 'Order ERP state report forbidden',
   type: 'https://ontos.dev/problems/gateway-forbidden',
 });
 
-/** The same owner operation records import results and ERP state, so the same enrolment admits both. */
+/** The same owner operation records import results, ERP state and ERP documents, so the same enrolment admits all. */
 const requireScope = (context: SymmyDemoCatalogContext) =>
   context.scope.legalEntityId !== undefined &&
   context.idempotencyKey.length > 0 &&
@@ -44,19 +43,23 @@ const requireScope = (context: SymmyDemoCatalogContext) =>
     : Effect.fail(forbidden);
 
 /**
- * One ERP state report per call, under the enrolled company and a fresh owner assertion. The owner decides what the
- * report does to the order; its key binds the caller's key to the enrolled source and to this order's state reports,
- * apart from its import reports, so a retry with the same key and body writes nothing twice.
+ * One owner report on an imported order (its ERP state, or the PDF of one of its documents) under the enrolled company
+ * and a fresh owner assertion. The owner decides what the report does to the order; its key binds the caller's key to
+ * the enrolled source, to this order and to the kind of report (`keyScope`), so a retry with the same key and body
+ * writes nothing twice.
  */
-export const executeSymmyDemoOrderErpState = Effect.fn('SymmyDemoOrders.erpState')(function* erpState(
+export const recordSymmyDemoOrderErpReport = Effect.fn('SymmyDemoOrders.erpReport')(function* erpReport(
   context: SymmyDemoCatalogContext,
   orderId: string,
-  request: SymmyDemoOrderErpStateRequest,
+  report: OwnerReport,
+  keyScope: string,
 ) {
   const company = yield* requireScope(context);
-  const payload = yield* decodePayload(symmyDemoOrderErpStateCommand(orderId, request)).pipe(
-    Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
-  );
+  // The order's ERP state is its own, so no catalog revision applies.
+  const payload = yield* decodePayload({
+    command: { _tag: 'RecordOrderErpImport', orderId, result: report },
+    expectedRevision: 0,
+  }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
   if (context.admission.acquireOwnerAssertion === undefined) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
@@ -68,7 +71,7 @@ export const executeSymmyDemoOrderErpState = Effect.fn('SymmyDemoOrders.erpState
   const idempotencyKey = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
     yield* scopeIdentity(context.scope),
     context.idempotencyKey,
-    `order-erp-state:${orderId}`,
+    `${keyScope}:${orderId}`,
   ]).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
     Effect.flatMap(digest),
@@ -79,12 +82,25 @@ export const executeSymmyDemoOrderErpState = Effect.fn('SymmyDemoOrders.erpState
     yield* context.newRequestIdentifier,
     { baseUrl, compositionRevision: assertion.compositionRevision, idempotencyKey },
   ).pipe(Effect.mapError((error) => (isOwnerProblem(error) ? error : symmyUnavailableProblem)));
-  if (
-    !('entityIds' in result) ||
-    result.entityIds.length !== 1 ||
-    String(result.entityIds[0]) !== orderId ||
-    result.erpState === undefined
-  ) {
+  if (!('entityIds' in result) || result.entityIds.length !== 1 || String(result.entityIds[0]) !== orderId) {
+    return yield* Effect.fail(symmyUnavailableProblem);
+  }
+  return result;
+});
+
+/** One ERP state report per call (`recordSymmyDemoOrderErpReport`): the order's status and payment status after it. */
+export const executeSymmyDemoOrderErpState = Effect.fn('SymmyDemoOrders.erpState')(function* erpState(
+  context: SymmyDemoCatalogContext,
+  orderId: string,
+  request: SymmyDemoOrderErpStateRequest,
+) {
+  const result = yield* recordSymmyDemoOrderErpReport(
+    context,
+    orderId,
+    symmyDemoOrderErpStateResult(request),
+    'order-erp-state',
+  );
+  if (result.erpState === undefined) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
   return yield* Schema.decodeUnknownEffect(SymmyDemoOrderErpStateResponseSchema)({

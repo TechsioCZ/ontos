@@ -53,7 +53,7 @@ import {
 import { netForQuantity } from '../../../../../shared/domain/unit-price.ts';
 import { lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
 import { MONEY_FORMAT, moneyInputText } from '../../../../form-number.ts';
-import { shippingOptions } from './order-eshop.ts';
+import { shippingOptionsFor } from './order-eshop.ts';
 import {
   addressIncomplete,
   contactIncomplete,
@@ -706,7 +706,8 @@ const useOrderEditForm = ({
     );
   };
 
-  const methodItems = shippingOptions.map((option) =>
+  const shippingChoices = shippingOptionsFor(order, pickupBrand);
+  const methodItems = shippingChoices.map((option) =>
     selectItem(
       option.method,
       `${shippingMethodFor(option.method, pickupBrand).label} · ${formatMoney(inOrderCurrency(order, option.priceMinor), orderCurrency(order))}`,
@@ -740,6 +741,7 @@ const useOrderEditForm = ({
     removeLine,
     repriced,
     setPickedVariantId,
+    shippingChoices,
     shippingInvalid,
     t,
     taxLabels,
@@ -754,6 +756,7 @@ const renderOrderShipping = ({
   currencyUnit,
   draft,
   methodItems,
+  shippingChoices,
   shippingInvalid,
   t,
 }: ReturnType<typeof useOrderEditForm>) => (
@@ -765,7 +768,7 @@ const renderOrderShipping = ({
         name="shippingMethod"
         onValueChange={(details) => {
           const [next] = details.value;
-          const method = shippingOptions.find((option) => option.method === next);
+          const method = shippingChoices.find((option) => option.method === next);
           if (method !== undefined) {
             chooseShipping(method.method);
           }

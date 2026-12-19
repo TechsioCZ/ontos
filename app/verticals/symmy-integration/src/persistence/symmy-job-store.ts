@@ -76,8 +76,8 @@ import type { SymmyPriceListRows } from '../../shared/domain/symmy-price-list-ba
 import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.ts';
 import type {
   SymmyProductPriceGroupFacts,
+  SymmyKeptVariantSalesTerms,
   SymmyProductRows,
-  SymmyVariantSalesTerms,
 } from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import type { SymmyStockRows } from '../../shared/domain/symmy-stock-batch.ts';
@@ -1807,7 +1807,7 @@ interface SymmyJobStore {
   readonly readVariantSalesTerms: (
     variantIds: readonly string[],
   ) => Effect.Effect<
-    readonly { readonly salesTerms: SymmyVariantSalesTerms; readonly variantId: string }[],
+    readonly { readonly salesTerms: SymmyKeptVariantSalesTerms; readonly variantId: string }[],
     SymmyJobStoreError
   >;
   readonly routeContext: (input: {

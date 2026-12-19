@@ -9,13 +9,16 @@ import {
   SYMMY_PRODUCT_PLAN_LIMIT_REASON,
   SYMMY_PRODUCT_REASON,
   SymmyProductPlanLimitError,
+  isSymmyBasePrice,
 } from '../../shared/domain/symmy-product-batch.ts';
 import type {
+  SymmyKeptVariantSalesTerms,
   SymmyProductHintKind,
   SymmyProductPriceGroupFacts,
   SymmyProductRow,
   SymmyProductRows,
 } from '../../shared/domain/symmy-product-batch.ts';
+import { symmyShopUnitOf } from '../../shared/domain/symmy-variant-unit.ts';
 import { uuidFromDigest } from './derived-identity.ts';
 import { enrolledItem, instant, priceContextOf, priceOperation } from './symmy-price-list-plan.ts';
 import type { Digest, PriceContext } from './symmy-price-list-plan.ts';
@@ -265,9 +268,14 @@ export const symmyProductVariantSalesTerms = Effect.fn('SymmyProductPlan.salesTe
     const terms = yield* Effect.forEach(
       rows,
       Effect.fnUntraced(function* productTerms(row: SymmyProductRow) {
-        const stated = row.variants.flatMap((variant) =>
-          variant.salesTerms === undefined ? [] : [{ salesTerms: variant.salesTerms, variant }],
-        );
+        const stated = row.variants.flatMap((variant) => {
+          const unit = variant.unitCode === undefined ? Option.none() : symmyShopUnitOf(variant.unitCode);
+          const kept: SymmyKeptVariantSalesTerms | undefined = Option.match(unit, {
+            onNone: () => variant.salesTerms,
+            onSome: (shopUnit) => ({ ...variant.salesTerms, unit: shopUnit }),
+          });
+          return kept === undefined ? [] : [{ salesTerms: kept, variant }];
+        });
         if (stated.length === 0) {
           return [];
         }
@@ -746,8 +754,11 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
       onNone: () => Effect.succeed([]),
       onSome: (context) =>
         Effect.forEach(
+          // Quantity tiers are not written yet: only the base prices are planned, and the tiers stay in the PriceHint count.
           variants.flatMap((variant, variantPosition) =>
-            variant.row.prices.map((price, pricePosition) => ({ price, pricePosition, variant, variantPosition })),
+            variant.row.prices.flatMap((price, pricePosition) =>
+              isSymmyBasePrice(price) ? [{ price, pricePosition, variant, variantPosition }] : [],
+            ),
           ),
           ({ price, pricePosition, variant, variantPosition }) =>
             resolvePrice(price, context, groups).pipe(
@@ -774,6 +785,9 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const written = planned.length - planned.filter(Option.isNone).length;
   const unsupported = [
     ...new Set(row.unsupported),
+    ...(row.variants.some(({ unitCode }) => unitCode !== undefined && Option.isNone(symmyShopUnitOf(unitCode)))
+      ? ['VariantUnitHint' as const]
+      : []),
     ...(written < variants.reduce((total, { row: variantRow }) => total + variantRow.prices.length, 0)
       ? ['PriceHint' as const]
       : []),

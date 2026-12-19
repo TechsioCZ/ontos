@@ -182,7 +182,8 @@ describe("OntOS category and search pages", () => {
     // The staff-edited heading is the page heading; the name stays the navigation label (d893cf61f4).
     expect(document.querySelector("h1")?.textContent).toBe("Nerezové šrouby");
     expect(document.querySelectorAll(".sf-catalog-product-card").length).toBeGreaterThanOrEqual(3);
-    expect(document.querySelector('form[aria-label="Filtrování produktů"]')?.textContent).toContain(
+    // The count is page meta text outside the search form.
+    expect(document.querySelector('[data-testid="category-result-count"]')?.textContent).toContain(
       "100",
     );
   });

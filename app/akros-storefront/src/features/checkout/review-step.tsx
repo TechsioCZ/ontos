@@ -106,6 +106,12 @@ const ReviewNote = ({ note, title }: { note: string; title: string }) =>
   );
 
 /** An amount the owner confirmed (now or, while it updates, last), or a dash while there is none. */
+/** The review's OntOS note, naming the test card gateway only for a card payment. */
+const ontosNoteOf = (
+  copy: { cardNote: string; ontosNote: string },
+  paymentId: string | undefined,
+) => (paymentId === "ONLINE_GATEWAY" ? `${copy.ontosNote} ${copy.cardNote}` : copy.ontosNote);
+
 const shownAmount = (shown: boolean, minor: number | null, money: MoneyFormat) =>
   shown && minor !== null ? formatPrice(minor, money) : "—";
 
@@ -309,7 +315,7 @@ export const ReviewStep = () => {
           )}
           <div className="sf-checkout-review-guidance">
             <StatusText role="note" size="sm">
-              {copy.ontosNote}
+              {ontosNoteOf(copy, payment?.id)}
             </StatusText>
             <ReviewFollowUp />
             <Link as={StoreLink} href="/obchodni-podminky" size="current">

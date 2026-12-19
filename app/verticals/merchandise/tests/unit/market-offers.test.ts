@@ -406,7 +406,7 @@ const guestOrder = (overrides: Partial<Extract<CommandInput, { _tag: 'PlaceStore
     lines: [{ expectedUnitPriceMinor: 1036, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
     marketId: MARKET_ID,
     partyId: 'test-customer-party',
-    shippingMethod: 'ZASILKOVNA',
+    shippingMethod: 'PPL',
     ...overrides,
   }) satisfies CommandInput;
 
@@ -543,11 +543,11 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
     const placed = yield* apply(state, guestOrder(), 'inv-market-1', offeredContext);
     const result = placed.storefrontOrder;
     expect(result?.outcome).toBe('PLACED');
-    // shipping 79 Kč × 0.04 = 3.16 € → 3.20 €
-    expect(result?.shippingPriceMinor).toBe(320);
-    // Net first in EUR: 2 × 10,36 € at 12 % (VAT 2,4864 → 2,49) = 23,21 €; the 3,20 € tariff contains 2,64 € net
-    // (3,20 / 1,21), whose 21 % VAT is 0,5544 → 0,55: 23,21 + 2,64 + 0,55 = 26,40 €.
-    expect(result?.totalMinor).toBe(2640);
+    // shipping 129 Kč × 0.04 = 5.16 € → 5.20 €
+    expect(result?.shippingPriceMinor).toBe(520);
+    // Net first in EUR: 2 × 10,36 € at 12 % (VAT 2,4864 → 2,49) = 23,21 €; the 5,20 € tariff contains 4,30 € net
+    // (5,20 / 1,21 = 4,2975), whose 21 % VAT is 0,90: 23,21 + 4,30 + 0,90 = 28,41 €.
+    expect(result?.totalMinor).toBe(2841);
     expect(result?.market).toEqual({ configured: true, currency: 'EUR', marketCode: 'AKROS-SK', marketId: MARKET_ID });
     const [order] = placed.state.orders;
     expect(order?.market).toEqual(orderMarket);
@@ -615,7 +615,7 @@ it.effect('an EUR shopper is charged exactly the gross the market shows: product
     expect([shown.priceMinor, shown.grossPriceMinor]).toEqual([1036, 1160]);
     expect(shown.grossPriceMinor).toBe(grossUnitPriceMinor(shown.priceMinor, 12));
     for (const quantity of [1, 2, 7]) {
-      const shipping = 320;
+      const shipping = 520;
       // The recap's total: the shown net and the shipping net, net first through the shared rule.
       const recapTotal = orderAmountsOf({
         lines: [{ quantity, unitPriceMinor: shown.priceMinor, vatRate: 12 }],
@@ -637,9 +637,9 @@ it.effect('an EUR shopper is charged exactly the gross the market shows: product
       expect(order?.lines[0]?.unitPriceMinor).toBe(shown.priceMinor);
       expect([order?.totalMinor, placed.storefrontOrder?.totalMinor]).toEqual([recapTotal, recapTotal]);
       if (quantity === 1) {
-        // One piece costs exactly the gross the product page showed; the 3,20 € tariff is 2,64 € net + 0,55 € VAT.
+        // One piece costs exactly the gross the product page showed; the 5,20 € tariff is 4,30 € net + 0,90 € VAT.
         expect(placed.storefrontOrder?.lines[0]?.lineTotalMinor).toBe(shown.grossPriceMinor);
-        expect(recapTotal).toBe(1160 + 264 + 55);
+        expect(recapTotal).toBe(1160 + 430 + 90);
       }
     }
   }),
@@ -648,10 +648,10 @@ it.effect('an EUR shopper is charged exactly the gross the market shows: product
 it.effect('a replay returns the placed order although the shown shipping price no longer holds', () =>
   Effect.gen(function* replayAfterRateEdit() {
     const state = yield* seeded;
-    const shown = guestOrder({ expectedPaymentPriceMinor: 0, expectedShippingPriceMinor: 320 });
+    const shown = guestOrder({ expectedPaymentPriceMinor: 0, expectedShippingPriceMinor: 520 });
     const placed = yield* apply(state, shown, 'inv-market-shown', offeredContext);
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
-    // The market rate is edited: shipping is now 79 Kč × 0.05 = 3.95 € → 4.00 €, not the 3.20 € the shopper saw.
+    // The market rate is edited: shipping is now 129 Kč × 0.05 = 6.45 € → 6.50 €, not the 5.20 € the shopper saw.
     const edited = { ...offeredContext, market: Option.some({ ...orderMarket, exchangeRate: '0.05' }) };
     const replay = yield* apply(placed.state, shown, 'inv-market-retry', edited);
     expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
@@ -659,7 +659,7 @@ it.effect('a replay returns the placed order although the shown shipping price n
     expect(replay.state.orders).toHaveLength(1);
     const fresh = yield* apply(
       placed.state,
-      guestOrder({ clientRequestId: 'client-request-market-2', expectedShippingPriceMinor: 320 }),
+      guestOrder({ clientRequestId: 'client-request-market-2', expectedShippingPriceMinor: 520 }),
       'inv-market-new',
       edited,
     );
@@ -667,8 +667,8 @@ it.effect('a replay returns the placed order although the shown shipping price n
     expect(fresh.storefrontOrder?.issues).toContainEqual(
       expect.objectContaining({
         code: 'SHIPPING_PRICE_CHANGED',
-        currentUnitPriceMinor: 400,
-        expectedUnitPriceMinor: 320,
+        currentUnitPriceMinor: 650,
+        expectedUnitPriceMinor: 520,
       }),
     );
     expect(fresh.state.orders).toHaveLength(1);
@@ -756,7 +756,7 @@ it.effect('PlaceStorefrontOrder without a market stays in CZK', () =>
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
     expect(placed.storefrontOrder?.market).toBeUndefined();
     expect(placed.state.orders[0]?.market).toBeUndefined();
-    // 258,04 net at 12 % (VAT 30,96) and Zásilkovna 79 Kč gross (65,29 net + 13,71 VAT): 368,00 Kč.
-    expect(placed.storefrontOrder?.totalMinor).toBe(36_800);
+    // 258,04 net at 12 % (VAT 30,96) and PPL 129 Kč gross (106,61 net + 22,39 VAT): 418,00 Kč.
+    expect(placed.storefrontOrder?.totalMinor).toBe(41_800);
   }),
 );

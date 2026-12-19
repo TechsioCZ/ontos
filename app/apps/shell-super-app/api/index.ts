@@ -29,6 +29,7 @@ import {
   delegationNamespaceRegistryOf,
   privacyDispatchOriginatorNamespaces,
 } from './auth/gateway-delegation-namespaces.ts';
+import { isTenantLevelAudience } from './auth/gateway-tenant-level.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
   acquireSymmyRouteScopeProof,
@@ -3590,10 +3591,18 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
           return yield* failGatewayProblem(gatewayForbiddenProblem());
         }
 
+        const catalog = yield* (yield* ShellInstalledModuleCatalog).load.pipe(
+          Effect.catchTag('InstalledModuleCatalogUnavailableError', () => failGatewayProblem(gatewayInternalProblem())),
+        );
+        // A tenant-level module takes no company (D23-G51): its assertion carries the person's tenant only.
+        const principal = isTenantLevelAudience(catalog.composition.modules, payload.audience)
+          ? withoutSelectedLegalEntity(sessionResult.principal)
+          : sessionResult.principal;
+
         return yield* issueGatewayContextAssertion({
           audience: payload.audience,
           compositionRevision: payload.compositionRevision,
-          principal: sessionResult.principal,
+          principal,
         }).pipe(
           observeGatewayPhase('assertion-issue'),
           Effect.tapError((error) => logGatewayIssuerFailure('session', request, error)),

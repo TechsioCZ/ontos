@@ -42,6 +42,7 @@ import {
 import type {
   MerchandiseCommandPayload,
   MerchandiseCommand,
+  OrderErpDocumentFiled,
   OrderErpStateOutcome,
   OrderErpStateReport,
   SourceLocalizedNames,
@@ -81,6 +82,7 @@ import {
   VariantIdSchema,
   grossUnitPriceMinor,
   orderCurrency,
+  paymentFitsShipping,
   sameSku,
   shippingMethodFor,
   shippingMethods,
@@ -103,8 +105,9 @@ import type {
   StockMovement,
   StorefrontPaymentMethod,
   ProfileCutting,
+  ShippingMethod,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { amountRuleOf, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
+import { nextOrderNumber, orderLineGrossesMinor, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
   akrosCutAvailability,
@@ -126,6 +129,7 @@ import {
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
+import { offeredShippingMethodsOf } from '../../shared/domain/storefront-shipping.ts';
 import {
   assignCategory,
   assignCategoryMemberships,
@@ -228,6 +232,8 @@ import {
   photoLibraryAfter,
 } from '@app/merchandise-storefront-contracts/product-images';
 import { galleryAfterChange, readProductImage } from './product-media.ts';
+import { fileOrderErpDocument, readOrderErpDocument } from './order-erp-documents.ts';
+import type { OrderErpDocumentRequest } from './order-erp-documents.ts';
 import {
   convertGrossMinor,
   currencyOf,
@@ -903,20 +909,55 @@ const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms
   return { ...rest, ...ruledOrderTerms(variant, terms) };
 };
 
+/**
+ * The ERP owns a unit once it sends one (the shop unit its card's unit code maps to). The storefront reads the storefront
+ * unit (`sourceUnit`) before `unit`, so a storefront unit staff set would hide the ERP's: the ERP's unit clears it.
+ */
+const withErpVariantUnit = (variant: ProductVariant, unit: string): ProductVariant => {
+  const { sourceUnit: _shopUnit, ...rest } = variant;
+  return { ...rest, sourceUnitOwned: true, unit };
+};
+
+const withErpProductUnit = (product: Product): Product => {
+  const { sourceUnit: _shopUnit, ...rest } = product;
+  return { ...rest, sourceUnitOwned: true };
+};
+
+/** A unit the ERP owns stays as stored, with the storefront unit clear; otherwise the variant's unit is the client's. */
+const withStoredVariantUnit = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
+  if (previous?.sourceUnitOwned !== true) {
+    return variant;
+  }
+  const { sourceUnit: _shopUnit, unit: _unit, ...rest } = variant;
+  return previous.unit === undefined
+    ? { ...rest, sourceUnitOwned: true }
+    : { ...rest, sourceUnitOwned: true, unit: previous.unit };
+};
+
+const withStoredProductUnit = (next: Product, stored: Product): Product => {
+  const { sourceUnitOwned: _clientOwned, ...rest } = next;
+  if (stored.sourceUnitOwned !== true) {
+    return rest;
+  }
+  const { sourceUnit: _shopUnit, unit: _unit, ...withoutShopUnit } = rest;
+  return { ...withoutShopUnit, sourceUnitOwned: true, unit: stored.unit };
+};
+
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
-  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so do the order rule and
-  // pack the ERP owns (a staff edit keeps them); a client value of any of them is ignored.
+  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so do the order rule,
+  // pack and unit the ERP owns (a staff edit keeps them); a client value of any of them is ignored.
   const {
     catalogVariantId: _clientCatalogVariant,
     sourceOrderMultiple: _clientOrderMultiple,
     sourcePackaging: _clientPackaging,
+    sourceUnitOwned: _clientUnitOwned,
     ...withoutSource
   } = variant;
   const sourced =
     previous?.catalogVariantId === undefined
       ? withoutSource
       : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
-  return variantWithSourceTerms(sourced, storedSourceTerms(previous));
+  return variantWithSourceTerms(withStoredVariantUnit(sourced, previous), storedSourceTerms(previous));
 };
 
 const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
@@ -1130,6 +1171,8 @@ const sourceOwnedKey = (product: Product) =>
     product.category,
     product.description,
     product.unit,
+    product.sourceUnit,
+    product.sourceUnitOwned,
     product.minimumQuantity,
     product.orderQuantityMode,
     product.sourceOrderMultiple,
@@ -1151,6 +1194,8 @@ const sourceOwnedKey = (product: Product) =>
       variant.name,
       variant.localized,
       variant.unit,
+      variant.sourceUnit,
+      variant.sourceUnitOwned,
       variant.priceMinor === 0 ? 0 : variant.priceMinor,
       variant.catalogVariantId,
       variant.minimumQuantity,
@@ -1350,12 +1395,11 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
       const variantId = symmyVariantIdOf(variant.catalogVariantId);
       const before = previous.get(yield* mintId(VariantIdSchema, variantId));
       const priceMinor = variant.priceNetMinor ?? before?.priceMinor;
-      const sourceFields = {
+      const fields = {
         id: yield* mintId(VariantIdSchema, variantId),
         name: variant.name ?? variant.sku,
         sku: variant.sku,
       };
-      const fields = variant.unit === undefined ? sourceFields : { ...sourceFields, unit: variant.unit };
       // The source owns the variant's labels in the languages it sends (null clears one); the others stay as stored.
       const { localized: storedNames, ...kept } = before ?? { attributes: '' };
       const names = sourceNamesAfter(storedNames, variant.localized);
@@ -1370,7 +1414,8 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
   return normalized.map((variant, index) => {
     const source = value.variants[index];
     const ruled = source === undefined ? variant : variantWithSourceTerms(variant, source);
-    return source === undefined ? ruled : { ...ruled, catalogVariantId: source.catalogVariantId };
+    const owned = source?.unit === undefined ? ruled : withErpVariantUnit(ruled, source.unit);
+    return source === undefined ? owned : { ...owned, catalogVariantId: source.catalogVariantId };
   });
 });
 
@@ -1475,7 +1520,8 @@ const sourceProductPresentation = (
     stockTracked,
     unit: sourceUnitOf(single?.unit, repricedSingle.unit),
   };
-  const categorized = value.categoryName === undefined ? withSource : { ...withSource, category: value.categoryName };
+  const unitOwned = single?.unit === undefined ? withSource : withErpProductUnit(withSource);
+  const categorized = value.categoryName === undefined ? unitOwned : { ...unitOwned, category: value.categoryName };
   const described = sourceDescribed(categorized, value.description);
   const illustrated =
     value.imageUrl !== undefined && (repricedSingle.images ?? []).length === 0
@@ -1889,10 +1935,13 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const { localized: patchLocalized, ...plainPatch } = patch;
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
-  // The order rule and pack the ERP owns stay: a staff edit keeps them.
-  const patched = productWithSourceTerms(
-    { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
-    storedSourceTerms(product),
+  // The order rule, pack and unit the ERP owns stay: a staff edit keeps them.
+  const patched = withStoredProductUnit(
+    productWithSourceTerms(
+      { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
+      storedSourceTerms(product),
+    ),
+    product,
   );
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };
   let categorized: Product = merged;
@@ -2716,10 +2765,13 @@ const availabilityMessage = {
   UNKNOWN: 'Dostupnost nyní nelze ověřit',
 } satisfies Readonly<Record<Availability, string>>;
 
-const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): StorefrontOrderResult['lines'] =>
-  order.lines.map((line) => {
+const storefrontLines = (
+  order: Pick<Order, 'lines' | 'pricesIncludeVat' | 'shipping'>,
+): StorefrontOrderResult['lines'] => {
+  const grosses = orderLineGrossesMinor(order);
+  return order.lines.map((line, index) => {
     const result = {
-      lineTotalMinor: lineGrossMinor(line, amountRuleOf(order)),
+      lineTotalMinor: grosses[index] ?? 0,
       name: line.productName,
       productId: line.productId,
       quantity: normalizeQuantity(line.quantity),
@@ -2729,6 +2781,7 @@ const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): Stor
     };
     return line.cut === undefined ? result : { ...result, cut: line.cut };
   });
+};
 const storefrontResultOf = (
   order: Order,
   outcome: 'PLACED' | 'REPLAYED' | 'PAYMENT_STARTED',
@@ -3190,20 +3243,20 @@ const demoCardGatewayEnabled = Config.String('ONTOS_DEMO_CARD_GATEWAY').pipe(
 
 const offeredPaymentMethods = (demoCardGateway: boolean) =>
   demoCardGateway
-    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY'] as const)
-    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY'] as const);
+    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const)
+    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const);
 
-const checkoutPaymentMethods = (demoCardGateway: boolean) =>
+const checkoutPaymentMethods = (demoCardGateway: boolean, shippingOffer: readonly ShippingMethod[]) =>
   offeredPaymentMethods(demoCardGateway).map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
+    shippingMethodIds: shippingOffer.filter((shipping) => paymentFitsShipping(id, shipping)),
     title: storefrontPaymentMethods[id].label,
   }));
 
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
-const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>) =>
-  // No pickup-point registry exists. Do not offer a pickup method without real locations.
-  (['PPL', 'CESKA_POSTA'] as const).map((id) => ({
+const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>, shippingOffer: readonly ShippingMethod[]) =>
+  shippingOffer.map((id) => ({
     id,
     priceMinor: Option.match(pricing, {
       onNone: () => shippingMethods[id].grossPriceMinor,
@@ -3265,6 +3318,20 @@ const shippingIssueOf = (
         expectedUnitPriceMinor: value.expectedShippingPriceMinor,
         message: `Cena dopravy se změnila na ${money(priceMinor, currencyOf(market))}.`,
       };
+
+/** A storefront order names a shipping its e-shop does not offer (Česká pošta or Zásilkovna on AKROS): refused. */
+const checkedStorefrontShippingOffer = (
+  value: CommandOf<'PlaceStorefrontOrder'>,
+  input: MerchandiseCommandInput,
+  issues: StorefrontIssue[],
+): void => {
+  if (!offeredShippingMethodsOf(input.storefrontBrand).includes(value.shippingMethod)) {
+    issues.push({
+      code: 'SHIPPING_UNAVAILABLE',
+      message: 'Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný.',
+    });
+  }
+};
 
 /**
  * The order's shipping, adding its issues: no rate from Tax (the order is refused, its totals carry no shipping VAT
@@ -3445,7 +3512,10 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   };
 });
 
-type ErpImportResult = Exclude<CommandOf<'RecordOrderErpImport'>['result'], { readonly _tag: 'StateReported' }>;
+type ErpImportResult = Exclude<
+  CommandOf<'RecordOrderErpImport'>['result'],
+  { readonly _tag: 'DocumentFiled' | 'StateReported' }
+>;
 type ImportedReport = typeof OrderErpImportedSchema.Type;
 type RejectedReport = typeof OrderErpRejectedSchema.Type;
 type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseOrderErpConflict>;
@@ -3657,6 +3727,8 @@ const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(funct
   }
   return yield* Match.value(value.result).pipe(
     Match.tag('StateReported', (report) => recordOrderErpState(state, order, report, input)),
+    // The file goes to Core Media inside the Action transaction (`fileOrderErpDocument`), never through the state alone.
+    Match.tag('DocumentFiled', () => Effect.fail(conflict('Doklad z ERP se ukládá jen akcí integrace.'))),
     Match.orElse((result) => recordOrderErpImportReport(state, order, result, input)),
   );
 });
@@ -3676,6 +3748,11 @@ const checkedStorefrontPayment = (
     issues.push({
       code: 'PAYMENT_UNAVAILABLE',
       message: 'Zvolený způsob platby není k dispozici. Vyberte prosím jiný.',
+    });
+  } else if (value.paymentMethod !== undefined && !paymentFitsShipping(value.paymentMethod, value.shippingMethod)) {
+    issues.push({
+      code: 'PAYMENT_SHIPPING_MISMATCH',
+      message: 'Zvolený způsob platby nelze použít se zvolenou dopravou. Vyberte prosím jiný.',
     });
   }
   const payment = storefrontPaymentOf(value.paymentMethod);
@@ -3887,10 +3964,11 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     }),
     { concurrency: 1, discard: true },
   );
+  checkedStorefrontShippingOffer(value, input, issues);
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
   const payment = checkedStorefrontPayment(value, market, input, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
-  const draftLines = storefrontLines({ lines, pricesIncludeVat: false });
+  const draftLines = storefrontLines({ lines, pricesIncludeVat: false, shipping });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
   const plannedDebits = debits.toSorted(
     (left, right) => Number(right.wholeBarCount !== undefined) - Number(left.wholeBarCount !== undefined),
@@ -4294,6 +4372,16 @@ const editedOrderAmounts = (existing: Order, edited: Order) => {
     : Effect.succeed({ ...edited, ...orderTotals(edited), pricesIncludeVat: false });
 };
 
+/** Why an order edit names a shipping that does not go with the order's payment (see `paymentFitsShipping`). */
+const PAYMENT_SHIPPING_MISMATCH_REASON =
+  'Zvolená doprava nejde s platbou objednávky: dobírka jen s dopravcem, platba v prodejně jen s osobním odběrem.';
+
+/** An edit naming a shipping that the order's payment cannot take (see `paymentFitsShipping`). */
+const shippingPaymentMismatch = (existing: Order, value: CommandOf<'EditOrder'>): boolean =>
+  value.shipping !== undefined &&
+  existing.payment !== undefined &&
+  !paymentFitsShipping(existing.payment.method, value.shipping.method);
+
 const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   state: MerchandiseState,
   value: CommandOf<'EditOrder'>,
@@ -4314,6 +4402,9 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   // Every editable field was exported; the ERP document is the order now. A refused order stays editable for its fix.
   if (Schema.is(OrderErpImportedSchema)(existing.erpImport)) {
     return yield* conflict(erpImportedOrderEditReason(existing.erpImport.documentNumber));
+  }
+  if (shippingPaymentMismatch(existing, value)) {
+    return yield* conflict(PAYMENT_SHIPPING_MISMATCH_REASON);
   }
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
@@ -5199,6 +5290,26 @@ const withStaffPageFields = (
     : { ...response, ...fields, productsNextOffset: page.nextOffset };
 };
 
+/** The catalogue page fields a storefront page read adds to the response; the next offset only when products remain. */
+const storefrontPageFields = (
+  page: {
+    readonly nextOffset: number | undefined;
+    readonly page: number;
+    readonly pageSize: number;
+    readonly total: number;
+  },
+  featuredIds: readonly string[],
+) => {
+  const fields = {
+    homepageFeaturedProductIds: featuredIds.map((id) => ProductIdReferenceSchema.make(id)),
+    page: page.page,
+    pageSize: page.pageSize,
+    total: page.total,
+    totalProducts: page.total,
+  };
+  return page.nextOffset === undefined ? fields : { ...fields, productsNextOffset: page.nextOffset };
+};
+
 export const persistenceService = Effect.fn('Merchandise.persistenceService')(
   function* makePersistence(
     transaction: ScopedTransactionExecutor,
@@ -5355,6 +5466,49 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         environment === 'development' &&
         (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true';
       return { canConfirmWholeBars, cutPilotEnabled, cutToLengthEnabled };
+    });
+    /**
+     * Files the PDF of one ERP document of an order (RecordOrderErpImport `DocumentFiled`): Core Media stores and links it
+     * inside this transaction, then the order's ERP view takes it. The order's own updatedAt stays: an ERP document is not
+     * an edit, and a staff draft of the order stays current.
+     */
+    const applyErpDocument = Effect.fn('Merchandise.applyErpDocument')(function* applyErpDocument(
+      command: CommandOf<'RecordOrderErpImport'>,
+      filed: OrderErpDocumentFiled,
+      resourceId: string,
+    ) {
+      const { head, synced, tax } = yield* syncTax(yield* lockedHead(false), command);
+      const working = yield* loadWorkingSet(transaction, store, head, workingSetRequestOf(command, resourceId)).pipe(
+        Effect.mapError(unavailable),
+      );
+      const order = working.state.orders.find(
+        (entry) => entry.id === command.orderId && entry.demoCleanup === undefined,
+      );
+      if (order === undefined) {
+        return yield* notFound(ORDER_MISSING);
+      }
+      const { decision, file } = yield* fileOrderErpDocument(transaction, {
+        actionInvocationId: resourceId,
+        filed,
+        order,
+        principalId: scope.principalId,
+      });
+      const entityIds = [yield* entityIdOf(order.id)];
+      const now = yield* DateTime.now;
+      const next = Match.value(decision).pipe(
+        Match.tag('Unchanged', () => working.state),
+        Match.tag('Apply', ({ erpState }) => ({
+          ...working.state,
+          orders: working.state.orders.map((entry): StoredOrder =>
+            entry.id === order.id ? { ...order, erpState } : entry,
+          ),
+        })),
+        Match.exhaustive,
+      );
+      // An unchanged document writes nothing; a rates sync alone still advances the revision.
+      const revision = yield* persist(working, next, now, tax, synced);
+      const outcome = next === working.state ? ('unchanged' as const) : ('applied' as const);
+      return { entityIds, erpDocument: { file, outcome }, revision };
     });
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand>,
@@ -5531,6 +5685,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (isMerchandiseAiCommand(command)) {
         return yield* applyAi(command, expectedRevision, resourceId);
       }
+      if (Predicate.isTagged(command, 'RecordOrderErpImport') && Predicate.isTagged(command.result, 'DocumentFiled')) {
+        return yield* applyErpDocument(command, command.result, resourceId);
+      }
       return yield* applyOnce(command, expectedRevision, resourceId);
     });
     /** The storefront catalog's market: its offer filter, price list and response field (none without `marketId`). */
@@ -5600,6 +5757,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         customerOrders === undefined
           ? storefrontResponse
           : { ...storefrontResponse, totalOrders: customerOrders.total };
+      const shippingOffer = offeredShippingMethodsOf(storefrontBrandOf(store.legalEntityId));
       const withCheckout =
         view.storefrontCheckout === true
           ? {
@@ -5607,22 +5765,13 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               checkout: {
                 carrierTrackingAvailable: false,
                 paymentAvailable: true,
-                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled),
-                shippingMethods: checkoutShippingMethods(market.scope.pricing),
+                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled, shippingOffer),
+                shippingMethods: checkoutShippingMethods(market.scope.pricing, shippingOffer),
               },
             }
           : withCustomerOrders;
       const withPage =
-        page === undefined
-          ? withCheckout
-          : {
-              ...withCheckout,
-              homepageFeaturedProductIds: featuredIds.map((id) => ProductIdReferenceSchema.make(id)),
-              page: page.page,
-              pageSize: page.pageSize,
-              total: page.total,
-              totalProducts: page.total,
-            };
+        page === undefined ? withCheckout : { ...withCheckout, ...storefrontPageFields(page, featuredIds) };
       const withCategories = tree === undefined ? withPage : { ...withPage, categories: [...tree] };
       const response: RecordsResponse =
         status === undefined ? withCategories : { ...withCategories, orderStatus: Option.fromNullishOr(status) };
@@ -5986,7 +6135,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       writeMerchandiseStaffEntries(transaction, scope, target);
     /** Every order and product of the company, read in this transaction. */
     const staffIds = merchandiseStaffIdsOf(transaction, scope);
-    return { apply, productImage, records, staffIds, writeStaffEntries };
+    /** The PDF of one ERP document of an order for the governed media read. */
+    const orderErpDocument = (input: OrderErpDocumentRequest) => readOrderErpDocument(transaction, store, input);
+    return { apply, orderErpDocument, productImage, records, staffIds, writeStaffEntries };
   },
   Effect.mapError((cause) =>
     Object.defineProperty(

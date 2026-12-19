@@ -51,11 +51,26 @@ const ShippingPage = async () => {
                       <strong>{formatPrice(method.priceMinor, money)}</strong>
                     )}
                   </div>
+                  {method.shippingMethodIds.length < options.shippingMethods.length && (
+                    <p>
+                      {copy.paymentWith}{" "}
+                      {options.shippingMethods
+                        .flatMap((shipping) =>
+                          method.shippingMethodIds.includes(shipping.id)
+                            ? [methodName(names, "shipping", shipping.id, shipping.title)]
+                            : [],
+                        )
+                        .join(", ")}
+                    </p>
+                  )}
                 </article>
               ))}
             </div>
             {!options.paymentMethods.length && <p>{copy.noPayment}</p>}
             <p>{copy.paymentText}</p>
+            {options.paymentMethods.some((method) => method.id === "ONLINE_GATEWAY") && (
+              <p>{copy.cardText}</p>
+            )}
           </section>
         </div>
       </article>

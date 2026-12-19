@@ -23,6 +23,12 @@ const products = (count: number, template: Readonly<Record<string, Json>> = prod
 const withProduct = (extra: Readonly<Record<string, Json>>) => ({ products: [{ ...product, ...extra }] });
 const withVariant = (extra: Readonly<Record<string, Json>>) => withProduct({ variants: [{ ...variant, ...extra }] });
 const price = { amount: '10.5', currencyCode: 'CZK' };
+const tier = (amount: string, minimumQuantity: string, extra: Readonly<Record<string, Json>> = {}) => ({
+  ...price,
+  ...extra,
+  amount,
+  minimumQuantity,
+});
 const texts = (count: number) =>
   Array.from({ length: count }, (_, index) => ({ locale: `en-x-fixture-${index}`, name: 'N' }));
 const channel = (resourceId: string) =>
@@ -289,6 +295,45 @@ describe('Symmy products batch request: variants', () => {
     expect(accepts(channel(productRef.resourceId))).toBe(false);
   });
 
+  it('accepts a quantity tier table: a base price at 1 and tiers strictly cheaper as the quantity grows', () => {
+    const ladder = [{ ...price, amount: '3.90' }, tier('3.60', '100'), tier('3.46', '1000')];
+    expect(accepts(withVariant({ prices: ladder }))).toBe(true);
+    expect(accepts(withVariant({ prices: [tier('3.90', '1'), tier('3.60', '100')] }))).toBe(true);
+    expect(accepts(withVariant({ prices: [tier('3.90', '1.0'), tier('3.60', '2.5')] }))).toBe(true);
+    // Each price group and currency is its own table: the wholesale ladder does not clash with the default one.
+    const wholesale = { priceGroupCode: 'wholesale' };
+    expect(
+      accepts(
+        withVariant({
+          prices: [
+            ...ladder,
+            tier('3.95', '1', wholesale),
+            tier('3.80', '100', wholesale),
+            tier('3.70', '1', { currencyCode: 'EUR' }),
+          ],
+        }),
+      ),
+    ).toBe(true);
+    expect(accepts(withVariant({ prices: [tier('3.95', '100', wholesale), tier('3.90', '1')] }))).toBe(false);
+  });
+
+  it('refuses a quantity tier table that is not ordered as a price ladder', () => {
+    const refused = [
+      [tier('3.60', '100')],
+      [tier('3.60', '100'), tier('3.46', '1000')],
+      [tier('3.90', '1'), tier('3.90', '100')],
+      [tier('3.90', '1'), tier('3.95', '100')],
+      [tier('3.90', '1'), tier('3.60', '100'), tier('3.61', '1000')],
+      [tier('3.90', '1'), tier('3.60', '100'), tier('3.46', '100')],
+      [tier('3.90', '1'), tier('3.60', '0')],
+      [tier('3.90', '1'), tier('3.60', '-5')],
+      [tier('3.90', '1'), tier('3.60', 'ten')],
+    ];
+    for (const prices of refused) {
+      expect(accepts(withVariant({ prices })), JSON.stringify(prices)).toBe(false);
+    }
+  });
+
   it('rejects a bad price', () => {
     for (const extra of [
       { amount: '-1' },
@@ -314,5 +359,14 @@ describe('Symmy products batch request: variants', () => {
     expect(accepts(withVariant({ unknown: 1 }))).toBe(false);
     expect(accepts(withVariant({ prices: null }))).toBe(false);
     expect(accepts(withProduct({ description: null }))).toBe(false);
+  });
+
+  it('accepts the ERP unit code of a variant of one to sixteen characters and refuses any other', () => {
+    for (const unitCode of ['ks', 'St.', 'pár', 'x'.repeat(16)]) {
+      expect(accepts(withVariant({ unitCode }))).toBe(true);
+    }
+    for (const unitCode of ['', 'x'.repeat(17), 1]) {
+      expect(accepts(withVariant({ unitCode }))).toBe(false);
+    }
   });
 });

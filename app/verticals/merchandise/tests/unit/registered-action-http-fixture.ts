@@ -94,6 +94,7 @@ export const makeFixture = (options: Pick<ActionTestHarnessOptions, 'access' | '
           writes.push(command);
           return result;
         }),
+      orderErpDocument: () => Effect.die('Document read is not part of a write'),
       productImage: () => Effect.die('Image read is not part of a write'),
       records: () => Effect.die('HTTP writes must not read the records endpoint'),
       ...noStaffWrites,

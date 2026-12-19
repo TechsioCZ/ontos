@@ -32,9 +32,9 @@ import type {
 import {
   amountRuleOf,
   goodsGrossMinor,
-  lineGrossMinor,
   netOfGrossMinor,
   orderAmountsOf,
+  orderLineGrossesMinor,
   orderLineNetMinor,
 } from '../../../../../shared/domain/order-totals.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
@@ -42,6 +42,7 @@ import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import { OrderEmailDeliveries } from './order-email-deliveries.tsx';
 import { OrderCustomerButton } from './order-customer-button.tsx';
+import { ErpDocumentDownload } from './erp-document-download.tsx';
 import {
   erpWaitAge,
   erpWaitAgeText,
@@ -565,7 +566,10 @@ const erpStateFields = (order: Order, erpState: OrderErpState | undefined, t: Tr
             value: (
               <ul className="flex flex-col gap-50">
                 {erpState.documents.map((document) => (
-                  <li key={`${document.kind}|${document.number}`}>{erpDocumentText(order, document, t)}</li>
+                  <li className="flex flex-wrap items-center gap-100" key={`${document.kind}|${document.number}`}>
+                    <span>{erpDocumentText(order, document, t)}</span>
+                    <ErpDocumentDownload document={document} orderId={order.id} />
+                  </li>
                 ))}
               </ul>
             ),
@@ -948,6 +952,8 @@ export const OrderDetailContent = ({
     order.opportunityId === undefined ? '' : `?opportunityId=${encodeURIComponent(order.opportunityId)}`;
   const opportunityHref = `/${language}/prodej/prilezitosti${opportunitySearch}`;
   const gross = order.pricesIncludeVat === true;
+  // Net first: each line's net plus its share of the order's VAT, so the lines, shipping and fee add up to the total.
+  const lineGrosses = orderLineGrossesMinor(order);
   // Staff who could edit this order otherwise learn why they cannot: the ERP holds it now.
   const importedByErp = isImportedByErp(order.erpImport) ? order.erpImport : undefined;
   const refusedLines = refusedLinesOf(order);
@@ -1063,7 +1069,7 @@ export const OrderDetailContent = ({
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {order.lines.map((line) => {
+            {order.lines.map((line, index) => {
               const refusal = refusalOfSku(refusedLines, line.sku);
               return (
                 <Table.Row
@@ -1110,7 +1116,7 @@ export const OrderDetailContent = ({
                     {taxLabels.line(line.taxClassificationCode, line.vatRate)}
                   </Table.Cell>
                   <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                    {formatMoney(lineGrossMinor(line, amountRuleOf(order)), orderCurrency(order))}
+                    {formatMoney(lineGrosses[index] ?? 0, orderCurrency(order))}
                   </Table.Cell>
                 </Table.Row>
               );

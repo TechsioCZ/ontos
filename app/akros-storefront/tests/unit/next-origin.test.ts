@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import nextConfig from "../../next.config";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
+import storefrontConfig from "../../next.config";
 import { guard, RequestError, requestOrigin } from "@/ontos/http";
 
+const nextConfig = storefrontConfig(PHASE_DEVELOPMENT_SERVER);
 const origin = "http://127.0.0.1:4925";
 const request = (submittedOrigin: string) =>
   new NextRequest(`${origin}/api/ontos/account`, {

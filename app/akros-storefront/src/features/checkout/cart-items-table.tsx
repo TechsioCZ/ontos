@@ -225,6 +225,9 @@ interface ConfirmedLine {
   updating: boolean;
 }
 
+/** A price OntOS last confirmed for an earlier cart, shown dimmed while the current one is re-quoted. */
+const updatingClass = "opacity-60";
+
 /** `confirmed`: the owner confirmed this price for the current cart; `updating`: last confirmed, being re-quoted. */
 const priceState = (confirmed: ConfirmedLine | null) => {
   if (confirmed === null) {
@@ -243,7 +246,7 @@ const YourPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
     <span
       aria-busy={confirmed?.updating === true}
       aria-hidden={!shown}
-      className={`min-h-[1lh] basis-full text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary) transition-opacity ${confirmed?.updating === true ? "opacity-60" : ""}`}
+      className={`min-h-[1lh] basis-full text-(length:--sf-cart-secondary-size) text-(--color-fg-secondary) transition-opacity ${confirmed?.updating === true ? updatingClass : ""}`}
       data-sf-your-price={shown ? priceState(confirmed) : undefined}
     >
       {shown && (
@@ -251,6 +254,25 @@ const YourPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
           {cs.product.yourPrice} {formatCheckoutPrice(net, money)} {cs.product.excludingVat}
         </>
       )}
+    </span>
+  );
+};
+
+/** The quantity break OntOS confirmed the line's unit price at ("Množstevní cena od 1 000 ks"); nothing without one. */
+const QuantityPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  const from = confirmed?.line.quantityPriceFrom;
+  if (confirmed === null || from === undefined) {
+    return null;
+  }
+  return (
+    <span
+      aria-busy={confirmed.updating}
+      className={`basis-full text-(length:--sf-cart-secondary-size) text-(--color-success) transition-opacity ${confirmed.updating ? updatingClass : ""}`}
+      data-sf-quantity-price={priceState(confirmed)}
+    >
+      {cs.cart.quantityPriceFrom(from.toLocaleString(money.locale), confirmed.line.unit)}
     </span>
   );
 };
@@ -357,6 +379,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                     {line.cut === undefined && line.yourPrice && (
                       <YourPrice confirmed={confirmedLine(line)} />
                     )}
+                    {line.cut === undefined && <QuantityPrice confirmed={confirmedLine(line)} />}
                     {quote?.status === "ready" &&
                       quote.lineIssues(line.productId, line.variantId).map((issue) => (
                         <span
@@ -388,7 +411,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                   data-sf-line-price={priceState(confirmedLine(line))}
                 >
                   <strong
-                    className={`whitespace-normal font-(weight:--sf-cart-price-weight) transition-opacity ${confirmedLine(line)?.updating === true ? "opacity-60" : ""}`}
+                    className={`whitespace-normal font-(weight:--sf-cart-price-weight) transition-opacity ${confirmedLine(line)?.updating === true ? updatingClass : ""}`}
                   >
                     {linePrice(line)}
                   </strong>

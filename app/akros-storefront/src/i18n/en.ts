@@ -51,6 +51,7 @@ export const en: Dictionary = {
       cutReorderAction: "Set up the same cut",
       cutReorderHint: "You can check the price and availability before adding them to the cart.",
       cutReorderTitle: "Cut profiles",
+      erpDocumentDownload: "Download PDF",
       erpDocumentDue: (date: string) => `due ${date}`,
       erpDocumentIssued: (date: string) => `issued ${date}`,
       erpDocumentKinds: {
@@ -387,6 +388,51 @@ export const en: Dictionary = {
     },
     demoCheckoutNotice: "Checkout is not part of this interactive demo.",
     empty: "Your cart is empty.",
+    file: {
+      added: (lines: number) => `Items added to the cart: ${formatCount(lines)}.`,
+      addValid: (lines: number) => `Add valid rows (${formatCount(lines)})`,
+      adjustment: {
+        minimum: (limit: string, unit: string) => `Minimum order is ${limit} ${unit}.`,
+        multiple: (limit: string, unit: string) => `Ordered in multiples of ${limit} ${unit}.`,
+        stock: (limit: string, unit: string) => `At most ${limit} ${unit} in stock.`,
+      },
+      cancel: "Cancel",
+      checking: "Checking items…",
+      chooseFile: "CSV or XLSX file",
+      columns: {
+        code: "Code",
+        item: "Item",
+        quantity: "To cart",
+        requested: "Requested",
+        row: "Row",
+        status: "Status",
+      },
+      emptyFile: "The file has no rows with a code and a quantity.",
+      exportCsv: "Download cart (CSV)",
+      exportXlsx: "Download cart (XLSX)",
+      failed: "The items could not be checked right now. Please try again.",
+      fileName: "cart",
+      header: { code: "code", name: "name", quantity: "quantity", unit: "unit" },
+      importAction: "Import from file",
+      importHint: (rows: number) =>
+        `A CSV or XLSX file with code and quantity columns (CSV: semicolon or comma separated), at most ${formatCount(rows)} rows. You will see a preview before anything is added.`,
+      importTitle: "Import items into the cart",
+      status: {
+        adjusted: "Adjusted to an allowed quantity",
+        "availability-unknown": "Availability cannot be checked",
+        invalid: "Missing code or quantity",
+        ok: "OK",
+        unknown: "Unknown code",
+      },
+      truncated: (rows: number) =>
+        `Only the first ${formatCount(rows)} rows of the file were read.`,
+      xlsx: {
+        tooLarge: "The XLSX file is larger than 2 MB. Make it smaller and try again.",
+        tooManyRows: (rows: number) =>
+          `The XLSX file has more than ${formatCount(rows)} rows. Split it and try again.`,
+        unreadable: "The XLSX file could not be read. Save it as CSV or try another file.",
+      },
+    },
     incrementQuantityOf: (label: string) => `Increase quantity: ${label}`,
     issue: {
       INSUFFICIENT_STOCK: "Insufficient stock",
@@ -421,6 +467,8 @@ export const en: Dictionary = {
     quantity: "Quantity",
     quantityAdjusted: (quantity: string, unit: string) => `Adjusted to ${quantity} ${unit}`,
     quantityOf: (label: string) => `Quantity: ${label}`,
+    quantityPriceFrom: (quantity: string, unit: string) =>
+      `Quantity price from ${quantity} ${unit}`,
     quantityStep: (quantity: string, unit: string) => `In steps of ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Only ${quantity} ${unit} in stock.`,
     quote: {
@@ -549,8 +597,9 @@ export const en: Dictionary = {
       paymentEmpty: "OntOS offers no payment method for this market right now. Your cart is kept.",
       paymentLoading: "Loading payment methods from OntOS…",
       paymentMethodLabel: "Payment method",
-      paymentNote:
-        "The chosen payment method is saved with the order. Card payment opens a test payment gateway; do not enter any payment details here.",
+      /** Shown only while the card gateway is offered. */
+      cardNote: "Card payment opens a test payment gateway; do not enter any payment details here.",
+      paymentNote: "The chosen payment method is saved with the order.",
       paymentTitle: "Payment",
       priceNote: "Price according to the current OntOS price list",
       retry: "Try again",
@@ -637,13 +686,16 @@ export const en: Dictionary = {
     methods: {
       payment: {
         BANK_TRANSFER_ADVANCE: "Bank transfer",
+        CASH_AT_STORE: "Cash at the store on pickup",
         CASH_ON_DELIVERY: "Cash on delivery (pay on receipt)",
         ONLINE_GATEWAY: "Card payment (demo)",
       },
       shipping: {
         CESKA_POSTA: "Czech Post – delivery to address",
-        OSOBNI_ODBER: "Personal pickup",
+        DPD: "DPD – delivery to address",
+        OSOBNI_ODBER: "Personal pickup at the store",
         PPL: "PPL – delivery to address",
+        TOPTRANS: "Toptrans – delivery to address (pallet and oversized freight)",
         ZASILKOVNA: "Packeta – pickup point",
       },
     },
@@ -698,8 +750,9 @@ export const en: Dictionary = {
         `You are ordering without an account. We will send the confirmation and status updates to ${email}.`,
       netPending: "Calculated by OntOS once the cart is verified",
       netPrice: "Price excl. VAT",
-      ontosNote:
-        "The order will be saved to OntOS. Card payment redirects you to a test payment gateway.",
+      /** Shown only for a card payment. */
+      cardNote: "Card payment redirects you to a test payment gateway.",
+      ontosNote: "The order will be saved to OntOS.",
       opening: "The order is placed, opening the confirmation…",
       sending: "Sending to OntOS…",
       submit: "Place order",
@@ -1223,6 +1276,8 @@ export const en: Dictionary = {
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: order multiples of ${formatCount(step)} ${unit}.`,
       paymentPriceChanged: (price: string) => `The payment fee changed to ${price}.`,
+      paymentShippingMismatch:
+        "The chosen payment method cannot be used with the chosen delivery. Please choose another one.",
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: the price changed from ${previous} to ${current}. Please confirm the new price.`,
       priceChangedPlain: (label: string) =>
@@ -1232,8 +1287,14 @@ export const en: Dictionary = {
       quantityRejected: (label: string) =>
         `${label}: the quantity does not match the minimum order or package size.`,
       shippingPriceChanged: (price: string) => `The shipping price changed to ${price}.`,
+      shippingUnavailable:
+        "The chosen delivery method is not available. Please choose another one.",
       stockShort: (label: string) => `${label}: the requested quantity is not in stock.`,
       variantRequired: (label: string) => `${label}: choose a specific variant.`,
+    },
+    cartImport: {
+      invalid: "Invalid item list.",
+      unavailable: "The items cannot be checked in OntOS right now. Please try again.",
     },
     consent: {
       changed: "The consent information has changed. Load the current wording again.",

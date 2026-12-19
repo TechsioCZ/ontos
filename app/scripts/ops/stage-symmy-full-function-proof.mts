@@ -65,6 +65,7 @@ import { SymmyDemoOrderSchema } from '../../apps/shell-super-app/api/symmy/demo-
 import {
   orderAmountsOf,
   orderLineNetMinor,
+  orderRowsOf,
   shippingNetMinor,
 } from '../../packages/shared-contracts/src/order-line-amounts.ts';
 
@@ -1724,6 +1725,32 @@ type ExportedOrder = typeof OrderSchema.Type;
  * VAT rates, shipping net and fee, and its per-rate VAT summary adds up to it; an order stored by an earlier rule
  * carries its stored totals only.
  */
+const exportedLineRowHolds = (
+  line: ExportedOrder['lines'][number],
+  row: ReturnType<typeof orderRowsOf>['lines'][number] | undefined,
+) =>
+  row !== undefined &&
+  line.totalNetMinor === orderLineNetMinor(line) &&
+  line.totalNetMinor === row.netMinor &&
+  line.totalVatMinor === row.vatMinor &&
+  line.totalMinor === row.totalMinor;
+
+const exportedShippingRowHolds = (
+  shipping: ExportedOrder['shipping'],
+  row: ReturnType<typeof orderRowsOf>['shipping'],
+) =>
+  shipping === undefined
+    ? row === undefined
+    : row !== undefined && shipping.netMinor === row.netMinor && shipping.vatMinor === row.vatMinor;
+
+const exportedPaymentRowHolds = (payment: ExportedOrder['payment'], row: ReturnType<typeof orderRowsOf>['payment']) =>
+  payment === undefined
+    ? row === undefined
+    : row !== undefined &&
+      payment.priceMinor === row.netMinor &&
+      row.vatMinor === 0 &&
+      payment.priceMinor === row.totalMinor;
+
 const exportedAmountsHold = (order: ExportedOrder): boolean => {
   const consistent =
     order.totalNetMinor === order.totalMinor - order.totalVatMinor &&
@@ -1733,11 +1760,20 @@ const exportedAmountsHold = (order: ExportedOrder): boolean => {
     return consistent && order.vatSummary === undefined;
   }
   const amounts = orderAmountsOf(order);
+  const rows = orderRowsOf(order);
+  // The rows an integrator sums (lines, the shipping row, the fee) are the order's total, not 0,01 above it.
+  const rowsMinor =
+    order.lines.reduce((total, line) => total + line.totalMinor, 0) +
+    (order.shipping === undefined ? 0 : order.shipping.netMinor + (order.shipping.vatMinor ?? Number.NaN)) +
+    (order.payment?.priceMinor ?? 0);
   return (
+    rowsMinor === order.totalMinor &&
     order.totalMinor === amounts.totalMinor &&
     order.totalVatMinor === amounts.vatMinor &&
     isDeepStrictEqual(order.vatSummary, amounts.vatSummary) &&
-    order.lines.every((line) => line.totalNetMinor === orderLineNetMinor(line))
+    order.lines.every((line, index) => exportedLineRowHolds(line, rows.lines[index])) &&
+    exportedShippingRowHolds(order.shipping, rows.shipping) &&
+    exportedPaymentRowHolds(order.payment, rows.payment)
   );
 };
 /** Pure check of persisted monetary snapshots; PII fields are deliberately not part of this decoder. */

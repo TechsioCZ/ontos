@@ -125,6 +125,27 @@ describe('Symmy products batch public mapping', () => {
     }),
   );
 
+  it.effect('carries each quantity tier of a variant with its minimum quantity and leaves the base price unnamed', () =>
+    Effect.gen(function* tiers() {
+      const [row] = yield* map([
+        product({}, [
+          {
+            prices: [
+              { amount: '3.90', currencyCode: 'CZK' },
+              { amount: '3.60', currencyCode: 'CZK', minimumQuantity: '100' },
+              { amount: '3.46', currencyCode: 'CZK', minimumQuantity: '1000' },
+            ],
+          },
+        ]),
+      ]);
+      expect(row?.variants[0]?.prices).toStrictEqual([
+        { amount: '3.90', currencyCode: 'CZK' },
+        { amount: '3.60', currencyCode: 'CZK', minimumQuantity: '100' },
+        { amount: '3.46', currencyCode: 'CZK', minimumQuantity: '1000' },
+      ]);
+    }),
+  );
+
   it.effect('reports every supplied field no intent writes, by group, and nothing else', () =>
     Effect.gen(function* unsupportedFields() {
       const cases: readonly (readonly [string, Fields, readonly string[]])[] = [
@@ -296,6 +317,31 @@ describe('Symmy products batch public mapping', () => {
     }
     expect(Result.isFailure(decode(packagedBody({ orderMultiple: '10', unknown: 1 })))).toBe(true);
   });
+
+  it.effect('carries the ERP unit code of each variant to the admission, and no sales term for it', () =>
+    Effect.gen(function* unitCodes() {
+      const rows = yield* map([product({}, [{ unitCode: 'St.' }, { packaging: { orderMultiple: '2.5' } }, {}])]);
+      const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
+        idempotencyKey: 'unit-code',
+        priceGroupFacts: [],
+        products: rows,
+        routeKey: 'productsBatch',
+      });
+      const roundtrip = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
+        yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
+      );
+      expect(roundtrip.products?.[0]?.variants.map((variant) => variant.unitCode)).toEqual([
+        'St.',
+        undefined,
+        undefined,
+      ]);
+      expect(roundtrip.products?.[0]?.variants.map((variant) => variant.salesTerms)).toEqual([
+        undefined,
+        { orderMultiple: '2.5' },
+        undefined,
+      ]);
+    }),
+  );
 
   it.effect('never carries a price list ref, a contract version or a reason', () =>
     Effect.gen(function* noOwnerFacts() {

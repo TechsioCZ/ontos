@@ -170,6 +170,7 @@ const sourceSchema = Schema.Struct({
   priceMinor: Schema.optionalKey(parsedNumber),
   priceTiers: Schema.optionalKey(Schema.Unknown),
   products: Schema.optionalKey(Schema.Unknown),
+  productsNextOffset: Schema.optionalKey(parsedNumber),
   published: Schema.optionalKey(Schema.Unknown),
   relatedProductIds: Schema.optionalKey(Schema.Unknown),
   revision: Schema.optionalKey(parsedNumber),
@@ -609,6 +610,8 @@ export interface ProductPage {
   homepageFeaturedProductIds: string[];
   /** merchandise `storefrontCatalog.market` (absent only for reads without a market). */
   market?: CatalogMarket;
+  /** A `full` read by variant budget: the `offset` of the next page, when products remain after this one. */
+  nextOffset?: number;
   page: number;
   pageSize: number;
   products: CatalogProduct[];
@@ -1001,6 +1004,9 @@ export const projectProducts = (input: CatalogInput, locale?: string): ProductPa
     revision: body.revision ?? 0,
     total: body.total ?? products.length,
   };
+  if (body.productsNextOffset !== undefined) {
+    page.nextOffset = body.productsNextOffset;
+  }
   if (market !== undefined) {
     page.market = market;
   }

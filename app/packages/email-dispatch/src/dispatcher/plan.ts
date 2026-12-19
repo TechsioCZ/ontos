@@ -16,11 +16,14 @@ import type { OrderEmailLanguage } from './order-email-copy.ts';
 import type { AkrosOrderEmailEvent } from './templates.ts';
 import {
   agendaNotificationEmail,
+  akrosOrderDocumentEmail,
   akrosOrderEmail,
   escapeHtml,
+  orderDocumentUrl,
   orderEventLabel,
   rentReminderEmail,
 } from './templates.ts';
+import { orderEmailCopy } from './order-email-copy.ts';
 
 const epochMillis = (iso: string): number => DateTime.toEpochMillis(DateTime.makeUnsafe(iso));
 
@@ -79,18 +82,64 @@ export const orderEmailEvents = (order: AkrosOrderInput): readonly OrderEmailEve
   return kept.toSorted((a, b) => epochMillis(a.at) - epochMillis(b.at));
 };
 
-export const planAkrosOrderEmails = (
+/** How one storefront company's order e-mails are planned. */
+interface OrderPlanOptions {
+  readonly enabledSince: string;
+  /** The order's Market language (`orderEmailLanguage`): every e-mail of the order is written in it. */
+  readonly language: OrderEmailLanguage;
+  readonly legalEntityId: string;
+  readonly storefrontName: 'AKROS' | 'ŠroubShop';
+  readonly storefrontUrl: string;
+  readonly tenantId: string;
+}
+
+/**
+ * One e-mail per ERP document of the order whose PDF arrived, once each (`akros-order:<id>:ERP_DOCUMENT:<kind>:<number>`),
+ * with a download link proven by the order's secret submission id; an order without one gets no document e-mail. A
+ * document stands at its issue date, or at the ERP report that brought it.
+ */
+const planOrderDocumentEmails = (
   order: AkrosOrderInput,
-  options: {
-    readonly enabledSince: string;
-    /** The order's Market language (`orderEmailLanguage`): every e-mail of the order is written in it. */
-    readonly language: OrderEmailLanguage;
-    readonly legalEntityId: string;
-    readonly storefrontName: 'AKROS' | 'ŠroubShop';
-    readonly storefrontUrl: string;
-    readonly tenantId: string;
-  },
+  recipient: string,
+  options: OrderPlanOptions,
 ): readonly PlannedEmail[] => {
+  const { clientRequestId: proof, erpState } = order;
+  if (proof === undefined || proof === '' || erpState === undefined) {
+    return [];
+  }
+  const cutoff = order.demoCleanup === undefined ? null : epochMillis(order.demoCleanup.at);
+  return (erpState.documents ?? []).flatMap((document): PlannedEmail[] => {
+    const eventAt = document.issuedAt ?? erpState.observedAt;
+    if (document.file === undefined || (cutoff !== null && epochMillis(eventAt) >= cutoff)) {
+      return [];
+    }
+    const rendered = akrosOrderDocumentEmail(order, document, {
+      downloadUrl: orderDocumentUrl(options.storefrontUrl, order, document, proof),
+      language: options.language,
+      storefrontName: options.storefrontName,
+      storefrontUrl: options.storefrontUrl,
+    });
+    return [
+      {
+        dedupeKey: `akros-order:${order.id}:ERP_DOCUMENT:${document.kind}:${document.number}`,
+        event: 'ERP_DOCUMENT',
+        eventAt,
+        eventLabel: `${orderEmailCopy.cs.document.kinds[document.kind]} ${document.number}`,
+        html: rendered.html,
+        legalEntityId: options.legalEntityId,
+        recipient,
+        source: 'akros-order',
+        subject: rendered.subject,
+        subjectId: order.id,
+        subjectNumber: order.number,
+        tenantId: options.tenantId,
+        text: rendered.text,
+      },
+    ];
+  });
+};
+
+export const planAkrosOrderEmails = (order: AkrosOrderInput, options: OrderPlanOptions): readonly PlannedEmail[] => {
   const recipient = order.contact?.email?.trim() ?? '';
   if (
     order.channel !== 'STOREFRONT' ||
@@ -99,7 +148,7 @@ export const planAkrosOrderEmails = (
   ) {
     return [];
   }
-  return orderEmailEvents(order).map((e) => {
+  const statusEmails = orderEmailEvents(order).map((e) => {
     const rendered = akrosOrderEmail(order, e.event, {
       language: options.language,
       reason: e.reason,
@@ -122,6 +171,7 @@ export const planAkrosOrderEmails = (
       text: rendered.text,
     };
   });
+  return [...statusEmails, ...planOrderDocumentEmails(order, recipient, options)];
 };
 
 export const planRentReminderEmail = (input: RentReminderInput, enabledSince: string): PlannedEmail | null => {

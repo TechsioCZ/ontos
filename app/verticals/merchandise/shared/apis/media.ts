@@ -5,19 +5,36 @@ import { MediaRenditionSchema } from '@app/core-runtime/media/image-contract';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { Schema } from 'effect';
 import { ImageRefSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { StorefrontOrderDocumentRequestSchema } from '@app/merchandise-storefront-contracts/storefront-media';
 
-export const MediaRequestSchema = Schema.Struct({
+export const ProductImageMediaRequestSchema = Schema.Struct({
   /** The gallery reference of the image, exactly as the product lists it. */
   image: ImageRefSchema,
   productId: ProductIdSchema,
   rendition: MediaRenditionSchema,
 });
+
+/**
+ * The PDF of one ERP document of an order. A storefront read names the order's secret submission id
+ * (`clientRequestId`) and finds only that shopper's order; staff read any order of the company.
+ */
+export const OrderDocumentMediaRequestSchema = Schema.Struct({
+  orderDocument: StorefrontOrderDocumentRequestSchema.mapFields((fields) => ({
+    ...fields,
+    clientRequestId: Schema.optionalKey(fields.clientRequestId),
+  })),
+});
+export type OrderDocumentMediaRequest = typeof OrderDocumentMediaRequestSchema.Type;
+
+export const MediaRequestSchema = Schema.Union([ProductImageMediaRequestSchema, OrderDocumentMediaRequestSchema]);
 export type MediaRequest = typeof MediaRequestSchema.Type;
 
 export const MediaResponseSchema = Schema.Struct({
   contentBase64: Schema.String,
   contentSha256: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
-  mimeType: Schema.Literals(['image/jpeg', 'image/png', 'image/webp']),
+  /** Order documents only: the file name the integrator delivered. */
+  filename: Schema.optionalKey(Schema.String),
+  mimeType: Schema.Literals(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
 });
 export type MediaResponse = typeof MediaResponseSchema.Type;
 

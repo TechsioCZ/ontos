@@ -51,7 +51,21 @@ export const CustomerAccountIdSchema = Schema.String.check(Schema.isMinLength(1)
   Schema.brand('MerchandiseCustomerAccountId'),
 );
 
-export const ProductUnitSchema = Schema.Literals(['ks', 'bal', 'hod', 'lic', 'm', 'tab', 'set', '0', '1']);
+export const ProductUnitSchema = Schema.Literals([
+  'ks',
+  'bal',
+  'hod',
+  'lic',
+  'm',
+  'tab',
+  'set',
+  'kg',
+  'l',
+  'pár',
+  'sada',
+  '0',
+  '1',
+]);
 export type ProductUnit = typeof ProductUnitSchema.Type;
 /**
  * A VAT percentage as an order snapshots it. Rates themselves come only from Tax (`commerce.tax`): a product names
@@ -183,6 +197,8 @@ export const ProductVariantSchema = Schema.Struct({
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** Server-owned: `packageQuantity` is the ERP's pack; a staff edit keeps it. A client value is ignored. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
+  /** Server-owned: the ERP owns `unit` (and the storefront unit is cleared); a staff edit keeps both. A client value is ignored. */
+  sourceUnitOwned: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ProductVariant = typeof ProductVariantSchema.Type;
 
@@ -379,6 +395,8 @@ export const ProductSchema = Schema.Struct({
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** Server-owned: `packageQuantity` of a product sold without variants is the ERP's pack; a staff edit keeps it. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
+  /** Server-owned: the ERP owns the unit of a product sold without variants (`unit`); a staff edit keeps it. */
+  sourceUnitOwned: Schema.optionalKey(Schema.Literal(true)),
   /**
    * Server-owned: when staff unlinked this shop product from Symmy ("Odpojit od Symmy"). The Symmy copy does not link
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.
@@ -629,29 +647,65 @@ export const OrderLineSchema = Schema.Struct({
 });
 export type OrderLine = typeof OrderLineSchema.Type;
 
-export const ShippingMethodSchema = Schema.Literals(['ZASILKOVNA', 'PPL', 'CESKA_POSTA', 'OSOBNI_ODBER']);
+export const ShippingMethodSchema = Schema.Literals([
+  'ZASILKOVNA',
+  'PPL',
+  'DPD',
+  'TOPTRANS',
+  'CESKA_POSTA',
+  'OSOBNI_ODBER',
+]);
 export type ShippingMethod = typeof ShippingMethodSchema.Type;
 
-/** Owner shipping tariffs, gross (VAT at the standard rate included). Carrier booking is not implemented. */
+/**
+ * Owner shipping tariffs, gross (VAT at the standard rate included). OntOS books no carrier: the order carries the
+ * method code and its Czech name to the ERP, which orders the pickup. DPD and Toptrans (pallet and bulky freight) are
+ * flat demo tariffs until the shop owner's price list replaces them.
+ */
 export const shippingMethods = {
   CESKA_POSTA: { grossPriceMinor: 11_900, label: 'Česká pošta – doručení na adresu' },
+  DPD: { grossPriceMinor: 13_900, label: 'DPD – doručení na adresu' },
   OSOBNI_ODBER: { grossPriceMinor: 0, label: 'Osobní odběr' },
   PPL: { grossPriceMinor: 12_900, label: 'PPL – doručení na adresu' },
+  TOPTRANS: { grossPriceMinor: 59_000, label: 'Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)' },
   ZASILKOVNA: { grossPriceMinor: 7900, label: 'Zásilkovna – výdejní místo' },
 } satisfies Readonly<Record<ShippingMethod, { readonly grossPriceMinor: number; readonly label: string }>>;
 
-/** Payment methods offered by the storefront. Online gateway is a hosted mock provider in the demo. */
+/**
+ * Payment methods offered by the storefront. Online gateway is a hosted mock provider in the demo. Cash on delivery is
+ * collected by the carrier; cash at the store is paid at the e-shop's own store when the shopper picks the order up.
+ */
 export const StorefrontPaymentMethodSchema = Schema.Literals([
   'BANK_TRANSFER_ADVANCE',
   'CASH_ON_DELIVERY',
+  'CASH_AT_STORE',
   'ONLINE_GATEWAY',
 ]);
 export type StorefrontPaymentMethod = typeof StorefrontPaymentMethodSchema.Type;
 export const storefrontPaymentMethods = {
   BANK_TRANSFER_ADVANCE: { label: 'Bankovní převod', priceMinor: 0 },
+  CASH_AT_STORE: { label: 'Platba v prodejně při převzetí', priceMinor: 0 },
   CASH_ON_DELIVERY: { label: 'Dobírka (platba při převzetí)', priceMinor: 0 },
   ONLINE_GATEWAY: { label: 'Platba kartou (demo)', priceMinor: 0 },
 } satisfies Readonly<Record<StorefrontPaymentMethod, { readonly label: string; readonly priceMinor: number }>>;
+
+/**
+ * Which shipping a payment goes with: cash at the store only with personal pickup, cash on delivery only with a
+ * carrier (the carrier collects it), and online card payment never with Toptrans (AKROS restricts that pairing);
+ * online payment otherwise goes with every shipping, as does a bank-transfer invoice.
+ */
+export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: ShippingMethod): boolean => {
+  if (payment === 'CASH_AT_STORE') {
+    return shipping === 'OSOBNI_ODBER';
+  }
+  if (payment === 'CASH_ON_DELIVERY') {
+    return shipping !== 'OSOBNI_ODBER';
+  }
+  if (payment === 'ONLINE_GATEWAY') {
+    return shipping !== 'TOPTRANS';
+  }
+  return true;
+};
 
 export const OrderPaymentStatusSchema = Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED']);
 export type OrderPaymentStatus = typeof OrderPaymentStatusSchema.Type;
@@ -660,7 +714,7 @@ export type OrderPaymentStatus = typeof OrderPaymentStatusSchema.Type;
 export const ErpDocumentNumberSchema = TextSchema(80);
 
 /**
- * The money the ERP holds for a bank-transfer or cash-on-delivery order, as the integrator last reported it from the
+ * The money the ERP holds for a bank-transfer, cash-on-delivery or cash-at-the-store order, as the integrator last reported it from the
  * ERP's paid amount. It is the only writer of PAID for those methods; the card gateway owns card payments.
  */
 export const OrderPaymentErpSchema = Schema.Struct({
@@ -674,7 +728,7 @@ export const OrderPaymentErpSchema = Schema.Struct({
 export type OrderPaymentErp = typeof OrderPaymentErpSchema.Type;
 
 export const OrderPaymentSchema = Schema.Struct({
-  /** Bank transfer and cash on delivery: what the ERP reported as paid. Absent until it reports a payment. */
+  /** Bank transfer, cash on delivery and cash at the store: what the ERP reported as paid. Absent until it reports a payment. */
   erp: Schema.optionalKey(OrderPaymentErpSchema),
   label: Schema.String,
   method: StorefrontPaymentMethodSchema,
@@ -815,8 +869,8 @@ export const OrderErpDocumentKindSchema = Schema.Literals([
 ]);
 export type OrderErpDocumentKind = typeof OrderErpDocumentKindSchema.Type;
 
-/** A follow-up ERP document of the order (invoice, advance invoice, credit note, delivery note). */
-export const OrderErpDocumentSchema = Schema.Struct({
+/** A follow-up ERP document of the order as the integrator reports it (invoice, advance invoice, credit note, delivery note). */
+export const OrderErpDocumentReportSchema = Schema.Struct({
   dueAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   issuedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   kind: OrderErpDocumentKindSchema,
@@ -826,10 +880,43 @@ export const OrderErpDocumentSchema = Schema.Struct({
   totalMinor: Schema.optionalKey(MinorAmountSchema),
   variableSymbol: Schema.optionalKey(TextSchema(20)),
 });
+export type OrderErpDocumentReport = typeof OrderErpDocumentReportSchema.Type;
+
+/** A Core Media Asset of the company: the identity Core stored a file under. */
+export const MediaAssetIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('MediaAssetId'));
+
+/** The ERP's PDF of a document, stored in Core Media and linked to the order (`POST …/orders/{id}/erp-documents`). */
+export const OrderErpDocumentFileSchema = Schema.Struct({
+  byteSize: Schema.Int.check(Schema.isGreaterThan(0)),
+  contentSha256: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+  filename: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  mediaAssetId: MediaAssetIdSchema,
+});
+export type OrderErpDocumentFile = typeof OrderErpDocumentFileSchema.Type;
+
+/**
+ * A follow-up ERP document of the order: what the integrator reported, and its PDF once the integrator delivered it.
+ * A document is identified by its kind and number.
+ */
+export const OrderErpDocumentSchema = Schema.Struct({
+  ...OrderErpDocumentReportSchema.fields,
+  file: Schema.optionalKey(OrderErpDocumentFileSchema),
+});
 export type OrderErpDocument = typeof OrderErpDocumentSchema.Type;
 
+/** Most documents one order keeps. */
+export const ORDER_ERP_DOCUMENTS_MAX = 50;
 export const OrderErpShipmentsSchema = Schema.Array(OrderErpShipmentSchema).check(Schema.isMaxLength(20));
-export const OrderErpDocumentsSchema = Schema.Array(OrderErpDocumentSchema).check(Schema.isMaxLength(50));
+export const OrderErpDocumentReportsSchema = Schema.Array(OrderErpDocumentReportSchema).check(
+  Schema.isMaxLength(ORDER_ERP_DOCUMENTS_MAX),
+);
+export const OrderErpDocumentsSchema = Schema.Array(OrderErpDocumentSchema).check(
+  Schema.isMaxLength(ORDER_ERP_DOCUMENTS_MAX),
+);
+
+/** The key a document is downloaded by: `<kind>~<number>`, URL-safe once encoded. */
+export const orderErpDocumentKey = (document: { readonly kind: OrderErpDocumentKind; readonly number: string }) =>
+  `${document.kind}~${document.number}`;
 /** The ERP's own state text (ABRA header `X_Status`), kept as reported; nothing is derived from it. */
 export const ErpAbraStatusSchema = TextSchema(80);
 

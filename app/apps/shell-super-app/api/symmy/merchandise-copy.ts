@@ -93,6 +93,8 @@ export interface SymmyVariantFigures {
   readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
   readonly stockOnHand?: string;
+  /** The shop unit the ERP's unit code maps to; absent when the ERP states no mapped unit (the shop keeps its own). */
+  readonly unit?: string;
 }
 
 /**
@@ -232,17 +234,20 @@ const termNumber = (text: string | null) => (text === null ? null : Number(text)
 
 /** The sales terms an UpsertSourceProduct Variant carries. */
 type SalesTermsFields = {
-  -readonly [Term in 'orderMultiple' | 'packageQuantity']?: UpsertCommand['variants'][number][Term];
+  -readonly [Term in 'orderMultiple' | 'packageQuantity' | 'unit']?: UpsertCommand['variants'][number][Term];
 };
 
 /** The ERP's sales terms of one Variant as the command carries them; a term never stated is left out (kept). */
-const salesTermsFieldsOf = ({ orderMultiple, packageQuantity }: SymmyVariantFigures) => {
+const salesTermsFieldsOf = ({ orderMultiple, packageQuantity, unit }: SymmyVariantFigures) => {
   const fields: SalesTermsFields = {};
   if (orderMultiple !== undefined) {
     fields.orderMultiple = termNumber(orderMultiple);
   }
   if (packageQuantity !== undefined) {
     fields.packageQuantity = termNumber(packageQuantity);
+  }
+  if (unit !== undefined) {
+    fields.unit = unit;
   }
   return fields;
 };

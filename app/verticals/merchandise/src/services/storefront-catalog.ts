@@ -75,13 +75,17 @@ export const toStorefrontProduct = (record: ProductRecord, fields: 'card' | 'ful
 
 /** Customer-safe status of one storefront order (no contact, address, lines or totals). */
 export const storefrontStatusOf = (order: Order): StorefrontOrderStatus => {
-  const status = {
+  const documents = (order.erpState?.documents ?? []).flatMap(({ file, kind, number }) =>
+    file === undefined ? [] : [{ file: { byteSize: file.byteSize, filename: file.filename }, kind, number }],
+  );
+  const base = {
     id: order.id,
     number: order.number,
     status: order.status,
     statusLabel: customerStatusLabels[order.status],
     updatedAt: order.updatedAt,
-  } satisfies Omit<StorefrontOrderStatus, 'payment'>;
+  } satisfies Omit<StorefrontOrderStatus, 'documents' | 'payment'>;
+  const status = documents.length === 0 ? base : { ...base, documents };
   return order.payment === undefined
     ? status
     : {

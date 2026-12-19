@@ -74,6 +74,8 @@ export interface VariantDetailDraft {
   /** The minimum `tiers` were written for: the rows follow a minimum changed since (`variantTiersShown`). */
   readonly tiersMinimumText: string;
   readonly unit: string;
+  /** The ERP owns the unit (`sourceUnitOwned`): the unit and the storefront unit are shown, never edited. */
+  readonly unitFromErp?: boolean;
   readonly weightGramsText: string;
 }
 
@@ -126,6 +128,7 @@ const VariantRowSchema = Schema.Struct({
   sourceUnit: Schema.String,
   tiers: VariantTiersSchema,
   unit: Schema.String,
+  unitFromErp: Schema.Boolean,
   weightGramsText: Schema.String,
 });
 export type VariantRow = typeof VariantRowSchema.Encoded;
@@ -160,6 +163,7 @@ const variantsForm = FormReact.make(
         sourceUnit: TextField,
         tiers: TextLensField<VariantTiers>,
         unit: TextField,
+        unitFromErp: unrenderedField<boolean>(),
         weightGramsText: TextField,
       },
       search: TextField,
@@ -194,6 +198,7 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   sourceUnit: draft.sourceUnit,
   tiers: { edited: draft.tiersEdited, minimumText: draft.tiersMinimumText, rows: draft.tiers },
   unit: draft.unit,
+  unitFromErp: draft.unitFromErp === true,
   weightGramsText: draft.weightGramsText,
 });
 
@@ -221,6 +226,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     tiersEdited: row.tiers.edited,
     tiersMinimumText: row.tiers.minimumText,
     unit: row.unit,
+    unitFromErp: row.unitFromErp,
     weightGramsText: row.weightGramsText,
   };
   // A new variant has no id; the draft then has no `id` key at all, as the server's drafts of new rows.

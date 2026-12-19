@@ -1,4 +1,4 @@
-import type { BlogArticle, PerLocale } from "@/brand/types";
+import type { PerLocale } from "@/brand/types";
 
 interface FaqItem {
   answer: string;
@@ -101,7 +101,7 @@ const faqCs = (inquiryEmail: string): FaqCopy => ({
       items: [
         {
           answer:
-            "Objednávku doručíme prostřednictvím PPL, DPD nebo Zásilkovny. K dispozici je také osobní odběr.",
+            "Objednávku doručíme prostřednictvím PPL, DPD nebo Toptrans. K dispozici je také osobní odběr v prodejně.",
           details: [
             "Konkrétní nabídka dopravců se řídí rozměry, hmotností a cílovou adresou zásilky. U nadrozměrného hutního materiálu se může zobrazit pouze paletová přeprava nebo individuální nacenění.",
             "Všechny dostupné možnosti, cenu a orientační termín doručení uvidíte v pokladně ještě před odesláním objednávky. Osobní odběr je možný po potvrzení připravenosti zboží.",
@@ -235,7 +235,7 @@ const faqSk = (inquiryEmail: string): FaqCopy => ({
       items: [
         {
           answer:
-            "Objednávku doručíme prostredníctvom PPL, DPD alebo Zásielkovne. K dispozícii je aj osobný odber.",
+            "Objednávku doručíme prostredníctvom PPL, DPD alebo Toptrans. K dispozícii je aj osobný odber v predajni.",
           details: [
             "Konkrétna ponuka dopravcov sa riadi rozmermi, hmotnosťou a cieľovou adresou zásielky. Pri nadrozmernom hutníckom materiáli sa môže zobraziť iba paletová preprava alebo individuálne ocenenie.",
             "Všetky dostupné možnosti, cenu a orientačný termín doručenia uvidíte v pokladni ešte pred odoslaním objednávky. Osobný odber je možný po potvrdení pripravenosti tovaru.",
@@ -368,7 +368,8 @@ const faqEn = (inquiryEmail: string): FaqCopy => ({
       id: "doprava",
       items: [
         {
-          answer: "We deliver with PPL, DPD or Zásilkovna. Collection in person is also available.",
+          answer:
+            "We deliver with PPL, DPD or Toptrans. Collection in person at the store is also available.",
           details: [
             "The carrier options depend on the size, weight and destination of the parcel. For oversized steel products, only pallet freight or an individual quote may be shown.",
             "You will see all available options, the price and an estimated delivery date at checkout before you place your order. Collection in person is possible once the goods are confirmed as ready.",
@@ -442,117 +443,3 @@ export const faqCopy: PerLocale<(inquiryEmail: string) => FaqCopy> = {
   en: faqEn,
   sk: faqSk,
 };
-
-/** Blog articles per language, illustrated with the brand's four images (in article order). */
-const blogArticlesCs = (images: readonly string[]): readonly BlogArticle[] => [
-  {
-    category: "Projekty",
-    date: "5. února 2026",
-    excerpt:
-      "Venkovní konstrukce vyžadují materiály, které odolají dešti i mrazu. Připravili jsme přehled norem pro spojovací materiál.",
-    imageSrc: images[0] ?? "",
-    title: "Jak vybrat správný šroub pro venkovní použití",
-  },
-  {
-    category: "Technická podpora",
-    date: "28. ledna 2026",
-    excerpt:
-      "Přetažení šroubu z nerezové oceli může způsobit jeho zadření. Naučte se správné utahovací momenty pro závity M4 až M20.",
-    imageSrc: images[1] ?? "",
-    title: "Správné utahovací momenty pro nerezové spoje",
-  },
-  {
-    category: "Novinky",
-    date: "15. ledna 2026",
-    excerpt:
-      "Rozšiřujeme skladové zásoby spojovacího materiálu o další tisíce kusů certifikovaných norem DIN a ISO.",
-    imageSrc: images[2] ?? "",
-    title: "Novinky v sortimentu pro rok 2026",
-  },
-  {
-    category: "Fotovoltaika",
-    date: "3. ledna 2026",
-    excerpt:
-      "Instalace solárních panelů na střechu vyžaduje robustní a korozi odolné nerezové profily i spojovací materiál.",
-    imageSrc: images[3] ?? "",
-    title: "Fotovoltaické konstrukce: na co nezapomenout",
-  },
-];
-
-const blogArticlesSk = (images: readonly string[]): readonly BlogArticle[] => [
-  {
-    category: "Projekty",
-    date: "5. februára 2026",
-    excerpt:
-      "Vonkajšie konštrukcie vyžadujú materiály, ktoré odolajú dažďu aj mrazu. Pripravili sme prehľad noriem pre spojovací materiál.",
-    imageSrc: images[0] ?? "",
-    title: "Ako vybrať správnu skrutku na vonkajšie použitie",
-  },
-  {
-    category: "Technická podpora",
-    date: "28. januára 2026",
-    excerpt:
-      "Prílišné utiahnutie nerezovej skrutky môže spôsobiť jej zadretie. Naučte sa správne uťahovacie momenty pre závity M4 až M20.",
-    imageSrc: images[1] ?? "",
-    title: "Správne uťahovacie momenty pre nerezové spoje",
-  },
-  {
-    category: "Novinky",
-    date: "15. januára 2026",
-    excerpt:
-      "Rozširujeme skladové zásoby spojovacieho materiálu o ďalšie tisíce kusov výrobkov certifikovaných podľa noriem DIN a ISO.",
-    imageSrc: images[2] ?? "",
-    title: "Novinky v sortimente pre rok 2026",
-  },
-  {
-    category: "Fotovoltika",
-    date: "3. januára 2026",
-    excerpt:
-      "Montáž solárnych panelov na strechu vyžaduje robustné a voči korózii odolné nerezové profily aj spojovací materiál.",
-    imageSrc: images[3] ?? "",
-    title: "Fotovoltické konštrukcie: na čo nezabudnúť",
-  },
-];
-
-const blogArticlesEn = (images: readonly string[]): readonly BlogArticle[] => [
-  {
-    category: "Projects",
-    date: "5 February 2026",
-    excerpt:
-      "Outdoor structures need materials that withstand rain and frost. We have put together an overview of standards for fasteners.",
-    imageSrc: images[0] ?? "",
-    title: "How to choose the right screw for outdoor use",
-  },
-  {
-    category: "Technical support",
-    date: "28 January 2026",
-    excerpt:
-      "Overtightening a stainless steel screw can make it seize. Learn the correct tightening torques for M4 to M20 threads.",
-    imageSrc: images[1] ?? "",
-    title: "Correct tightening torques for stainless joints",
-  },
-  {
-    category: "News",
-    date: "15 January 2026",
-    excerpt: "We are adding thousands more pieces of certified DIN and ISO fasteners to our stock.",
-    imageSrc: images[2] ?? "",
-    title: "New range additions for 2026",
-  },
-  {
-    category: "Solar",
-    date: "3 January 2026",
-    excerpt:
-      "Mounting solar panels on a roof needs sturdy, corrosion-resistant stainless profiles and fasteners.",
-    imageSrc: images[3] ?? "",
-    title: "Solar mounting structures: what not to forget",
-  },
-];
-
-/** The brand's blog articles in every brand language, with the brand's four images in article order. */
-export const blogArticles = (
-  images: readonly [string, string, string, string],
-): PerLocale<readonly BlogArticle[]> => ({
-  cs: blogArticlesCs(images),
-  en: blogArticlesEn(images),
-  sk: blogArticlesSk(images),
-});

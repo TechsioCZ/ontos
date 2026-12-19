@@ -1,8 +1,14 @@
 import type { StorefrontCustomerOrdersQuery } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import { StorefrontProductMediaSchema } from '@app/merchandise-storefront-contracts/storefront-media';
-import type { StorefrontProductMediaRequest } from '@app/merchandise-storefront-contracts/storefront-media';
+import {
+  StorefrontOrderDocumentSchema,
+  StorefrontProductMediaSchema,
+} from '@app/merchandise-storefront-contracts/storefront-media';
+import type {
+  StorefrontOrderDocumentRequest,
+  StorefrontProductMediaRequest,
+} from '@app/merchandise-storefront-contracts/storefront-media';
 import {
   StorefrontCustomerOrdersLookupSchema,
   StorefrontRecordsAnswerSchema,
@@ -77,6 +83,23 @@ const media = (
     readCause({ code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' }),
   );
 
+/** One ERP document's PDF of an order, which Merchandise answers only for the order's own secret submission id. */
+const orderDocument = (
+  { payload }: { readonly payload: StorefrontOrderDocumentRequest },
+  channel: StorefrontChannelRequestContext,
+) =>
+  callStorefrontOwner(
+    channel,
+    ownerJson(channel, {
+      answer: StorefrontOrderDocumentSchema,
+      body: { orderDocument: payload },
+      method: 'POST',
+      owner: MERCHANDISE,
+      path: '/reads/media',
+    }),
+    readCause({ code: 'CONTENT_NOT_FOUND' }),
+  );
+
 /** The signed-in shopper's own orders: the account is the one the portal realm proves, never one the storefront names. */
 const customerOrders = Effect.fn('StorefrontMerchandiseIngress.customerOrders')(function* customerOrders(
   {
@@ -104,6 +127,10 @@ export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
     handlers
       .handle('records', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.records' }, records))
       .handle('media', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.media' }, media))
+      .handle(
+        'order-document',
+        publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.order-document' }, orderDocument),
+      )
       .handle(
         'customer-orders',
         publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-orders' }, customerOrders),

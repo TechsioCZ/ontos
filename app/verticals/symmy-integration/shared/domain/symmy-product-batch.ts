@@ -4,10 +4,13 @@ import { SetVariantLocalizedFactsPayloadSchema } from '@app/catalog/api/set-vari
 import { ProductDescriptionSchema, ProductNameSchema } from '@app/catalog/domain/product';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
+import { PricePositiveDecimalSchema } from '@app/pricing-contracts/domain/price-definition';
+import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/quantity-tier';
 import { Schema } from 'effect';
 
 import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
 import { SymmyGtinCandidateJsonSchema } from './symmy-gtin-candidate.ts';
+import { SymmyShopUnitSchema } from './symmy-variant-unit.ts';
 
 const price = DefinePricePayloadSchema.fields;
 const identity = price.identityKey.fields;
@@ -28,8 +31,9 @@ export class SymmyProductPlanLimitError extends Schema.TaggedError<SymmyProductP
 export const SYMMY_PRODUCT_REASON = 'Symmy product import';
 
 /**
- * The public product fields no Symmy intent can write. Each one is reported as an unsupported branch of the
- * product item instead of being dropped; one kind stands for every field of its group.
+ * The public product fields no Symmy intent can write, and a variant unit code the shop has no unit for. Each one is
+ * reported as an unsupported branch of the product item instead of being dropped; one kind stands for every field
+ * of its group.
  */
 export const SymmyProductHintKindSchema = Schema.Literals([
   'AttributeHint',
@@ -37,6 +41,7 @@ export const SymmyProductHintKindSchema = Schema.Literals([
   'VariantUpdateHint',
   'DescriptiveHint',
   'ClassificationHint',
+  'VariantUnitHint',
 ]);
 export type SymmyProductHintKind = typeof SymmyProductHintKindSchema.Type;
 
@@ -65,9 +70,15 @@ const SymmyProductPriceSchema = Schema.Struct({
   ),
   currencyCode: price.monetaryAmount.fields.currencyCode,
   effectiveFrom: Schema.optionalKey(price.effectiveFrom),
+  /** The quantity from which the price applies; left out or `1` it is the base price, other values are quantity tiers. */
+  minimumQuantity: Schema.optionalKey(PricePositiveDecimalSchema),
   priceGroupCode: Schema.optionalKey(identifierValue),
   unitBasis: Schema.optionalKey(identity.unitBasis),
 });
+
+/** Whether a price entry is the base price: it names no minimum quantity, or the minimum quantity `1`. */
+export const isSymmyBasePrice = (entry: { readonly minimumQuantity?: string | undefined }): boolean =>
+  entry.minimumQuantity === undefined || compareQuantityTierDecimalValues(entry.minimumQuantity, '1') === 0;
 
 /** Two rows with one identifier would be one source record, so rows naming an identifier twice are refused. */
 const distinctIdentifiers = (
@@ -101,6 +112,16 @@ export const SymmyVariantSalesTermsSchema = Schema.Struct({
 });
 export type SymmyVariantSalesTerms = typeof SymmyVariantSalesTermsSchema.Type;
 
+/**
+ * What the shop keeps per Variant from the ERP: the packaging terms and the shop unit the card's unit code maps to.
+ * The unit is never a public field: the route maps `unitCode` and only the mapped unit is kept.
+ */
+export const SymmyKeptVariantSalesTermsSchema = Schema.Struct({
+  ...SymmyVariantSalesTermsSchema.fields,
+  unit: Schema.optionalKey(SymmyShopUnitSchema),
+});
+export type SymmyKeptVariantSalesTerms = typeof SymmyKeptVariantSalesTermsSchema.Type;
+
 const SymmyProductVariantSchema = Schema.Struct({
   gtin: Schema.optionalKey(
     Schema.Struct({
@@ -116,6 +137,8 @@ const SymmyProductVariantSchema = Schema.Struct({
   salesTerms: Schema.optionalKey(SymmyVariantSalesTermsSchema),
   /** The ERP item number, assigned as the Variant's SKU in Catalog. */
   sku: Schema.optionalKey(AssignSkuPayloadSchema.fields.code),
+  /** The ERP's main unit code of the card, mapped to the shop unit by the plan; an unmapped code is unsupported. */
+  unitCode: Schema.optionalKey(identifierValue),
 });
 
 /**

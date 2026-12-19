@@ -465,9 +465,38 @@ export class Shop {
     await form.getByRole('button', 'Vytvořit účet').click();
   }
 
-  /** Submits the sign-in form and returns the answer of POST /api/ontos/account. */
-  async signIn(email: string, password: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  /**
+   * Submits the sign-in form and returns the answer of POST /api/ontos/account.
+   *
+   * `afterHeaderRead`: submit only once the header has read who is here (GET /api/ontos/account). A sign-in keeps the
+   * guest's cart only from a browser the header has recognised as a guest's, so a test of that must not click before
+   * the read answers. A build that predates the guest-cart fix (STABLE release E) never makes it; the wait then fails
+   * naming it, which is the same verdict for that build: it does not keep the guest's cart.
+   */
+  async signIn(
+    email: string,
+    password: string,
+    options: { afterHeaderRead?: boolean } = {},
+  ): Promise<{ status: number; body: Record<string, unknown> }> {
     await this.open(LABELS.login);
+    if (options.afterHeaderRead) {
+      // The page's own resource timing lists the header's read once it has answered.
+      await expect
+        .poll(
+          () =>
+            this.ctx.browser.evaluate(() =>
+              performance
+                .getEntriesByType('resource')
+                .some(
+                  (entry) =>
+                    new URL(entry.name).pathname === '/api/ontos/account' &&
+                    (entry as PerformanceResourceTiming).responseEnd > 0,
+                ),
+            ),
+          { timeout: 30_000, message: "the header's read of who is signed in (GET /api/ontos/account)" },
+        )
+        .toBe(true);
+    }
     const main = this.ctx.screen.getByRole('main');
     await main.getByLabel(/^Přihlašovací e-mail/u).fill(email);
     await main.getByLabel(/^Heslo/u).fill(password);
@@ -478,5 +507,13 @@ export class Shop {
     await main.getByRole('button', 'Přihlásit se').click();
     const answer = await response;
     return { status: answer.status, body: JSON.parse(await answer.text()) as Record<string, unknown> };
+  }
+
+  /**
+   * After an accepted sign-in: waits until the form has finished with the browser's carts (it leaves the sign-in page
+   * as its last step), so nothing below runs against a half-finished sign-in.
+   */
+  async waitForSignInDone(): Promise<void> {
+    await this.ctx.browser.waitForURL(/^(?!.*\/cs\/prihlaseni(?:[/?#]|$))/u, { timeout: 30_000 });
   }
 }

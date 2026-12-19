@@ -51,6 +51,7 @@ export const sk: Dictionary = {
       cutReorderAction: "Nastaviť rovnaký rez",
       cutReorderHint: "Cenu a dostupnosť uvidíte pred pridaním do košíka.",
       cutReorderTitle: "Narezané profily",
+      erpDocumentDownload: "Stiahnuť PDF",
       erpDocumentDue: (date: string) => `splatnosť ${date}`,
       erpDocumentIssued: (date: string) => `vystavené ${date}`,
       erpDocumentKinds: {
@@ -383,6 +384,50 @@ export const sk: Dictionary = {
     },
     demoCheckoutNotice: "Pokladňa nie je súčasťou tejto interaktívnej ukážky.",
     empty: "Košík je zatiaľ prázdny.",
+    file: {
+      added: (lines: number) => `Do košíka pridané položky: ${formatCount(lines)}.`,
+      addValid: (lines: number) => `Pridať platné riadky (${formatCount(lines)})`,
+      adjustment: {
+        minimum: (limit: string, unit: string) => `Minimálny odber je ${limit} ${unit}.`,
+        multiple: (limit: string, unit: string) => `Objednáva sa v násobkoch ${limit} ${unit}.`,
+        stock: (limit: string, unit: string) => `Skladom je najviac ${limit} ${unit}.`,
+      },
+      cancel: "Zrušiť",
+      checking: "Overujem položky…",
+      chooseFile: "Súbor CSV alebo XLSX",
+      columns: {
+        code: "Kód",
+        item: "Položka",
+        quantity: "Do košíka",
+        requested: "Požadované",
+        row: "Riadok",
+        status: "Stav",
+      },
+      emptyFile: "V súbore nie sú žiadne riadky s kódom a množstvom.",
+      exportCsv: "Stiahnuť košík (CSV)",
+      exportXlsx: "Stiahnuť košík (XLSX)",
+      failed: "Položky sa teraz nepodarilo overiť. Skúste to prosím znova.",
+      fileName: "košík",
+      header: { code: "kód", name: "názov", quantity: "množstvo", unit: "jednotka" },
+      importAction: "Importovať zo súboru",
+      importHint: (rows: number) =>
+        `Súbor CSV alebo XLSX so stĺpcami kód a množstvo (u CSV oddeľovač bodkočiarka alebo čiarka), najviac ${formatCount(rows)} riadkov. Pred pridaním uvidíte náhľad.`,
+      importTitle: "Import položiek do košíka",
+      status: {
+        adjusted: "Upravené na povolené množstvo",
+        "availability-unknown": "Dostupnosť nemožno overiť",
+        invalid: "Chýba kód alebo množstvo",
+        ok: "V poriadku",
+        unknown: "Neznámy kód",
+      },
+      truncated: (rows: number) => `Načítaných len prvých ${formatCount(rows)} riadkov súboru.`,
+      xlsx: {
+        tooLarge: "Súbor XLSX má viac ako 2 MB. Zmenšite ho a skúste to znova.",
+        tooManyRows: (rows: number) =>
+          `Súbor XLSX má viac ako ${formatCount(rows)} riadkov. Rozdeľte ho a skúste to znova.`,
+        unreadable: "Súbor XLSX sa nepodarilo prečítať. Uložte ho ako CSV alebo skúste iný súbor.",
+      },
+    },
     incrementQuantityOf: (label: string) => `Zvýšiť množstvo: ${label}`,
     issue: {
       INSUFFICIENT_STOCK: "Nedostatočná zásoba",
@@ -420,6 +465,7 @@ export const sk: Dictionary = {
     quantity: "Množstvo",
     quantityAdjusted: (quantity: string, unit: string) => `Upravené na ${quantity} ${unit}`,
     quantityOf: (label: string) => `Množstvo: ${label}`,
+    quantityPriceFrom: (quantity: string, unit: string) => `Množstevná cena od ${quantity} ${unit}`,
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Na sklade je len ${quantity} ${unit}.`,
     quote: {
@@ -549,8 +595,10 @@ export const sk: Dictionary = {
         "OntOS pre tento trh teraz neponúka žiadny spôsob platby. Košík zostáva zachovaný.",
       paymentLoading: "Načítavam spôsoby platby z OntOS…",
       paymentMethodLabel: "Spôsob platby",
-      paymentNote:
-        "Zvolený spôsob platby sa uloží k objednávke. Pri platbe kartou sa otvorí testovacia platobná brána; platobné údaje tu nezadávate.",
+      /** Shown only while the card gateway is offered. */
+      cardNote:
+        "Pri platbe kartou sa otvorí testovacia platobná brána; platobné údaje tu nezadávate.",
+      paymentNote: "Zvolený spôsob platby sa uloží k objednávke.",
       paymentTitle: "Platba",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
       retry: retryLabel,
@@ -637,13 +685,16 @@ export const sk: Dictionary = {
     methods: {
       payment: {
         BANK_TRANSFER_ADVANCE: "Bankový prevod",
+        CASH_AT_STORE: "Platba v predajni pri prevzatí",
         CASH_ON_DELIVERY: "Dobierka (platba pri prevzatí)",
         ONLINE_GATEWAY: "Platba kartou (demo)",
       },
       shipping: {
         CESKA_POSTA: "Česká pošta – doručenie na adresu",
-        OSOBNI_ODBER: "Osobný odber",
+        DPD: "DPD – doručenie na adresu",
+        OSOBNI_ODBER: "Osobný odber v predajni",
         PPL: "PPL – doručenie na adresu",
+        TOPTRANS: "Toptrans – doručenie na adresu (paletová a nadrozmerná zásielka)",
         ZASILKOVNA: "Zásielkovňa – výdajné miesto",
       },
     },
@@ -699,8 +750,9 @@ export const sk: Dictionary = {
         `Objednávate bez registrácie. Potvrdenie a zmeny stavu pošleme na ${email}.`,
       netPending: "Vypočíta OntOS po overení košíka",
       netPrice: "Cena bez DPH",
-      ontosNote:
-        "Objednávka bude uložená do OntOS. Pri platbe kartou budete presmerovaní do testovacej platobnej brány.",
+      /** Shown only for a card payment. */
+      cardNote: "Pri platbe kartou budete presmerovaní do testovacej platobnej brány.",
+      ontosNote: "Objednávka bude uložená do OntOS.",
       opening: "Objednávka je prijatá, otváram potvrdenie…",
       sending: "Odosielam do OntOS…",
       submit: "Odoslať objednávku",
@@ -1219,6 +1271,8 @@ export const sk: Dictionary = {
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: objednajte násobky ${formatCount(step)} ${unit}.`,
       paymentPriceChanged: (price: string) => `Cena platby sa zmenila na ${price}.`,
+      paymentShippingMismatch:
+        "Zvolený spôsob platby nie je možné použiť so zvolenou dopravou. Vyberte, prosím, iný.",
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: cena sa zmenila z ${previous} na ${current}. Potvrďte, prosím, novú cenu.`,
       priceChangedPlain: (label: string) =>
@@ -1228,8 +1282,13 @@ export const sk: Dictionary = {
       quantityRejected: (label: string) =>
         `${label}: množstvo nezodpovedá minimálnemu odberu alebo baleniu.`,
       shippingPriceChanged: (price: string) => `Cena dopravy sa zmenila na ${price}.`,
+      shippingUnavailable: "Zvolený spôsob dopravy nie je k dispozícii. Vyberte, prosím, iný.",
       stockShort: (label: string) => `${label}: požadované množstvo nie je na sklade.`,
       variantRequired: (label: string) => `${label}: vyberte konkrétny variant.`,
+    },
+    cartImport: {
+      invalid: "Neplatný zoznam položiek.",
+      unavailable: "Položky teraz nemožno overiť v OntOS. Skúste to prosím znova.",
     },
     consent: {
       changed: "Informácie o súhlase sa zmenili. Načítajte aktuálne znenie znova.",

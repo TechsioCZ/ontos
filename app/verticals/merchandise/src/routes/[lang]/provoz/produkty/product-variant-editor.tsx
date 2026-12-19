@@ -19,6 +19,7 @@ import { PriceTierRows } from './product-sales-terms.tsx';
 import {
   erpOrderMultipleHelp,
   erpPackageHelp,
+  erpUnitHelp,
   nextTierKey,
   orderModeOf,
   orderRulePreview,
@@ -532,15 +533,18 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           size="sm"
         />
         <variantsFields.rows.unit
-          disabled={disabled}
+          disabled={disabled || draft.unitFromErp === true}
+          {...(draft.unitFromErp === true ? { helpText: erpUnitHelp } : {})}
           id={`${idPrefix}-unit`}
           label={t('merchandise.pages.products.fields.unit')}
           name={`${idPrefix}-unit`}
           size="sm"
         />
         <variantsFields.rows.sourceUnit
-          disabled={disabled}
-          helpText="Jednotka zobrazená v e-shopu, má přednost před jednotkou."
+          disabled={disabled || draft.unitFromErp === true}
+          helpText={
+            draft.unitFromErp === true ? erpUnitHelp : 'Jednotka zobrazená v e-shopu, má přednost před jednotkou.'
+          }
           id={`${idPrefix}-source-unit`}
           label={t('merchandise.ui.storefrontUnit')}
           name={`${idPrefix}-source-unit`}

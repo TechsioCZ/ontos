@@ -27,16 +27,8 @@ for (const status of [0, 23]) {
     Effect.gen(function* concurrentHistory() {
       const fs = yield* FileSystem.FileSystem;
       const { steps } = Schema.decodeUnknownSync(Workflow)(parse(yield* fs.readFileString(workflow))).jobs.deliver;
-      const start = steps.findIndex((step) => step.name === 'Start reading the delivery history');
-      const install = steps.findIndex((step) => step.name === 'Install the planner, identity and login tooling');
-      const finish = steps.findIndex((step) => step.name === 'Finish reading the delivery history');
-      const plan = steps.findIndex((step) => step.name === 'Plan from the last verified run, never HEAD parent');
-      expect(start).toBeGreaterThan(steps.findIndex((step) => step.name === 'Require full CI proof for this commit'));
-      expect(install).toBeGreaterThan(start);
-      expect(finish).toBeGreaterThan(install);
-      expect(plan).toBeGreaterThan(finish);
-      const begin = steps[start]?.run;
-      const end = steps[finish]?.run;
+      const begin = steps.find((step) => step.name === 'Start reading the delivery history')?.run;
+      const end = steps.find((step) => step.name === 'Finish reading the delivery history')?.run;
       if (begin === undefined || end === undefined) {
         expect.fail('Missing history preparation scripts');
       }

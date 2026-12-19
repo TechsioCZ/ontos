@@ -16,6 +16,17 @@ describe("shipping and payment method names", () => {
     expect(
       methodName(names("en"), "shipping", "CESKA_POSTA", "Česká pošta – doručení na adresu"),
     ).toBe("Czech Post – delivery to address");
+    expect(methodName(names("sk"), "shipping", "DPD", "DPD – doručení na adresu")).toBe(
+      "DPD – doručenie na adresu",
+    );
+    expect(
+      methodName(
+        names("en"),
+        "shipping",
+        "TOPTRANS",
+        "Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)",
+      ),
+    ).toBe("Toptrans – delivery to address (pallet and oversized freight)");
     expect(methodName(names("sk"), "payment", "BANK_TRANSFER_ADVANCE", "Bankovní převod")).toBe(
       "Bankový prevod",
     );
@@ -34,12 +45,15 @@ describe("shipping and payment method names", () => {
     for (const locale of ["cs", "sk", "en"]) {
       expect(Object.keys(names(locale).shipping).toSorted()).toEqual([
         "CESKA_POSTA",
+        "DPD",
         "OSOBNI_ODBER",
         "PPL",
+        "TOPTRANS",
         "ZASILKOVNA",
       ]);
       expect(Object.keys(names(locale).payment).toSorted()).toEqual([
         "BANK_TRANSFER_ADVANCE",
+        "CASH_AT_STORE",
         "CASH_ON_DELIVERY",
         "ONLINE_GATEWAY",
       ]);
@@ -47,7 +61,7 @@ describe("shipping and payment method names", () => {
   });
 
   it("shows the owner's name only for a method the dictionary does not know", () => {
-    expect(methodName(names("en"), "shipping", "DPD", "DPD – doručení")).toBe("DPD – doručení");
+    expect(methodName(names("en"), "shipping", "GLS", "GLS – doručení")).toBe("GLS – doručení");
     expect(methodName(names("en"), "payment", "toString", "Jiná platba")).toBe("Jiná platba");
   });
 });

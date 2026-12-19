@@ -11,7 +11,9 @@ export {
   netOfGrossMinor,
   orderAmounts,
   orderAmountsOf,
+  orderLineGrossesMinor,
   orderLineNetMinor,
+  orderRowsOf,
   orderTotals,
   vatOfNetMinor,
 } from '@app/shared-contracts/order-line-amounts';

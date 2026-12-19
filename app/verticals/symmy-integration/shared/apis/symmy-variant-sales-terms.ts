@@ -4,7 +4,7 @@ import { ProductVariantIdSchema } from '@app/catalog/domain/product';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { SymmyVariantSalesTermsSchema } from '../domain/symmy-product-batch.ts';
+import { SymmyKeptVariantSalesTermsSchema } from '../domain/symmy-product-batch.ts';
 
 /** The Catalog Variants whose ERP sales terms the Shell's copy into the shop reads: one page of at most 100. */
 export const SymmyVariantSalesTermsRequestSchema = Schema.Struct({
@@ -14,7 +14,9 @@ export type SymmyVariantSalesTermsRequest = typeof SymmyVariantSalesTermsRequest
 
 /** The terms kept for each asked Variant that has any; a Variant the ERP stated none for is absent. */
 export const SymmyVariantSalesTermsResponseSchema = Schema.Struct({
-  items: Schema.Array(Schema.Struct({ salesTerms: SymmyVariantSalesTermsSchema, variantId: ProductVariantIdSchema })),
+  items: Schema.Array(
+    Schema.Struct({ salesTerms: SymmyKeptVariantSalesTermsSchema, variantId: ProductVariantIdSchema }),
+  ),
 });
 export type SymmyVariantSalesTermsResponse = typeof SymmyVariantSalesTermsResponseSchema.Type;
 

@@ -2,7 +2,7 @@
 // method code, as the storefront names them (akros-storefront i18n `checkout.methods`): the order stores Czech labels
 // for staff and the ERP, which a Slovak or English shopper must not read.
 import { Schema } from 'effect';
-import type { AkrosOrderPaymentMethod, AkrosOrderShippingMethod } from './contract.ts';
+import type { AkrosOrderDocumentKind, AkrosOrderPaymentMethod, AkrosOrderShippingMethod } from './contract.ts';
 import type { AkrosOrderEmailEvent as Event } from './templates.ts';
 
 /** The languages order e-mails are written in: those of the storefront's dictionaries. */
@@ -14,6 +14,13 @@ export interface OrderEmailCopy {
   readonly currentStatus: string;
   readonly deliveryAddress: string;
   readonly demoNote: string;
+  /** The e-mail sent once per ERP document of the order when its PDF arrives. */
+  readonly document: {
+    readonly download: string;
+    readonly kinds: Readonly<Record<AkrosOrderDocumentKind, string>>;
+    readonly lead: (orderNumber: string, document: string) => string;
+    readonly subject: (brand: string, document: string, orderNumber: string) => string;
+  };
   readonly greeting: string;
   readonly inclVat: string;
   readonly item: string;
@@ -50,6 +57,18 @@ const cs: OrderEmailCopy = {
   demoNote:
     'Ukázkové prostředí OntOS (DEMO): tento e-mail byl skutečně odeslán přes SMTP, ale zboží se nevychystává, ' +
     'nepředává dopravci ani nedoručuje a nic se neplatí.',
+  document: {
+    download: 'Stáhnout PDF',
+    kinds: {
+      CREDIT_NOTE: 'Dobropis',
+      DELIVERY_NOTE: 'Dodací list',
+      DEPOSIT_INVOICE: 'Zálohová faktura',
+      INVOICE: 'Faktura',
+    },
+    lead: (orderNumber, document) =>
+      `K vaší objednávce č. ${orderNumber} je připraven doklad ${document}. Stáhnete si ho v PDF odkazem níže.`,
+    subject: (brand, document, orderNumber) => `${brand} – ${document} k objednávce ${orderNumber}`,
+  },
   greeting: 'Dobrý den,',
   inclVat: 'vč. DPH',
   item: 'Položka',
@@ -67,6 +86,7 @@ const cs: OrderEmailCopy = {
   payment: 'Platba',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bankovní převod',
+    CASH_AT_STORE: 'Platba v prodejně při převzetí',
     CASH_ON_DELIVERY: 'Dobírka (platba při převzetí)',
     ONLINE_GATEWAY: 'Platba kartou (demo)',
   },
@@ -78,8 +98,10 @@ const cs: OrderEmailCopy = {
   shipping: 'Doprava',
   shippingMethods: {
     CESKA_POSTA: 'Česká pošta – doručení na adresu',
+    DPD: 'DPD – doručení na adresu',
     OSOBNI_ODBER: 'Osobní odběr',
     PPL: 'PPL – doručení na adresu',
+    TOPTRANS: 'Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)',
     ZASILKOVNA: 'Zásilkovna – výdejní místo',
   },
   shop: (brand) => `Obchod ${brand}`,
@@ -108,6 +130,18 @@ const sk: OrderEmailCopy = {
   demoNote:
     'Ukážkové prostredie OntOS (DEMO): tento e-mail bol skutočne odoslaný cez SMTP, ale tovar sa nevychystáva, ' +
     'neodovzdáva dopravcovi ani nedoručuje a nič sa neplatí.',
+  document: {
+    download: 'Stiahnuť PDF',
+    kinds: {
+      CREDIT_NOTE: 'Dobropis',
+      DELIVERY_NOTE: 'Dodací list',
+      DEPOSIT_INVOICE: 'Zálohová faktúra',
+      INVOICE: 'Faktúra',
+    },
+    lead: (orderNumber, document) =>
+      `K vašej objednávke č. ${orderNumber} je pripravený doklad ${document}. Stiahnete si ho v PDF odkazom nižšie.`,
+    subject: (brand, document, orderNumber) => `${brand} – ${document} k objednávke ${orderNumber}`,
+  },
   greeting: 'Dobrý deň,',
   inclVat: 's DPH',
   item: 'Položka',
@@ -125,6 +159,7 @@ const sk: OrderEmailCopy = {
   payment: 'Platba',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bankový prevod',
+    CASH_AT_STORE: 'Platba v predajni pri prevzatí',
     CASH_ON_DELIVERY: 'Dobierka (platba pri prevzatí)',
     ONLINE_GATEWAY: 'Platba kartou (demo)',
   },
@@ -136,8 +171,10 @@ const sk: OrderEmailCopy = {
   shipping: 'Doprava',
   shippingMethods: {
     CESKA_POSTA: 'Česká pošta – doručenie na adresu',
+    DPD: 'DPD – doručenie na adresu',
     OSOBNI_ODBER: 'Osobný odber',
     PPL: 'PPL – doručenie na adresu',
+    TOPTRANS: 'Toptrans – doručenie na adresu (paletová a nadrozmerná zásielka)',
     ZASILKOVNA: 'Zásielkovňa – výdajné miesto',
   },
   shop: (brand) => `Obchod ${brand}`,
@@ -166,6 +203,18 @@ const en: OrderEmailCopy = {
   demoNote:
     'OntOS demo environment (DEMO): this e-mail was really sent over SMTP, but no goods are picked, handed to a ' +
     'carrier or delivered, and nothing is charged.',
+  document: {
+    download: 'Download PDF',
+    kinds: {
+      CREDIT_NOTE: 'Credit note',
+      DELIVERY_NOTE: 'Delivery note',
+      DEPOSIT_INVOICE: 'Advance invoice',
+      INVOICE: 'Invoice',
+    },
+    lead: (orderNumber, document) =>
+      `The document ${document} for your order no. ${orderNumber} is ready. Download it as a PDF with the link below.`,
+    subject: (brand, document, orderNumber) => `${brand} – ${document} for order ${orderNumber}`,
+  },
   greeting: 'Hello,',
   inclVat: 'incl. VAT',
   item: 'Item',
@@ -185,6 +234,7 @@ const en: OrderEmailCopy = {
   payment: 'Payment',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bank transfer',
+    CASH_AT_STORE: 'Cash at the store on pickup',
     CASH_ON_DELIVERY: 'Cash on delivery (pay on receipt)',
     ONLINE_GATEWAY: 'Card payment (demo)',
   },
@@ -196,8 +246,10 @@ const en: OrderEmailCopy = {
   shipping: 'Shipping',
   shippingMethods: {
     CESKA_POSTA: 'Czech Post – delivery to address',
+    DPD: 'DPD – delivery to address',
     OSOBNI_ODBER: 'Personal pickup',
     PPL: 'PPL – delivery to address',
+    TOPTRANS: 'Toptrans – delivery to address (pallet and oversized freight)',
     ZASILKOVNA: 'Packeta – pickup point',
   },
   shop: (brand) => `${brand} shop`,

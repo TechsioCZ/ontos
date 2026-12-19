@@ -215,7 +215,12 @@ const savedDraft = () => JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? 
 const stepHeading = (step: keyof typeof steps) =>
   screen.queryByRole("heading", { level: 1, name: cs.checkout.steps[step] });
 const paymentMethods = [
-  { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+  {
+    id: "CASH_ON_DELIVERY",
+    priceMinor: 0,
+    shippingMethodIds: ["PPL", "DPD"],
+    title: "Dobírka (platba při převzetí)",
+  },
 ];
 const methodsPage = (shippingMethods: (typeof ppl)[]) =>
   Response.json({ paymentMethods, shippingMethods });

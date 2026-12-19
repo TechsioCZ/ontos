@@ -65,6 +65,7 @@ const unsupportedBranchSchema = Schema.Struct({
     'VariantUpdateHint',
     'DescriptiveHint',
     'ClassificationHint',
+    'VariantUnitHint',
     'PriceHint',
     'StockProvisioningHint',
     'IdentifierHint',
@@ -395,6 +396,7 @@ const unsupportedBranchOutcomes = {
     reason: 'missing_context',
   },
   TaxHint: { owner: 'commerce.tax', reason: 'owner_not_activated' },
+  VariantUnitHint: { ...unsupportedCatalogMeaning, branchKind: 'VariantUnitHint' },
   VariantUpdateHint: { ...unsupportedCatalogMeaning, branchKind: 'VariantUpdateHint', reason: 'missing_context' },
 } as const;
 

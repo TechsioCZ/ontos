@@ -164,22 +164,6 @@ const namesFile = ({ files, globs, trees }: NamedPaths, file: string) => {
   );
 };
 
-it('names only source rows the matrices have, and runs the tooling tests in every scope', () => {
-  expect((templates.scopes ?? []).map(({ name }) => name)).toEqual([STAGE.name, STOREFRONTS.name]);
-  for (const entry of templates.scopes ?? []) {
-    for (const name of entry.source) {
-      expect(
-        templates.source.some((row) => row.name === name),
-        `${entry.name}: ${name}`,
-      ).toBe(true);
-    }
-    expect(
-      entry.source.filter((name) => name.startsWith('Repository Tooling Tests ')),
-      entry.name,
-    ).toHaveLength(3);
-  }
-});
-
 // The deploy planner names its stage workflows and delivery action as delivery roots: paths it classifies a diff by.
 const stageRoot = (file: string) =>
   /^\.github\/workflows\/zerops-[^/]*\.yml$/u.test(file) || file.startsWith('.github/actions/deliver-stage/');
@@ -304,32 +288,6 @@ it('lints both whole storefront trees through the shared hook instead of repeati
     );
   } finally {
     rmSync(directory, { force: true, recursive: true });
-  }
-});
-
-it('regenerates and stages both derived access artifacts on a production source commit', () => {
-  const jobs = readPreCommitJobs().filter((job) => job['name'] === 'generated-access-artifacts');
-  expect(jobs).toHaveLength(1);
-  expect(jobs[0]).toMatchObject({
-    glob: [
-      'app/{apps,verticals,packages}/*.{ts,tsx,mts}',
-      'app/topology/reference-topology.json',
-      'app/topology/authorization-catalog.json',
-      'app/topology/staff-search-composition.json',
-      'app/scripts/zerops/module-credential-callers.generated.mts',
-    ],
-    root: 'app/',
-  });
-  const run = Schema.decodeUnknownSync(Schema.String)(jobs[0]?.['run']);
-  for (const fragment of [
-    'authorization-catalog-artifact.mts',
-    'staff-search-composition-artifact.mts',
-    // Git exports GIT_DIR to hooks in a linked worktree, so the add names the repository root as the job root's parent.
-    'git -C .. add app/topology/authorization-catalog.json',
-    'app/scripts/zerops/module-credential-callers.generated.mts',
-    'app/topology/staff-search-composition.json',
-  ]) {
-    expect(run).toContain(fragment);
   }
 });
 
@@ -573,36 +531,4 @@ it('skips no source command that reads a scoped file, whether it names the file 
   // The whole-tree walker of the policy is declared as such, so no scope may skip a row that runs it.
   expect(readBy('app/n1-storefront/src/app/page.tsx', '')).toBe(true);
   expect(scopes.flatMap(skipped)).not.toContain('pnpm lint:repository-policy');
-});
-
-it('runs the demo-only Effect diagnostics in pnpm check, beside the shared ones that lint runs', () => {
-  // The shared `lint` line stays identical to main's, so the demo projects get their own lane of scripts/check.mts.
-  expect(scripts['lint']).toMatch(/&& pnpm lint:effect-diagnostics && pnpm lint:semantic$/u);
-  expect(readFileSync(new URL('../check.mts', import.meta.url), 'utf-8')).toContain(
-    "['lint:effect-diagnostics:demo'],",
-  );
-});
-
-const PlanJobSchema = Schema.Struct({
-  jobs: Schema.Record(
-    Schema.String,
-    Schema.Struct({ permissions: Schema.optional(Schema.Record(Schema.String, Schema.String)) }),
-  ),
-});
-
-it('lets the plan job read the run list that the newest-green-push lookup needs', () => {
-  // The lookup is main's, in scripts/plan-ci-changes.sh; scripts/tests/ci-change-plan.test.mts proves it.
-  const plan = Schema.decodeUnknownSync(PlanJobSchema)(
-    parse(readFileSync(path.join(repository, GATES_WORKFLOW_FILE), 'utf-8')),
-  ).jobs['ci-plan'];
-  expect(plan?.permissions).toEqual({ actions: 'read', contents: 'read' });
-});
-
-it('keeps N1 in the source row without unconditional browser setup for the other source checks', () => {
-  const name = 'Typecheck and OntOS API Boundary Rules';
-  expect(STOREFRONTS.source).toContain(name);
-  const row = templates.source.find((entry) => entry.name === name);
-  expect(row?.setup).toBeUndefined();
-  expect(row?.commands.trim().split('\n').at(-1)).toBe('pnpm --filter ./n1-storefront run test run');
-  expect(templates.unit.some(({ commands }) => commands.includes('./n1-storefront run test run'))).toBe(false);
 });

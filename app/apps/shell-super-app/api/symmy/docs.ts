@@ -25,6 +25,7 @@ const demoRoutes = {
   demoCategories: { method: 'POST', path: '/api/symmy/v1/categories/batch', successStatus: 200 },
   demoMedia: { method: 'POST', path: '/api/symmy/v1/products/media', successStatus: 200 },
   demoOrder: { method: 'GET', path: '/api/symmy/v1/orders/{id}', successStatus: 200 },
+  demoOrderErpDocument: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-documents', successStatus: 200 },
   demoOrderErpImport: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-import', successStatus: 200 },
   demoOrderErpState: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-state', successStatus: 200 },
   demoOrders: { method: 'GET', path: '/api/symmy/v1/orders', successStatus: 200 },
@@ -140,6 +141,9 @@ Once an order is imported, report what ABRA holds for it with \`POST /orders/{id
 state changes: the order status, the amount ABRA holds as paid, shipments with tracking and the order's documents.
 This report is the only way ABRA changes an order in OntOS; \`erp-import\` never changes its status, payment or stock.
 A status change reaches the customer exactly like a staff change does, including the order e-mail.
+Send the PDF of each document (invoice, deposit invoice, credit note, delivery note) with
+\`POST /orders/{id}/erp-documents\` once \`erp-state\` was reported: the customer downloads it on the order and gets it
+by e-mail, and staff download it on the order.
 
 Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
@@ -149,30 +153,48 @@ AKROS checkout records buyer-supplied company details in \`billingCompany\` when
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
 Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 1000 characters, may span lines);
 checkout puts no company data in it. Older orders may have company details only in \`note\`; none is inferred from it.
-\`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` is cash on delivery,
-dobírka: the carrier collects the money when it delivers \`shipping.method\`, never payment at a store;
-\`BANK_TRANSFER_ADVANCE\` for bank transfer in advance, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
-\`priceMinor\` (the payment fee, zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or
-\`CANCELLED\`). Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
+\`payment\` is the storefront payment snapshot when selected: \`method\`, \`label\` and \`priceMinor\` (the payment fee,
+zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or \`CANCELLED\`). \`shipping.method\` and
+\`payment.method\` are text codes; \`shipping.label\` and \`payment.label\` are their display text frozen when the order
+was placed. AKROS offers these carriers and payment methods at checkout (the owner refuses any other pairing with
+\`PAYMENT_SHIPPING_MISMATCH\`):
+
+- Carriers: \`PPL\`, \`DPD\` and \`TOPTRANS\` deliver to the address; ABRA orders the pickup from the exported text.
+  \`OSOBNI_ODBER\` is personal pickup at the AKROS store. Zásilkovna (\`ZASILKOVNA\`) is not used and is never offered;
+  \`CESKA_POSTA\` and \`ZASILKOVNA\` appear only on older orders and stay readable and exportable.
+- \`BANK_TRANSFER_ADVANCE\`: invoice paid to a bank account (bank transfer in advance); with every offered shipping.
+- \`CASH_ON_DELIVERY\`: cash on delivery (dobírka); the carrier collects the money when it delivers, so only with
+  \`PPL\`, \`DPD\` or \`TOPTRANS\`, never with \`OSOBNI_ODBER\`.
+- \`CASH_AT_STORE\`: cash at the store ("hotově na prodejně"); only with \`OSOBNI_ODBER\`.
+- \`ONLINE_GATEWAY\`: online card payment through Comgate (the demo hosted gateway where that is enabled); with
+  \`PPL\`, \`DPD\` and \`OSOBNI_ODBER\`, never with \`TOPTRANS\`.
+
+Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
 \`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment. Never book it as paid or
 settled in ABRA; map only its \`method\`. A shop without the demo card gateway does not offer \`ONLINE_GATEWAY\` at all.
-Older orders may omit it or its status; cash on delivery and bank transfer are not recorded as paid at order placement.
+Only a confirmed online payment becomes \`PAID\` by the shop. Older orders may omit the payment or its status; cash on
+delivery, cash at the store and bank transfer are recorded \`UNPAID\` at order placement and are never marked paid by
+the shop.
 They become \`PAID\` only when you report through \`erp-state\` that ABRA holds the order total as paid; what you
 reported is in \`payment.erp\` (\`documentNumber\`, \`paidMinor\`, \`paidAt\`, \`reportedAt\`).
 Map ABRA's payment and transport types from \`payment.method\` and \`shipping.method\`, never from a \`label\`: a label is
 a display text frozen when the order was placed. AKROS fills in the ABRA ids:
 
-| \`shipping.method\` | ABRA \`transportationtype_id\` |
-| --- | --- |
-| \`ZASILKOVNA\` | |
-| \`PPL\` | |
-| \`CESKA_POSTA\` | |
-| \`OSOBNI_ODBER\` | |
+| \`shipping.method\` | Offered at AKROS checkout | ABRA \`transportationtype_id\` |
+| --- | --- | --- |
+| \`PPL\` | yes | |
+| \`DPD\` | yes | |
+| \`TOPTRANS\` | yes (never with \`ONLINE_GATEWAY\`) | |
+| \`OSOBNI_ODBER\` | yes (personal pickup at the store) | |
+| \`CESKA_POSTA\` | no, older orders only | |
+| \`ZASILKOVNA\` | no, never used | |
 
-| \`payment.method\` | ABRA \`paymenttype_id\` |
-| --- | --- |
-| \`BANK_TRANSFER_ADVANCE\` | |
-| \`CASH_ON_DELIVERY\` | |
+| \`payment.method\` | Offered at AKROS checkout | ABRA \`paymenttype_id\` |
+| --- | --- | --- |
+| \`BANK_TRANSFER_ADVANCE\` | yes (invoice paid to a bank account) | |
+| \`CASH_ON_DELIVERY\` | yes (dobírka) | |
+| \`CASH_AT_STORE\` | yes (cash at the store, pickup only) | |
+| \`ONLINE_GATEWAY\` | yes where the card gateway is offered (never with \`TOPTRANS\`) | |
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 **Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`
@@ -218,8 +240,11 @@ a line's \`totalNetMinor\` is quantity × net unit price, rounded once. \`shippi
 shipping carries it. A payment fee is a net at 0 % VAT. VAT is computed once per rate on the sum of every net of the
 document at that rate, goods and shipping together, rounded half-up: what ABRA computes for a document with net
 prices. \`vatSummary\` is that VAT recap, one row per rate (\`netMinor\`, \`vatMinor\`, \`vatRate\`), ascending by rate;
-its rows add up to \`totalNetMinor\`, \`totalVatMinor\` and \`totalMinor\`, so the gross total can differ from goods gross
-plus tariff by 0,01. Example: 2 003 × 1,00 + 105 × 2,00 Kč at 21 % with PPL 129 Kč give \`shipping.netMinor\` 10661,
+its rows add up to \`totalNetMinor\`, \`totalVatMinor\` and \`totalMinor\`. The export rows add up to the same total: every
+line's \`totalMinor\` (its \`totalNetMinor\` plus its \`totalVatMinor\`) plus the shipping row (\`shipping.netMinor\` plus
+\`shipping.vatMinor\`, which is \`shipping.priceMinor\`) plus a payment fee equals \`totalMinor\`. A line's \`totalVatMinor\` is
+its share of its rate's \`vatSummary\` VAT, so it can differ by 0,01 from the half-up VAT of the line's own net; do not
+recompute row VAT per row. Example: 2 003 × 1,00 + 105 × 2,00 Kč at 21 % with PPL 129 Kč give \`shipping.netMinor\` 10661,
 \`vatSummary\` [{ netMinor: 231961, vatMinor: 48712, vatRate: 21 }] and \`totalMinor\` 280673.
 \`GROSS_FIRST_STORED\` (gross unit prices) and \`NET_PER_LINE_STORED\` orders were stored before 2026-12-17: their
 stored totals are the only amounts and they have no \`vatSummary\`.
@@ -312,6 +337,8 @@ const orderErpConflicts = {
     '`erpDocument.id` differs from the id the document was first reported with. `detail` names both ids.',
   order_erp_document_mismatch:
     '`erpDocument.number` differs from the document number reported with `erp-import`. `detail` names both numbers.',
+  order_erp_documents_limit:
+    '`erp-documents`: the order already holds the maximum number of ERP documents; another document is refused.',
   order_erp_not_imported:
     'The order is not reported as imported yet, or its last `erp-import` report is `rejected`. Report the import first.',
   order_erp_observed_at_conflict:
@@ -322,7 +349,9 @@ const orderErpConflicts = {
   order_erp_payment_cancelled_order:
     'A payment that would make a cancelled order paid. Settle it in ABRA (refund, credit note). `detail` names the amounts.',
   order_erp_payment_card: '`payment` on a card order: the payment gateway owns it.',
-  order_erp_payment_missing: '`payment` on an order without a bank transfer or cash on delivery payment.',
+  order_erp_payment_missing:
+    '`payment` on an order without a bank transfer, cash on delivery or cash at the store payment.',
+  order_erp_state_missing: '`erp-documents`: the order has no ERP state reported yet. Report its `erp-state` first.',
   order_erp_status_backwards: '`status` behind the order status; status never moves back. `detail` names both.',
   order_erp_test_order: 'A status other than `CANCELLED` for a write-verification test order.',
 } satisfies Readonly<Record<OrderErpConflictCode, string>>;
@@ -538,6 +567,60 @@ This operation does not change the order or create an invoice.`,
     summary: 'Export one order',
     tag: 'Orders',
   },
+  demoOrderErpDocument: {
+    description: `Deliver the PDF of one ABRA document of an order, by the order's owner ID \`{id}\`, after its state was
+reported with \`erp-state\` (before that the answer is \`409\`).
+
+- \`kind\` (\`DEPOSIT_INVOICE\`, \`INVOICE\`, \`CREDIT_NOTE\` or \`DELIVERY_NOTE\`) and \`number\` name the document, as in
+  \`erp-state\` \`documents[]\`. \`issuedAt\`, \`dueAt\`, \`totalMinor\`, \`paidMinor\` and \`variableSymbol\` are optional
+  and update the document's metadata; the document is added to the order when \`erp-state\` did not list it.
+- \`file\` {\`filename\`, \`contentBase64\`}: the PDF, base64, at most 2 MiB. Only a PDF is accepted, checked by its
+  content (\`%PDF-\`); anything else answers \`409\`.
+
+The customer sees the document under „Doklady“ on the order and downloads it there (signed in, or as a guest from the
+order confirmation), and receives one e-mail per document with a download link. Staff download it on the order in
+OntOS. A later \`erp-state\` keeps the file of every document it lists again.
+
+The answer is \`orderId\`, \`revision\`, \`document\` (\`kind\`, \`number\`, \`file\` with \`filename\`, \`byteSize\`
+and \`contentSha256\`) and \`outcome\`: \`applied\`, or \`unchanged\` when the order already holds this very file.
+Another file for the same \`kind\` and \`number\` replaces the stored one (a corrected document).
+Use a new \`idempotency-key\` per file, for example \`erp-document-<ABRA document id>-<objversion>\`; reuse it only to
+retry the same body. An order outside the credential's company answers \`404\`.`,
+    requestExamples: {
+      invoice: {
+        summary: 'Invoice PDF from ABRA',
+        value: {
+          dueAt: '2027-01-01T00:00:00Z',
+          file: {
+            contentBase64: 'JVBERi0xLjcKMSAwIG9iaiA8PD4+IGVuZG9iagp0cmFpbGVyIDw8Pj4KJSVFT0YK',
+            filename: 'FV-2026-0001.pdf',
+          },
+          issuedAt: '2026-12-18T09:00:00Z',
+          kind: 'INVOICE',
+          number: 'FV-2026-0001',
+          totalMinor: 65_701,
+          variableSymbol: '20260001',
+        },
+      },
+    },
+    responseExample: {
+      document: {
+        file: {
+          byteSize: 48,
+          contentSha256: '4cd9cee060ad985e44c2c3f6c6427ab82440aafe683a3675a486a843790b6103',
+          filename: 'FV-2026-0001.pdf',
+        },
+        kind: 'INVOICE',
+        number: 'FV-2026-0001',
+      },
+      orderId: '0b7c2a8e-5f0d-4b7a-9a43-6a1e2f3d4c5b',
+      outcome: 'applied',
+      ownerModuleId: 'demo.merchandise',
+      revision: 43,
+    },
+    summary: 'Deliver the PDF of one ABRA document of an order',
+    tag: 'Orders',
+  },
   demoOrderErpImport: {
     description: `Report what the ERP did with one exported order, by its owner ID \`{id}\`.
 
@@ -606,7 +689,8 @@ imported) and \`observedAt\` (the UTC moment you read ABRA). Everything else is 
 - \`abraStatus\`: the raw ABRA \`X_Status\` text, stored as reported for tracing.
 - \`payment\` {\`currencyCode\`, \`paidMinor\`, \`paidAt\`, \`documentNumber\`}: the amount ABRA holds as paid (the
   \`paidamount\` of the deposit invoice or invoice) in the order's currency. Only bank transfer
-  (\`BANK_TRANSFER_ADVANCE\`) and cash on delivery (\`CASH_ON_DELIVERY\`) orders accept it. The payment becomes
+  (\`BANK_TRANSFER_ADVANCE\`), cash on delivery (\`CASH_ON_DELIVERY\`) and cash at the store (\`CASH_AT_STORE\`) orders
+  accept it. The payment becomes
   \`PAID\` once \`paidMinor\` reaches the order total. A lower amount than one already reported, a payment on a
   cancelled order and any payment on a card order answer \`409\`. A document existing is not a payment.
 - \`shipments[]\` {\`carrier\`, \`trackingNumber\`, \`trackingUrl\` (https), \`packageState\`, \`shippedAt\`}, at
@@ -865,6 +949,13 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
 - \`variants[].prices\`: the price before VAT as a decimal text, for example \`"125.50"\`, with \`currencyCode\` \`CZK\`.
   The shop sells in whole haléře: a price with more than 2 decimals (for example \`"0.364"\`) is not rounded, the
   product goes off sale in the shop until an exact price arrives.
+- \`variants[].prices[].minimumQuantity\`: optional decimal text, the quantity from which the price applies; left out
+  or \`"1"\` it is the base price. Prices of one price table (the same currency, price group, commercial scope and unit
+  basis) that name a minimum above \`1\` are quantity tiers. Such a table must include its base price at \`1\`, use
+  distinct \`minimumQuantity\` values, and each tier must be strictly cheaper than the tier below it as the quantity
+  grows; otherwise the request is refused (\`400\`) with the reason. A table that names no tier is not checked. OntOS
+  writes the base price and reports a tier it does not write yet as \`PriceHint\` in \`GET /jobs/{id}\`, so no tier is
+  silently dropped.
 - \`variants[].packaging.orderMultiple\`: the ABRA \`storeunits.x_indivisiblequantity\` of the card's main unit, as a
   decimal text in that unit, for example \`"10"\`. The shop then sells the variant only in multiples of it, and it is
   also the minimum: with \`"10"\` a shopper can order 10, 20 or 30 pieces, never 2. Send \`null\` when ABRA holds 0 or
@@ -880,6 +971,12 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   no pack: a pack the ERP sent earlier is removed, one staff entered stays. While the ERP's pack is in force staff see
   it read-only; left out, the shop keeps what it has. ABRA has no pack field on a store card today: AKROS names the
   field (for example a second store unit with its \`unitrate\`), and Symmy maps it here.
+- \`variants[].unitCode\`: the ABRA main unit code of the card, exactly as ABRA writes it, for example \`"ks"\`, \`"m"\`,
+  \`"kg"\`, \`"l"\`, \`"bal"\`, \`"pár"\` or \`"sada"\`. \`"St."\` is an alias of \`"ks"\`. The shop takes the variant's unit from
+  it. A code outside this list is never guessed: the product reports \`VariantUnitHint\` as an unsupported branch in
+  \`GET /jobs/{id}\` and the rest of the product still imports. Left out, the shop keeps the unit it has. While ABRA sends a
+  unit, staff see it read-only, and the shop shows it on the product page, in the cart, on the order and in the order
+  export (\`lines[].unit\`) in place of a storefront unit staff entered.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
@@ -973,9 +1070,53 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
           ],
         },
       },
+      quantityTiers: {
+        summary: 'A variant with a base price and two quantity breaks, the thresholds sent by the ERP',
+        value: {
+          products: [
+            {
+              identifier: { type: 'erpId', value: 'SYMMY-TEST-TIERS' },
+              lifecycle: 'ACTIVE',
+              name: 'Zkušební produkt s množstevními cenami',
+              variants: [
+                {
+                  identifier: { type: 'variantId', value: 'SYMMY-TEST-TIERS-V' },
+                  prices: [
+                    { amount: '1.00', currencyCode: 'CZK', minimumQuantity: '1' },
+                    { amount: '0.50', currencyCode: 'CZK', minimumQuantity: '100' },
+                    { amount: '0.20', currencyCode: 'CZK', minimumQuantity: '1000' },
+                  ],
+                  sku: 'SYMMY-TEST-TIERS',
+                },
+              ],
+            },
+          ],
+        },
+      },
+      unitOfMeasure: {
+        summary: 'A metre card (ABRA main unit "m") sold in decimal metres, with no multiple and no pack',
+        value: {
+          products: [
+            {
+              identifier: { type: 'erpId', value: 'SYMMY-TEST-0M' },
+              lifecycle: 'ACTIVE',
+              name: 'Zkušební kabel na metry',
+              variants: [
+                {
+                  identifier: { type: 'variantId', value: 'SYMMY-TEST-0M-V' },
+                  packaging: { orderMultiple: null, packageQuantity: null },
+                  prices: [{ amount: '12.50', currencyCode: 'CZK' }],
+                  sku: 'SYMMY-TEST-0M',
+                  unitCode: 'm',
+                },
+              ],
+            },
+          ],
+        },
+      },
     },
     responseExample: queuedJob,
-    summary: 'Send products, texts, item numbers, prices, order multiples and packs',
+    summary: 'Send products, texts, item numbers, prices, quantity tiers, order multiples, packs and units',
     tag: 'Products',
   },
 } satisfies Partial<Readonly<Record<SymmyRouteKey | keyof typeof demoRoutes, DocumentedRoute>>>;
@@ -1002,6 +1143,7 @@ const documentedOrder = [
   'demoOrder',
   'demoOrderErpImport',
   'demoOrderErpState',
+  'demoOrderErpDocument',
 ] as const satisfies readonly (keyof typeof symmyDocumentedRoutes)[];
 
 const tags = [

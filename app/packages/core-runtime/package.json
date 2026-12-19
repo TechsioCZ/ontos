@@ -69,6 +69,7 @@
     "./http/principal-authentication": "./src/http/principal-authentication.ts",
     "./install/stage-accounts-file": "./src/install/stage-accounts-file.ts",
     "./install/stage-context-bootstrap": "./src/install/stage-context-bootstrap.ts",
+    "./media/document-contract": "./src/media/media-document-contract.ts",
     "./media/edge": "./src/media/edge.ts",
     "./media/image-contract": "./src/media/media-image-contract.ts",
     "./media/rename-contract": "./src/media/rename-contract.ts",

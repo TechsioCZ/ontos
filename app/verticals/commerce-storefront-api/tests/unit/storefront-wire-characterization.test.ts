@@ -379,10 +379,12 @@ const grantAccess: Sent = {
   path: `/counterparties/${counterpartyId}/access-grants`,
 };
 
+// One edge runtime per test: a test that builds several runs past its budget as the machine gets busy.
 describe('Counterparty access grant (frozen: T2-6)', () => {
-  it.live('answers 201 with Location for an applied grant, an already active one and a conflicting one alike', () =>
-    Effect.gen(function* grantOutcomes() {
-      for (const outcome of ['APPLIED', 'ALREADY_ACTIVE', 'CONFLICT']) {
+  it.live.each(['APPLIED', 'ALREADY_ACTIVE', 'CONFLICT'])(
+    'answers 201 with Location for a grant the owner answers %s',
+    (outcome) =>
+      Effect.gen(function* grantOutcome() {
         const wire = yield* makeWire((owner) => {
           if (owner.pathname.endsWith(lookupPath)) {
             return recorded('UNRECORDED');
@@ -393,15 +395,14 @@ describe('Counterparty access grant (frozen: T2-6)', () => {
         });
         const answered = yield* wire.send(grantAccess);
         // `Location` names a grant that only DELETE can address (T3-19); nothing was created for the last two.
-        expect(answered, outcome).toMatchObject({
+        expect(answered).toMatchObject({
           etag: null,
           location: `/commerce-storefront-api-api/storefront/v1/counterparties/${counterpartyId}/access-grants/${grantId}`,
           replayed: null,
           status: 201,
         });
-        expect(decodeJson(answered.text), outcome).toMatchObject({ grant: { grantId }, outcome });
-      }
-    }).pipe(Effect.scoped),
+        expect(decodeJson(answered.text)).toMatchObject({ grant: { grantId }, outcome });
+      }).pipe(Effect.scoped),
   );
 });
 
@@ -431,29 +432,28 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
     },
   ] as const;
 
-  it.live(
-    'marks the refusal as a replay although nothing replayed, only after the lookup found the change recorded',
-    () =>
-      Effect.gen(function* markedRefusal() {
-        for (const { answer, name, status } of refusals) {
-          for (const [state, replayed] of [
-            ['COMMITTED', 'true'],
-            ['REJECTED', 'true'],
-            ['UNRECORDED', null],
-          ] as const) {
+  // One edge runtime per case: nine of them in one test outlast any budget a single wire fits.
+  for (const { answer, name, status } of refusals) {
+    for (const [state, replayed] of [
+      ['COMMITTED', 'true'],
+      ['REJECTED', 'true'],
+      ['UNRECORDED', null],
+    ] as const) {
+      it.live(
+        `answers a ${name} refusal ${replayed === null ? 'unmarked' : 'as a replay'} when the lookup says ${state}`,
+        () =>
+          Effect.gen(function* markedRefusal() {
             const wire = yield* makeWire((owner) => {
               if (owner.pathname.endsWith(lookupPath)) {
                 return recorded(state);
               }
               return owner.pathname.endsWith(grantAction) ? answer() : undefined;
             });
-            expect(yield* wire.send(grantAccess), `${name} after ${state}`).toMatchObject({ replayed, status });
-          }
-        }
-      }).pipe(Effect.scoped),
-    // Nine complete edge runtimes, each over its own signing Shell, outlast the default budget of one wire.
-    { timeout: 15_000 },
-  );
+            expect(yield* wire.send(grantAccess)).toMatchObject({ replayed, status });
+          }).pipe(Effect.scoped),
+      );
+    }
+  }
 
   it.live('marks a 504 the edge answers before it forwards, once the lookup found the change recorded', () =>
     Effect.gen(function* markedDeadline() {
@@ -540,24 +540,22 @@ const revokeInvitation: Sent = {
 };
 
 describe('Counterparty invitation changes (frozen: T2-9, T2-10, T4-7)', () => {
-  it.live(
-    'answers 201 for a created invitation and 200 for a pending one, Location without the required scope query',
-    () =>
+  for (const [outcome, status, etag] of [
+    ['CREATED', 201, '"1"'],
+    ['ALREADY_PENDING', 200, '"1"'],
+  ] as const) {
+    it.live(`answers ${status} for a ${outcome} invitation, Location without the required scope query`, () =>
       Effect.gen(function* createdInvitation() {
-        for (const [outcome, status, etag] of [
-          ['CREATED', 201, '"1"'],
-          ['ALREADY_PENDING', 200, '"1"'],
-        ] as const) {
-          const wire = yield* makeWire(
-            invitationOwners('/actions/create-counterparty-access-invitation', createdAnswer(outcome)),
-          );
-          const answered = yield* wire.send(createInvitation);
-          expect(answered, outcome).toMatchObject({ etag, location: invitationLocation, replayed: null, status });
-          // Following it is a read of the invitation, which requires `scope` (T2-10): the edge names no query.
-          expect(answered.location, outcome).not.toContain('?');
-        }
+        const wire = yield* makeWire(
+          invitationOwners('/actions/create-counterparty-access-invitation', createdAnswer(outcome)),
+        );
+        const answered = yield* wire.send(createInvitation);
+        expect(answered).toMatchObject({ etag, location: invitationLocation, replayed: null, status });
+        // Following it is a read of the invitation, which requires `scope` (T2-10): the edge names no query.
+        expect(answered.location).not.toContain('?');
       }).pipe(Effect.scoped),
-  );
+    );
+  }
 
   it.live(
     'answers the Location of a new delivery as the invitation, with the new revision, and never Idempotent-Replayed',
@@ -573,9 +571,10 @@ describe('Counterparty invitation changes (frozen: T2-9, T2-10, T4-7)', () => {
       }).pipe(Effect.scoped),
   );
 
-  it.live('answers 204 and never Idempotent-Replayed for a revoke, a repeat and an invitation already revoked', () =>
-    Effect.gen(function* revoked() {
-      for (const outcome of ['REVOKED', 'ALREADY_REVOKED']) {
+  it.live.each(['REVOKED', 'ALREADY_REVOKED'])(
+    'answers 204 and never Idempotent-Replayed for a revoke and its repeat when the owner answers %s',
+    (outcome) =>
+      Effect.gen(function* revoked() {
         const wire = yield* makeWire(
           invitationOwners(
             '/actions/revoke-counterparty-access-invitation',
@@ -584,10 +583,9 @@ describe('Counterparty invitation changes (frozen: T2-9, T2-10, T4-7)', () => {
         );
         const first = yield* wire.send(revokeInvitation);
         const repeat = yield* wire.send(revokeInvitation);
-        expect(first, outcome).toMatchObject({ etag: null, replayed: null, status: 204, text: '' });
-        expect(repeat, outcome).toStrictEqual(first);
-      }
-    }).pipe(Effect.scoped),
+        expect(first).toMatchObject({ etag: null, replayed: null, status: 204, text: '' });
+        expect(repeat).toStrictEqual(first);
+      }).pipe(Effect.scoped),
   );
 
   it.live('never marks a create as replayed, also when the owner answers the repeat with its saved reply', () =>
@@ -619,28 +617,32 @@ const heldTerms = (revision: number, preference: boolean) => {
 };
 
 describe('Retail payment term preference clear (frozen: T2-3, T2-9)', () => {
-  it.live(
-    'answers 204 without Idempotent-Replayed for a clear, and for a clear repeated once no preference is held',
-    () =>
-      Effect.gen(function* cleared() {
-        const entitlementRead = '/reads/customer-payment-term-entitlement-read';
-        const held = yield* makeWire((owner) => {
-          if (owner.pathname.endsWith(entitlementRead)) {
-            return heldTerms(3, true);
-          }
-          return owner.pathname.endsWith('/actions/change-retail-payment-term-preference')
-            ? json(200, { changed: true, state: { preferences: [], revision: 4 } })
-            : undefined;
-        });
-        expect(yield* held.send(preferenceClear)).toMatchObject({ replayed: null, status: 204, text: '' });
-        // The repeat reads no preference any more, so the edge answers 204 itself and never asks the owner (T2-3).
-        const repeated = yield* makeWire((owner) =>
-          owner.pathname.endsWith(entitlementRead) ? heldTerms(4, false) : undefined,
-        );
-        expect(yield* repeated.send(preferenceClear)).toMatchObject({ replayed: null, status: 204, text: '' });
-        expect(repeated.calls.map(({ pathname }) => pathname.split('/').pop())).toStrictEqual([
-          'customer-payment-term-entitlement-read',
-        ]);
-      }).pipe(Effect.scoped),
+  const entitlementRead = '/reads/customer-payment-term-entitlement-read';
+
+  it.live('answers 204 without Idempotent-Replayed for a clear of a held preference', () =>
+    Effect.gen(function* cleared() {
+      const held = yield* makeWire((owner) => {
+        if (owner.pathname.endsWith(entitlementRead)) {
+          return heldTerms(3, true);
+        }
+        return owner.pathname.endsWith('/actions/change-retail-payment-term-preference')
+          ? json(200, { changed: true, state: { preferences: [], revision: 4 } })
+          : undefined;
+      });
+      expect(yield* held.send(preferenceClear)).toMatchObject({ replayed: null, status: 204, text: '' });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live('answers 204 without Idempotent-Replayed for a clear repeated once no preference is held', () =>
+    Effect.gen(function* clearedAgain() {
+      // The repeat reads no preference any more, so the edge answers 204 itself and never asks the owner (T2-3).
+      const repeated = yield* makeWire((owner) =>
+        owner.pathname.endsWith(entitlementRead) ? heldTerms(4, false) : undefined,
+      );
+      expect(yield* repeated.send(preferenceClear)).toMatchObject({ replayed: null, status: 204, text: '' });
+      expect(repeated.calls.map(({ pathname }) => pathname.split('/').pop())).toStrictEqual([
+        'customer-payment-term-entitlement-read',
+      ]);
+    }).pipe(Effect.scoped),
   );
 });

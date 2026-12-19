@@ -24,6 +24,7 @@ const storedLineSchema = Schema.Struct({
   priceMinor: nonNegativePrice,
   productId: Schema.String,
   quantity: positiveQuantity,
+  quantityPriceFrom: storedOptional(positiveQuantity),
   quantityStep: storedOptional(positiveQuantity),
   sku: Schema.String,
   slug: Schema.String,

@@ -23,8 +23,11 @@ import { demoTenantId } from './fixture-ids.mts';
 import { N1_TENANT_ID } from './n1-stage-grants.mts';
 
 export const taxModuleKey = 'commerce.tax';
+/** Content (Tenant level): the AKROS blog articles the storefront renders at `/blog/<slug>`. */
+export const contentModuleKey = 'commerce.content';
 const marketCatalogModuleKey = 'commerce.market-catalog';
 export const stageMarketModuleKeys = [
+  contentModuleKey,
   marketCatalogModuleKey,
   'commerce.storefront-registry',
   taxModuleKey,
@@ -41,6 +44,7 @@ export type StageMarketModuleKey = (typeof stageMarketModuleKeys)[number];
  * are never part of it. None of these modules declares an intrinsic dependency, so Core activates each on its own; the
  * owners come first so Symmy never runs without them. The test derives this list from the manifest and the Shell.
  */
+export const symmyModuleKey = 'integration.symmy';
 export const symmyAkrosModuleKeys = [
   'commerce.catalog',
   'commerce.customer-context',
@@ -50,7 +54,7 @@ export const symmyAkrosModuleKeys = [
   'party.registry',
   'pricing.price-group-catalog',
   'privacy.core',
-  'integration.symmy',
+  symmyModuleKey,
 ] as const;
 export type SymmyAkrosModuleKey = (typeof symmyAkrosModuleKeys)[number];
 export type StageModuleKey = StageMarketModuleKey | SymmyAkrosModuleKey;
@@ -70,8 +74,11 @@ export const stageActivationScopes: readonly {
   },
   // The N1 storefront files every contact and product inquiry as a Task, and sells through its catalogue.
   { moduleKeys: [taxModuleKey, 'work.tasks'], tenantId: N1_TENANT_ID },
-  // The AKROS playground storefront sells for its one company, which Symmy C14 feeds.
-  { moduleKeys: [taxModuleKey, ...symmyAkrosModuleKeys], tenantId: AKROS_PLAYGROUND_TENANT_ID },
+  // The AKROS playground storefront sells for its one company, which Symmy C14 feeds, and shows its blog from Content.
+  {
+    moduleKeys: [taxModuleKey, ...symmyAkrosModuleKeys, contentModuleKey],
+    tenantId: AKROS_PLAYGROUND_TENANT_ID,
+  },
 ];
 export const stageActivationTenantIds = [demoTenantId, N1_TENANT_ID, AKROS_PLAYGROUND_TENANT_ID] as const;
 
@@ -99,7 +106,12 @@ export const activationSellingEvidence = (
       );
 };
 
-/** The release's own rules: `commerce.tax` wherever a Tenant sells or invoices. */
+/**
+ * The release's own rules: `commerce.tax` wherever a Tenant sells or invoices; `commerce.content` wherever Symmy C14
+ * feeds the AKROS playground (`integration.symmy` is active only there, by the reviewed activation), so the blog
+ * reads Content after a deploy alone.
+ */
 export const stageReleaseModuleRules: readonly ReleaseModuleRule[] = [
   { moduleKey: taxModuleKey, whereActive: sellingModuleKeys },
+  { moduleKey: contentModuleKey, whereActive: [symmyModuleKey] },
 ];

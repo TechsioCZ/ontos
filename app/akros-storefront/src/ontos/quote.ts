@@ -1,7 +1,9 @@
 import {
   OrderCutRequestSchema,
   OrderCutSnapshotSchema,
+  ShippingMethodSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
+import type { ShippingMethod } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { cartLineKey } from "@/features/cart/cart-state";
 import { getConfig } from "./config";
 import { Option, Schema } from "effect";
@@ -169,8 +171,8 @@ export interface CartQuote {
   totals: QuoteTotals | null;
 }
 
-const shippingMethod = Schema.Literals(["PPL", "CESKA_POSTA"]);
-const decodeShippingMethod = Schema.decodeUnknownOption(shippingMethod);
+// Any shipping code the owner knows: a method this shop does not offer is refused by the owner's dry run, as at checkout.
+const decodeShippingMethod = Schema.decodeUnknownOption(ShippingMethodSchema);
 /** The edge's answer to a dry run: the storefront order result. */
 const dryRunVerdict = Schema.Struct({
   issues: Schema.optional(Schema.Array(Schema.Unknown)),
@@ -231,12 +233,17 @@ interface OwnerQuoteCommand {
   dryRun: true;
   lines: OwnerQuoteLine[];
   marketId?: string;
-  paymentMethod?: "BANK_TRANSFER_ADVANCE" | "CASH_ON_DELIVERY" | "ONLINE_GATEWAY";
+  paymentMethod?: QuotePaymentMethod;
   shippingMethod: string;
 }
-const paymentMethodDecoder = Schema.decodeUnknownOption(
-  Schema.Literals(["BANK_TRANSFER_ADVANCE", "CASH_ON_DELIVERY", "ONLINE_GATEWAY"]),
-);
+const quotePaymentMethod = Schema.Literals([
+  "BANK_TRANSFER_ADVANCE",
+  "CASH_ON_DELIVERY",
+  "CASH_AT_STORE",
+  "ONLINE_GATEWAY",
+]);
+type QuotePaymentMethod = typeof quotePaymentMethod.Type;
+const paymentMethodDecoder = Schema.decodeUnknownOption(quotePaymentMethod);
 
 const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
   // Only verified lines are quoted, and a verified line carries the net unit price the owner checks (net first).
@@ -261,12 +268,11 @@ const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
 };
 
 /** The owner validates the exact cart and computes totals without storing an order. */
-type QuotePaymentMethod = "BANK_TRANSFER_ADVANCE" | "CASH_ON_DELIVERY" | "ONLINE_GATEWAY";
 
 const ownerDryRun = async (
   cart: CartState,
   snapshot: ProductPage,
-  method: typeof shippingMethod.Type | undefined,
+  method: ShippingMethod | undefined,
   paymentMethod: QuotePaymentMethod | undefined,
   marketId: string | undefined,
   options: OperationOptions,
@@ -287,7 +293,9 @@ const ownerDryRun = async (
   if (marketId !== undefined) {
     command.marketId = marketId;
   }
-  if (paymentMethod !== undefined) {
+  // A payment is quoted only with its chosen shipping: the owner refuses a payment that does not go with it, and the
+  // pickup placeholder above is no shopper's choice.
+  if (paymentMethod !== undefined && method !== undefined) {
     command.paymentMethod = paymentMethod;
   }
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
@@ -393,15 +401,38 @@ const quantityIssues = (
   return issues;
 };
 
+/**
+ * The minimum quantity of the quantity break the line is charged at, when it is cheaper (net) than the item's base
+ * tier: the cart names it ("množstevní cena od 1 000 ks"). The base tier itself is no break.
+ */
+export const quantityBreakOf = (
+  tier: CatalogPriceTier | undefined,
+  tiers: readonly CatalogPriceTier[],
+): number | undefined => {
+  const [base] = tiers.toSorted((left, right) => left.minimumQuantity - right.minimumQuantity);
+  return tier !== undefined &&
+    base !== undefined &&
+    tier.minimumQuantity > base.minimumQuantity &&
+    tier.priceExcludingVatMinor < base.priceExcludingVatMinor
+    ? tier.minimumQuantity
+    : undefined;
+};
+
 const verifiedCartLine = (
   line: CartLine,
   product: CatalogProduct,
   variant: CatalogProductVariant | undefined,
   price: number,
   tier: CatalogPriceTier | undefined,
+  tiers: readonly CatalogPriceTier[],
 ): CartLine => {
   const item = variant ?? product;
-  const { unitWeightKg: _clientWeight, yourPrice: _clientYours, ...verifiedLine } = line;
+  const {
+    quantityPriceFrom: _clientBreak,
+    unitWeightKg: _clientWeight,
+    yourPrice: _clientYours,
+    ...verifiedLine
+  } = line;
   const result: CartLine = {
     ...verifiedLine,
     name: product.name,
@@ -421,6 +452,10 @@ const verifiedCartLine = (
   }
   if (item.customerPrice !== undefined) {
     result.yourPrice = true;
+  }
+  const breakFrom = quantityBreakOf(tier, tiers);
+  if (breakFrom !== undefined) {
+    result.quantityPriceFrom = breakFrom;
   }
   return result;
 };
@@ -465,7 +500,8 @@ const quoteLine = (
       priceChanged: false,
     };
   }
-  const [tier] = (variant?.priceTiers ?? product.detail.priceTiers)
+  const tiers = variant?.priceTiers ?? product.detail.priceTiers;
+  const [tier] = tiers
     .filter((candidate) => candidate.minimumQuantity <= line.quantity)
     .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
   const price = tier?.priceMinor ?? item.priceMinor;
@@ -474,10 +510,18 @@ const quoteLine = (
       ...stockIssues(item, line, label, messages),
       ...quantityIssues(item, line, label, messages),
     ],
-    line: verifiedCartLine(line, product, variant, price, tier),
-    // Net first: the net unit price is what the order is checked against; the gross shown follows it.
+    line: verifiedCartLine(line, product, variant, price, tier, tiers),
+    // Net first: the net unit price is what the order is checked against; the gross shown follows it. A line priced
+    // at another break of the same published tiers (its quantity changed in the cart) only moves to the break its
+    // quantity reaches: the catalog price did not change, so the shopper has nothing to accept.
     priceChanged:
-      line.priceExcludingVatMinor !== tier?.priceExcludingVatMinor || line.priceMinor !== price,
+      tier === undefined
+        ? line.priceExcludingVatMinor !== undefined || line.priceMinor !== price
+        : !tiers.some(
+            (candidate) =>
+              candidate.priceExcludingVatMinor === line.priceExcludingVatMinor &&
+              candidate.priceMinor === line.priceMinor,
+          ),
   };
 };
 
@@ -616,8 +660,9 @@ export const quoteCart = async <DeliveryId>(
       // Same lines the order will send; OntOS has the final word on availability and totals.
       const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
       const paymentMethod = Option.getOrUndefined(paymentMethodDecoder(paymentMethodId));
+      // The repriced lines: the owner checks the price each line is charged at its quantity.
       const { order, shippingIncluded } = await ownerDryRun(
-        cart,
+        { lines, version: 3 },
         snapshot,
         method,
         paymentMethod,

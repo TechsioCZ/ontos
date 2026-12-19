@@ -132,6 +132,7 @@ const DeliveryTestLive = Layer.effectContext(
     const tenantMigration = yield* migration('20261022052927_email-delivery-tenant-scope');
     const companyKeyMigration = yield* migration('20261116002959_email-delivery-company-key');
     const activationMigration = yield* migration('20261217090000_email-storefront-order-activation');
+    const documentMigration = yield* migration('20261218040000_email-erp-document-pdf');
     // Minimal owner tables with the same RLS shape as finance-billing's migration.
     yield* Effect.forEach(
       [
@@ -157,6 +158,7 @@ const DeliveryTestLive = Layer.effectContext(
         ...tenantMigration,
         ...companyKeyMigration,
         ...activationMigration,
+        ...documentMigration,
         "update demo_email.settings set value = '2026-10-22T00:00:00.000Z' where key = 'enabled_since'",
       ],
       (statement) => admin.unsafe(statement),

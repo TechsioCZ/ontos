@@ -90,6 +90,12 @@ describe("owner issues are worded from their code, never from the owner's Czech 
     expect(ownerIssueText({ code: "MARKET_UNAVAILABLE" }, undefined, cs, eur)).toBe(
       "V tomto trhu nyní nelze objednávat.",
     );
+    expect(ownerIssueText({ code: "PAYMENT_SHIPPING_MISMATCH" }, undefined, sk, eur)).toBe(
+      "Zvolený spôsob platby nie je možné použiť so zvolenou dopravou. Vyberte, prosím, iný.",
+    );
+    expect(ownerIssueText({ code: "SHIPPING_UNAVAILABLE" }, undefined, cs, eur)).toBe(
+      "Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný.",
+    );
   });
 
   it("falls back to a generic sentence when a number is missing", () => {
@@ -277,7 +283,12 @@ describe("cart quote and order speak the market language for owner rejections", 
                   carrierTrackingAvailable: false,
                   paymentAvailable: false,
                   paymentMethods: [
-                    { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+                    {
+                      id: "CASH_ON_DELIVERY",
+                      priceMinor: 0,
+                      shippingMethodIds: ["PPL"],
+                      title: "Platba v hotovosti",
+                    },
                   ],
                   shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
                 },
