@@ -39,7 +39,10 @@ import { Reactivity } from 'effect/reactivity';
 
 import { nameGroupDefinitionRouteReader } from './support/symmy-c14-group-definition-reader.mts';
 import { prepareInternalSyncAuthority } from './support/symmy-c14-sync-authority.mts';
-import { assertInternalSyncCatalog } from './support/symmy-c14-sync-catalog-facts.mts';
+import {
+  assertInternalSyncCatalog,
+  assertInternalSyncCatalogUnchanged,
+} from './support/symmy-c14-sync-catalog-facts.mts';
 import { internalSyncSource } from './support/symmy-c14-sync-plans.mts';
 import {
   assertInternalSyncPrices,
@@ -1093,6 +1096,8 @@ it.live(
         expect(resentEffects.filter(({ effect_key }) => effect_key.startsWith('readiness-'))).toEqual([]);
         expect(resentEffects.filter(({ effect_key }) => effect_key === 'product-bind')).toHaveLength(2);
         expect(new Set(resentEffects.map(({ status }) => status))).toEqual(new Set(['accepted_no_change']));
+        // Catalog holds exactly what the first import left: same correlations, same facts, same revisions.
+        yield* assertInternalSyncCatalogUnchanged(catalogEvidence.authority, originalCatalog);
         expect(yield* assertInternalSyncPrices(pricedCatalog)).toEqual(originalPrices);
         expect(yield* configuredRoutes).toEqual(initialRoutes);
         expect(yield* provisioningCount).toBe(2);
