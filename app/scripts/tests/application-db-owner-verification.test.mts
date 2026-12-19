@@ -63,6 +63,7 @@ it.effect(
           'verticals/promotion/scripts/verify-db-schema.mts',
           'verticals/communications/scripts/verify-db-schema.mts',
           'verticals/content/scripts/verify-db-schema.mts',
+          'verticals/channel-publication/scripts/verify-db-schema.mts',
           'verticals/symmy-integration/scripts/verify-db-schema.mts',
         ].toSorted(),
       );
