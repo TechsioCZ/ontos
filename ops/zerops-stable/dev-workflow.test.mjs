@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -304,4 +304,79 @@ test('the build refuses release packages that contain credential files or the co
   assert.notEqual(scan({ '.env': 'TOKEN=1' }), 0);
   assert.notEqual(scan({ 'id_ed25519': 'private key' }), 0);
   assert.notEqual(scan({ 'manifest.json': `${config}\n` }), 0);
+});
+
+test('the access job collects each distinct release catalog once, oldest first, and prints none of it', () => {
+  const collect = workflow.jobs.access.steps.find((step) => step.name === 'Collect the access catalog of every release');
+  assert.ok(collect, 'the step that collects the release catalogs');
+  const git = (cwd, args, date) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result;
+  };
+  const root = mkdtempSync(join(tmpdir(), 'ontos-dev-catalogs-'));
+  try {
+    const repo = join(root, 'repo');
+    const runner = join(root, 'runner');
+    const summary = join(root, 'summary');
+    mkdirSync(repo);
+    mkdirSync(runner);
+    git(repo, ['init', '-q'], '2026-01-01T00:00:00Z');
+    const release = (tag, content, date) => {
+      if (content === undefined) rmSync(join(repo, 'app/topology/authorization-catalog.json'), { force: true });
+      else {
+        mkdirSync(join(repo, 'app/topology'), { recursive: true });
+        writeFileSync(join(repo, 'app/topology/authorization-catalog.json'), content);
+      }
+      // Every commit differs so each release has its own commit, even when the catalogs repeat.
+      writeFileSync(join(repo, 'n.txt'), `${date}\n`);
+      git(repo, ['add', '-A'], date);
+      git(repo, ['commit', '-q', '-m', tag], date);
+      git(repo, ['tag', '-a', '-m', tag, tag], date);
+    };
+    const A = '{"catalog":"marker-A"}\n';
+    const B = '{"catalog":"marker-B"}\n';
+    release('sales-stable/2026-01-01', A, '2026-01-01T00:00:00Z');
+    release('sales-stable/2026-01-02', A, '2026-01-02T00:00:00Z');
+    release('sales-stable/2026-01-03', undefined, '2026-01-03T00:00:00Z');
+    release('sales-stable/2026-01-04', B, '2026-01-04T00:00:00Z');
+    release('sales-stable/2026-01-05', A, '2026-01-05T00:00:00Z');
+    release('other/2026-01-06', '{"catalog":"marker-C"}\n', '2026-01-06T00:00:00Z');
+    const result = spawnSync('bash', ['-c', collect.run], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, RUNNER_TEMP: runner, GITHUB_STEP_SUMMARY: summary },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const catalogs = join(runner, 'catalogs');
+    assert.deepEqual(readdirSync(catalogs).sort(), ['0001.json', '0002.json']);
+    assert.equal(readFileSync(join(catalogs, '0001.json'), 'utf8'), A);
+    assert.equal(readFileSync(join(catalogs, '0002.json'), 'utf8'), B);
+    assert.doesNotMatch(result.stdout + result.stderr, /marker-/u);
+    assert.match(readFileSync(summary, 'utf8'), /Distinct release catalogs: 2/u);
+
+    const bare = join(root, 'bare');
+    mkdirSync(bare);
+    git(bare, ['init', '-q'], '2026-02-01T00:00:00Z');
+    writeFileSync(join(bare, 'n.txt'), 'no catalog\n');
+    git(bare, ['add', '-A'], '2026-02-01T00:00:00Z');
+    git(bare, ['commit', '-q', '-m', 'no catalog'], '2026-02-01T00:00:00Z');
+    git(bare, ['tag', '-a', '-m', 'sales-stable/2026-02-01', 'sales-stable/2026-02-01'], '2026-02-01T00:00:00Z');
+    const runnerBare = join(root, 'runner-bare');
+    mkdirSync(runnerBare);
+    const missing = spawnSync('bash', ['-c', collect.run], {
+      cwd: bare,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, RUNNER_TEMP: runnerBare, GITHUB_STEP_SUMMARY: join(root, 'summary-missing') },
+    });
+    assert.notEqual(missing.status, 0);
+    const empty = join(runnerBare, 'catalogs');
+    assert.ok(!existsSync(empty) || readdirSync(empty).length === 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
