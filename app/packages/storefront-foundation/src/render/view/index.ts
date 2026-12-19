@@ -22,6 +22,20 @@ export {
   RenderStockKindSchema,
   RenderUnpricedOutcomeSchema,
 } from './page-view.ts';
+export {
+  StorefrontProductSearchResponseSchema,
+  StorefrontSearchFiltersSchema,
+  StorefrontSearchResponseSchema,
+  StorefrontSearchSortSchema,
+  StorefrontSearchSuggestionsResponseSchema,
+} from './search.ts';
+export type {
+  StorefrontProductSearchResponse,
+  StorefrontSearchFilters,
+  StorefrontSearchResponse,
+  StorefrontSearchSort,
+  StorefrontSearchSuggestionsResponse,
+} from './search.ts';
 export type {
   JsonLdValue,
   MediaState,
