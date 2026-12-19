@@ -432,20 +432,25 @@ const namesNoRunHit = (answer: Exchange, seeded: readonly SeededHit[]) => {
   );
 };
 
-/** Whether a complete Full Search answer names none of the run's retired Categories and withdrawn Content. */
-const fullNamesNoRunHit = (answer: Exchange, seeded: readonly SeededHit[]) => {
+/**
+ * The verdict on one complete Full Search answer after cleanup: a turned-off Category or Content group proves
+ * nothing and is BLOCKED, while any leaked value still fails.
+ */
+const fullCleanupVerdict = (answer: Exchange, seeded: readonly SeededHit[]): ProofVerdict => {
   const page = fullOf(answer);
   if (Option.isNone(page)) {
-    return false;
+    return 'FAIL';
   }
-  const own = new Set(ids(seeded));
+  if (leakedIn(answer, seededValues(seeded)).length > 0) {
+    return 'FAIL';
+  }
   const categories = fullHits(page.value, 'CATEGORIES');
   const content = fullHits(page.value, 'CONTENT');
   if (Option.isNone(categories) || Option.isNone(content)) {
-    return false;
+    return 'BLOCKED';
   }
-  const hits = [...categories.value, ...content.value];
-  return leakedIn(answer, seededValues(seeded)).length === 0 && hits.every(({ id }) => !own.has(id));
+  const own = new Set(ids(seeded));
+  return [...categories.value, ...content.value].every(({ id }) => !own.has(id)) ? 'PASS' : 'FAIL';
 };
 
 const recordJudgement = (judgement: Judgement) => record(check(PHASE, judgement.step, judgement.verdict, judgement));
@@ -659,16 +664,17 @@ export const runSuggestionGroups = (input: SuggestionGroupsInput) =>
         'full',
         fullQuestion,
         word,
-        (answer) => fullNamesNoRunHit(answer, seeded),
+        (answer) => fullCleanupVerdict(answer, seeded) !== 'FAIL',
         timeout,
       );
       yield* record(
         check(
           CLEANUP_PHASE,
           `retired run Categories and withdrawn run Content leave Full Search for "${word}"`,
-          fullCleared.passes ? 'PASS' : 'FAIL',
+          fullCleanupVerdict(fullCleared.answer, seeded),
           {
-            expected: 'an HTTP 200 Full Search answer naming none of them in its Category and Content groups',
+            expected:
+              'an HTTP 200 Full Search answer naming none of them in its ready Category and Content groups; a disabled group is BLOCKED',
             fields: {
               attempts: fullCleared.attempts,
               elapsedMs: Math.round(fullCleared.elapsedMs),

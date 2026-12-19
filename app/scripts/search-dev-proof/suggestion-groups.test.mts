@@ -48,6 +48,8 @@ const CLEARED_STEP = `retired run Categories and withdrawn run Content leave the
 const CLEARED_FULL_STEP = `retired run Categories and withdrawn run Content leave Full Search for "${word}"`;
 
 interface StorefrontOptions {
+  /** Full Search groups the storefront reports as turned off. */
+  readonly disabledFullGroups?: readonly ('CATEGORIES' | 'CONTENT')[];
   /** A faulty storefront that names a retired Category or withdrawn Content in another hit. */
   readonly echoRetiredName?: boolean;
   /** A faulty storefront that keeps retired Categories and withdrawn Content public. */
@@ -179,9 +181,17 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
     Effect.sync(() => {
       const { query } = decodeQuestion(body);
       if (route === 'full') {
+        const categoryRows = publicCategories(query);
+        const contentRows = publicContent(query);
         return answer({
-          categories: { items: publicCategories(query), state: 'ready' },
-          content: { items: publicContent(query), state: 'ready' },
+          categories:
+            options.disabledFullGroups?.includes('CATEGORIES') === true
+              ? { state: 'disabled' }
+              : { items: categoryRows, state: 'ready' },
+          content:
+            options.disabledFullGroups?.includes('CONTENT') === true
+              ? { state: 'disabled' }
+              : { items: contentRows, state: 'ready' },
           groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
           products: { items: productsFor(query), total: productsFor(query).length },
           state: 'results',
@@ -263,6 +273,16 @@ it.live('fails when another hit names a retired Category or withdrawn Content in
     const result = yield* prove({ echoRetiredName: true });
     expect(result.verdict(CLEARED_STEP)).toBe('FAIL');
     expect(result.verdict(CLEARED_FULL_STEP)).toBe('FAIL');
+  }),
+);
+
+it.live('blocks the Full Search cleanup when Full Search turns the Category or Content group off', () =>
+  Effect.gen(function* disabledGroup() {
+    for (const group of ['CATEGORIES', 'CONTENT'] as const) {
+      const result = yield* prove({ disabledFullGroups: [group] });
+      expect(result.verdict(CLEARED_STEP)).toBe('PASS');
+      expect(result.verdict(CLEARED_FULL_STEP)).toBe('BLOCKED');
+    }
   }),
 );
 

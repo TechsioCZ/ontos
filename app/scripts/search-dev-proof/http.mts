@@ -15,7 +15,7 @@ export type JsonValue = string | number | boolean | null | readonly JsonValue[] 
 export type JsonBody = Readonly<Record<string, JsonValue>>;
 
 /** One header name and value of an answer, as the HTTP client received them. */
-export type AnswerHeader = readonly [name: string, value: string | undefined];
+type AnswerHeader = readonly [name: string, value: string | undefined];
 
 export interface Exchange {
   readonly body: string;
