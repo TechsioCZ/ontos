@@ -58,6 +58,7 @@ import type { AccessChangesStoreService, AccessChangesState } from './persistenc
 import { AccessChangesStore } from './persistence/store.ts';
 import type { AccessPreviewFingerprint, AdoptionPreview, AdoptionPreviewItem, AffectedHolder } from './preview.ts';
 import { AccessPreviewFingerprintSchema, isActiveAssignment, previewAdoption } from './preview.ts';
+import { followsFullAccess } from './release-roles.ts';
 import type { RoleWithRevision } from './role-edits.ts';
 import { cellContentKey, cellsOfCapability, findRole } from './role-edits.ts';
 import type { AdoptionTarget } from './targets.ts';
@@ -504,6 +505,17 @@ export const adoptionDeltaOf = (
   return Result.succeed({ added: orderedChanges(added), removed: orderedChanges(removed) });
 };
 
+/**
+ * The unchanged Full access role follows every release by itself (ADR-0030, accepted amendment of 19 December
+ * 2026, #2249), so no item offers it, including one recorded before that rule.
+ */
+const withoutFollowers = (item: AccessChangeItem, roles: readonly RoleWithRevision[]): AccessChangeItem => {
+  const followers = new Set(roles.flatMap((role) => (followsFullAccess(role) ? [role.role.id] : [])));
+  return followers.size === 0
+    ? item
+    : { ...item, suggestedRoleIds: item.suggestedRoleIds.filter((roleId) => !followers.has(roleId)) };
+};
+
 /** A split or risk change no Role holds anything of: without an explicit choice it could only be declined. */
 const offersFirstGrant = ({ kind, suggestedRoleIds }: AccessChangeItem): boolean =>
   (kind === 'split' || kind === 'risk_changed') && suggestedRoleIds.length === 0;
@@ -519,7 +531,9 @@ const targetsOfItem = (
   const targets: AdoptionTarget[] = [];
   const returned = reintroduced(item, releases);
   // The offer as published: a chosen Role must not turn a suggestion-less offer into an ordinary one.
-  const firstGrantOffer = offersFirstGrant(state.items.find(({ id }) => id === item.id) ?? item);
+  const firstGrantOffer = offersFirstGrant(
+    withoutFollowers(state.items.find(({ id }) => id === item.id) ?? item, state.roles),
+  );
   for (const roleId of item.suggestedRoleIds) {
     const role = findRole(state.roles, roleId);
     // A removed capability grants no cell: the adoption strips it from the roles that still hold it,
@@ -563,12 +577,15 @@ export const withChosenRoles = (
   choices?: readonly RoleChoice[],
   roles: readonly RoleWithRevision[] = [],
 ): Result.Result<readonly AccessChangeItem[], AccessChangesError> => {
+  const offered = items.map((item) => withoutFollowers(item, roles));
   const available = (item: AccessChangeItem): readonly RoleId[] =>
     item.kind === 'new' || item.kind === 'declaration_changed' || offersFirstGrant(item)
       ? [
           ...new Set([
             ...item.suggestedRoleIds,
-            ...roles.flatMap(({ role }) => (role.tenantId === item.tenantId ? [role.id] : [])),
+            ...roles.flatMap((candidate) =>
+              candidate.role.tenantId === item.tenantId && !followsFullAccess(candidate) ? [candidate.role.id] : [],
+            ),
           ]),
         ]
       : item.suggestedRoleIds;
@@ -580,7 +597,7 @@ export const withChosenRoles = (
       );
     }
     named.add(choice.itemId);
-    const item = items.find(({ id }) => id === choice.itemId);
+    const item = offered.find(({ id }) => id === choice.itemId);
     if (item === undefined) {
       return Result.fail(
         accessChangesError(
@@ -603,7 +620,7 @@ export const withChosenRoles = (
     }
   }
   return Result.succeed(
-    items.map((item) => {
+    offered.map((item) => {
       const choice = choices?.find(({ itemId }) => itemId === item.id);
       return choice === undefined
         ? item
@@ -1134,7 +1151,8 @@ interface ItemViewRequest {
 }
 
 const itemView = (input: ItemViewRequest): AccessChangesItemView => {
-  const { assignments, at, item, releaseId, releases, revisions, roles } = input;
+  const { assignments, at, releaseId, releases, revisions, roles } = input;
+  const item = withoutFollowers(input.item, roles);
   // A superseded offer is shown as it was made; the latest descriptor would describe another effect.
   const superseding = supersedingReleaseOf(item, releases);
   const offered = releases.find(({ id }) => id === item.catalogSnapshotId);
