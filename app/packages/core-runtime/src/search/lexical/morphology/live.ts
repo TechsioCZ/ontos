@@ -6,7 +6,9 @@ import { LexicalAnalyzerUnavailable } from '../analyzer-unavailable.ts';
 import { MorphologyDictionary } from '../contracts.ts';
 import type { MorphologyDictionaryPort, MorphologyIdentity } from '../contracts.ts';
 import { CS_LEXICON_DATA_V1 } from './cs-data-v1.ts';
-import { CS_LEXICON_DATA_V2 } from './cs-data-v2.ts';
+import { CS_LEXICON_META_V2 } from './cs-data-v2-meta.ts';
+import csDataV2Pack from './cs-data-v2.json' with { type: 'json' };
+import { unpackCsLexicon } from './cs-lexicon-pack.ts';
 import {
   CS_MORPHOLOGY_ANALYZER_ID,
   CS_MORPHOLOGY_ANALYZER_VERSION,
@@ -18,11 +20,12 @@ import type { CsLexicon, CsLexiconData, CsLexiconRead, CsLexiconVersion } from '
 /**
  * Every data version this build can load, oldest first; the last one is current. A superseded
  * version stays here until no active generation was built with it, so a dictionary upgrade does
- * not close reads while the new generation rebuilds.
+ * not close reads while the new generation rebuilds. The data is bundled as a JSON asset because
+ * the backend federation remote runs from its fetched bytes and cannot read files beside the module.
  */
 export const CS_LEXICON_DATA_VERSIONS: readonly [CsLexiconVersion, ...CsLexiconVersion[]] = [
   CS_LEXICON_DATA_V1,
-  CS_LEXICON_DATA_V2,
+  CS_LEXICON_META_V2,
 ];
 
 type LoadedCsLexicon =
@@ -104,7 +107,7 @@ export const loadCsMorphologyLexicons = Effect.fn('CoreSearch.morphology.loadCsM
 
 const shippedReaders: ReadonlyMap<string, () => CsLexiconRead> = new Map([
   [CS_LEXICON_DATA_V1.dataVersion, () => readCsLexicon(CS_LEXICON_DATA_V1)],
-  [CS_LEXICON_DATA_V2.dataVersion, () => readCsLexicon(CS_LEXICON_DATA_V2)],
+  [CS_LEXICON_META_V2.dataVersion, () => unpackCsLexicon(csDataV2Pack, CS_LEXICON_META_V2)],
 ]);
 
 /**
