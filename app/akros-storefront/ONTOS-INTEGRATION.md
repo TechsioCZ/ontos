@@ -294,6 +294,68 @@ shows a price-change acceptance state; new additions use the fresh price. Orders
 `http://localhost:3020/cs/prodej/objednavky`; moving an order through the workflow there updates
 the open confirmation page within 10 seconds.
 
+## Comgate
+
+Comgate (REST v2, https://apidoc.comgate.cz/en/api/rest/) is the card gateway for `ONLINE_GATEWAY` when the storefront
+has a Comgate merchant. Without it the method is not offered. The demo gateway (`MOCK_HOSTED`, `ONTOS_DEMO_CARD_GATEWAY`)
+stays only where it is switched on today. The storefront has its own client in `src/ontos/comgate.ts`; the Payment
+vertical adapter (`app/verticals/payment/src/integrations/comgate`) is the reference for the wire shapes and the push
+rules, and it is not imported.
+
+Server environment (all three together, or none):
+
+| Variable                 | Meaning                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `AKROS_COMGATE_MERCHANT` | Comgate merchant id. Sent as the Basic authorization user with the secret; compared with every push and status.        |
+| `AKROS_COMGATE_SECRET`   | Comgate shop secret. Basic authorization password; the push carries it in plain text and it is compared, never stored. |
+| `AKROS_COMGATE_TEST`     | `true` for the Comgate test environment, `false` for production. Must match the merchant's mode.                       |
+
+Comgate has no webhook signature. The notify URL is configured in the Comgate merchant administration, not per payment:
+`POST /api/ontos/payments/comgate/notify`.
+
+Sequence:
+
+1. The shopper submits the order. OntOS places it with `payment.method: ONLINE_GATEWAY`, `status: PENDING` and no provider
+   reference yet.
+2. `POST /api/ontos/payments/comgate/start` proves the order to the owner with `StartStorefrontPayment` (the same proof as
+   the mock start route: the secret submission id for a guest, the portal account for a customer). The route then creates
+   the Comgate payment (`POST /v2.0/payment.json`, Basic authorization): `curr: "CZK"`, `price` = the order total in haléře
+   (100 to 100 000 000), `refId` = the order number, `email` and `fullName` from the order, `method: "ALL"`, `test` from
+   `AKROS_COMGATE_TEST`, and `url_paid` / `url_pending` / `url_cancelled` pointing at the shop's confirmation page.
+   It stores the returned `transId` on the order's payment through the owner (`payment.provider: "COMGATE"`,
+   `payment.providerRef: transId`, status stays PENDING) and answers the `redirect` URL to the shopper.
+3. The shopper pays at Comgate and returns to `/potvrzeni-objednavky?order=…`. That page shows the payment state the owner
+   holds. Query parameters are never read as the state, and the return alone records nothing.
+4. Comgate calls the notify endpoint server to server. It verifies the push (below), then reads the status of the
+   `transId` again with `GET /v2.0/payment/transId/{id}.json` and records only that answer with `RecordStorefrontPayment`.
+   The notify response is always a plain 200 for a verified push, so Comgate does not retry a settled one.
+
+Push verification (`verifyComgatePush`): the body decodes by its content type (JSON, or form-urlencoded with no repeated
+key); `secret` equals `AKROS_COMGATE_SECRET` (compared through SHA-256 digests); `merchant` equals
+`AKROS_COMGATE_MERCHANT`; `test` equals `AKROS_COMGATE_TEST`. Any failure answers an error and changes no order. A verified
+push only names the transaction. Its own `status` is kept for audit and never recorded.
+
+Status lookup verification (`verifyComgateStatus`): the answer must be the same `transId`, the same `refId` (order number),
+the same merchant and mode. For `PAID` the currency and `price` must also equal the order's total in haléře. A mismatch
+records nothing and answers an error.
+
+Status mapping (`mapComgateStatus`): `PAID` -> `PAID`; `CANCELLED` -> `CANCELLED`; `PENDING` and `AUTHORIZED` -> `PENDING`;
+any other status -> `FAILED`. Only `PAID` is a payment.
+
+Duplicate and out-of-order notifications: the owner's `RecordStorefrontPayment` replays the same outcome for the same
+provider reference without a change. A second notify for a transaction the order already has as `PAID` is answered as
+recorded and changes nothing. A notify for an unknown `transId`, or one whose `refId` is not the order's, answers an error
+and changes no order. A `PENDING` lookup after `PAID` never downgrades the order.
+
+Retry: after `FAILED` or `CANCELLED`, the checkout's "Zaplatit" calls `start` again. That creates a new Comgate payment
+with a new `transId`, stored as the order's `providerRef`. Comgate has no idempotency key, so the start is called once
+per press; a press whose answer was lost is answered by the owner's state (PENDING with the stored `transId`) before a
+new payment is created.
+
+Owner side (merchandise): `OrderPayment.provider` takes `COMGATE` besides `MOCK_HOSTED`; `RecordStorefrontPayment` names
+its provider and accepts a Comgate `transId`; a Comgate `PAID` is not gated by the demo switch but by the storefront's
+verified lookup. The order export reports `payment.provider` and `payment.status` as they are (see `docs.ts`).
+
 ## Screen matrix
 
 Result column: unit/component tests in `tests/` (vitest) plus the live headless check on

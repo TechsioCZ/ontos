@@ -17,6 +17,27 @@ const configured = (name: string, fallback: string, valid: RegExp): string => {
   return value;
 };
 
+export interface ComgateConfig {
+  readonly merchant: string;
+  readonly secret: string;
+  readonly test: boolean;
+}
+
+const comgateConfig = (): ComgateConfig | undefined => {
+  const merchant = process.env.AKROS_COMGATE_MERCHANT?.trim() ?? "";
+  const secret = process.env.AKROS_COMGATE_SECRET?.trim() ?? "";
+  const test = process.env.AKROS_COMGATE_TEST?.trim() ?? "";
+  if (merchant === "" && secret === "") {
+    return undefined;
+  }
+  if (merchant === "" || secret === "" || (test !== "true" && test !== "false")) {
+    throw new Error(
+      "AKROS_COMGATE_MERCHANT, AKROS_COMGATE_SECRET and AKROS_COMGATE_TEST (true|false) must all be set",
+    );
+  }
+  return { merchant, secret, test: test === "true" };
+};
+
 export const getConfig = () => {
   const legalEntityId = configured(
     "ONTOS_STOREFRONT_LEGAL_ENTITY_ID",
@@ -25,6 +46,11 @@ export const getConfig = () => {
   );
   const environment = process.env.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT;
   return {
+    /**
+     * The Comgate merchant of this storefront (`AKROS_COMGATE_MERCHANT`, `AKROS_COMGATE_SECRET`, `AKROS_COMGATE_TEST`
+     * `true`|`false`). Unset, the online card payment is not offered; half set is a configuration error.
+     */
+    comgate: comgateConfig(),
     /** The Storefront client this instance is registered as (client_credentials at the Shell). */
     clientId: process.env.ONTOS_STOREFRONT_CLIENT_ID,
     clientSecret: process.env.ONTOS_STOREFRONT_CLIENT_SECRET,
