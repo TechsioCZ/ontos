@@ -186,7 +186,7 @@ const SuggestionProbe = ({
 }) => {
   const suggestions = useSearchSuggestions(revision, value, locale);
   return (
-    <ul aria-label="Probe suggestions">
+    <ul>
       {suggestions.map((suggestion) => (
         <li key={`${suggestion.ref.resourceId}:${suggestion.title ?? ''}`}>{suggestion.title ?? 'hidden'}</li>
       ))}
