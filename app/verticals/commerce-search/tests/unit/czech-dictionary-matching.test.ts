@@ -134,7 +134,7 @@ describe('Czech dictionary matching', () => {
     }),
   );
 
-  it.effect('keeps the hand-written seed form when the dictionary does not know the surface', () =>
+  it.effect('keeps the hand-written seed lexeme when the converted Majka rows hold the same lemma', () =>
     Effect.gen(function* matchesSeedForm() {
       const { identity, outcome } = yield* search('zidlemi', cfg, 'Jídelní židle');
       const { paths } = yield* matched(outcome);
