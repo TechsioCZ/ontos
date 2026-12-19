@@ -54,10 +54,6 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
-import {
-  CreateApplicabilityBindingPayloadSchema,
-  CreateRulePayloadSchema,
-} from '../../shared/actions/policy-administration.ts';
 import type { GuestBuildOwnerCalls } from '../../src/adapters/guest-build-owner-calls.ts';
 import { serveGuestCoverageBuild } from '../../src/api/seal-guest-discovery-coverage.read.ts';
 import {
@@ -69,7 +65,6 @@ import {
 import { resolveGuestBuildCoverage } from '../../src/services/guest-coverage-evaluator.ts';
 import { verifyGuestCoverage } from '../../src/services/guest-coverage-verification.ts';
 import { readGuestCoverageVerificationSnapshot } from '../../src/services/guest-coverage-verification-snapshot.ts';
-import { assortmentPolicyPersistenceForScope } from '../../src/services/policy-administration.service.ts';
 import { guestVisibilityFixture, identityConnectionString } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 
@@ -82,7 +77,6 @@ const classificationBasis = 'assignments:3;hierarchy:2';
 const basisKey = `v1:${'a'.repeat(64)}`;
 /** The Registry UUID of the active Storefront Application the Customer Context material names; the slice keeps the slug. */
 const storefrontApplicationId = randomUUID();
-const before = '2020-01-01T00:00:00.000Z';
 const transitionAt = DateTime.makeUnsafe('2090-01-01T00:00:00.000Z');
 const candidateDigest = `v1-${'0'.repeat(64)}`;
 const unavailable = { status: 'UNVERIFIABLE' } as const;
@@ -158,68 +152,6 @@ const workerScope = Effect.fnUntraced(function* workerScope(issuer: PgClient.PgC
   });
   return trustVerifiedGatewayPrincipalContext(scope, 'c'.repeat(64), { assertion, audience }, undefined, claim);
 });
-
-const seedPolicy = (admin: Database, scope: Seller, effect: 'ALLOW' | 'DENY', effectiveFrom = before) =>
-  inScope(admin, scope, (tx) =>
-    Effect.gen(function* seedPolicyRows() {
-      const { legalEntityId, principalId, tenantId } = scope;
-      const actor = { actorPrincipalId: principalId, tenantId };
-      const store = assortmentPolicyPersistenceForScope(tx, scope);
-      const metadata = { provenanceRef: 'guest-coverage-postgres', reason: 'Seed a seller-scoped discovery policy' };
-      const created = yield* store.createRule({
-        ...Schema.decodeUnknownSync(CreateRulePayloadSchema)({
-          ...metadata,
-          effect,
-          purpose: 'VISIBILITY',
-          selector: { kind: 'ALL' },
-          stableCode: `coverage.${legalEntityId}.${effect.toLowerCase()}`,
-        }),
-        ...actor,
-        actionInvocationId: randomUUID(),
-      });
-      if (!('initialRuleRevisionId' in created)) {
-        expect.unreachable('Expected a new rule revision');
-      }
-      const bound = yield* store.createBinding({
-        ...Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
-          ...metadata,
-          audience: { kind: 'SHARED' },
-          commercialScope: {
-            channelRef: {
-              moduleId: 'commerce.channel',
-              resourceId: slice.channel,
-              resourceType: 'commerce.channel.channel',
-              tenantId,
-            },
-            sellingLegalEntityRef: {
-              moduleId: 'core.identity',
-              resourceId: legalEntityId,
-              resourceType: 'core.identity.legal-entity',
-              tenantId,
-            },
-          },
-          effectiveFrom,
-          ruleRevisionRef: {
-            ownerModuleId: 'commerce.assortment',
-            revision: '1',
-            sourceRef: {
-              moduleId: 'commerce.assortment',
-              resourceId: created.initialRuleRevisionId,
-              resourceType: 'commerce.assortment.rule-revision',
-              tenantId,
-            },
-          },
-        }),
-        ...actor,
-        actionInvocationId: randomUUID(),
-        legalEntityId,
-      });
-      if (!('bindingId' in bound)) {
-        expect.unreachable('Expected a new Applicability Binding');
-      }
-      return bound.bindingId;
-    }),
-  );
 
 const materialFor = (scope: Seller, applicationId = storefrontApplicationId) =>
   Schema.decodeUnknownSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)({
@@ -621,8 +553,16 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           yield* identityConnectionString(connections, ASSORTMENT_REQUEST_IDENTITY),
         );
         expect(yield* client`select session_user as role`).toEqual([{ role: ASSORTMENT_REQUEST_IDENTITY.role }]);
-        const admin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
         const runtime = yield* makeTestDatabaseFromClient(client, coreRelations);
+        // Policy is written as Assortment's Actions write it: by the request login under a gateway scope grant. Only an
+        // enrolled login installs a scope on demo, so the administrative login only seeds the Core identities.
+        const databases: GuestVisibilityDatabases = {
+          admin: yield* makeTestDatabaseFromClient(adminClient, coreRelations),
+          gateway: { admin: adminClient, issuer },
+          runtime,
+        };
+        const policyOf = (scope: Seller) =>
+          guestVisibilityFixture(databases, { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId });
         const own = seller(randomUUID(), randomUUID());
         const other = seller(own.tenantId, own.principalId);
         const foreign = seller(randomUUID(), randomUUID());
@@ -630,10 +570,14 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         yield* seedIdentity(adminClient, other, false);
         yield* seedIdentity(adminClient, foreign, true);
         yield* addTestGatewayScopeGrantCleanup(adminClient, [own.tenantId, foreign.tenantId]);
-        const currentAllow = yield* seedPolicy(admin, own, 'ALLOW');
-        const scheduledDeny = yield* seedPolicy(admin, own, 'DENY', DateTime.formatIso(transitionAt));
-        yield* seedPolicy(admin, other, 'DENY');
-        yield* seedPolicy(admin, foreign, 'ALLOW');
+        const ownPolicy = policyOf(own);
+        const currentAllow = (yield* ownPolicy.bind({ effect: 'ALLOW' })).bindingId;
+        const scheduledDeny = (yield* ownPolicy.bind({
+          effect: 'DENY',
+          effectiveFrom: DateTime.formatIso(transitionAt),
+        })).bindingId;
+        yield* policyOf(other).bind({ effect: 'DENY' });
+        yield* policyOf(foreign).bind({ effect: 'ALLOW' });
         const primary = yield* workerScope(issuer, own);
         // D24 browsing at an instant inside the current ALLOW, before the scheduled DENY starts, sees only the Bindings
         // current then; the build below must still end its validity at the scheduled start.

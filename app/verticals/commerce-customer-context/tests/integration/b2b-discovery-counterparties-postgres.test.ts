@@ -53,7 +53,13 @@ it.live(
           ),
         );
         const admin = Context.get(adminContext, PgClient.PgClient);
-        const coreDatabase = yield* testCoreDatabase.pipe(Effect.provide(adminContext));
+        // Only an enrolled runtime login installs a tenant scope; the administrative one only seeds rows.
+        const runtimeContext = yield* Layer.build(
+          PgClient.layer({ url: Redacted.make(isolated.connections.runtime.connectionString) }).pipe(
+            Layer.provideMerge(Reactivity.layer),
+          ),
+        );
+        const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provide(runtimeContext));
         const fixture = yield* Effect.acquireRelease(
           makeLiveOperationFixture({
             access: 'allowed',
@@ -73,7 +79,7 @@ it.live(
         );
         const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
         const page = (storefront: string, after: string | undefined, take: number) =>
-          coreDatabase.transaction(
+          runtimeDatabase.transaction(
             Effect.fn('B2bDiscoveryEnrolment.page')(function* read(transaction) {
               const scope = { ...principal, correlationId: 'internal-b2b-discovery-enrolment' };
               const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
@@ -121,7 +127,7 @@ it.live(
          * enrolled set must stop being admissible for its buyers.
          */
         const admits = (buyer: string, target: Company) =>
-          coreDatabase.transaction(
+          runtimeDatabase.transaction(
             Effect.fn('B2bDiscoveryEnrolment.admits')(function* read(transaction) {
               const scope = { ...principal, correlationId: 'internal-b2b-discovery-admission' };
               const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);

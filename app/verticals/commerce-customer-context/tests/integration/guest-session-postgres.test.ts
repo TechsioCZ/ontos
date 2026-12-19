@@ -47,7 +47,13 @@ it.live(
           ),
         );
         const admin = Context.get(adminContext, PgClient.PgClient);
-        const coreDatabase = yield* testCoreDatabase.pipe(Effect.provide(adminContext));
+        // Only an enrolled runtime login installs a tenant scope; the administrative one only seeds rows.
+        const runtimeContext = yield* Layer.build(
+          PgClient.layer({ url: Redacted.make(isolated.connections.runtime.connectionString) }).pipe(
+            Layer.provideMerge(Reactivity.layer),
+          ),
+        );
+        const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provide(runtimeContext));
         const fixture = yield* Effect.acquireRelease(
           makeLiveOperationFixture({
             access: 'allowed',
@@ -70,7 +76,7 @@ it.live(
         const inStore = <Value, Failure>(
           work: (store: ReturnType<typeof guestSessionPersistenceForTransaction>) => Effect.Effect<Value, Failure>,
         ) =>
-          coreDatabase.transaction(
+          runtimeDatabase.transaction(
             Effect.fn('GuestSession.inStore')(function* run(transaction) {
               const scoped = yield* installOperationalScope(
                 transaction,
