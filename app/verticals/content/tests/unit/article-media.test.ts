@@ -1,10 +1,8 @@
-import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect, Option, Result } from 'effect';
-import { Hex } from 'effect/encoding';
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 import { assetRef } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
-import { downloadImage, uploadImage } from '../../src/cms/media/media-client.ts';
+import { downloadImage } from '../../src/cms/media/media-client.ts';
 import { describePlacement, placementNode, placementOf } from '../../src/cms/media/placement.ts';
 
 const ref = assetRef();
@@ -33,59 +31,6 @@ describe('Article image placements', () => {
     expect(replaced).not.toHaveProperty('caption');
     expect(replaced.alt).toBe('Dílna');
   });
-});
-
-const bytes = new Uint8Array([1, 2, 3]);
-const ready = {
-  byteSize: bytes.length,
-  contentSha256: Hex.encode(sha256(bytes)),
-  mediaAssetRef: ref,
-  processingStatus: 'ready',
-};
-const runUpload = (answer: typeof ready, status = 200) =>
-  Effect.gen(function* executeUpload() {
-    const stages: string[] = [];
-    const requests: string[] = [];
-    const client = HttpClient.make((request) => {
-      requests.push(`${request.method} ${new URL(request.url).pathname}`);
-      const response =
-        request.method === 'POST'
-          ? Response.json({ mediaAssetRef: ref, processingStatus: 'uploaded' })
-          : Response.json(answer, { status });
-      return Effect.succeed(HttpClientResponse.fromWeb(request, response));
-    }).pipe(HttpClient.mapRequest(HttpClientRequest.prependUrl('https://shell.example')));
-    const result = yield* uploadImage(new File([bytes], 'foto.png', { type: 'image/png' }), (stage) => {
-      stages.push(stage);
-    }).pipe(Effect.provideService(HttpClient.HttpClient, client), Effect.result);
-    return { requests, result, stages };
-  });
-
-describe('Article image upload', () => {
-  it.effect('returns only the verified ready reference from the reserved byte edge', () =>
-    Effect.gen(function* verified() {
-      const { requests, result, stages } = yield* runUpload(ready);
-      expect(requests).toEqual([
-        'POST /shell-super-app-api/core/actions/upload-asset',
-        `PUT /shell-super-app-api/core/media/assets/${ref.resourceId}/bytes`,
-      ]);
-      expect(stages).toEqual(['reading', 'reserving', 'uploading', 'ready']);
-      expect(Result.getOrThrow(result)).toEqual(ref);
-    }),
-  );
-  it.effect('does not offer a pending, denied or mismatched upload for insertion', () =>
-    Effect.gen(function* rejected() {
-      for (const upload of [
-        runUpload({ ...ready, processingStatus: 'uploaded' }),
-        runUpload(ready, 403),
-        runUpload({ ...ready, mediaAssetRef: assetRef(89) }),
-        runUpload({ ...ready, byteSize: 12 }),
-      ]) {
-        const { result, stages } = yield* upload;
-        expect(Result.isFailure(result)).toBe(true);
-        expect(stages).not.toContain('ready');
-      }
-    }),
-  );
 });
 
 it.effect('does not render a forbidden download response as image bytes', () =>

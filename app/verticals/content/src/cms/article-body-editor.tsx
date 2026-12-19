@@ -38,6 +38,7 @@ interface Props {
 }
 export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: Props) => {
   const id = useId();
+  const images = blocks.filter((block) => block.type === 'mediaPlacement');
   const [mediaOpen, setMediaOpen] = useState(false);
   const [address, setAddress] = useState<string | null>(null);
   const editor = useEditor({
@@ -148,6 +149,7 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
             </>
           )}
           {!compact &&
+            images.length > 0 &&
             button('Obrázek', 'Obrázek', () => {
               setMediaOpen(true);
               return true;
@@ -175,7 +177,7 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
         )}
         {mediaOpen && (
           <MediaDialog
-            existing={blocks.filter((block) => block.type === 'mediaPlacement')}
+            existing={images}
             onApply={(block) => {
               editor
                 .chain()
