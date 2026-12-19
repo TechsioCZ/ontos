@@ -241,6 +241,52 @@ test('every step that loads the config accepts only the DEV project and exact DE
   }
 });
 
+test('the access modes are dispatch-only DEV jobs in the delivery queue, with only the config and the Zerops token', () => {
+  const options = workflow.on.workflow_dispatch.inputs.mode.options;
+  for (const mode of ['access-check', 'access-release']) {
+    assert.ok(options.includes(mode), mode);
+    assert.ok(!mode.startsWith('accounts'), mode);
+  }
+  assert.ok(workflow.concurrency.group.includes("startsWith(inputs.mode, 'accounts')"));
+  assert.ok(workflow.concurrency.group.includes('zerops-dev-delivery'));
+  const job = workflow.jobs.access;
+  assert.ok(job, 'the access job');
+  assert.ok(String(job.if).includes('refs/heads/demo/sales-crm'));
+  assert.ok(String(job.if).includes("github.event_name == 'workflow_dispatch'"));
+  assert.deepEqual([...new Set(secretsOf(job))].sort(), ['STABLE_CONFIG_JSON', 'ZEROPS_TOKEN']);
+  const checkout = job.steps.find((step) => String(step.uses ?? '').startsWith('actions/checkout@'));
+  assert.equal(checkout.with['fetch-depth'], 0);
+  assert.equal(checkout.with['persist-credentials'], false);
+});
+
+test('access-check only checks, access-release applies, and both phases run even when the publication fails', () => {
+  const step = workflow.jobs.access.steps.find((candidate) => shell(candidate).includes('access-history'));
+  assert.ok(step, 'the step that checks or publishes the access catalog');
+
+  const check = runStep(step, { MODE: 'access-check', STABLE_CONFIG: '/cfg.json' });
+  assert.equal(check.status, 0, check.stderr);
+  const checkLines = check.nodeCalls.trim().split('\n');
+  assert.equal(checkLines.length, 2);
+  assert.equal(checkLines[0], 'ops/zerops-stable/gha-bootstrap.mjs access-release --config /cfg.json');
+  assert.match(checkLines[1], /^ops\/zerops-stable\/gha-bootstrap\.mjs access-history --config \/cfg\.json --catalogs \S+\/runner\/catalogs$/u);
+  for (const line of checkLines) assert.ok(!line.includes('--apply'), line);
+
+  const apply = runStep(step, { MODE: 'access-release', STABLE_CONFIG: '/cfg.json' });
+  assert.equal(apply.status, 0, apply.stderr);
+  const applyLines = apply.nodeCalls.trim().split('\n');
+  assert.equal(applyLines.length, 2);
+  for (const line of applyLines) assert.ok(line.endsWith(' --apply'), line);
+
+  const failing = runStep(step, { MODE: 'access-release', STABLE_CONFIG: '/cfg.json' }, {
+    setup: (directory) => {
+      writeFileSync(join(directory, 'bin', 'node'), `#!/bin/sh\necho "$@" >>"${directory}/node-calls"\n[ "$2" = access-release ] && exit 3\nexit 0\n`);
+      chmodSync(join(directory, 'bin', 'node'), 0o755);
+    },
+  });
+  assert.notEqual(failing.status, 0);
+  assert.equal(failing.nodeCalls.trim().split('\n').length, 2);
+});
+
 test('the build refuses release packages that contain credential files or the config itself', () => {
   const refuse = steps.find((step) => step.env?.RELEASE_DIR !== undefined && step.env?.STABLE_CONFIG_JSON !== undefined);
   assert.ok(refuse, 'the step that scans the release packages');

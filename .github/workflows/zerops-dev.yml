@@ -13,7 +13,7 @@ on:
         required: true
         default: demo/sales-crm
       mode:
-        description: Build/deploy/verify a release, explicitly start/stop DEV (a push wakes DEV), plan/reconcile DEV accounts, or inspect DEV durable work read-only (the OntOS Demo setup is zerops-dev-demo.yml)
+        description: Build/deploy/verify a release, explicitly start/stop DEV (a push wakes DEV), plan/reconcile DEV accounts, check or re-run the access catalog publication with historical field paths, or inspect DEV durable work read-only (the OntOS Demo setup is zerops-dev-demo.yml)
         type: choice
         required: true
         default: build
@@ -26,6 +26,8 @@ on:
           - accounts-plan
           - accounts
           - accounts-access
+          - access-check
+          - access-release
           - inspect
       include_datastores:
         description: Also stop DEV database and authorization services (stop only; preserves data)
@@ -575,6 +577,84 @@ jobs:
           if [[ "$MODE" == accounts ]]; then args+=(--apply); fi
           node ops/zerops-stable/gha-bootstrap.mjs "${args[@]}" >"$RUNNER_TEMP/dev-accounts.json"
           jq -r '"### DEV accounts (\(if .applied then "committed" else "dry run" end))\n", "- Created: \(.created | join(", ") | if . == "" then "none" else . end)", (if .backup then "- db18 backup: \(.backup)" else empty end)' "$RUNNER_TEMP/dev-accounts.json" >>"$GITHUB_STEP_SUMMARY"
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env: *vpn-clear-env
+        run: *vpn-clear
+  # The access catalog step of the delivery, repeatable on the running project without a redeploy. access-check only
+  # checks; access-release publishes again if needed, then records the field paths of releases published before
+  # releases carried them, from every sales-stable tag's catalog (distinct contents), so a role pinned on such a release
+  # keeps its field-group reads. Counts and ids only.
+  access:
+    name: Check or publish the DEV access catalog
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'access-check' || inputs.mode == 'access-release')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision with every tag
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the app workspace dependencies
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile --filter app
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: *dev-config
+      - name: Collect the access catalog of every release
+        run: |
+          set -euo pipefail
+          umask 077
+          catalogs="$RUNNER_TEMP/catalogs"
+          mkdir -p "$catalogs"
+          git for-each-ref --sort=creatordate --format='%(refname)' 'refs/tags/sales-stable/' >"$RUNNER_TEMP/release-tags.txt"
+          n=0
+          while read -r blob; do
+            n=$((n + 1))
+            git cat-file blob "$blob" >"$catalogs/$(printf '%04d' "$n").json"
+          done < <(while read -r ref; do
+              git rev-parse --quiet --verify "$ref^{commit}:app/topology/authorization-catalog.json" || true
+            done <"$RUNNER_TEMP/release-tags.txt" | awk '!seen[$0]++')
+          if [[ "$n" -eq 0 ]]; then
+            echo '::error::No sales-stable tag holds app/topology/authorization-catalog.json.'
+            exit 1
+          fi
+          printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
+      - name: Wake deployed DEV services
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *vpn-up
+      - name: Check or publish the access catalog and record historical field paths
+        env:
+          MODE: ${{ inputs.mode }}
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          publish=(access-release --config "$STABLE_CONFIG")
+          history=(access-history --config "$STABLE_CONFIG" --catalogs "$RUNNER_TEMP/catalogs")
+          if [[ "$MODE" == access-release ]]; then
+            publish+=(--apply)
+            history+=(--apply)
+          fi
+          status=0
+          node ops/zerops-stable/gha-bootstrap.mjs "${publish[@]}" || status=$?
+          node ops/zerops-stable/gha-bootstrap.mjs "${history[@]}" >"$RUNNER_TEMP/access-history.json" || status=$?
+          if [[ -s "$RUNNER_TEMP/access-history.json" ]]; then
+            jq -r '"### DEV access history (\(if .applied then "recorded" else "check" end))\n", "- Release catalogs read: \(.files)", "- Catalogs that reproduced a release: \(.matchedFiles | join(", ") | if . == "" then "none" else . end)", "- Releases still without field paths: \(.releasesWithoutPaths | join(", ") | if . == "" then "none" else . end)"' "$RUNNER_TEMP/access-history.json" >>"$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: *vpn-clear-env
