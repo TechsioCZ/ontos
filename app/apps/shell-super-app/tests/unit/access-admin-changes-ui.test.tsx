@@ -1090,6 +1090,12 @@ it('shows an item only Full access receives as applied, with nothing to decide',
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
 
+it('excludes a batch-eligible item only Full access receives from batch selection', () => {
+  show([{ ...followed, batchEligible: true }, another]);
+  expect(screen.queryByRole('checkbox', { name: `${key('selectItem')}${followed.capabilityKey}` })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: `${key('selectItem')}${another.capabilityKey}` })).toBeTruthy();
+});
+
 it('keeps an item waiting for the access release step pending, still with nothing to decide', () => {
   show([{ ...followed, automaticPendingRoleIds: ['role-full'], automaticRoleIds: [] }]);
   expect(screen.getByText(key('status.pending'))).toBeTruthy();

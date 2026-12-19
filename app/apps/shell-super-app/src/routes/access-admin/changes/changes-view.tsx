@@ -737,7 +737,7 @@ export const ChangesView = (props: ChangesViewProps) => {
                   {canAdopt && showsWideningWarning(item) && (
                     <StatusText status="warning">{t('shell.accessAdmin.changes.wideningWarning')}</StatusText>
                   )}
-                  {isBatchEligible(item) && (
+                  {isBatchEligible(item) && !followsWithoutDecision(item) && (
                     <changeSelectionForm.selectedIds
                       disabled={disabled || !sameBatch(item, selected[0])}
                       id={`change-select-${item.id}`}
