@@ -47,6 +47,14 @@ const unavailable = (reason = 'The isolated native test database is unavailable'
 const dumpFailed = (cause?: unknown) => unavailable('Schema-only dump failed', cause);
 const restoreFailed = (cause?: unknown) => unavailable('Schema-only restore failed', cause);
 const prefix = 'ontos_test_party_gateway_';
+/**
+ * Migration-owned reference rows a schema-only clone must carry. Catalog's standard symbol facts
+ * are written only by migration 20261217123903 and the runtime may only read them, so the
+ * schema-only dump drops them.
+ */
+const MIGRATION_REFERENCE_TABLES = [{ schema: 'catalog', table: 'standard_symbol_conversions' }] as const;
+const migrationReferenceRestoreFailed = (cause?: unknown) =>
+  unavailable('Unable to restore migration reference rows', cause);
 
 /**
  * The container that serves the local test PostgreSQL. The shared development Compose service is
@@ -363,7 +371,10 @@ const databaseCreation = Effect.fn('IsolatedNativeDatabase.databaseCreation')(fu
   return { createDatabase, restoreSchema: input.mode === schemaOnly && !useTemplate, useTemplate };
 });
 
-/** A fresh schema-only database; it never drains, copies, or deletes the source database's data. */
+/**
+ * A fresh schema-only database; it never drains, copies, or deletes the source database's business,
+ * trust or tenant data, and copies only migration-owned reference rows the schema-only dump drops.
+ */
 export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDatabase.make')(
   function* makeIsolatedNativeDatabaseFixture(input: IsolatedNativeDatabaseInput) {
     if (!supportsPurpose(input)) {
@@ -575,14 +586,50 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
         )
         .pipe(Effect.mapError((cause) => unavailable('Unable to initialize isolated trust configuration', cause)));
     }
+    const trustPrepared = yield* Clock.monotonicTimeNanos;
+    if (input.mode === schemaOnly) {
+      // Migration-owned reference rows are written only by migrations and the runtime can only
+      // read them, so the schema-only dump carries none. Never invent rows.
+      const presentTables = new Set(tables.map(({ schemaname, tablename }) => `${schemaname}.${tablename}`));
+      yield* Effect.forEach(
+        MIGRATION_REFERENCE_TABLES.filter(({ schema, table }) => presentTables.has(`${schema}.${table}`)),
+        Effect.fn('IsolatedNativeDatabase.restoreMigrationReferenceRows')(function* restoreMigrationReferenceRows({
+          schema,
+          table,
+        }): Effect.fn.Return<void, IsolatedNativeDatabaseError> {
+          const [sourceRows] = yield* admin.executor
+            .execute<{ readonly rows: unknown }>(
+              sql`select coalesce(json_agg(t), '[]'::json) as rows from ${sql.identifier(schema)}.${sql.identifier(table)} t`,
+              'objects',
+            )
+            .pipe(Effect.mapError(migrationReferenceRestoreFailed));
+          if (!Array.isArray(sourceRows?.rows) || sourceRows.rows.length === 0) {
+            return yield* unavailable(`The source has no migration reference rows for ${schema}.${table}`);
+          }
+          const json = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(sourceRows.rows).pipe(
+            Effect.mapError(migrationReferenceRestoreFailed),
+          );
+          yield* clone.executor
+            .execute(
+              sql`insert into ${sql.identifier(schema)}.${sql.identifier(table)} select * from json_populate_recordset(null::${sql.identifier(schema)}.${sql.identifier(table)}, ${json}::json)`,
+              'objects',
+            )
+            .pipe(Effect.mapError(migrationReferenceRestoreFailed));
+          return yield* Effect.void;
+        }),
+        { concurrency: 1, discard: true },
+      );
+    }
+    const referencePrepared = yield* Clock.monotonicTimeNanos;
     // Native receiver stdout is a JSON protocol, not a diagnostic stream.
     yield* Console.error('Native database clone:', {
       emptyVerificationSeconds: Number(emptyVerified - schemaPrepared) / 1e9,
       event: 'native-fixture-database-prepared',
       mode: input.mode,
+      referenceSeconds: Number(referencePrepared - trustPrepared) / 1e9,
       schemaSeconds: Number(schemaPrepared - cloneStarted) / 1e9,
       template: creation.useTemplate,
-      trustSeconds: Number((yield* Clock.monotonicTimeNanos) - emptyVerified) / 1e9,
+      trustSeconds: Number(trustPrepared - emptyVerified) / 1e9,
     });
     const retainedOriginalEnabled =
       (input.mode === 'empty' || input.mode === schemaOnly) && input.purpose === retainedPrivacyPurpose;
