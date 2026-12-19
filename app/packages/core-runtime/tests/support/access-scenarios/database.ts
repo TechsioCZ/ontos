@@ -1,5 +1,6 @@
+import { readMigrationStatements } from '../../../src/testing/migration-reader.ts';
 import type { PgClient } from '@effect/sql-pg';
-import { Context, Effect, FileSystem, Order } from 'effect';
+import { Context, Effect } from 'effect';
 
 import { TRUST_ROUTINES } from '../../../src/db/database-identity-manifest.ts';
 
@@ -20,27 +21,7 @@ const RUNTIME_ROLES = ['ontos_runtime', 'party_registry_runtime', 'party_registr
 const migrationDirectories = new URL('../../../drizzle/', import.meta.url);
 
 /** Every migration in committed order, split into the statements Drizzle's breakpoint markers delimit. */
-export const scenarioMigrations: Effect.Effect<readonly string[], never, FileSystem.FileSystem> = Effect.gen(
-  function* readMigrations() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = yield* fileSystem.readDirectory(migrationDirectories.pathname);
-    const statements: string[] = [];
-    for (const directory of directories.toSorted(Order.String)) {
-      const path = `${migrationDirectories.pathname}${directory}/migration.sql`;
-      const exists = yield* fileSystem.exists(path);
-      if (!exists) {
-        continue;
-      }
-      const contents = yield* fileSystem.readFileString(path);
-      for (const statement of contents.split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    return statements;
-  },
-).pipe(Effect.orDie);
+export const scenarioMigrations = Effect.sync(() => readMigrationStatements(migrationDirectories));
 
 /** One connection string pointed at another database of the same server. */
 export const replacedDatabase = (connectionString: string, database: string): string => {

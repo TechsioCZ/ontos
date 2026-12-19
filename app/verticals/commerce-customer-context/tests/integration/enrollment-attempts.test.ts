@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
 
 import {
   closeApplicationCompositionDurableAdmission,
@@ -831,13 +831,10 @@ it.live(
         });
         expect(replayed.portalEnrollmentAttemptId).toBe(created.portalEnrollmentAttemptId);
         expect(replayed.compositionRevision).toBe(ENROLLMENT_TEST_COMPOSITION_REVISION);
-        const [cutoverStatement] = readFileSync(
-          new URL(
-            '../../drizzle/20261002170900_enrollment-original-composition-revision/migration.sql',
-            import.meta.url,
-          ),
-          'utf-8',
-        ).split('--> statement-breakpoint');
+        const [cutoverStatement] = readMigrationStatements(
+          new URL('../../drizzle/', import.meta.url),
+          '20261002170900_enrollment-original-composition-revision',
+        );
         assert.isDefined(cutoverStatement);
         const cutoverGate = Schema.decodeSync(Schema.NonEmptyString)(cutoverStatement);
         const gateStart = cutoverGate.indexOf('DO $migration$');

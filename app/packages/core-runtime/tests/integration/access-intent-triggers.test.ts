@@ -1,5 +1,6 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Option, Schema, Layer } from 'effect';
+import { Effect, Option, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -24,10 +25,7 @@ import { makeTestPgSession, testDatabaseClients } from '../support/database.ts';
  * The migration is applied into a schema of its own, with the three Core identity tables it
  * references, so the suite neither depends on nor disturbs the shared test database.
  */
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenant = uid(1);
@@ -165,7 +163,6 @@ const accessMigrationProgram = Effect.gen(function* accessIntentTriggers() {
   // its probes must hold one explicit transaction on one backend.
   const connections = yield* loadDatabaseConnectionPair();
   const session = yield* makeTestPgSession(connections.admin.connectionString);
-  const fileSystem = yield* FileSystem.FileSystem;
   const crypto = yield* SecureRandom.SecureRandom;
   const schemaName = `access_triggers_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const schema = `"${schemaName}"`;
@@ -199,13 +196,12 @@ const accessMigrationProgram = Effect.gen(function* accessIntentTriggers() {
     yield* admin.unsafe(statement);
   }
 
-  const migration = yield* fileSystem.readFileString(migrationPath);
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
   // The tables live in `core` and the guard functions are defined in it; both move together so the
   // suite can apply the migration into a schema of its own.
-  for (const statement of migration
-    .replaceAll('"core"', schema)
-    .replaceAll('core.', `${schemaName}.`)
-    .split('--> statement-breakpoint')) {
+  for (const statement of migration.map((sql) =>
+    sql.replaceAll('"core"', schema).replaceAll('core.', `${schemaName}.`),
+  )) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

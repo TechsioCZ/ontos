@@ -1,3 +1,4 @@
+import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
 import { coreSearchStructuredProfileFingerprint } from '@app/core-runtime/search/structured/contracts';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'effect-rstest';
@@ -107,12 +108,7 @@ const decodeSnapshot = Schema.decodeUnknownSync(
 );
 const snapshot = (name: string | undefined) => readFileSync(new URL(`${name}/snapshot.json`, migrationRoot), 'utf-8');
 const migrationFolders = () => EffectArray.sort(readdirSync(migrationRoot), Order.String);
-const migrationStatements = () =>
-  migrationFolders()
-    .flatMap((folder) =>
-      readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8').split('--> statement-breakpoint'),
-    )
-    .map((statement) => statement.trim());
+const migrationStatements = () => readMigrationStatements(migrationRoot).map((statement) => statement.trim());
 
 interface RoutineAcl {
   publicRevoked: boolean;

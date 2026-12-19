@@ -1,3 +1,4 @@
+import { readMigrationStatements } from '../../packages/core-runtime/src/testing/migration-reader.ts';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
@@ -22,7 +23,6 @@ import {
 
 import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-registry/src/db/database-grants.ts';
 
-const statementBreakpoint = '--> statement-breakpoint';
 const coreOwner = 'core-runtime';
 const commerceSearchOwner = 'commerce-search';
 const workspacePackageSchema = Schema.fromJsonString(
@@ -130,11 +130,10 @@ it.effect('only pending migrations bootstrap roles named by executable PostgreSQ
     const ids = yield* migrationRuntimeIdentityIds(
       [
         'CREATE TABLE "audit TO !" (id integer)',
-        statementBreakpoint,
         'GRANT SELECT ON TABLE "audit TO !" TO party_registry_worker;',
         'ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO party_registry_runtime;',
         'GRANT shell_gateway_issuer TO analyst;',
-      ].join('\n'),
+      ],
       first.name,
     );
     const withRequirement = {
@@ -148,18 +147,18 @@ it.effect('only pending migrations bootstrap roles named by executable PostgreSQ
       'party_registry_worker',
     ]);
     expect(pendingMigrationRuntimeIdentityIds(withRequirement, [second])).toEqual(['shared_runtime']);
-    const failure = yield* migrationRuntimeIdentityIds('GRANT SELECT ON', first.name).pipe(Effect.flip);
+    const failure = yield* migrationRuntimeIdentityIds(['GRANT SELECT ON'], first.name).pipe(Effect.flip);
     expect(failure.reason).toContain(first.name);
   }),
 );
 
 it.effect('ignores empty and comment-only fragments including a trailing Drizzle breakpoint', () =>
   Effect.gen(function* emptyBreakpointFragments() {
-    const sql = [' \n', '-- comment\n/* outer /* nested */ end */', 'GRANT analyst TO party_registry_worker;', ''].join(
-      statementBreakpoint,
-    );
+    const sql = [' \n', '-- comment\n/* outer /* nested */ end */', 'GRANT analyst TO party_registry_worker;', ''];
     expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(['party_registry_worker']);
-    const failure = yield* migrationRuntimeIdentityIds(`${sql}/* unclosed`, first.name).pipe(Effect.flip);
+    const failure = yield* migrationRuntimeIdentityIds([...sql.slice(0, 3), '/* unclosed'], first.name).pipe(
+      Effect.flip,
+    );
     expect(failure.reason).toContain('(fragment 4)');
   }),
 );
@@ -193,7 +192,7 @@ for (const [sql, expected] of [
 ] as const) {
   it.effect(`inventories role operands of ${sql}`, () =>
     Effect.gen(function* nativeRoleOperands() {
-      expect(yield* migrationRuntimeIdentityIds(sql, first.name)).toEqual(expected);
+      expect(yield* migrationRuntimeIdentityIds([sql], first.name)).toEqual(expected);
     }),
   );
 }
@@ -438,15 +437,11 @@ it.effect(
 it.effect(
   'replaces the worker table-wide Action invocation read with the manifest columns when the saved reply is added',
   () =>
-    Effect.gen(function* savedReplyWorkerGrant() {
-      const fs = yield* FileSystem.FileSystem;
-      const sql = yield* fs.readFileString(
-        new URL(
-          '../../packages/core-runtime/drizzle/20261118203150_action-committed-reply/migration.sql',
-          import.meta.url,
-        ).pathname,
-      );
-      const statements = sql.split(statementBreakpoint).map((statement) => statement.trim());
+    Effect.sync(() => {
+      const statements = readMigrationStatements(
+        new URL('../../packages/core-runtime/drizzle/', import.meta.url),
+        '20261118203150_action-committed-reply',
+      ).map((statement) => statement.trim());
       const addColumn = statements.findIndex((statement) => statement.includes('ADD COLUMN "committed_reply_json"'));
       const revoke = statements.indexOf(
         'REVOKE SELECT ON TABLE "core"."action_invocations" FROM "party_registry_worker";',

@@ -1,3 +1,4 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -82,10 +83,7 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  * intent written into a shared test database could never be cleaned up afterwards.
  */
 const databasePrefix = 'ontos_test_access_changes_';
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantA = uid(1);
@@ -356,8 +354,8 @@ const makeAccessSchema = Effect.gen(function* accessChangesSchema() {
   for (const statement of REQUIRED_IDENTITY_TABLES) {
     yield* admin.unsafe(statement);
   }
-  const migration = yield* fileSystem.readFileString(migrationPath);
-  for (const statement of migration.split('--> statement-breakpoint')) {
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
+  for (const statement of migration) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

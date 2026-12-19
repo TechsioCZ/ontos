@@ -1,27 +1,24 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Option, Layer } from 'effect';
+import { Effect, Option, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { testDatabaseClients } from '../support/database.ts';
 
-const migrationPath = new URL(
-  '../../drizzle/20261002161528_application-composition-authority/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261002161528_application-composition-authority';
 
 const authorityMigrationProgram = Effect.gen(function* authorityMigrationEffect() {
   const { admin, runtime } = yield* testDatabaseClients;
-  const fileSystem = yield* FileSystem.FileSystem;
   const crypto = yield* SecureRandom.SecureRandom;
   const schemaName = `composition_authority_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const quotedSchema = `"${schemaName}"`;
   const table = `${quotedSchema}."application_composition_authority"`;
   yield* admin.unsafe(`create schema ${quotedSchema}`);
   yield* Effect.addFinalizer(() => admin.unsafe(`drop schema ${quotedSchema} cascade`).pipe(Effect.orDie));
-  const migration = yield* fileSystem.readFileString(migrationPath);
-  for (const statement of migration.replaceAll('"core"', quotedSchema).split('--> statement-breakpoint')) {
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
+  for (const statement of migration.map((sql) => sql.replaceAll('"core"', quotedSchema))) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

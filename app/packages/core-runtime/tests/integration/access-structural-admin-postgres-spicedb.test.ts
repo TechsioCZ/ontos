@@ -1,7 +1,8 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, FileSystem, Schema, Layer } from 'effect';
+import { DateTime, Effect, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -40,10 +41,7 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  * without adoption" is proven on rows a real writer would have left behind, not on a scripted double.
  * A live SpiceDB answers every role-cell question the same gate still asks beside the basis.
  */
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const TENANT = TenantIdSchema.make(uid(1));
@@ -95,8 +93,7 @@ const replaceDatabase = (configuration: DatabaseConfigValue, database: string): 
 /** The committed migration unchanged, with only the Core identity tables it references. */
 const applyMigration = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyAccessMigration() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const migration = yield* fileSystem.readFileString(migrationPath);
+    const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
     for (const statement of [
       'create schema core',
       'create schema trust',
@@ -134,7 +131,7 @@ const applyMigration = (admin: PgClient.PgClient) =>
          end if;
        end
        $$`,
-      ...migration.split('--> statement-breakpoint'),
+      ...migration,
       'grant usage on schema core to ontos_runtime',
       'grant select on all tables in schema core to ontos_runtime',
       'grant execute on all functions in schema core to ontos_runtime',

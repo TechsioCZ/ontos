@@ -1,20 +1,8 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { eq } from 'drizzle-orm';
-import {
-  Cause,
-  Clock,
-  DateTime,
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  FileSystem,
-  Match,
-  Option,
-  Schema,
-  Layer,
-} from 'effect';
+import { Cause, Clock, DateTime, Deferred, Effect, Exit, Fiber, Match, Option, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -61,10 +49,7 @@ import { makeTestDatabase, makeTestDatabaseFromClient, makeTestPgClient } from '
  * through the loader, with a negative control beside every claim.
  */
 const databasePrefix = 'ontos_test_access_intent_loader_';
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantA = uid(1);
@@ -438,7 +423,6 @@ interface IntentLoaderSchema {
 const makeIntentLoaderSchema = Effect.gen(function* intentLoaderSchema() {
   const connections = yield* loadDatabaseConnectionPair();
   const crypto = yield* SecureRandom.SecureRandom;
-  const fileSystem = yield* FileSystem.FileSystem;
   const database = `${databasePrefix}${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const sourceAdmin = yield* makeTestPgClient(connections.admin.connectionString);
   yield* sourceAdmin.unsafe(`create database "${database}"`);
@@ -455,8 +439,8 @@ const makeIntentLoaderSchema = Effect.gen(function* intentLoaderSchema() {
   for (const statement of REQUIRED_IDENTITY_TABLES) {
     yield* admin.unsafe(statement);
   }
-  const migration = yield* fileSystem.readFileString(migrationPath);
-  for (const statement of [...migration.split('--> statement-breakpoint'), ...(yield* readAccessFieldPathStatements)]) {
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
+  for (const statement of [...migration, ...(yield* readAccessFieldPathStatements)]) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

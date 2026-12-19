@@ -1,7 +1,8 @@
+import { readMigrations } from '@app/core-runtime/testing/migration-reader';
 import { fileURLToPath } from 'node:url';
 
 import { NodeFileSystem } from '@effect/platform-node';
-import { Array as EffectArray, Effect, FileSystem, Order } from 'effect';
+import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 /**
@@ -79,17 +80,13 @@ const migrationsDirectory = fileURLToPath(new URL('../../drizzle/', import.meta.
 
 it.layer(NodeFileSystem.layer)('Symmy migration dollar quotes', (suite) => {
   suite.effect('closes every dollar-quoted body of every migration within its own statement', () =>
-    Effect.gen(function* everyMigrationParses() {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const folders = EffectArray.sort(yield* fileSystem.readDirectory(migrationsDirectory), Order.String);
-      expect(folders.length).toBeGreaterThan(0);
-      for (const folder of folders) {
-        const migration = yield* fileSystem.readFileString(`${migrationsDirectory}${folder}/migration.sql`);
-        const defects = migration
-          .split('--> statement-breakpoint')
-          .flatMap((statement, position) =>
-            dollarQuoteDefects(statement).map((defect) => `statement ${String(position + 1)}: ${defect}`),
-          );
+    Effect.sync(() => {
+      const migrations = readMigrations(migrationsDirectory);
+      expect(migrations.length).toBeGreaterThan(0);
+      for (const { name: folder, statements } of migrations) {
+        const defects = statements.flatMap((statement, position) =>
+          dollarQuoteDefects(statement).map((defect) => `statement ${String(position + 1)}: ${defect}`),
+        );
         expect(defects, folder).toEqual([]);
       }
     }),

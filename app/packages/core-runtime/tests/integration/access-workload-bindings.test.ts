@@ -1,6 +1,7 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Cause, DateTime, Effect, Exit, FileSystem, Option, Schema, Layer } from 'effect';
+import { Cause, DateTime, Effect, Exit, Option, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -29,10 +30,7 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  * intent written into a shared test database could never be cleaned up afterwards.
  */
 const databasePrefix = 'ontos_test_access_workload_bindings_';
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantA = uid(1);
@@ -109,7 +107,6 @@ interface AccessWorkloadSchema {
 const makeAccessWorkloadSchema = Effect.gen(function* accessWorkloadSchema() {
   const connections = yield* loadDatabaseConnectionPair();
   const crypto = yield* SecureRandom.SecureRandom;
-  const fileSystem = yield* FileSystem.FileSystem;
   const database = `${databasePrefix}${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const sourceAdmin = yield* makeTestPgClient(connections.admin.connectionString);
   yield* sourceAdmin.unsafe(`create database "${database}"`);
@@ -126,8 +123,8 @@ const makeAccessWorkloadSchema = Effect.gen(function* accessWorkloadSchema() {
   for (const statement of REQUIRED_IDENTITY_TABLES) {
     yield* admin.unsafe(statement);
   }
-  const migration = yield* fileSystem.readFileString(migrationPath);
-  for (const statement of migration.split('--> statement-breakpoint')) {
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
+  for (const statement of migration) {
     if (statement.trim().length > 0) {
       yield* admin.unsafe(statement);
     }

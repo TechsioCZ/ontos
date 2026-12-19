@@ -1,3 +1,4 @@
+import { readMigrations } from '@app/core-runtime/testing/migration-reader';
 import { fileURLToPath } from 'node:url';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
@@ -153,7 +154,8 @@ it.live(
         const admin = yield* database(isolated.connections.admin.connectionString);
 
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-ccc-permission-backfill-' });
-        const folders = EffectArray.sort(yield* fs.readDirectory(ownerDirectory), Order.String);
+        const migrations = readMigrations(ownerDirectory);
+        const folders = migrations.map(({ name }) => name);
         // Custom migrations carry no snapshot, so each folder is copied with exactly the files it has.
         yield* Effect.forEach(
           folders.filter((folder) => folder < FIRST_PERMISSION_MIGRATION),
@@ -175,10 +177,9 @@ it.live(
         const revoked = yield* bindProfile(admin, scope);
         yield* revoked.revoke;
 
-        const statements = yield* Effect.forEach(
-          folders.filter((folder) => folder >= FIRST_PERMISSION_MIGRATION && folder <= LAST_RLS_OWNER_MIGRATION),
-          (folder) => fs.readFileString(`${ownerDirectory}${folder}/migration.sql`),
-        ).pipe(Effect.map((files) => files.flatMap((file) => file.split('--> statement-breakpoint'))));
+        const statements = migrations
+          .filter(({ name }) => name >= FIRST_PERMISSION_MIGRATION && name <= LAST_RLS_OWNER_MIGRATION)
+          .flatMap((migration) => migration.statements);
         yield* admin.transaction((transaction) =>
           Effect.gen(function* upgradeAsTheOwner() {
             yield* transaction.execute(

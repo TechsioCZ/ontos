@@ -1,7 +1,8 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Context, Effect, Exit, FileSystem, Layer, Option, Result, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -81,10 +82,7 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/databas
  * - the live mandate adapter composes over these ports. Binding it to the Action runner, enabling
  *   production execution, the owner handler, crash recovery and HTTP belong to the Action lane.
  */
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const TENANT = TenantIdSchema.make(uid(1));
@@ -252,8 +250,7 @@ const replaceDatabase = (configuration: DatabaseConfigValue, database: string): 
 /** Applies the committed access migration unchanged, over the identity stubs it expects to find. */
 const applyAccessMigration = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyAccessMigrationEffect() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const migration = yield* fileSystem.readFileString(migrationPath);
+    const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
     const statements = [
       'create schema core',
       'create table core.tenants (tenant_id uuid primary key)',
@@ -295,7 +292,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
          end if;
        end
        $$`,
-      ...migration.split('--> statement-breakpoint'),
+      ...migration,
       ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',
       'grant select on all tables in schema core to ontos_runtime',
