@@ -294,6 +294,8 @@ test.describe('interactive search', () => {
     await expect(page).toHaveURL(`${ORIGIN}/`);
   });
   test('filters and orders in place', async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 });
     await serve(page);
     await page.goto(search);
     const main = page.getByRole('main');
@@ -313,7 +315,19 @@ test.describe('interactive search', () => {
     const beforeSort = await page.evaluate(() => window.scrollY);
     const sort = main.getByRole('combobox');
     await sort.click();
-    await page.getByRole('option', { name: 'Název A–Z' }).click();
+    const choice = page.getByRole('option', { name: 'Název A–Z' });
+    // A visitor clicks an option they see once the list has opened. Playwright, when the option is still animating, retries its
+    // click with the page scrolled to put the option at the end, centre or top: that is its scrolling, not the page's.
+    await choice.evaluate((node) =>
+      Promise.all(
+        (node.closest('[data-part="content"]')?.getAnimations({ subtree: true }) ?? []).map(
+          (animation) => animation.finished,
+        ),
+      ),
+    );
+    await expect(choice).toBeInViewport();
+    expect(await page.evaluate((prior) => Math.abs(window.scrollY - prior), beforeSort)).toBeLessThanOrEqual(2);
+    await choice.click();
     await expect(page).toHaveURL(/sort=TITLE_ASC/u);
     expect(await page.evaluate(() => window.__marker)).toBe(1);
     expect(await page.evaluate((prior) => Math.abs(window.scrollY - prior), beforeSort)).toBeLessThanOrEqual(2);
