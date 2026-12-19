@@ -693,6 +693,50 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('requires focused discovery even for a suite assertion without proof files', () =>
+    runWithNode(
+      Effect.gen(function* checkFilelessDiscovery() {
+        const commerce = yield* discoveryFixture(commerceDirectory, 'unit', false);
+        yield* commerce.configure([]);
+        const scenario = 'commerce/#1708/H5-R01/reference/UNIT_REFERENCE';
+        const declared = yield* Effect.fromNullishOr(
+          commerceAcceptanceScenariosH.find(({ entry }) => searchEvidenceRowKey(entry) === scenario),
+        );
+        const fixture = yield* proofFixture(scenario);
+        const options = { ...defaultOptions, proof: true, scenario };
+        const imported = { ...options, evidence: fixture.evidenceFile, manifest: fixture.manifestFile };
+        // Every suite assertion in the merged inventory names its proof files. A future assertion without any must
+        // still require focused discovery: empty this one's proof for the test and restore it afterwards.
+        const declaredProof = declared.proof;
+        // SAFETY: the inventory's type declares `proof` readonly, but each entry is the plain mutable object `entry()`
+        // builds, no other test reads it concurrently, and the original value is restored in Effect.ensuring.
+        const declaration = declared as { proof: typeof declaredProof };
+        declaration.proof = { files: [], suiteId: declaredProof.suiteId };
+        yield* Effect.ensuring(
+          Effect.gen(function* checkFilelessSuite() {
+            const assertMissing = Effect.gen(function* checkMissingDiscovery() {
+              const rejection = yield* commerce.run(imported).pipe(Effect.flip);
+              expect(rejection.message).toBe(knownMissing);
+              const result = yield* commerce.run(options);
+              expect(result.exitCode).toBe(1);
+              expect(scenarioRow(result, scenario)).toMatchObject({ reasonCode: missingFile, status: blocked });
+            });
+            yield* assertMissing;
+            yield* commerce.createTestDirectory;
+            yield* assertMissing;
+            yield* commerce.write(facetsFile);
+            const accepted = yield* commerce.run(imported);
+            expect(accepted.exitCode).toBe(0);
+            expect(scenarioRow(accepted, scenario)?.status).toBe(pass);
+          }),
+          Effect.sync(() => {
+            declaration.proof = declaredProof;
+          }),
+        );
+      }),
+    ),
+  );
+
   it.effect('requires the actual code probe and target release files only for the corresponding reference cases', () =>
     runWithNode(
       Effect.gen(function* inspectCodeProducers() {
