@@ -6,7 +6,7 @@ import {
 import { CustomerProductSummarySchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront-api-contracts/products';
-import { ConfigProvider, Effect, Layer, Schema } from 'effect';
+import { ConfigProvider, Effect, Exit, Layer, Schema } from 'effect';
 import { Mac, SecureRandom } from 'effect/crypto';
 import { Base64 } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
@@ -170,8 +170,10 @@ describe('Anonymous Product projection', () => {
       expect(JSON.stringify(projected)).not.toContain(oak);
       expect(JSON.stringify(projected)).not.toContain(ash);
       expect(
-        Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' })._tag,
-      ).toBe('Success');
+        Exit.isSuccess(
+          Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' }),
+        ),
+      ).toBe(true);
       // The same answer has the same keys on every request; another Tenant's answer has others.
       expect((yield* projectProductDetail(axisView, variantAxisValueKeyring, tenantId)).variantAxes).toStrictEqual(
         projected.variantAxes,
@@ -204,12 +206,14 @@ describe('Anonymous Product projection', () => {
     });
     // A Catalog answer the owner contract refuses is the owner's data being unavailable, never a narrower answer.
     for (const refused of [answerWith([listed, hidden], [listed, listed]), answerWith([listed], [listed, listed])]) {
-      expect(Schema.decodeUnknownExit(CustomerProductDetailResponseSchema)(refused)._tag).toBe('Failure');
-      expect(Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(edge(refused))._tag).toBe('Failure');
+      expect(Exit.isFailure(Schema.decodeUnknownExit(CustomerProductDetailResponseSchema)(refused))).toBe(true);
+      expect(Exit.isFailure(Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(edge(refused)))).toBe(
+        true,
+      );
     }
     const told = answerWith([listed, other], [listed, other]);
-    expect(Schema.decodeUnknownExit(CustomerProductDetailResponseSchema)(told)._tag).toBe('Success');
-    expect(Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(edge(told))._tag).toBe('Success');
+    expect(Exit.isSuccess(Schema.decodeUnknownExit(CustomerProductDetailResponseSchema)(told))).toBe(true);
+    expect(Exit.isSuccess(Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(edge(told)))).toBe(true);
   });
 
   it.effect(
@@ -270,8 +274,10 @@ describe('Anonymous Product projection', () => {
       });
       const projected = yield* projectProductDetail(view, variantAxisValueKeyring, tenantId);
       expect(
-        Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' })._tag,
-      ).toBe('Success');
+        Exit.isSuccess(
+          Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' }),
+        ),
+      ).toBe(true);
     }).pipe(Effect.provide(keyed)),
   );
 
