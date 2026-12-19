@@ -233,7 +233,7 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   expect(current.accessDeclaration?.selectors).toEqual([]);
   expect(upload.accessDeclaration?.selectors).toEqual([]);
   expect(confirm.accessDeclaration?.selectors).toEqual([]);
-  // Record-scoped: the target is the asset id; the nineant half comes from the trusted scope.
+  // Record-scoped: the target is the asset id; the tenant half comes from the trusted scope.
   expect(metadata.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
     moduleKey: 'core.media',
     recordKey: mediaAssetId,
