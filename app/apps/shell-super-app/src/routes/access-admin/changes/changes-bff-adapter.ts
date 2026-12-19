@@ -109,11 +109,8 @@ const offeredItemView = (
       Match.exhaustive,
     ),
   ),
-  automaticRoleIds: roles.flatMap((role) =>
-    followsFullAccess(role) && (role.cells ?? []).some((cell) => cell.capabilityKey === item.capabilityKey)
-      ? [role.id]
-      : [],
-  ),
+  automaticPendingRoleIds: item.automaticPendingRoleIds ?? [],
+  automaticRoleIds: item.automaticRoleIds ?? [],
   batchEligible: item.batchEligible,
   capabilityKey: item.capabilityKey,
   catalogSnapshotId: item.catalogSnapshotId,

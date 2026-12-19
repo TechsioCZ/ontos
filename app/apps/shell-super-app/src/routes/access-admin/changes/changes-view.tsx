@@ -29,6 +29,7 @@ import {
   sameBatch,
   selectorKey,
   targetDeclaration,
+  followsWithoutDecision,
   targetRoles,
   offersRoleChoice,
   roleChoiceKey,
@@ -117,15 +118,25 @@ const showsWideningWarning = (item: ChangeItemView): boolean => item.widening ==
 const roleList = (item: ChangeItemView, roleIds: readonly string[]): string =>
   roleIds.map((roleId) => item.roleNames[roleId] ?? roleId).join(', ');
 
-/** What the access release gives the unchanged Full access roles by itself, shown apart from any choice. */
+const ChangeStatus = ({ item }: { readonly item: ChangeItemView }) => {
+  const { t } = useModernI18n();
+  return (
+    <Badge appearance="outline" severity="neutral">
+      {followsWithoutDecision(item) && (item.automaticPendingRoleIds ?? []).length === 0
+        ? t('shell.accessAdmin.changes.appliedByRelease')
+        : t(`shell.accessAdmin.changes.status.${item.status}`)}
+    </Badge>
+  );
+};
+
+/** What the access release step does for the unchanged Full access roles by itself, as Core states it; pending items only. */
 const AutomaticRoles = ({ item }: { readonly item: ChangeItemView }) => {
   const { t } = useModernI18n();
-  if (item.kind === 'removed') {
+  if (item.status !== 'pending') {
     return null;
   }
   const automatic = item.automaticRoleIds ?? [];
-  const held = new Set(automatic);
-  const pending = (item.followingRoleIds ?? []).filter((roleId) => !held.has(roleId));
+  const pending = item.automaticPendingRoleIds ?? [];
   return (
     <>
       {automatic.length > 0 && (
@@ -195,7 +206,8 @@ const ChangeDetails = ({ item }: { readonly item: ChangeItemView }) => {
           ))}
         </div>
       ))}
-      {item.status === 'pending' &&
+      {!followsWithoutDecision(item) &&
+        item.status === 'pending' &&
         item.supersededByCatalogSnapshotId === undefined &&
         item.addedCells.length === 0 &&
         item.removedCells.length === 0 &&
@@ -715,9 +727,7 @@ export const ChangesView = (props: ChangesViewProps) => {
                     <Badge appearance="outline" severity="neutral">
                       {t(`shell.accessAdmin.changes.kind.${item.kind}`)}
                     </Badge>
-                    <Badge appearance="outline" severity="neutral">
-                      {t(`shell.accessAdmin.changes.status.${item.status}`)}
-                    </Badge>
+                    <ChangeStatus item={item} />
                     <Badge severity={item.risk === 'routine' ? 'info' : 'warning'}>
                       {t(`shell.accessAdmin.risk.${item.risk}`)}
                     </Badge>
@@ -735,7 +745,7 @@ export const ChangesView = (props: ChangesViewProps) => {
                       member={item.id}
                     />
                   )}
-                  {canAdopt && offersRoleChoice(item) && (
+                  {canAdopt && offersRoleChoice(item) && !followsWithoutDecision(item) && (
                     <fieldset className="grid gap-100">
                       <legend>{t('shell.accessAdmin.changes.chooseRoles')}</legend>
                       {item.suggestedRoleIds.length === 0 && (
@@ -787,7 +797,7 @@ export const ChangesView = (props: ChangesViewProps) => {
                       {!hasNoRoleLeft(item) && <RoleChoiceProblem chosenRoleKeys={chosenRoleKeys} item={item} />}
                     </fieldset>
                   )}
-                  {isOpenOffer(item) && (
+                  {isOpenOffer(item) && !followsWithoutDecision(item) && (
                     <OfferActions
                       chosenRoleKeys={chosenRoleKeys}
                       disabled={disabled}

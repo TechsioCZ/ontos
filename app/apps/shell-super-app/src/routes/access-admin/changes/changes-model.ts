@@ -38,7 +38,9 @@ export interface SelectedRolesView {
 export interface ChangeItemView {
   readonly addedCells: readonly { readonly cell: ChangeCellView; readonly roleId: string }[];
   readonly affectedHolders: readonly string[];
-  /** Unchanged Full access Roles that already hold this capability through the release step; never offered for Adoption. */
+  /** Unchanged Full access Roles the next access release step applies this change to (Core's fact); never offered. */
+  readonly automaticPendingRoleIds?: readonly string[];
+  /** Unchanged Full access Roles that already hold this change through the access release step (Core's fact); never offered. */
   readonly automaticRoleIds?: readonly string[];
   readonly batchEligible: boolean;
   readonly capabilityKey: string;
@@ -48,7 +50,7 @@ export interface ChangeItemView {
   readonly declaration: { readonly after?: DeclarationView; readonly before?: DeclarationView };
   /** Roles with nothing to preserve or carry over; selecting one needs modes and a scope. */
   readonly emptyRoleIds?: readonly string[];
-  /** Every unchanged Full access Role of the Tenant; it receives the capability at the access release and is never offered. */
+  /** Every unchanged Full access Role of the Tenant, from its provenance; never a choice. */
   readonly followingRoleIds?: readonly string[];
   readonly history?: readonly {
     readonly decision: ChangeDecision;
@@ -175,6 +177,13 @@ export const targetRoles = (item: ChangeItemView): readonly string[] => {
     (roleId) => !following.has(roleId),
   );
 };
+
+/** A pending offer no shown Role can take, whose change only the Full access roles the access release step follows receive: nothing to decide. */
+export const followsWithoutDecision = (item: ChangeItemView): boolean =>
+  item.status === 'pending' &&
+  item.supersededByCatalogSnapshotId === undefined &&
+  (item.automaticRoleIds?.length ?? 0) + (item.automaticPendingRoleIds?.length ?? 0) > 0 &&
+  targetRoles(item).length === 0;
 
 export const offersRoleChoice = (item: ChangeItemView) =>
   targetDeclaration(item) !== undefined || item.suggestedRoleIds.length > 1;

@@ -409,6 +409,24 @@ it.effect('names only the shown Roles as unchangeable, in the list and in a prev
   }),
 );
 
+it.effect('names only the shown Roles as automatic, in the list and in a preview', () =>
+  Effect.gen(function* automaticRolesStayNarrowed() {
+    const offered = {
+      ...item(A_ITEM, [A_ROLE]),
+      automaticPendingRoleIds: [B_ROLE],
+      automaticRoleIds: [A_ROLE, B_ROLE],
+    };
+    const { bff } = fixture(MANAGER, { preview: { items: [offered] }, read: { items: [offered] } });
+    const listed = yield* bff.list(headers(), { limit: 10 });
+    const previewed = yield* bff.preview(headers(), previewPayload([A_ITEM]));
+    expect(listed.items.map(({ automaticRoleIds }) => automaticRoleIds)).toEqual([[A_ROLE]]);
+    expect(previewed.items.map(({ automaticRoleIds }) => automaticRoleIds)).toEqual([[A_ROLE]]);
+    expect(listed.items.map(({ automaticPendingRoleIds }) => automaticPendingRoleIds)).toEqual([[]]);
+    expect(previewed.items.map(({ automaticPendingRoleIds }) => automaticPendingRoleIds)).toEqual([[]]);
+    expectNothingOfCompanyB(JSON.stringify([listed.items, previewed.items]));
+  }),
+);
+
 it.effect('refuses a preview of company B’s items exactly like an item that does not exist', () =>
   Effect.gen(function* previewIsBoundToTheItemsCompanies() {
     const { bff, calls } = fixture();
