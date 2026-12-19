@@ -761,11 +761,12 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
         kind: 'range',
         unit: 'cm',
       },
-      // Another unit of the same facet is another target: never converted, never the same bit.
+      // Another unit of the same facet is another target for uniqueness, but the count still lifts
+      // the range filter of its facet in whatever unit it was asked in; units are never converted.
       {
         facet: 'length',
         facetUnit: structuredFacetUnitKey('length', 'mm'),
-        filterIndex: null,
+        filterIndex: 1,
         kind: 'range',
         unit: 'mm',
       },
@@ -806,6 +807,36 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
       compile({ order: { direction: 'asc', kind: 'metric', members: 'all', metric: 'stock' } }),
     );
     expect(Schema.is(CoreSearchProjectionInvalid)(undeclared)).toBe(true);
+  }),
+);
+
+it.effect('lifts the range filter of its facet for a range count in any unit', () =>
+  Effect.gen(function* lift() {
+    const compiled = yield* compile({
+      counts: [{ buckets: ['60', '70'], facet: 'length', kind: 'range', unit: 'mm' }],
+      filters: [{ facet: 'length', kind: 'range', min: { inclusive: true, value: '10.50' }, unit: 'cm' }],
+      order: { kind: 'name' },
+    });
+    expect(compiled.filters).toEqual([
+      {
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'cm'),
+        kind: 'range',
+        min: { inclusive: true, value: '10.5' },
+        unit: 'cm',
+      },
+    ]);
+    // The count in mm lifts the cm range filter of the same facet; units are never converted.
+    expect(compiled.counts).toEqual([
+      {
+        buckets: ['60', '70'],
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'mm'),
+        filterIndex: 0,
+        kind: 'range',
+        unit: 'mm',
+      },
+    ]);
   }),
 );
 

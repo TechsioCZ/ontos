@@ -785,17 +785,27 @@ export const coreSearchStructuredCursorAfter = (
   key: CoreSearchStructuredCursorKeyInput,
 ): CoreSearchStructuredCursorInput => ({ ...basis, key, version: CURSOR_VERSION });
 
-const filterTarget = (filter: CoreSearchStructuredFilter | CoreSearchStructuredCountRequest): string => {
+/** A range filter is unique per facet; a range count is unique per (facet, unit), as a count reads one unit. */
+const filterTarget = (filter: CoreSearchStructuredFilter): string => {
   if (filter.kind === TERMS) {
     return coreSearchStableJson([filter.kind, filter.facet]);
   }
   return filter.kind === RANGE
-    ? coreSearchStableJson([filter.kind, filter.facet, filter.unit])
+    ? coreSearchStableJson([filter.kind, filter.facet])
     : coreSearchStableJson([filter.kind, filter.metric]);
 };
-const hasDistinctTargets = (
-  values: readonly (CoreSearchStructuredFilter | CoreSearchStructuredCountRequest)[],
-): boolean => hasUniqueTexts(values.map(filterTarget));
+const countTarget = (count: CoreSearchStructuredCountRequest): string => {
+  if (count.kind === TERMS) {
+    return coreSearchStableJson([count.kind, count.facet]);
+  }
+  return count.kind === RANGE
+    ? coreSearchStableJson([count.kind, count.facet, count.unit])
+    : coreSearchStableJson([count.kind, count.metric]);
+};
+const hasDistinctFilterTargets = (filters: readonly CoreSearchStructuredFilter[]): boolean =>
+  hasUniqueTexts(filters.map(filterTarget));
+const hasDistinctCountTargets = (counts: readonly CoreSearchStructuredCountRequest[]): boolean =>
+  hasUniqueTexts(counts.map(countTarget));
 
 /** Every use of one metric in a request (filter, count, order) names the same member policy. */
 const metricPoliciesAgree = (
@@ -811,8 +821,8 @@ const metricPoliciesAgree = (
 
 /**
  * One page of a structured read. Browse = neither `lexical` nor `codes`; a relevance order needs
- * `lexical` or `codes`. At most one filter and one count request per facet, per (facet, unit) and
- * per metric; the filter, the count request and the order of one metric share one `members`
+ * `lexical` or `codes`. At most one filter per facet and per metric; one count request per facet,
+ * per (facet, unit) and per metric; the filter, the count request and the order of one metric share one `members`
  * policy; code probes are distinct. The request carries no row-visibility input: the slice is
  * the visibility partition (see `validateCoreSearchStructuredDocument`). `binding` is an opaque consumer string (configuration, lexicon and disclosure
  * revisions) bound into the cursor fingerprint. `lexical.query` is the raw query used for the
@@ -831,11 +841,11 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
   ),
   counts: Schema.Array(CoreSearchStructuredCountRequestSchema).check(
     Schema.isMaxLength(CORE_SEARCH_MAX_COUNT_TARGETS),
-    Schema.makeFilter(hasDistinctTargets),
+    Schema.makeFilter(hasDistinctCountTargets),
   ),
   filters: Schema.Array(CoreSearchStructuredFilterSchema).check(
     Schema.isMaxLength(20),
-    Schema.makeFilter(hasDistinctTargets),
+    Schema.makeFilter(hasDistinctFilterTargets),
   ),
   include: Schema.Struct({
     /**

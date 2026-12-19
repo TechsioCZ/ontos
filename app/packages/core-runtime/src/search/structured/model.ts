@@ -377,8 +377,9 @@ export type ResolvedFilter =
       readonly min?: ResolvedBound;
     };
 /**
- * `filterIndex` is the index of the filter on the same facet, (facet, unit) or metric, whose bit a
- * prospective count ignores; null when the target is not filtered.
+ * `filterIndex` is the index of the filter on the same facet or metric, whose bit a prospective
+ * count ignores; a range count lifts the range filter of its facet in whatever unit it was asked
+ * in. Null when the target is not filtered.
  */
 export type ResolvedCountRequest =
   | {

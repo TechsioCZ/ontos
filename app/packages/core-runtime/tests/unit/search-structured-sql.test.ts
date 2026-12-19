@@ -778,7 +778,8 @@ describe('prospective counts', () => {
       expect(relationNames(single, filters)).toEqual([]);
       expect(expressions(single, filters)).toEqual(single.map((count) => aloneExpression(count, filters)));
       expect(compare(single, filters).scans).toEqual([2, 2]);
-      // In two units each, only the counts in the unfiltered units share an own bit (none lifted).
+      // In two units each, a facet's unfiltered unit shares an own bit: only the filtered cm and kg
+      // counts lift their bits (the mm and g counts sit on the unfiltered bits).
       const both = [
         rangeCount('length', 'cm', 0),
         rangeCount('length', 'mm', null),
@@ -806,13 +807,26 @@ describe('prospective counts', () => {
         ],
         scans: [1, 2],
       });
-      // The filter in cm is the own filter of the cm count only: the mm count keeps it, so the two
-      // counts select different paths and each keeps its own pass.
+      // The filter in cm is lifted by the cm count alone here: the mm count was compiled without
+      // its facet filter, so the two counts select different paths and each keeps its own pass.
+      // A compiled mm count lifts the cm filter of its facet too and shares the cm count's pass.
       const filters = [rangeFilter('length', 'cm')];
       const oneFiltered = [rangeCount('length', 'cm', 0), rangeCount('length', 'mm', null)];
       expect(relationNames(oneFiltered, filters)).toEqual([]);
       expect(expressions(oneFiltered, filters)).toEqual(oneFiltered.map((count) => aloneExpression(count, filters)));
       expect(compare(oneFiltered, filters).scans).toEqual([2, 2]);
+      // Both counts lifting filter 0 share one pass, one lateral per distinct unit.
+      const bothLift = [rangeCount('length', 'cm', 0), rangeCount('length', 'mm', 0)];
+      expect(relationNames(bothLift, filters)).toEqual(['rv0']);
+      expect(compare(bothLift, filters)).toEqual({
+        lookups: [
+          [5, 5],
+          [5, 5],
+          [0, 0],
+          [0, 0],
+        ],
+        scans: [1, 2],
+      });
     });
 
     it('keeps bucketed counts on their own pass and carries the folds of a matching metric filter', () => {

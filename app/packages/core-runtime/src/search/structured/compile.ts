@@ -210,7 +210,7 @@ const resolveFilter = (
   );
 };
 
-/** Index of the filter on the same facet, (facet, unit) or metric; null when the target is not filtered. */
+/** Index of the filter on the same facet or metric; the own filter of a range count is the range filter on its facet. */
 const ownFilterIndex = (
   count: CoreSearchStructuredCountRequest,
   filters: readonly CoreSearchStructuredFilter[],
@@ -220,7 +220,7 @@ const ownFilterIndex = (
       return filter.kind === TERMS && filter.facet === count.facet;
     }
     if (count.kind === RANGE) {
-      return filter.kind === RANGE && filter.facet === count.facet && filter.unit === count.unit;
+      return filter.kind === RANGE && filter.facet === count.facet;
     }
     return filter.kind === METRIC_RANGE && filter.metric === count.metric;
   });

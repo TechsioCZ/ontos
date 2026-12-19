@@ -70,7 +70,8 @@ import { evaluateNormalTsQuery, evaluateTsQuery, withoutTsQueryPrefixes } from '
  *
  * Every prospective count is defined by one rule: replace the count's own filter by a hypothetical
  * one and evaluate the real membership rule again, metrics included. The extremes of a range count
- * lift the own filter instead: they are the values on the selected paths of that wider result.
+ * lift the facet's range filter, in whatever unit it was asked in, instead: they are the values on
+ * the selected paths of that wider result.
  * Totals and counts are taken over the whole visible population; the cursor never narrows them.
  *
  * Row visibility of a staff corpus (`StructuredScopeSnapshot.visibility`) is applied first: an
@@ -627,10 +628,11 @@ const extremes = (values: readonly string[]): Extremes => {
 };
 
 /**
- * Extremes: the own range filter is lifted, the remaining filters and the metrics are evaluated
- * once per entry, and the values of the (facet, unit) are read from the selected paths of every
- * entry that stays a member. Buckets are prospective counts: the own range filter is replaced by
- * the bucket, so the metrics are recomputed over the paths that have a value in the bucket.
+ * Extremes: the facet's range filter is lifted in whatever unit it was asked in, the remaining
+ * filters and the metrics are evaluated once per entry, and the values of the (facet, unit) are
+ * read from the selected paths of every entry that stays a member. Buckets are prospective counts:
+ * the facet's range filter is replaced by the bucket, so the metrics are recomputed over the paths
+ * that have a value in the bucket.
  */
 const rangeCount = (
   entries: readonly EntryState[],
