@@ -72,6 +72,7 @@ it.effect('refuses unsupported languages and missing sessions before reading', (
 );
 for (const [status, code, tag] of [
   [400, 'REQUEST_INVALID', 'StorefrontInvalidRequestProblem'],
+  [413, 'REQUEST_TOO_LARGE', 'StorefrontRequestTooLargeProblem'],
   [503, 'SEARCH_UNAVAILABLE', 'StorefrontUnavailableProblem'],
 ] as const) {
   it.effect(`reports ${code}`, () =>

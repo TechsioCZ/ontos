@@ -112,7 +112,14 @@
       "codeMatch": "Shoda podle kódu {code}",
       "historicalCode": "Shoda podle dřívějšího kódu {code}"
     },
+    "stock": {
+      "IN_STOCK": "Skladem",
+      "OUT_OF_STOCK": "Není skladem",
+      "UNKNOWN": "Dostupnost není známa",
+      "unavailable": "Dostupnost nyní nelze ověřit."
+    },
     "refusal": {
+      "REQUEST_TOO_LARGE": "Zúžte vyhledávání.",
       "ACCESS_DENIED": "K těmto výsledkům nemáte přístup.",
       "COMPANY_REQUIRED": "Vyberte firmu pro vyhledávání.",
       "MARKET_REQUIRED": "Vyberte trh pro vyhledávání.",

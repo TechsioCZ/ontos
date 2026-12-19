@@ -25,7 +25,7 @@ The first HTML contains the form. After hydration the browser posts questions to
 
 The app reads `__Host-ontos-session` for sign-in and `ontos-market` for the market. The account area selects the company. This app only reads its `ontos-company` cookie. B2B search requires a session, a company and a market.
 
-B2C uses Guest discovery. The app never requests Retail prices, so it shows no prices. The contract has no stock facet.
+B2C uses Guest discovery. The app never requests Retail prices, so it shows no prices. For B2C with a known market, list and full searches request live stock. The listing shows the supplied product state, variant quantities and units, and in-stock facet count. A stock filter omits the cursor. An outage means unknown stock, not zero availability. B2B never requests stock.
 
 ## Publishing
 

@@ -112,7 +112,14 @@
       "codeMatch": "Matched by {code}",
       "historicalCode": "Matched by a former {code}"
     },
+    "stock": {
+      "IN_STOCK": "In stock",
+      "OUT_OF_STOCK": "Out of stock",
+      "UNKNOWN": "Stock unknown",
+      "unavailable": "Stock is currently unknown."
+    },
     "refusal": {
+      "REQUEST_TOO_LARGE": "Narrow your search.",
       "ACCESS_DENIED": "You cannot access these results.",
       "COMPANY_REQUIRED": "Choose a company to search.",
       "MARKET_REQUIRED": "Choose a market to search.",

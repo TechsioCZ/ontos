@@ -128,3 +128,25 @@ it('keeps group order and omits disabled categories', () => {
 it('asks for text on an empty query', () => {
   expect(render({ state: 'empty_query' })).toContain(results.emptyQuery);
 });
+it('shows supplied stock and quantities without inferring availability', () => {
+  const html = render({
+    ...page,
+    items: [
+      {
+        ...item,
+        stock: {
+          state: 'IN_STOCK',
+          variants: [{ available: { amount: '2.75', unitId: 'unit-A' }, state: 'IN_STOCK', variantId: 'v' }],
+        },
+      },
+    ],
+  });
+  expect(html).toContain(labels.search.stock.IN_STOCK);
+  expect(html).toMatch(/2\.75.*unit-A/u);
+  const unknown = render({ ...page, items: [{ ...item, stock: { state: 'UNKNOWN', variants: [] } }] });
+  expect(unknown).toContain(labels.search.stock.UNKNOWN);
+  expect(unknown).not.toContain(labels.search.stock.OUT_OF_STOCK);
+  const outage = render({ ...page, stock: { state: 'unavailable' } });
+  expect(outage).toContain(labels.search.stock.unavailable);
+  expect(outage).not.toContain(labels.search.stock.OUT_OF_STOCK);
+});

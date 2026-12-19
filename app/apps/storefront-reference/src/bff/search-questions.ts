@@ -31,7 +31,7 @@ export interface SearchCompany {
 
 /** Who the channel lets ask: a Guest, the signed-in company, or a refusal before the API is asked at all. */
 export type SearchSeat =
-  | { readonly outcome: 'GUEST' }
+  | { readonly marketId?: string; readonly outcome: 'GUEST' }
   | { readonly b2b: SearchCompany; readonly outcome: 'COMPANY'; readonly session: Redacted.Redacted }
   | { readonly outcome: 'REFUSED'; readonly reason: SearchRefusal };
 
@@ -47,8 +47,9 @@ export const seatOf = (
   session: Option.Option<Redacted.Redacted>,
   configuredMarketId?: string,
 ): SearchSeat => {
+  const marketId = audience.market ?? configuredMarketId;
   if (channel === 'B2C') {
-    return { outcome: 'GUEST' };
+    return marketId === undefined ? { outcome: 'GUEST' } : { marketId, outcome: 'GUEST' };
   }
   if (Option.isNone(session)) {
     return { outcome: 'REFUSED', reason: 'SIGN_IN_REQUIRED' };
@@ -56,7 +57,6 @@ export const seatOf = (
   if (audience.company === null) {
     return { outcome: 'REFUSED', reason: 'COMPANY_REQUIRED' };
   }
-  const marketId = audience.market ?? configuredMarketId;
   if (marketId === undefined) {
     return { outcome: 'REFUSED', reason: 'MARKET_REQUIRED' };
   }
@@ -69,13 +69,16 @@ export interface SearchSuggestionsPayload {
   readonly query: string;
 }
 
-export interface SearchFullPayload {
+interface StockRequest {
+  readonly stock?: { readonly marketId: string };
+}
+export interface SearchFullPayload extends StockRequest {
   readonly b2b?: SearchCompany;
   readonly locale: string;
   readonly query: string;
 }
 
-export interface SearchListPayload {
+export interface SearchListPayload extends StockRequest {
   readonly b2b?: SearchCompany;
   readonly cursor?: string;
   readonly facets: true;
@@ -104,17 +107,26 @@ type PayloadBuilders = {
   ) => SearchPayloads[P];
 };
 
+const stockOf = (seat: AnsweredSeat): StockRequest =>
+  seat.outcome === 'GUEST' && seat.marketId !== undefined ? { stock: { marketId: seat.marketId } } : {};
+
 const payloadBuilders: PayloadBuilders = {
-  full: (question, seat) => ({ locale: question.language, query: question.query, ...companyOf(seat) }),
+  full: (question, seat) => ({
+    locale: question.language,
+    query: question.query,
+    ...companyOf(seat),
+    ...stockOf(seat),
+  }),
   list: (question, seat) => {
     const base = {
+      ...stockOf(seat),
       facets: true as const,
       locale: question.language,
       query: question.query,
       sort: question.sort,
     };
     const filtered = hasFilterKey(question.filters) ? { ...base, filters: question.filters } : base;
-    return question.cursor === undefined
+    return question.cursor === undefined || question.filters.stock !== undefined
       ? { ...filtered, ...companyOf(seat) }
       : { ...filtered, ...companyOf(seat), cursor: question.cursor };
   },
@@ -144,7 +156,7 @@ const REFUSAL_OF_CODE = {
   PRODUCT_DATA_UNAVAILABLE: 'PRODUCT_DATA_UNAVAILABLE',
   PROFILE_ACCESS_DENIED: 'ACCESS_DENIED',
   REQUEST_INVALID: 'REQUEST_INVALID',
-  REQUEST_TOO_LARGE: 'REQUEST_INVALID',
+  REQUEST_TOO_LARGE: 'REQUEST_TOO_LARGE',
   SEARCH_RESTART_REQUIRED: 'SEARCH_RESTART_REQUIRED',
 } as const satisfies Record<typeof REFUSAL_CODES.Type, SearchRefusal>;
 

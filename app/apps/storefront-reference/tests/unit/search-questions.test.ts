@@ -36,7 +36,7 @@ const list: SearchQuestion = {
 };
 
 it('B2C is a Guest even when the request carries a session', () => {
-  expect(seatOf('B2C', b2bAudience, session)).toEqual({ outcome: 'GUEST' });
+  expect(seatOf('B2C', b2bAudience, session)).toEqual({ marketId: 'cs-CZ', outcome: 'GUEST' });
 });
 
 it('B2B without a session asks the visitor to sign in', () => {
@@ -121,7 +121,7 @@ it('a request the owner calls invalid is REQUEST_INVALID', () => {
     'REQUEST_INVALID',
   );
   expect(refusalOfFailure(new OwnerConfigurationError({ ownerCode: 'REQUEST_TOO_LARGE', reason: 'x' }))).toBe(
-    'REQUEST_INVALID',
+    'REQUEST_TOO_LARGE',
   );
 });
 
@@ -197,4 +197,14 @@ it('the audience reads the same cookies the guard does', () => {
     outcome: 'COMPANY',
     session: Redacted.make('session-value-1'),
   });
+});
+it('asks stock only for guest product searches with a market and drops a filtered cursor', () => {
+  const guest = answered(seatOf('B2C', guestAudience, Option.none(), 'sk-SK'));
+  const business = answered(seatOf('B2B', b2bAudience, session));
+  for (const question of [list, full]) {
+    expect(searchPayloadOf(question, guest)).toMatchObject({ stock: { marketId: 'sk-SK' } });
+    expect(searchPayloadOf(question, business)).not.toHaveProperty('stock');
+  }
+  expect(searchPayloadOf(suggestions, guest)).not.toHaveProperty('stock');
+  expect(searchPayloadOf({ ...list, filters: { stock: { inStock: true } } }, guest)).not.toHaveProperty('cursor');
 });

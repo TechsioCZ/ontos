@@ -46,9 +46,10 @@ export const ProductHits = ({
       <h2>{results.products}</h2>
       {total !== undefined && <p>{results.total.replace('{total}', () => String(total))}</p>}
       {answer.pricing?.state === 'unavailable' && <StatusText>{results.pricingUnavailable}</StatusText>}
+      {answer.stock?.state === 'unavailable' && <StatusText>{labels.search.stock.unavailable}</StatusText>}
       {answer.items.length === 0 && <StatusText>{results.none}</StatusText>}
       <ol>
-        {answer.items.map(({ exactTarget, link, matches, name, prices, productId }) => (
+        {answer.items.map(({ exactTarget, link, matches, name, prices, productId, stock }) => (
           <li key={productId}>
             <SearchLink labels={labels} link={link} name={name} />
             {exactTarget !== undefined && <p>{exact[exactTarget.kind]}</p>}
@@ -60,6 +61,15 @@ export const ProductHits = ({
                       '{code}',
                       () => match.code,
                     )}
+                  </p>
+                ),
+            )}
+            {stock !== undefined && <p>{labels.search.stock[stock.state]}</p>}
+            {stock?.variants.map(
+              ({ available, variantId }) =>
+                available !== undefined && (
+                  <p key={variantId}>
+                    {available.amount} {available.unitId}
                   </p>
                 ),
             )}
