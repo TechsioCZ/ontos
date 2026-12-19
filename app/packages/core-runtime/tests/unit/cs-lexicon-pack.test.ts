@@ -40,7 +40,7 @@ it.effect('packs and unpacks the lexicon data with matching metadata and lookup'
     expect(contentSha256).toMatch(/^[0-9a-f]{64}$/u);
     expect(pack.codec).toBe('brotli-base64');
     expect(pack.notice).toEqual(NOTICE);
-    const read = unpackCsLexicon(parseJson(jsonText(pack)), metadata);
+    const read = yield* unpackCsLexicon(parseJson(jsonText(pack)), metadata);
     const lexicon = expectLoaded(read);
     const expected = expectLoaded(readCsLexicon(CS_LEXICON_DATA_V1));
     expect(lexicon.identity.dictionaryVersion).toBe(CS_LEXICON_DATA_V1.dataVersion);
@@ -53,7 +53,7 @@ it.effect('rejects a payload that is not brotli', () =>
     const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
     const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
     const corrupt = { ...pack, payload: Buffer.from('not brotli').toString('base64') };
-    expectUnreadable(unpackCsLexicon(corrupt, metadata), 'data');
+    expectUnreadable(yield* unpackCsLexicon(corrupt, metadata), 'data');
   }),
 );
 
@@ -61,7 +61,7 @@ it.effect('rejects a content digest mismatch', () =>
   Effect.gen(function* rejectDigestMismatch() {
     const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
     const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
-    expectUnreadable(unpackCsLexicon(pack, { ...metadata, contentSha256: '0'.repeat(64) }), 'data');
+    expectUnreadable(yield* unpackCsLexicon(pack, { ...metadata, contentSha256: '0'.repeat(64) }), 'data');
   }),
 );
 
@@ -69,10 +69,13 @@ it.effect('rejects metadata that disagrees with the data identity or counts', ()
   Effect.gen(function* rejectMetadataMismatch() {
     const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
     const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
-    expectUnreadable(unpackCsLexicon(pack, { ...metadata, dataVersion: '2026-12-05.00000000' }), 'data-version');
-    expectUnreadable(unpackCsLexicon(pack, { ...metadata, lexemes: metadata.lexemes + 1 }), 'data-version');
-    expectUnreadable(unpackCsLexicon(pack, { ...metadata, foldedForms: metadata.foldedForms + 1 }), 'data-version');
-    expectUnreadable(unpackCsLexicon(pack, { ...metadata, coverage: 'full' }), 'data-version');
+    expectUnreadable(yield* unpackCsLexicon(pack, { ...metadata, dataVersion: '2026-12-05.00000000' }), 'data-version');
+    expectUnreadable(yield* unpackCsLexicon(pack, { ...metadata, lexemes: metadata.lexemes + 1 }), 'data-version');
+    expectUnreadable(
+      yield* unpackCsLexicon(pack, { ...metadata, foldedForms: metadata.foldedForms + 1 }),
+      'data-version',
+    );
+    expectUnreadable(yield* unpackCsLexicon(pack, { ...metadata, coverage: 'full' }), 'data-version');
   }),
 );
 
@@ -80,9 +83,9 @@ it.effect('rejects a non-object or a pack with another codec', () =>
   Effect.gen(function* rejectForeignCodec() {
     const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
     const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
-    expectUnreadable(unpackCsLexicon(null, metadata), 'data');
-    expectUnreadable(unpackCsLexicon({}, metadata), 'data');
-    expectUnreadable(unpackCsLexicon({ ...pack, codec: 'gzip' }, metadata), 'data');
+    expectUnreadable(yield* unpackCsLexicon(null, metadata), 'data');
+    expectUnreadable(yield* unpackCsLexicon({}, metadata), 'data');
+    expectUnreadable(yield* unpackCsLexicon({ ...pack, codec: 'gzip' }, metadata), 'data');
   }),
 );
 
@@ -91,6 +94,6 @@ it.effect('rejects edited data whose internal content digest no longer matches i
     const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
     const edited = { ...CS_LEXICON_DATA_V1, forms: CS_LEXICON_DATA_V1.forms.replace('0zidle', '0zidla') };
     const { metadata, pack } = packCsLexicon(edited, coverage, []);
-    expectUnreadable(unpackCsLexicon(pack, metadata), 'data-version');
+    expectUnreadable(yield* unpackCsLexicon(pack, metadata), 'data-version');
   }),
 );

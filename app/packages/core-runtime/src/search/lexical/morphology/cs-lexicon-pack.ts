@@ -3,7 +3,7 @@ import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib';
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Option, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import { CsLexiconDataSchema, readCsLexicon } from './cs-lexicon.ts';
@@ -63,26 +63,32 @@ export const packCsLexicon = (
   return { metadata, pack };
 };
 
+type UnparsedCsLexiconPack = typeof Schema.Unknown.Type;
+
 const unreadable = (code: 'data' | 'data-version'): CsLexiconRead => ({ code, kind: 'invalid' });
 
 /**
  * Unpacks the bundled lexicon data file and validates it against its generated metadata.
- * The bundled data file is unpacked and validated by the runtime loader; any mismatch makes it
- * unreadable, never partially served.
+ * The unpack is an effect so that hosts can decompress with web streams. The bundled data is
+ * unpacked and validated by the runtime loader; any mismatch reads as unreadable and is never
+ * partly served.
  */
-export const unpackCsLexicon = (input: Schema.Json, metadata: CsLexiconMetadata): CsLexiconRead => {
+export const unpackCsLexicon = Effect.fn('CoreSearch.morphology.unpackCsLexicon')(function* unpackCsLexicon(
+  input: UnparsedCsLexiconPack,
+  metadata: CsLexiconMetadata,
+) {
   if (!Schema.is(CsLexiconPackSchema)(input)) {
     return unreadable('data');
   }
   if (input.dataVersion !== metadata.dataVersion) {
     return unreadable('data-version');
   }
-  const decompressed = Result.try({
-    catch: () => 'data' as const,
+  const decompressed = yield* Effect.try({
+    catch: (cause) => ({ cause, code: 'data' as const }),
     try: () => brotliDecompressSync(Buffer.from(input.payload, 'base64')),
-  });
+  }).pipe(Effect.result);
   if (Result.isFailure(decompressed)) {
-    return unreadable(decompressed.failure);
+    return unreadable(decompressed.failure.code);
   }
   if (Hex.encode(sha256(decompressed.success)) !== metadata.contentSha256) {
     return unreadable('data');
@@ -106,4 +112,4 @@ export const unpackCsLexicon = (input: Schema.Json, metadata: CsLexiconMetadata)
     return unreadable('data-version');
   }
   return read;
-};
+});

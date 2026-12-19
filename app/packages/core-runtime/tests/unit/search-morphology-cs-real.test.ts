@@ -71,10 +71,22 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology on the shipped diction
     Effect.gen(function* loadShippedOnce() {
       const first = yield* loadShippedCsMorphologyLexicons;
       const second = yield* loadShippedCsMorphologyLexicons;
+      const [left, right] = yield* Effect.all([loadShippedCsMorphologyLexicons, loadShippedCsMorphologyLexicons], {
+        concurrency: 'unbounded',
+      });
       expect(first.current.kind).toBe('loaded');
       expect(second.current.kind).toBe('loaded');
-      if (first.current.kind === 'loaded' && second.current.kind === 'loaded') {
+      expect(left.current.kind).toBe('loaded');
+      expect(right.current.kind).toBe('loaded');
+      if (
+        first.current.kind === 'loaded' &&
+        second.current.kind === 'loaded' &&
+        left.current.kind === 'loaded' &&
+        right.current.kind === 'loaded'
+      ) {
         expect(first.current.lexicon).toBe(second.current.lexicon);
+        expect(left.current.lexicon).toBe(first.current.lexicon);
+        expect(right.current.lexicon).toBe(first.current.lexicon);
         expect(first.current.lexicon.identity.dictionaryVersion).toBe(CS_LEXICON_META_V2.dataVersion);
       }
       expect(first.lexiconOf(CS_LEXICON_DATA_V1.dataVersion)?.identity.dictionaryVersion).toBe(

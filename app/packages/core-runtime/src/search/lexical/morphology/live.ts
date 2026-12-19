@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from 'effect';
+import { Context, Effect, Layer, Semaphore } from 'effect';
 
 import type { MorphologyLexicon } from '../../structured/model.ts';
 import { StructuredMorphologyLexicons } from '../../structured/model.ts';
@@ -9,6 +9,7 @@ import { CS_LEXICON_DATA_V1 } from './cs-data-v1.ts';
 import { CS_LEXICON_META_V2 } from './cs-data-v2-meta.ts';
 import csDataV2Pack from './cs-data-v2.json' with { type: 'json' };
 import { unpackCsLexicon } from './cs-lexicon-pack.ts';
+import type { CsLexiconMetadata } from './cs-lexicon-pack.ts';
 import {
   CS_MORPHOLOGY_ANALYZER_ID,
   CS_MORPHOLOGY_ANALYZER_VERSION,
@@ -105,25 +106,58 @@ export const loadCsMorphologyLexicons = Effect.fn('CoreSearch.morphology.loadCsM
   },
 );
 
-const shippedReaders: ReadonlyMap<string, () => CsLexiconRead> = new Map([
-  [CS_LEXICON_DATA_V1.dataVersion, () => readCsLexicon(CS_LEXICON_DATA_V1)],
-  [CS_LEXICON_META_V2.dataVersion, () => unpackCsLexicon(csDataV2Pack, CS_LEXICON_META_V2)],
+/** Shipped versions held as data modules; each is read synchronously the first time it is needed. */
+const shippedModules: ReadonlyMap<string, CsLexiconData> = new Map([
+  [CS_LEXICON_DATA_V1.dataVersion, CS_LEXICON_DATA_V1],
 ]);
 
+interface ShippedPack {
+  readonly input: unknown;
+  readonly metadata: CsLexiconMetadata;
+}
+
 /**
- * Shipped data cannot change while the process runs, so each version is decoded and validated at
- * most once per process, and nothing request-specific is kept. A data version without a reader
- * loads as `{ kind: 'invalid', reason: 'cs-lexicon-data' }`.
+ * Shipped versions held as packs. Unpacking is asynchronous on every host, so a pack is unpacked
+ * when the shipped set is first loaded.
  */
+const shippedPacks: ReadonlyMap<string, ShippedPack> = new Map([
+  [CS_LEXICON_META_V2.dataVersion, { input: csDataV2Pack, metadata: CS_LEXICON_META_V2 }],
+]);
+
 const shippedLoads = new Map<string, LoadedCsLexicon>();
 const shippedDataVersions = dataVersionsOf(CS_LEXICON_DATA_VERSIONS);
 
-export const loadShippedCsMorphologyLexicons: Effect.Effect<CsMorphologyLexiconSet> = Effect.sync(() =>
-  lexiconSet(shippedDataVersions, shippedLoads, (dataVersion) => {
-    const read = shippedReaders.get(dataVersion);
-    return toLoaded(read === undefined ? { code: 'data', kind: 'invalid' } : read());
-  }),
-).pipe(Effect.withSpan('CoreSearch.morphology.loadShippedCsMorphologyLexicons'));
+/** One permit: loads that start together wait for one unpack instead of each decoding the data. */
+const shippedUnpacking = Semaphore.makeUnsafe(1);
+
+const unpackShippedPacks = (memo: Map<string, LoadedCsLexicon>): Effect.Effect<void> =>
+  Effect.forEach(
+    [...shippedPacks],
+    ([dataVersion, { input, metadata }]) =>
+      memo.has(dataVersion)
+        ? Effect.void
+        : unpackCsLexicon(input, metadata).pipe(
+            Effect.tap((read) => Effect.sync(() => memo.set(dataVersion, toLoaded(read)))),
+          ),
+    { concurrency: 1, discard: true },
+  );
+
+/**
+ * Shipped data cannot change while the process runs, so each version is decoded and validated at
+ * most once per process, and nothing request-specific is kept. A version with no shipped data
+ * loads as `{ kind: 'invalid', reason: 'cs-lexicon-data' }`.
+ */
+export const loadShippedCsMorphologyLexicons: Effect.Effect<CsMorphologyLexiconSet> = shippedUnpacking
+  .withPermits(1)(unpackShippedPacks(shippedLoads))
+  .pipe(
+    Effect.map(() =>
+      lexiconSet(shippedDataVersions, shippedLoads, (dataVersion) => {
+        const data = shippedModules.get(dataVersion);
+        return data === undefined ? { kind: 'invalid', reason: 'cs-lexicon-data' } : toLoaded(readCsLexicon(data));
+      }),
+    ),
+    Effect.withSpan('CoreSearch.morphology.loadShippedCsMorphologyLexicons'),
+  );
 
 export const csMorphologyDictionary = ({ current }: CsMorphologyLexiconSet): MorphologyDictionaryPort =>
   current.kind === 'loaded' ? attestedDictionary(current.lexicon) : unavailableDictionary(current.reason);

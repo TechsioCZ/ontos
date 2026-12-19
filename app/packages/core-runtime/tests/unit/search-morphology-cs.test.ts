@@ -942,7 +942,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
       expect(yield* fileSystem.readFileString(`${directory}/cs-data-v2-meta.ts`)).toBe(
         renderCsLexiconMetadataModule(metadata, '2', 'cs-data-v2.json'),
       );
-      const read = unpackCsLexicon(parseBuilderJson(json), metadata);
+      const read = yield* unpackCsLexicon(parseBuilderJson(json), metadata);
       expect(read.kind).toBe('loaded');
       if (read.kind === 'loaded') {
         expect(read.lexicon.identity.dictionaryVersion).toBe(data.dataVersion);
