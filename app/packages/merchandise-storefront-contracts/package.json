@@ -13,6 +13,7 @@
     "./storefront-media": "./src/storefront-media.ts",
     "./storefront-order": "./src/storefront-order.ts",
     "./storefront-records": "./src/storefront-records.ts",
+    "./storefront-records-access": "./src/storefront-records-access.ts",
     "./storefront-visibility": "./src/domain/storefront-visibility.ts"
   },
   "scripts": {

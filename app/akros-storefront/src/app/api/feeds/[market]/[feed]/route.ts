@@ -15,15 +15,7 @@ const XML = "application/xml; charset=utf-8";
 /** Comparison engines and caches may keep a built feed for an hour, as this process does. */
 const BUILT_CACHE_CONTROL = "public, max-age=0, s-maxage=3600";
 
-/** Whether `accept-encoding` lists gzip with a weight above zero. */
-const acceptsGzip = (request: Request) =>
-  (request.headers.get("accept-encoding") ?? "").split(",").some((part) => {
-    const [coding, ...parameters] = part.split(";").map((value) => value.trim().toLowerCase());
-    const weight = parameters.find((parameter) => parameter.startsWith("q="));
-    return coding === "gzip" && (weight === undefined || Number(weight.slice(2)) > 0);
-  });
-
-/** The feed as the client takes it: gzip as built, or decompressed for a client that does not accept gzip. */
+/** Only the HTTP server negotiates compression. The gzip in the cache is a storage detail. */
 const respond = (request: Request, body: FeedBody): Response => {
   const headers = new Headers({ "content-type": XML, vary: "accept-encoding" });
   if (body.etag === undefined) {
@@ -41,10 +33,6 @@ const respond = (request: Request, body: FeedBody): Response => {
     return new Response(null, { headers });
   }
   const gzip = body.stream();
-  if (acceptsGzip(request)) {
-    headers.set("content-encoding", "gzip");
-    return new Response(gzip, { headers });
-  }
   return new Response(gzip.pipeThrough(new DecompressionStream("gzip")), { headers });
 };
 

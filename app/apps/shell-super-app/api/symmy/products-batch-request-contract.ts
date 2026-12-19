@@ -18,8 +18,8 @@ import {
   PricePositiveDecimalSchema,
 } from '@app/pricing-contracts/domain/price-definition';
 import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/quantity-tier';
+import { isSymmyBasePrice } from '@app/symmy-integration/symmy-product-batch';
 import {
-  isSymmyBasePrice,
   SymmyGtinCandidateCodeSchema,
   SymmyProductPlanSizeSchema,
   SymmyVariantSalesTermsSchema,

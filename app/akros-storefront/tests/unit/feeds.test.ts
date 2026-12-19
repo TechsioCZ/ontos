@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { setTimeout as delay } from "node:timers/promises";
-import { gunzipSync } from "node:zlib";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedItem } from "@/feeds/catalog-walk";
@@ -332,11 +331,12 @@ describe("feed route", () => {
     const reads = catalogReads.length;
 
     const cached = await get("cs", "heureka.xml", { "accept-encoding": "gzip, br" });
-    expect(cached.headers.get("content-encoding")).toBe("gzip");
+    expect(cached.headers.get("content-encoding")).toBeNull();
+    expect(cached.headers.get("content-type")).toBe("application/xml; charset=utf-8");
     expect(cached.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=3600");
     const etag = cached.headers.get("etag") ?? "";
     expect(etag).not.toBe("");
-    expect(gunzipSync(Buffer.from(await cached.arrayBuffer())).toString("utf-8")).toBe(streamed);
+    expect(await cached.text()).toBe(streamed);
 
     const google = await get("cs", "google.xml");
     const googleXml = await google.text();

@@ -775,7 +775,7 @@ it.live('PlaceStorefrontOrder writes one order, its ORDER movements and stock co
         deliveryRecipient: { firstName: 'Petr', lastName: 'Novák', phone: '+420777987654' },
         lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 2, variantId: 'v1' }],
         partyId: 'test-customer-party',
-        shippingMethod: 'ZASILKOVNA',
+        shippingMethod: 'PPL',
       } satisfies typeof MerchandiseCommandSchema.Encoded;
       const { change, revision } = yield* runCommand(fixture, command, orderId);
       expect(change.storefrontOrder?.outcome).toBe('PLACED');

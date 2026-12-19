@@ -123,7 +123,7 @@ it.live('a company Tax is configured for sells from its first storefront read, w
           contact: { email: 'host@example.cz', name: 'První Host', phone: '+420777123456' },
           deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Václavské náměstí 1' },
           lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 1, variantId: 'v1' }],
-          shippingMethod: 'ZASILKOVNA',
+          shippingMethod: 'PPL',
         },
         expectedRevision: 0,
       });

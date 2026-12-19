@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ContentDocumentSchema } from '../../packages/content-contracts/src/document/document.ts';
@@ -12,7 +12,7 @@ it('writes every AKROS article in every language as a Content document Content a
     expect(Schema.is(UseKeySchema)(articleUseKey(article.slug))).toBe(true);
     for (const [language, text] of Object.entries(article.texts)) {
       const decoded = decodeDocument(articleDocument(text));
-      expect(decoded._tag, `${article.slug} [${language}]`).toBe('Success');
+      expect(Result.isSuccess(decoded), `${article.slug} [${language}]`).toBe(true);
     }
   }
 });

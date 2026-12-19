@@ -2022,13 +2022,13 @@ const placeMarketOrder = (
         clientRequestId: `client-${randomUUID()}`,
         contact: { email: 'jana@example.cz', name: 'Jana Nováková' },
         deliveryAddress: { city: 'Bratislava', postalCode: '81101', street: 'Hlavná 1' },
-        expectedShippingPriceMinor: 3950,
+        expectedShippingPriceMinor: 6450,
         lines: [
           { expectedUnitPriceMinor: overrides.expectedUnitPriceMinor, productId: 'p1', quantity: 2, variantId: 'v1' },
         ],
         marketId: overrides.marketId,
         partyId: 'test-customer-party',
-        shippingMethod: 'ZASILKOVNA',
+        shippingMethod: 'PPL',
       });
       if (!Predicate.isTagged(command, 'PlaceStorefrontOrder') || command.marketId === undefined) {
         return yield* Effect.die('The fixture command must be a market storefront order');
@@ -2071,10 +2071,10 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
       expect(unknown.result?.issues[0]?.code).toBe('MARKET_UNAVAILABLE');
       const placed = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 50, marketId: MARKET_ID });
       expect(placed.result?.outcome).toBe('PLACED');
-      expect(placed.result?.shippingPriceMinor).toBe(3950);
-      // One VAT at 21 % over every net: goods 2 × 0,50 € = 1,00 € plus the net in the 39,50 € tariff (32,64 €) is
-      // 33,64 €; VAT 7,06 € (7,0644 rounded half-up); total 40,70 €, 0,01 € below goods gross + tariff.
-      expect(placed.result?.totalMinor).toBe(4070);
+      expect(placed.result?.shippingPriceMinor).toBe(6450);
+      // One VAT at 21 % over every net: goods 2 × 0,50 € = 1,00 € plus the net in the 64,50 € tariff (53,31 €) is
+      // 54,31 €; VAT 11,41 € (11,4051 rounded half-up); total 65,72 €, 0,02 € above goods gross + tariff.
+      expect(placed.result?.totalMinor).toBe(6572);
       expect(placed.result?.market).toEqual({
         configured: true,
         currency: 'EUR',

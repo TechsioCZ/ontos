@@ -79,7 +79,7 @@ export type StorefrontCatalogQuery = typeof StorefrontCatalogQuerySchema.Type;
 /** Customer-safe order status: no contact, address, lines or totals. `statusLabel` is Czech. */
 /** An ERP document's PDF as a shopper sees it: its name and size, never where Core Media stores it. */
 export const StorefrontOrderDocumentFileSchema = Schema.Struct(
-  Struct.pick(OrderErpDocumentFileSchema.fields, ['byteSize', 'filename']),
+  Struct.omit(OrderErpDocumentFileSchema.fields, ['contentSha256', 'mediaAssetId']),
 );
 
 /** An ERP document of the order whose PDF the shopper can download (`storefront-merchandise.order-document`). */
@@ -163,22 +163,6 @@ export const StorefrontPublicRecordsRequestSchema = Schema.Struct({
   view: Schema.Union([StorefrontGuestReceiptViewSchema, StorefrontCatalogViewSchema]),
 });
 export type StorefrontPublicRecordsRequest = typeof StorefrontPublicRecordsRequestSchema.Type;
-
-/**
- * The records views the AKROS storefront's own key (an API key of an AKROS company) may read: storefront views only,
- * never a guest's receipt (`orderClientRequestId`, which carries the buyer's contact and addresses) nor a staff order
- * filter (`orderStatus`). Merchandise enforces it on its records read; the storefront reaches an order of its shopper
- * only by the order's proof (`storefrontOrderStatus`, `StartStorefrontPayment`).
- */
-export const akrosStorefrontKeyMayRead = (
-  view:
-    | {
-        readonly orderClientRequestId?: unknown;
-        readonly orderStatus?: unknown;
-        readonly storefront?: boolean | undefined;
-      }
-    | undefined,
-): boolean => view?.storefront === true && view.orderClientRequestId === undefined && view.orderStatus === undefined;
 
 export const StorefrontPaymentMethodOptionSchema = Schema.Struct({
   id: StorefrontPaymentMethodSchema,

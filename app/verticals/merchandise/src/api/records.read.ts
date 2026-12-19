@@ -12,7 +12,7 @@ import type { RecordsRequest } from '../../shared/apis/records.ts';
 import { merchandiseRecordsPreparation, persistenceService } from '../services/persistence.service.ts';
 import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import { isAkrosCompany } from '../../shared/actions/command-guard.ts';
-import { akrosStorefrontKeyMayRead } from '@app/merchandise-storefront-contracts/storefront-records';
+import { akrosStorefrontKeyMayRead } from '@app/merchandise-storefront-contracts/storefront-records-access';
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 
