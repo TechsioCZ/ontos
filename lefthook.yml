@@ -29,8 +29,11 @@ pre-commit:
     # Both access artifacts are derived from production descriptors; never hand-edit them. Regenerate and stage
     # them on every production source commit so the commit cannot carry descriptors with stale artifacts. The CI
     # drift checks remain the guard for commits that bypass hooks.
+    # No `root:` here on purpose: in a linked worktree `git commit` exports GIT_DIR without GIT_WORK_TREE, so git
+    # takes the current directory as the work tree. Staging from `app/` would resolve `app/topology/...` below
+    # `app/app/` and stage the artifacts as deleted. The job stays at the repository root and only the generators
+    # run inside `app/`; `update-index --add` fails on a missing file instead of staging its deletion.
     - name: generated-access-artifacts
-      root: 'app/'
       glob:
         - 'app/{apps,verticals,packages}/*.{ts,tsx,mts}'
         - 'app/topology/reference-topology.json'
@@ -38,7 +41,10 @@ pre-commit:
         - 'app/topology/staff-search-composition.json'
         - 'app/scripts/zerops/module-credential-callers.generated.mts'
       run: >-
+        (cd app &&
         pnpm exec node ./scripts/authorization-catalog-artifact.mts &&
-        pnpm exec node ./scripts/staff-search-composition-artifact.mts &&
-        git -C "$(git rev-parse --show-toplevel)" add app/topology/authorization-catalog.json
-        app/scripts/zerops/module-credential-callers.generated.mts app/topology/staff-search-composition.json
+        pnpm exec node ./scripts/staff-search-composition-artifact.mts) &&
+        git update-index --add --
+        app/topology/authorization-catalog.json
+        app/scripts/zerops/module-credential-callers.generated.mts
+        app/topology/staff-search-composition.json
