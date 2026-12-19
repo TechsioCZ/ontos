@@ -1,3 +1,4 @@
+import { CATALOG_SEARCH_PRICING_TARGET_LIMIT } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { CatalogSelectionWithQuantitySchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { DateTime, Option, Schema, SchemaGetter } from 'effect';
@@ -166,3 +167,62 @@ export const AvailabilityConsumerResponseSchema = Schema.Struct({
   originalDecision: Schema.optional(AvailabilityConsumerDecisionSchema),
 });
 export type AvailabilityConsumerResponse = typeof AvailabilityConsumerResponseSchema.Type;
+
+/**
+ * One listing page of at most 24 Products names at most this many Catalog Selections, the same bound Catalog sets for
+ * one page roster.
+ */
+export const CURRENT_AVAILABILITY_SET_MAXIMUM = CATALOG_SEARCH_PRICING_TARGET_LIMIT;
+
+const setQuestion = Schema.Struct({
+  selection: CatalogSelectionWithQuantitySchema.fields.selection,
+  unitRef: ProductUnitRefSchema,
+});
+const sameSetQuestion = Schema.toEquivalence(setQuestion);
+const distinctSetQuestions = Schema.makeFilter(
+  (items: readonly (typeof setQuestion.Type)[]) =>
+    items.every((item, index) => items.findIndex((other) => sameSetQuestion(item, other)) === index) ||
+    'Each Selection and Unit item may appear only once',
+);
+
+export const AvailabilitySetRequestSchema = Schema.Struct({
+  contextResolutionRef: reference,
+  items: Schema.Array(setQuestion).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CURRENT_AVAILABILITY_SET_MAXIMUM),
+    distinctSetQuestions,
+  ),
+});
+export type AvailabilitySetRequest = typeof AvailabilitySetRequestSchema.Type;
+
+const stockAmount = Schema.Struct({
+  amount: Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/u)),
+  unitRef: ProductUnitRefSchema,
+});
+
+const sameUnitRef = (left: typeof ProductUnitRefSchema.Type, right: typeof ProductUnitRefSchema.Type): boolean =>
+  left.moduleId === right.moduleId &&
+  left.resourceId === right.resourceId &&
+  left.resourceType === right.resourceType &&
+  left.tenantId === right.tenantId;
+
+export const AvailabilitySetItemSchema = Schema.Struct({
+  ...setQuestion.fields,
+  available: Schema.optionalKey(stockAmount),
+  state: Schema.Literals(['IN_STOCK', 'OUT_OF_STOCK', 'UNKNOWN']),
+}).check(
+  Schema.makeFilter(
+    ({ available, state, unitRef }) =>
+      ((state === 'UNKNOWN') === (available === undefined) &&
+        (available === undefined || sameUnitRef(available.unitRef, unitRef))) ||
+      'Unknown state carries no available amount, and a proven state carries it in the requested Unit',
+  ),
+);
+export type AvailabilitySetItem = typeof AvailabilitySetItemSchema.Type;
+
+export const AvailabilitySetResponseSchema = Schema.Struct({
+  evaluatedAt: AvailabilityInstantSchema,
+  items: Schema.Array(AvailabilitySetItemSchema).check(Schema.isMaxLength(CURRENT_AVAILABILITY_SET_MAXIMUM)),
+  purchasingContext: AvailabilityDecisionContextSchema,
+});
+export type AvailabilitySetResponse = typeof AvailabilitySetResponseSchema.Type;
