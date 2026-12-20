@@ -6,6 +6,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { trustVerifiedGatewayPrincipalContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { getReadHandler } from '@app/core-runtime/testing/reads';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../../database/identity-enrollment.ts';
 import { installOperationalScopeAt } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
@@ -30,6 +31,7 @@ import {
   sourceSubjectMatchesRequest,
 } from '../../src/api/source-processing-eligibility.read.ts';
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
+import { sourceProcessingEligibilitySetRead } from '../../src/api/source-processing-eligibility-set.read.ts';
 import { OrganizationRecordFactsRequestSchema } from '@app/party-registry/apis/organization-record-facts';
 import { CustomerProfileOrganizationIcoFactsRequestSchema } from '@app/commerce-customer-context/api/customer-profile-organization-ico-facts';
 import { organizationProofDelegation } from '../../src/services/customer-intake-organization-proof.ts';
@@ -309,8 +311,9 @@ const intakeAuthorization: SourceProcessingAuthorization = {
   source: { ...fixture.authorization.source, recordTypes: ['CUSTOMER'], routeRef },
 };
 const selectedGroup = { routeCode: 'selected-group', routeKey: 'customerGroupCustomersBatch' };
+const outcomeOf = ({ outcome }: { readonly outcome: string }) => outcome;
 const nativeIntakeScope = (
-  request: SourceProcessingEligibilityRequest,
+  request: SourceProcessingEligibilityRequest | { readonly requests: readonly SourceProcessingEligibilityRequest[] },
   carrier: { routeCode?: string; routeKey: string; sourceRouteId?: string } = selectedGroup,
   appId = 'symmy-integration',
   originalPrincipalId = ids.principalId,
@@ -340,7 +343,10 @@ const nativeIntakeScope = (
         requestHash: computeCanonicalValueHash(request),
         workloadKey: 'privacy.core.source-processing-check',
       },
-      operations: [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' }],
+      operations:
+        'requests' in request
+          ? [{ entrypointKey: 'privacy.core.api.source-processing-eligibility-set', schemaVersion: '1' }]
+          : [{ entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' }],
       principalId: receiverId,
       routeId: '10000000-0000-4000-8000-000000000009',
       routeRevision: '1',
@@ -661,6 +667,29 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
       };
       const page = { routeKey: 'adminCustomers' };
       const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
+      const first = decode(evidence);
+      const second = decode({ ...evidence, source: { ...source, occurrenceId: 'another-occurrence' } });
+      const checkPage = (authority: OperationalScope, requests: readonly SourceProcessingEligibilityRequest[]) =>
+        getReadHandler(sourceProcessingEligibilitySetRead)(
+          { requests },
+          {
+            readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
+            scope: authority,
+            services: services([grant]),
+          },
+        ).pipe(Effect.map(({ result }) => result.decisions.map(outcomeOf)));
+      const singleSet = nativeIntakeScope({ requests: [first] }, page, 'party-registry');
+      expect(yield* checkPage(singleSet, [first])).toEqual(['ALLOWED']);
+      const batch = nativeIntakeScope({ requests: [first, second] }, page, 'party-registry');
+      expect(yield* checkPage(batch, [first, second])).toEqual(['ALLOWED', 'ALLOWED']);
+      expect(yield* checkPage(batch, [second, first])).toEqual(['DENIED', 'DENIED']);
+      expect(yield* checkPage(batch, [first])).toEqual(['DENIED']);
+      const mixed = [first, decode({ ...evidence, source: { ...source, routeRef: receiverId } })];
+      expect(yield* checkPage(nativeIntakeScope({ requests: mixed }, page, 'party-registry'), mixed)).toEqual([
+        'ALLOWED',
+        'DENIED',
+      ]);
+      expect(yield* checkPage(nativeIntakeScope(first, page, 'party-registry'), [first])).toEqual(['DENIED']);
       for (const [body, actor] of [
         [evidence, 'party-registry'],
         [{ ...evidence, target: party }, 'party-registry'],

@@ -172,6 +172,8 @@ export interface SourceProcessingEligibilityServices {
     source: NonNullable<SourceProcessingEligibilityRequest['source']>,
   ) => Effect.Effect<readonly SourceProcessingAuthorization[], ReadHandlerUnavailable>;
   readonly contexts: readonly SourceProcessingContext[];
+  /** Computed once by the set handler from the complete ordered envelope, never from an individual item. */
+  readonly customerPageSetHash?: string;
   readonly nativeOrganizationExport?: (
     request: SourceProcessingEligibilityRequest,
     originalPrincipalId: string,
@@ -408,8 +410,13 @@ const nativeSourceReadMatches = (
   route: RegisteredGatewayRouteScope,
   request: SourceProcessingEligibilityRequest,
   scope: OperationalScope,
+  pageSetHash?: string,
 ): boolean => {
   const native = route.nativeReadReceiver;
+  const provider =
+    pageSetHash === undefined
+      ? sourceProcessingEligibilityOperation.provider
+      : sourceProcessingEligibilitySetOperation.provider;
   return (
     scope.authMethod === 'system' &&
     scope.legalEntityId !== undefined &&
@@ -422,9 +429,9 @@ const nativeSourceReadMatches = (
     native.originalPrincipalId !== scope.principalId &&
     native.workloadKey === sourceProcessingWorkloadKey &&
     route.operations.length === 1 &&
-    route.operations[0]?.entrypointKey === sourceProcessingEntrypointKey &&
-    route.operations[0].schemaVersion === sourceProcessingEligibilityOperation.provider.schemaVersion &&
-    native.requestHash === computeCanonicalValueHash(request)
+    route.operations[0]?.entrypointKey === provider.entrypointKey &&
+    route.operations[0].schemaVersion === provider.schemaVersion &&
+    native.requestHash === (pageSetHash ?? computeCanonicalValueHash(request))
   );
 };
 
@@ -519,6 +526,7 @@ const customerPageReadMatches = (
   route: RegisteredGatewayRouteScope,
   request: SourceProcessingEligibilityRequest,
   scope: OperationalScope,
+  pageSetHash: string | undefined,
 ): boolean => {
   if (
     route.routeCode !== undefined ||
@@ -526,7 +534,7 @@ const customerPageReadMatches = (
     request.source.routeRef !== route.sourceRouteId ||
     request.describedSubjectSource !== undefined ||
     readVerifiedOriginalAdmissionCustody(scope) !== 'native_tenant' ||
-    !nativeSourceReadMatches(route, request, scope)
+    !nativeSourceReadMatches(route, request, scope, pageSetHash)
   ) {
     return false;
   }
@@ -1041,7 +1049,7 @@ const resolveSourceUse = Effect.fn('Privacy.resolveSourceUse')(function* resolve
     const active = yield* services.authorizations(request.source);
     const route = readVerifiedGatewayRouteScope(scope);
     if (route?.routeKey === 'adminCustomers' && route.nativeReadReceiver !== undefined) {
-      if (!customerPageReadMatches(route, request, scope)) {
+      if (!customerPageReadMatches(route, request, scope, services.customerPageSetHash)) {
         return missing('NO_CONTEXT');
       }
       return yield* resolveStandingUse(
