@@ -940,6 +940,27 @@ describe('Symmy source-qualified public owner read projections', () => {
       expect(result.products).toEqual([]);
     }),
   );
+  it.effect('reads a full standing-grant page with one ordered Party export, not one per customer', () =>
+    Effect.gen(function* standingPage() {
+      const items = Array.from({ length: 50 }, (_, index) => ({
+        ...customer,
+        icoAuthority: 'PERSONAL' as const,
+        partySourceReference: { ...partySourceReference, recordId: `party-${index}` },
+        source: { ...customer.source, recordId: `customer-${index}` },
+      }));
+      const page = Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema)({
+        _tag: 'PAGE',
+        items,
+        nextCursor: null,
+      });
+      const { owners, requests } = yield* projectCustomerParts(['party'], scope, page);
+      expect(owners).toEqual(['customer-profile-source-page', 'source-profile-export']);
+      const request = yield* Effect.fromNullishOr(requests[1]).pipe(Effect.orDie);
+      expect(yield* Effect.promise(() => request.json())).toEqual({
+        parties: items.map(({ partySourceReference: sourceReference }) => ({ partyRef, sourceReference })),
+      });
+    }),
+  );
   it.effect('exports current Party fields using the original Party locator and current profile IČO absence', () =>
     Effect.gen(function* customerRead() {
       const current = fixture();
@@ -956,8 +977,7 @@ describe('Symmy source-qualified public owner read projections', () => {
         current.requests.find((request) => new URL(request.url).pathname.endsWith('/reads/source-profile-export')),
       ).pipe(Effect.orDie);
       expect(yield* Effect.promise(() => partyRequest.json())).toEqual({
-        partyRef,
-        sourceReference: partySourceReference,
+        parties: [{ partyRef, sourceReference: partySourceReference }],
       });
       expect(current.requests.map((request) => request.headers.get('authorization'))).toEqual([
         'Bearer owner-assertion-1',

@@ -668,7 +668,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
    * The checks of checkItem and partyStillCurrent on an admission the Party owner already answered: a customer whose
    * Party or Counterparty is no longer current is left out (none), a current one that fails any check fails the page.
    */
-  const currentSourceSyncItem = Effect.fn('CustomerProfileSourceRead.currentSourceSyncItem')(function* currentItem(
+  const currentPageItem = Effect.fn('CustomerProfileSourceRead.currentPageItem')(function* currentItem(
     item: CustomerProfileSourceItem,
     admission: SourceProfileAdmission | undefined,
   ) {
@@ -701,14 +701,8 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     }
     return Option.some(item);
   });
-  /**
-   * A source-sync page proves all of its customers in a constant number of owner calls: one Party owner admission set
-   * for every customer, then one Privacy decision set for the customers that are still current. Each customer is
-   * judged exactly as projectCurrentItem and partyStillCurrent judge it one at a time, in the page order.
-   */
-  const projectSourceSyncPage = Effect.fn('CustomerProfileSourceRead.sourceSyncPage')(function* sourceSyncPage(
+  const currentPageItems = Effect.fn('CustomerProfileSourceRead.currentPageItems')(function* currentItems(
     items: readonly CustomerProfileSourceItem[],
-    includeSourceAddresses: boolean,
   ) {
     yield* requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable));
     yield* requireModuleOperation(sourcePageSetRequirements.admissions).pipe(Effect.mapError(unavailable));
@@ -718,11 +712,17 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     if (admissions.length !== items.length) {
       return yield* unavailable();
     }
-    const current = Arr.getSomes(
-      yield* Effect.forEach(items, (item, index) => currentSourceSyncItem(item, admissions[index]), {
+    return Arr.getSomes(
+      yield* Effect.forEach(items, (item, index) => currentPageItem(item, admissions[index]), {
         concurrency: 1,
       }),
     );
+  });
+  const projectSourceSyncPage = Effect.fn('CustomerProfileSourceRead.sourceSyncPage')(function* sourceSyncPage(
+    items: readonly CustomerProfileSourceItem[],
+    includeSourceAddresses: boolean,
+  ) {
+    const current = yield* currentPageItems(items);
     if (current.length > 0) {
       yield* requireModuleOperation(sourcePageSetRequirements.privacy).pipe(Effect.mapError(unavailable));
       const requests = current.map((item) => sourceProfilePrivacyRequest(item.source, item, SOURCE_READ_ROUTINE_KEY));
@@ -925,6 +925,18 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       return { _tag: 'ORG_RECEIPT' as const, receipt: safe };
     },
   );
+  // Standing grants need individual Privacy proofs before Party resolution. A failed check is only
+  // omitted when the Party is no longer current, just as in projectCurrentPageItem.
+  const checkStandingRetail = (item: CustomerProfileSourceItem) =>
+    requireItemScope(item).pipe(
+      Effect.andThen(privacyCheck(item.source, item, SOURCE_READ_ROUTINE_KEY)),
+      Effect.as(Option.some(item)),
+      Effect.catchTag('ReadHandlerUnavailable', (failure) =>
+        partyStillCurrent(item).pipe(
+          Effect.flatMap((current) => (current ? Effect.fail(failure) : Effect.succeedNone)),
+        ),
+      ),
+    );
   /** A listed page item whose Party or Counterparty is no longer current is left out instead of failing the page. */
   const projectCurrentPageItem = (item: CustomerProfileSourceItem, includeSourceAddresses: boolean) =>
     projectPageItem(item, includeSourceAddresses).pipe(
@@ -974,6 +986,17 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       const sourceSync = page.items.length > 0 && (yield* sourceSyncSelected);
       if (sourceSync) {
         return { ...page, items: yield* projectSourceSyncPage(page.items, includeSourceAddresses === true) };
+      }
+      if (
+        page.items.length > 1 &&
+        includeSourceAddresses !== true &&
+        page.items.every((item) => item.profile.subject.kind === 'RETAIL')
+      ) {
+        const admitted = Arr.getSomes(
+          yield* Effect.forEach(page.items, checkStandingRetail, { concurrency: SOURCE_PAGE_ITEM_CONCURRENCY }),
+        );
+        const current = admitted.length === 0 ? [] : yield* currentPageItems(admitted);
+        return { ...page, items: current.map((item) => ({ ...item, icoAuthority: 'PERSONAL' as const })) };
       }
       const items =
         page.items.length === 0

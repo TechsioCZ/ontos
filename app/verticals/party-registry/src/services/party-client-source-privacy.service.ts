@@ -1000,9 +1000,8 @@ const readPartySourceProcessingSet = Effect.fn('PartyClientSourcePrivacy.readSou
 });
 
 /**
- * The current Privacy decisions of several source references of one scope, in their order. In source-sync mode they
- * are asked in one set call and each is judged exactly as checkPartyClientSourcePrivacy judges it; every other mode
- * asks each one through checkPartyClientSourcePrivacy itself.
+ * Batch pre-target evidence checks in both modes. Standing target checks can require an owner proof
+ * outside Privacy's transaction, so they retain the single Read's proof protocol.
  */
 export const checkPartyClientSourcePrivacySet = Effect.fn('PartyClientSourcePrivacy.checkSet')(function* checkSet(
   scope: PartyClientSourceScope,
@@ -1028,7 +1027,16 @@ export const checkPartyClientSourcePrivacySet = Effect.fn('PartyClientSourcePriv
     Effect.catch((error) => failUnavailable('privacy-read', error)),
   );
   if (!sourceSyncMode) {
-    return yield* Effect.forEach(scoped, (input) => checkPartyClientSourcePrivacy(input), { concurrency: 1 });
+    if (scoped.every(({ intent }) => intent.operation === 'EVIDENCE_READ' && intent.target === undefined)) {
+      const answers = yield* readPartySourceProcessingSet(
+        scoped,
+        scope,
+        crypto.value,
+        `${operationRequirementKey}-set`,
+      );
+      return answers.map(({ result }) => result.outcome);
+    }
+    return yield* Effect.forEach(scoped, (input) => checkPartyClientSourcePrivacy(input), { concurrency: 6 });
   }
   const witnessed = yield* Effect.forEach(
     scoped,

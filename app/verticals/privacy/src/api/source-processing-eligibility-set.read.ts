@@ -21,7 +21,7 @@ const sourceProcessingEligibilitySetEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
-/** Source-sync requests share the same authorized caller, order and Read transaction. */
+/** A page shares one authorized caller and transaction. Standing target proofs remain individual reads. */
 export const sourceProcessingEligibilitySetRead = defineRead(
   {
     accessActor: {
@@ -61,7 +61,13 @@ export const sourceProcessingEligibilitySetRead = defineRead(
     input: SourceProcessingEligibilitySetRequest,
     context: ReadHandlerContext<SourceProcessingEligibilityServices>,
   ) {
-    if (context.services.sourceSync === undefined) {
+    const preTargetPartyPage = input.requests.every(
+      (request) =>
+        request.consumerModuleId === 'party.registry' &&
+        request.operation === 'EVIDENCE_READ' &&
+        request.target === null,
+    );
+    if (context.services.sourceSync === undefined && !preTargetPartyPage) {
       return yield* new ReadHandlerUnavailable({
         code: 'read_handler_unavailable',
         reason: 'Current source processing authority is unavailable',

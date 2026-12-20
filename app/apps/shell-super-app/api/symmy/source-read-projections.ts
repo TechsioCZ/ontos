@@ -20,10 +20,7 @@ import {
   SourcePartySearchRequestSchema,
 } from '@app/party-registry/apis/source-party-search';
 import { executeSourcePartySearchWithAuthorization } from '@app/party-registry/apis/source-party-search/client';
-import {
-  SourceProfileExportRequestSchema,
-  SourceProfileExportSetRequestSchema,
-} from '@app/party-registry/apis/source-profile-export';
+import { SourceProfileExportSetRequestSchema } from '@app/party-registry/apis/source-profile-export';
 import { executeSourceProfileExportWithAuthorization } from '@app/party-registry/apis/source-profile-export/client';
 import { OrganizationBusinessNameExportRequestSchema } from '@app/party-registry/apis/organization-business-name-export';
 import { executeOrganizationBusinessNameExportWithAuthorization } from '@app/party-registry/apis/organization-business-name-export/client';
@@ -363,43 +360,8 @@ const readOrganizationCustomerIco = Effect.fn('SymmyReadProjection.organizationC
     Match.exhaustive,
   );
 });
-const readCustomerParty = Effect.fn('SymmyReadProjection.customerParty')(function* customerParty(
-  item: CustomerProfileSourceItem,
-  scope: SymmySourceReadScope,
-  admission: SymmyIngressAdmission,
-  newRequestIdentifier: RequestIdentifier,
-): Effect.fn.Return<NonNullable<CustomerRow['party']>, SymmyIngressProblem> {
-  const input = yield* Schema.decodeUnknownEffect(SourceProfileExportRequestSchema)({
-    partyRef: item.partyRef,
-    sourceReference: item.partySourceReference,
-  }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)));
-  const assertion = yield* acquireSymmyReadAssertion(admission, partyAudience, scope.legalEntityId);
-  const result = yield* executeSourceProfileExportWithAuthorization(
-    input,
-    `Bearer ${Redacted.value(assertion.assertion)}`,
-    yield* newRequestIdentifier,
-    {
-      baseUrl: assertion.apiBaseUrl,
-      compositionRevision: assertion.compositionRevision,
-    },
-  ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
-  if (result.outcome !== 'AVAILABLE') {
-    return yield* Effect.fail(symmyUnavailableProblem);
-  }
-  if (
-    result.partyRef.tenantId !== scope.tenantId ||
-    result.partyRef.resourceId !== item.partyRef.resourceId ||
-    result.contactPoints.some(({ contactPointRef }) => contactPointRef.tenantId !== scope.tenantId)
-  ) {
-    return yield* Effect.fail(symmyUnavailableProblem);
-  }
-  return result;
-});
 type CustomerParty = NonNullable<CustomerRow['party']>;
-/**
- * The Party profiles of a whole page of source-sync customers in one owner call, each checked exactly as
- * readCustomerParty checks its own, keyed by the page item they belong to.
- */
+/** Bind each ordered owner result to its exact page item before releasing any profiles. */
 const readCustomerParties = Effect.fn('SymmyReadProjection.customerParties')(function* customerParties(
   items: readonly CustomerProfileSourceItem[],
   scope: SymmySourceReadScope,
@@ -470,13 +432,14 @@ const readOrganizationName = Effect.fn('SymmyReadProjection.organizationName')(f
     Match.exhaustive,
   );
 });
-/** Whether a source-sync customer's row carries its Party profile: selected, and the route enrolls the export. */
-const selectsSourceSyncParty = (
+const selectsCustomerParty = (
   item: CustomerProfileSourceItem,
   scope: SymmySourceReadScope,
   fields: CustomersQuery['fields'],
 ): boolean =>
-  item.sourceProcessingMode === 'SOURCE_SYNC' &&
+  (item.sourceProcessingMode === 'SOURCE_SYNC' ||
+    item.icoAuthority === 'PERSONAL' ||
+    (item.profile.subject.kind === 'RETAIL' && item.icoAuthority === undefined)) &&
   (fields === undefined || fields.includes('party')) &&
   routeAllows(scope, partyModule, partyProfileRead);
 /** An absent `fields` selects every part. An unselected part is never read from its owner. */
@@ -486,7 +449,7 @@ const projectCustomer = Effect.fn('SymmyReadProjection.customer')(function* cust
   fields: CustomersQuery['fields'],
   admission: SymmyIngressAdmission,
   newRequestIdentifier: RequestIdentifier,
-  sourceSyncParties: ReadonlyMap<CustomerProfileSourceItem, CustomerParty>,
+  parties: ReadonlyMap<CustomerProfileSourceItem, CustomerParty>,
 ): Effect.fn.Return<CustomerRow, SymmyIngressProblem> {
   const selects = (name: SymmyCustomerFieldName) => fields === undefined || fields.includes(name);
   let result: CustomerRow = {
@@ -495,29 +458,23 @@ const projectCustomer = Effect.fn('SymmyReadProjection.customer')(function* cust
     profile: item.profile,
     source_record_id: item.source.recordId,
   };
+  if (selectsCustomerParty(item, scope, fields)) {
+    const party = parties.get(item);
+    if (party === undefined) {
+      return yield* Effect.fail(symmyUnavailableProblem);
+    }
+    result = { ...result, party };
+  }
   if (item.sourceProcessingMode === 'SOURCE_SYNC') {
     if (fields?.includes('addresses') === true && item.sourceAddresses !== undefined) {
       result = { ...result, addresses: item.sourceAddresses };
-    }
-    if (selectsSourceSyncParty(item, scope, fields)) {
-      const party = sourceSyncParties.get(item);
-      if (party === undefined) {
-        return yield* Effect.fail(symmyUnavailableProblem);
-      }
-      result = { ...result, party };
     }
     return result;
   }
   const authority = yield* customerIcoAuthority(item);
   if (Option.isSome(authority)) {
     result = yield* Match.value(authority.value).pipe(
-      Match.when('PERSONAL', () =>
-        selects('party') && routeAllows(scope, partyModule, partyProfileRead)
-          ? readCustomerParty(item, scope, admission, newRequestIdentifier).pipe(
-              Effect.map((party) => ({ ...result, party })),
-            )
-          : Effect.succeed(result),
-      ),
+      Match.when('PERSONAL', () => Effect.succeed(result)),
       Match.when('ORGANIZATION', () =>
         selects('businessName') && routeAllows(scope, partyModule, organizationNameRead)
           ? readOrganizationName(item, scope, admission, newRequestIdentifier).pipe(
@@ -686,16 +643,15 @@ export const projectSymmySourceCustomers = Effect.fn('SymmyReadProjection.custom
   if (!customerPageIsValid(page, scope, paging)) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  // Every source-sync customer's Party profile comes from one owner call for the whole page.
-  const sourceSyncParties = yield* readCustomerParties(
-    page.items.filter((item) => selectsSourceSyncParty(item, scope, query.fields)),
+  const parties = yield* readCustomerParties(
+    page.items.filter((item) => selectsCustomerParty(item, scope, query.fields)),
     scope,
     admission,
     newRequestIdentifier,
   );
   const customers = yield* Effect.forEach(
     page.items,
-    (item) => projectCustomer(item, scope, query.fields, admission, newRequestIdentifier, sourceSyncParties),
+    (item) => projectCustomer(item, scope, query.fields, admission, newRequestIdentifier, parties),
     // Independent owner reads of the other paths; one at a time a page of 25 customers outlives the owner-call budget.
     { concurrency: 6 },
   );
