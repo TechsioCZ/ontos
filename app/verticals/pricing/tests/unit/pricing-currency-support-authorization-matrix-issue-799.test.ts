@@ -3,6 +3,7 @@ import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime
 import { CurrentSupportedCurrenciesRequestSchema } from '@app/pricing-contracts/current-supported-currencies';
 import { DateTime, Effect, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { getReadPermissionTargetResolver } from '../../../../packages/core-runtime/src/reads/definition.ts';
 
 import {
   DefinePricePayloadSchema,
@@ -151,12 +152,16 @@ const pricePayload = Schema.decodeSync(DefinePricePayloadSchema)({
 
 describe('Pricing Currency Support authorization matrix (#799)', () => {
   it('keeps Currency Support Tenant-scoped while Price writes remain Selling-Legal-Entity-scoped', () => {
-    expect(currentSupportedCurrenciesRead.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
+    expect(currentSupportedCurrenciesRead.descriptor.entrypoint).toMatchObject({
+      access: 'read',
+      authorization: { kind: 'protected' },
+    });
     expect(currentSupportedCurrenciesRead.descriptor.accessDeclaration).toMatchObject({
       key: 'commerce.pricing.currency-support.read-current',
       kind: 'read',
       selectors: [],
     });
+    expect(getReadPermissionTargetResolver(currentSupportedCurrenciesRead)).toBeUndefined();
     expect(currentSupportedCurrenciesRead.descriptor.accessActor).toMatchObject({
       callers: ['commerce-customer-context'],
       subject: 'identity',
@@ -166,6 +171,7 @@ describe('Pricing Currency Support authorization matrix (#799)', () => {
     expect(setSupportedCurrenciesAction.descriptor.accessDeclaration).toMatchObject({
       key: 'commerce.pricing.currency-support.set',
       kind: 'action',
+      selectors: [],
     });
     expect(setSupportedCurrenciesAction.descriptor.legalEntityScope).toBe('forbidden');
     expect(definePriceAction.descriptor.legalEntityScope).toBe('required');

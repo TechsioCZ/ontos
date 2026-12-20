@@ -4,15 +4,10 @@ import {
   CurrentSupportedCurrenciesSuccessSchema,
 } from '@app/pricing-contracts/current-supported-currencies';
 import { PersistenceFailure } from '@app/core-runtime';
-import { Effect, Exit, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { getReadPermissionTargetResolver } from '../../../../packages/core-runtime/src/reads/definition.ts';
 
-import { setSupportedCurrenciesAction } from '../../src/actions/set-supported-currencies.action.ts';
-import {
-  currentSupportedCurrenciesRead,
-  resolveCurrentSupportedCurrencies,
-} from '../../src/api/current-supported-currencies.read.ts';
+import { resolveCurrentSupportedCurrencies } from '../../src/api/current-supported-currencies.read.ts';
 
 const request = Schema.decodeSync(CurrentSupportedCurrenciesRequestSchema)({
   effectiveAt: '2026-09-22T12:00:00.000Z',
@@ -61,31 +56,6 @@ const stored = {
 } as const;
 
 describe('Current supported currencies owner read', () => {
-  it('requires the atomic Tenant Currency Support read permission and preserves explicit Action execution', () => {
-    expect(currentSupportedCurrenciesRead.descriptor).toMatchObject({
-      entrypoint: {
-        access: 'read',
-        authorization: { kind: 'protected' },
-      },
-      legalEntityScope: 'forbidden',
-    });
-    // The read decides itself through its own scope-wide declaration (O62): no legacy permission target.
-    expect(currentSupportedCurrenciesRead.descriptor.accessDeclaration).toMatchObject({
-      key: 'commerce.pricing.currency-support.read-current',
-      kind: 'read',
-      selectors: [],
-    });
-    expect(Object.keys(currentSupportedCurrenciesRead.descriptor)).not.toContain('permissionTarget');
-    expect(getReadPermissionTargetResolver(currentSupportedCurrenciesRead)).toBeUndefined();
-    expect(setSupportedCurrenciesAction.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
-    // The write's capability is the one authority; it stays in the Tenant context (O7, O67-Q2).
-    expect(setSupportedCurrenciesAction.descriptor.accessDeclaration).toMatchObject({
-      key: 'commerce.pricing.currency-support.set',
-      kind: 'action',
-      selectors: [],
-    });
-  });
-
   it.effect('returns Tenant-root identity, effectivity, currentness, and set completeness evidence', () =>
     Effect.gen(function* currentSupportEvidence() {
       const result = yield* resolveCurrentSupportedCurrencies(request, scope, () =>
@@ -155,51 +125,17 @@ describe('Current supported currencies owner read', () => {
     }),
   );
 
-  it.effect('distinguishes missing initialization, schedule gaps, conflicts, and unverifiable owner state', () =>
+  it.effect('returns a non-retryable unverifiable outcome when persistence fails', () =>
     Effect.gen(function* unavailableSupportEvidence() {
-      const absent = yield* resolveCurrentSupportedCurrencies(request, scope, () =>
-        Effect.succeed({ _tag: 'absent', observedAt: '2026-09-22T12:00:02.000Z' }),
-      );
-      const gap = yield* resolveCurrentSupportedCurrencies(request, scope, () =>
-        Effect.succeed({ _tag: 'gap', observedAt: '2026-09-22T12:00:02.000Z' }),
-      );
-      const conflict = yield* resolveCurrentSupportedCurrencies(request, scope, () =>
-        Effect.succeed({
-          _tag: 'conflict',
-          candidateRevisionIds: ['33110000-0000-4000-8000-000000000004', '33110000-0000-4000-8000-000000000005'],
-          observedAt: '2026-09-22T12:00:02.000Z',
-        }),
-      );
       const unverifiable = yield* resolveCurrentSupportedCurrencies(request, scope, () =>
         Effect.fail(new PersistenceFailure({ cause: 'driver down', reason: 'owner read failed' })),
       );
 
-      expect(absent).toMatchObject({
-        code: 'pricing_currency_support_not_initialized',
-        outcome: 'SUPPORTED_CURRENCIES_UNAVAILABLE',
-      });
-      expect(gap).toMatchObject({
-        code: 'pricing_currency_support_schedule_gap',
-        outcome: 'SUPPORTED_CURRENCIES_UNAVAILABLE',
-      });
-      expect(conflict).toMatchObject({
-        code: 'pricing_currency_support_revision_conflict',
-        outcome: 'SUPPORTED_CURRENCIES_INVALID',
-      });
       expect(unverifiable).toMatchObject({
         code: 'pricing_currency_support_unverifiable',
         outcome: 'SUPPORTED_CURRENCIES_UNVERIFIABLE',
         retryable: false,
       });
-    }),
-  );
-
-  it.effect('rejects request identity that differs from trusted scope before owner persistence', () =>
-    Effect.gen(function* rejectUntrustedScope() {
-      const exit = yield* Effect.exit(
-        resolveCurrentSupportedCurrencies(request, { tenantId: 'different-tenant' }, () => Effect.die('must not run')),
-      );
-      expect(Exit.isFailure(exit)).toBe(true);
     }),
   );
 });

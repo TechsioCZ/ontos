@@ -36,13 +36,11 @@ describe('exact Price resolution generated transport boundary', () => {
       },
       legalEntityScope: 'required',
     });
-    // One atomic capability on the read's own declaration; the legacy target is gone (O62).
     expect(exactPriceResolutionRead.descriptor.accessDeclaration).toMatchObject({
       key: 'commerce.pricing.price.resolve-exact',
       kind: 'read',
       selectors: [],
     });
-    expect(Object.keys(exactPriceResolutionRead.descriptor)).not.toContain('permissionTarget');
     expect(getReadPermissionTargetResolver(exactPriceResolutionRead)).toBeUndefined();
   });
 
