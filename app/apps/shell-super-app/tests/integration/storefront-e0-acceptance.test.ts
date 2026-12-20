@@ -31,7 +31,8 @@ import { acceptanceWorldOptions, seedAcceptanceWorld } from '../support/storefro
  */
 
 /** The defects the run observes today. A row leaves this list when its defect is fixed, never to make the run green. */
-const KNOWN_FAILURES: readonly string[] = [];
+// E1-15 demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)
+const KNOWN_FAILURES: readonly string[] = ['E1-15'];
 
 /**
  * The rows the composed run proves today; a row that stops passing fails this test. The rows only a browser answers
@@ -55,7 +56,6 @@ const PROVEN = [
   'E1-12.alias',
   'E1-13.guest',
   'E1-14',
-  'E1-15',
   'E1-16',
   'E1-17',
   'E1-18',

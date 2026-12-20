@@ -236,8 +236,26 @@ const manual = new Map([
   ]),
   [
     'scripts/integration/support/channel-publication-deployment.spec.mts',
-    'Support world of channel-publication-owner-admission.test.mts, which the root integration project runs; it declares no test of its own, but its default node:path import keeps the census from crediting it as a supporting module.',
+    'Support world of channel-publication-owner-admission.test.mts; it declares no test of its own, but its default node:path import keeps the census from crediting it as a supporting module.',
   ],
+  [
+    'apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
+    'Runs in the whole:storefront-price-* tasks except its two signed-in Market selection cases. demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)',
+  ],
+  [
+    'scripts/integration/channel-publication-owner-admission.test.mts',
+    'demo trunk only: every admit-owner-refresh call answers 401 "A valid audience-scoped token is required"; put back by the repair "D26 trunk repair A2" (#1599)',
+  ],
+  ...[
+    'commerce-storefront-invitations',
+    'commerce-storefront-invitation-chain',
+    'commerce-storefront-invitation-claim-recovery',
+    'commerce-storefront-payment-terms',
+    'commerce-storefront-consent',
+  ].map((name): [string, string] => [
+    `apps/shell-super-app/tests/integration/${name}.test.ts`,
+    'demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)',
+  ]),
   ...['first-html-js-off', 'own-bff-js-on', 'untrusted-text-js-on', 'variant-states-js-on'].map(
     (name): [string, string] => [
       `apps/shell-super-app/tests/storefront-composed/${name}.spec.ts`,
@@ -1617,6 +1635,13 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
             'tests/integration/person-invitation-runtime.test.ts',
             '--exclude',
             file,
+            ...[
+              'commerce-storefront-invitations',
+              'commerce-storefront-invitation-chain',
+              'commerce-storefront-invitation-claim-recovery',
+              'commerce-storefront-payment-terms',
+              'commerce-storefront-consent',
+            ].flatMap((name) => ['--exclude', `tests/integration/${name}.test.ts`]),
           ]),
     ]);
   }

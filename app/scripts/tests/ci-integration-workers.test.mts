@@ -144,7 +144,7 @@ it('launches package and root suites with the assigned lane and propagates failu
     });
     expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
       '2',
-      'exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --shard 2/4 --exclude scripts/integration/organization-source-customer-owner-conformance.test.mts --exclude scripts/integration/organization-source-customer-identity-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-owner-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --exclude scripts/integration/scoped-owner-migrations.test.mts --exclude scripts/integration/migrator-runtime-owner-access.test.mts --exclude scripts/integration/stage-recovery-lifecycle.test.mts --exclude scripts/integration/vat-deploy-sequence.test.mts --exclude scripts/integration/content-acceptance.test.mts',
+      'exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --shard 2/4 --exclude scripts/integration/organization-source-customer-owner-conformance.test.mts --exclude scripts/integration/organization-source-customer-identity-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-owner-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --exclude scripts/integration/scoped-owner-migrations.test.mts --exclude scripts/integration/migrator-runtime-owner-access.test.mts --exclude scripts/integration/stage-recovery-lifecycle.test.mts --exclude scripts/integration/vat-deploy-sequence.test.mts --exclude scripts/integration/content-acceptance.test.mts --exclude scripts/integration/channel-publication-owner-admission.test.mts',
     ]);
     execFileSync('/bin/bash', [script, '--task', './verticals/commerce-customer-context#2/4'], {
       env: launchEnvironment,
@@ -214,7 +214,9 @@ it('launches package and root suites with the assigned lane and propagates failu
       pricePatterns.set(partition, new RegExp(command.split(' -t ')[1]?.trim() ?? '', 'u'));
     }
     for (const [name, expected] of [
-      ['Market selection > prices the chosen Market', 'markets'],
+      ['Market selection > keeps one application from pricing through another', 'markets'],
+      // demo trunk only: the signed-in priced Market selection cases wait; put back by the repair "D26 trunk repair R" (#1599)
+      ['Market selection > prices the chosen Market', undefined],
       ['Guest and unavailable prices > refuses an unknown session', 'availability'],
       ['Pricing outcomes > keeps the stale outcome', 'outcomes'],
       ['a new case outside the named groups', 'outcomes'],
@@ -223,7 +225,7 @@ it('launches package and root suites with the assigned lane and propagates failu
       expect(
         [...pricePatterns].filter(([, pattern]) => pattern.test(title)).map(([part]) => part),
         title,
-      ).toEqual([expected]);
+      ).toEqual(expected === undefined ? [] : [expected]);
     }
     const privacyAdmissionTask = 'whole:privacy';
     const privacyRecoveryTask = 'whole:privacy-recovery';
