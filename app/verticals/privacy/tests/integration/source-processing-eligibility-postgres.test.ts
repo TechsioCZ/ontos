@@ -427,21 +427,26 @@ it.live('checks exact current source processing through governed Read and native
             tenantId,
             updatedAt: new Date(fixture.from),
           });
-          const admittedProtection = Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
-            ...protection,
-            enforcementReceipt: { ...protection.enforcementReceipt, subjectRef: dataSubjectId },
-            protectionId: `fixture:admitted-protection:${tenantId}`,
-            subjectRef: dataSubjectId,
-          });
-          yield* transaction.insert(antiResurrectionProtections).values({
-            legalEntityId,
-            measure: admittedProtection.measure,
-            protectedAt: new Date(admittedProtection.protectedAt),
-            protectionId: admittedProtection.protectionId,
-            protectionRecord: Schema.encodeSync(AntiResurrectionProtectionSchema)(admittedProtection),
-            subjectRef: admittedProtection.subjectRef,
-            tenantId,
-          });
+          const admittedProtections = (['DELETE', 'RESTRICT', 'ANONYMIZE'] as const).map((measure) =>
+            Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
+              ...protection,
+              enforcementReceipt: { ...protection.enforcementReceipt, measure, subjectRef: dataSubjectId },
+              measure,
+              protectionId: `fixture:admitted-protection:${measure}:${tenantId}`,
+              subjectRef: dataSubjectId,
+            }),
+          );
+          yield* transaction.insert(antiResurrectionProtections).values(
+            admittedProtections.map((record) => ({
+              legalEntityId,
+              measure: record.measure,
+              protectedAt: new Date(record.protectedAt),
+              protectionId: record.protectionId,
+              protectionRecord: Schema.encodeSync(AntiResurrectionProtectionSchema)(record),
+              subjectRef: record.subjectRef,
+              tenantId,
+            })),
+          );
           const preTarget = yield* readSourceProtections(
             transaction,
             scope,
@@ -458,7 +463,7 @@ it.live('checks exact current source processing through governed Read and native
             ...incoming,
             source: null,
           });
-          return { admittedProtection, alias, dataSubjectId, nativeOwner, preTarget };
+          return { admittedProtections, alias, dataSubjectId, nativeOwner, preTarget };
         }),
       )
       .pipe(Effect.provide(native.layer));
@@ -467,8 +472,8 @@ it.live('checks exact current source processing through governed Read and native
       expect(lookup.items.map((item) => item.protectionId)).toContain(protection.protectionId);
     }
     expect(sourceBridge.preTarget.sourceSubjectRefs).toContain(sourceBridge.dataSubjectId);
-    expect(sourceBridge.preTarget.items.map((item) => item.protectionId)).toContain(
-      sourceBridge.admittedProtection.protectionId,
-    );
+    for (const record of sourceBridge.admittedProtections) {
+      expect(sourceBridge.preTarget.items).toContainEqual(record);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer), Effect.provide(TestClock.layer())),
 );

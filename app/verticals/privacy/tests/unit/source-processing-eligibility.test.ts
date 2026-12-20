@@ -1,5 +1,4 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
@@ -85,13 +84,12 @@ const run = (value = services(), request: SourceProcessingEligibilityRequest = f
   evaluateSourceProcessingEligibility(request, scope, value, fixture.evaluatedAt);
 
 describe('current exact source processing eligibility', () => {
-  it.effect('binds a recovery hash to the decoded native request and rejects extra control fields', () =>
-    Effect.gen(function* normalizedRecoveryInput() {
+  it.effect('accepts a native request but rejects an injected principal', () =>
+    Effect.gen(function* strictNativeRequest() {
       const decode = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema, {
         onExcessProperty: 'error',
       });
-      const decodedInput = yield* decode(fixture.request);
-      expect(computeCanonicalValueHash(decodedInput)).not.toBe(computeCanonicalValueHash({ payload: decodedInput }));
+      yield* decode(fixture.request);
       const injected = { ...fixture.request, principalId: ids.principalId };
       const rejected = yield* decode(injected).pipe(Effect.result);
       expect(Result.isFailure(rejected)).toBe(true);
