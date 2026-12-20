@@ -7,20 +7,19 @@ import {
   EmailDeliveryRejected,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from './server.ts';
+} from '@app/email-delivery/server';
 import type {
   EmailDeliveryError,
   EmailDeliveryMessage,
   EmailDeliveryReceipt,
   EmailDeliveryServiceContract,
-} from './server.ts';
+} from '@app/email-delivery/server';
 
 /** Cloudflare Email Service REST API. The account id is part of the path; the API token is the bearer credential. */
 const CLOUDFLARE_API_ORIGIN = 'https://api.cloudflare.com/client/v4';
 const DEFAULT_CLOUDFLARE_TIMEOUT: Duration.Input = '10 seconds';
 const MAX_API_TOKEN_LENGTH = 512;
-/** The account id Cloudflare issues: 32 lower-case hexadecimal characters. */
-export const CLOUDFLARE_ACCOUNT_ID = /^[0-9a-f]{32}$/u;
+const ACCOUNT_ID = /^[0-9a-f]{32}$/u;
 const EMAIL_ADDRESS = /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u;
 
 export interface CloudflareEmailApiSettings {
@@ -44,17 +43,13 @@ const validApiToken = (apiToken: Redacted.Redacted): boolean => {
   return value.length > 0 && value.length <= MAX_API_TOKEN_LENGTH && !/\s/u.test(value);
 };
 
-/** The one URL a message of this account is submitted to. */
-export const cloudflareSendUrl = (accountId: string): string =>
-  `${CLOUDFLARE_API_ORIGIN}/accounts/${accountId}/email/sending/send`;
-
 const resolveCredentials = (
   settings: CloudflareEmailApiSettings,
 ): { readonly accountId: string; readonly apiToken: Redacted.Redacted } | undefined => {
   if (settings.accountId === undefined || settings.apiToken === undefined) {
     return undefined;
   }
-  if (!CLOUDFLARE_ACCOUNT_ID.test(settings.accountId) || !validApiToken(settings.apiToken)) {
+  if (!ACCOUNT_ID.test(settings.accountId) || !validApiToken(settings.apiToken)) {
     return undefined;
   }
   return { accountId: settings.accountId, apiToken: settings.apiToken };
@@ -212,38 +207,24 @@ const exchange = (
   );
 };
 
-/** What a send checks before any request: the configuration and the message, with the failure each proves. */
-export const checkCloudflareEmail = (
+const sendWithCloudflare = (
+  fetchImpl: typeof globalThis.fetch,
   configuration: CloudflareEmailApiConfig,
   message: EmailDeliveryMessage,
-): Effect.Effect<{ readonly accountId: string; readonly apiToken: Redacted.Redacted }, EmailDeliveryError> => {
+): Effect.Effect<EmailDeliveryReceipt, EmailDeliveryError> => {
   const credentials = resolveCredentials(configuration);
   if (credentials === undefined || configuration.from.trim() === '' || hasHeaderControlCharacter(configuration.from)) {
     return Effect.fail(new EmailDeliveryUnavailable({ reason: 'configuration' }));
   }
   const messageFailure = validateMessage(message);
-  return messageFailure === undefined ? Effect.succeed(credentials) : Effect.fail(messageFailure);
-};
-
-const sendWithCloudflare = (
-  fetchImpl: typeof globalThis.fetch,
-  configuration: CloudflareEmailApiConfig,
-  message: EmailDeliveryMessage,
-): Effect.Effect<EmailDeliveryReceipt, EmailDeliveryError> =>
-  checkCloudflareEmail(configuration, message).pipe(
-    Effect.flatMap((credentials) =>
-      encodeSubmissionRequest(submissionRequest(configuration, message)).pipe(
-        Effect.mapError((cause) => withRedactedCause(new EmailDeliveryUnavailable({ reason: 'configuration' }), cause)),
-        Effect.flatMap((body) =>
-          exchange(
-            fetchImpl,
-            cloudflareSendUrl(credentials.accountId),
-            credentials.apiToken,
-            body,
-            configuration.timeout ?? DEFAULT_CLOUDFLARE_TIMEOUT,
-          ),
-        ),
-      ),
+  if (messageFailure !== undefined) {
+    return Effect.fail(messageFailure);
+  }
+  const url = `${CLOUDFLARE_API_ORIGIN}/accounts/${credentials.accountId}/email/sending/send`;
+  return encodeSubmissionRequest(submissionRequest(configuration, message)).pipe(
+    Effect.mapError((cause) => withRedactedCause(new EmailDeliveryUnavailable({ reason: 'configuration' }), cause)),
+    Effect.flatMap((body) =>
+      exchange(fetchImpl, url, credentials.apiToken, body, configuration.timeout ?? DEFAULT_CLOUDFLARE_TIMEOUT),
     ),
     Effect.flatMap(({ body: parsed, status }) => {
       if (status < 200 || status >= 300) {
@@ -255,20 +236,17 @@ const sendWithCloudflare = (
       );
     }),
   );
+};
 
 /**
  * One Cloudflare Email Service REST submission per send, with no automatic retry. The Node stage host uses
  * this instead of SMTP because the platform blocks outbound SMTP over implicit TLS on port 465. The fetch
  * implementation is an explicit parameter so tests can substitute a fixture.
  */
-export const makeCloudflareEmailDelivery = (
-  configuration: CloudflareEmailApiConfig,
-  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
-): EmailDeliveryServiceContract => ({
-  send: (message: EmailDeliveryMessage) => sendWithCloudflare(fetchImpl, configuration, message),
-});
-
 export const CloudflareEmailApiDeliveryLive = (
   configuration: CloudflareEmailApiConfig,
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
-) => Layer.succeed(EmailDeliveryService, makeCloudflareEmailDelivery(configuration, fetchImpl));
+) =>
+  Layer.succeed(EmailDeliveryService, {
+    send: (message: EmailDeliveryMessage) => sendWithCloudflare(fetchImpl, configuration, message),
+  } satisfies EmailDeliveryServiceContract);

@@ -2,10 +2,9 @@
   "name": "@app/email-delivery",
   "version": "0.1.0",
   "private": true,
-  "description": "Provider-neutral transactional email delivery ports and the Resend and Cloudflare Email Service adapters.",
+  "description": "Provider-neutral transactional email delivery ports and the Resend adapter.",
   "type": "module",
   "exports": {
-    "./cloudflare": "./src/cloudflare.ts",
     "./server": "./src/server.ts",
     "./resend": "./src/resend.ts"
   },

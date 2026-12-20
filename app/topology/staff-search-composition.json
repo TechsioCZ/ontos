@@ -2246,10 +2246,6 @@
       ]
     },
     {
-      "moduleId": "communications.core",
-      "staffSearch": []
-    },
-    {
       "moduleId": "crm.activities",
       "staffSearch": [
         {

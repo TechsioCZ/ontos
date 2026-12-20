@@ -1,13 +1,13 @@
-import { CloudflareEmailApiDeliveryLive, isCloudflareEmailApiConfigured } from '../../src/cloudflare.ts';
-import type { CloudflareEmailApiConfig } from '../../src/cloudflare.ts';
-import type { EmailDeliveryError } from '../../src/server.ts';
+import { CloudflareEmailApiDeliveryLive, isCloudflareEmailApiConfigured } from '../../src/cloudflare-api.ts';
+import type { CloudflareEmailApiConfig } from '../../src/cloudflare-api.ts';
+import type { EmailDeliveryError } from '@app/email-delivery/server';
 import {
   EmailDeliveryAcceptanceIndeterminate,
   EmailDeliveryInvalidMessage,
   EmailDeliveryRejected,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from '../../src/server.ts';
+} from '@app/email-delivery/server';
 import { Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 

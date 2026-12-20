@@ -552,14 +552,13 @@ it.effect('releases lean Core with no business module, so Communications is neit
   }),
 );
 
-/** The reviewed composition of the other modules: the demo composes Communications beside them, for the invitation e-mail. */
-const unrelatedIntent = { modules: reviewedIntent.modules.filter(({ appId }) => appId !== COMMUNICATIONS_APP_ID) };
-
 it.effect('releases the reviewed unrelated composition without Communications or its configuration', () =>
   Effect.gen(function* unrelatedSelection() {
-    const selection = yield* selectApplicationReleaseUnits(unrelatedIntent, available, []);
+    expect(reviewedIntent.modules.map(({ appId }) => appId)).not.toContain(COMMUNICATIONS_APP_ID);
 
-    expect(selection.complete.map(({ id }) => id)).toEqual(unrelatedIntent.modules.map(({ appId }) => appId));
+    const selection = yield* selectApplicationReleaseUnits(reviewedIntent, available, []);
+
+    expect(selection.complete.map(({ id }) => id)).toEqual(reviewedIntent.modules.map(({ appId }) => appId));
     expect(selection.complete.map(({ id }) => id)).not.toContain(COMMUNICATIONS_APP_ID);
     expect(selection.fresh.map(({ id }) => id)).not.toContain(COMMUNICATIONS_APP_ID);
     expect(selection.retained.map(({ id }) => id)).not.toContain(COMMUNICATIONS_APP_ID);
@@ -569,11 +568,11 @@ it.effect('releases the reviewed unrelated composition without Communications or
 it.effect('selects Communications only when a reviewed intent names it, and then only that deployment', () =>
   Effect.gen(function* explicitSelection() {
     const withCommunications = yield* selectApplicationReleaseUnits(
-      { modules: [...unrelatedIntent.modules, { appId: COMMUNICATIONS_APP_ID }] },
+      { modules: [...reviewedIntent.modules, { appId: COMMUNICATIONS_APP_ID }] },
       available,
       [],
     );
-    const without = yield* selectApplicationReleaseUnits(unrelatedIntent, available, []);
+    const without = yield* selectApplicationReleaseUnits(reviewedIntent, available, []);
 
     expect(withCommunications.complete.map(({ id }) => id)).toEqual([
       ...without.complete.map(({ id }) => id),
