@@ -9,9 +9,21 @@ import type {
   SymmyPinnedEffect,
 } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
+import type { SymmyMediaAssetKey, SymmyMediaAssetRecord } from '../persistence/symmy-media-asset-store.ts';
 import { SymmyCatalogPricingInventoryAdapters } from './symmy-catalog-pricing-inventory-adapters.ts';
 import { SymmyPolicyFixtureAdapters } from './symmy-policy-fixture-adapters.ts';
 import { SymmyPartyCommerceAdapters } from './symmy-party-commerce-adapters.ts';
+import { SymmyOrderAdapters } from './symmy-order-adapters.ts';
+import { SymmyCategoryAdapters } from './symmy-category-adapters.ts';
+import { SymmyMediaAdapters } from './symmy-media-adapters.registry.ts';
+import { SymmyAssortmentAdapters } from './symmy-assortment-adapters.ts';
+
+/** Which asset an image URL of the route became, kept by this module. */
+export interface SymmyMediaAssets {
+  readonly lookup: (key: SymmyMediaAssetKey) => Effect.Effect<Option.Option<string>, SymmyJobWorkerError>;
+  /** Answers the asset recorded for the URL, which is the first one when two jobs stored it. */
+  readonly record: (record: SymmyMediaAssetRecord) => Effect.Effect<string, SymmyJobWorkerError>;
+}
 
 interface SymmyEffectAdapterInputBase {
   /** Original admitted templates only; resolved commands cannot establish source classification. */
@@ -21,6 +33,8 @@ interface SymmyEffectAdapterInputBase {
   readonly effect: SymmyPinnedEffect;
   readonly inventoryBackendId?: string;
   readonly legalEntityId?: string;
+  /** Only the job worker offers it. */
+  readonly mediaAssets?: SymmyMediaAssets;
   readonly originalAuthContextRef?: string;
   readonly originalExecutorPrincipalId?: string;
   readonly originalInvocationId?: string;
@@ -51,6 +65,8 @@ interface SymmyEffectAdapterInputBase {
   readonly recordResolvedEffect: (effect: SymmyPinnedEffect) => Effect.Effect<void, SymmyJobWorkerError>;
   readonly routeKey?: SymmyExecutionJob['routeKey'];
   readonly selector?: NonNullable<SymmyExecutionJob['plan']['selector']>;
+  /** An effect of several steps starts no further one after this instant; it continues in the next delivery. */
+  readonly startWorkBeforeMs?: number;
 }
 export type SymmyEffectAdapterInput = SymmyEffectAdapterInputBase &
   (
@@ -93,6 +109,20 @@ export const SymmyEffectAdaptersLive = Layer.effect(
     const catalogPricingInventory = yield* SymmyCatalogPricingInventoryAdapters;
     const partyCommerce = yield* SymmyPartyCommerceAdapters;
     const policyFixtures = yield* SymmyPolicyFixtureAdapters;
-    return { adapters: [...catalogPricingInventory.adapters, ...partyCommerce.adapters, ...policyFixtures.adapters] };
+    const orders = yield* SymmyOrderAdapters;
+    const categories = yield* SymmyCategoryAdapters;
+    const media = yield* SymmyMediaAdapters;
+    const assortment = yield* SymmyAssortmentAdapters;
+    return {
+      adapters: [
+        ...catalogPricingInventory.adapters,
+        ...partyCommerce.adapters,
+        ...policyFixtures.adapters,
+        ...orders.adapters,
+        ...categories.adapters,
+        ...media.adapters,
+        ...assortment.adapters,
+      ],
+    };
   }),
 );

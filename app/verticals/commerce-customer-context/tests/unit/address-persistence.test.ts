@@ -70,12 +70,15 @@ interface TestAddressRow {
   readonly country_code: string | null;
   readonly label: string | null;
   readonly lifecycle: 'ACTIVE' | 'REMOVED' | null;
+  readonly organization_name: string | null;
   readonly outcome: string;
   readonly party_contact_point_resource_id: string | null;
   readonly party_contact_point_revision: number | null;
   readonly party_resource_id: string | null;
+  readonly phone_number: string | null;
   readonly postal_code: string | null;
   readonly purposes: readonly ('BILLING' | 'DELIVERY')[];
+  readonly recipient_name: string | null;
   readonly revision: number;
   readonly saved_address_id: string | null;
   readonly source_kind: 'COMMERCE_ONLY' | 'PARTY_BACKED' | null;
@@ -90,12 +93,15 @@ const addressRow = (overrides: Partial<TestAddressRow> = {}): TestAddressRow => 
   country_code: postal.countryCode,
   label: 'Head office',
   lifecycle: 'ACTIVE',
+  organization_name: null,
   outcome: 'FOUND',
   party_contact_point_resource_id: null,
   party_contact_point_revision: null,
   party_resource_id: null,
+  phone_number: null,
   postal_code: postal.postalCode,
   purposes: ['BILLING', 'DELIVERY'],
+  recipient_name: null,
   revision: 1,
   saved_address_id: addressId,
   source_kind: 'COMMERCE_ONLY',
@@ -156,8 +162,8 @@ it.effect('maps an added Commerce-only address and passes no caller-controlled o
     expect(values.slice(0, 3)).toEqual([profileId, 'RETAIL', null]);
     expect(values).not.toContain(tenantId);
     expect(values).not.toContain(legalEntityId);
-    expect(values.at(-3)).toBe('Add purchasing address');
-    expect(values.slice(-2)).toEqual([principalId, actionInvocationId]);
+    // The recipient, company and phone follow the actor and invocation; this Add states none of them.
+    expect(values.slice(-6)).toEqual(['Add purchasing address', principalId, actionInvocationId, null, null, null]);
   }),
 );
 
@@ -285,7 +291,7 @@ it.effect('permits only an explicit, current-kind-bound source transition', () =
       address: { origin: { kind: 'PARTY_BACKED' }, revision: 2 },
       outcome: 'UPDATED',
     });
-    expect(values.slice(-6)).toEqual([
+    expect(values.slice(-12, -6)).toEqual([
       true,
       'COMMERCE_ONLY',
       'PARTY_BACKED',
@@ -293,6 +299,8 @@ it.effect('permits only an explicit, current-kind-bound source transition', () =
       principalId,
       actionInvocationId,
     ]);
+    // Omitted recipient, company and phone are not supplied, so the owner keeps what it holds.
+    expect(values.slice(-6)).toEqual([false, null, false, null, false, null]);
   }),
 );
 

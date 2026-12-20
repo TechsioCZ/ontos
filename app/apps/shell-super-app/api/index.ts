@@ -106,15 +106,21 @@ import {
   Redacted,
   References,
   Schema,
+  Stream,
   Struct,
   Tracer,
   Logger,
 } from 'effect';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { SecureRandom } from 'effect/crypto';
+import { Hex } from 'effect/encoding';
 import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient, HttpClient, HttpServerRequest } from 'effect/http';
 import { flow } from 'effect/Function';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
+import { hasPublicMediaSignature, PUBLIC_MEDIA_MIME_TYPES } from '@app/core-runtime/media/public-use-contract';
+import { UploadAssetPayloadSchema } from '@app/core-runtime/media/upload-contract';
+import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
 import {
   assetByteSourceRead,
   assetDownloadRead,
@@ -129,6 +135,7 @@ import {
   integrityRecordRequest,
   isMediaFailure,
   loadS3ObjectStorageConfig,
+  isCallersReservation,
   logMediaRecovery,
   makeS3ObjectStorage,
   mediaAssetNotFound,
@@ -3581,14 +3588,14 @@ const catalogDocumentDownloadWorkload = registerSystemWorkload({ jobKey: 'core.m
 const CATALOG_APP_ID = 'catalog';
 
 /**
- * Authenticates the Catalog deployment by the module credential it already holds, and only while that credential
+ * Authenticates one module deployment (`appId`) by the module credential it already holds, and only while that credential
  * attests exactly the installed app, build and composition and Core still resolves it: an active binding of an active
  * `service` principal in an active tenant, the same admission as the delegated issuance. Any other key, a person's or
  * another module's, is refused. The module's principal lives in the platform tenant and serves every tenant, so its tenant
  * is not compared with the asset's: the asset's tenant is bounded by that tenant's own workload enrolment.
  */
-const authenticateCatalogDocumentCaller = Effect.fn('ShellCoreMedia.authenticateCatalogDocumentCaller')(
-  function* authenticateCatalogDocumentCaller(rawKey: string | undefined) {
+const authenticateMediaModuleCaller = Effect.fn('ShellCoreMedia.authenticateModuleCaller')(
+  function* authenticateMediaModuleCaller(appId: string, rawKey: string | undefined) {
     if (rawKey === undefined || rawKey.trim().length === 0) {
       return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
     }
@@ -3608,9 +3615,9 @@ const authenticateCatalogDocumentCaller = Effect.fn('ShellCoreMedia.authenticate
       ),
     );
     const binding = bindings.find((candidate) => candidate.providerKeyId === verified.providerKeyId);
-    const contract = installed.contracts.find((candidate) => candidate.deployment.appId === CATALOG_APP_ID);
+    const contract = installed.contracts.find((candidate) => candidate.deployment.appId === appId);
     if (
-      binding?.sourceAppId !== CATALOG_APP_ID ||
+      binding?.sourceAppId !== appId ||
       binding.compositionRevision !== installed.composition.revision ||
       binding.sourceBuildMarker !== contract?.deployment.buildMarker
     ) {
@@ -3638,7 +3645,7 @@ const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('downloadDocumentAsset', ({ headers, payload, request }) =>
       Effect.gen(function* downloadCatalogDocumentAsset() {
-        yield* authenticateCatalogDocumentCaller(headers['x-api-key']);
+        yield* authenticateMediaModuleCaller(CATALOG_APP_ID, headers['x-api-key']);
         const crypto = yield* SecureRandom.SecureRandom;
         const runReference = yield* crypto.uuidV4();
         const resolver = yield* SystemPrincipalContextResolver;
@@ -3708,6 +3715,256 @@ const privateUploadResponse = HttpEffect.appendPreResponseHandler((_request, res
 );
 
 /**
+ * The byte hop and the confirm of one reserved asset for one authenticated principal: the reserved row is read
+ * through the `authenticated_principal` byte-source Read, the request body is streamed into the object store outside
+ * any Core transaction, and the confirm Action, run as the same principal, seals the asset `ready`.
+ */
+const readReservedMediaAsset = Effect.fn('ShellCoreMedia.readReservedAsset')(function* readReservedMediaAsset(
+  principal: TrustedPrincipalContext,
+  mediaAssetRef: MediaAssetRef,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const reads = yield* ReadRuntime;
+  let offered = Option.none<MediaByteSourceOffer>();
+  yield* reads
+    .runRead({
+      input: { mediaAssetRef },
+      // A copy of a machine principal would lose the provenance Core trusts it by, so only a selection is stripped.
+      principal: principal.legalEntityId === undefined ? principal : withoutSelectedLegalEntity(principal),
+      registration: assetByteSourceRead,
+      transport: { correlationId: correlationFromRequest(request) },
+    })
+    .pipe(
+      Effect.provideService(MediaByteSource, {
+        offer: (asset) =>
+          Effect.sync(() => {
+            offered = Option.some(asset);
+          }),
+      }),
+      Effect.mapError(mediaUploadProblem),
+    );
+  // The Read offered the reserved row after its decision; it is used only now that the Read completed.
+  if (Option.isNone(offered)) {
+    return yield* Effect.fail(shellCapabilityUnavailableProblem());
+  }
+  return offered.value;
+});
+
+const receiveCoreMediaBytes = Effect.fn('ShellCoreMedia.receiveBytes')(function* receiveCoreMediaBytes<BodyError>(
+  principal: TrustedPrincipalContext,
+  mediaAssetRef: MediaAssetRef,
+  request: HttpServerRequest.HttpServerRequest,
+  body: Stream.Stream<Uint8Array, BodyError>,
+) {
+  const correlationId = correlationFromRequest(request);
+  const asset = yield* readReservedMediaAsset(principal, mediaAssetRef, request);
+  const actions = yield* ActionRuntime;
+  // Each request is its own fresh decision of the confirm capability, even when two requests share a correlation
+  // and a clock reading; the asset row arbitrates, never the key.
+  const [nanos, first, second] = yield* Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], {
+    concurrency: 1,
+  });
+  const attempt = `${correlationId}\0${nanos}\0${first}\0${second}`;
+  const confirmation = confirmAssetRequest(mediaAssetRef, attempt);
+  const lateWrite = confirmAssetRequest(mediaAssetRef, `${attempt}\0late-write`);
+  return yield* ingestMediaBytes({
+    asset,
+    body,
+    confirm: (verification, beforeBytes) => {
+      // A late write is reported after this attempt's invocation ended: it is a request of its own.
+      const { idempotencyKey, payload } = verification.outcome === 'late_write_left' ? lateWrite : confirmation;
+      return actions
+        .runAction({
+          expectedFailureTag: beforeBytes === true ? 'MediaIngestUncertain' : undefined,
+          payload,
+          principal,
+          registration: confirmAssetAction,
+          transport: { correlationId, idempotencyKey },
+        })
+        .pipe(Effect.provideService(StoredMediaObjectVerification, verification));
+    },
+    // Read again after the bytes moved, when a disposal may have been accepted in between.
+    contentDisposed: readReservedMediaAsset(principal, mediaAssetRef, request).pipe(
+      Effect.map((current) => current.contentDisposalRequestedAt !== null),
+    ),
+    contentLength: parseContentLength(headerValue(request.headers, 'content-length')),
+    mediaAssetRef,
+    principalId: principal.principalId,
+    selectedLegalEntityId: principal.legalEntityId,
+  }).pipe(Effect.mapError(mediaUploadProblem));
+});
+
+/** The one module that stores images it fetched itself, the workload it stores them as, and the largest one. */
+const SYMMY_APP_ID = 'symmy-integration';
+const moduleIngestWorkload = registerSystemWorkload({ jobKey: 'core.media.module-ingest' });
+const MODULE_ASSET_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * The module credential serves every Tenant, so what bounds it is the named Tenant's own enrolment of the ingest
+ * workload: a Tenant without one is refused.
+ */
+const resolveModuleIngestPrincipal = Effect.fn('ShellCoreMedia.resolveModuleIngest')(
+  function* resolveModuleIngestPrincipal(tenantId: string) {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const resolver = yield* SystemPrincipalContextResolver;
+    return yield* resolver
+      .resolveEnrolled({ registration: moduleIngestWorkload, runReference: yield* crypto.uuidV4(), tenantId })
+      .pipe(
+        Effect.catch((error) =>
+          failIdentityProblem(
+            Predicate.isTagged(error, 'SystemPrincipalContextDeniedError')
+              ? shellTargetForbiddenProblem()
+              : shellCapabilityUnavailableProblem(),
+          ),
+        ),
+      );
+  },
+);
+
+interface ReceivedModuleBytes {
+  length: number;
+  readonly parts: Uint8Array[];
+}
+
+/**
+ * The whole image of a module upload, read before anything is reserved: no more than its stated length, and bytes
+ * that are the declared image and have the declared digest. What fails here leaves no asset behind.
+ */
+const readModuleAsset = Effect.fn('ShellCoreMedia.readModuleAsset')(function* readModuleAsset(
+  request: HttpServerRequest.HttpServerRequest,
+  declared: { readonly byteSize: number; readonly contentSha256: string; readonly mimeType: string },
+) {
+  const chunks = yield* request.stream.pipe(
+    Stream.mapError(() => shellCapabilityUnavailableProblem()),
+    Stream.runFoldEffect(
+      (): ReceivedModuleBytes => ({ length: 0, parts: [] }),
+      (received, chunk) => {
+        received.parts.push(chunk);
+        received.length += chunk.byteLength;
+        return received.length > declared.byteSize
+          ? Effect.fail(shellPolicyConflictProblem())
+          : Effect.succeed(received);
+      },
+    ),
+  );
+  if (chunks.length !== declared.byteSize) {
+    return yield* Effect.fail(shellPolicyConflictProblem());
+  }
+  const bytes = new Uint8Array(chunks.length);
+  let offset = 0;
+  for (const part of chunks.parts) {
+    bytes.set(part, offset);
+    offset += part.byteLength;
+  }
+  if (!hasPublicMediaSignature(declared.mimeType, bytes) || Hex.encode(sha256(bytes)) !== declared.contentSha256) {
+    return yield* failIdentityProblem(shellPolicyUnprocessableProblem());
+  }
+  return bytes;
+});
+
+/** A grant answers the current public id when there is one, so every request states its own. */
+const grantModuleAsset = Effect.fn('ShellCoreMedia.grantModuleAsset')(function* grantModuleAsset(
+  principal: TrustedPrincipalContext,
+  mediaAssetRef: MediaAssetRef,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const actions = yield* ActionRuntime;
+  return yield* actions
+    .runAction({
+      payload: { mediaAssetRef },
+      principal,
+      registration: grantPublicUseAction,
+      transport: { correlationId: correlationFromRequest(request), idempotencyKey: yield* crypto.uuidV4() },
+    })
+    .pipe(Effect.catch((error) => pipe(error, coreActionGrantPublicUseProblem, failIdentityProblem)));
+});
+
+/**
+ * One image a module stored for its own records. The module authenticates as its deployment; the Shell, which alone
+ * holds the object store, reserves the asset, takes its bytes, seals it and publishes it for the Storefront as the
+ * Tenant's one enrolled `core.media.module-ingest` workload, so a Tenant without that enrolment stores nothing. A
+ * repeated request with the same key completes the same asset.
+ */
+const coreMediaModuleIngestGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreMediaModuleIngest',
+  (handlers) =>
+    handlers
+      .handle('ingestModuleAsset', ({ headers, request }) =>
+        Effect.gen(function* ingestModuleAsset() {
+          yield* privateUploadResponse;
+          yield* authenticateMediaModuleCaller(SYMMY_APP_ID, headers['x-api-key']);
+          const byteSize = parseContentLength(headerValue(request.headers, 'content-length'));
+          if (byteSize === undefined) {
+            return yield* Effect.fail(shellLengthRequiredProblem());
+          }
+          const mimeType = headers['content-type'];
+          if (byteSize > MODULE_ASSET_MAX_BYTES || !PUBLIC_MEDIA_MIME_TYPES.includes(mimeType)) {
+            return yield* failIdentityProblem(shellPolicyUnprocessableProblem());
+          }
+          const payload = yield* Schema.decodeUnknownEffect(UploadAssetPayloadSchema)({
+            declaredByteSize: byteSize,
+            declaredContentSha256: headers['x-media-content-sha256'],
+            displayFilename: headers['x-media-file-name'],
+            ingestionSource: 'integration',
+            mimeType,
+          }).pipe(Effect.catchTag('SchemaError', () => failIdentityProblem(shellPolicyUnprocessableProblem())));
+          // The body is read only for a Tenant that enrolled the ingest workload.
+          const { bytes, principal } = yield* resolveModuleIngestPrincipal(headers['x-media-tenant-id']).pipe(
+            Effect.flatMap((enrolled) =>
+              readModuleAsset(request, { byteSize, contentSha256: payload.declaredContentSha256, mimeType }).pipe(
+                Effect.map((received) => ({ bytes: received, principal: enrolled })),
+              ),
+            ),
+          );
+          const actions = yield* ActionRuntime;
+          const correlationId = correlationFromRequest(request);
+          const reserved = yield* actions
+            .runAction({
+              payload,
+              principal,
+              registration: uploadAssetAction,
+              savedReply: 'answer',
+              transport: { correlationId, idempotencyKey: headers['idempotency-key'] },
+            })
+            .pipe(Effect.catch((error) => pipe(error, coreActionUploadAssetProblem, failIdentityProblem)));
+          yield* receiveCoreMediaBytes(principal, reserved.mediaAssetRef, request, Stream.make(bytes));
+          const granted = yield* grantModuleAsset(principal, reserved.mediaAssetRef, request);
+          return { mediaAssetRef: granted.mediaAssetRef, publicId: granted.publicId };
+        }).pipe(
+          recoverUnexpectedDefect(request, 'Unexpected Core Media module upload defect', () =>
+            Effect.fail(shellInternalProblem()),
+          ),
+        ),
+      )
+      .handle('publishModuleAsset', ({ headers, params, request }) =>
+        Effect.gen(function* publishModuleAsset() {
+          yield* privateUploadResponse;
+          yield* authenticateMediaModuleCaller(SYMMY_APP_ID, headers['x-api-key']);
+          const principal = yield* resolveModuleIngestPrincipal(headers['x-media-tenant-id']);
+          const mediaAssetRef = {
+            moduleId: 'core.media',
+            resourceId: params.mediaAssetId,
+            resourceType: 'core.media.asset',
+            tenantId: principal.tenantId,
+          } as const;
+          const asset = yield* readReservedMediaAsset(principal, mediaAssetRef, request);
+          // Only what this ingest workload stored is its to publish: a person's private file stays private.
+          if (asset.processingStatus !== 'ready' || !isCallersReservation(asset, principal)) {
+            return yield* failIdentityProblem(shellTargetNotFoundProblem());
+          }
+          const granted = yield* grantModuleAsset(principal, mediaAssetRef, request);
+          return { mediaAssetRef: granted.mediaAssetRef, publicId: granted.publicId };
+        }).pipe(
+          recoverUnexpectedDefect(request, 'Unexpected Core Media module publication defect', () =>
+            Effect.fail(shellInternalProblem()),
+          ),
+        ),
+      ),
+);
+
+/**
  * Core Media byte ingress (#1433 upload, #1430): the middle leg of reserve, stream, confirm. It authenticates the
  * caller, reads the reserved row through the `authenticated_principal` byte-source Read (no capability: the row and
  * the reserving principal authorize the byte hop), streams the body into the object store OUTSIDE any Core
@@ -3727,66 +3984,7 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
         resourceType: 'core.media.asset',
         tenantId: principal.tenantId,
       } as const;
-      const correlationId = correlationFromRequest(request);
-      const reads = yield* ReadRuntime;
-      // The row as it is now: read before the bytes move, and again after, when a disposal may have been accepted.
-      const readReservedAsset = Effect.gen(function* readReservedAsset() {
-        let offered = Option.none<MediaByteSourceOffer>();
-        yield* reads
-          .runRead({
-            input: { mediaAssetRef },
-            principal: withoutSelectedLegalEntity(principal),
-            registration: assetByteSourceRead,
-            transport: { correlationId },
-          })
-          .pipe(
-            Effect.provideService(MediaByteSource, {
-              offer: (asset) =>
-                Effect.sync(() => {
-                  offered = Option.some(asset);
-                }),
-            }),
-          );
-        return offered;
-      });
-      const offered = yield* readReservedAsset.pipe(Effect.mapError(mediaUploadProblem));
-      // The Read offered the reserved row after its decision; it is used only now that the Read completed.
-      if (Option.isNone(offered)) {
-        return yield* Effect.fail(shellCapabilityUnavailableProblem());
-      }
-      const actions = yield* ActionRuntime;
-      // Each request is its own fresh decision of the confirm capability, even when two requests share a correlation
-      // and a clock reading; the asset row arbitrates, never the key.
-      const [nanos, first, second] = yield* Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], {
-        concurrency: 1,
-      });
-      const attempt = `${correlationId}\0${nanos}\0${first}\0${second}`;
-      const confirmation = confirmAssetRequest(mediaAssetRef, attempt);
-      const lateWrite = confirmAssetRequest(mediaAssetRef, `${attempt}\0late-write`);
-      return yield* ingestMediaBytes({
-        asset: offered.value,
-        body: request.stream,
-        confirm: (verification, beforeBytes) => {
-          // A late write is reported after this attempt's invocation ended: it is a request of its own.
-          const { idempotencyKey, payload } = verification.outcome === 'late_write_left' ? lateWrite : confirmation;
-          return actions
-            .runAction({
-              expectedFailureTag: beforeBytes === true ? 'MediaIngestUncertain' : undefined,
-              payload,
-              principal,
-              registration: confirmAssetAction,
-              transport: { correlationId, idempotencyKey },
-            })
-            .pipe(Effect.provideService(StoredMediaObjectVerification, verification));
-        },
-        contentDisposed: readReservedAsset.pipe(
-          Effect.map(Option.exists((asset) => asset.contentDisposalRequestedAt !== null)),
-        ),
-        contentLength: parseContentLength(headerValue(request.headers, 'content-length')),
-        mediaAssetRef,
-        principalId: principal.principalId,
-        selectedLegalEntityId: principal.legalEntityId,
-      }).pipe(Effect.mapError(mediaUploadProblem));
+      return yield* receiveCoreMediaBytes(principal, mediaAssetRef, request, request.stream);
     }).pipe(
       recoverUnexpectedDefect(request, 'Unexpected Core Media upload defect', () =>
         Effect.fail(shellInternalProblem()),
@@ -4019,6 +4217,10 @@ const coreMediaDocumentDownloadHandlersLive = coreMediaDocumentDownloadGroupLive
       ShellCryptoLive,
     ),
   ),
+);
+/** The module upload route: the object store and the workload resolver of the Tenant's enrolled ingest principal. */
+const coreMediaModuleIngestHandlersLive = coreMediaModuleIngestGroupLive.pipe(
+  Layer.provide(Layer.mergeAll(coreMediaObjectStorageLive, SystemPrincipalContextResolverLive, ShellCryptoLive)),
 );
 /** Adds nothing: the byte route reads its caller from the process configuration. */
 const processConfigurationLive = Layer.effectDiscard(Effect.void);
@@ -4509,6 +4711,7 @@ export const makeShellAuthenticationApiRuntime = (
     Layer.provide(Layer.mergeAll(runtimeCorePersistenceLive, runtimeAuthPersistenceLive)),
   );
   const documentDownloadHandlersLive = coreMediaDocumentDownloadHandlersLive.pipe(Layer.provide(moduleCredentialLayer));
+  const moduleIngestHandlersLive = coreMediaModuleIngestHandlersLive.pipe(Layer.provide(moduleCredentialLayer));
   // The Core operations this host serves to modules: the object store, the verifier of the Shell-audience assertion,
   // its single-use redemption in the Shell's own private store, and the approved release it is checked against.
   const coreHostedOperationsHandlersLive = coreHostedOperationsGroupLive.pipe(
@@ -4672,6 +4875,7 @@ export const makeShellAuthenticationApiRuntime = (
     coreOperationHandlersLive,
     coreMediaDownloadHandlersLive,
     documentDownloadHandlersLive,
+    moduleIngestHandlersLive,
     coreMediaDisposalHandlersLive,
     publicMediaHandlersLive,
     coreHostedOperationsHandlersLive,

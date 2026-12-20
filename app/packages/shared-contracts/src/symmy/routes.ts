@@ -19,6 +19,12 @@ export const SYMMY_ROUTES = {
     path: `${SYMMY_REST_PREFIX}/admin/customers`,
     successStatus: 200,
   },
+  adminOrders: {
+    method: 'GET',
+    mode: 'business_read',
+    path: `${SYMMY_REST_PREFIX}/admin/orders`,
+    successStatus: 200,
+  },
   adminProducts: {
     method: 'GET',
     mode: 'business_read',
@@ -30,6 +36,12 @@ export const SYMMY_ROUTES = {
     mode: 'business_read',
     path: `${SYMMY_REST_PREFIX}/admin/regions`,
     successStatus: 200,
+  },
+  categoriesBatch: {
+    method: 'POST',
+    mode: 'durable_job',
+    path: `${SYMMY_REST_PREFIX}/categories/batch`,
+    successStatus: 202,
   },
   customerGroupCustomersBatch: {
     method: 'POST',
@@ -56,11 +68,24 @@ export const SYMMY_ROUTES = {
     path: `${SYMMY_REST_PREFIX}/inventory/stock/batch`,
     successStatus: 200,
   },
+  invoicesBatch: {
+    method: 'PUT',
+    mode: 'item_results',
+    path: `${SYMMY_REST_PREFIX}/invoices/batch`,
+    successStatus: 200,
+  },
   job: {
     method: 'GET',
     mode: 'job_read',
     path: `${SYMMY_REST_PREFIX}/jobs/{id}`,
     selector: 'id',
+    successStatus: 200,
+  },
+  priceListCustomersBatch: {
+    method: 'PUT',
+    mode: 'item_results',
+    path: `${SYMMY_REST_PREFIX}/price-lists/{code}/customers/batch`,
+    selector: 'code',
     successStatus: 200,
   },
   priceListPricesBatch: {

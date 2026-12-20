@@ -93,6 +93,8 @@ const priceOperation = {
 };
 const createProductAction = 'commerce.catalog.create-product';
 const productEffectKey = 'product-create';
+/** A product Catalog already holds starts its plan with the binding of its initial Variant. */
+const heldProductEffectKey = 'product-bind';
 const gtinEffectKey = 'variant-gtin';
 const readyProductIdentifier = 'INTERNAL_C14_READY_SOURCE_PRODUCT';
 const readyVariantIdentifier = 'INTERNAL_C14_READY_INITIAL_VARIANT';
@@ -315,9 +317,9 @@ const bindProviderKey = (
 const readyBody = (prices: readonly Schema.Json[] = []) => ({
   products: [
     {
-      identifier: { type: 'erpId', value: readyProductIdentifier },
       name: readyProductName,
-      variants: [{ identifier: { type: 'variantId', value: readyVariantIdentifier }, prices }],
+      sku: readyProductIdentifier,
+      variants: [{ prices, sku: readyVariantIdentifier }],
     },
   ],
 });
@@ -876,15 +878,9 @@ it.live(
         const unsupported = (status.items ?? [])
           .flatMap((item) => item.effects)
           .filter((effect) => effect.status === 'unsupported');
-        expect(unsupported).toHaveLength(5);
+        expect(unsupported).toHaveLength(2);
         expect(unsupported.map(({ branchKind }) => branchKind)).toEqual(
-          expect.arrayContaining([
-            'AttributeHint',
-            'MediaHint',
-            'VariantUpdateHint',
-            'DescriptiveHint',
-            'ClassificationHint',
-          ]),
+          expect.arrayContaining(['VariantUpdateHint', 'DescriptiveHint']),
         );
         const [forbiddenCalls] = yield* admin<{
           count: number;
@@ -945,8 +941,8 @@ it.live(
             'INTERNAL_C14_EXISTING_VARIANT_LOCALIZED_FACTS',
             makeInternalC14ReplayBody([
               {
-                identifier: { type: 'variantId', value: internalProductSource.additionalVariantIdentifier },
                 localized: [{ locale: 'cs', name }],
+                sku: internalProductSource.additionalVariantIdentifier,
               },
             ]),
           );
@@ -970,7 +966,7 @@ it.live(
           const variantEffects = yield* observeUntil(
             'The original localized Variant fact did not recover after its response was lost',
             ledgerFor(variantWrite.jobId),
-            (rows) => rows.length === 3 && rows.every((row) => row.state === 'settled'),
+            (rows) => rows.length === 2 && rows.every((row) => row.state === 'settled'),
           );
           const variantFactEffect = variantEffects.find(({ effect_key }) => effect_key === 'variant-facts-0');
           assert.isDefined(variantFactEffect);
@@ -986,13 +982,17 @@ it.live(
           return variantWrite.jobId;
         });
         expect(yield* submit()).toEqual(accepted);
-        const semanticReplay = yield* submit('INTERNAL_C14_NEW_CORE_SAME_PRODUCT', makeInternalC14ReplayBody());
+        // Both cards are sent: a card a product row no longer lists is retired.
+        const semanticReplay = yield* submit(
+          'INTERNAL_C14_NEW_CORE_SAME_PRODUCT',
+          makeInternalC14ReplayBody([{ sku: internalProductSource.additionalVariantIdentifier }]),
+        );
         const replayEffects = yield* observeUntil(
           'A second native Core invocation did not settle the same qualified Product source',
           ledgerFor(semanticReplay.jobId),
           (rows) => rows.length === 1 && rows.every((row) => row.state === 'settled'),
         );
-        const replayEffect = replayEffects.find((row) => row.effect_key === productEffectKey);
+        const replayEffect = replayEffects.find((row) => row.effect_key === heldProductEffectKey);
         assert.isOk(replayEffect);
         const originalInvocationId = Option.getOrThrow(productEffect.owner_invocation_id);
         const replayInvocationId = Option.getOrThrow(replayEffect.owner_invocation_id);
@@ -1117,12 +1117,12 @@ it.live(
         const gtinCode = '4006381333931';
         const gtinEffectiveAt = '2026-01-01T00:00:00Z';
         const gtinProduct = {
-          identifier: { type: 'erpId', value: readyProductIdentifier },
           name: readyProductName,
+          sku: readyProductIdentifier,
           variants: [
             {
               gtin: { code: gtinCode, effectiveAt: gtinEffectiveAt },
-              identifier: { type: 'variantId', value: readyVariantIdentifier },
+              sku: readyVariantIdentifier,
             },
           ],
         };
@@ -1168,12 +1168,14 @@ it.live(
         expect(yield* submit('INTERNAL_C14_VARIANT_GTIN', gtinBody)).toEqual(gtinJob);
         const otherVariant = {
           gtin: { code: gtinCode, effectiveAt: gtinEffectiveAt },
-          identifier: { type: 'variantId', value: internalProductSource.initialVariantIdentifier },
+          sku: internalProductSource.initialVariantIdentifier,
         };
+        // Both cards are sent: a card a product row no longer lists is retired.
+        const additionalCard = { sku: internalProductSource.additionalVariantIdentifier };
         const otherTarget = {
-          identifier: { type: 'erpId', value: internalProductSource.productIdentifier },
           name: 'INTERNAL_C14 native Product',
-          variants: [otherVariant],
+          sku: internalProductSource.productIdentifier,
+          variants: [otherVariant, additionalCard],
         };
         const otherTargetBody = { products: [otherTarget] };
         const conflictJob = yield* submit('INTERNAL_C14_VARIANT_GTIN_CONFLICT', otherTargetBody);
@@ -1188,7 +1190,7 @@ it.live(
           products: [
             {
               ...otherTarget,
-              variants: [{ ...otherVariant, gtin: { code: '96385074', effectiveAt: gtinEffectiveAt } }],
+              variants: [{ ...otherVariant, gtin: { code: '96385074', effectiveAt: gtinEffectiveAt } }, additionalCard],
             },
           ],
         };
@@ -1241,7 +1243,7 @@ it.live(
                 variants: [
                   {
                     gtin: { code, effectiveAt: gtinEffectiveAt },
-                    identifier: { type: 'variantId', value: readyVariantIdentifier },
+                    sku: readyVariantIdentifier,
                   },
                 ],
               },
@@ -1497,7 +1499,7 @@ it.live(
           dueAt: future.due_at,
         });
         const [supportedCatalogEffect] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.toType(ledgerSchema)]))(
-          supportedEffects.filter((effect) => effect.effect_key === productEffectKey),
+          supportedEffects.filter((effect) => effect.effect_key === heldProductEffectKey),
         );
         const [supportedPriceEffect] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.toType(ledgerSchema)]))(
           supportedEffects.filter((effect) => effect.effect_key === 'price-define'),
@@ -1515,12 +1517,12 @@ it.live(
           Effect.flatMap(Schema.decodeUnknownEffect(publicJobStatusSchema)),
         );
         expect(supportedStatus.status).toBe('completed_all');
-        // One product in the request is one item, with the effects of its create replay and of its price.
+        // One product in the request is one item, with the effects of its binding and of its price.
         expect(supportedStatus.items).toHaveLength(1);
         expect(supportedStatus.items?.[0]?.outcome).toBe('accepted');
         expect(supportedStatus.items?.flatMap((item) => item.effects)).toEqual(
           expect.arrayContaining([
-            expect.objectContaining({ originalStatus: 'accepted_change', owner: catalogModule, status: 'duplicate' }),
+            expect.objectContaining({ owner: catalogModule, status: 'accepted_no_change' }),
             expect.objectContaining({ owner: pricingModule, status: 'accepted_change' }),
           ]),
         );
@@ -1546,7 +1548,8 @@ it.live(
             select owner_invocation_id from symmy_integration.job_effects where tenant_id=${tenantId}
               and job_id in (${accepted.jobId},${variantFactJobId},${semanticReplay.jobId},${readyPreparationJob.jobId},${supportedJob.jobId})
           )`;
-        expect(calls).toEqual({ creates: 5, updates: 0, variants: 2 });
+        // Only the two new products are created; a re-sent one is bound.
+        expect(calls).toEqual({ creates: 2, updates: 0, variants: 1 });
         expect(gtinProbeJobIds).toHaveLength(8);
         expect(new Set(gtinProbeJobIds).size).toBe(gtinProbeJobIds.length);
         const probeCalls = yield* admin`
@@ -1562,7 +1565,7 @@ it.live(
             Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ creates: Schema.Int, job_id: Schema.String }))),
           ),
         );
-        expect(probeCalls).toEqual(gtinProbeJobIds.toSorted().map((jobId) => ({ creates: 1, job_id: jobId })));
+        expect(probeCalls).toEqual(gtinProbeJobIds.toSorted().map((jobId) => ({ creates: 0, job_id: jobId })));
         const [globalAudit] = yield* admin<{
           creates: number;
           prices: number;
@@ -1579,11 +1582,11 @@ it.live(
             (select count(*)::integer from core.action_invocations where tenant_id=${tenantId}
               and action_key='commerce.catalog.create-variant' and status='succeeded') as variants`;
         expect(globalAudit).toEqual({
-          creates: 5 + gtinProbeJobIds.length,
+          creates: 2,
           prices: 1,
           products: 2,
           updates: 0,
-          variants: 2,
+          variants: 1,
         });
         yield* Effect.logInfo('Native Product invocation audit retains original and GTIN probe accounting', {
           global: globalAudit,
@@ -1605,8 +1608,11 @@ it.live(
             Effect.map((rows) => rows[0]),
           );
         const originalTuple = yield* invocationTuple(originalInvocationId);
-        const replayTuple = yield* invocationTuple(replayInvocationId);
-        const replayDeliveryId = yield* deliveryFor(semanticReplay.jobId);
+        // A product sent again is bound, not created again, so the other create of this proof is the one of the
+        // separately prepared product.
+        const otherCreateInvocationId = Option.getOrThrow(readyCreationEffect.owner_invocation_id);
+        const otherCreateTuple = yield* invocationTuple(otherCreateInvocationId);
+        const otherCreateDeliveryId = yield* deliveryFor(readyPreparationJob.jobId);
         const supportedPriceInvocationId = Option.getOrThrow(supportedPriceEffect.owner_invocation_id);
         const supportedPriceTuple = yield* invocationTuple(supportedPriceInvocationId);
         const supportedDeliveryId = yield* deliveryFor(supportedJob.jobId);
@@ -1774,11 +1780,11 @@ it.live(
               },
             });
           });
-        const honestWrongInvocation = yield* issueRecovery(originalTuple, originalDeliveryId, replayInvocationId);
-        expect((yield* readRecovery(honestWrongInvocation, replayInvocationId)).status).toBe(404);
-        const honestReplay = yield* issueRecovery(replayTuple, replayDeliveryId, replayInvocationId);
+        const honestWrongInvocation = yield* issueRecovery(originalTuple, originalDeliveryId, otherCreateInvocationId);
+        expect((yield* readRecovery(honestWrongInvocation, otherCreateInvocationId)).status).toBe(404);
+        const honestReplay = yield* issueRecovery(originalTuple, originalDeliveryId, originalInvocationId);
         expect(honestReplay.machineContext?.principalId).toBe(recoveryReaderId);
-        const recoveredReplay = yield* readRecovery(honestReplay, replayInvocationId);
+        const recoveredReplay = yield* readRecovery(honestReplay, originalInvocationId);
         expect(recoveredReplay.status).toBe(200);
         const immutableReplay = yield* recoveredReplay.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(CreateProductRecoveryResponseSchema)),
@@ -1798,7 +1804,7 @@ it.live(
           ),
           Effect.map((rows) => rows[0].payload),
         );
-        const freshReadOnlyAssertion = yield* issueRecovery(replayTuple, replayDeliveryId, replayInvocationId);
+        const freshReadOnlyAssertion = yield* issueRecovery(originalTuple, originalDeliveryId, originalInvocationId);
         const refusedWrite = yield* client.post(
           `${new URL(freshReadOnlyAssertion.apiBaseUrl, shell.baseUrl)}/catalog/actions/create-product`,
           {
@@ -1823,8 +1829,8 @@ it.live(
           count: number;
         }>`select count(*)::integer as count from core.action_invocations where tenant_id=${tenantId} and idempotency_key=${recoveryWriteKey}`;
         expect(refusedInvocation?.count).toBe(0);
-        const honestWrongHash = yield* issueRecovery(replayTuple, replayDeliveryId, originalInvocationId);
-        const refusedHash = yield* readRecovery(honestWrongHash, replayInvocationId);
+        const honestWrongHash = yield* issueRecovery(otherCreateTuple, otherCreateDeliveryId, originalInvocationId);
+        const refusedHash = yield* readRecovery(honestWrongHash, otherCreateInvocationId);
         expect(refusedHash.status).toBe(400);
         yield* refusedHash.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(CreateProductRecoveryInvalidProblemSchema)),

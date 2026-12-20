@@ -79,6 +79,10 @@ export const reactivateVariantRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of reactivate variant',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: reactivateVariantRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

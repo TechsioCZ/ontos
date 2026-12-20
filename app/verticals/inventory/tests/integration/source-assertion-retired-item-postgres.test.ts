@@ -59,6 +59,7 @@ import { executeImportSourceAssertionWithAuthorization } from '../../src/api/imp
 import { executeProvisionSourceStockItemWithAuthorization } from '../../src/api/provision-source-stock-item-action-client.ts';
 import { executeSelectInventoryBackendWithAuthorization } from '../../src/api/select-inventory-backend-action-client.ts';
 import { executeSourceStockPositionResolutionWithAuthorization } from '../../src/api/source-stock-position-resolution-client.ts';
+import { inventorySourceAssertions } from '../../src/database/schema.ts';
 import { importSourceAssertionOwnerAuthorizationOverlayLive } from '../../src/persistence/import-source-assertion-owner-authorization.ts';
 import { makeDrizzleStockItemRepository } from '../../src/persistence/stock-item-repository.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
@@ -344,12 +345,13 @@ it.live('a Stock Item retired by a Binding replacement takes no observation from
     const importOne = Effect.fn('RetiredItemTest.import')(function* importOne(
       item: typeof InventorySourceAssertionProposalSchema.Type,
       key?: string,
+      skipUnchangedQuantity = false,
     ) {
       return yield* run(
         requireExecutionResult(
           ImportSourceAssertionResultSchema,
           executeImportSourceAssertionWithAuthorization(
-            { authorizationTargetRef: item.positionRef, items: [item] },
+            { authorizationTargetRef: item.positionRef, items: [item], skipUnchangedQuantity },
             yield* authorization(),
             yield* nextId,
             yield* options(key),
@@ -366,6 +368,23 @@ it.live('a Stock Item retired by a Binding replacement takes no observation from
     const originalKey = yield* nextId;
     const accepted = yield* importOne(original, originalKey);
     expect(accepted.items).toMatchObject([{ status: 'ACCEPTED' }]);
+    // The same quantity with new ordering evidence writes no observation; another quantity is written.
+    const storedAssertions = fixture
+      .prepareOwner((transaction) => transaction.select().from(inventorySourceAssertions))
+      .pipe(Effect.provide(ownerRuntimeLayer));
+    const resent = yield* proposal(DateTime.formatIso(yield* DateTime.now));
+    expect((yield* importOne(resent, undefined, true)).items).toMatchObject([
+      { duplicateOfAssertionId: original.assertionId, reason: 'UNCHANGED_QUANTITY', status: 'DUPLICATE' },
+    ]);
+    expect(yield* storedAssertions).toHaveLength(1);
+    const changed = yield* proposal(DateTime.formatIso(yield* DateTime.now));
+    const seven = yield* Schema.decodeUnknownEffect(InventorySourceAssertionProposalSchema)({
+      ...changed,
+      quantity: { amount: '7', unitRef },
+    });
+    expect((yield* importOne(seven, undefined, true)).items).toMatchObject([{ status: 'ACCEPTED' }]);
+    expect(yield* storedAssertions).toHaveLength(2);
+
     // Prepared while current, sent only after the replacement.
     const prepared = yield* proposal(DateTime.formatIso(yield* DateTime.now));
     yield* Effect.sleep(Duration.millis(20));

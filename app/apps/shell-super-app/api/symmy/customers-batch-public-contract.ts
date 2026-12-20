@@ -17,9 +17,10 @@ const mapCustomer = (customer: Customer): CustomerRow => {
       value,
     })),
   };
+  const stated = customer.note === undefined ? shared : { ...shared, note: customer.note };
   return customer.kind === 'PERSON'
-    ? { ...shared, firstName: customer.firstName, kind: customer.kind, lastName: customer.lastName }
-    : { ...shared, businessName: customer.businessName, kind: customer.kind };
+    ? { ...stated, firstName: customer.firstName, kind: customer.kind, lastName: customer.lastName }
+    : { ...stated, businessName: customer.businessName, kind: customer.kind };
 };
 
 /**

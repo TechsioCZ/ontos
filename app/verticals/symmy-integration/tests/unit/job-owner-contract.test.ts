@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
 import { Result, Schema } from 'effect';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 
 import { SymmyJobStatusRequestSchema } from '../../shared/apis/symmy-job-status.ts';
 import { AdmitSymmySyncPayloadSchema } from '../../shared/actions/admit-symmy-sync.ts';
@@ -11,6 +12,9 @@ const parseAdmission = Schema.decodeUnknownResult(AdmitSymmyJobPayloadSchema, { 
 const parseSyncAdmission = Schema.decodeUnknownResult(AdmitSymmySyncPayloadSchema, { onExcessProperty: 'error' });
 const parsePoll = Schema.decodeUnknownResult(SymmyJobStatusRequestSchema, { onExcessProperty: 'error' });
 const parseReceipt = Schema.decodeUnknownResult(AdmitSymmyJobResultSchema, { onExcessProperty: 'error' });
+
+/** A request names each customer once. */
+const distinct = (rows: readonly object[]) => rows.map((row, index) => ({ ...row, customerId: `customer-${index}` }));
 
 describe('Symmy internal job owner contracts', () => {
   it('keeps tenant, principal, source authority and pins outside submitted fixture data', () => {
@@ -69,21 +73,33 @@ describe('Symmy internal job owner contracts', () => {
         parseAdmission({ ...admission, code: 'customer-group', routeKey: 'customerGroupCustomersBatch' }),
       ),
     ).toBe(true);
-    // A request no plan can hold never reaches the owner: 17 customers, or customers and addresses beyond 16 items.
+    // A request no plan can hold never reaches the owner: too many customers, or customers and addresses together.
     expect(
-      Result.isFailure(parseAdmission({ ...admission, customers: Array.from({ length: 17 }, () => customers[0]) })),
+      Result.isFailure(
+        parseAdmission({
+          ...admission,
+          customers: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => customers[0]),
+        }),
+      ),
     ).toBe(true);
     const postalAddress = { addressLine1: 'Ulice 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
     const withAddresses = (count: number) => ({
       ...customers[0],
       addresses: Array.from({ length: count }, () => ({ postalAddress, purposes: ['BILLING'] })),
     });
-    expect(Result.isSuccess(parseAdmission({ ...admission, customers: [withAddresses(10), withAddresses(4)] }))).toBe(
-      true,
-    );
-    expect(Result.isFailure(parseAdmission({ ...admission, customers: [withAddresses(10), withAddresses(5)] }))).toBe(
-      true,
-    );
+    // A customer with ten addresses is eleven items; the last customer fills the plan exactly or passes it by one.
+    const fullCustomers = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withAddresses(10));
+    const remaining = SYMMY_BATCH_MAX_PLAN_ITEMS % 11;
+    expect(
+      Result.isSuccess(
+        parseAdmission({ ...admission, customers: distinct([...fullCustomers, withAddresses(remaining - 1)]) }),
+      ),
+    ).toBe(true);
+    expect(
+      Result.isFailure(
+        parseAdmission({ ...admission, customers: distinct([...fullCustomers, withAddresses(remaining)]) }),
+      ),
+    ).toBe(true);
   });
 
   it('admits stock rows only on the stock route and never beside a plan or a fixture', () => {
@@ -91,24 +107,24 @@ describe('Symmy internal job owner contracts', () => {
       businessObservedAt: '2026-01-01T10:00:00.000Z',
       itemKey: 'item-1',
       locationKey: 'warehouse-1',
-      quantity: {
-        amount: '12.5',
-        unitRef: {
-          moduleId: 'commerce.catalog',
-          resourceId: '33333333-3333-4333-8333-333333333333',
-          resourceType: 'commerce.catalog.product-unit',
-          tenantId: '11111111-1111-4111-8111-111111111111',
-        },
-      },
-      revision: 'r1',
+      quantity: '12.5',
+      revision: '1',
       sourceReference: 'erp-1',
     };
     const stock = { idempotencyKey: 'stock-key', routeKey: 'inventoryStockBatch', stock: [stockRow] };
     expect(Result.isSuccess(parseSyncAdmission(stock))).toBe(true);
     expect(Result.isFailure(parseSyncAdmission({ ...stock, stock: [] }))).toBe(true);
-    expect(Result.isFailure(parseSyncAdmission({ ...stock, stock: Array.from({ length: 17 }, () => stockRow) }))).toBe(
-      true,
-    );
+    expect(
+      Result.isFailure(
+        parseSyncAdmission({
+          ...stock,
+          stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_row, index) => ({
+            ...stockRow,
+            itemKey: `card-${index}`,
+          })),
+        }),
+      ),
+    ).toBe(true);
     expect(Result.isFailure(parseSyncAdmission({ ...stock, stock: [{ ...stockRow, reservedQuantity: '1' }] }))).toBe(
       true,
     );
@@ -181,12 +197,16 @@ describe('Symmy internal job owner contracts', () => {
       { contractVersion: 'INTERNAL_C14' },
       { groupCustomers: [] },
       { groupCustomers: [{ customerId: 'AKROS-0001' }, { customerId: 'AKROS-0001' }] },
-      { groupCustomers: Array.from({ length: 17 }, (_, index) => ({ customerId: `AKROS-${index}` })) },
+      {
+        groupCustomers: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_, index) => ({
+          customerId: `AKROS-${index}`,
+        })),
+      },
       { groupCustomers: [{ customerId: 'AKROS-0001', profileRef: {} }] },
     ]) {
       expect(Result.isFailure(parseAdmission({ ...members, ...other })), JSON.stringify(other)).toBe(true);
     }
-    const sixteen = Array.from({ length: 16 }, (_, index) => ({ customerId: `AKROS-${index}` }));
-    expect(Result.isSuccess(parseAdmission({ ...members, groupCustomers: sixteen }))).toBe(true);
+    const full = Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, (_, index) => ({ customerId: `AKROS-${index}` }));
+    expect(Result.isSuccess(parseAdmission({ ...members, groupCustomers: full }))).toBe(true);
   });
 });

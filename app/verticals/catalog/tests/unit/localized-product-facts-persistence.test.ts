@@ -242,6 +242,7 @@ describe('localized Product facts persistence', () => {
                       productId,
                       reason: base.reason,
                       revision: 1,
+                      shortDescription: null,
                       state: 'SET',
                     },
                   ],

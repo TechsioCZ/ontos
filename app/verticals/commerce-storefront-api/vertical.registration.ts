@@ -26,6 +26,7 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       'customer-enrollment-detail': () => import('./api/ingress/customer-enrollment-detail-ingress.ts'),
       'customer-enrollments': () => import('./api/ingress/customer-enrollments-ingress.ts'),
       'invitation-acceptance': () => import('./api/ingress/invitation-acceptance-ingress.ts'),
+      invoices: () => import('./api/ingress/invoices-ingress.ts'),
       markets: () => import('./api/ingress/markets-ingress.ts'),
       me: () => import('./api/ingress/me-ingress.ts'),
       products: () => import('./api/ingress/products-ingress.ts'),

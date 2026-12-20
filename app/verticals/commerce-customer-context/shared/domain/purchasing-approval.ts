@@ -98,6 +98,15 @@ const ApprovalDestinationSchema = Schema.Struct({
   recipientRef: Schema.optionalKey(CoreSearchResourceRefSchema),
 });
 
+/** What the buyer asks of the seller for this one order; the seller's ERP receives it with the order. */
+export const PurchaseOrderInstructionsSchema = Schema.Struct({
+  /** Deliver only when the whole order can be delivered. */
+  completeDeliveryOnly: Schema.optionalKey(Schema.Boolean),
+  /** The number the customer keeps the order under. */
+  customerOrderNumber: Schema.optionalKey(shortText),
+  note: Schema.optionalKey(text),
+});
+
 export const PurchaseProposalRevisionSchema = Schema.Struct({
   approvalEvaluation: Schema.Literals(['APPROVAL_REQUIRED', 'WITHIN_LIMIT']),
   approvalTrigger: Schema.Struct({
@@ -126,6 +135,7 @@ export const PurchaseProposalRevisionSchema = Schema.Struct({
   }),
   invoiceRecipient: ApprovalDestinationSchema,
   lines: Schema.Array(ApprovalProductLineSchema).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  orderInstructions: Schema.optionalKey(PurchaseOrderInstructionsSchema),
   payment: Schema.Literal('NONE'),
   paymentTerm: Schema.Struct({
     code: shortText,
@@ -155,6 +165,26 @@ export const PurchaseProposalRevisionSchema = Schema.Struct({
   }),
 });
 export type PurchaseProposalRevision = typeof PurchaseProposalRevisionSchema.Type;
+
+const postalKeys = ['addressLine1', 'city', 'postalCode', 'countryCode'] as const;
+const states = (address: Readonly<Record<string, string>>, key: string): boolean => (address[key]?.trim() ?? '') !== '';
+
+/**
+ * A proposal as a checkout states it. Both addresses are structured postal addresses, and the invoice one says who is
+ * billed and where to reach them: the seller's ERP finds or creates the company from these, by ICO and then e-mail.
+ */
+export const CheckoutPurchaseProposalSchema = PurchaseProposalRevisionSchema.check(
+  Schema.makeFilter(({ deliveryDestination, invoiceRecipient }) => {
+    const billing = invoiceRecipient.address;
+    const complete =
+      postalKeys.every((key) => states(deliveryDestination.address, key) && states(billing, key)) &&
+      states(billing, 'email') &&
+      (states(billing, 'recipientName') || states(billing, 'companyName'));
+    return complete
+      ? undefined
+      : 'Both addresses need addressLine1, city, postalCode and countryCode, and the invoice address also an email and a recipientName or companyName';
+  }),
+);
 
 const ApprovalHierarchyLevelSchema = Schema.Struct({
   completionRule: Schema.Literal('ONE_APPROVER'),
@@ -317,7 +347,7 @@ export const ApprovalRevalidationSchema = Schema.Struct({
 
 export const CreatePurchaseProposalRevisionInputSchema = Schema.Struct({
   idempotencyKey: IdempotencyKeySchema,
-  proposal: PurchaseProposalRevisionSchema,
+  proposal: CheckoutPurchaseProposalSchema,
   verifiedEvidence: Schema.Struct({
     buyerPermission: Schema.Literal('ALLOWED'),
     profileState: Schema.Literal('ACTIVE'),

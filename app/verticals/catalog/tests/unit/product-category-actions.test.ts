@@ -57,7 +57,14 @@ const productRef = {
   resourceType: 'commerce.catalog.product',
   tenantId,
 } as const;
-const category = { categoryRef, lifecycle: 'ACTIVE', name: 'Wall shelves', revision: 1 } as const;
+const category = {
+  categoryRef,
+  hidden: false,
+  lifecycle: 'ACTIVE',
+  name: 'Wall shelves',
+  position: 0,
+  revision: 1,
+} as const;
 const scope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     authContextRef: 'job:category-actions:run:1',
@@ -73,9 +80,11 @@ const defaultServices: CategoryPersistence = {
   addAssignment: unexpected,
   createCategory: unexpected,
   moveCategory: unexpected,
+  reactivateCategory: unexpected,
   removeAssignment: unexpected,
   renameCategory: unexpected,
   retireCategory: unexpected,
+  setAssignments: unexpected,
 };
 
 const context = <Events extends DomainEventContractMap>(

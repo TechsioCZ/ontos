@@ -17,6 +17,10 @@ import {
   CounterpartyCustomerOnboardResultSchema,
 } from '../actions/counterparty-customer-onboard.ts';
 import { PartyContactPointRefSchema } from '../resources/party-contact-point.ts';
+import {
+  ReplacePartyOfficialIdentifierPayloadSchema,
+  ReplacePartyOfficialIdentifierResultSchema,
+} from '../actions/replace-party-official-identifier.ts';
 
 export const PartySourceContactResultSchema = Schema.Struct({
   changed: Schema.Boolean,
@@ -32,6 +36,10 @@ export const PartySourceLifecycleInputSchema = Schema.Union([
   Schema.Struct({ operation: Schema.Literal('ADD_CONTACT_POINT'), payload: AddContactPointPayloadSchema }),
   Schema.Struct({ operation: Schema.Literal('UPDATE_CONTACT_POINT'), payload: UpdateContactPointPayloadSchema }),
   Schema.Struct({ operation: Schema.Literal('END_CONTACT_POINT'), payload: EndContactPointPayloadSchema }),
+  Schema.Struct({
+    operation: Schema.Literal('REPLACE_OFFICIAL_IDENTIFIER'),
+    payload: ReplacePartyOfficialIdentifierPayloadSchema,
+  }),
 ]).check(
   Schema.makeFilter((input) =>
     input.payload.sourceReference === undefined ? 'An exact original source reference is required' : undefined,
@@ -80,6 +88,11 @@ export const PartySourceEffectReceiptResponseSchema = Schema.Union([
     ...committed,
     operation: Schema.Literal('END_CONTACT_POINT'),
     result: PartySourceContactResultSchema,
+  }),
+  Schema.Struct({
+    ...committed,
+    operation: Schema.Literal('REPLACE_OFFICIAL_IDENTIFIER'),
+    result: ReplacePartyOfficialIdentifierResultSchema,
   }),
 ]);
 export type PartySourceEffectReceiptResponse = typeof PartySourceEffectReceiptResponseSchema.Type;

@@ -36,6 +36,7 @@ import {
   internalPricingRouteSource,
   internalPricingNativeSourceSystem,
   internalPricingPriceSource,
+  internalPricingProductSource,
 } from './symmy-c14-pricing-routes-plan.mts';
 
 const workerKey = 'integration.symmy.execute-symmy-job';
@@ -48,6 +49,7 @@ const marketRead = 'commerce.market-catalog.source-read';
 const groupModuleId = 'pricing.price-group-catalog';
 const groupAssociationsRead = 'pricing.price-group-catalog.api.price-group-source-associations';
 const groupCreateAction = 'pricing.price-group-catalog.create-price-group';
+const groupRevisionAction = 'pricing.price-group-catalog.create-price-group-definition-revision';
 const pricingModule = 'commerce.pricing';
 const definePriceOperation = 'commerce.pricing.define-price';
 const revisePriceOperation = 'commerce.pricing.revise-price';
@@ -139,6 +141,26 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     const readRouteId = randomUUID();
     const selectedRouteId = randomUUID();
     const sourceRouteId = randomUUID();
+    const productsRouteId = randomUUID();
+    const productSourceRouteId = randomUUID();
+    const marketId = randomUUID();
+    const unitId = randomUUID();
+    // The price bodies name no scope or unit: the price routes are enrolled with the ones the fixture creates.
+    const priceSource = {
+      ...internalPricingPriceSource,
+      defaults: {
+        commercialScope: { channelId: 'B2C', marketId },
+        unitBasis: {
+          quantity: '1',
+          unitRef: {
+            moduleId: 'commerce.catalog',
+            resourceId: unitId,
+            resourceType: 'commerce.catalog.product-unit',
+            tenantId,
+          },
+        },
+      },
+    };
     const priceReadSources = yield* Schema.decodeUnknownEffect(SymmyPriceReadProjectionConfigurationSchema)({
       routes: [
         {
@@ -294,9 +316,9 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
               },
             },
             {
-              effectKey: 'price-schedule-read',
+              effectKey: 'current-price-read',
               operation: {
-                entrypointKey: 'commerce.pricing.api.price-schedule',
+                entrypointKey: 'commerce.pricing.api.current-prices-by-identity',
                 moduleId: pricingModule,
                 schemaVersion: '1',
               },
@@ -417,6 +439,12 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       items: [
         enrolled('PRICE_GROUP', 'price-list-enrollment', 'INTERNAL_C14_PRICE_LIST_ENROLLMENT', {
           'group-create': { entrypointKey: groupCreateAction, moduleId: groupModuleId, schemaVersion: '1' },
+          'group-revise': { entrypointKey: groupRevisionAction, moduleId: groupModuleId, schemaVersion: '1' },
+          'group-source-associations-read': {
+            entrypointKey: groupAssociationsRead,
+            moduleId: groupModuleId,
+            schemaVersion: '1',
+          },
         }),
         enrolled('PRICE', 'price-enrollment', 'INTERNAL_C14_PRICE_ALLOWLIST', {
           'price-define-authority': {
@@ -424,9 +452,14 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
             moduleId: pricingModule,
             schemaVersion: '2',
           },
+          'price-revise-authority': {
+            entrypointKey: revisePriceOperation,
+            moduleId: pricingModule,
+            schemaVersion: '2',
+          },
         }),
       ],
-      priceSource: internalPricingPriceSource,
+      priceSource,
       pricingSourceSystem: internalPricingNativeSourceSystem,
       sourceRouteId,
     });
@@ -434,7 +467,7 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       values(${routeId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(configuredPlan)}::jsonb,${internalPricingRouteSource.mappingVersion},'priceListsBatchUpsert',${internalPricingRouteSource.routeRevision},${yield* encodePolicy(lifecyclePolicy)}::jsonb)`;
     // The prices route enrolls the owner operations it may write with, the read that authorizes a request and the
     // grant refs of a price assertion. It names no price list: the body does, and the route accepts only lists its
-    // own source created. Its REVISE reads use the scope of the price list read route above.
+    // own source created. Its reads of current prices use the scope of the price list read route above.
     const pricesPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
       items: [
         enrolled('PRICE', 'price-enrollment', 'INTERNAL_C14_PRICE_ALLOWLIST', {
@@ -455,12 +488,39 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
           },
         }),
       ],
-      priceSource: internalPricingPriceSource,
+      priceSource,
       pricingSourceSystem: internalPricingNativeSourceSystem,
       sourceRouteId,
     });
     yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
       values(${selectedRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(pricesPlan)}::jsonb,${internalPricingRouteSource.mappingVersion},'priceListPricesBatch',${internalPricingRouteSource.routeRevision},${yield* encodePolicy(lifecyclePolicy)}::jsonb)`;
+    // Only its Catalog source read is used: a price names its variant by the stock card code bound under it.
+    const productsPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
+      items: [
+        {
+          effects: [
+            {
+              effectKey: 'source-products-read',
+              operation: {
+                entrypointKey: 'commerce.catalog.api.catalog-source-products',
+                moduleId: 'commerce.catalog',
+                schemaVersion: '1',
+              },
+            },
+          ],
+          itemKey: 'product-read',
+          source: {
+            entityKind: 'PRODUCT',
+            issuerId: internalPricingProductSource.issuerId,
+            sourceNamespace: internalPricingProductSource.namespace,
+            sourceRecordId: 'INTERNAL_C14_PRODUCT_ENROLLMENT',
+          },
+        },
+      ],
+      sourceRouteId: productSourceRouteId,
+    });
+    yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
+      values(${productsRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(productsPlan)}::jsonb,${internalPricingProductSource.mappingVersion},'productsBatch',${internalPricingProductSource.routeRevision},${yield* encodePolicy(lifecyclePolicy)}::jsonb)`;
     return {
       admin,
       at,
@@ -473,11 +533,13 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       key,
       legalEntityId,
       lifecyclePolicy,
+      marketId,
       marketPort,
       moduleKey,
       priceBarrier,
       pricingOwner,
       pricingPort,
+      productSourceRouteId,
       readRouteId,
       routeId,
       secondRecordId,
@@ -489,6 +551,7 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       symmyOwner,
       systemId,
       tenantId,
+      unitId,
       worker,
       workerArtifact,
     };

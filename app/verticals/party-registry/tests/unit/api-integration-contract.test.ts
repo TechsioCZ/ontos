@@ -45,6 +45,7 @@ const apiNames = [
   'personEngagementMutations',
   'personEngagementProfile',
   'privacyMeasureExecution',
+  'sourceContactPoints',
   'sourceCounterpartyAdmission',
   'sourcePartySearch',
   'sourcePersonAdmission',

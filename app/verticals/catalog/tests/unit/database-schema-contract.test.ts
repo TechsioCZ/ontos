@@ -148,6 +148,7 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'brand_revisions',
     'brands',
     'catalog_accepted_source_assertions',
+    'catalog_category_source_correlations',
     'catalog_local_override_heads',
     'catalog_local_override_revisions',
     'catalog_media_assignment_revisions',
@@ -208,6 +209,8 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'product_size_usage_revision_items',
     'product_size_usage_revisions',
     'product_size_usage_sets',
+    'product_supplementary_fact_revisions',
+    'product_supplementary_facts',
     'product_type_assignment_events',
     'product_type_assignments',
     'product_type_revision_attributes',
@@ -896,6 +899,8 @@ it('checks migration hardening for force-RLS, append-only history, and stable id
     'catalog_variant_localized_facts_identity_immutable',
     'catalog_media_assignment_sets_identity_immutable',
     'catalog_media_assignments_identity_immutable',
+    'catalog_product_supplementary_fact_revisions_append_only',
+    'catalog_product_supplementary_facts_identity_immutable',
   ]) {
     expect(combined).toContain(trigger);
   }

@@ -488,3 +488,27 @@ export const stockPositionPersistenceForScope = (
 
   return Object.freeze({ create, findCurrent, lockEstablishmentTargets, read, save });
 };
+
+/** Tells a Position that has ended from one that was never established. */
+export const hasEndedStockPosition = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+  positionScope: StockPositionScope,
+) =>
+  transaction
+    .select({ stockPositionId: inventoryStockPositions.stockPositionId })
+    .from(inventoryStockPositions)
+    .where(
+      and(
+        eq(inventoryStockPositions.tenantId, scope.tenantId),
+        eq(inventoryStockPositions.customerConfigurationId, positionScope.customerConfigurationId),
+        eq(inventoryStockPositions.stockItemId, positionScope.stockItemRef.resourceId),
+        eq(inventoryStockPositions.stockLocationId, positionScope.stockLocationRef.resourceId),
+        eq(inventoryStockPositions.lifecycleState, 'HISTORICAL'),
+      ),
+    )
+    .limit(1)
+    .pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(unavailable),
+    );

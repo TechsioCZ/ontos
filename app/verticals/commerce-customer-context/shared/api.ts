@@ -76,6 +76,7 @@ import { CustomerProfileIcoMigrationApi } from './apis/customer-profile-ico-migr
 import { CustomerProfileOrganizationIcoFactsApi } from './apis/customer-profile-organization-ico-facts.ts';
 import { CustomerProfileReadApi } from './apis/customer-profile-read.ts';
 import { CustomerProfileSourceApi } from './apis/customer-profile-source.ts';
+import { CustomerProfileSourceFactsApi } from '@app/commerce-customer-context-contracts/customer-profile-source-facts';
 import { CustomerProfileSourcePageApi } from './apis/customer-profile-source-page.ts';
 import { CustomerProfileSourcePartiesApi } from './apis/customer-profile-source-parties.ts';
 import { CustomerProfileTradingGateApi } from './apis/customer-profile-trading-gate.ts';
@@ -170,7 +171,9 @@ import { RevokeRetailPortalProfileBindingActionApi } from './apis/revoke-retail-
 import { SavedAddressDefaultsApi } from './apis/saved-address-defaults.ts';
 import { SavedAddressDetailApi } from './apis/saved-address-detail.ts';
 import { SavedAddressListApi } from './apis/saved-address-list.ts';
+import { SavedAddressSourceBindingsApi } from '@app/commerce-customer-context-contracts/saved-address-source-bindings';
 import { SavedAddressSourceReceiptApi } from './apis/saved-address-source-receipt.ts';
+import { SetCustomerProfileNoteActionApi } from './apis/set-customer-profile-note-action.ts';
 import { SetDefaultBillingAddressActionApi } from './apis/set-default-billing-address-action.ts';
 import { SetDefaultDeliveryDestinationActionApi } from './apis/set-default-delivery-destination-action.ts';
 import { SourceProfileSubjectApi } from './apis/source-profile-subject.ts';
@@ -291,6 +294,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CustomerProfileIcoMigrationApi
   | typeof CustomerProfileReadApi
   | typeof CustomerProfileSourceApi
+  | typeof CustomerProfileSourceFactsApi
   | typeof SourceProfileSubjectApi
   | typeof CustomerProfileSourcePageApi
   | typeof CustomerProfileSourcePartiesApi
@@ -382,7 +386,9 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof SavedAddressDefaultsApi
   | typeof SavedAddressDetailApi
   | typeof SavedAddressListApi
+  | typeof SavedAddressSourceBindingsApi
   | typeof SavedAddressSourceReceiptApi
+  | typeof SetCustomerProfileNoteActionApi
   | typeof SetDefaultBillingAddressActionApi
   | typeof SetDefaultDeliveryDestinationActionApi
   | typeof StartPortalEnrollmentActionApi
@@ -469,6 +475,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CustomerProfileOrganizationIcoFactsApi)
   .addHttpApi(CustomerProfileReadApi)
   .addHttpApi(CustomerProfileSourceApi)
+  .addHttpApi(CustomerProfileSourceFactsApi)
   .addHttpApi(CustomerProfileSourcePageApi)
   .addHttpApi(CustomerProfileSourcePartiesApi)
   .addHttpApi(CustomerProfileTradingGateApi)
@@ -563,7 +570,9 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(SavedAddressDefaultsApi)
   .addHttpApi(SavedAddressDetailApi)
   .addHttpApi(SavedAddressListApi)
+  .addHttpApi(SavedAddressSourceBindingsApi)
   .addHttpApi(SavedAddressSourceReceiptApi)
+  .addHttpApi(SetCustomerProfileNoteActionApi)
   .addHttpApi(SetDefaultBillingAddressActionApi)
   .addHttpApi(SetDefaultDeliveryDestinationActionApi)
   .addHttpApi(SourceProfileSubjectApi)

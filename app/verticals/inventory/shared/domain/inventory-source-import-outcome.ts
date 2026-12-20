@@ -1,5 +1,5 @@
-import type { Effect as EffectType, Option } from 'effect';
-import { Schema } from 'effect';
+import type { Effect as EffectType } from 'effect';
+import { Option, Schema } from 'effect';
 
 import {
   InventorySourceAssertionIdSchema,
@@ -12,7 +12,8 @@ import {
   inventorySourceAssertionsHaveSameMaterialContent,
   inventorySourceAssertionsShareStream,
 } from './inventory-source-ordering.ts';
-import { StockQuantitySchema } from './stock-position.ts';
+import { CurrentOnHandEvidenceSchema, StockQuantitySchema, UnknownOnHandEvidenceSchema } from './stock-position.ts';
+import type { StockPositionOnHandEvidence } from './stock-position.ts';
 import { InventorySourceConflictRefSchema } from '../resources/inventory-source-conflict.ts';
 
 const reason = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
@@ -108,6 +109,10 @@ export interface InventorySourceImportLedgerPersistence {
   readonly lockAndReadAcceptedHistory: (
     proposal: InventorySourceAssertionProposal,
   ) => EffectType.Effect<readonly InventorySourceImportLedgerEntry[], InventorySourceImportUnavailable>;
+  /** The INDETERMINATE observations of the proposal's stream. Call after the Position lock. */
+  readonly readUnresolvedHistory: (
+    proposal: InventorySourceAssertionProposal,
+  ) => EffectType.Effect<readonly InventorySourceImportLedgerEntry[], InventorySourceImportUnavailable>;
 }
 
 export const InventorySourceImportPreflightDecisionSchema = Schema.Union([
@@ -168,4 +173,71 @@ export const classifyInventorySourceImport = (input: {
     }
   }
   return { status: 'CANDIDATE' };
+};
+
+/** The `reason` of the DUPLICATE that answers a skipped item; `duplicateOfAssertionId` names the holding observation. */
+export const UNCHANGED_QUANTITY_DUPLICATE_REASON = 'UNCHANGED_QUANTITY';
+
+/**
+ * The position still holds the observation: its on-hand is that very evidence, or nothing was ever stated on it, so
+ * the observation is the only figure there is. Anything else on hand is for the source to overwrite.
+ */
+export const positionHolds = (
+  onHand: StockPositionOnHandEvidence,
+  observation: InventorySourceAssertionProposal,
+): boolean =>
+  Schema.is(UnknownOnHandEvidenceSchema)(onHand) ||
+  (Schema.is(CurrentOnHandEvidenceSchema)(onHand) &&
+    onHand.evidenceRef === observation.ownerEvidenceRef &&
+    onHand.quantity.amount === observation.quantity.amount);
+
+/**
+ * The newest accepted observation of the stream holds the proposal's quantity and the position still holds that
+ * observation, unless a later observation of the same stream is still unresolved: then the source last said something
+ * else, or nothing settles what it said.
+ */
+export const classifyUnchangedInventorySourceQuantity = (input: {
+  readonly acceptedHistory: readonly InventorySourceImportLedgerEntry[];
+  readonly onHand: Option.Option<StockPositionOnHandEvidence>;
+  readonly proposal: InventorySourceAssertionProposal;
+  readonly unresolvedHistory: readonly InventorySourceImportLedgerEntry[];
+}): Option.Option<InventorySourceImportOutcome> => {
+  const { proposal } = input;
+  const inStream = (entry: InventorySourceImportLedgerEntry) =>
+    inventorySourceAssertionsShareStream(proposal, entry.proposal);
+  let newest: InventorySourceImportLedgerEntry | undefined;
+  for (const entry of input.acceptedHistory) {
+    if (
+      entry.outcome.status === 'ACCEPTED' &&
+      inStream(entry) &&
+      (newest === undefined ||
+        compareInventorySourceOrdering(entry.proposal.orderingEvidence, newest.proposal.orderingEvidence) === 'NEWER')
+    ) {
+      newest = entry;
+    }
+  }
+  if (newest === undefined) {
+    return Option.none();
+  }
+  const held = newest.proposal.quantity;
+  const { amount, unitRef } = proposal.quantity;
+  const unchanged =
+    held.amount === amount &&
+    held.unitRef.moduleId === unitRef.moduleId &&
+    held.unitRef.resourceId === unitRef.resourceId &&
+    held.unitRef.resourceType === unitRef.resourceType &&
+    held.unitRef.tenantId === unitRef.tenantId;
+  const superseded = input.unresolvedHistory.some(
+    (entry) =>
+      inStream(entry) &&
+      compareInventorySourceOrdering(entry.proposal.orderingEvidence, newest.proposal.orderingEvidence) !== 'OLDER',
+  );
+  return unchanged && !superseded && Option.exists(input.onHand, (onHand) => positionHolds(onHand, newest.proposal))
+    ? Option.some({
+        assertionId: proposal.assertionId,
+        duplicateOfAssertionId: newest.proposal.assertionId,
+        reason: UNCHANGED_QUANTITY_DUPLICATE_REASON,
+        status: 'DUPLICATE',
+      })
+    : Option.none();
 };

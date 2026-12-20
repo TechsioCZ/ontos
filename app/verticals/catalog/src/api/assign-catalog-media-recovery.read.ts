@@ -79,6 +79,10 @@ export const assignCatalogMediaRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of assign catalog media',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: assignCatalogMediaRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

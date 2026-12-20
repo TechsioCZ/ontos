@@ -56,6 +56,7 @@ import { captureCatalogSearchReadInstant } from './catalog-search-currentness.ts
 import { catalogSelectionCurrentBasisForScope } from './catalog-selection-current-basis.ts';
 import { loadCatalogSelectionRows } from './catalog-selection-rows-load.ts';
 import { categoryClassificationPersistenceForScope } from './category-classification-persistence.ts';
+import { hiddenCategorySubtree } from './hidden-categories.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
 import { resolveEffectiveRevision } from './package-persistence.ts';
 import { productConfigurationPersistenceForScope } from './product-configuration-persistence.ts';
@@ -1180,11 +1181,29 @@ const classify = Effect.fn('CatalogPublicationSource.classify')(function* classi
   if (result.value.status !== 'AVAILABLE') {
     return { ...before, kind: 'indeterminate' as const };
   }
+  const hidden = new Set(
+    (yield* reading.transaction
+      .select({ categoryId: productCategories.categoryId })
+      .from(productCategories)
+      .where(
+        and(
+          eq(productCategories.tenantId, reading.scope.tenantId),
+          sql`${productCategories.categoryId} in (${hiddenCategorySubtree(reading.scope.tenantId)})`,
+        ),
+      )
+      .pipe(Effect.mapError(unavailable))).map(({ categoryId }) => categoryId),
+  );
   const direct = new Set(result.value.directCategories.map(({ resourceId }) => resourceId));
+  // A hidden direct category publishes nothing of its own path; its visible ancestors are reached only through it.
+  const shownDirect = [...direct].filter((categoryId) => !hidden.has(categoryId));
   const assignments: CatalogPublicationCategoryAssignment[] = [
-    ...[...direct].map((categoryId) => ({ categoryId, kind: 'DIRECT' as const })),
-    ...result.value.ancestors.flatMap(({ ancestorRef }) =>
-      direct.has(ancestorRef.resourceId) ? [] : [{ categoryId: ancestorRef.resourceId, kind: 'INHERITED' as const }],
+    ...shownDirect.map((categoryId) => ({ categoryId, kind: 'DIRECT' as const })),
+    ...result.value.ancestors.flatMap(({ ancestorRef, viaDirectCategories }) =>
+      direct.has(ancestorRef.resourceId) ||
+      hidden.has(ancestorRef.resourceId) ||
+      !viaDirectCategories.some(({ resourceId }) => !hidden.has(resourceId))
+        ? []
+        : [{ categoryId: ancestorRef.resourceId, kind: 'INHERITED' as const }],
     ),
   ];
   return { ...before, assignments, kind: 'classified' as const };
@@ -1203,6 +1222,7 @@ const confirmCategory = Effect.fn('CatalogPublicationSource.category')(function*
         eq(productCategories.tenantId, tenantId),
         eq(productCategories.categoryId, categoryId),
         eq(productCategories.lifecycleState, ACTIVE),
+        sql`${productCategories.categoryId} not in (${hiddenCategorySubtree(tenantId)})`,
       ),
     )
     .limit(1)

@@ -80,6 +80,7 @@ import {
   catalogSearchClassificationStatements,
   readCatalogSearchClassificationClosure,
 } from './catalog-search-classifications.ts';
+import { hiddenCategorySubtree } from './hidden-categories.ts';
 import type { CategoryPublicationSource, ClassificationStatementRunner } from './catalog-search-classifications.ts';
 import { assembleCatalogSearchCodes, catalogSearchCodeStatements } from './catalog-search-code-facts.ts';
 import type { CatalogSearchCodeRow, CatalogSearchSkuRow } from './catalog-search-code-facts.ts';
@@ -524,19 +525,20 @@ const categoryCandidatesStatement = (tenantId: string, request: CategorySearchRe
   return sql`
   with query as (select ${foldedTokensSql(sql`${request.query}::text`)} as wanted),
   labels as (
-    select c.category_id, r.label, ${foldedTokensSql(sql`r.label`)} as offered
+    select c.category_id, c.position, r.label, ${foldedTokensSql(sql`r.label`)} as offered
     from ${productCategories} c
     join ${discoveryLocalizedLabels} l
       on (l.tenant_id, l.resource_type, l.resource_id, l.locale) = (c.tenant_id, ${categoryType}::text, c.category_id, ${request.locale}::text)
     join ${discoveryLocalizedLabelRevisions} r
       on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)
     where c.tenant_id = ${tenantId}::uuid and c.lifecycle_state = ${active} and r.state = 'APPROVED'
+      and c.category_id not in (${hiddenCategorySubtree(tenantId)})
       and ${categoryGrant('CATEGORY_IDENTITY', display, request.locale)}
       and ${categoryGrant('CATEGORY_LABEL', display, request.locale)}
       and ${categoryGrant('CATEGORY_LABEL', match, request.locale)}
   ),
   ranked as (
-    select l.category_id, l.label, case
+    select l.category_id, l.position, l.label, case
         when l.offered = q.wanted then 0
         when cardinality(l.offered) >= cardinality(q.wanted) and not exists (
           select 1 from unnest(q.wanted) with ordinality as w(token, ordinal)
@@ -556,7 +558,7 @@ const categoryCandidatesStatement = (tenantId: string, request: CategorySearchRe
   )
   select category_id as "categoryId", label as title
   from ranked
-  order by rank, label collate "C", category_id
+  order by rank, position, label collate "C", category_id
   limit ${request.limit}`;
 };
 

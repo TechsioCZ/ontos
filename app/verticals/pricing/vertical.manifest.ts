@@ -12,6 +12,8 @@ import { CommitmentConfirmationVerificationApi } from '@app/pricing-contracts/co
 import { compensateCurrencySupportRecoveryAction } from './src/actions/compensate-currency-support-recovery.action.ts';
 import { ContractualDiscountResultLookupApi } from './shared/apis/contractual-discount-result-lookup.ts';
 import { CurrencySupportResultLookupApi } from './shared/apis/currency-support-result-lookup.ts';
+import { CurrentPricesByIdentityApi } from './shared/apis/current-prices-by-identity.ts';
+import { currentPricesByIdentityRead } from './src/api/current-prices-by-identity.read.ts';
 import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricing-decision';
 import { currentPricingDecisionRead } from './src/api/current-pricing-decision.read.ts';
 import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-supported-currencies';
@@ -114,6 +116,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       'commitment-confirmation-verification': CommitmentConfirmationVerificationApi,
       'contractual-discount-result-lookup': ContractualDiscountResultLookupApi,
       'currency-support-result-lookup': CurrencySupportResultLookupApi,
+      'current-prices-by-identity': CurrentPricesByIdentityApi,
       'current-pricing-decision': CurrentPricingDecisionApi,
       'current-supported-currencies': CurrentSupportedCurrenciesApi,
       'define-price-action': DefinePriceActionApi,
@@ -148,6 +151,11 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
     mcp: pricingMcpContribution,
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'current-prices-by-identity',
+        operationKey: 'currentPricesByIdentity.execute',
+        registration: currentPricesByIdentityRead,
+      },
       {
         apiKey: 'current-supported-currencies',
         operationKey: 'currentSupportedCurrencies.execute',

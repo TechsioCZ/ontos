@@ -13,6 +13,7 @@ import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { PgClient } from '@effect/sql-pg';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { eq } from 'drizzle-orm';
 import {
@@ -29,6 +30,7 @@ import {
   Schema,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -73,7 +75,9 @@ import {
   ProvisionSourceStockItemPayloadSchema,
   SourceStockItemProvisioningInvocationIdSchema,
 } from '../../shared/domain/source-provisioning.ts';
+import { endStockPosition } from '../../shared/domain/stock-position.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { stockPositionPersistenceForScope } from '../../src/persistence/stock-position-repository.ts';
 import { createStockLocationAction } from '../../src/actions/create-stock-location.action.ts';
 import { defineSourceProvisioningPolicyAction } from '../../src/actions/define-source-provisioning-policy.action.ts';
 import { provisionSourceStockItemAction } from '../../src/actions/provision-source-stock-item.action.ts';
@@ -861,6 +865,49 @@ it.live('provisions one ERP item once, adopts it on every repeat, and resolves i
     expect(receipt.receipt.provisioning.positions.map(({ positionRef }) => positionRef)).toEqual(
       first.positions.map(({ positionRef }) => positionRef),
     );
+    // Inventory names why a provisioned item has no usable Position at a location it may hold stock at.
+    const admin = yield* Layer.build(
+      PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(
+        Layer.provideMerge(Reactivity.layer),
+      ),
+    );
+    const sql = Context.get(admin, PgClient.PgClient);
+    const unresolvedReason = Effect.fn('SourceProvisioningTest.unresolvedReason')(function* unresolvedReason() {
+      const answer = yield* resolve('WH-OUTLET');
+      assert(Schema.is(SourceStockPositionResolutionResponseSchema.members[1])(answer));
+      return answer.reason;
+    });
+    const otherUnitId = yield* nextId;
+    // The unit of a Stock Item and the rows of a Position are immutable, so both are planted past their guards.
+    const pastGuards = <Result, Failure, Requirements>(statement: Effect.Effect<Result, Failure, Requirements>) =>
+      sql.withTransaction(sql`set local session_replication_role = replica`.pipe(Effect.andThen(statement)));
+    const setItemUnit = (resourceId: string) =>
+      pastGuards(
+        sql`update inventory.stock_items set stock_unit_resource_id = ${resourceId}
+          where stock_item_id = ${first.stockItem.ref.resourceId}`,
+      );
+    yield* setItemUnit(otherUnitId);
+    expect(yield* unresolvedReason()).toBe('POSITION_CONFIGURATION_MISMATCH');
+    yield* setItemUnit(unitRef.resourceId);
+    const outletPosition = resolved.positionRef;
+    const positionEndedAt = DateTime.formatIso(yield* DateTime.now);
+    yield* fixture
+      .prepareOwner((transaction, scope) =>
+        Effect.gen(function* endOutletPosition() {
+          const persistence = stockPositionPersistenceForScope(transaction, scope);
+          const current = yield* persistence.read(outletPosition);
+          assert(Option.isSome(current));
+          const next = yield* endStockPosition(current.value, positionEndedAt);
+          yield* persistence.save({ expectedRevision: current.value.revision, next });
+        }),
+      )
+      .pipe(Effect.provide(ownerRuntimeLayer));
+    expect(yield* unresolvedReason()).toBe('POSITION_NOT_CURRENT');
+    yield* pastGuards(
+      sql`delete from inventory.stock_positions where stock_position_id = ${outletPosition.resourceId}`,
+    );
+    expect(yield* unresolvedReason()).toBe('POSITION_NOT_FOUND');
+
     const endCorrelation = ({
       endedAt,
       externalValue,

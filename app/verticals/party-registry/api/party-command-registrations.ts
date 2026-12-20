@@ -15,6 +15,7 @@ import { endPartyOfficialIdentifierAction } from '../src/actions/end-party-offic
 import { endPartyRelationshipAction } from '../src/actions/end-party-relationship.action.ts';
 import { markDuplicateCandidateNeedsEvidenceAction } from '../src/actions/mark-duplicate-candidate-needs-evidence.action.ts';
 import { matchPartyAction } from '../src/actions/match-party.action.ts';
+import { replacePartyOfficialIdentifierAction } from '../src/actions/replace-party-official-identifier.action.ts';
 import { requestSearchRebuildAction } from '../src/actions/request-search-rebuild.action.ts';
 import { resolveDuplicateCandidateCreateAction } from '../src/actions/resolve-duplicate-candidate-create.action.ts';
 import { resolveDuplicateCandidateMatchAction } from '../src/actions/resolve-duplicate-candidate-match.action.ts';
@@ -44,6 +45,7 @@ export const partyCommandRegistrations = {
   endPartyRelationship: endPartyRelationshipAction,
   markDuplicateCandidateNeedsEvidence: markDuplicateCandidateNeedsEvidenceAction,
   matchParty: matchPartyAction,
+  replacePartyOfficialIdentifier: replacePartyOfficialIdentifierAction,
   requestSearchRebuild: requestSearchRebuildAction,
   resolveDuplicateCandidateCreate: resolveDuplicateCandidateCreateAction,
   resolveDuplicateCandidateMatch: resolveDuplicateCandidateMatchAction,

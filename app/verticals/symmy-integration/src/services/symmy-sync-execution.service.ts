@@ -200,12 +200,25 @@ const executeSyncEffect = Effect.fn('SymmySyncExecution.executeOwner')(function*
   compositionRevision: string,
   effect: SymmyPinnedEffect,
 ) {
-  if (
-    effect.executorPrincipalId === undefined ||
-    effect.executorBindingIncarnation === undefined ||
-    (effect.dependsOn?.length ?? 0) > 0 ||
+  const noOwnerWrite =
     effect.intent === undefined
-  ) {
+      ? Option.none()
+      : Match.value(effect.intent).pipe(
+          Match.tag('NoOwnerWrite', (intent) => Option.some(intent)),
+          Match.orElse(() => Option.none()),
+        );
+  // A kept assignment is read again by its owner adapter; it writes nothing, so it has no executor to pin either.
+  const keptAssignment = Option.isSome(noOwnerWrite) && noOwnerWrite.value.keptAssignment !== undefined;
+  // The owner already holds what the source states: nothing is called, so the effect has no executor to pin.
+  if (Option.isSome(noOwnerWrite) && !keptAssignment) {
+    return {
+      effectId: effect.ref.effectId,
+      owner: effect.ref.operation.moduleId,
+      status: 'accepted_no_change',
+    } as const;
+  }
+  const unpinned = effect.executorPrincipalId === undefined || effect.executorBindingIncarnation === undefined;
+  if ((unpinned && !keptAssignment) || (effect.dependsOn?.length ?? 0) > 0 || effect.intent === undefined) {
     return { owner: effect.ref.operation.moduleId, reason: 'missing_context', status: 'unsupported' } as const;
   }
   const registry = yield* SymmyEffectAdapters;
@@ -219,7 +232,8 @@ const executeSyncEffect = Effect.fn('SymmySyncExecution.executeOwner')(function*
   if (adapters.length !== 1 || adapter === undefined) {
     return { owner: effect.ref.operation.moduleId, reason: 'owner_not_activated', status: 'unsupported' } as const;
   }
-  const replaying = admitted.replayed || effect.originalInvocationId !== undefined;
+  // A read leaves no command to recover, so a repeated request reads again.
+  const replaying = !keptAssignment && (admitted.replayed || effect.originalInvocationId !== undefined);
   const ownerCallMayHaveStarted = yield* Ref.make(replaying);
   const input = yield* makeSyncAdapterInput({ admitted, compositionRevision, effect, ownerCallMayHaveStarted });
   const original = replaying ? recoverOriginalSyncEffect(adapter, input) : adapter.execute(input);
@@ -234,6 +248,8 @@ const executeSyncEffect = Effect.fn('SymmySyncExecution.executeOwner')(function*
         const status = Match.value(error.code).pipe(
           Match.when('symmy_job_worker_invalid', () => 'invalid' as const),
           Match.when('symmy_job_worker_blocked', () => 'denied' as const),
+          // Only an effect of the durable job continues in a later delivery.
+          Match.when('symmy_job_worker_continued', () => 'unavailable' as const),
           Match.when('symmy_job_worker_unavailable', () => 'unavailable' as const),
           Match.exhaustive,
         );
@@ -272,6 +288,7 @@ const executeSyncItem = Effect.fn('SymmySyncExecution.executeItem')(function* ex
 export type SymmySyncAdmissionExecutor = (
   admitted: AdmitSymmySyncResult,
   compositionRevision: string,
+  itemConcurrency: number,
 ) => Effect.Effect<
   SymmySyncExecutionResult,
   SymmyJobWorkerError,
@@ -281,6 +298,7 @@ export const executeSymmySyncAdmission: SymmySyncAdmissionExecutor = Effect.fn('
   function* execute(
     admitted: AdmitSymmySyncResult,
     compositionRevision: string,
+    itemConcurrency: number,
   ): Effect.fn.Return<
     SymmySyncExecutionResult,
     SymmyJobWorkerError,
@@ -289,9 +307,8 @@ export const executeSymmySyncAdmission: SymmySyncAdmissionExecutor = Effect.fn('
     const items = yield* Effect.forEach(
       admitted.plan.items,
       (item) => executeSyncItem(admitted, compositionRevision, item),
-      {
-        concurrency: 1,
-      },
+      // Results keep the order of the items whatever the concurrency. The effects of one item stay in order.
+      { concurrency: itemConcurrency },
     );
     return yield* Schema.decodeUnknownEffect(Schema.Struct({ items: Schema.NonEmptyArray(SymmyItemOutcomeSchema) }))({
       items,

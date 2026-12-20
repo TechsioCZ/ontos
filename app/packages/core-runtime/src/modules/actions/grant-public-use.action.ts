@@ -96,6 +96,10 @@ export const grantPublicUseAction = defineAction(
       policyKey: 'core.media.grant-public-use.access.v1',
     },
     accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
+    accessWorkload: {
+      reason: 'The Shell publishes the image a module stored for its own product as the enrolled ingest workload.',
+      workloads: ['core.media.module-ingest'],
+    },
     actionKey: 'core.media.grant-public-use',
     auditProfile: 'standard',
     domainErrorSchema: GrantPublicUseFailureSchema,

@@ -36,7 +36,13 @@ export const savedAddressDetailRead = defineRead(
     accessFieldGroups: [
       {
         fieldClass: 'personal_data',
-        fields: ['address.label', 'address.origin.postalAddress'],
+        fields: [
+          'address.companyName',
+          'address.label',
+          'address.origin.postalAddress',
+          'address.phone',
+          'address.recipientName',
+        ],
         key: 'commerce.customer-context.saved-address-detail.personal.read',
         kind: 'field_read',
         modes: ['run'],

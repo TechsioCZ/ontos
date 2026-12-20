@@ -67,6 +67,7 @@ import { customerProfileIcoMigrationRead } from './src/api/customer-profile-ico-
 import { customerProfileIcoRead } from './src/api/customer-profile-ico.read.ts';
 import { customerProfileOrganizationIcoFactsRead } from './src/api/customer-profile-organization-ico-facts.read.ts';
 import { customerProfileReadRead } from './src/api/customer-profile-read.read.ts';
+import { customerProfileSourceFactsRead } from './src/api/customer-profile-source-facts.read.ts';
 import { customerProfileSourcePageRead } from './src/api/customer-profile-source-page.read.ts';
 import { customerProfileSourcePartiesRead } from './src/api/customer-profile-source-parties.read.ts';
 import { customerProfileSourceRead } from './src/api/customer-profile-source.read.ts';
@@ -157,7 +158,9 @@ import { revokeRetailPortalProfileBindingAction } from './src/actions/revoke-ret
 import { savedAddressDefaultsRead } from './src/api/saved-address-defaults.read.ts';
 import { savedAddressDetailRead } from './src/api/saved-address-detail.read.ts';
 import { savedAddressListRead } from './src/api/saved-address-list.read.ts';
+import { savedAddressSourceBindingsRead } from './src/api/saved-address-source-bindings.read.ts';
 import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-receipt.read.ts';
+import { setCustomerProfileNoteAction } from './src/actions/set-customer-profile-note.action.ts';
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
@@ -257,6 +260,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     revokeGuestSessionAction,
     revokeRetailPortalPermissionAction,
     revokeRetailPortalProfileBindingAction,
+    setCustomerProfileNoteAction,
     setDefaultBillingAddressAction,
     setDefaultDeliveryDestinationAction,
     startPortalEnrollmentAction,
@@ -310,6 +314,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
         import('./src/api/customer-profile-organization-ico-facts-client.ts'),
       'customer-profile-read': () => import('./src/api/customer-profile-read-client.ts'),
       'customer-profile-source': () => import('./src/api/customer-profile-source-client.ts'),
+      'customer-profile-source-facts': () =>
+        import('@app/commerce-customer-context-contracts/customer-profile-source-facts/client'),
       'customer-profile-source-page': () => import('./src/api/customer-profile-source-page-client.ts'),
       'customer-profile-source-parties': () => import('./src/api/customer-profile-source-parties-client.ts'),
       'customer-profile-trading-gate': () => import('./src/api/customer-profile-trading-gate-client.ts'),
@@ -373,6 +379,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'saved-address-defaults': () => import('./src/api/saved-address-defaults-client.ts'),
       'saved-address-detail': () => import('./src/api/saved-address-detail-client.ts'),
       'saved-address-list': () => import('./src/api/saved-address-list-client.ts'),
+      'saved-address-source-bindings': () =>
+        import('@app/commerce-customer-context-contracts/saved-address-source-bindings/client'),
       'saved-address-source-receipt': () => import('./src/api/saved-address-source-receipt-client.ts'),
       'source-profile-subject': () => import('./src/api/source-profile-subject-client.ts'),
       'storefront-purchasing-context': () => import('./src/api/storefront-purchasing-context-client.ts'),
@@ -454,6 +462,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerProfileIcoMigrationRead,
     customerProfileIcoRead,
     customerProfileOrganizationIcoFactsRead,
+    customerProfileSourceFactsRead,
     customerProfileSourcePageRead,
     customerProfileSourcePartiesRead,
     customerProfileSourceRead,
@@ -484,6 +493,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     purchasingContextResolutionRead,
     retailConsentBindingRead,
     retailPortalPermissionStatesRead,
+    savedAddressSourceBindingsRead,
     savedAddressSourceReceiptRead,
     sourceProfileSubjectRead,
     storefrontPurchasingContextRead,

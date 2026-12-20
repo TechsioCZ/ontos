@@ -1,4 +1,5 @@
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
+import { enrollCustomerProfileSourceReaderNativeFixture } from '@app/commerce-customer-context/testing/customer-profile-source-reader';
 import { ensureApprovedTestCatalog } from './approved-test-catalog.mts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
@@ -31,7 +32,13 @@ import {
   CustomerNativeProfileInvocationSchema,
   issueCustomerProfileFixtureRecovery,
 } from './symmy-c14-customer-recovery.mts';
-import { customerFixtureWorkloads, customerIntakeContext, customerWorkerKey } from './symmy-c14-customer-rules.mts';
+import {
+  customerFixtureWorkloads,
+  customerIntakeContext,
+  customerRouteOperations,
+  customerStandingGrants,
+  customerWorkerKey,
+} from './symmy-c14-customer-rules.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
@@ -74,8 +81,6 @@ const profileReceiptSchema = Schema.Struct({
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
 const commerceApp = 'commerce-customer-context';
 const priceGroupApp = 'price-group-catalog';
-const priceGroupCreateAction = 'pricing.price-group-catalog.create-price-group';
-const priceGroupModule = 'pricing.price-group-catalog';
 const priceGroupReadWorkload = 'pricing.price-group-catalog.source-read';
 const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const symmyAppId = 'symmy-integration';
@@ -232,6 +237,7 @@ const verifyPausedCustomerIntake = Effect.fn('SymmyC14CustomerFixture.verifyPaus
 
 const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptions, 'initializeScopes'>) => ({
   allowedOwnerOperations: [
+    ...customerRouteOperations,
     ...(options.includePriceGroup === true
       ? [{ entrypointKey: assignmentAction, moduleId: commerceModuleId, schemaVersion: '1' }]
       : []),
@@ -244,7 +250,8 @@ const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptio
     ...(options.includePriceGroup === true ? ([priceGroupApp] as const) : []),
     symmyAppId,
   ] as const,
-  expectedEffects: 2,
+  // The Party create, its name update (no owner call for a new Party) and the Retail profile. A person states no DIC.
+  expectedEffects: 3,
   includePriceGroup: options.includePriceGroup === true,
   workloads: [
     ...customerFixtureWorkloads,
@@ -368,61 +375,6 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       sourceRouteId,
       tenantId,
     });
-    const priceGroupOccurrenceId = yield* uuid;
-    const planFor = Effect.fn('SymmyC14CustomerFixture.plan')(function* planFor(priceGroupEffectiveFrom: DateTime.Utc) {
-      return yield* Schema.decodeUnknownEffect(SymmyInternalExecutionPlanSchema)({
-        items: [
-          ...customerPlan.items,
-          ...(configuration.includePriceGroup
-            ? [
-                {
-                  effects: [
-                    {
-                      effectKey: 'price-group-create',
-                      intent: {
-                        _tag: 'PriceGroupCreate',
-                        payload: {
-                          businessCode: 'INTERNAL_C14_EXPLICIT_GROUP',
-                          classificationPurpose: 'Explicit internal assignment fixture',
-                          compatibilityContracts: [
-                            { contractId: 'commerce.customer-price-group-assignment.v1', version: 1 },
-                          ],
-                          description: 'Actual native producer for the explicit Retail assignment',
-                          displayName: 'Internal explicit group',
-                          effectiveFrom: DateTime.formatIso(priceGroupEffectiveFrom),
-                          effectiveTo: null,
-                          expectedCatalogRevision: 0,
-                          reason: 'INTERNAL_C14 genuine owner producer fixture',
-                          sourceCorrelation: {
-                            issuer: internalCustomerSource.issuerId,
-                            mappingVersion: internalCustomerSource.mappingVersion,
-                            namespace: internalCustomerSource.namespace,
-                            recordKey: 'INTERNAL_C14_EXPLICIT_GROUP',
-                            routeId: sourceRouteId,
-                          },
-                        },
-                      },
-                      operation: {
-                        entrypointKey: priceGroupCreateAction,
-                        moduleId: priceGroupModule,
-                        schemaVersion: '1',
-                      },
-                    },
-                  ],
-                  itemKey: 'price-group',
-                  source: {
-                    entityKind: 'PRICE_GROUP',
-                    issuerId: internalCustomerSource.issuerId,
-                    sourceNamespace: internalCustomerSource.namespace,
-                    sourceRecordId: 'INTERNAL_C14_EXPLICIT_GROUP',
-                  },
-                  sourceOccurrenceId: priceGroupOccurrenceId,
-                },
-              ]
-            : []),
-        ],
-      });
-    });
     const sourceIdentity = {
       issuer: internalCustomerSource.issuerId,
       namespace: internalCustomerSource.namespace,
@@ -481,6 +433,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     const standingPrivacy = yield* seedSourceProcessingNativeFixture({
       ...privacyGovernance,
       contexts: customerPrivacyContexts,
+      grants: customerStandingGrants,
     });
     expect(standingPrivacy.plans).toEqual([]);
     expect(standingPrivacy.subjectRefs).toEqual([]);
@@ -496,7 +449,33 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
           });
     yield* admin`insert into commerce_customer_context.customer_profile_source_routes(tenant_id,legal_entity_id,route_id,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
           values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
-    const encodedPlan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(yield* planFor(observedAt));
+    // The Shell compares the saved addresses of an existing customer through the source's saved address route.
+    yield* admin`insert into commerce_customer_context.saved_address_source_routes
+          (tenant_id,legal_entity_id,route_ref,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
+          values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},
+          ${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
+    // The Shell reads what Commerce already holds for a customer before it admits the import.
+    yield* enrollCustomerProfileSourceReaderNativeFixture({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      authority: {
+        issuer: sourceIdentity.issuer,
+        mappingRevision: internalCustomerSource.mappingVersion,
+        namespace: sourceIdentity.namespace,
+        recordType: sourceIdentity.recordType,
+        route: { id: sourceRouteId, revision: internalCustomerSource.routeRevision },
+      },
+      legalEntityId,
+      operatorPrincipalId: integration.issuerPrincipalId,
+      operatorProviderUserId: shell.providerUserId,
+      ownedDatabase: isolated,
+      readerPrincipalId: integration.principalId,
+      tenantId,
+    });
+    // One source entity kind only, as the enrollment of a customers route requires: the Price Group is produced under
+    // the carrier route of the assignment suite.
+    const encodedPlan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(
+      yield* Schema.decodeUnknownEffect(SymmyInternalExecutionPlanSchema)(customerPlan),
+    );
     const configuredPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
       ...encodedPlan,
       items: encodedPlan.items.map((item) => ({

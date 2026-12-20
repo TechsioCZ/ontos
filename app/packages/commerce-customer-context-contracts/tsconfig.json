@@ -23,6 +23,9 @@
       "path": "../core-runtime"
     },
     {
+      "path": "../party-registry-contracts"
+    },
+    {
       "path": "../shared-contracts"
     }
   ]

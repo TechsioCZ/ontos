@@ -141,3 +141,9 @@ export {
   executePriceGroupSourcePricesWithAuthorization,
 } from './price-group-source-prices-client.ts';
 export type { PriceGroupSourcePricesClientOptions } from './price-group-source-prices-client.ts';
+
+export {
+  executeCurrentPricesByIdentity,
+  executeCurrentPricesByIdentityWithAuthorization,
+} from './current-prices-by-identity-client.ts';
+export type { CurrentPricesByIdentityClientOptions } from './current-prices-by-identity-client.ts';

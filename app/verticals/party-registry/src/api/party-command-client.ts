@@ -31,6 +31,7 @@ import type {
   EndPartyRelationshipPayload,
   MarkDuplicateCandidateNeedsEvidencePayload,
   MatchPartyPayload,
+  ReplacePartyOfficialIdentifierPayload,
   RequestSearchRebuildPayload,
   ResolveDuplicateCandidateCreatePayload,
   ResolveDuplicateCandidateMatchPayload,
@@ -286,6 +287,11 @@ export const {
 export const { authorized: matchPartyWithAuthorization, execute: matchParty } = defineCommand(
   (client, payload: MatchPartyPayload) => client.partyCommands.matchParty({ payload }),
 );
+
+export const { authorized: replacePartyOfficialIdentifierWithAuthorization, execute: replacePartyOfficialIdentifier } =
+  defineCommand((client, payload: ReplacePartyOfficialIdentifierPayload) =>
+    client.partyCommands.replacePartyOfficialIdentifier({ payload }),
+  );
 
 export const { authorized: requestSearchRebuildWithAuthorization, execute: requestSearchRebuild } = defineCommand(
   (client, payload: RequestSearchRebuildPayload) => client.partyCommands.requestSearchRebuild({ payload }),

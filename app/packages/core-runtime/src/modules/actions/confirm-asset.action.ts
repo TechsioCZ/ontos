@@ -220,7 +220,7 @@ export const confirmAssetAction = defineAction(
     accessWorkload: {
       reason:
         'System, integration and import callers confirm the files they upload as bound machine workloads; the origin they state is provenance and grants nothing.',
-      workloads: ['core.media.ingest'],
+      workloads: ['core.media.ingest', 'core.media.module-ingest'],
     },
     actionKey: 'core.media.confirm-asset',
     auditEvidenceSchema: ConfirmAssetAuditEvidenceSchema,

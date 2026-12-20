@@ -560,7 +560,7 @@ describe('Symmy route bindings', () => {
   });
 
   it('asks the integration principal for the price reads the Shell makes for a REVISE, and only for one', () => {
-    const reads = ['commerce.pricing.api.price-schedule', 'commerce.pricing.api.price-group-source-prices'];
+    const reads = ['commerce.pricing.api.current-prices-by-identity'];
     const unpublished = (entrypointKeys: readonly string[], published: readonly string[]) =>
       deriveSymmyRouteBindings({
         companyScoped: true,
@@ -569,8 +569,7 @@ describe('Symmy route bindings', () => {
         inventory: inventoryOf('priceListPricesBatch'),
       }).refusals.flatMap(({ detail }) => (reads.some((read) => detail.startsWith(read)) ? [detail] : []));
     expect(unpublished(['commerce.pricing.revise-price'], [])).toEqual([
-      'commerce.pricing.api.price-schedule@1 is not published by commerce.pricing',
-      'commerce.pricing.api.price-group-source-prices@1 is not published by commerce.pricing',
+      'commerce.pricing.api.current-prices-by-identity@1 is not published by commerce.pricing',
     ]);
     expect(unpublished(['commerce.pricing.revise-price'], reads)).toEqual([]);
     expect(unpublished(['commerce.pricing.define-price'], [])).toEqual([]);

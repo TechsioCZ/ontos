@@ -20,7 +20,7 @@ import type { ProductRef } from '@app/catalog-selection-contracts/resources/prod
 import type { VariantRef } from '@app/catalog-selection-contracts/resources/variant';
 import { packageDefinitions, packageOptionRoleRevisions, products } from '../database/schema.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
-import { axisFreeCombinationKey } from './variant-current-basis.ts';
+import { axisFreeCombinationKey, variantAxisFreeCombinationKey } from './variant-current-basis.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import type {
   CurrentAxisAllowedValues,
@@ -279,6 +279,8 @@ export const variantUseChangePersistenceForAxes = (
   reactivationBasis: VariantReactivationBasisPersistence,
   tenantId: string,
   selectionAuthority?: VariantReactivationSelectionAuthority,
+  axisFreeKeyOf: (variantId: string) => Effect.Effect<string, CatalogPersistenceUnavailable> = () =>
+    Effect.succeed(axisFreeCombinationKey()),
 ): VariantUseChangePersistence => ({
   assessReactivation: Effect.fn('VariantUseChangePersistence.assessReactivation')(function* assessReactivation(input) {
     if (
@@ -342,7 +344,9 @@ export const variantUseChangePersistenceForAxes = (
       }
     }
     const combinationKey =
-      current.axes.length === 0 ? axisFreeCombinationKey() : recordedVariantCombinationKey(values, tenantId);
+      current.axes.length === 0
+        ? yield* axisFreeKeyOf(input.variantRef.resourceId)
+        : recordedVariantCombinationKey(values, tenantId);
     const decision = yield* revalidateVariantReactivation({
       activeCombinationKeys: active.map((combination) => combination.combinationKey),
       parentProductLifecycle: basis.parentProductLifecycle,
@@ -378,4 +382,5 @@ export const variantUseChangePersistenceForScope = (
           evidence: catalogSelectionEvidenceForScope(transaction, scope),
           openSelections,
         },
+    (variantId) => variantAxisFreeCombinationKey(transaction, scope.tenantId, variantId),
   );

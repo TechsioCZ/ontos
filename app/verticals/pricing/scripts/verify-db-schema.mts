@@ -175,7 +175,7 @@ const infrastructureMatchesExpectedContract = (row: InfrastructureRow | undefine
     row.quantity_tier_table_count === 9,
     row.standing_policy_access_valid,
     row.standing_policy_insert_guard_count === 2,
-    row.routine_count === 138,
+    row.routine_count === 140,
     row.runtime_compatibility_membership_count === 0,
     row.runtime_support_helper_count === 2,
     row.routine_public_execute_count === 0,

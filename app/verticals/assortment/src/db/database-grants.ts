@@ -9,7 +9,6 @@ import type { DatabaseRoleGrants } from '@app/core-runtime';
 const decisionReadTables = [
   'assortment_admission_set_entries',
   'assortment_admission_sets',
-  'assortment_applicability_binding_end_facts',
   'assortment_closed_boundaries',
   'assortment_closed_boundary_end_facts',
   'assortment_collection_revisions',
@@ -18,6 +17,8 @@ const decisionReadTables = [
 ] as const;
 
 const ordinaryWriteTables = [
+  // Ending and replacing a Binding append its End fact.
+  'assortment_applicability_binding_end_facts',
   'assortment_applicability_bindings',
   'assortment_decision_evidence',
   'assortment_rule_revisions',

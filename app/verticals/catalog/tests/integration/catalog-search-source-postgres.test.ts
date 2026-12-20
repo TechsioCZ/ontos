@@ -671,6 +671,13 @@ it.live(
         ['Stoly', 'APPROVED'],
       ]);
       yield* seed('Židle', 'none', [['Židle', 'RETIRED']]);
+      // Hidden from customers, itself and through its parent, although each would rank first.
+      const hiddenParent = yield* seed('Židle', 'none');
+      yield* admin.unsafe(`update catalog.product_categories set hidden = true where category_id = $1`, [hiddenParent]);
+      yield* admin.unsafe(`update catalog.product_categories set parent_category_id = $1 where category_id = $2`, [
+        hiddenParent,
+        yield* seed('Židle', 'none'),
+      ]);
       const shown = yield* seed('Židle dřevěné', 'none');
       yield* seed('Dřevěné židle', 'none');
       const { statements, value } = yield* inTenant(runtime, scopeFor(tenant, principalId), (transaction) =>

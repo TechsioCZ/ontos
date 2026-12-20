@@ -131,7 +131,7 @@ const servicesFor = (changed: boolean, denied = false) => {
           assignment: {
             assignmentRef,
             compatibility,
-            effectiveFrom: payload.effectiveFrom,
+            effectiveFrom: payload.effectiveFrom ?? recordedAt,
             effectiveTo: null,
             priceGroupRef,
             profile,

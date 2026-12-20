@@ -17,6 +17,15 @@ const FactsSchema = Schema.Struct({
     name === undefined && description === undefined ? 'At least one factual text value is required' : undefined,
   ),
 );
+const FactualShortDescriptionSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
+const ProductFactsSchema = Schema.Struct({
+  ...FactsSchema.fields,
+  shortDescription: Schema.optionalKey(FactualShortDescriptionSchema),
+}).check(
+  Schema.makeFilter(({ description, name }) =>
+    name === undefined && description === undefined ? 'At least one factual text value is required' : undefined,
+  ),
+);
 const ChangeFields = {
   evidenceRefs: Schema.Array(ProductEvidenceReferenceSchema),
   expectedRevision: RevisionSchema,
@@ -26,7 +35,7 @@ const ChangeFields = {
 
 export const SetProductLocalizedFactsPayloadSchema = Schema.Struct({
   ...ChangeFields,
-  facts: FactsSchema,
+  facts: ProductFactsSchema,
   productRef: ProductRefSchema,
   sourceProduct: Schema.optionalKey(CreateProductPayloadSchema),
 });

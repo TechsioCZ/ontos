@@ -9,10 +9,12 @@ import {
   EmailContactPointInputSchema,
   PhoneContactPointInputSchema,
   normalizeAddress,
+  normalizeContactPointInput,
   normalizeEmail,
   normalizePhone,
   assertAddressPurposeRules,
 } from '../../shared/domain/contact-point.ts';
+import { SourceContactPointSchema } from '../../shared/apis/source-contact-points.ts';
 import { OutboxPayloadSchema as ContactPointAddedOutboxPayloadSchema } from '../../shared/outbox/party-registry-contact-point-added-v1.ts';
 import { AddContactPointPayloadSchema, addContactPointAction } from '../../src/actions/add-contact-point.action.ts';
 import { EndContactPointPayloadSchema, endContactPointAction } from '../../src/actions/end-contact-point.action.ts';
@@ -433,4 +435,35 @@ it('rejects synthetic registry context and keeps it exclusive to REGISTERED', ()
       authoritative,
     ),
   ).toThrow();
+});
+
+it('carries the optional phone usage without changing which number it is', () => {
+  const input = { countryCode: 'CZ', preferred: false, type: 'PHONE', value: '777123456' } as const;
+  const fax = Schema.decodeUnknownSync(ContactPointInputSchema)({ ...input, usage: 'FAX' });
+  expect(normalizeContactPointInput(fax)).toMatchObject({ lookupValue: '+420777123456', usage: 'FAX' });
+  expect(normalizeContactPointInput(Schema.decodeUnknownSync(ContactPointInputSchema)(input))).not.toHaveProperty(
+    'usage',
+  );
+  expect(() => Schema.decodeUnknownSync(ContactPointInputSchema)({ ...input, usage: 'PAGER' })).toThrow();
+});
+
+it('states for every listed source contact whether somebody outside the source corrected it', () => {
+  const item = {
+    contactPointRef: {
+      moduleId: 'party.registry',
+      resourceId: '10000000-0000-4000-8000-000000000002',
+      resourceType: 'party.registry.party-contact-point',
+      tenantId: partyRef.tenantId,
+    },
+    kind: 'EMAIL',
+    privacyClassification: 'PERSONAL',
+    recordId: 'mail-1',
+    revision: 1,
+    validFrom: '2020-01-01T00:00:00.000Z',
+    value: { displayValue: 'a@example.invalid', lookupValue: 'a@example.invalid', preferred: false, type: 'EMAIL' },
+  };
+  expect(Schema.decodeUnknownSync(SourceContactPointSchema)({ ...item, correctedOutsideSource: true })).toMatchObject({
+    correctedOutsideSource: true,
+  });
+  expect(() => Schema.decodeUnknownSync(SourceContactPointSchema)(item)).toThrow();
 });

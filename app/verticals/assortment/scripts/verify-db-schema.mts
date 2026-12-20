@@ -57,10 +57,12 @@ const runtimeRoutines = [
 /**
  * Every policy table has four shared-runtime policies; the fence routine and the three fixture writers add one each.
  * Every table also has a select and an insert policy for the Assortment request identity, except the fence and the
- * Guest browse contexts, which are reached only through owner routines; the stable Rules add one lock policy.
+ * Guest browse contexts, which are reached only through owner routines; the stable Rules add one lock policy and the
+ * source visibility statements one insert policy each on the stable Rules and their revisions.
  */
 const routineOnlyTables = 2;
-const expectedPolicyCount = ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - routineOnlyTables) * 2 + 1;
+const expectedPolicyCount =
+  ASSORTMENT_TABLES.length * 4 + 4 + (ASSORTMENT_TABLES.length - routineOnlyTables) * 2 + 1 + 2;
 
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;

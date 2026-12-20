@@ -79,6 +79,10 @@ export const reactivateProductRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of reactivate product',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: reactivateProductRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

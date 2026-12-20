@@ -1,6 +1,9 @@
 import { AssignCounterpartyPriceGroupResultSchema } from '@app/commerce-customer-context/actions/assign-counterparty-price-group';
 import { UpdateCustomerGroupResultSchema } from '@app/commerce-customer-context/actions/update-customer-group';
-import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
+import {
+  AddSavedAddressActionConflictProblemSchema,
+  AddSavedAddressPayloadSchema,
+} from '@app/commerce-customer-context/api/add-saved-address-action';
 import {
   ApplyCustomerGroupMembershipSourceActionConflictProblemSchema,
   ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema,
@@ -53,6 +56,14 @@ import {
   SavedAddressSourceReceiptResponseSchema,
 } from '@app/commerce-customer-context/api/saved-address-source-receipt';
 import { AddSavedAddressResultSchema } from '@app/commerce-customer-context/actions/add-saved-address';
+import {
+  SetCustomerProfileNotePayloadSchema,
+  SetCustomerProfileNoteResultSchema,
+} from '@app/commerce-customer-context/actions/set-customer-profile-note';
+import {
+  ReplacePartyOfficialIdentifierPayloadSchema,
+  ReplacePartyOfficialIdentifierResultSchema,
+} from '@app/party-registry/actions/replace-party-official-identifier';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { EnsureRetailCustomerProfileResultSchema } from '@app/commerce-customer-context/actions/ensure-retail-customer-profile';
 import { EnsureRetailCustomerProfilePayloadSchema } from '@app/commerce-customer-context/api/ensure-retail-customer-profile-action';
@@ -79,7 +90,17 @@ import {
   PartyCommandCommitIndeterminateProblemSchema,
   PartyCommandForbiddenProblemSchema,
   PartyCommandUnprocessableProblemSchema,
+  UpdatePartyPayloadSchema,
+  UpdatePartyResultSchema,
 } from '@app/party-registry/api';
+import {
+  SourceProfileExportRequestSchema,
+  SourceProfileExportResponseSchema,
+} from '@app/party-registry/apis/source-profile-export';
+import {
+  CustomerProfileSourceFactsRequestSchema,
+  CustomerProfileSourceFactsResponseSchema,
+} from '@app/commerce-customer-context-contracts/customer-profile-source-facts';
 import {
   PartySourceEffectReceiptRequestSchema,
   PartySourceEffectReceiptResponseSchema,
@@ -112,6 +133,7 @@ import {
 import {
   makeSymmyPartyCommerceAdapters,
   prepareSymmyPartyCommerceRequestHash,
+  symmyPartyCommerceIntentMatchesEffect,
 } from '../../src/services/symmy-party-commerce-adapters.ts';
 import { symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
 import { symmyWorkerCompositionRevision, withSymmyWorkerClaim } from '../support/symmy-worker-claim.fixture.ts';
@@ -291,6 +313,21 @@ const owners = {
     success: SourceProcessingEligibilityResponseSchema,
     write: false,
   }),
+  profileExport: ownerEndpoint('/reads/source-profile-export', {
+    body: SourceProfileExportRequestSchema,
+    success: SourceProfileExportResponseSchema,
+    write: false,
+  }),
+  profileFacts: ownerEndpoint('/reads/customer-profile-source-facts', {
+    body: CustomerProfileSourceFactsRequestSchema,
+    success: CustomerProfileSourceFactsResponseSchema,
+    write: false,
+  }),
+  profileNote: ownerEndpoint('/commerce-customer-context/actions/set-customer-profile-note', {
+    body: SetCustomerProfileNotePayloadSchema,
+    success: SetCustomerProfileNoteResultSchema,
+    write: true,
+  }),
   profileReceipt: ownerEndpoint('/reads/customer-profile-source', {
     body: CustomerProfileSourceRequestSchema,
     success: CustomerProfileSourceResponseSchema,
@@ -301,6 +338,11 @@ const owners = {
     success: PartySourceEffectReceiptResponseSchema,
     write: false,
   }),
+  replaceIdentifier: ownerEndpoint('/party-registry/actions/replace-party-official-identifier', {
+    body: ReplacePartyOfficialIdentifierPayloadSchema,
+    success: ReplacePartyOfficialIdentifierResultSchema,
+    write: true,
+  }),
   retail: ownerEndpoint('/commerce-customer-context/actions/ensure-retail-customer-profile', {
     body: EnsureRetailCustomerProfilePayloadSchema,
     success: EnsureRetailCustomerProfileResultSchema,
@@ -309,6 +351,11 @@ const owners = {
   updateGroup: ownerEndpoint('/commerce-customer-context/actions/update-customer-group', {
     body: UpdateCustomerGroupPayloadSchema,
     success: UpdateCustomerGroupResultSchema,
+    write: true,
+  }),
+  updateParty: ownerEndpoint('/party-registry/actions/update-party', {
+    body: UpdatePartyPayloadSchema,
+    success: UpdatePartyResultSchema,
     write: true,
   }),
 };
@@ -663,6 +710,77 @@ const assignmentAdapter = Effect.gen(function* assignmentAdapter() {
     return yield* symmyJobWorkerUnavailable();
   }
   return adapter;
+});
+
+const keptEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  intent: {
+    _tag: 'NoOwnerWrite',
+    keptAssignment: {
+      priceGroupRef,
+      request: {
+        issuer: 'internal-symmy',
+        mappingRevision: 'mapping-1',
+        namespace: 'customers',
+        profileRefs: [profile],
+        recordType: 'CUSTOMER',
+        route: { id: routeId, revision: 'route-1' },
+      },
+    },
+    status: 'accepted_no_change',
+  },
+  ref: { ...effect.ref, operation: assignmentEffect.ref.operation },
+});
+const heldFacts = (resourceId: string) =>
+  Schema.decodeUnknownSync(CustomerProfileSourceFactsResponseSchema)({
+    items: [
+      {
+        partyRef: canonicalPartyRef,
+        priceGroupAssignment: {
+          assignmentRef: {
+            moduleId: 'commerce.customer-context',
+            resourceId: '10000000-0000-4000-8000-000000000023',
+            resourceType: 'commerce.customer-context.customer-price-group-assignment',
+            tenantId,
+          },
+          effectiveFrom: '2026-11-07T00:00:00.000Z',
+          priceGroupRef: { ...priceGroupRef, resourceId },
+          revision: 1,
+        },
+        profileRef: profile,
+        recordId: 'customer-1',
+      },
+    ],
+  });
+
+describe('a price list assignment the customer already held at admission', () => {
+  it.effect('is read again and reported unchanged only while the customer still holds it', () =>
+    Effect.gen(function* keptAssignment() {
+      reset();
+      const adapter = yield* assignmentAdapter;
+      const { context: _worker, ...initial } = input();
+      // The synchronous admission answers it: there is no job delivery.
+      const kept = {
+        ...initial,
+        admission: {
+          actionInvocationId: invocationId,
+          compositionRevision: 'c'.repeat(64),
+          legalEntityId: '10000000-0000-4000-8000-000000000020',
+          sourceActionKey: 'integration.symmy.admit-symmy-sync' as const,
+          tenantId,
+        },
+        effect: keptEffect,
+        legalEntityId: '10000000-0000-4000-8000-000000000020',
+      };
+      peer.profileFacts.succeed(heldFacts(priceGroupRef.resourceId));
+      expect((yield* adapter.execute(kept)).status).toBe('accepted_no_change');
+      // Somebody moved the customer to another list since the facts were read.
+      peer.profileFacts.succeed(heldFacts('10000000-0000-4000-8000-000000000099'));
+      expect((yield* adapter.execute(kept)).status).toBe('conflict');
+      expect(peer.assignment.sent).toHaveLength(0);
+      expect(peer.hashes).toHaveLength(0);
+    }).pipe(overSymmyPeers),
+  );
 });
 
 describe('explicit Commerce assignment owner authority', () => {
@@ -1092,7 +1210,7 @@ describe('governed internal Party adapter', () => {
       expect(peer.create.sent[0]?.headers.get('idempotency-key')).toBe(effectId);
       expect(peer.create.bodies).toEqual([
         Schema.decodeUnknownSync(CreatePartyPayloadSchema)(
-          Schema.decodeUnknownSync(SymmyPartyCommerceIntentSchema)(effect.intent).payload,
+          Schema.decodeUnknownSync(Schema.Struct({ payload: Schema.Unknown }))(effect.intent).payload,
         ),
       ]);
       expect(peer.hashes).toEqual([{ authContextRef: fixtureAuthContextRef, hash: original.originalRequestHash }]);
@@ -1710,6 +1828,62 @@ const profileParent = (
   state: 'settled',
   version: 1,
 });
+const profileNoteEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  dependsOn: [{ effectKey: 'ensure-profile', itemKey: 'customer-1' }],
+  effectKey: 'profile-note',
+  intent: {
+    _tag: 'SetCustomerProfileNoteFromProfileEffect',
+    fromProfileEffect: { effectKey: 'ensure-profile', itemKey: 'customer-1' },
+    payload: {
+      note: 'Prefers invoices',
+      source: {
+        effectId,
+        issuer: 'internal-symmy',
+        mappingRevision: 'mapping-1',
+        namespace: 'customers',
+        occurrenceId: 'occurrence-1',
+        order: 1,
+        recordId: 'customer-1',
+        recordType: 'CUSTOMER',
+        revision: 'revision-1',
+        route: { id: routeId, revision: 'route-1' },
+      },
+    },
+  },
+  ref: {
+    ...effect.ref,
+    operation: {
+      entrypointKey: 'commerce.customer-context.set-customer-profile-note',
+      moduleId: 'commerce.customer-context',
+      schemaVersion: '1',
+    },
+  },
+});
+describe('customer profile note resolved from its profile effect', () => {
+  it.effect('states the note on the profile the parent effect returned', () =>
+    Effect.gen(function* writesNote() {
+      reset();
+      peer.profileNote.succeed(
+        Schema.decodeUnknownSync(SetCustomerProfileNoteResultSchema)({ changed: true, profileRef: profile }),
+      );
+      const adapters = yield* makeSymmyPartyCommerceAdapters;
+      const adapter = adapters.find(
+        (candidate) => candidate.operation.entrypointKey === profileNoteEffect.ref.operation.entrypointKey,
+      );
+      assert.isOk(adapter !== undefined);
+      const result = yield* adapter.execute({
+        ...input(),
+        dependencies: [profileParent('accepted_no_change')],
+        effect: profileNoteEffect,
+        legalEntityId: sellingLegalEntityId,
+      });
+      expect(result.status).toBe('accepted_change');
+      expect(peer.profileNote.bodies).toMatchObject([{ note: 'Prefers invoices', profileRef: profile }]);
+    }).pipe(asSymmyWorker),
+  );
+});
+
 describe('Commerce-only Saved Address resolved from its profile effect', () => {
   it.effect('persists the AddSavedAddress it resolved from the profile receipt before the native write', () =>
     Effect.gen(function* resolvedAddress() {
@@ -2146,7 +2320,7 @@ const groupReplayCurrent = Schema.decodeUnknownSync(CustomerGroupDefinitionSourc
 });
 const replayGroupAdmission = Effect.gen(function* replayGroupAdmission() {
   const adapters = yield* makeSymmyPartyCommerceAdapters;
-  return yield* executeSymmySyncAdmission(replayedGroupAdmission, symmyWorkerCompositionRevision).pipe(
+  return yield* executeSymmySyncAdmission(replayedGroupAdmission, symmyWorkerCompositionRevision, 1).pipe(
     Effect.provideService(SymmyEffectAdapters, { adapters }),
     Effect.provideService(SymmySyncOriginalInvocationFacts, {
       read: () => Effect.succeed(Option.some({ actionInvocationId: invocationId, status: 'succeeded' })),
@@ -3268,12 +3442,19 @@ const counterpartyProfileParent = (
   state: 'settled',
   version: 1,
 });
+const absentOrganizationIco = Schema.decodeUnknownSync(OrganizationCustomerProfileIcoResponseSchema)({
+  _tag: 'ABSENT',
+  history: [],
+  revision: 0,
+});
+
 describe('company ICO resolved from the profile effect of the same job', () => {
   it.effect('records the explicit ICO change on the profile the parent returned, then writes it', () =>
     Effect.gen(function* resolvedProfileIco() {
       reset();
       peer.profileReceipt.succeed(organizationIcoCurrentProfile);
       peer.organizationIco.succeed(organizationIcoNative);
+      peer.organizationIcoRead.succeed(absentOrganizationIco);
       const adapter = yield* organizationIcoAdapter;
       const recorded: unknown[] = [];
       // An existing profile ends accepted without change: the ICO still goes to it, never to a second profile.
@@ -3653,4 +3834,508 @@ describe('explicit company price assignment processing branch', () => {
       expect(peer.factReads).toBe(0);
     }).pipe(asSymmyWorker),
   );
+});
+
+const customerCitation = {
+  occurrenceId: 'occurrence-1',
+  recordId: 'customer-1',
+  source: { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId },
+};
+const customerPartyEvidence = (occurrenceId: string) => ({
+  kind: 'CLIENT_SOURCE_ASSERTION',
+  observedSubject: 'PERSON',
+  occurrenceId,
+  recordId: 'customer-1',
+  source: customerCitation.source,
+  sourceObservedAt: '2026-11-07T00:00:00.000Z',
+  statement: 'The Symmy customer record explicitly asserts this named concrete person',
+  subjectKey: 'customer-1',
+});
+const customerCreateEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  effectKey: 'party-create',
+  intent: {
+    _tag: 'PartyCreate',
+    payload: {
+      candidate: {
+        evidenceRefs: ['SYMMY_EXPLICIT_CLIENT_RECORD'],
+        firstName: 'Ada',
+        lastName: 'King',
+        officialIdentifiers: [],
+        partyType: 'PERSON',
+        provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeId },
+        subjectEvidence: [customerPartyEvidence('occurrence-1')],
+        validFrom: '2026-11-07T00:00:00.000Z',
+      },
+    },
+  },
+});
+const matchedParent = (suppliedFactsDiffer: boolean): SymmyEffectAdapterInput['dependencies'][number] => ({
+  effect: customerCreateEffect,
+  itemKey: 'customer-1',
+  outcome: Option.some({
+    effectId: customerCreateEffect.ref.effectId,
+    owner: 'party.registry',
+    status: 'accepted_no_change',
+  }),
+  ownerReceipt: Option.some(
+    Schema.decodeUnknownSync(SymmyPartyCommerceOwnerReceiptSchema)(
+      suppliedFactsDiffer
+        ? { _tag: 'PartyMatched', partyRef: canonicalPartyRef, suppliedFactsDiffer: true }
+        : { _tag: 'PartyMatched', partyRef: canonicalPartyRef },
+    ),
+  ),
+  state: 'settled',
+  version: 1,
+});
+const dependentEffect = <Intent>(effectKey: string, entrypointKey: string, intent: Intent) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...effect,
+    dependsOn: [{ effectKey: 'party-create', itemKey: 'customer-1' }],
+    effectKey,
+    intent,
+    ref: { ...effect.ref, operation: { entrypointKey, moduleId: 'party.registry', schemaVersion: '1' } },
+  });
+const alignEffect = dependentEffect('party-names', 'party.registry.update-party', {
+  _tag: 'AlignPartyNamesFromParty',
+  fromPartyEffect: { effectKey: 'party-create', itemKey: 'customer-1' },
+  payload: {
+    firstName: 'Ada',
+    lastName: 'King',
+    provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+    provenanceSource: routeId,
+    subjectEvidence: [customerPartyEvidence('occurrence-1:names')],
+    validFrom: '2026-11-07T00:00:00.000Z',
+  },
+  sourceReference: customerCitation,
+});
+const contactFromPartyEffect = dependentEffect('contact-add', 'party.registry.add-contact-point', {
+  _tag: 'AddPartyContactPointFromParty',
+  fromPartyEffect: { effectKey: 'party-create', itemKey: 'customer-1' },
+  payload: {
+    contactPoint: { preferred: true, type: 'EMAIL', value: 'ada@example.test' },
+    privacyClassification: 'PERSONAL',
+    provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
+    sourceReference: customerCitation,
+    validFrom: '2026-11-07T00:00:00.000Z',
+  },
+});
+const exportedParty = (lastName: string) =>
+  Schema.decodeUnknownSync(SourceProfileExportResponseSchema)({
+    businessName: null,
+    contactPoints: [
+      {
+        contactPointRef,
+        displayValue: 'ada@example.test',
+        normalizedValue: 'ada@example.test',
+        purposes: [],
+        type: 'EMAIL',
+      },
+    ],
+    firstName: 'Ada',
+    lastName,
+    outcome: 'AVAILABLE',
+    partyRef: canonicalPartyRef,
+    partyType: 'PERSON',
+    revision: 3,
+    unsupported: ['ADDRESSES'],
+  });
+const runDependent = Effect.fn('PartyCommerceAdapterFixture.runDependent')(function* runDependent(
+  dependent: typeof alignEffect,
+  parent: SymmyEffectAdapterInput['dependencies'][number],
+) {
+  const adapters = yield* makeSymmyPartyCommerceAdapters;
+  const adapter = adapters.find(
+    (candidate) => candidate.operation.entrypointKey === dependent.ref.operation.entrypointKey,
+  );
+  if (adapter === undefined) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  return yield* adapter.execute({
+    ...input(),
+    dependencies: [parent],
+    effect: dependent,
+    legalEntityId: sellingLegalEntityId,
+  });
+});
+
+const dicEffect = dependentEffect('party-dic', 'party.registry.replace-party-official-identifier', {
+  _tag: 'ReplaceOfficialIdentifierFromParty',
+  fromPartyEffect: { effectKey: 'party-create', itemKey: 'customer-1' },
+  payload: {
+    effectiveAt: '2026-11-07T00:00:00.000Z',
+    identifierType: 'CZ_DIC',
+    provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+    provenanceSource: routeId,
+    sourceReference: { ...customerCitation, occurrenceId: 'occurrence-1:dic' },
+    value: 'CZ12345678',
+  },
+  sourceReference: customerCitation,
+});
+const createdParent = (): SymmyEffectAdapterInput['dependencies'][number] => ({
+  ...matchedParent(false),
+  ownerReceipt: Option.some(
+    Schema.decodeUnknownSync(SymmyPartyCommerceOwnerReceiptSchema)({
+      _tag: 'PartyCreated',
+      partyRef: canonicalPartyRef,
+    }),
+  ),
+});
+const settledEffect = (status: 'accepted_no_change' | 'duplicate') =>
+  dependentEffect('contact-add', 'party.registry.add-contact-point', { _tag: 'NoOwnerWrite', status });
+
+describe('a re-imported customer matched to an existing Party', () => {
+  it.effect('replaces the DIC of a Party that already existed, at that Party', () =>
+    Effect.gen(function* replacesDic() {
+      reset();
+      peer.replaceIdentifier.succeed(
+        Schema.decodeUnknownSync(ReplacePartyOfficialIdentifierResultSchema)({
+          changed: true,
+          endedOfficialIdentifierRefs: [],
+          identifierType: 'CZ_DIC',
+          officialIdentifierRef: null,
+          outcome: 'REPLACED',
+          partyRef: canonicalPartyRef,
+        }),
+      );
+      peer.receipt.succeed(
+        Schema.decodeUnknownSync(PartySourceEffectReceiptResponseSchema)({ outcome: 'INDETERMINATE' }),
+      );
+      const result = yield* runDependent(dicEffect, matchedParent(false));
+      expect(result.status).toBe('accepted_change');
+      expect(peer.replaceIdentifier.bodies).toMatchObject([
+        { partyRef: canonicalPartyRef, sourceReference: { occurrenceId: 'occurrence-1:dic' }, value: 'CZ12345678' },
+      ]);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('writes no DIC for a Party this job created with it, and no owner call for a settled effect', () =>
+    Effect.gen(function* settlesWithoutOwner() {
+      reset();
+      expect((yield* runDependent(dicEffect, createdParent())).status).toBe('accepted_no_change');
+      expect((yield* runDependent(settledEffect('accepted_no_change'), matchedParent(false))).status).toBe(
+        'accepted_no_change',
+      );
+      expect(yield* runDependent(settledEffect('duplicate'), matchedParent(false))).toMatchObject({
+        originalStatus: 'accepted_no_change',
+        status: 'duplicate',
+      });
+      expect(peer.replaceIdentifier.sent).toHaveLength(0);
+      expect(peer.addContact.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('keeps the differing Party for the customer import and leaves the names to the next effect', () =>
+    Effect.gen(function* keepsDifferingParty() {
+      reset();
+      peer.create.succeed(matchedExisting(true));
+      const receipts: unknown[] = [];
+      const adapter = yield* createAdapter;
+      const result = yield* adapter.execute({
+        ...input(),
+        effect: customerCreateEffect,
+        recordOwnerReceipt: (receipt) =>
+          Effect.sync(() => {
+            receipts.push(receipt);
+          }),
+        routeKey: 'customersBatch',
+      });
+      expect(result.status).toBe('accepted_no_change');
+      expect(receipts).toMatchObject([{ _tag: 'PartyMatched', suppliedFactsDiffer: true }]);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('writes the ERP names at the current Party revision', () =>
+    Effect.gen(function* alignsNames() {
+      reset();
+      peer.profileExport.succeed(exportedParty('Lovelace'));
+      peer.updateParty.answer(() =>
+        Schema.decodeUnknownSync(UpdatePartyResultSchema)({
+          _tag: 'OrganizationBusinessPartyUpdated',
+          partyRef: canonicalPartyRef,
+          revision: 4,
+        }),
+      );
+      const result = yield* runDependent(alignEffect, matchedParent(true));
+      expect(result.status).toBe('accepted_change');
+      expect(peer.updateParty.bodies[0]).toMatchObject({
+        expectedRevision: 3,
+        firstName: 'Ada',
+        lastName: 'King',
+        partyRef: canonicalPartyRef,
+      });
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('writes no names when they already agree: the DIC has an effect of its own', () =>
+    Effect.gen(function* identifierDiffers() {
+      reset();
+      peer.profileExport.succeed(exportedParty('King'));
+      const result = yield* runDependent(alignEffect, matchedParent(true));
+      expect(result.status).toBe('accepted_no_change');
+      expect(peer.updateParty.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('writes no organization name the Party already carries: only the DIC differs', () =>
+    Effect.gen(function* organizationIdentifierDiffers() {
+      reset();
+      peer.profileExport.succeed(
+        Schema.decodeUnknownSync(SourceProfileExportResponseSchema)({
+          businessName: 'Acme',
+          contactPoints: [],
+          firstName: null,
+          lastName: null,
+          outcome: 'AVAILABLE',
+          partyRef: canonicalPartyRef,
+          partyType: 'ORGANIZATION',
+          revision: 3,
+          unsupported: ['ADDRESSES'],
+        }),
+      );
+      const result = yield* runDependent(
+        dependentEffect('party-names', 'party.registry.update-party', {
+          _tag: 'AlignPartyNamesFromParty',
+          fromPartyEffect: { effectKey: 'party-create', itemKey: 'customer-1' },
+          payload: {
+            businessName: 'Acme',
+            provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+            provenanceSource: routeId,
+            subjectEvidence: [customerPartyEvidence('occurrence-1:names')],
+            validFrom: '2026-11-07T00:00:00.000Z',
+          },
+          sourceReference: customerCitation,
+        }),
+        matchedParent(true),
+      );
+      expect(result.status).toBe('accepted_no_change');
+      expect(peer.updateParty.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('reads and writes nothing when Party states that the facts agree', () =>
+    Effect.gen(function* unchanged() {
+      reset();
+      const result = yield* runDependent(alignEffect, matchedParent(false));
+      expect(result.status).toBe('accepted_no_change');
+      expect(peer.profileExport.sent).toHaveLength(0);
+      expect(peer.updateParty.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('does not add a contact point the Party already holds', () =>
+    Effect.gen(function* heldContact() {
+      reset();
+      peer.profileExport.succeed(exportedParty('King'));
+      const result = yield* runDependent(contactFromPartyEffect, matchedParent(false));
+      expect(result.status).toBe('accepted_no_change');
+      expect(peer.addContact.sent).toHaveLength(0);
+      expect(peer.profileExport.bodies[0]).toMatchObject({ sourceReference: customerCitation });
+    }).pipe(asSymmyWorker),
+  );
+});
+
+const currentIco = (digits: string) =>
+  Schema.decodeUnknownSync(OrganizationCustomerProfileIcoResponseSchema)({
+    _tag: 'PRESENT',
+    current: {
+      ...Schema.encodeSync(ChangeOrganizationCustomerProfileIcoResultSchema)(organizationIcoNative).assertion,
+      normalizedValue: digits,
+      originalInput: { digits, kind: 'KNOWN' },
+    },
+    history: [],
+    revision: 1,
+  });
+describe('a re-imported company ICO and saved address', () => {
+  const runIco = Effect.fn('PartyCommerceAdapterFixture.runIco')(function* runIco() {
+    const adapter = yield* organizationIcoAdapter;
+    return yield* adapter.execute({
+      ...input(),
+      dependencies: [counterpartyProfileParent('accepted_no_change')],
+      effect: profileIcoEffect,
+      legalEntityId: sellingLegalEntityId,
+    });
+  });
+
+  it.effect('does not write an unchanged ICO again', () =>
+    Effect.gen(function* unchangedIco() {
+      reset();
+      peer.organizationIcoRead.succeed(currentIco('27074358'));
+      const result = yield* runIco();
+      expect(result.status).toBe('accepted_no_change');
+      expect(peer.organizationIco.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('corrects a changed ICO at the current revision', () =>
+    Effect.gen(function* changedIco() {
+      reset();
+      peer.organizationIcoRead.succeed(currentIco('00000019'));
+      peer.profileReceipt.succeed(organizationIcoCurrentProfile);
+      peer.organizationIco.succeed(organizationIcoNative);
+      const result = yield* runIco();
+      expect(result.status).toBe('accepted_change');
+      expect(peer.organizationIco.bodies[0]).toMatchObject({ expectedRevision: 1, operation: 'CORRECT' });
+    }).pipe(asSymmyWorker),
+  );
+
+  const runIcoEnd = Effect.fn('PartyCommerceAdapterFixture.runIcoEnd')(function* runIcoEnd(plannedRevision: number) {
+    const adapter = yield* organizationIcoAdapter;
+    return yield* adapter.execute({
+      ...input(),
+      dependencies: [counterpartyProfileParent('accepted_no_change')],
+      effect: Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...profileIcoEffect,
+        intent: {
+          _tag: 'OrganizationCustomerProfileIcoFromProfileEffect',
+          fromProfileEffect: { effectKey: 'counterparty-profile', itemKey: 'customer-1' },
+          payload: {
+            countryCode: 'CZ',
+            effectiveAt: '2026-11-07T00:00:00.000Z',
+            expectedRevision: plannedRevision,
+            operation: 'END',
+          },
+          sourceReference: {
+            occurrenceId: 'occurrence-1',
+            recordId: 'customer-1',
+            source: { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId },
+          },
+        },
+      }),
+      legalEntityId: sellingLegalEntityId,
+    });
+  });
+
+  it.effect('ends the ICO revision the plan read and never a later one', () =>
+    Effect.gen(function* endsPlannedIco() {
+      reset();
+      peer.organizationIcoRead.succeed(currentIco('27074358'));
+      // Somebody set another ICO after the plan read revision 2 of the ledger.
+      const later = yield* runIcoEnd(2);
+      expect(later.status).toBe('conflict');
+      expect(peer.organizationIco.sent).toHaveLength(0);
+
+      reset();
+      peer.organizationIcoRead.succeed(currentIco('27074358'));
+      peer.profileReceipt.succeed(organizationIcoCurrentProfile);
+      peer.organizationIco.succeed(organizationIcoNative);
+      yield* runIcoEnd(1);
+      expect(peer.organizationIco.bodies).toMatchObject([{ expectedRevision: 1, operation: 'END' }]);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('reports an address record Commerce already holds as a conflict: the plan compares before it adds', () =>
+    Effect.gen(function* boundAddress() {
+      reset();
+      peer.address.fail(
+        AddSavedAddressActionConflictProblemSchema,
+        AddSavedAddressActionConflictProblemSchema.make({
+          code: 'saved_address_source_target_already_bound',
+          detail: 'The source record is already bound',
+          status: 409,
+          title: 'Conflict',
+          type: 'about:blank',
+        }),
+      );
+      const adapters = yield* makeSymmyPartyCommerceAdapters;
+      const adapter = adapters.find(
+        (candidate) => candidate.operation.entrypointKey === profileAddressEffect.ref.operation.entrypointKey,
+      );
+      assert.isOk(adapter !== undefined);
+      const result = yield* adapter.execute({
+        ...input(),
+        dependencies: [profileParent('accepted_no_change')],
+        effect: profileAddressEffect,
+        legalEntityId: sellingLegalEntityId,
+      });
+      expect(result.status).toBe('conflict');
+    }).pipe(asSymmyWorker),
+  );
+});
+
+describe('derived customer occurrences', () => {
+  const source = { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId };
+  const evidence = (occurrenceId: string) => [
+    {
+      kind: 'CLIENT_SOURCE_ASSERTION',
+      observedSubject: 'PERSON',
+      occurrenceId,
+      recordId: 'customer-1',
+      source,
+      sourceObservedAt: '2026-11-07T00:00:00.000Z',
+      statement: 'The internal fixture asserts this person.',
+      subjectKey: 'customer-1',
+    },
+  ];
+  const createPayload = (occurrenceId: string) => ({
+    _tag: 'PartyCreate',
+    payload: {
+      candidate: {
+        evidenceRefs: ['internal:customer-1'],
+        firstName: 'Internal',
+        lastName: 'Customer',
+        officialIdentifiers: [],
+        partyType: 'PERSON',
+        provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeId },
+        subjectEvidence: evidence(occurrenceId),
+        validFrom: '2026-11-07T00:00:00.000Z',
+      },
+    },
+  });
+  const updatePayload = (occurrenceId: string) => ({
+    _tag: 'PartyUpdate',
+    payload: {
+      expectedRevision: 1,
+      firstName: 'Internal',
+      partyRef: canonicalPartyRef,
+      provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+      provenanceSource: routeId,
+      subjectEvidence: evidence(occurrenceId),
+      validFrom: '2026-11-07T00:00:00.000Z',
+    },
+  });
+  const contactPayload = (occurrenceId: string) => ({
+    _tag: 'AddPartyContactPoint',
+    payload: {
+      contactPoint: { preferred: true, type: 'EMAIL', value: 'grace@example.test' },
+      partyRef: canonicalPartyRef,
+      privacyClassification: 'PERSONAL',
+      provenance: { authoritative: false, method: 'PROVIDER_OBSERVATION', source: 'EXTERNAL_EVIDENCE' },
+      sourceReference: { occurrenceId, recordId: 'customer-1', source },
+      validFrom: '2026-11-07T00:00:00.000Z',
+    },
+  });
+  const matches = (
+    effectKey: string,
+    intent: ReturnType<typeof createPayload> | ReturnType<typeof updatePayload> | ReturnType<typeof contactPayload>,
+    originalTarget?: typeof canonicalPartyRef,
+  ) => {
+    const pinned = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+      ...effect,
+      effectKey,
+      intent,
+      ref: originalTarget === undefined ? effect.ref : { ...effect.ref, originalTarget },
+    });
+    return symmyPartyCommerceIntentMatchesEffect(
+      { effect: pinned },
+      Schema.decodeUnknownSync(SymmyPartyCommerceIntentSchema)(intent),
+    );
+  };
+
+  it('accepts the derived occurrence of the name update', () => {
+    expect(matches('party-names', updatePayload('occurrence-1:names'), canonicalPartyRef)).toBe(true);
+  });
+
+  it('refuses a derived occurrence on every other Party effect', () => {
+    expect(matches('party-create', createPayload('occurrence-1'))).toBe(true);
+    expect(matches('update-party', updatePayload('occurrence-1'), canonicalPartyRef)).toBe(true);
+    expect(matches('add-contact', contactPayload('occurrence-1'), canonicalPartyRef)).toBe(true);
+    for (const suffix of ['names', 'dic']) {
+      const occurrenceId = `occurrence-1:${suffix}`;
+      expect(matches('party-create', createPayload(occurrenceId))).toBe(false);
+      expect(matches('update-party', updatePayload(occurrenceId), canonicalPartyRef)).toBe(false);
+      expect(matches('add-contact', contactPayload(occurrenceId), canonicalPartyRef)).toBe(false);
+    }
+    expect(matches('party-names', updatePayload('occurrence-1:dic'), canonicalPartyRef)).toBe(false);
+  });
 });

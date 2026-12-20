@@ -1,7 +1,10 @@
 import { Schema } from 'effect';
 import {
   AddressBookProfileSchema,
+  SavedAddressCompanyNameSchema,
   SavedAddressOriginSchema,
+  SavedAddressPhoneSchema,
+  SavedAddressRecipientNameSchema,
   SavedAddressPurposeSchema,
   SavedAddressPurposesSchema,
   SavedAddressSchema,
@@ -49,11 +52,14 @@ const originStatesItsPostalAddress = (origin: typeof SavedAddressOriginSchema.Ty
     : 'A Commerce-only Saved Address must state its postal address';
 
 export const AddSavedAddressPayloadSchema = Schema.Struct({
+  companyName: Schema.optionalKey(SavedAddressCompanyNameSchema),
   label: Schema.optional(AddressLabelSchema),
   origin: SavedAddressOriginSchema,
+  phone: Schema.optionalKey(SavedAddressPhoneSchema),
   profile: AddressBookProfileSchema,
   purposes: SavedAddressPurposesSchema,
   reason: AddressActionReasonSchema,
+  recipientName: Schema.optionalKey(SavedAddressRecipientNameSchema),
   source: Schema.optionalKey(SavedAddressSourceAssertionSchema),
 }).check(
   Schema.makeFilter(({ origin, profile, purposes, source }) => {
@@ -77,6 +83,13 @@ export const AddSavedAddressResultSchema = Schema.Struct({
   outcome: Schema.Literals(['ADDED', 'REUSED']),
 });
 
+/** The whole statement of who receives at an address: a member it leaves out is cleared. */
+const SavedAddressRecipientSchema = Schema.Struct({
+  companyName: Schema.optionalKey(SavedAddressCompanyNameSchema),
+  phone: Schema.optionalKey(SavedAddressPhoneSchema),
+  recipientName: Schema.optionalKey(SavedAddressRecipientNameSchema),
+});
+
 export const UpdateSavedAddressPayloadSchema = Schema.Struct({
   expectedRevision: AddressRevisionSchema,
   label: Schema.optional(AddressLabelSchema),
@@ -84,6 +97,8 @@ export const UpdateSavedAddressPayloadSchema = Schema.Struct({
   profile: AddressBookProfileSchema,
   purposes: Schema.optional(SavedAddressPurposesSchema),
   reason: AddressActionReasonSchema,
+  /** Omitted keeps what is held. */
+  recipient: Schema.optionalKey(SavedAddressRecipientSchema),
   savedAddressRef: SavedAddressRefSchema,
   source: Schema.optionalKey(SavedAddressSourceAssertionSchema),
   sourceTransition: Schema.optional(SavedAddressSourceTransitionSchema),

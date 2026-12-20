@@ -89,11 +89,14 @@ interface ReactivateProductPersistenceInput {
   readonly principalId: string;
   readonly productId: string;
   readonly reason: string;
+  /** Runs on the reactivated revision before readiness is assessed. */
+  readonly restateReadiness?: Effect.Effect<void, CatalogPersistenceUnavailable> | undefined;
   readonly tenantId: string;
 }
 
 interface CorrectProductPersistenceInput {
   readonly actionInvocationId: string;
+  readonly clearDescription?: true | undefined;
   readonly description: string | undefined;
   readonly evidenceRefs: readonly string[];
   readonly expectedRevision: number;
@@ -899,6 +902,7 @@ export const catalogPersistenceForScope = (
           actualRevision: latest?.currentRevision ?? input.expectedRevision,
         };
       }
+      yield* input.restateReadiness ?? Effect.void;
       const currentEvidence = yield* readProductSelectionEvidence(candidate, selectionEvidence);
       const readiness = catalogReadiness(candidate, localizedNames, currentEvidence);
       if (!readiness.catalogReady) {
@@ -971,7 +975,8 @@ export const catalogPersistenceForScope = (
     if (input.variantId !== undefined && !existing.variants.some((variant) => variant.variantId === input.variantId)) {
       return { _tag: 'variant_conflict' as const };
     }
-    const changed = input.name !== undefined || input.description !== undefined;
+    const cleared = input.clearDescription === true && existing.description !== undefined;
+    const changed = input.name !== undefined || input.description !== undefined || cleared;
     if (!changed) {
       return { _tag: 'corrected' as const, changed: false, product: existing };
     }
@@ -981,6 +986,7 @@ export const catalogPersistenceForScope = (
       .update(products)
       .set({
         ...(input.description === undefined ? {} : { description: input.description }),
+        ...(cleared ? { description: null } : {}),
         currentRevision: revision,
         ...(input.name === undefined ? {} : { name: input.name }),
         updatedAt: now,
@@ -1005,7 +1011,7 @@ export const catalogPersistenceForScope = (
       actionInvocationId: input.actionInvocationId,
       actingPrincipalId: input.principalId,
       changeKind: 'COSMETIC_CORRECTION',
-      description: input.description ?? existing.description,
+      description: cleared ? undefined : (input.description ?? existing.description),
       evidenceRefs: input.evidenceRefs,
       lifecycle: existing.lifecycle,
       name: input.name ?? existing.name,

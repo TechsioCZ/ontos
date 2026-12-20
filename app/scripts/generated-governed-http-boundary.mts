@@ -5640,6 +5640,7 @@ const hasMatchingModuleApiSlots = (
   ownerPath: string,
   moduleId: string,
   runtimeDeclaration: string | undefined,
+  isPublishedActionContract: (file: string, source: string) => boolean,
 ): boolean => {
   const moduleApiCount = contributions.filter((entry) => entry[2]?.kind === MODULE_API_KIND).length;
   const manifestApis = generatedSlotEntries(manifest, MANIFEST_API_SLOT_START, MANIFEST_API_SLOT_END);
@@ -5687,18 +5688,21 @@ const hasMatchingModuleApiSlots = (
       const slug = key.slice(0, -'-action'.length);
       const apiValue = `${toPascalCase(key)}Api`;
       const action = toCamelCase(key);
-      const contract = sources.get(`${ownerPath}/shared/apis/${key}.ts`);
+      const contractFile = `${ownerPath}/shared/apis/${key}.ts`;
+      const contract = sources.get(contractFile);
       const operation = operationEntries?.filter((candidate) => objectProperty(candidate, 'apiKey') === `'${key}'`);
       const claim = operation?.length === 1 ? operation[0] : undefined;
       return (
         contract !== undefined &&
-        hasGeneratedSourceHeader(
+        // The contract is generated here, or published by the owner's contracts package and only re-exported here.
+        ((hasGeneratedSourceHeader(
           contract,
           `${ACTION_HTTP_HEADER}// @ontos-action-http-owner ${moduleId}\n// @ontos-action-http-slug ${slug}\n`,
         ) &&
-        [HTTP_API_CONTRACT_MODULE, '@modern-js/bff-effect/effect-client'].some((module) =>
-          hasContractImports(contract, { HttpApi: module, HttpApiEndpoint: module, HttpApiGroup: module }),
-        ) &&
+          [HTTP_API_CONTRACT_MODULE, '@modern-js/bff-effect/effect-client'].some((module) =>
+            hasContractImports(contract, { HttpApi: module, HttpApiEndpoint: module, HttpApiGroup: module }),
+          )) ||
+          isPublishedActionContract(contractFile, contract)) &&
         (entry === `'${key}': ${apiValue}` || entry === `${key}: ${apiValue}`) &&
         hasExactValueImport(manifest, apiValue, `./shared/apis/${key}.ts`) &&
         hasExactValueImport(manifest, action, `./src/actions/${slug}.action.ts`) &&
@@ -7687,6 +7691,7 @@ const hasCompleteGeneratedContributions = (
       inputs.verticalPath,
       inputs.moduleId,
       inputs.runtimeDeclaration,
+      (file, source) => hasPublishedGeneratedActionContractShim(sources, file, source),
     )
   ) {
     diagnostics?.push('manifest or registration contribution inventory');

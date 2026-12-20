@@ -36,6 +36,10 @@ const CreatePriceGroupDefinitionRevisionAuditEvidenceSchema = Schema.Struct({
       decision: Schema.Literal('SAME_MEANING'),
     }),
     Schema.Struct({ decision: Schema.Literal('MATERIAL_CHANGE') }),
+    Schema.Struct({
+      comparedDefinitionRevisionId: PriceGroupDefinitionRevisionIdSchema,
+      decision: Schema.Literal('SOURCE_CORRECTION'),
+    }),
   ]),
 });
 const domainEvents = {
@@ -64,8 +68,11 @@ export const handleCreatePriceGroupDefinitionRevision = Effect.fn('CreatePriceGr
       semanticDecision: payload.semanticDecision,
       trustedEffectiveAt,
     };
+    const codedInput = payload.businessCode === undefined ? input : { ...input, businessCode: payload.businessCode };
     const correlatedInput =
-      payload.sourceCorrelation === undefined ? input : { ...input, sourceCorrelation: payload.sourceCorrelation };
+      payload.sourceCorrelation === undefined
+        ? codedInput
+        : { ...codedInput, sourceCorrelation: payload.sourceCorrelation };
     const definition = yield* context.services.createDefinitionRevision(
       payload.effectiveTo === null ? correlatedInput : { ...correlatedInput, effectiveTo: toDate(payload.effectiveTo) },
     );

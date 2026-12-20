@@ -222,27 +222,38 @@ export const readSymmyRouteScope = Effect.fn('SymmyRouteScope.read')(function* r
 });
 
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
+const commerceModuleId = 'commerce.customer-context';
+const customerProfileSourceRead = 'commerce.customer-context.api.customer-profile-source';
+/** A company-scoped owner read an admission route makes about the customers its body names. */
+const companyRead = <RouteKey extends string>(routeKey: RouteKey, moduleId: string, entrypointKey: string) => ({
+  entrypointKey,
+  moduleId,
+  requiresCompany: true,
+  routeKey,
+  schemaVersion: '1',
+});
+const customerProfileSourceFactsRead = 'commerce.customer-context.api.customer-profile-source-facts';
 /**
- * The one owner read an admission route makes before it admits: the customer groups route reads Commerce's
- * definition of each group code it names, an ERP membership route reads the current Commerce profile of each customer
- * id it names, or Inventory’s current position of a stock key pair. Other admission routes reach no owner read. A
- * membership route whose callers order their own memberships enrolls no profile read, so it is signed none.
+ * The owner reads an admission route makes before it admits: the customer groups route reads Commerce's definition of
+ * each group code it names, an ERP membership route the current Commerce profile of each customer id, the price list
+ * customers route that profile and its source facts, the customers route also what Party Registry and Commerce hold of
+ * each customer's contacts and saved addresses, and the stock route Inventory’s current position of a stock key pair.
+ * The orders export borrows the customers route for the source facts of the buyers. Other admission routes reach no
+ * company-scoped owner read, and a route is signed only the reads it enrolls.
  */
 const admissionOwnerReads = [
-  {
-    entrypointKey: 'commerce.customer-context.api.customer-group-definition-source',
-    moduleId: 'commerce.customer-context',
-    requiresCompany: true,
-    routeKey: 'customerGroupsBatch',
-    schemaVersion: '1',
-  },
-  {
-    entrypointKey: 'commerce.customer-context.api.customer-profile-source',
-    moduleId: 'commerce.customer-context',
-    requiresCompany: true,
-    routeKey: 'customerGroupCustomersBatch',
-    schemaVersion: '1',
-  },
+  companyRead(
+    'customerGroupsBatch',
+    commerceModuleId,
+    'commerce.customer-context.api.customer-group-definition-source',
+  ),
+  companyRead('customerGroupCustomersBatch', commerceModuleId, customerProfileSourceRead),
+  companyRead('priceListCustomersBatch', commerceModuleId, customerProfileSourceRead),
+  companyRead('priceListCustomersBatch', commerceModuleId, customerProfileSourceFactsRead),
+  companyRead('customersBatch', commerceModuleId, customerProfileSourceRead),
+  companyRead('customersBatch', commerceModuleId, customerProfileSourceFactsRead),
+  companyRead('customersBatch', commerceModuleId, 'commerce.customer-context.api.saved-address-source-bindings'),
+  companyRead('customersBatch', 'party.registry', 'party.registry.api.source-contact-points'),
   {
     entrypointKey: 'commerce.inventory.api.source-stock-position-resolution',
     moduleId: 'commerce.inventory',
@@ -253,18 +264,14 @@ const admissionOwnerReads = [
 ] as const;
 /**
  * The owner reads of the destination that an assertion for this route proof may name. A read proof names every
- * enrolled, published read. An admission proof names only its exact configured pre-admission read, once however many enrollment
- * items name it, requiring a company only for Commerce’s company-scoped definition read, and
- * only where the destination publishes it as a current read.
+ * enrolled, published read. An admission proof names only its configured pre-admission reads, each once however many
+ * enrollment items name it, and only where the destination publishes it as a current read.
  */
 const ownerReadOperations = (destination: InstalledContract, route: Route, facts: RouteScopeFacts) => {
   if (facts.sourcePurpose === 'admit') {
-    const read = admissionOwnerReads.find(({ routeKey }) => routeKey === facts.routeKey);
-    if (read === undefined) {
-      return [];
-    }
-    const { entrypointKey, moduleId, requiresCompany, schemaVersion } = read;
-    return (!requiresCompany || route.legalEntityId !== undefined) &&
+    return admissionOwnerReads.flatMap(({ entrypointKey, moduleId, requiresCompany, routeKey, schemaVersion }) =>
+      routeKey === facts.routeKey &&
+      (!requiresCompany || route.legalEntityId !== undefined) &&
       destination.manifest.module.id === moduleId &&
       route.allowedOwnerOperations.some(
         (operation) =>
@@ -273,8 +280,9 @@ const ownerReadOperations = (destination: InstalledContract, route: Route, facts
           operation.schemaVersion === schemaVersion,
       ) &&
       gatewayPublishedOperationAccess(destination, entrypointKey, schemaVersion) === 'read'
-      ? [{ entrypointKey, schemaVersion }]
-      : [];
+        ? [{ entrypointKey, schemaVersion }]
+        : [],
+    );
   }
   return route.allowedOwnerOperations.flatMap((operation) => {
     if (operation.moduleId !== destination.manifest.module.id) {
@@ -318,6 +326,12 @@ export const projectSymmyRouteScopePrincipal = Effect.fn('SymmyRouteScope.projec
   return receiverCompany === undefined ? principal : { ...principal, legalEntityId: receiverCompany };
 });
 
+const syncAdmissionRoutes: ReadonlySet<string> = new Set([
+  'customerGroupsBatch',
+  'inventoryStockBatch',
+  'invoicesBatch',
+  'priceListCustomersBatch',
+]);
 const symmyAdmissionActions: ReadonlySet<string> = new Set([
   'integration.symmy.admit-symmy-job',
   'integration.symmy.admit-symmy-sync',
@@ -327,7 +341,7 @@ const symmySyncAdmissionReadKey = 'integration.symmy.api.symmy-sync-admission';
 const routeScopeOperations = (destination: InstalledContract, route: Route, facts: RouteScopeFacts) => {
   if (destination.deployment.appId === symmyAudience) {
     if (facts.sourcePurpose === 'admit') {
-      const syncRoute = facts.routeKey === 'customerGroupsBatch' || facts.routeKey === 'inventoryStockBatch';
+      const syncRoute = syncAdmissionRoutes.has(facts.routeKey);
       const replay = route.replayIdempotencyDigest !== undefined;
       const replayActionKey = syncRoute ? 'integration.symmy.admit-symmy-sync' : 'integration.symmy.admit-symmy-job';
       return [

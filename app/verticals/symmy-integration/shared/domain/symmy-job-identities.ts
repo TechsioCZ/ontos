@@ -4,6 +4,7 @@ export const SymmyJobIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema
 
 /** Durable POST routes, including operator fixture routes. */
 export const SymmyDurableJobRouteKeySchema = Schema.Literals([
+  'categoriesBatch',
   'customerGroupCustomersBatch',
   'customersBatch',
   'priceListPricesBatch',

@@ -379,6 +379,7 @@ export const partyContactPoints = enableGovernedRls(
       normalizationVersion: text('normalization_version'),
       phoneCountryCode: text('phone_country_code'),
       phoneExtension: text('phone_extension'),
+      phoneUsage: text('phone_usage'),
       addressLine1: text('address_line_1'),
       addressLine2: text('address_line_2'),
       city: text('city'),
@@ -425,6 +426,10 @@ export const partyContactPoints = enableGovernedRls(
       check(
         'party_contact_points_shape_ck',
         sql`(${table.contactPointType} = 'EMAIL' and length(btrim(${table.displayValue})) > 0 and length(btrim(${table.normalizedValue})) > 0 and length(btrim(${table.normalizationVersion})) > 0 and ${table.phoneCountryCode} is null and ${table.phoneExtension} is null and ${table.addressLine1} is null and ${table.city} is null and ${table.postalCode} is null and ${table.countryCode} is null) or (${table.contactPointType} = 'PHONE' and length(btrim(${table.displayValue})) > 0 and ${table.normalizedValue} ~ '^\\+[1-9][0-9]{6,14}$' and length(btrim(${table.normalizationVersion})) > 0 and (${table.phoneCountryCode} is null or ${table.phoneCountryCode} ~ '^[A-Z]{2}$') and (${table.phoneExtension} is null or ${table.phoneExtension} ~ '^[0-9]{1,12}$') and ${table.addressLine1} is null and ${table.city} is null and ${table.postalCode} is null and ${table.countryCode} is null) or (${table.contactPointType} = 'ADDRESS' and ${table.normalizedValue} is null and ${table.normalizationVersion} is null and ${table.phoneCountryCode} is null and ${table.phoneExtension} is null and ${table.countryCode} ~ '^[A-Z]{2}$' and num_nonnulls(nullif(btrim(${table.addressLine1}), ''), nullif(btrim(${table.addressLine2}), ''), nullif(btrim(${table.city}), ''), nullif(btrim(${table.postalCode}), ''), nullif(btrim(${table.region}), '')) >= 2 and not ${table.preferred})`,
+      ),
+      check(
+        'party_contact_points_phone_usage_ck',
+        sql`${table.phoneUsage} is null or (${table.contactPointType} = 'PHONE' and ${table.phoneUsage} in ('MOBILE', 'LANDLINE', 'FAX'))`,
       ),
       check(
         'party_contact_points_privacy_ck',
@@ -1088,7 +1093,7 @@ export const partySourceEffectReceipts = enableGovernedRls(
       ),
       check(
         'party_source_effect_receipts_operation_ck',
-        sql`${table.operation} in ('UPDATE', 'CORRECTION', 'ONBOARD_COUNTERPARTY_CUSTOMER', 'ADD_CONTACT_POINT', 'UPDATE_CONTACT_POINT', 'END_CONTACT_POINT')`,
+        sql`${table.operation} in ('UPDATE', 'CORRECTION', 'ONBOARD_COUNTERPARTY_CUSTOMER', 'ADD_CONTACT_POINT', 'UPDATE_CONTACT_POINT', 'END_CONTACT_POINT', 'REPLACE_OFFICIAL_IDENTIFIER')`,
       ),
       check(
         'party_source_effect_receipts_result_ck',

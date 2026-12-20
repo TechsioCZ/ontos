@@ -1,5 +1,14 @@
 /* eslint-disable effect-native/no-nullable-schema-field, effect-native/no-unbranded-identifier-schema -- Public cross-module ResourceRef wire contracts remain compatible with generated refs and encode explicit null timeline/catalog states; expires: 2027-03-01. */
-import { DateTime, Option, Schema, SchemaGetter } from 'effect';
+import {
+  PriceGroupInstantJsonSchema,
+  PriceGroupRefSchema,
+  PriceGroupRevisionSchema,
+} from '@app/commerce-customer-context-contracts/domain/price-group-reference';
+import type {
+  PriceGroupInstant,
+  PriceGroupRef,
+} from '@app/commerce-customer-context-contracts/domain/price-group-reference';
+import { DateTime, Schema } from 'effect';
 import { CustomerPriceGroupAssignmentRefSchema } from '../resources/customer-price-group-assignment.ts';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
 import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
@@ -8,33 +17,15 @@ import { CommerceCustomerProfileRefSchema } from './profile-decisions.ts';
 
 const BoundedIdentifierSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 export const PriceGroupReasonSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
-export const PriceGroupRevisionSchema = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
-
-const isCanonicalPriceGroupInstant = (value: string): boolean => {
-  const parsed = DateTime.make(value);
-  return Option.isSome(parsed) && DateTime.formatIso(parsed.value) === value;
-};
-const PriceGroupInstantSchema = Schema.String.check(
-  Schema.makeFilter((value) =>
-    isCanonicalPriceGroupInstant(value)
-      ? undefined
-      : 'timestamp must be one canonical UTC instant with millisecond precision',
-  ),
-).pipe(
-  Schema.decodeTo(
-    Schema.toType(Schema.DateTimeUtc),
-    (function priceGroupInstantSchemaGetter() {
-      return {
-        decode: SchemaGetter.transform(DateTime.makeUnsafe),
-        encode: SchemaGetter.transform(DateTime.formatIso),
-      };
-    })(),
-  ),
-);
-
-/** Browser-safe representation of one trusted UTC instant. */
-export const PriceGroupInstantJsonSchema = Schema.toEncoded(PriceGroupInstantSchema);
-export type PriceGroupInstant = typeof PriceGroupInstantJsonSchema.Type;
+export {
+  PriceGroupInstantJsonSchema,
+  PriceGroupRefSchema,
+  PriceGroupRevisionSchema,
+} from '@app/commerce-customer-context-contracts/domain/price-group-reference';
+export type {
+  PriceGroupInstant,
+  PriceGroupRef,
+} from '@app/commerce-customer-context-contracts/domain/price-group-reference';
 
 /** Immutable intent for this successful invocation; absence of an end means an open request. */
 export const CustomerPriceGroupAssignedAuditEvidenceSchema = Schema.Struct({
@@ -58,19 +49,6 @@ export const CustomerPriceGroupRemovedAuditEvidenceSchema = Schema.Struct({
 
 export const isPriceGroupInstantBefore = (requested: PriceGroupInstant, trustedNow: PriceGroupInstant): boolean =>
   DateTime.toEpochMillis(DateTime.makeUnsafe(requested)) < DateTime.toEpochMillis(DateTime.makeUnsafe(trustedNow));
-
-/**
- * The reference deliberately does not fix Pricing's future module/resource identifiers. Pricing owns
- * that contract. The injected catalog port must recognize the reference as Pricing-owned before it
- * can be persisted or returned as ASSIGNED.
- */
-export const PriceGroupRefSchema = Schema.Struct({
-  moduleId: BoundedIdentifierSchema,
-  resourceId: BoundedIdentifierSchema,
-  resourceType: BoundedIdentifierSchema,
-  tenantId: Schema.String.check(Schema.isUUID()),
-});
-export type PriceGroupRef = typeof PriceGroupRefSchema.Type;
 
 export const CommerceCustomerProfileTargetSchema = CommerceCustomerProfileRefSchema;
 export type CommerceCustomerProfileTarget = typeof CommerceCustomerProfileTargetSchema.Type;

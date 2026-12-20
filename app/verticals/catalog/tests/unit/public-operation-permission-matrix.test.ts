@@ -68,6 +68,8 @@ import { publishProductConfigurationRecoveryRead } from '../../src/api/publish-p
 import { reactivateBrandRecoveryRead } from '../../src/api/reactivate-brand-recovery.read.ts';
 import { reactivateControlledAttributeValueRecoveryRead } from '../../src/api/reactivate-controlled-attribute-value-recovery.read.ts';
 import { reactivateProductRecoveryRead } from '../../src/api/reactivate-product-recovery.read.ts';
+import { setProductCategoryAssignmentsRecoveryRead } from '../../src/api/set-product-category-assignments-recovery.read.ts';
+import { reactivateProductCategoryRecoveryRead } from '../../src/api/reactivate-product-category-recovery.read.ts';
 import { reactivateVariantRecoveryRead } from '../../src/api/reactivate-variant-recovery.read.ts';
 import { removeCatalogMediaRecoveryRead } from '../../src/api/remove-catalog-media-recovery.read.ts';
 import { removeProductAttributeValuesRecoveryRead } from '../../src/api/remove-product-attribute-values-recovery.read.ts';
@@ -146,6 +148,12 @@ import { replaceProductSizesRecoveryRead } from '../../src/api/replace-product-s
 import { setProductAttributeValuesRecoveryRead } from '../../src/api/set-product-attribute-values-recovery.read.ts';
 import { setProductBrandRecoveryRead } from '../../src/api/set-product-brand-recovery.read.ts';
 import { setProductLocalizedFactsRecoveryRead } from '../../src/api/set-product-localized-facts-recovery.read.ts';
+import { productImportStateRead } from '../../src/api/product-import-state.read.ts';
+import { productUnitsByCodeRead } from '../../src/api/product-units-by-code.read.ts';
+import { setProductSupplementaryFactsRecoveryRead } from '../../src/api/set-product-supplementary-facts-recovery.read.ts';
+import { variantCodesRead } from '../../src/api/variant-codes.read.ts';
+import { catalogCategorySourceRead } from '../../src/api/catalog-category-source.read.ts';
+import { variantGtinAssignmentsRead } from '../../src/api/variant-gtin-assignments.read.ts';
 import { setProductManufacturerRecoveryRead } from '../../src/api/set-product-manufacturer-recovery.read.ts';
 import { setProductTypeRecoveryRead } from '../../src/api/set-product-type-recovery.read.ts';
 import { setProductUnitTargetDivisibilityRecoveryRead } from '../../src/api/set-product-unit-target-divisibility-recovery.read.ts';
@@ -215,6 +223,8 @@ const reads = [
   reactivateBrandRecoveryRead,
   reactivateControlledAttributeValueRecoveryRead,
   reactivateProductRecoveryRead,
+  setProductCategoryAssignmentsRecoveryRead,
+  reactivateProductCategoryRecoveryRead,
   reactivateVariantRecoveryRead,
   removeCatalogMediaRecoveryRead,
   removeProductAttributeValuesRecoveryRead,
@@ -294,6 +304,12 @@ const reads = [
   setProductAttributeValuesRecoveryRead,
   setProductBrandRecoveryRead,
   setProductLocalizedFactsRecoveryRead,
+  productImportStateRead,
+  productUnitsByCodeRead,
+  setProductSupplementaryFactsRecoveryRead,
+  variantCodesRead,
+  catalogCategorySourceRead,
+  variantGtinAssignmentsRead,
   setProductManufacturerRecoveryRead,
   setProductTypeRecoveryRead,
   setProductUnitTargetDivisibilityRecoveryRead,

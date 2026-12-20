@@ -55,11 +55,19 @@ export const handleCorrectProduct = Effect.fn('CorrectProductAction.execute')(fu
   if (payload.productRef.tenantId !== context.scope.tenantId) {
     return yield* invalidCrossTenantProduct(payload.productRef);
   }
-  if (payload.name === undefined && payload.description === undefined) {
+  const statesDescription = payload.description !== undefined || payload.clearDescription === true;
+  if (payload.name === undefined && !statesDescription) {
     return yield* new ProductCorrectionRequired({
       code: 'product_correction_required',
       productRef: payload.productRef,
       reason: 'A correction must identify at least one corrected Product fact',
+    });
+  }
+  if (payload.description !== undefined && payload.clearDescription === true) {
+    return yield* new ProductCorrectionRequired({
+      code: 'product_correction_required',
+      productRef: payload.productRef,
+      reason: 'A correction either states a description or removes it',
     });
   }
   if (payload.classification.kind !== 'COSMETIC_CORRECTION') {
@@ -76,7 +84,7 @@ export const handleCorrectProduct = Effect.fn('CorrectProductAction.execute')(fu
       reason: 'A Product-level correction affects every Variant; it cannot be scoped to one Variant',
     });
   }
-  if (payload.description !== undefined && !payload.classification.affectsOpenSelection) {
+  if (statesDescription && !payload.classification.affectsOpenSelection) {
     return yield* new ProductCorrectionRequired({
       code: 'product_correction_required',
       productRef: payload.productRef,
@@ -106,6 +114,7 @@ export const handleCorrectProduct = Effect.fn('CorrectProductAction.execute')(fu
   );
   const outcome = yield* context.services.correct({
     actionInvocationId: context.actionInvocationId,
+    clearDescription: payload.clearDescription,
     description: payload.description,
     evidenceRefs: payload.classification.evidenceRefs,
     expectedRevision: payload.expectedRevision,

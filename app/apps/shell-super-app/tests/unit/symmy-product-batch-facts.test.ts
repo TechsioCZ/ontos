@@ -54,11 +54,11 @@ const route = (allowedOwnerOperations: readonly (typeof catalogRead)[], replayId
 };
 const enrolled = route([createProduct, catalogRead]);
 
-const named = (value: string) => ({ identifier: { type: 'erpId', value }, name: value, variants: [{}] });
+const named = (value: string) => ({ name: value, sku: value, variants: [{ sku: `${value}-V` }] });
 const pricedBy = (priceGroupCode: string) => ({
-  identifier: { type: 'erpId', value: 'P-2' },
   name: 'Priced',
-  variants: [{ prices: [{ amount: '1', currencyCode: 'CZK', priceGroupCode }] }],
+  sku: 'P-2',
+  variants: [{ prices: [{ amount: '1', currencyCode: 'CZK', priceGroupCode }], sku: 'P-2-V' }],
 });
 const batch = (...products: readonly Schema.Json[]) =>
   Schema.decodeUnknownSync(SymmyProductsBatchRequestSchema)({ products }).products;
@@ -100,7 +100,7 @@ const held = (request: CatalogSourceProductsRequest, issuerId = sourceKey.issuer
         },
         source,
         variantId,
-        variantSources: [{ source: { ...source, recordId: 'variant:erpId:V-1' }, variantId }],
+        variantSources: [{ source: { ...source, recordId: 'variant:sku:V-1' }, variantId }],
       },
     ],
     outcome: 'FOUND',
@@ -115,6 +115,8 @@ const assertion = (audience: string) => ({
 const harness = (
   options: {
     readonly answer?: 'foreign' | 'unavailable';
+    /** Answers of the reads beside the Catalog source lookup, by the last path segment. */
+    readonly reads?: ReadonlyMap<string, (body: string) => Schema.Json>;
     readonly route?: typeof enrolled;
   } = {},
 ) => {
@@ -133,6 +135,10 @@ const harness = (
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     requests.push(request);
+    const read = options.reads?.get(new URL(request.url).pathname.split('/').at(-1) ?? '');
+    if (read !== undefined) {
+      return Response.json(read(await request.clone().text()));
+    }
     if (!request.url.endsWith('/reads/catalog-source-products')) {
       return Response.json({ jobId, phase: 'admitted' });
     }
@@ -147,7 +153,7 @@ const harness = (
       return Response.json(problem, { headers: { 'content-type': 'application/problem+json' }, status: 503 });
     }
     const asked = await Schema.decodeUnknownPromise(CatalogSourceProductsRequestSchema)(await request.clone().json());
-    const found = asked.operation === 'LOOKUP' && asked.recordId === 'product:erpId:P-1';
+    const found = asked.operation === 'LOOKUP' && asked.recordId === 'product:sku:P-1';
     const body = found
       ? held(asked, options.answer === 'foreign' ? 'another-issuer' : sourceKey.issuerId)
       : { items: [], outcome: 'NOT_FOUND' };
@@ -180,10 +186,10 @@ const harness = (
 };
 
 describe('public Symmy products Catalog facts', () => {
-  it.effect('asks Catalog once per named source record and sends the Variant ids it holds', () =>
+  it.effect('asks Catalog once per product SKU and sends what it holds, revisions included', () =>
     Effect.gen(function* reads() {
       const h = harness();
-      yield* h.submit(batch(named('P-1'), named('P-2'), named('P-1'), { name: 'Unnamed', variants: [{}] }));
+      yield* h.submit(batch(named('P-1'), named('P-2')));
       expect(h.paths()).toEqual(['catalog-source-products', 'catalog-source-products', 'admit-symmy-job']);
       expect(h.acquisitions.filter(({ audience }) => audience === 'catalog')).toEqual([
         { audience: 'catalog' },
@@ -197,24 +203,23 @@ describe('public Symmy products Catalog facts', () => {
           ...sourceKey,
           entityKind: 'PRODUCT',
           operation: 'LOOKUP',
-          recordId: `product:erpId:${value}`,
+          recordId: `product:sku:${value}`,
         })),
       );
       expect((yield* h.admitted()).catalogFacts).toEqual({
         ...sourceKey,
-        products: [{ recordId: 'product:erpId:P-1', variants: [{ recordId: 'variant:erpId:V-1', variantId }] }],
+        products: [
+          {
+            createInvocationId: jobId,
+            initialVariantId: variantId,
+            lifecycle: 'DRAFT',
+            productRef,
+            recordId: 'product:sku:P-1',
+            revision: 1,
+            variants: [{ lifecycle: 'WORK_IN_PROGRESS', recordId: 'variant:sku:V-1', variantId }],
+          },
+        ],
       });
-    }),
-  );
-
-  it.effect('reads nothing for products the body does not identify, on any route', () =>
-    Effect.gen(function* unnamed() {
-      for (const current of [enrolled, route([createProduct])]) {
-        const h = harness({ route: current });
-        yield* h.submit(batch({ name: 'Unnamed', variants: [{}] }));
-        expect(h.paths()).toEqual(['admit-symmy-job']);
-        expect((yield* h.admitted()).catalogFacts).toEqual({ ...sourceKey, products: [] });
-      }
     }),
   );
 
@@ -233,7 +238,7 @@ describe('public Symmy products Catalog facts', () => {
     }),
   );
 
-  it.effect('sends no facts for a route without the read, which the owner then admits no named product on', () =>
+  it.effect('sends no facts for a route without the read, which the owner then admits nothing new on', () =>
     Effect.gen(function* notEnrolled() {
       const h = harness({ route: route([createProduct]) });
       yield* h.submit(batch(named('P-1')));
@@ -250,6 +255,115 @@ describe('public Symmy products Catalog facts', () => {
         expect(failure).toMatchObject({ status: 503 });
         expect(h.paths()).toEqual(['catalog-source-products']);
       }
+    }),
+  );
+});
+
+const cardWithGtin = (sku: string, code: string) => ({
+  name: sku,
+  sku,
+  variants: [{ gtin: { code, effectiveAt: '2026-01-01T00:00:00.000Z' }, sku: `${sku}-V` }],
+});
+
+describe('public Symmy products facts a re-import compares with', () => {
+  const importStateRead = { ...catalogRead, entrypointKey: 'commerce.catalog.api.product-import-state' };
+  const unitsRead = { ...catalogRead, entrypointKey: 'commerce.catalog.api.product-units-by-code' };
+  const categoriesRead = { ...catalogRead, entrypointKey: 'commerce.catalog.api.catalog-category-source' };
+  const categoryRef = {
+    ...productRef,
+    resourceId: '55555555-5555-4555-8555-555555555555',
+    resourceType: 'commerce.catalog.product-category',
+  };
+  const unitRef = {
+    ...productRef,
+    resourceId: '55555555-5555-4555-8555-555555555556',
+    resourceType: 'commerce.catalog.product-unit',
+  };
+  const state = {
+    axisRevision: 0,
+    hasLocalizedName: false,
+    lifecycle: 'DRAFT',
+    localized: [],
+    productRef,
+    productTypeAssigned: false,
+    revision: 1,
+    supplementaryFacts: { revision: 0 },
+    untypedDecision: { expectedValueRevisionTokens: [], expectedVariantRevisionTokens: [], revision: 0 },
+    variants: [],
+  };
+  const answers = {
+    'catalog-category-source': (body) =>
+      body.includes('ASSIGNMENTS')
+        ? {
+            assignmentRevision: 1,
+            operation: 'ASSIGNMENTS',
+            products: [{ categoryRefs: [categoryRef], productRef }],
+          }
+        : {
+            categories: [
+              {
+                categoryRef,
+                hidden: false,
+                lifecycle: 'ACTIVE',
+                name: 'Chairs',
+                position: 0,
+                recordId: 'category:10',
+                revision: 1,
+              },
+            ],
+            hierarchyRevision: 1,
+            operation: 'LIST',
+          },
+    'product-import-state': () => state,
+    'product-units-by-code': () => ({
+      units: [{ code: 'ks', label: 'ks', lifecycle: 'ACTIVE', ruleRevision: 1, unitRef }],
+    }),
+  } satisfies Readonly<Record<string, (body: string) => Schema.Json>>;
+
+  it.effect('reads the state, assignments, units and categories the route enrolls', () =>
+    Effect.gen(function* completes() {
+      const h = harness({
+        reads: new Map<string, (body: string) => Schema.Json>(Object.entries(answers)),
+        route: route([createProduct, catalogRead, importStateRead, unitsRead, categoriesRead]),
+      });
+      yield* h.submit(batch({ ...named('P-1'), categories: ['10', '11'], unit: 'ks' }));
+      const facts = (yield* h.admitted()).catalogFacts;
+      expect(facts?.units).toMatchObject([{ code: 'ks', unitRef }]);
+      expect(facts?.categories).toEqual([{ categoryId: '10', categoryRef }]);
+      expect(facts?.products[0]).toMatchObject({ categoryRefs: [categoryRef], importState: state });
+    }),
+  );
+
+  it.effect('reads who holds each GTIN the rows state, also for a product Catalog does not hold', () =>
+    Effect.gen(function* byCode() {
+      const gtinRead = { ...catalogRead, entrypointKey: 'commerce.catalog.api.variant-gtin-assignments' };
+      const assignment = {
+        attributionEvidenceRef: 'earlier',
+        code: '4006381333931',
+        revision: 2,
+        state: 'RETIRED',
+        target: { kind: 'VARIANT', tenantId, variantId },
+        variantRef: { ...productRef, resourceId: variantId, resourceType: 'commerce.catalog.variant' },
+      };
+      const asked: string[] = [];
+      const h = harness({
+        reads: new Map<string, (body: string) => Schema.Json>([
+          [
+            'variant-gtin-assignments',
+            (body) => {
+              asked.push(body);
+              return { assignments: [assignment] };
+            },
+          ],
+        ]),
+        route: Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
+          ...route([createProduct, catalogRead, gtinRead]),
+          legalEntityId: '88888888-8888-4888-8888-888888888888',
+        }),
+      });
+      yield* h.submit(batch(cardWithGtin('P-1', '4006381333931'), cardWithGtin('P-2', 'not-a-gtin')));
+      expect(asked).toEqual([expect.stringContaining('"codes":["4006381333931"]')]);
+      expect((yield* h.admitted()).catalogFacts?.gtinCodes).toEqual([assignment]);
     }),
   );
 });

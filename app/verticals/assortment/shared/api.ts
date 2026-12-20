@@ -25,6 +25,7 @@ import { ReplaceApplicabilityBindingActionApi } from './apis/replace-applicabili
 import { ReplaceClosedAssortmentBoundaryActionApi } from './apis/replace-closed-assortment-boundary-action.ts';
 import { RetireRuleActionApi } from './apis/retire-rule-action.ts';
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
+import { SetSourceProductVisibilityActionApi } from './apis/set-source-product-visibility-action.ts';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import { StorefrontPurchaseEligibilityApi } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
@@ -75,6 +76,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(ReplaceClosedAssortmentBoundaryActionApi)
   .addHttpApi(RetireRuleActionApi)
   .addHttpApi(SealGuestDiscoveryCoverageApi)
+  .addHttpApi(SetSourceProductVisibilityActionApi)
   .addHttpApi(StorefrontProductListingApi)
   .addHttpApi(StorefrontProductVisibilityApi)
   .addHttpApi(StorefrontPurchaseEligibilityApi)

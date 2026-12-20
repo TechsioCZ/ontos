@@ -10,6 +10,7 @@ import {
   PartyClientSourceReferenceSchema,
   PartyDisplayNameSchema,
 } from '../domain/identity-contracts.ts';
+import { OfficialIdentifierInputSchema } from '../domain/identifier-contracts.ts';
 import { UpdatePartyPayloadSchema } from '../actions/update-party.ts';
 import { IdentityCorrectionCommandSchema, PartyCorrectionPolicyVersion } from '../domain/correction-contracts.ts';
 import { CounterpartyCustomerOnboardPayloadSchema } from '../actions/counterparty-customer-onboard.ts';
@@ -327,6 +328,11 @@ export const organizationBusinessRecordInputDigest = (input: Schema.Json) =>
     ),
   );
 
+/** The tax identifier is the only one a source organization carries; its company number belongs to Commerce. */
+const OrganizationBusinessSourceIdentifierSchema = OfficialIdentifierInputSchema.check(
+  Schema.makeFilter((input) => (input.identifierType === 'CZ_DIC' ? undefined : 'Expected a tax identifier only')),
+);
+
 /** A strict subset of the native payload. This validates an existing assertion; it never rewrites one. */
 export const OrganizationBusinessSourceCandidateSchema = Schema.Struct({
   ...PartyCandidateSchema.fields,
@@ -334,7 +340,7 @@ export const OrganizationBusinessSourceCandidateSchema = Schema.Struct({
   firstName: Schema.optionalKey(Schema.Never),
   lastName: Schema.optionalKey(Schema.Never),
   evidenceRefs: Schema.Array(Schema.Never),
-  officialIdentifiers: Schema.Array(Schema.Never),
+  officialIdentifiers: Schema.Array(OrganizationBusinessSourceIdentifierSchema).check(Schema.isMaxLength(1)),
   provenance: Schema.Struct({
     ...PartyCandidateSchema.fields.provenance.fields,
     externalEvidence: Schema.optionalKey(Schema.Never),

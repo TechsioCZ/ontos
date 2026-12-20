@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { CreateProductPayloadSchema } from '@app/catalog/api/create-product-action';
 import { CreateProductRecoveryResponseSchema } from '@app/catalog/api/create-product-recovery';
 import { ProductActionInvocationIdSchema } from '@app/catalog/domain/product';
@@ -98,6 +100,44 @@ const currentSchema = Schema.Struct({
   variant_lifecycle: Schema.Literal('ACTIVE'),
   variant_revision: Schema.Int,
   variant_revision_tokens: Schema.Array(Schema.String),
+});
+
+/**
+ * What Catalog holds for one product and its initial variant now: its source correlations and its current facts and
+ * revisions. Read straight from the owner's tables, so two reads compare state and not what a job reported.
+ */
+const readInternalSyncCatalogState = Effect.fn('InternalC14Sync.catalogState')(function* catalogState(input: {
+  readonly authority: Authority;
+  readonly productRef: typeof ProductRefSchema.Type;
+  readonly variantRef: typeof VariantRefSchema.Type;
+}) {
+  const { admin, tenantId } = input.authority;
+  const correlations = yield* admin`
+    select c.*, i.status as core_status, i.action_key as core_action_key, i.principal_id as core_principal_id
+    from catalog.catalog_source_correlations c
+    left join core.action_invocations i on i.tenant_id=c.tenant_id and i.action_invocation_id=c.action_invocation_id
+    where c.tenant_id=${tenantId} and c.product_id=${input.productRef.resourceId}
+    order by c.entity_kind, c.record_id
+  `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(correlationSchema))));
+  const currentRows = yield* admin`
+    select p.lifecycle_state as product_lifecycle, p.current_revision as product_revision,
+      v.lifecycle_state as variant_lifecycle, v.current_revision as variant_revision,
+      v.combination_axis_revision, v.combination_key,
+      a.axis_revision, a.attribute_definition_ids as axes,
+      l.locale, l.current_revision as localized_revision, l.state as localized_state, l.name,
+      u.unit_id, u.current_revision as unit_revision, u.divisible,
+      d.decision_revision, d.decision_state, d.structured_attributes_required, d.variant_axes_required,
+      d.value_revision_tokens, d.variant_revision_tokens, d.acting_principal_id as decision_actor
+    from catalog.products p
+    join catalog.product_variants v on v.tenant_id=p.tenant_id and v.product_id=p.product_id
+    join catalog.product_variant_axis_events a on a.tenant_id=p.tenant_id and a.product_id=p.product_id
+    join catalog.product_localized_facts l on l.tenant_id=p.tenant_id and l.product_id=p.product_id
+    join catalog.variant_unit_divisibility u on u.tenant_id=v.tenant_id and u.variant_id=v.variant_id
+    join catalog.product_type_untyped_decisions d on d.tenant_id=p.tenant_id and d.product_id=p.product_id
+    where p.tenant_id=${tenantId} and p.product_id=${input.productRef.resourceId}
+      and v.variant_id=${input.variantRef.resourceId}
+  `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(currentSchema))));
+  return { correlations, currentRows };
 });
 
 /** Reads committed owner evidence, not just the worker's accepted status labels. */
@@ -230,8 +270,18 @@ export const assertInternalSyncCatalog = Effect.fn('InternalC14Sync.catalogReadi
         expect(confirmed.variant.variantRef).toEqual(initialVariantRef);
         expect(confirmed.variant.lifecycle).toBe('ACTIVE');
         expect(confirmed.combinationAxisRevision).toBe(axes.axisRevision);
-        // Independent SHA-256 known vector for the axis-free [] encoding, not the Action's own result.
-        expect(confirmed.combinationKey).toBe('4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945');
+        // Encoded here and not taken from the Action: a source-created Variant without axes is its own combination,
+        // named by the source record it was created from.
+        const sourceRecord = [
+          tenantId,
+          'source-record',
+          internalSyncSource.issuerId,
+          input.sourceRouteId,
+          internalSyncSource.namespace,
+          `variant:sku:${key}`,
+        ];
+        const encodedRecord = sourceRecord.map((part) => `${part.length}:${part}`).join('');
+        expect(confirmed.combinationKey).toBe(createHash('sha256').update(`[${encodedRecord}]`).digest('hex'));
         assert.isDefined(confirmed.variantRevision);
         const variantReceipt = yield* Schema.decodeUnknownEffect(variantReceiptSchema)(
           Option.getOrUndefined(confirmRow.owner_receipt),
@@ -256,13 +306,11 @@ export const assertInternalSyncCatalog = Effect.fn('InternalC14Sync.catalogReadi
         });
         expect(untyped.productRef).toEqual(productRef);
         expect(untyped.decisionState).toBe('CONFIRMED');
-        const correlations = yield* admin`
-          select c.*, i.status as core_status, i.action_key as core_action_key, i.principal_id as core_principal_id
-          from catalog.catalog_source_correlations c
-          left join core.action_invocations i on i.tenant_id=c.tenant_id and i.action_invocation_id=c.action_invocation_id
-          where c.tenant_id=${tenantId} and c.product_id=${productRef.resourceId}
-          order by c.entity_kind, c.record_id
-        `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(correlationSchema))));
+        const { correlations, currentRows } = yield* readInternalSyncCatalogState({
+          authority: input.authority,
+          productRef,
+          variantRef: initialVariantRef,
+        });
         expect(correlations).toHaveLength(2);
         expect(correlations.map(({ entity_kind, record_id }) => ({ entity_kind, record_id }))).toEqual([
           { entity_kind: 'PRODUCT', record_id: recordId },
@@ -282,24 +330,6 @@ export const assertInternalSyncCatalog = Effect.fn('InternalC14Sync.catalogReadi
             variant_id: initialVariantRef.resourceId,
           });
         }
-        const currentRows = yield* admin`
-          select p.lifecycle_state as product_lifecycle, p.current_revision as product_revision,
-            v.lifecycle_state as variant_lifecycle, v.current_revision as variant_revision,
-            v.combination_axis_revision, v.combination_key,
-            a.axis_revision, a.attribute_definition_ids as axes,
-            l.locale, l.current_revision as localized_revision, l.state as localized_state, l.name,
-            u.unit_id, u.current_revision as unit_revision, u.divisible,
-            d.decision_revision, d.decision_state, d.structured_attributes_required, d.variant_axes_required,
-            d.value_revision_tokens, d.variant_revision_tokens, d.acting_principal_id as decision_actor
-          from catalog.products p
-          join catalog.product_variants v on v.tenant_id=p.tenant_id and v.product_id=p.product_id
-          join catalog.product_variant_axis_events a on a.tenant_id=p.tenant_id and a.product_id=p.product_id
-          join catalog.product_localized_facts l on l.tenant_id=p.tenant_id and l.product_id=p.product_id
-          join catalog.variant_unit_divisibility u on u.tenant_id=v.tenant_id and u.variant_id=v.variant_id
-          join catalog.product_type_untyped_decisions d on d.tenant_id=p.tenant_id and d.product_id=p.product_id
-          where p.tenant_id=${tenantId} and p.product_id=${productRef.resourceId}
-            and v.variant_id=${initialVariantRef.resourceId}
-        `.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(currentSchema))));
         expect(currentRows).toHaveLength(1);
         const [current] = currentRows;
         expect(current).toEqual({
@@ -336,6 +366,28 @@ export const assertInternalSyncCatalog = Effect.fn('InternalC14Sync.catalogReadi
           snapshots: rows.map(({ effect_key, result }) => ({ effectKey: effect_key, result })),
           state: { correlations, current, productRef, variantRef: initialVariantRef },
         };
+      }),
+      { concurrency: 1 },
+    );
+  },
+);
+
+/** Catalog still holds, for every product, the correlations, facts and revisions an earlier read returned. */
+export const assertInternalSyncCatalogUnchanged = Effect.fn('InternalC14Sync.catalogUnchanged')(
+  function* catalogUnchanged(
+    authority: Authority,
+    earlier: Effect.Success<ReturnType<typeof assertInternalSyncCatalog>>,
+  ) {
+    yield* Effect.forEach(
+      earlier,
+      Effect.fn('InternalC14Sync.catalogSkuUnchanged')(function* skuUnchanged({ state }) {
+        const now = yield* readInternalSyncCatalogState({
+          authority,
+          productRef: state.productRef,
+          variantRef: state.variantRef,
+        });
+        expect(now.correlations).toEqual(state.correlations);
+        expect(now.currentRows).toEqual([state.current]);
       }),
       { concurrency: 1 },
     );

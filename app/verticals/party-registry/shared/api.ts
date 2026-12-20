@@ -40,6 +40,7 @@ import { PartyRelationshipDetailApi } from './apis/party-relationship-detail.ts'
 import { PartySourceEffectReceiptApi } from './apis/party-source-effect-receipt.ts';
 import { PersonEngagementProfileApi } from './apis/person-engagement-profile.ts';
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
+import { SourceContactPointsApi } from './apis/source-contact-points.ts';
 import { SourceCounterpartyAdmissionApi } from './apis/source-counterparty-admission.ts';
 import { SourcePartySearchApi } from './apis/source-party-search.ts';
 import { SourcePersonAdmissionApi } from './apis/source-person-admission.ts';
@@ -146,6 +147,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(PartySourceEffectReceiptApi)
   .addHttpApi(PersonEngagementProfileApi)
   .addHttpApi(PrivacyMeasureExecutionApi)
+  .addHttpApi(SourceContactPointsApi)
   .addHttpApi(SourceCounterpartyAdmissionApi)
   .addHttpApi(SourcePartySearchApi)
   .addHttpApi(SourcePersonAdmissionApi)
@@ -262,6 +264,7 @@ export * from './apis/legacy-ico-inventory.ts';
 
 export * from './apis/fence-legacy-ico-authority-action.ts';
 
+export * from './apis/source-contact-points.ts';
 export * from './apis/source-person-admission.ts';
 
 export * from './apis/source-profile-export.ts';

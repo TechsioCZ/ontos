@@ -53,6 +53,7 @@ import {
   committedOrders,
   consumptionObligations,
 } from '../db/schema.ts';
+import { allocateOrderNumber } from './order-number.ts';
 
 type LoadEvidence = Extract<OrderServiceApprovalEvidenceResponse, { readonly operation: 'LOAD_PROPOSAL' }>;
 type ProofEvidence = Extract<OrderServiceApprovalEvidenceResponse, { readonly operation: 'VERIFY_PROOF' }>;
@@ -703,7 +704,8 @@ export const makeOrderCommitmentPersistence = (
       if (retainedRowsInconsistent(attempt, orderRow, obligation)) {
         return yield* unavailable();
       }
-      const state = yield* Schema.decodeUnknownEffect(OrderCommitmentStateSchema)({
+      // The retained Quotation is typed by its decoded form, so only the JSON codec reads its instants back from jsonb.
+      const state = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(OrderCommitmentStateSchema))({
         attempt: {
           binding,
           commitmentCorrelationId: attempt.commitmentCorrelationId,
@@ -732,7 +734,11 @@ export const makeOrderCommitmentPersistence = (
         order:
           orderRow === undefined
             ? null
-            : { ...orderRow.snapshot, consumptionStatus: obligation?.completedAt === null ? 'PENDING' : 'COMPLETE' },
+            : {
+                ...orderRow.snapshot,
+                consumptionStatus: obligation?.completedAt === null ? 'PENDING' : 'COMPLETE',
+                orderNumber: orderRow.orderNumber,
+              },
       }).pipe(Effect.mapError(unavailable));
       const actualHash = yield* computeOrderBundleHash(state.bundle);
       if (
@@ -1172,6 +1178,10 @@ export const makeOrderCommitmentPersistence = (
     }
     const orderRef = resourceRef('order', scope.tenantId, `order:${operationId}`);
     const consumptionIntent = `consume:${operationId}`;
+    const orderNumber = yield* allocateOrderNumber(transaction, yield* scoped()).pipe(Effect.mapError(writeFailure));
+    if (orderNumber === undefined) {
+      return yield* unavailable();
+    }
     const order = {
       acceptedAt: state.bundle.orderCommitmentTime,
       approvalIssuer: evidence.issuer,
@@ -1182,12 +1192,15 @@ export const makeOrderCommitmentPersistence = (
       committedAt: now,
       consumptionIntent,
       consumptionStatus: 'PENDING' as const,
+      orderNumber,
       orderRef,
       pricingProof,
     };
-    const { consumptionStatus: _consumptionStatus, ...snapshot } = yield* Schema.encodeEffect(CommittedOrderSchema)(
-      order,
-    ).pipe(Effect.mapError(unavailable));
+    const {
+      consumptionStatus: _consumptionStatus,
+      orderNumber: _orderNumber,
+      ...snapshot
+    } = yield* Schema.encodeEffect(CommittedOrderSchema)(order).pipe(Effect.mapError(unavailable));
     const ownerScope = yield* scoped();
     yield* transaction
       .insert(committedOrders)
@@ -1195,7 +1208,9 @@ export const makeOrderCommitmentPersistence = (
         ...ownerScope,
         approvalRequestId: state.bundle.approvalRequestRef.resourceId,
         attemptId: input.binding.attemptRef.resourceId,
+        committedAt: DateTime.toDateUtc(now),
         orderId: orderRef.resourceId,
+        orderNumber,
         snapshot,
       })
       .pipe(Effect.mapError(writeFailure));
@@ -1682,6 +1697,7 @@ export const makeOrderCommitmentPersistence = (
     const order = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(CommittedOrderSchema))({
       ...row.snapshot,
       consumptionStatus: 'PENDING',
+      orderNumber: row.orderNumber,
     }).pipe(Effect.mapError(unavailable));
     const [attempt] = yield* transaction
       .select()

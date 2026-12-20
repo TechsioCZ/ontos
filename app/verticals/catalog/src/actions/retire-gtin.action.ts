@@ -64,6 +64,10 @@ export const retireGtinAction: ActionRegistration<
       selectors: [],
     },
     accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: 'commerce.catalog.retire-gtin.access.v1' },
+    accessWorkload: {
+      reason: 'Retire a GTIN the registered Symmy source no longer states',
+      workloads: ['commerce.catalog.symmy-variant-gtin'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

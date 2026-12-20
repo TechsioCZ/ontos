@@ -34,6 +34,10 @@ import { executeAdmitSymmySyncWithAuthorization } from '../../src/api/admit-symm
 import { SymmyCatalogPricingInventoryAdapters } from '../../src/services/symmy-catalog-pricing-inventory-adapters.ts';
 import { SymmyPartyCommerceAdapters } from '../../src/services/symmy-party-commerce-adapters.ts';
 import { SymmyPolicyFixtureAdapters } from '../../src/services/symmy-policy-fixture-adapters.ts';
+import { SymmyOrderAdapters } from '../../src/services/symmy-order-adapters.ts';
+import { SymmyCategoryAdapters } from '../../src/services/symmy-category-adapters.ts';
+import { SymmyAssortmentAdapters } from '../../src/services/symmy-assortment-adapters.ts';
+import { SymmyMediaAdapters } from '../../src/services/symmy-media-adapters.registry.ts';
 import type { SymmyEffectAdapter } from '../../src/services/symmy-effect-adapters.service.ts';
 
 const origin = 'https://symmy-sync-owner.test';
@@ -187,6 +191,10 @@ const admitThroughOwner = Effect.fn('SymmySyncServerTest.admit')(function* admit
     Layer.succeed(SymmyCatalogPricingInventoryAdapters, { adapters: [] }),
     Layer.succeed(SymmyPartyCommerceAdapters, { adapters }),
     Layer.succeed(SymmyPolicyFixtureAdapters, { adapters: [] }),
+    Layer.succeed(SymmyOrderAdapters, { adapters: [] }),
+    Layer.succeed(SymmyCategoryAdapters, { adapters: [] }),
+    Layer.succeed(SymmyAssortmentAdapters, { adapters: [] }),
+    Layer.succeed(SymmyMediaAdapters, { adapters: [] }),
     ActionPrincipalVerifierLive.pipe(
       Layer.provide(
         Layer.mergeAll(

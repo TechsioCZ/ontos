@@ -85,6 +85,10 @@ export const reactivateVariantAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.reactivate-variant.access.v1',
     },
+    accessWorkload: {
+      reason: 'Bring back a retired Variant the Product source states again',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

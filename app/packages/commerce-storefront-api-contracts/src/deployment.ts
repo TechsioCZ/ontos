@@ -122,6 +122,7 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'customer-enrollment-detail.read': declared('customer-enrollment-detail.read'),
       'customer-enrollments.start': declared('customer-enrollments.start'),
       'invitation-acceptance.accept': declared('invitation-acceptance.accept'),
+      'invoices.list': declared('invoices.list'),
       'markets.list': declared('markets.list'),
       'me.read': declared('me.read'),
       'products.availability': declared('products.availability'),

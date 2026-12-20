@@ -19,6 +19,10 @@ import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-cal
 import { SymmyCatalogPricingInventoryAdaptersLive } from '../src/services/symmy-catalog-pricing-inventory-adapters.ts';
 import { SymmyPolicyFixtureAdaptersLive } from '../src/services/symmy-policy-fixture-adapters.ts';
 import { SymmyPartyCommerceAdaptersLive } from '../src/services/symmy-party-commerce-adapters.ts';
+import { SymmyOrderAdaptersLive } from '../src/services/symmy-order-adapters.ts';
+import { SymmyCategoryAdaptersLive } from '../src/services/symmy-category-adapters.ts';
+import { SymmyMediaAdapters } from '../src/services/symmy-media-adapters.registry.ts';
+import { SymmyAssortmentAdaptersLive } from '../src/services/symmy-assortment-adapters.ts';
 import {
   ActionAuthorizationPreflight,
   ActionAuthorizationPreflightDatabase,
@@ -171,7 +175,8 @@ const prepareCustomerIntake = Effect.fn('SymmyCustomerIntake.prepareInvocation')
   source: ActionAuthorizationPreflightInput,
 ) {
   const database = yield* ActionAuthorizationPreflightDatabase;
-  const payload = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(source.payload).pipe(
+  // The runtime hands the preflight the payload it already decoded, so it is checked against the decoded side.
+  const payload = yield* Schema.decodeUnknownEffect(Schema.toType(AdmitSymmyJobPayloadSchema))(source.payload).pipe(
     Effect.mapError(intakeUnavailable),
   );
   const plan = yield* database
@@ -378,6 +383,10 @@ const apiHandlersLive = Layer.mergeAll(symmyIntegrationReadinessLayer, governedR
   Layer.provide(SymmyCatalogPricingInventoryAdaptersLive),
   Layer.provide(SymmyPartyCommerceAdaptersLive),
   Layer.provide(SymmyPolicyFixtureAdaptersLive),
+  Layer.provide(SymmyOrderAdaptersLive),
+  Layer.provide(SymmyCategoryAdaptersLive),
+  Layer.provide(Layer.succeed(SymmyMediaAdapters, { adapters: [] })),
+  Layer.provide(SymmyAssortmentAdaptersLive),
   Layer.provide(FetchHttpClient.layer),
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
   Layer.provide(

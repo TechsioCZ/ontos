@@ -105,7 +105,7 @@ export const uploadAssetAction = defineAction(
     accessWorkload: {
       reason:
         'System, integration and import callers upload files as bound machine workloads; the origin they state is provenance and grants nothing.',
-      workloads: ['core.media.ingest'],
+      workloads: ['core.media.ingest', 'core.media.module-ingest'],
     },
     actionKey: 'core.media.upload-asset',
     auditProfile: 'standard',

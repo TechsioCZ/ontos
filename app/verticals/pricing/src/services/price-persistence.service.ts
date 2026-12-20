@@ -367,6 +367,19 @@ export type RevisePricePersistenceCommand =
       readonly trustedOperationAt: Date;
     }
   | {
+      readonly actingPrincipalId: string;
+      readonly actionInvocationId: string;
+      readonly effectiveFrom: string;
+      readonly expectedScheduleRevision: number;
+      readonly intent: 'OPEN_PERIOD';
+      readonly monetaryAmount: PriceDefinition['revision']['monetaryAmount'];
+      readonly priceRef: PriceRef;
+      readonly reason: string;
+      readonly requestCorrelationId: string;
+      readonly sourceEvidence: PriceSourceEvidence;
+      readonly trustedOperationAt: Date;
+    }
+  | {
       readonly acknowledgement?: PriceScheduleAcknowledgement;
       readonly actingPrincipalId: string;
       readonly actionInvocationId: string;

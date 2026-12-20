@@ -79,6 +79,10 @@ export const removeCatalogMediaRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of remove catalog media',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: removeCatalogMediaRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

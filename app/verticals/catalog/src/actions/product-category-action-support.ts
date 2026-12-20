@@ -7,6 +7,7 @@ import type { CreateProductCategoryResultSchema as CategoryMutationResultSchema 
 import type { AddProductCategoryAssignmentResultSchema as CategoryAssignmentResultSchema } from '../../shared/actions/add-product-category-assignment.ts';
 import type {
   CategoryAssignmentOutcome,
+  CategoryAssignmentSetOutcome,
   CategoryMutationOutcome,
   CategoryPersistence,
 } from '../persistence/category-persistence.ts';
@@ -40,8 +41,10 @@ export const categoryEventPayload = (
     const { category } = result;
     const categoryJson = {
       categoryRef: { ...category.categoryRef },
+      hidden: category.hidden,
       lifecycle: category.lifecycle,
       name: category.name,
+      position: category.position,
       revision: category.revision,
     };
     const categoryWithParent =
@@ -100,7 +103,9 @@ export const mutationFailure = (
   );
 
 export const assignmentFailure = (
-  outcome: Exclude<CategoryAssignmentOutcome, { readonly categoryRef: unknown }>,
+  outcome:
+    | Exclude<CategoryAssignmentOutcome, { readonly categoryRef: unknown }>
+    | Exclude<CategoryAssignmentSetOutcome, { readonly added: unknown }>,
 ): CategoryActionRejected =>
   Match.value(outcome).pipe(
     Match.tag('not_found', notFound),

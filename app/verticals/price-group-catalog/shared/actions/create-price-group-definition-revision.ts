@@ -10,6 +10,7 @@ import {
   PriceGroupDefinitionRevisionIdSchema,
   PriceGroupEffectivePeriodSchema,
   PriceGroupInstantSchema,
+  PriceGroupCodeSchema,
   PriceGroupNameSchema,
   PriceGroupPurposeSchema,
   PriceGroupReasonSchema,
@@ -31,6 +32,8 @@ const compatibilityContractsSchema = Schema.Array(PriceGroupCompatibilityContrac
 const isEffectivePeriod = Schema.is(PriceGroupEffectivePeriodSchema);
 
 export const CreatePriceGroupDefinitionRevisionPayloadSchema = Schema.Struct({
+  /** Only with `SOURCE_CORRECTION`: the business code the source states now. Absent keeps the current one. */
+  businessCode: Schema.optionalKey(PriceGroupCodeSchema),
   classificationPurpose: PriceGroupPurposeSchema,
   compatibilityContracts: compatibilityContractsSchema,
   description: PriceGroupDescriptionSchema,
@@ -46,6 +49,10 @@ export const CreatePriceGroupDefinitionRevisionPayloadSchema = Schema.Struct({
       decision: Schema.Literal('SAME_MEANING'),
     }),
     Schema.Struct({ decision: Schema.Literal('MATERIAL_CHANGE') }),
+    Schema.Struct({
+      comparedDefinitionRevisionId: PriceGroupDefinitionRevisionIdSchema,
+      decision: Schema.Literal('SOURCE_CORRECTION'),
+    }),
   ]),
   sourceCorrelation: Schema.optionalKey(PriceGroupSourceCorrelationSchema),
 }).check(
@@ -53,9 +60,17 @@ export const CreatePriceGroupDefinitionRevisionPayloadSchema = Schema.Struct({
     if (!isEffectivePeriod({ effectiveFrom: payload.effectiveFrom, effectiveTo: payload.effectiveTo })) {
       return 'Price Group effective period must be a non-empty half-open interval';
     }
-    return payload.semanticDecision.decision === 'SAME_MEANING' &&
-      payload.semanticDecision.comparedDefinitionRevisionId !== payload.expectedCurrent.definitionRevisionId
-      ? 'A SAME_MEANING decision must compare the exact expected Current definition'
+    const { semanticDecision } = payload;
+    if (semanticDecision.decision === 'SOURCE_CORRECTION') {
+      if (payload.sourceCorrelation === undefined) {
+        return 'A SOURCE_CORRECTION decision must carry the source correlation of the Price Group';
+      }
+    } else if (payload.businessCode !== undefined) {
+      return 'Only a SOURCE_CORRECTION may state a business code';
+    }
+    return semanticDecision.decision !== 'MATERIAL_CHANGE' &&
+      semanticDecision.comparedDefinitionRevisionId !== payload.expectedCurrent.definitionRevisionId
+      ? 'A continuity decision must compare the exact expected Current definition'
       : undefined;
   }),
 );

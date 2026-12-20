@@ -3,6 +3,8 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { writtenFieldPaths } from '../../../../packages/core-runtime/src/actions/field-write-authorization.ts';
 import { PrepareOrderCommitmentPayloadSchema } from '../../shared/actions/prepare-order-commitment.ts';
+import { acceptedOrdersRead } from '../../src/api/accepted-orders.read.ts';
+import { buyerInvoicesRead } from '../../src/api/buyer-invoices.read.ts';
 import { commitOrderAction } from '../../src/actions/commit-order.action.ts';
 import { prepareOrderCommitmentAction } from '../../src/actions/prepare-order-commitment.action.ts';
 import { committedOrderApprovalEvidenceRead } from '../../src/api/committed-order-approval-evidence.read.ts';
@@ -15,6 +17,8 @@ import { orderPreparationInput } from '../support/order-preparation-input.ts';
 
 /** Every read in this module. */
 const orderReads = [
+  acceptedOrdersRead,
+  buyerInvoicesRead,
   committedOrderApprovalEvidenceRead,
   orderCommitmentStateRead,
   orderFinalizationWorkRead,

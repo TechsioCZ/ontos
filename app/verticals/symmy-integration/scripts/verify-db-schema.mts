@@ -11,6 +11,7 @@ import {
   symmyIntegrationRelations,
   symmyJobEffects,
   symmyJobRoutes,
+  symmyMediaAssets,
   symmyMembershipSourceOrders,
   symmyRouteEnrollmentRecords,
   symmySyncAdmissionAttempts,
@@ -126,6 +127,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
   yield* database.select().from(symmyJobPrivacyExecutions).limit(0);
   yield* database.select().from(symmyRouteEnrollmentRecords).limit(0);
   yield* database.select().from(symmyMembershipSourceOrders).limit(0);
+  yield* database.select().from(symmyMediaAssets).limit(0);
   // The catalog is used only by this operator-side verifier.
   const tables = yield* client<{
     readonly delete_allowed: boolean;
@@ -171,6 +173,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
           ![
             'job_notifications',
             'job_retention_tombstones',
+            'media_assets',
             'membership_source_orders',
             'privacy_measure_executions',
             'route_enrollment_records',
@@ -286,6 +289,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
+    'find_symmy_media_asset',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
     'lock_membership_pin_authority',
@@ -298,11 +302,13 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'publish_route_execution_gate',
     'purge_symmy_job_intents',
     'purge_symmy_sync_intents',
+    'read_symmy_job_effect',
     'read_symmy_job_execution',
     'read_symmy_job_lifecycle',
     'read_symmy_job_notification_wake',
     'read_symmy_privacy_execution',
     'read_symmy_sync_lifecycle',
+    'record_symmy_media_asset',
     'record_symmy_membership_orders',
     'record_symmy_owner_executor',
     'record_symmy_owner_invocation',
@@ -310,6 +316,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'record_symmy_owner_request',
     'record_symmy_privacy_execution',
     'record_symmy_resolved_effect',
+    'replace_symmy_media_asset',
     'require_membership_order_binding',
     'require_membership_order_reservation',
     'reserve_symmy_membership_order',

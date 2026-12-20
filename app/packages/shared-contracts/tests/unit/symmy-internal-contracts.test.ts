@@ -57,14 +57,18 @@ it('lists exactly the approved internal methods, paths, response modes and path 
   ]);
   const expected = [
     ['GET', '/api/symmy/v1/admin/customers', 'business_read', 200, undefined],
+    ['GET', '/api/symmy/v1/admin/orders', 'business_read', 200, undefined],
     ['GET', '/api/symmy/v1/admin/products', 'business_read', 200, undefined],
     ['GET', '/api/symmy/v1/admin/regions', 'business_read', 200, undefined],
     ['GET', '/api/symmy/v1/jobs/{id}', 'job_read', 200, 'id'],
     ['GET', '/api/symmy/v1/price-lists', 'business_read', 200, undefined],
     ['PUT', '/api/symmy/v1/customer-groups/batch', 'item_results', 200, undefined],
+    ['POST', '/api/symmy/v1/categories/batch', 'durable_job', 202, undefined],
+    ['PUT', '/api/symmy/v1/price-lists/{code}/customers/batch', 'item_results', 200, 'code'],
     ['POST', '/api/symmy/v1/customer-groups/{code}/customers/batch', 'durable_job', 202, 'code'],
     ['POST', '/api/symmy/v1/customers/batch', 'durable_job', 202, undefined],
     ['PUT', '/api/symmy/v1/inventory/stock/batch', 'item_results', 200, undefined],
+    ['PUT', '/api/symmy/v1/invoices/batch', 'item_results', 200, undefined],
     ['POST', '/api/symmy/v1/price-lists/batch-upsert', 'durable_job', 202, undefined],
     ['POST', '/api/symmy/v1/price-lists/prices/batch', 'durable_job', 202, undefined],
     ['POST', '/api/symmy/v1/products/batch', 'durable_job', 202, undefined],

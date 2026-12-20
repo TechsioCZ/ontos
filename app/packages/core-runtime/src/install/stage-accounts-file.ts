@@ -61,6 +61,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'payment.provider-reconciliation',
   'integration.symmy-admit',
   'integration.symmy-poll',
+  'commerce.assortment.symmy-product-visibility',
   'commerce.catalog.symmy-product-import',
   'commerce.catalog.symmy-product-read',
   'commerce.catalog.symmy-variant-gtin',
@@ -111,6 +112,8 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.channel-publication.withdrawal-worker',
   'commerce.channel-publication.owner-reads',
   'commerce.catalog.communications-document-disclosure',
+  'commerce.order.symmy-order-read',
+  'commerce.order.symmy-invoice-import',
 ]);
 const StageWorkloadKeySchema = WorkloadKeySchema.check(
   Schema.makeFilter((key) =>

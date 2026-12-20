@@ -332,9 +332,15 @@ const negativePriceAssessment = Schema.encodeSync(DefinePriceResultSchema)(
     sourceAssertionId: definePriceIntent.payload.sourceAssertion.sourceAssertionId,
   }),
 );
+/** The identity of the fixture price in a list, or outside any list. */
+const heldIdentity = (group: typeof priceGroupA | undefined) => ({
+  ...definePriceIntent.payload.identityKey,
+  priceGroupSelector: group === undefined ? { kind: 'NO_GROUP' } : { kind: 'PRICE_GROUP', priceGroupRef: group },
+});
 const priceReviseEffect = (group?: typeof priceGroupA) => {
   const intent = {
     _tag: 'PriceRevise',
+    identity: heldIdentity(group),
     payload: {
       expectedCurrent: {
         effectivePeriod: { effectiveFrom: definePriceIntent.payload.effectiveFrom, effectiveTo: null },
@@ -364,13 +370,28 @@ const priceReviseEffect = (group?: typeof priceGroupA) => {
   };
   return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
     ...priceDefinitionEffect(priceGroupA),
-    intent: group === undefined ? intent : { ...intent, priceGroupRef: group },
+    intent,
     ref: {
       ...priceDefinitionEffect(priceGroupA).ref,
       operation: { entrypointKey: 'commerce.pricing.revise-price', moduleId: 'commerce.pricing', schemaVersion: '2' },
     },
   });
 };
+const priceKeepEffect = (revisionId: string = priceRevision.revisionId) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...priceReviseEffect(priceGroupA),
+    intent: {
+      _tag: 'PriceKeep',
+      identity: heldIdentity(priceGroupA),
+      mapping: definePriceIntent.payload.sourceAssertion.mapping,
+      priceRef,
+      revisionId,
+      sourceRecord: {
+        sourceRecordRef: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceRecordRef,
+        sourceSystem: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceSystem,
+      },
+    },
+  });
 const priceGroupCreateIntent = Schema.decodeUnknownSync(SymmyCatalogPricingInventoryIntentSchema)({
   _tag: 'PriceGroupCreate',
   payload: {
@@ -589,47 +610,162 @@ interface ReviseProblem {
   readonly code: string;
   readonly status: number;
 }
-/** The Pricing owner reads and refusals the batch route adds: the current definition of a price and a REVISE refusal. */
+/** A revision the owner accepts only once the scheduled amounts after it are acknowledged. */
+const acknowledgeFirst = 'ACKNOWLEDGE_FIRST';
+const acknowledgement = {
+  actingPrincipalId: executorId,
+  fingerprint: 'a'.repeat(64),
+  intendedEffectivePeriod: { effectiveFrom: '2026-11-07T10:00:00.000Z', effectiveTo: '2027-01-01T00:00:00.000Z' },
+  intendedMonetaryAmount: { amount: '30.000000000', currencyCode: 'CZK' },
+  intent: 'VALUE_ONLY_CURRENT',
+  presentedFuture: [],
+  priceRef,
+  scheduleRevision: 1,
+  targetRevisionId: priceRevision.revisionId,
+};
+const heldRevision = {
+  definition: { identityKey: definePriceIntent.payload.identityKey, priceRef, revision: priceRevision },
+  effectivePeriod: { effectiveFrom: priceRevision.effectiveFrom, effectiveTo: null },
+  lineage: { correctedRevisionId: null, kind: 'INITIAL', previousRevisionId: null },
+};
+const problemResponse = (body: Readonly<Record<string, typeof Schema.Json.Type>>, status: number) =>
+  Response.json(body, { headers: { 'content-type': 'application/problem+json' }, status });
+
+/** The answer to a REVISE that needs an acknowledgement first and takes the confirmed one. */
+const acknowledgedRevise = (request: Request) =>
+  request.headers.get('idempotency-key')?.endsWith(':acknowledged') === true
+    ? {
+        event: 'owner-acknowledged-write',
+        response: Response.json({ outcome: 'PRICE_REVISION_CREATED', revision: heldRevision }),
+      }
+    : {
+        event: 'owner-write',
+        response: problemResponse(
+          {
+            _tag: 'RevisePriceActionAcknowledgementRequiredProblem',
+            acknowledgement,
+            code: 'price_schedule_acknowledgement_required',
+            detail: 'Internal owner acknowledgement',
+            status: 422,
+            title: 'Acknowledgement required',
+            type: 'https://ontos.dev/problems/x',
+          },
+          422,
+        ),
+      };
+
+/** The Pricing owner reads and refusals the batch route adds: what Pricing holds under an identity and a refusal. */
 const pricingOwnerMock = (
   request: Request,
-  options: { readonly definitionGroup: typeof priceGroupA; readonly reviseProblem: ReviseProblem | undefined },
+  options: {
+    readonly heldGroup: typeof priceGroupA | 'UNAVAILABLE';
+    readonly reviseProblem: ReviseProblem | typeof acknowledgeFirst | undefined;
+  },
 ): { readonly event: string; readonly response: Response } | undefined => {
-  const { definitionGroup, reviseProblem } = options;
+  const { heldGroup, reviseProblem } = options;
   if (request.url.includes('/reads/price-group-catalog-head')) {
     return { event: 'owner-catalog-head-read', response: Response.json({ catalogRevision: 6 }) };
   }
   if (reviseProblem !== undefined && request.url.includes('/actions/revise-price')) {
-    return {
-      event: 'owner-write',
-      response: Response.json(
-        { ...reviseProblem, detail: 'Internal owner refusal', title: 'Refused', type: 'https://ontos.dev/problems/x' },
-        { headers: { 'content-type': 'application/problem+json' }, status: reviseProblem.status },
-      ),
-    };
-  }
-  return request.url.includes('/reads/price-definition')
-    ? {
-        event: 'owner-price-definition-read',
-        response: Response.json({
-          currentEvidence: {
-            observedAt: '2026-11-07T10:00:02.000Z',
-            priceRef,
-            revision: priceRevision.revision,
-            revisionId: priceRevision.revisionId,
-          },
-          definition: {
-            identityKey: {
-              ...definePriceIntent.payload.identityKey,
-              priceGroupSelector: { kind: 'PRICE_GROUP', priceGroupRef: definitionGroup },
+    return reviseProblem === acknowledgeFirst
+      ? acknowledgedRevise(request)
+      : {
+          event: 'owner-write',
+          response: problemResponse(
+            {
+              ...reviseProblem,
+              detail: 'Internal owner refusal',
+              title: 'Refused',
+              type: 'https://ontos.dev/problems/x',
             },
-            priceRef,
-            revision: priceRevision,
-          },
-          outcome: 'PRICE_DEFINITION_CURRENT',
-        }),
-      }
-    : undefined;
+            reviseProblem.status,
+          ),
+        };
+  }
+  if (!request.url.includes('/reads/current-prices-by-identity')) {
+    return undefined;
+  }
+  if (heldGroup === 'UNAVAILABLE') {
+    return { event: 'owner-price-identity-read', response: new Response('unavailable', { status: 500 }) };
+  }
+  const { identityKey } = definePriceIntent.payload;
+  return {
+    event: 'owner-price-identity-read',
+    // A price another list holds is not held under the identity of this one.
+    response: Response.json({
+      results: [
+        heldGroup.resourceId === priceGroupA.resourceId
+          ? {
+              current: { ...heldRevision, provenance: { kind: 'NO_SOURCE_ASSERTION' } },
+              future: [],
+              identityKey,
+              outcome: 'CURRENT',
+              priceRef,
+              scheduleRevision: 1,
+            }
+          : { identityKey, outcome: 'ABSENT' },
+      ],
+    }),
+  };
 };
+
+const currentDefinitionId = '10000000-0000-4000-8000-000000000071';
+/** The list as Price Group Catalog holds it now, with the definition in force. */
+const heldListGroup = (ref: typeof priceGroupA) => ({
+  businessCode: 'INTERNAL_GROUP',
+  catalogRevision: 1,
+  definition: {
+    acceptedCatalogRevision: 1,
+    classificationPurpose: 'Internal price classification',
+    compatibilityContracts: [{ contractId: 'internal-contract', version: 1 }],
+    created: {
+      actionInvocationId: invocationId,
+      actorPrincipalId: executorId,
+      reason: 'Explicit internal source definition',
+      trustedAt: '2026-11-07T10:00:00.000Z',
+    },
+    definitionRevisionId: currentDefinitionId,
+    description: 'Internal fixture definition',
+    displayName: 'Internal Group',
+    effectivePeriod: { effectiveFrom: '2026-11-07T10:00:00.000Z', effectiveTo: null },
+    meaningFingerprint: 'b'.repeat(64),
+    previousDefinitionRevisionId: null,
+    priceGroupRef: ref,
+    revisionNumber: 1,
+    semanticContinuity: null,
+  },
+  lifecycle: { activeFrom: '2026-11-07T10:00:00.000Z', retiredAt: null, state: 'ACTIVE' },
+  meaningFingerprint: 'b'.repeat(64),
+});
+/** A list the request sent unchanged, compared with one definition when it arrived. */
+const priceGroupKeepEffect = (definitionRevisionId: string, latestDefinitionRevisionId: string = currentDefinitionId) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...effect,
+    intent: {
+      _tag: 'PriceGroupKeep',
+      definitionRevisionId,
+      latestDefinitionRevisionId,
+      priceGroupRef: priceGroupA,
+      sourceCorrelation: {
+        issuer: 'internal-ebs',
+        mappingVersion: 'internal-1',
+        namespace: 'catalog',
+        recordKey: 'product-1',
+        routeId: 'route-1',
+        sourceOccurrenceId: 'occurrence-1',
+      },
+      verdict: 'UNCHANGED',
+    },
+    ref: {
+      ...effect.ref,
+      operation: {
+        entrypointKey: 'pricing.price-group-catalog.create-price-group-definition-revision',
+        moduleId: 'pricing.price-group-catalog',
+        schemaVersion: '1',
+      },
+      originalTarget: priceGroupA,
+    },
+  });
 
 const provisionRef = (resourceType: string, resourceId: string) => ({
   moduleId: 'commerce.inventory',
@@ -672,6 +808,11 @@ const provisioningResult = Schema.decodeUnknownSync(SourceStockItemProvisioningS
   ],
   stockItem: { disposition: 'ESTABLISHED', ref: provisionRef('stock-item', '10000000-0000-4000-8000-000000000066') },
 });
+const gtinConfirmationMock = (request: Request) =>
+  request.url.includes('/actions/confirm-gtin')
+    ? Option.some({ event: 'owner-write', response: Promise.resolve(Response.json({ revision: 3 })) })
+    : Option.none();
+
 const inventoryProvisioningMock = (request: Request) => {
   if (request.url.includes('/actions/provision-source-stock-item')) {
     return Option.some({
@@ -740,18 +881,23 @@ const readinessMock = (request: Request, selected?: ReadinessWire) => {
 const importSourceAssertionResult = (rejection: string | undefined) => {
   const assertionId = '10000000-0000-4000-8000-000000000051';
   const accepted = rejection === undefined ? 1 : 0;
+  const duplicate = rejection === 'UNCHANGED_QUANTITY' || rejection === 'ALREADY_ACCEPTED' ? 1 : 0;
+  const refused =
+    duplicate === 1
+      ? { assertionId, duplicateOfAssertionId: assertionId, reason: rejection, status: 'DUPLICATE' }
+      : { assertionId, reason: rejection, status: 'REJECTED' };
   return {
     items: [
       rejection === undefined
         ? { assertionId, postEffectOnHand: { amount: '5', unitRef }, status: 'ACCEPTED' }
-        : { assertionId, reason: rejection, status: 'REJECTED' },
+        : refused,
     ],
     summary: {
       accepted,
       allItemsDeterminate: true,
-      duplicates: 0,
+      duplicates: duplicate,
       indeterminate: 0,
-      rejected: 1 - accepted,
+      rejected: 1 - accepted - duplicate,
       stale: 0,
     },
   };
@@ -768,8 +914,8 @@ const harness = (
   },
   groupReceipt?: typeof PriceGroupResultLookupResponseSchema.Encoded,
   variantBindingReceipt?: { readonly changed?: boolean },
-  definitionGroup = priceGroupA,
-  reviseProblem?: ReviseProblem,
+  heldGroup: typeof priceGroupA | 'UNAVAILABLE' = priceGroupA,
+  reviseProblem?: ReviseProblem | typeof acknowledgeFirst,
   readinessWire?: ReadinessWire,
   importRejection?: string,
 ) => {
@@ -822,6 +968,7 @@ const harness = (
         Response.json({
           associations: [
             {
+              group: heldListGroup(lookupPriceGroup),
               priceGroupRef: lookupPriceGroup,
               sourceCorrelation: {
                 issuer: 'internal-ebs',
@@ -840,7 +987,8 @@ const harness = (
     }
     const pricingMock = readinessMock(request, readinessWire).pipe(
       Option.orElse(() => inventoryProvisioningMock(request)),
-      Option.getOrElse(() => pricingOwnerMock(request, { definitionGroup, reviseProblem })),
+      Option.orElse(() => gtinConfirmationMock(request)),
+      Option.getOrElse(() => pricingOwnerMock(request, { heldGroup, reviseProblem })),
     );
     if (pricingMock !== undefined) {
       events.push(pricingMock.event);
@@ -1131,6 +1279,42 @@ describe('Symmy native public owner adapter transport', () => {
       }),
     );
   });
+  it.effect.each([
+    ['UNCHANGED_QUANTITY', 'accepted_no_change'],
+    ['ALREADY_ACCEPTED', 'duplicate'],
+  ] as const)('settles a Stock DUPLICATE answered %s as %s', ([reason, status]) => {
+    const h = harness(
+      false,
+      stockEffectForBackend('native-backend-A'),
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      priceGroupA,
+      undefined,
+      undefined,
+      reason,
+    );
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const outcome = yield* adapter.execute({
+          ...h.input,
+          inventoryBackendId: 'native-backend-A',
+          readOriginalActionInvocation: () =>
+            Effect.succeed(
+              h.events.includes('owner-write')
+                ? Option.some({ actionInvocationId: invocationId, status: 'succeeded' })
+                : Option.none(),
+            ),
+        });
+        expect(outcome.status).toBe(status);
+      }),
+    );
+  });
+
   it.effect('settles a Stock row refused for a retired Item as invalid, not as a pending dependency', () => {
     const h = harness(
       false,
@@ -1773,6 +1957,13 @@ describe('Symmy native public owner adapter transport', () => {
         expect(recovered).toMatchObject({ outcome: { status }, status: 'settled' });
         expect(h.events.filter((event) => event === 'owner-write')).toHaveLength(1);
         expect(h.events.filter((event) => event === 'owner-recovery')).toHaveLength(1);
+        // The dependents of a held Product read the binding's receipt as they would read a create receipt.
+        expect(h.receipts.every(Schema.is(SymmyCatalogPricingInventoryReceiptSchema.members[0]))).toBe(true);
+        expect(h.receipts[0]).toMatchObject({
+          actionInvocationId: invocationId,
+          initialVariantRef: variantRef,
+          productRef,
+        });
       }),
     );
   });
@@ -1865,7 +2056,7 @@ describe('Symmy native public owner adapter transport', () => {
         const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' });
         expect(outcome.status).toBe('unresolved');
         expect(h.events).not.toContain('owner-write');
-        expect(h.events.filter((event) => event === 'owner-price-definition-read')).toHaveLength(1);
+        expect(h.events.filter((event) => event === 'owner-price-identity-read')).toHaveLength(1);
       }),
     );
   });
@@ -1911,6 +2102,35 @@ describe('Symmy native public owner adapter transport', () => {
       }),
     );
   });
+  it.effect('confirms the scheduled amounts and writes a change under them with its own Idempotency-Key', () => {
+    const h = harness(
+      false,
+      priceReviseEffect(priceGroupA),
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      priceGroupA,
+      acknowledgeFirst,
+    );
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' });
+        expect(outcome.status).toBe('accepted_change');
+        const writes = h.requests.filter((request) => request.url.includes('/actions/revise-price'));
+        expect(writes.map((request) => request.headers.get('idempotency-key'))).toEqual([
+          priceReviseEffect(priceGroupA).ref.effectId,
+          `${priceReviseEffect(priceGroupA).ref.effectId}:acknowledged`,
+        ]);
+        const confirmed = yield* Effect.promise(() => writes[1]?.json() ?? Promise.resolve(null));
+        expect(confirmed).toMatchObject({ acknowledgement, monetaryAmount: acknowledgement.intendedMonetaryAmount });
+        expect(confirmed).not.toHaveProperty('effectiveFrom');
+      }),
+    );
+  });
   it.effect('refuses a batch REVISE whose intent names no price list', () => {
     const h = harness(false, priceReviseEffect());
     return h.provide(
@@ -1922,7 +2142,109 @@ describe('Symmy native public owner adapter transport', () => {
       }),
     );
   });
-  it.effect('rejects a persisted direct Price command without a qualified list binding before owner dispatch', () => {
+  it.effect.each([
+    { definitionGroup: priceGroupA, expected: 'accepted_no_change', reason: 'is still held' },
+    {
+      definitionGroup: priceGroupA,
+      expected: 'conflict',
+      reason: 'was replaced since admission',
+      revisionId: '10000000-0000-4000-8000-000000000069',
+    },
+    { definitionGroup: priceGroupB, expected: 'conflict', reason: 'is current in another list' },
+  ])(
+    'answers a kept Price $expected when the revision it was compared on $reason',
+    ({ definitionGroup, expected, revisionId }) => {
+      const h = harness(
+        false,
+        priceKeepEffect(revisionId),
+        productId,
+        priceGroupA,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        definitionGroup,
+      );
+      return h.provide(
+        Effect.gen(function* test() {
+          const adapter = yield* h.adapter;
+          const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' });
+          expect(outcome.status).toBe(expected);
+          // The only owner call is the read of the held price: nothing is written for a kept price.
+          expect(h.events).toEqual(['owner-price-identity-read']);
+        }),
+      );
+    },
+  );
+  it.effect('fails a kept Price to be retried when Pricing cannot answer for it', () => {
+    const h = harness(
+      false,
+      priceKeepEffect(),
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      'UNAVAILABLE',
+    );
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const exit = yield* Effect.exit(
+          adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' }),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(h.events).toEqual(['owner-price-identity-read']);
+      }),
+    );
+  });
+  it.effect.each([
+    { definitionRevisionId: currentDefinitionId, expected: 'accepted_no_change', reason: 'is still in force' },
+    {
+      definitionRevisionId: '10000000-0000-4000-8000-000000000072',
+      expected: 'conflict',
+      reason: 'was replaced since admission',
+    },
+    {
+      definitionRevisionId: currentDefinitionId,
+      expected: 'conflict',
+      latestDefinitionRevisionId: '10000000-0000-4000-8000-000000000073',
+      reason: 'no longer is the latest stated one',
+    },
+  ])(
+    'answers a kept price list $expected when the definition it was compared on $reason',
+    ({ definitionRevisionId, expected, latestDefinitionRevisionId }) => {
+      const h = harness(false, priceGroupKeepEffect(definitionRevisionId, latestDefinitionRevisionId));
+      return h.provide(
+        Effect.gen(function* test() {
+          const adapter = yield* h.adapter;
+          const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListsBatchUpsert' });
+          expect(outcome.status).toBe(expected);
+          expect(h.events).toEqual(['owner-group-source-read']);
+        }),
+      );
+    },
+  );
+  it.effect('does not answer a kept Price while new effects may not execute', () => {
+    const h = harness(false, priceKeepEffect());
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const exit = yield* Effect.exit(
+          adapter.execute({
+            ...h.input,
+            canExecuteNewEffects: false,
+            legalEntityId,
+            routeKey: 'priceListPricesBatch',
+          }),
+        );
+        expect(Exit.isSuccess(exit)).toBe(false);
+        expect(h.requests).toHaveLength(0);
+      }),
+    );
+  });
+  it.effect('rejects a direct Price command to a list its source did not create before owner dispatch', () => {
     const h = harness(false, priceDefinitionEffect(priceGroupB), productId, priceGroupA, false, {
       assessment: canonicalPriceAssessment,
       receipt: originalPriceReceipt('CREATED'),
@@ -1932,7 +2254,7 @@ describe('Symmy native public owner adapter transport', () => {
         const adapter = yield* h.adapter;
         const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListsBatchUpsert' });
         expect(outcome.status).toBe('unresolved');
-        expect(h.requests).toHaveLength(0);
+        expect(h.events).not.toContain('owner-price-write');
       }),
     );
   });
@@ -2402,16 +2724,20 @@ const resolvedIntentOf = (resolved: SymmyPinnedEffect | undefined) => ({
   tag: resolved?.intent?._tag,
 });
 
-const gtinEffectOf = (code = '4006381333931') => {
+const gtinEffectOf = (code = '4006381333931', expectedRevision?: number) => {
+  const candidate = {
+    attributionEvidenceRef: 'symmy-product:key:0',
+    candidateJson: JSON.stringify(code),
+    effectiveAt: '2026-01-01T00:00:00.000Z',
+    reason: 'Symmy product import',
+  };
+  if (expectedRevision !== undefined) {
+    Object.assign(candidate, { expectedRevision });
+  }
   const planned = dependentEffect(
     {
       _tag: 'ConfirmVariantGtin',
-      payload: {
-        attributionEvidenceRef: 'symmy-product:key:0',
-        candidateJson: JSON.stringify(code),
-        effectiveAt: '2026-01-01T00:00:00.000Z',
-        reason: 'Symmy product import',
-      },
+      payload: candidate,
     },
     { entrypointKey: 'commerce.catalog.confirm-gtin', moduleId: 'commerce.catalog', schemaVersion: '1' },
   );
@@ -2751,6 +3077,46 @@ describe('Symmy commands on the Product the same job creates', () => {
     }),
   );
 
+  it.effect('confirms a retired GTIN again from the revision the plan states, whichever Variant held it', () => {
+    const selected = gtinEffectOf('4006381333931', 2);
+    const h = harness(
+      false,
+      selected,
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      priceGroupA,
+      undefined,
+      {
+        action: '/reads/gtin-current',
+        response: {
+          attributionEvidenceRef: 'symmy-product:retired',
+          code: '4006381333931',
+          revision: 2,
+          state: 'RETIRED',
+          target: { kind: 'VARIANT', tenantId, variantId: productId },
+          targetEligible: false,
+        },
+      },
+    );
+    return h.provide(
+      Effect.gen(function* confirmsAgain() {
+        const adapter = yield* h.adapter;
+        const outcome = yield* adapter.execute({
+          ...h.input,
+          acceptedPlan: gtinPlan(selected),
+          dependencies: [parentState],
+          legalEntityId,
+        });
+        expect(outcome.status).toBe('accepted_change');
+        expect(h.requests.filter((request) => request.url.includes('/actions/confirm-gtin'))).toHaveLength(1);
+      }),
+    );
+  });
+
   it.effect('recovers an original committed GTIN without consulting later target lifecycle', () => {
     const selected = gtinEffectOf();
     const h = harness(
@@ -2896,6 +3262,37 @@ describe('Symmy commands on the Product the same job creates', () => {
       const other = yield* resolutionOf(priceEffectOf(), [parentState], '10000000-0000-4000-8000-0000000000bb');
       expect(Exit.isFailure(other.exit)).toBe(true);
       expect(other.h.resolvedEffects).toHaveLength(0);
+    }),
+  );
+
+  it.effect('resolves from the binding of a held Product, to the held further Variant the command names', () =>
+    Effect.gen(function* resolvesHeld() {
+      const bound = {
+        ...parentState,
+        effect: { ...bindInitialVariantEffect, effectKey: parentState.effect.effectKey },
+      };
+      const planned = factsEffectOf();
+      const named = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...planned,
+        intent: {
+          ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(planned.intent),
+          variantRef: furtherVariantRef,
+        },
+      });
+      const { h } = yield* resolutionOf(named, [bound]);
+      const [resolved] = h.resolvedEffects;
+      expect(resolvedIntentOf(resolved).payload).toMatchObject({ productRef, variantRef: furtherVariantRef });
+      expect(resolved?.ref.originalTarget).toEqual(furtherVariantRef);
+      const foreign = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...named,
+        intent: {
+          ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(named.intent),
+          variantRef: { ...furtherVariantRef, tenantId: '10000000-0000-4000-8000-0000000000aa' },
+        },
+      });
+      const refused = yield* resolutionOf(foreign, [bound]);
+      expect(Exit.isFailure(refused.exit)).toBe(true);
+      expect(refused.h.resolvedEffects).toHaveLength(0);
     }),
   );
 
@@ -4203,4 +4600,344 @@ describe('Symmy Product readiness', () => {
       }),
     );
   });
+});
+
+const selectedEffect = (
+  request: Parameters<typeof dependentEffect>[0],
+  entrypointKey: string,
+  named: readonly (typeof productParent)[] = [],
+) => {
+  const selected = dependentEffect(request, { entrypointKey, moduleId: 'commerce.catalog', schemaVersion: '1' }, named);
+  return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...selected,
+    itemId: '10000000-0000-4000-8000-000000000071',
+    ref: { ...selected.ref, effectId: '10000000-0000-4000-8000-000000000073' },
+  });
+};
+const runOwnerWrite = (
+  original: ReturnType<typeof selectedEffect>,
+  respond: (url: string) => Response | undefined,
+  writes: string[],
+  dependencies: readonly (typeof parentState)[] = [parentState],
+  acceptedPlan = provisionPlan(original),
+) => {
+  const h = harness(false, original);
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const request = new Request(input, init);
+    const answer = respond(request.url);
+    if (answer === undefined) {
+      return h.fetch(request);
+    }
+    if (request.url.includes('/actions/')) {
+      writes.push(request.url);
+    }
+    return Promise.resolve(answer);
+  };
+  return h.provide(
+    Effect.gen(function* executes() {
+      const adapter = yield* h.adapter;
+      const outcome = yield* adapter.execute({
+        ...h.input,
+        acceptedPlan,
+        dependencies,
+      });
+      return { outcome, resolved: h.resolvedEffects[0] };
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+  );
+};
+
+describe('Symmy writes on the facts of a Product Catalog holds', () => {
+  const itemState = {
+    axisRevision: 1,
+    hasLocalizedName: true,
+    lifecycle: 'ACTIVE',
+    localized: [],
+    productRef,
+    productTypeAssigned: true,
+    revision: 7,
+    supplementaryFacts: { revision: 0 },
+    untypedDecision: { expectedValueRevisionTokens: [], expectedVariantRevisionTokens: [], revision: 0 },
+    variants: [
+      {
+        lifecycle: 'ACTIVE',
+        localized: [],
+        revision: 4,
+        unit: { divisible: false, revision: 2, unitRef },
+        variantRef,
+      },
+    ],
+  };
+  const newUnit = { ...unitRef, resourceId: '10000000-0000-4000-8000-000000000093' };
+  it.effect('reads the revisions a Variant Unit write fences on when it runs', () =>
+    Effect.gen(function* unitWrite() {
+      const writes: string[] = [];
+      const { outcome, resolved } = yield* runOwnerWrite(
+        selectedEffect(
+          { _tag: 'SetVariantUnit', divisible: false, evidenceRefs: ['evidence'], unitRef: newUnit },
+          'commerce.catalog.set-product-unit-target-divisibility',
+        ),
+        (url) => {
+          if (url.includes('/reads/product-import-state')) {
+            return Response.json(itemState);
+          }
+          return url.includes('/actions/set-product-unit-target-divisibility')
+            ? Response.json({
+                changed: true,
+                ruleRevision: { revision: 1, rounding: 'HALF_UP', step: '1', unit: newUnit },
+                unit: newUnit,
+              })
+            : undefined;
+        },
+        writes,
+      );
+      expect(outcome.status).toBe('accepted_change');
+      expect(Schema.is(Schema.TaggedStruct('CatalogReadinessUnit', {}))(resolved?.intent)).toBe(true);
+      expect(resolved?.intent).toMatchObject({
+        payload: {
+          expectedCurrentRevision: 2,
+          expectedSources: { product: { revision: 7 }, variant: { revision: 4 } },
+          target: { unit: newUnit },
+        },
+      });
+      expect(writes).toHaveLength(1);
+    }),
+  );
+
+  it.effect('gives the Unit of a further Variant created in the job to that Variant, not the initial one', () =>
+    Effect.gen(function* createdVariantUnit() {
+      const base = selectedEffect(
+        { _tag: 'SetVariantUnit', divisible: false, evidenceRefs: ['evidence'], unitRef: newUnit },
+        'commerce.catalog.set-product-unit-target-divisibility',
+        [variantParent],
+      );
+      const original = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...base,
+        itemId: '10000000-0000-4000-8000-000000000075',
+        ref: { ...base.ref, effectId: '10000000-0000-4000-8000-000000000076' },
+      });
+      const variantCreate = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...dependentVariantEffect,
+        itemId: '10000000-0000-4000-8000-000000000077',
+        ref: { ...dependentVariantEffect.ref, effectId: '10000000-0000-4000-8000-000000000078' },
+      });
+      const { outcome, resolved } = yield* runOwnerWrite(
+        original,
+        (url) => {
+          if (url.includes('/reads/product-import-state')) {
+            return Response.json({
+              ...itemState,
+              variants: [
+                ...itemState.variants,
+                { lifecycle: 'ACTIVE', localized: [], revision: 9, variantRef: furtherVariantRef },
+              ],
+            });
+          }
+          return url.includes('/actions/set-product-unit-target-divisibility')
+            ? Response.json({
+                changed: true,
+                ruleRevision: { revision: 1, rounding: 'HALF_UP', step: '1', unit: newUnit },
+                unit: newUnit,
+              })
+            : undefined;
+        },
+        [],
+        [parentState, { ...variantParentState, effect: variantCreate }],
+        Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+          items: [
+            { effects: [effect], itemId: effect.itemId, itemKey: 'product-item' },
+            { effects: [variantCreate], itemId: variantCreate.itemId, itemKey: 'variant-item' },
+            { effects: [original], itemId: original.itemId, itemKey: 'provision-item' },
+          ],
+        }),
+      );
+      expect(outcome.status).toBe('accepted_change');
+      expect(resolved?.intent).toMatchObject({
+        payload: {
+          expectedSources: { variant: { resourceRef: furtherVariantRef, revision: 9 } },
+          target: { targetId: furtherVariantRef.resourceId },
+        },
+      });
+    }),
+  );
+
+  it.effect('retires a Product on the revision read when the retirement runs', () =>
+    Effect.gen(function* retirement() {
+      const writes: string[] = [];
+      const { outcome, resolved } = yield* runOwnerWrite(
+        selectedEffect(
+          { _tag: 'HeldCatalogReadiness', evidenceRefs: ['evidence'], step: 'RETIRE' },
+          'commerce.catalog.retire-product',
+        ),
+        (url) => {
+          if (url.includes('/reads/product-import-state')) {
+            return Response.json(itemState);
+          }
+          return url.includes('/actions/retire-product')
+            ? Response.json({ product: { ...result.product, lifecycle: 'RETIRED', revision: 8 } })
+            : undefined;
+        },
+        writes,
+      );
+      expect(outcome.status).toBe('accepted_change');
+      expect(Schema.is(Schema.TaggedStruct('CatalogRetireProduct', {}))(resolved?.intent)).toBe(true);
+      expect(resolved?.intent).toMatchObject({ payload: { expectedRevision: 7, productRef } });
+      expect(writes).toHaveLength(1);
+    }),
+  );
+
+  it.effect('retires the Variant of the source record of its item', () =>
+    Effect.gen(function* variantRetirement() {
+      const base = selectedEffect(
+        { _tag: 'HeldCatalogReadiness', evidenceRefs: ['evidence'], step: 'RETIRE' },
+        'commerce.catalog.retire-variant',
+      );
+      const original = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...base,
+        dependsOn: [productParent],
+        effectKey: 'variant-retire',
+        intent: {
+          _tag: 'CatalogRetireVariant',
+          payload: { expectedVariantRevision: 4, reason: 'Symmy product import', variantRef },
+          productRef,
+        },
+        ref: {
+          ...base.ref,
+          mappingVersion: initialVariantSource.mappingRevision,
+          occurrence: {
+            occurrenceId: 'occurrence-1',
+            record: {
+              entityKind: 'VARIANT',
+              issuerId: initialVariantSource.issuerId,
+              route: { integrationRouteId: initialVariantSource.routeScope, tenantId },
+              sourceNamespace: initialVariantSource.recordNamespace,
+              sourceRecordId: initialVariantSource.recordId,
+            },
+          },
+          originalTarget: variantRef,
+        },
+      });
+      const writes: string[] = [];
+      const { outcome } = yield* runOwnerWrite(
+        original,
+        (url) =>
+          url.includes('/actions/retire-variant')
+            ? Response.json({ variant: { ...result.product.variants[0], lifecycle: 'RETIRED' } })
+            : undefined,
+        writes,
+      );
+      expect(outcome.status).toBe('accepted_change');
+      expect(writes).toHaveLength(1);
+    }),
+  );
+
+  it.effect('confirms a further Variant from its own item, on the source record of that item', () =>
+    Effect.gen(function* furtherConfirmation() {
+      const base = selectedEffect(
+        { _tag: 'HeldCatalogReadiness', evidenceRefs: ['evidence'], step: 'CONFIRM' },
+        'commerce.catalog.confirm-variant-combination',
+      );
+      const original = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...base,
+        effectKey: 'variant-confirm',
+        ref: {
+          ...base.ref,
+          mappingVersion: initialVariantSource.mappingRevision,
+          occurrence: {
+            occurrenceId: 'occurrence-1',
+            record: {
+              entityKind: 'VARIANT',
+              issuerId: initialVariantSource.issuerId,
+              route: { integrationRouteId: initialVariantSource.routeScope, tenantId },
+              sourceNamespace: initialVariantSource.recordNamespace,
+              sourceRecordId: initialVariantSource.recordId,
+            },
+          },
+        },
+      });
+      const writes: string[] = [];
+      const { outcome, resolved } = yield* runOwnerWrite(
+        original,
+        (url) => {
+          if (url.includes('/reads/product-import-state')) {
+            return Response.json(itemState);
+          }
+          return url.includes('/actions/confirm-variant-combination')
+            ? Response.json({
+                changed: true,
+                combinationAxisRevision: 1,
+                combinationKey: 'a'.repeat(64),
+                variant: result.product.variants[0],
+                variantRevision: 5,
+              })
+            : undefined;
+        },
+        writes,
+      );
+      expect(resolved?.intent).toMatchObject({
+        payload: { expectedAxisRevision: 1, expectedVariantRevision: 4, variantRef },
+      });
+      expect(outcome.status).toBe('accepted_change');
+      expect(writes).toHaveLength(1);
+    }),
+  );
+
+  it.effect('states the supplementary facts of the Product the receipt names', () =>
+    Effect.gen(function* supplementary() {
+      const writes: string[] = [];
+      const { outcome, resolved } = yield* runOwnerWrite(
+        selectedEffect(
+          {
+            _tag: 'SetProductSupplementaryFacts',
+            payload: {
+              evidenceRefs: ['evidence'],
+              expectedRevision: 3,
+              reason: 'Symmy product import',
+              taxCategory: 'cz.vat.standard',
+            },
+          },
+          'commerce.catalog.set-product-supplementary-facts',
+        ),
+        (url) =>
+          url.includes('/actions/set-product-supplementary-facts')
+            ? Response.json({ changed: true, revision: 4 })
+            : undefined,
+        writes,
+      );
+      expect(outcome.status).toBe('accepted_change');
+      expect(Schema.is(Schema.TaggedStruct('CatalogSetProductSupplementaryFacts', {}))(resolved?.intent)).toBe(true);
+      expect(resolved?.intent).toMatchObject({
+        payload: { expectedRevision: 3, productRef, taxCategory: 'cz.vat.standard' },
+      });
+      expect(writes).toHaveLength(1);
+    }),
+  );
+
+  it.effect('states the whole category set of a Product in one write', () =>
+    Effect.gen(function* categorySet() {
+      const categoryRef = {
+        ...productRef,
+        resourceId: '10000000-0000-4000-8000-000000000091',
+        resourceType: 'commerce.catalog.product-category',
+      };
+      const writes: string[] = [];
+      const { outcome, resolved } = yield* runOwnerWrite(
+        selectedEffect(
+          {
+            _tag: 'SetProductCategories',
+            payload: { categoryRefs: [categoryRef], reason: 'Symmy product import' },
+          },
+          'commerce.catalog.set-product-category-assignments',
+        ),
+        (url) =>
+          url.includes('/actions/set-product-category-assignments')
+            ? Response.json({ added: [categoryRef], assignmentRevision: 2, changed: true, productRef, removed: [] })
+            : undefined,
+        writes,
+      );
+      expect(Schema.is(Schema.TaggedStruct('CatalogSetProductCategories', {}))(resolved?.intent)).toBe(true);
+      expect(resolved?.intent).toMatchObject({ payload: { categoryRefs: [categoryRef], productRef } });
+      expect(outcome.status).toBe('accepted_change');
+      expect(writes).toHaveLength(1);
+    }),
+  );
 });

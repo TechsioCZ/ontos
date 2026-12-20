@@ -390,9 +390,23 @@ export const makePurchasingApprovalNativeFixture = Effect.fn('PurchasingApproval
     });
 
     const createRequest = Effect.fn('PurchasingApprovalNative.createRequest')(function* createRequest({
-      deliveryAddress = { country: 'CZ' },
+      deliveryAddress = {
+        addressLine1: '1 Native Street',
+        city: 'Prague',
+        countryCode: 'CZ',
+        email: 'buyer@example.test',
+        postalCode: '11000',
+        recipientName: 'Native Buyer',
+      },
       hierarchyTtlMilliseconds,
-      invoiceAddress = { country: 'CZ' },
+      invoiceAddress = {
+        addressLine1: '1 Native Street',
+        city: 'Prague',
+        countryCode: 'CZ',
+        email: 'buyer@example.test',
+        postalCode: '11000',
+        recipientName: 'Native Buyer',
+      },
       ttlMilliseconds = 5000,
       twoLevels = false,
       wrongApprover = false,

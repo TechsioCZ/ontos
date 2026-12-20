@@ -13,6 +13,10 @@ import type { OntosModuleManifestInput, OntosResourceType } from '@app/core-runt
 import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { acceptanceBundleResourceDescriptor } from './shared/resources/acceptance-bundle.ts';
+import { AcceptedOrdersApi } from './shared/apis/accepted-orders.ts';
+import { acceptedOrdersRead } from './src/api/accepted-orders.read.ts';
+import { BuyerInvoicesApi } from '@app/commerce-order-contracts/buyer-invoices';
+import { buyerInvoicesRead } from './src/api/buyer-invoices.read.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
 import { commitmentAttemptResourceDescriptor } from './shared/resources/commitment-attempt.ts';
 import { commitOrderAction } from './src/actions/commit-order.action.ts';
@@ -20,6 +24,8 @@ import { CommittedOrderApprovalEvidenceApi } from '@app/commerce-order-contracts
 import { completeOrderApprovalConsumptionAction } from './src/actions/complete-order-approval-consumption.action.ts';
 import { completeOrderPreparationAction } from './src/actions/complete-order-preparation.action.ts';
 import { finalizationIntentResourceDescriptor } from './shared/resources/finalization-intent.ts';
+import { importOrderInvoicesAction } from './src/actions/import-order-invoices.action.ts';
+import { ImportOrderInvoicesActionApi } from './shared/apis/import-order-invoices-action.ts';
 import { OrderCommitmentStateApi } from './shared/apis/order-commitment-state.ts';
 import { OrderFinalizationWorkApi } from './shared/apis/order-finalization-work.ts';
 import { orderResourceDescriptor } from './shared/resources/order.ts';
@@ -130,6 +136,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       commitOrderAction,
       completeOrderApprovalConsumptionAction,
       completeOrderPreparationAction,
+      importOrderInvoicesAction,
       prepareOrderCommitmentAction,
       reconcileOrderApprovalAction,
       recordOrderProofSetAction,
@@ -139,7 +146,10 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
     ],
     api: {
       // <generated-module-manifest-apis>
+      'accepted-orders': AcceptedOrdersApi,
+      'buyer-invoices': BuyerInvoicesApi,
       'committed-order-approval-evidence': CommittedOrderApprovalEvidenceApi,
+      'import-order-invoices-action': ImportOrderInvoicesActionApi,
       'order-commitment-state': OrderCommitmentStateApi,
       'order-finalization-work': OrderFinalizationWorkApi,
       'prepared-order-approval-binding': PreparedOrderApprovalBindingApi,
@@ -156,6 +166,17 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       // </generated-module-manifest-components>
     },
     events: [],
+    operationContracts: [
+      // <generated-module-manifest-operation-contracts>
+      { apiKey: 'accepted-orders', operationKey: 'acceptedOrders.execute', registration: acceptedOrdersRead },
+      { apiKey: 'buyer-invoices', operationKey: 'buyerInvoices.execute', registration: buyerInvoicesRead },
+      {
+        apiKey: 'import-order-invoices-action',
+        operationKey: 'importOrderInvoicesAction.execute',
+        registration: importOrderInvoicesAction,
+      },
+      // </generated-module-manifest-operation-contracts>
+    ],
     reports: [
       // <generated-module-manifest-reports>
       // </generated-module-manifest-reports>

@@ -206,6 +206,20 @@ describe('Catalog discovery classification batches', () => {
     }),
   );
 
+  it.effect('withholds a hidden category and everything below it, although each is published', () =>
+    Effect.gen(function* hiddenSubtree() {
+      const grants = new Map([first, second, intermediate, root].map((id) => [id, grant('FACET')] as const));
+      const hiddenRows = rows.map((entry) => (entry.categoryId === intermediate ? { ...entry, hidden: true } : entry));
+      const published = yield* assembleDiscoveryClassifications(page, fence, hiddenRows, publication(grants));
+      // The owner facts keep every assignment; only what customers see loses the hidden path.
+      expect(published.owner.get(productId)?.ancestors).toHaveLength(2);
+      expect(published.public?.get(productId)).toMatchObject({
+        ancestors: [{ ancestorRef: { resourceId: root }, viaDirectCategories: [{ resourceId: second }] }],
+        direct: [{ categoryRef: { resourceId: second } }],
+      });
+    }),
+  );
+
   it.effect('publishes only exactly representable ancestor use and via pairs', () =>
     Effect.gen(function* exactPairs() {
       const build = (grants: ReadonlyMap<string, CategoryPublication>) =>

@@ -41,6 +41,7 @@ const onboardingInvocation = 'ad140000-0000-4000-8000-000000000002';
 const contactInvocation = 'ad140000-0000-4000-8000-000000000003';
 const updateInvocation = 'ad140000-0000-4000-8000-000000000004';
 const endInvocation = 'ad140000-0000-4000-8000-000000000005';
+const restateInvocation = 'ad140000-0000-4000-8000-0000000000a1';
 const otherInvocation = 'ad140000-0000-4000-8000-000000000006';
 const instant = '2020-01-01T00:00:00.000Z';
 const customerSource = {
@@ -292,12 +293,13 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
               });
               expect(endedReplay.changed).toBe(false);
               expect(endedReplay.contactPoint).not.toHaveProperty('sourceReplayed');
-              expect(
-                yield* addContactPointSourceRecord(transaction, scope, {
-                  ...addCommand,
-                  sourceReference: { ...contactReference, occurrenceId: 'resurrect-address' },
-                }).pipe(Effect.flip),
-              ).toMatchObject({ reason: 'client_source_contact_record_already_bound' });
+              // The ended contact released its record: the source may state the value again.
+              const restated = yield* addContactPointSourceRecord(transaction, scope, {
+                ...addCommand,
+                sourceReference: { ...contactReference, occurrenceId: 'resurrect-address' },
+                acceptedByActionInvocationId: restateInvocation,
+              });
+              expect(restated.contactPointRef).not.toEqual(point.contactPointRef);
               const addressReference = {
                 source: addressSource,
                 recordId: 'address-id-1',
@@ -386,7 +388,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 .select()
                 .from(partySourceEffectReceipts)
                 .where(eq(partySourceEffectReceipts.tenantId, tenantId));
-              expect(receipts).toHaveLength(8);
+              expect(receipts).toHaveLength(9);
               const receiptDocument = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(receipts);
               expect(receiptDocument).not.toContain('source-one@example.invalid');
               expect(receiptDocument).not.toContain('source-two@example.invalid');

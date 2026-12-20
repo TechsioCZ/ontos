@@ -11,12 +11,7 @@ import { Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { assert, describe, expect, it } from 'effect-rstest';
 
-import {
-  SymmyClientIdempotencyKeySchema,
-  SymmyStockDependencyNotReadyProblemSchema,
-  SymmyStockInputProblemSchema,
-  SymmyStockSourceUnavailableProblemSchema,
-} from '../../api/symmy/contract.ts';
+import { SymmyClientIdempotencyKeySchema, SymmyStockSourceUnavailableProblemSchema } from '../../api/symmy/contract.ts';
 import { makeSymmyGovernedDispatch } from '../../api/symmy/governed-dispatch.ts';
 import { mapSymmyStockBatchRequest } from '../../api/symmy/stock-batch-public-contract.ts';
 import { SymmyStockBatchRequestSchema } from '../../api/symmy/stock-batch-request-contract.ts';
@@ -70,19 +65,19 @@ const route = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
   sourceRouteRevision: 'r1',
   tenantId,
 });
-const row = (itemKey: string) => ({
+const row = (sku: string) => ({
   businessObservedAt: '2026-01-01T10:00:00.000Z',
-  itemKey,
   locationKey: 'warehouse-1',
-  quantity: { amount: '10', unitId: unitRef.resourceId },
+  quantity: '10',
   revision: '1',
-  sourceReference: itemKey,
+  sku,
+  sourceReference: sku,
 });
 const publicRows = (stock: readonly Schema.Json[]) =>
   Schema.decodeUnknownSync(SymmyStockBatchRequestSchema)({ stock }).stock;
 const rows = publicRows([row('new-A'), row('new-B')]);
 /** What the owner receives: the same rows with the unit reference built for the route tenant. */
-const ownerRows = mapSymmyStockBatchRequest({ stock: rows }, tenantId);
+const ownerRows = mapSymmyStockBatchRequest({ stock: rows });
 const resolved = (itemKey: string) =>
   Schema.decodeUnknownSync(SourceStockPositionResolutionResponseSchema.members[0])({
     _tag: 'RESOLVED',
@@ -227,17 +222,9 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
         })),
       );
       expect(payload.stock).toEqual(ownerRows);
-      expect(payload.stock[0]?.quantity.unitRef).toEqual(unitRef);
+      expect(payload.stock[0]?.quantity).toBe('10');
       // The admitting route has a company; Inventory still receives only Tenant authority.
       expect(h.acquisitions).toEqual([{ audience: 'inventory' }, { audience: 'inventory' }]);
-    }),
-  );
-
-  it.effect('resolves each distinct ITEM+LOCATION once even when several source revisions name the pair', () =>
-    Effect.gen(function* test() {
-      const h = harness();
-      yield* h.apply(publicRows([row('new-A'), { ...row('new-A'), revision: '2' }, row('new-B')]));
-      expect(h.requests.filter((request) => request.url.includes('/reads/'))).toHaveLength(2);
     }),
   );
 
@@ -286,52 +273,46 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
         expect(h.requests[0]?.url).toContain('/actions/admit-symmy-sync');
       }
       const changed = harness({ admissionConflict: true, ownerStatus: 503, route: retained });
-      expect(
-        yield* changed
-          .apply(
-            publicRows([
-              {
-                ...row('new-A'),
-                quantity: { amount: '999', unitId: unitRef.resourceId },
-              },
-            ]),
-          )
-          .pipe(Effect.flip),
-      ).toMatchObject({ status: 409 });
+      expect(yield* changed.apply(publicRows([{ ...row('new-A'), quantity: '999' }])).pipe(Effect.flip)).toMatchObject({
+        status: 409,
+      });
       expect(changed.acquisitions).toEqual([]);
       expect(changed.requests).toHaveLength(1);
     }),
   );
 
-  it.effect('unprovisioned stock remains retryable and causes no admission', () =>
+  it.effect('admits a row the owners cannot apply together with the ready rows of the batch', () =>
     Effect.gen(function* test() {
-      const h = harness({ response: { _tag: 'UNRESOLVED', reason: 'ITEM_NOT_PROVISIONED' } });
-      const failure = yield* h.apply().pipe(Effect.flip);
-      expect(Schema.is(SymmyStockDependencyNotReadyProblemSchema)(failure)).toBe(true);
-      expect(failure).toMatchObject({ reason: 'ITEM_NOT_PROVISIONED', retryable: true, status: 503 });
-      expect(h.requests.every((request) => request.url.includes('/reads/'))).toBe(true);
+      for (const reason of [
+        'ITEM_NOT_PROVISIONED',
+        'POSITION_NOT_FOUND',
+        'POSITION_NOT_CURRENT',
+        'POSITION_CONFIGURATION_MISMATCH',
+        'STOCK_ITEM_RETIRED',
+      ] as const) {
+        const h = harness({ response: { _tag: 'UNRESOLVED', reason } });
+        expect(yield* h.apply()).toHaveLength(2);
+        const request = h.requests.at(-1);
+        assert.isDefined(request);
+        expect(request.url).toContain('/actions/admit-symmy-sync');
+        const payload = yield* Effect.promise(() => request.clone().json()).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(syncPayloadSchema)),
+        );
+        expect(payload.stockFacts?.map(({ resolution }) => resolution)).toEqual([
+          { _tag: 'UNRESOLVED', reason },
+          { _tag: 'UNRESOLVED', reason },
+        ]);
+      }
     }),
   );
 
-  it.effect('a retired Stock Item is a nonretryable row refusal, not a pending dependency', () =>
+  it.effect('asks Inventory nothing about an unenrolled location and leaves that row to the owner admission', () =>
     Effect.gen(function* test() {
-      const h = harness({ response: { _tag: 'UNRESOLVED', reason: 'STOCK_ITEM_RETIRED' } });
-      const failure = yield* h.apply().pipe(Effect.flip);
-      expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(true);
-      expect(failure).toMatchObject({ itemKey: 'new-A', reason: 'STOCK_ITEM_RETIRED', status: 422 });
-      expect(failure).not.toHaveProperty('retryable');
-      expect(h.requests.every((request) => request.url.includes('/reads/'))).toBe(true);
-    }),
-  );
-
-  it.effect('one unready row after a ready one admits no part of the batch', () =>
-    Effect.gen(function* test() {
-      const h = harness({ unprovisionedItemKey: 'new-B' });
-      const failure = yield* h.apply().pipe(Effect.flip);
-      expect(failure).toMatchObject({ itemKey: 'new-B', reason: 'ITEM_NOT_PROVISIONED', retryable: true });
+      const h = harness();
+      yield* h.apply(publicRows([{ ...row('new-A'), locationKey: 'foreign-warehouse' }, row('new-B')]));
       expect(h.requests.map((request) => new URL(request.url).pathname.split('/').at(-1))).toEqual([
         'source-stock-position-resolution',
-        'source-stock-position-resolution',
+        'admit-symmy-sync',
       ]);
     }),
   );
@@ -394,51 +375,14 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     }),
   );
 
-  it.effect('answers actionable nonretryable input errors before calling Inventory', () =>
-    Effect.gen(function* test() {
-      yield* Effect.forEach(
-        [
-          { reason: 'LOCATION_NOT_ENROLLED', row: { ...row('new-A'), locationKey: 'foreign-warehouse' } },
-          {
-            reason: 'UNIT_NOT_ENROLLED',
-            row: {
-              ...row('new-A'),
-              quantity: { amount: '1', unitId: '33333333-3333-4333-8333-333333333334' },
-            },
-          },
-        ],
-        ({ reason, row: invalid }) =>
-          Effect.gen(function* refuse() {
-            const h = harness();
-            const failure = yield* h.apply(publicRows([invalid])).pipe(Effect.flip);
-            expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(true);
-            expect(failure).toMatchObject({
-              itemKey: invalid.itemKey,
-              locationKey: invalid.locationKey,
-              reason,
-              status: 422,
-            });
-            expect('retryable' in failure && failure.retryable).not.toBe(true);
-            expect(h.requests).toHaveLength(0);
-          }),
-        { concurrency: 1 },
-      );
-    }),
-  );
-
   it.effect('preserves owner authority and readiness reasons without blaming the caller', () =>
     Effect.gen(function* test() {
-      for (const reason of [
-        'POLICY_NOT_FOUND',
-        'LOCATION_NOT_ALLOWED',
-        'ITEM_CORRELATION_AMBIGUOUS',
-        'POSITION_NOT_FOUND',
-      ] as const) {
+      for (const reason of ['POLICY_NOT_FOUND', 'LOCATION_NOT_ALLOWED', 'ITEM_CORRELATION_AMBIGUOUS'] as const) {
         const h = harness({ response: { _tag: 'UNRESOLVED', reason } });
         const failure = yield* h.apply().pipe(Effect.flip);
         expect(failure).toMatchObject({ reason, retryable: true, status: 503 });
-        expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(false);
-        expect(h.requests).toHaveLength(1);
+        // Both rows of the request are read together; the earlier one's refusal is still the answer.
+        expect(h.requests).toHaveLength(2);
       }
       const outage = yield* harness({ ownerStatus: 503 }).apply().pipe(Effect.flip);
       expect(Schema.is(SymmyStockSourceUnavailableProblemSchema)(outage)).toBe(true);

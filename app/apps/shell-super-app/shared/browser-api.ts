@@ -11,6 +11,7 @@ import { coreOperations } from '@app/core-runtime/sdk/core';
 import { ExternalIdentityApiGroup } from '@app/shared-contracts/external-identity';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
+import { PublicMediaIdSchema } from '@app/core-runtime/media/public-use-contract';
 import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
 import {
   MediaDisposalRequestBodySchema,
@@ -1288,6 +1289,38 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
         success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
       }),
     ),
+  )
+  // The image one module stored for its own records (Symmy products): the raw bytes of one raster image, under the
+  // deployment's module credential. Core Media reserves, stores, confirms and publishes it as the Tenant's one
+  // enrolled `core.media.module-ingest` workload. No payload schema: the handler reads the request stream.
+  .add(
+    HttpApiGroup.make('coreMediaModuleIngest')
+      .add(
+        HttpApiEndpoint.put('ingestModuleAsset', '/core/media/module-assets', {
+          error: mediaUploadErrors,
+          headers: Schema.Struct({
+            'content-type': Schema.String,
+            'idempotency-key': Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+            'x-api-key': Schema.optionalKey(Schema.String),
+            'x-media-content-sha256': Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+            'x-media-file-name': Schema.StringFromUriComponent,
+            'x-media-tenant-id': MediaTenantIdSchema,
+          }),
+          success: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema, publicId: PublicMediaIdSchema }),
+        }),
+      )
+      .add(
+        // Publishes again an image the same module stored before: `404` when it can no longer be served.
+        HttpApiEndpoint.put('publishModuleAsset', '/core/media/module-assets/:mediaAssetId/public-use', {
+          error: mediaUploadErrors,
+          headers: Schema.Struct({
+            'x-api-key': Schema.optionalKey(Schema.String),
+            'x-media-tenant-id': MediaTenantIdSchema,
+          }),
+          params: Schema.Struct({ mediaAssetId: MediaAssetIdSchema }),
+          success: Schema.Struct({ mediaAssetRef: MediaAssetRefSchema, publicId: PublicMediaIdSchema }),
+        }),
+      ),
   )
   // The Core operations the Shell host serves to modules (#1443 P2). A module reaches them only by relaying its
   // requester as an audience-scoped Bearer assertion, never with a session cookie: one endpoint per operation.

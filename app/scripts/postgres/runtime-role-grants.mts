@@ -512,6 +512,8 @@ export const PRICING_RUNTIME_ROUTINE_SIGNATURES = [
   'pricing.read_current_supported_currencies(uuid,uuid,jsonb)',
   'pricing.read_current_price_definition_v1(uuid,uuid,uuid)',
   'pricing.read_price_group_source_prices_v1(uuid,uuid,jsonb)',
+  'pricing.current_price_revision_source_v1(uuid,uuid,uuid,uuid)',
+  'pricing.read_current_prices_by_identity_v1(uuid,uuid,jsonb)',
   'pricing.read_price_schedule_v1(uuid,uuid,jsonb)',
   'pricing.read_quantity_tier_schedule_v1(uuid,uuid,jsonb)',
   'pricing.read_tenant_currency_support_v1(uuid,jsonb)',

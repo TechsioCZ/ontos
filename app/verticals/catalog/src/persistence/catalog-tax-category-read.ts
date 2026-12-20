@@ -6,14 +6,17 @@ import type {
 import { CATALOG_TAX_CATEGORY_MEANING } from '@app/catalog-selection-contracts/catalog-tax-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
-import { and, eq, isNull, max, or } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { and, asc, desc, eq, gt, isNull, max, or, sql } from 'drizzle-orm';
+import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
   attributeValueRevisions,
   attributeValueSets,
   packageDefinitions,
   packageOptionTaxCategoryRevisions,
+  productSupplementaryFactRevisions,
+  productSupplementaryFacts,
+  productVariants,
 } from '../database/schema.ts';
 import { readEffectiveContentRevision } from './package-persistence.ts';
 import { readPackageOptionTaxCategory } from './package-option-tax-category-persistence.ts';
@@ -144,7 +147,62 @@ const readPackTaxCategory = Effect.fn('CatalogTaxCategory.readPack')(function* r
 });
 
 /**
- * The tax category the Catalog states for one sale: the value of the Variant's `TAX_CATEGORY` Attribute, or for a pack
+ * The tax category the Product's source states in its supplementary facts. Its revision is the one that first stated
+ * the category now in force, so a change of another supplementary fact does not restate it.
+ */
+const readSourceTaxCategory = Effect.fn('CatalogTaxCategory.readSource')(function* readSource(
+  transaction: ScopedTransaction,
+  { tenantId }: OperationalScope,
+  { productId, variantId }: CatalogTaxCategoryRequest,
+) {
+  // The Product's statement speaks for its own Variants only.
+  const [variant] = yield* transaction
+    .select({ variantId: productVariants.variantId })
+    .from(productVariants)
+    .where(
+      and(
+        eq(productVariants.tenantId, tenantId),
+        eq(productVariants.productId, productId),
+        eq(productVariants.variantId, variantId),
+      ),
+    )
+    .limit(1);
+  if (variant === undefined) {
+    return Option.none();
+  }
+  const [fact] = yield* transaction
+    .select({ category: productSupplementaryFacts.taxCategory })
+    .from(productSupplementaryFacts)
+    .where(and(eq(productSupplementaryFacts.tenantId, tenantId), eq(productSupplementaryFacts.productId, productId)))
+    .limit(1);
+  const category = fact?.category;
+  if (category === undefined || category === null) {
+    return Option.none();
+  }
+  const ofProduct = and(
+    eq(productSupplementaryFactRevisions.tenantId, tenantId),
+    eq(productSupplementaryFactRevisions.productId, productId),
+  );
+  const [other] = yield* transaction
+    .select({ revision: productSupplementaryFactRevisions.revision })
+    .from(productSupplementaryFactRevisions)
+    .where(and(ofProduct, sql`${productSupplementaryFactRevisions.taxCategory} is distinct from ${category}`))
+    .orderBy(desc(productSupplementaryFactRevisions.revision))
+    .limit(1);
+  const [since] = yield* transaction
+    .select({
+      recordedAt: productSupplementaryFactRevisions.recordedAt,
+      revision: productSupplementaryFactRevisions.revision,
+    })
+    .from(productSupplementaryFactRevisions)
+    .where(and(ofProduct, gt(productSupplementaryFactRevisions.revision, other?.revision ?? 0)))
+    .orderBy(asc(productSupplementaryFactRevisions.revision))
+    .limit(1);
+  return since === undefined ? Option.none() : Option.some({ category, ...since });
+});
+
+/**
+ * The tax category the Catalog states for one sale: what the Product's source states, else the value of the Variant's `TAX_CATEGORY` Attribute, or for a pack
  * the statement of its own Package Definition.
  */
 export const readCatalogTaxCategory = Effect.fn('CatalogTaxCategory.read')(function* read(
@@ -157,6 +215,18 @@ export const readCatalogTaxCategory = Effect.fn('CatalogTaxCategory.read')(funct
     return yield* readPackTaxCategory(transaction, scope, request, packageDefinitionId);
   }
   const { tenantId } = scope;
+  const sourced = yield* readSourceTaxCategory(transaction, scope, request);
+  if (Option.isSome(sourced)) {
+    return yield* statedAnswer(
+      { productId, variantId },
+      {
+        category: sourced.value.category,
+        factRef: `commerce.catalog.product-tax-category:${productId}`,
+        recordedAt: sourced.value.recordedAt,
+        revision: sourced.value.revision,
+      },
+    );
+  }
   const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(
     catalogRef(tenantId, productId, 'commerce.catalog.product'),
   );

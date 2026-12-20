@@ -645,6 +645,7 @@ export const makeGatewayConsumptionState = (
       committedAt: businessTime,
       consumptionIntent: 'consumption-intent',
       consumptionStatus: 'PENDING',
+      orderNumber: '0000000001',
       orderRef: gatewayOrderRef,
       pricingProof,
     },

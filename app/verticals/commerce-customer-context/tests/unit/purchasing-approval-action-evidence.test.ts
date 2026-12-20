@@ -171,7 +171,14 @@ const proposal = Schema.decodeUnknownSync(PurchaseProposalRevisionSchema)({
   createdAt: atText,
   currency: 'EUR',
   deliveryDestination: {
-    address: { country: 'CZ' },
+    address: {
+      addressLine1: '1 Native Street',
+      city: 'Prague',
+      countryCode: 'CZ',
+      email: 'buyer@example.test',
+      postalCode: '11000',
+      recipientName: 'Native Buyer',
+    },
     kind: 'DELIVERY',
     method: 'DELIVERY_ADDRESS',
   },
@@ -188,7 +195,18 @@ const proposal = Schema.decodeUnknownSync(PurchaseProposalRevisionSchema)({
     counterpartyRef,
     profileRef,
   },
-  invoiceRecipient: { address: { country: 'CZ' }, kind: 'INVOICE', method: 'BILLING_ADDRESS' },
+  invoiceRecipient: {
+    address: {
+      addressLine1: '1 Native Street',
+      city: 'Prague',
+      countryCode: 'CZ',
+      email: 'buyer@example.test',
+      postalCode: '11000',
+      recipientName: 'Native Buyer',
+    },
+    kind: 'INVOICE',
+    method: 'BILLING_ADDRESS',
+  },
   ...purchasingApprovalCommercialFixture({ money, tenantId }),
   payment: 'NONE',
   paymentTerm: {

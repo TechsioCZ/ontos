@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto';
 
 import { DateTime, Effect, Option, Result, Schema } from 'effect';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { describe, expect, it } from 'effect-rstest';
 
-import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
+import {
+  SymmyCustomerRowsSchema,
+  symmyCustomerAddressRecordId,
+  symmyCustomerChildSeed,
+  symmyCustomerContactRecordId,
+} from '../../shared/domain/symmy-customer-batch.ts';
+import { SymmyCustomerFactsSchema } from '../../shared/domain/symmy-customer-facts.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyPartyCommerceIntentSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
@@ -19,14 +26,29 @@ const routeId = '33333333-3333-4333-8333-333333333333';
 const authority = { mappingRevision: 'mapping-1', routeId, routeRevision: 'route-1' };
 const operations = {
   address: { entrypointKey: 'commerce.customer-context.add-saved-address', moduleId: 'commerce.customer-context' },
+  addressRemove: {
+    entrypointKey: 'commerce.customer-context.remove-saved-address',
+    moduleId: 'commerce.customer-context',
+  },
+  addressUpdate: {
+    entrypointKey: 'commerce.customer-context.update-saved-address',
+    moduleId: 'commerce.customer-context',
+  },
   contact: { entrypointKey: 'party.registry.add-contact-point', moduleId: 'party.registry' },
+  contactEnd: { entrypointKey: 'party.registry.end-contact-point', moduleId: 'party.registry' },
+  contactUpdate: { entrypointKey: 'party.registry.update-contact-point', moduleId: 'party.registry' },
   counterpartyProfile: {
     entrypointKey: 'commerce.customer-context.create-counterparty-purchasing-profile',
     moduleId: 'commerce.customer-context',
   },
   create: { entrypointKey: 'party.registry.create-party', moduleId: 'party.registry' },
+  dic: { entrypointKey: 'party.registry.replace-party-official-identifier', moduleId: 'party.registry' },
   ico: {
     entrypointKey: 'commerce.customer-context.change-organization-customer-profile-ico',
+    moduleId: 'commerce.customer-context',
+  },
+  note: {
+    entrypointKey: 'commerce.customer-context.set-customer-profile-note',
     moduleId: 'commerce.customer-context',
   },
   onboard: { entrypointKey: 'party.registry.counterparty-customer-onboard', moduleId: 'party.registry' },
@@ -34,6 +56,7 @@ const operations = {
     entrypointKey: 'commerce.customer-context.ensure-retail-customer-profile',
     moduleId: 'commerce.customer-context',
   },
+  update: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry' },
 } as const;
 const templateWithIssuer = (issuerId: string, ...enrolled: readonly (typeof operations)[keyof typeof operations][]) =>
   Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
@@ -63,6 +86,7 @@ interface RowOverrides {
   readonly addresses?: readonly unknown[];
   readonly contacts?: readonly unknown[];
   readonly customerId?: string;
+  readonly note?: string;
   readonly officialIdentifiers?: readonly unknown[];
 }
 const base = { addresses: [], contacts: [], officialIdentifiers: [] };
@@ -98,6 +122,7 @@ const receivedAt = DateTime.makeUnsafe('2026-11-16T10:00:00.000Z');
 /** A route without a selling legal entity. */
 const noLegalEntity = Option.getOrUndefined(Option.none<string>());
 interface BuildOptions {
+  readonly facts?: typeof SymmyCustomerFactsSchema.Type;
   readonly idempotencyKey?: string;
   readonly template?: SymmyFixtureExecutionPlan;
   readonly withoutLegalEntity?: boolean;
@@ -106,6 +131,7 @@ const build = (rows: ReturnType<typeof rowsOf>, options: BuildOptions = {}) =>
   buildSymmyCustomerPlan({
     authority,
     digest,
+    facts: options.facts ?? { customers: [] },
     idempotencyKey: options.idempotencyKey ?? 'customer-key-1',
     legalEntityId: options.withoutLegalEntity === true ? noLegalEntity : legalEntityId,
     receivedAt,
@@ -120,13 +146,119 @@ const recordOf = (item: PlanItem | undefined) => item?.source.sourceRecordId;
 const occurrenceOf = (item: PlanItem) => item.sourceOccurrenceId;
 const withAddresses = (count: number) => person({ addresses: addressesOf(count) });
 
+const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+const childDigest = (recordId: string) => sha(symmyCustomerChildSeed(recordId));
+const partyRef = {
+  moduleId: 'party.registry',
+  resourceId: '44444444-4444-4444-8444-444444444444',
+  resourceType: 'party.registry.party',
+  tenantId,
+};
+const profileRef = {
+  moduleId: 'commerce.customer-context',
+  resourceId: '55555555-5555-4555-8555-555555555555',
+  resourceType: 'commerce.customer-context.retail-customer-profile',
+  tenantId,
+};
+const heldProfile = { kind: 'RETAIL', profileRef };
+const uuidOf = (seed: number) => `66666666-6666-4666-8666-6666666666${String(seed).padStart(2, '0')}`;
+
+interface HeldContact {
+  readonly correctedOutsideSource?: boolean;
+  readonly recordId: string;
+  readonly seed: number;
+  readonly usage?: string;
+  readonly value: string;
+}
+const phoneValue = (value: string) => ({
+  countryCode: 'CZ',
+  displayValue: value,
+  extension: null,
+  lookupValue: `+420${value}`,
+  preferred: false,
+  type: 'PHONE',
+});
+const heldPhone = ({ correctedOutsideSource = false, recordId, seed, usage, value }: HeldContact) => ({
+  contactPointRef: {
+    moduleId: 'party.registry',
+    resourceId: uuidOf(seed),
+    resourceType: 'party.registry.party-contact-point',
+    tenantId,
+  },
+  correctedOutsideSource,
+  kind: 'PHONE',
+  privacyClassification: 'PERSONAL',
+  recordId,
+  revision: 3,
+  validFrom: '2026-01-01T00:00:00.000Z',
+  value: usage === undefined ? phoneValue(value) : { ...phoneValue(value), usage },
+});
+const phoneRecord = (usage: 'FAX' | 'LANDLINE' | 'MOBILE', ordinal = 0, recordId = 'customer-1') =>
+  symmyCustomerContactRecordId(childDigest(recordId), { type: 'PHONE', usage }, ordinal);
+const phone = (value: string, usage: string) => ({
+  countryCode: 'CZ',
+  preferred: false,
+  type: 'PHONE',
+  usage,
+  value,
+});
+
+const heldAddress = (
+  overrides: {
+    readonly companyName?: string;
+    readonly label?: string;
+    readonly lifecycle?: 'ACTIVE' | 'REMOVED';
+    readonly sourceOrder?: number;
+  },
+  recordId = symmyCustomerAddressRecordId(childDigest('customer-1'), { purposes: ['BILLING'] }, 0),
+) => ({
+  lifecycle: 'ACTIVE',
+  originKind: 'COMMERCE_ONLY',
+  postalAddress,
+  purposes: ['BILLING'],
+  recordId,
+  revision: 2,
+  savedAddressRef: {
+    moduleId: 'commerce.customer-context',
+    resourceId: uuidOf(90),
+    resourceType: 'commerce.customer-context.saved-address',
+    tenantId,
+  },
+  sourceOrder: 1,
+  sourceRevision: 'symmy-customer-revision-old',
+  ...overrides,
+});
+
+interface Held {
+  readonly addresses?: readonly unknown[];
+  readonly contacts?: readonly unknown[];
+  readonly ico?: string;
+  readonly icoRevision?: number;
+  readonly note?: string;
+  readonly ownsTaxIdentifier?: boolean;
+  readonly recordId?: string;
+}
+const factsOf = ({ addresses = [], contacts = [], recordId = 'customer-1', ...rest }: Held) =>
+  Schema.decodeUnknownSync(SymmyCustomerFactsSchema)({
+    customers: [{ addresses, contacts, partyRef, profile: heldProfile, recordId, ...rest }],
+  });
+const noteOf = (plan: SymmyFixtureExecutionPlan) =>
+  plan.items[0]?.effects.find(({ effectKey }) => effectKey === 'profile-note');
+const effectsOf = (plan: SymmyFixtureExecutionPlan, prefix: string) =>
+  plan.items.filter(({ itemKey }) => itemKey.startsWith(prefix)).flatMap(({ effects }) => effects);
+
 describe('Symmy customer plan from the public rows', () => {
   it.effect('plans a person as a Party create then its retail profile, in dependency order', () =>
     Effect.gen(function* plansPerson() {
       const plan = Option.getOrThrow(yield* build(rowsOf(person())));
-      expect(keysOf(plan)).toEqual([{ effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' }]);
+      expect(keysOf(plan)).toEqual([
+        { effects: ['party-create', 'party-names', 'retail-profile'], itemKey: 'customer-0' },
+      ]);
       const [item] = plan.items;
-      const [create, profile] = item?.effects ?? [];
+      const [create, names] = item?.effects ?? [];
+      const profile = item?.effects[2];
+      expect(names?.dependsOn).toEqual(['party-create']);
+      expect(tagOf(names)).toBe('AlignPartyNamesFromParty');
       expect(create?.dependsOn).toBeUndefined();
       expect(profile?.dependsOn).toEqual(['party-create']);
       expect(tagOf(create)).toBe('PartyCreate');
@@ -184,12 +316,16 @@ describe('Symmy customer plan from the public rows', () => {
     Effect.gen(function* plansOrganization() {
       const plan = Option.getOrThrow(yield* build(rowsOf(organization())));
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'counterparty-onboard', 'counterparty-profile'], itemKey: 'customer-0' },
+        {
+          effects: ['party-create', 'party-names', 'counterparty-onboard', 'counterparty-profile'],
+          itemKey: 'customer-0',
+        },
       ]);
       const [item] = plan.items;
-      const [create, onboard, profile] = item?.effects ?? [];
+      const [create] = item?.effects ?? [];
+      const [onboard, counterparty] = item?.effects.slice(2) ?? [];
       expect(onboard?.dependsOn).toEqual(['party-create']);
-      expect(profile?.dependsOn).toEqual(['counterparty-onboard']);
+      expect(counterparty?.dependsOn).toEqual(['counterparty-onboard']);
       expect(tagOf(create)).toBe('PartyCreate');
       expect(create?.intent).toMatchObject({
         payload: { candidate: { businessName: 'Acme', evidenceRefs: [], partyType: 'ORGANIZATION' } },
@@ -198,8 +334,8 @@ describe('Symmy customer plan from the public rows', () => {
       expect(onboard?.intent).toMatchObject({
         payload: { sourceReference: { recordId: 'company-1' }, validFrom: '2026-11-16T10:00:00.000Z' },
       });
-      expect(tagOf(profile)).toBe('CreateCounterpartyProfileFromCounterparty');
-      expect(profile?.intent).toMatchObject({
+      expect(tagOf(counterparty)).toBe('CreateCounterpartyProfileFromCounterparty');
+      expect(counterparty?.intent).toMatchObject({
         fromCounterpartyEffect: { effectKey: 'counterparty-onboard', itemKey: 'customer-0' },
         payload: { subject: { kind: 'COUNTERPARTY' } },
       });
@@ -221,7 +357,7 @@ describe('Symmy customer plan from the public rows', () => {
         ),
       );
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' },
+        { effects: ['party-create', 'party-names', 'retail-profile'], itemKey: 'customer-0' },
         { effects: ['contact-add'], itemKey: 'contact-0-0' },
         { effects: ['contact-add'], itemKey: 'contact-0-1' },
       ]);
@@ -245,8 +381,10 @@ describe('Symmy customer plan from the public rows', () => {
         },
       });
       // The Party binds one contact point to a source record: each contact is a record of its own.
-      expect(recordOf(first)).toMatch(/^symmy-contact:[0-9a-f]{64}$/u);
-      expect(recordOf(second)).toMatch(/^symmy-contact:[0-9a-f]{64}$/u);
+      // The record names the customer, the kind, the usage and the position, never the value.
+      const customer1 = childDigest('customer-1');
+      expect(recordOf(first)).toBe(symmyCustomerContactRecordId(customer1, { type: 'EMAIL' }, 0));
+      expect(recordOf(second)).toBe(symmyCustomerContactRecordId(customer1, { type: 'PHONE' }, 0));
       expect(recordOf(first)).not.toBe(recordOf(second));
       expect(recordOf(first)).not.toBe(recordOf(customer));
     }),
@@ -276,7 +414,7 @@ describe('Symmy customer plan from the public rows', () => {
         ),
       );
       expect(keysOf(plan)).toEqual([
-        { effects: ['party-create', 'retail-profile'], itemKey: 'customer-0' },
+        { effects: ['party-create', 'party-names', 'retail-profile'], itemKey: 'customer-0' },
         { effects: ['address-add'], itemKey: 'address-0-0' },
         { effects: ['address-add'], itemKey: 'address-0-1' },
       ]);
@@ -299,8 +437,9 @@ describe('Symmy customer plan from the public rows', () => {
           },
         },
       });
-      expect(recordOf(first)).toMatch(/^symmy-address:[0-9a-f]{64}$/u);
-      expect(recordOf(second)).toMatch(/^symmy-address:[0-9a-f]{64}$/u);
+      const customer1 = childDigest('customer-1');
+      expect(recordOf(first)).toBe(symmyCustomerAddressRecordId(customer1, { purposes: ['BILLING', 'DELIVERY'] }, 0));
+      expect(recordOf(second)).toBe(symmyCustomerAddressRecordId(customer1, { purposes: ['DELIVERY'] }, 0));
       expect(recordOf(first)).not.toBe(recordOf(second));
       expect(first?.sourceOccurrenceId).not.toBe(second?.sourceOccurrenceId);
       // The saved address is its own source record: a native saved address binds one record to one address.
@@ -325,26 +464,23 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
-  it.effect('holds the worst case of one customer inside one plan: 23 owner effects, 16 items at most', () =>
+  it.effect('holds the worst case of one customer inside one plan', () =>
     Effect.gen(function* plansWorstCase() {
-      // 3 + 5 contacts + 10 addresses = 18 effects over 16 items.
+      // 5 customer effects + 5 contacts + 10 addresses = 20 effects over 16 items.
+      const officialIdentifiers = [{ identifierType: 'CZ_DIC', value: 'CZ27082440' }];
       const plan = Option.getOrThrow(
-        yield* build(rowsOf(organization({ addresses: addressesOf(10), contacts: contactsOf(5) }))),
+        yield* build(
+          rowsOf(organization({ addresses: addressesOf(10), contacts: contactsOf(5), officialIdentifiers })),
+        ),
       );
       expect(plan.items).toHaveLength(16);
-      expect(plan.items.flatMap((item) => item.effects)).toHaveLength(18);
-      expect(plan.items[0]?.effects).toHaveLength(3);
+      expect(plan.items.flatMap((item) => item.effects)).toHaveLength(20);
+      expect(plan.items[0]?.effects).toHaveLength(5);
       const decoded = Schema.decodeUnknownResult(SymmyFixtureExecutionPlanSchema);
       expect(Result.isSuccess(decoded(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(plan)))).toBe(true);
-      // Ten contacts and ten addresses need 21 items: the request is refused before a plan is built.
+      // The most one customer can state, ten contacts and ten addresses, stays inside its effect and item bounds.
       const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
-        true,
-      );
-      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(5) })]))).toBe(
-        true,
-      );
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(6) })]))).toBe(
+      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
         true,
       );
     }),
@@ -368,6 +504,8 @@ describe('Symmy customer plan from the public rows', () => {
       expect(item?.unsupportedBranches).toBeUndefined();
       expect(item?.effects.map(({ effectKey }) => effectKey)).toEqual([
         'party-create',
+        'party-names',
+        'party-dic',
         'counterparty-onboard',
         'counterparty-profile',
         'ico-set',
@@ -375,7 +513,7 @@ describe('Symmy customer plan from the public rows', () => {
       expect(item?.effects[0]?.intent).toMatchObject({
         payload: { candidate: { officialIdentifiers: [{ identifierType: 'CZ_DIC', value: 'CZ27082440' }] } },
       });
-      const ico = item?.effects[3];
+      const ico = item?.effects[5];
       expect(ico?.dependsOn).toEqual(['counterparty-profile']);
       expect(ico?.operation).toMatchObject(operations.ico);
       expect(tagOf(ico)).toBe('OrganizationCustomerProfileIcoFromProfileEffect');
@@ -397,6 +535,48 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
+  it.effect('replaces the DIC of a Party that already existed, under an occurrence of its own', () =>
+    Effect.gen(function* plansDic() {
+      const officialIdentifiers = [{ identifierType: 'CZ_DIC', value: 'CZ12345678' }];
+      const [item] = Option.getOrThrow(yield* build(rowsOf(person({ officialIdentifiers })))).items;
+      const dic = item?.effects.find(({ effectKey }) => effectKey === 'party-dic');
+      expect(dic?.dependsOn).toEqual(['party-create']);
+      expect(dic?.operation).toMatchObject(operations.dic);
+      expect(dic?.intent).toMatchObject({
+        payload: {
+          identifierType: 'CZ_DIC',
+          sourceReference: { occurrenceId: `${item?.sourceOccurrenceId}:dic`, recordId: 'customer-1' },
+          value: 'CZ12345678',
+        },
+        sourceReference: { occurrenceId: item?.sourceOccurrenceId },
+      });
+      // A record that wrote no DIC and states none plans nothing: it may end nobody else's.
+      for (const facts of [{ customers: [] }, factsOf({}), factsOf({ ownsTaxIdentifier: false })]) {
+        const [never] = Option.getOrThrow(yield* build(rowsOf(person()), { facts })).items;
+        expect(never?.effects.map(({ effectKey }) => effectKey)).not.toContain('party-dic');
+      }
+      // A record that wrote one and no longer states it ends it: the intent carries no value.
+      const [without] = Option.getOrThrow(
+        yield* build(rowsOf(person()), { facts: factsOf({ ownsTaxIdentifier: true }) }),
+      ).items;
+      const cleared = without?.effects.find(({ effectKey }) => effectKey === 'party-dic')?.intent;
+      expect(cleared).toBeDefined();
+      expect(JSON.stringify(cleared)).not.toContain('"value"');
+      // Two different DICs of one record name no single one: nothing is written and it is reported.
+      const [two] = Option.getOrThrow(
+        yield* build(
+          rowsOf(
+            person({
+              officialIdentifiers: [...officialIdentifiers, { identifierType: 'CZ_DIC', value: 'CZ87654321' }],
+            }),
+          ),
+        ),
+      ).items;
+      expect(two?.effects.map(({ effectKey }) => effectKey)).not.toContain('party-dic');
+      expect(two?.unsupportedBranches).toEqual([{ branchKey: 'identifier', kind: 'IdentifierHint' }]);
+    }),
+  );
+
   it.effect('writes one ICO once, however many times and in whatever zero padding it is stated', () =>
     Effect.gen(function* plansOneIco() {
       const [item] = Option.getOrThrow(
@@ -413,7 +593,7 @@ describe('Symmy customer plan from the public rows', () => {
       ).items;
       expect(item?.unsupportedBranches).toBeUndefined();
       expect(item?.effects.filter(({ effectKey }) => effectKey === 'ico-set')).toHaveLength(1);
-      expect(item?.effects[3]?.intent).toMatchObject({ payload: { identifier: { value: '19' }, originalInput: '19' } });
+      expect(item?.effects[4]?.intent).toMatchObject({ payload: { identifier: { value: '19' }, originalInput: '19' } });
     }),
   );
 
@@ -424,7 +604,11 @@ describe('Symmy customer plan from the public rows', () => {
       // A person's ICO is not written: the Retail profile is no company profile.
       const [forPerson] = Option.getOrThrow(yield* build(rowsOf(person({ officialIdentifiers: ico })))).items;
       expect(forPerson?.unsupportedBranches).toEqual(hint);
-      expect(forPerson?.effects.map(({ effectKey }) => effectKey)).toEqual(['party-create', 'retail-profile']);
+      expect(forPerson?.effects.map(({ effectKey }) => effectKey)).toEqual([
+        'party-create',
+        'party-names',
+        'retail-profile',
+      ]);
       // Two different ICOs of one organization name no single company ICO.
       const [conflicting] = Option.getOrThrow(
         yield* build(
@@ -447,6 +631,7 @@ describe('Symmy customer plan from the public rows', () => {
       expect(unenrolled?.unsupportedBranches).toEqual(hint);
       expect(unenrolled?.effects.map(({ effectKey }) => effectKey)).toEqual([
         'party-create',
+        'party-names',
         'counterparty-onboard',
         'counterparty-profile',
       ]);
@@ -522,7 +707,7 @@ describe('Symmy customer plan from the public rows', () => {
 
   it.effect('yields no plan when the route does not enroll an operation the rows need', () =>
     Effect.gen(function* refusesWithoutEnrollment() {
-      const personOnly = templateWith(operations.create, operations.retail);
+      const personOnly = templateWith(operations.create, operations.update, operations.dic, operations.retail);
       expect(Option.isSome(yield* build(rowsOf(person()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(organization()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(person({ addresses: addressesOf(1) })), { template: personOnly }))).toBe(
@@ -535,6 +720,187 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
+  it.effect('writes nothing for contacts Party already holds as the row states them', () =>
+    Effect.gen(function* keepsContacts() {
+      const plan = Option.getOrThrow(
+        yield* build(rowsOf(person({ contacts: [phone('603123456', 'MOBILE')] })), {
+          facts: factsOf({
+            contacts: [heldPhone({ recordId: phoneRecord('MOBILE'), seed: 1, usage: 'MOBILE', value: '603123456' })],
+          }),
+        }),
+      );
+      expect(effectsOf(plan, 'contact-')).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    'updates a changed value on its record, also after a hand correction, and ends what is no longer sent',
+    () =>
+      Effect.gen(function* changesContacts() {
+        const plan = Option.getOrThrow(
+          yield* build(rowsOf(person({ contacts: [phone('777000000', 'MOBILE'), phone('224000000', 'FAX')] })), {
+            facts: factsOf({
+              contacts: [
+                heldPhone({
+                  correctedOutsideSource: true,
+                  recordId: phoneRecord('MOBILE'),
+                  seed: 1,
+                  usage: 'MOBILE',
+                  value: '603123456',
+                }),
+                heldPhone({ recordId: phoneRecord('LANDLINE'), seed: 2, usage: 'LANDLINE', value: '224111111' }),
+                // Another customer of the same source added this one: it is left alone.
+                heldPhone({ recordId: phoneRecord('MOBILE', 0, 'customer-2'), seed: 3, value: '608000000' }),
+              ],
+            }),
+          }),
+        );
+        const contacts = effectsOf(plan, 'contact-');
+        expect(contacts.map(({ effectKey }) => effectKey)).toEqual(['contact-update', 'contact-update']);
+        const [mobile, fax] = contacts;
+        expect(mobile?.originalTarget?.resourceId).toBe(uuidOf(1));
+        expect(mobile?.intent).toMatchObject({
+          payload: {
+            change: { replacement: { contactPoint: { value: '777000000' } }, type: 'CORRECT_CONTACT_POINT' },
+            expectedRevision: 3,
+            sourceReference: { recordId: phoneRecord('MOBILE') },
+          },
+        });
+        // The fax takes over the landline's record: same kind, no longer sent under its usage.
+        expect(fax?.intent).toMatchObject({ payload: { sourceReference: { recordId: phoneRecord('LANDLINE') } } });
+        expect(recordOf(plan.items[1])).toBe(phoneRecord('MOBILE'));
+
+        const ended = Option.getOrThrow(
+          yield* build(rowsOf(person()), {
+            facts: factsOf({
+              contacts: [heldPhone({ recordId: phoneRecord('MOBILE'), seed: 1, usage: 'MOBILE', value: '603123456' })],
+            }),
+          }),
+        );
+        const [end] = effectsOf(ended, 'contact-');
+        expect(end?.operation).toMatchObject(operations.contactEnd);
+        expect(end?.dependsOn).toEqual([{ effectKey: 'party-create', itemKey: 'customer-0' }]);
+        expect(tagOf(end)).toBe('EndPartyContactPoint');
+        expect(end?.originalTarget?.resourceId).toBe(uuidOf(1));
+      }),
+  );
+
+  it.effect('changes only the usage on the same record and keeps one number sent under two usages', () =>
+    Effect.gen(function* handlesUsage() {
+      const usageChange = Option.getOrThrow(
+        yield* build(rowsOf(person({ contacts: [phone('603123456', 'LANDLINE')] })), {
+          facts: factsOf({
+            contacts: [heldPhone({ recordId: phoneRecord('MOBILE'), seed: 1, usage: 'MOBILE', value: '603123456' })],
+          }),
+        }),
+      );
+      expect(effectsOf(usageChange, 'contact-').map(({ effectKey }) => effectKey)).toEqual(['contact-update']);
+      const twice = Option.getOrThrow(
+        yield* build(rowsOf(person({ contacts: [phone('603123456', 'FAX'), phone('+420603123456', 'MOBILE')] }))),
+      );
+      const [add, duplicate] = effectsOf(twice, 'contact-');
+      expect(add?.intent).toMatchObject({ payload: { contactPoint: { usage: 'MOBILE' } } });
+      expect(duplicate?.intent).toHaveProperty('status', 'duplicate');
+    }),
+  );
+
+  it.effect('compares addresses with what Commerce holds: same is nothing, changed is updated, gone is removed', () =>
+    Effect.gen(function* changesAddresses() {
+      const same = Option.getOrThrow(
+        yield* build(rowsOf(person({ addresses: [{ postalAddress, purposes: ['BILLING'] }] })), {
+          facts: factsOf({ addresses: [heldAddress({})] }),
+        }),
+      );
+      expect(effectsOf(same, 'address-')).toEqual([]);
+
+      const changed = Option.getOrThrow(
+        yield* build(rowsOf(person({ addresses: [{ postalAddress, purposes: ['BILLING'], recipientName: 'Ada' }] })), {
+          facts: factsOf({ addresses: [heldAddress({ companyName: 'Hand made' })] }),
+        }),
+      );
+      const [update] = effectsOf(changed, 'address-');
+      expect(update?.operation).toMatchObject(operations.addressUpdate);
+      expect(update?.intent).toMatchObject({
+        payload: {
+          expectedRevision: 2,
+          recipient: { recipientName: 'Ada' },
+          source: { nativeAddressId: uuidOf(90) },
+        },
+      });
+
+      const gone = Option.getOrThrow(
+        yield* build(rowsOf(person()), { facts: factsOf({ addresses: [heldAddress({})] }) }),
+      );
+      const [removal] = effectsOf(gone, 'address-');
+      expect(removal?.operation).toMatchObject(operations.addressRemove);
+      expect(tagOf(removal)).toBe('RemoveSavedAddress');
+    }),
+  );
+
+  it.effect('adds a removed address again on its record, after its order, and replaces one that lost its label', () =>
+    Effect.gen(function* revivesAddress() {
+      const revived = Option.getOrThrow(
+        yield* build(rowsOf(person({ addresses: [{ postalAddress, purposes: ['BILLING'] }] })), {
+          facts: factsOf({ addresses: [heldAddress({ lifecycle: 'REMOVED', sourceOrder: 2_000_000_000 })] }),
+        }),
+      );
+      const [add] = effectsOf(revived, 'address-');
+      expect(add?.intent).toMatchObject({ payload: { source: { order: 2_000_000_001 } } });
+      expect(recordOf(revived.items[1])).toBe(
+        symmyCustomerAddressRecordId(childDigest('customer-1'), { purposes: ['BILLING'] }, 0),
+      );
+
+      const unlabelled = Option.getOrThrow(
+        yield* build(rowsOf(person({ addresses: [{ postalAddress, purposes: ['BILLING'] }] })), {
+          facts: factsOf({ addresses: [heldAddress({ label: 'Home' })] }),
+        }),
+      );
+      expect(effectsOf(unlabelled, 'address-').map(({ effectKey }) => effectKey)).toEqual([
+        'address-remove',
+        'address-add',
+      ]);
+    }),
+  );
+
+  it.effect('writes the note only when it differs and clears one the row no longer states', () =>
+    Effect.gen(function* plansNote() {
+      expect(noteOf(Option.getOrThrow(yield* build(rowsOf(person()))))).toBeUndefined();
+      const written = noteOf(Option.getOrThrow(yield* build(rowsOf(person({ note: 'Prefers invoices' })))));
+      expect(written?.dependsOn).toEqual(['retail-profile']);
+      expect(written?.intent).toMatchObject({ payload: { note: 'Prefers invoices' } });
+      const same = Option.getOrThrow(
+        yield* build(rowsOf(person({ note: 'Kept' })), { facts: factsOf({ note: 'Kept' }) }),
+      );
+      expect(noteOf(same)).toBeUndefined();
+      const cleared = Option.getOrThrow(yield* build(rowsOf(person()), { facts: factsOf({ note: 'Old' }) }));
+      expect(noteOf(cleared)).toBeDefined();
+      expect(noteOf(cleared)?.intent).not.toHaveProperty('payload.note');
+    }),
+  );
+
+  it.effect('ends a company ICO the row no longer states', () =>
+    Effect.gen(function* endsIco() {
+      const facts = factsOf({ ico: '27082440', icoRevision: 3, recordId: 'company-1' });
+      const [item] = Option.getOrThrow(yield* build(rowsOf(organization()), { facts })).items;
+      const ico = item?.effects.find(({ effectKey }) => effectKey === 'ico-set');
+      expect(ico?.intent).toMatchObject({ payload: { countryCode: 'CZ', expectedRevision: 3, operation: 'END' } });
+      const [without] = Option.getOrThrow(yield* build(rowsOf(organization()))).items;
+      expect(without?.effects.map(({ effectKey }) => effectKey)).not.toContain('ico-set');
+    }),
+  );
+
+  it.effect('yields no plan when what Party holds needs an operation the route does not enroll', () =>
+    Effect.gen(function* refusesUnenrolledEnd() {
+      const { contactEnd: _end, ...others } = operations;
+      const facts = factsOf({
+        contacts: [heldPhone({ recordId: phoneRecord('MOBILE'), seed: 1, usage: 'MOBILE', value: '603123456' })],
+      });
+      expect(
+        Option.isNone(yield* build(rowsOf(person()), { facts, template: templateWith(...Object.values(others)) })),
+      ).toBe(true);
+    }),
+  );
+
   it.effect('yields no plan without a selling legal entity: the profile cannot name one', () =>
     Effect.gen(function* refusesWithoutLegalEntity() {
       expect(Option.isNone(yield* build(rowsOf(person()), { withoutLegalEntity: true }))).toBe(true);
@@ -542,14 +908,26 @@ describe('Symmy customer plan from the public rows', () => {
   );
 });
 
+/** A request names each customer once. */
+const distinct = (rows: readonly object[]) => rows.map((row, index) => ({ ...row, customerId: `customer-${index}` }));
+
 describe('Symmy customer rows', () => {
   const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
 
-  it('refuses a request whose customers, contacts and addresses need more than sixteen plan items', () => {
-    expect(Result.isSuccess(decode([withAddresses(10), withAddresses(4)]))).toBe(true);
-    expect(Result.isFailure(decode([withAddresses(10), withAddresses(5)]))).toBe(true);
-    expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => person())))).toBe(true);
-    expect(Result.isFailure(decode(Array.from({ length: 17 }, () => person())))).toBe(true);
+  it('refuses a request whose customers, contacts and addresses need more plan items than one plan holds', () => {
+    // A customer with ten addresses is eleven items; the last customer fills the plan exactly or passes it by one.
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withAddresses(10));
+    const remaining = SYMMY_BATCH_MAX_PLAN_ITEMS % 11;
+    const persons = (count: number) => distinct(Array.from({ length: count }, () => person()));
+    expect(Result.isSuccess(decode(distinct([...full, withAddresses(remaining - 1)])))).toBe(true);
+    expect(Result.isFailure(decode(distinct([...full, withAddresses(remaining)])))).toBe(true);
+    expect(Result.isSuccess(decode(persons(SYMMY_BATCH_MAX_PLAN_ITEMS)))).toBe(true);
+    expect(Result.isFailure(decode(persons(SYMMY_BATCH_MAX_PLAN_ITEMS + 1)))).toBe(true);
+  });
+
+  it('refuses two rows of one customer: they would be compared with the same facts', () => {
+    expect(Result.isFailure(decode([person(), person({ note: 'Other' })]))).toBe(true);
+    expect(Result.isSuccess(decode([person(), person({ customerId: 'customer-2' })]))).toBe(true);
   });
 
   it('refuses an empty request', () => {

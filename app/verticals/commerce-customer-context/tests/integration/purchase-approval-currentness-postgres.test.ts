@@ -37,14 +37,20 @@ const scenario = Effect.fn('ApprovalCurrentness.nativeScenario')(function* nativ
   // Only its exact-target external Current/role and cryptographic issuer dependencies are TEST configured.
   const chain = yield* owner.createRequest({
     deliveryAddress: Object.fromEntries([
-      ['street', 'Main'],
+      ['addressLine1', 'Main'],
       ['city', 'Prague'],
-      ['country', 'CZ'],
+      ['countryCode', 'CZ'],
+      ['postalCode', '11000'],
+      ['email', 'buyer@example.test'],
+      ['recipientName', 'Native Buyer'],
     ]),
     invoiceAddress: Object.fromEntries([
-      ['street', 'Billing'],
+      ['addressLine1', 'Billing'],
       ['city', 'Brno'],
-      ['country', 'CZ'],
+      ['countryCode', 'CZ'],
+      ['postalCode', '11000'],
+      ['email', 'buyer@example.test'],
+      ['recipientName', 'Native Buyer'],
     ]),
     ttlMilliseconds: 60_000,
   });

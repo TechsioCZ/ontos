@@ -57,6 +57,12 @@
       "path": "../../verticals/commerce-customer-context"
     },
     {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
+      "path": "../../verticals/commerce-order"
+    },
+    {
       "path": "../../verticals/symmy-integration"
     },
     {

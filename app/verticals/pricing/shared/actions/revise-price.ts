@@ -55,6 +55,18 @@ export const RevisePricePayloadSchema = Schema.Union([
     expectedCurrent: ExpectedPriceCurrentSchema,
     intent: Schema.Literal('RETIRE_CURRENT'),
   }),
+  /**
+   * A value for an instant at which the Price holds nothing: it was retired, or only starts later. It holds from
+   * `effectiveFrom` until the next scheduled Revision, which stays as it is.
+   */
+  Schema.Struct({
+    ...target,
+    effectiveFrom: PricingInstantSchema,
+    expectedScheduleRevision: PriceScheduleRevisionSchema,
+    intent: Schema.Literal('OPEN_PERIOD'),
+    monetaryAmount: monetaryAmountSchema,
+    sourceAssertion: PriceSourceAssertionInputSchema,
+  }),
 ]);
 export type RevisePricePayload = typeof RevisePricePayloadSchema.Type;
 

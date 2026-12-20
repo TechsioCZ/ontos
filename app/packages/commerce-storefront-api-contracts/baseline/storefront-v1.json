@@ -3989,6 +3989,102 @@
         }
       }
     },
+    "invoices.list": {
+      "method": "GET",
+      "path": "/storefront/v1/me/invoices",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.limit": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.offset": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.count": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.invoices": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.invoices[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.invoices[].amount": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invoices[].currencyCode": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invoices[].invoiceNumber": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invoices[].issuedAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.invoices[].orderNumber": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.limit": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.offset": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
     "markets.list": {
       "method": "GET",
       "path": "/storefront/v1/markets",

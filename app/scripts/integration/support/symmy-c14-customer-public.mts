@@ -2,8 +2,9 @@ import { symmyCustomerRecordProjection } from '@app/shared-contracts/symmy';
 import { createHash } from 'node:crypto';
 
 import {
-  symmyCustomerAddressRecordSeed,
-  symmyCustomerContactRecordSeed,
+  symmyCustomerAddressRecordId,
+  symmyCustomerChildSeed,
+  symmyCustomerContactRecordId,
   symmyCustomerOccurrenceSeed,
   symmyGroupMembershipOccurrenceSeed,
   symmyGroupMembershipRecordSeed,
@@ -50,15 +51,18 @@ export interface PublicAddress {
   readonly purposes: readonly ('BILLING' | 'DELIVERY')[];
 }
 
-/** The source record the owner derives for one address of one customer. */
-export const addressRecordId = (customerId: string, address: PublicAddress): string =>
-  `symmy-address:${hex(symmyCustomerAddressRecordSeed(customerRecordId(customerId), address))}`;
+const childDigest = (customerId: string): string => hex(symmyCustomerChildSeed(customerRecordId(customerId)));
 
-/** The source record the owner derives for one contact point of one customer. */
+/** The source record the owner derives for one address slot of one customer; `ordinal` counts within the purposes. */
+export const addressRecordId = (customerId: string, address: PublicAddress, ordinal = 0): string =>
+  symmyCustomerAddressRecordId(childDigest(customerId), address, ordinal);
+
+/** The source record the owner derives for one contact slot; `ordinal` counts within the kind and usage. */
 export const contactRecordId = (
   customerId: string,
-  contact: Parameters<typeof symmyCustomerContactRecordSeed>[1],
-): string => `symmy-contact:${hex(symmyCustomerContactRecordSeed(customerRecordId(customerId), contact))}`;
+  contact: Parameters<typeof symmyCustomerContactRecordId>[1],
+  ordinal = 0,
+): string => symmyCustomerContactRecordId(childDigest(customerId), contact, ordinal);
 
 export interface PublicCustomer {
   readonly addresses?: readonly PublicAddress[];

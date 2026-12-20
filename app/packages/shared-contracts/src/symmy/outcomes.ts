@@ -30,7 +30,9 @@ const unsupportedEffect = Schema.Struct({
   branchId: Schema.optionalKey(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SymmyUnsupportedBranchId'))),
   branchKind: Schema.optionalKey(
     Schema.Literals([
+      'AssortmentHint',
       'CategoryHint',
+      'TaxHint',
       'AttributeHint',
       'MediaHint',
       'VariantUpdateHint',
@@ -38,6 +40,7 @@ const unsupportedEffect = Schema.Struct({
       'ClassificationHint',
       'PriceHint',
       'StockProvisioningHint',
+      'StockTargetHint',
       'IdentifierHint',
       'CustomerHint',
     ]),

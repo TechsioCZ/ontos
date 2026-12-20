@@ -287,11 +287,12 @@ it.live(
         // Every effect of the job has reached its final state before the owner ledgers are compared.
         const dispatched = yield* observeCustomerFixtureUntil(
           effects,
-          (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
+          (rows) => rows.length === 4 && rows.every(({ state }) => state === 'settled'),
         ).pipe(Effect.tapError(() => effects.pipe(Effect.flatMap(Effect.logError))));
         expect(dispatched).toEqual([
           { effect_key: 'contact-add', outcome: 'unsupported', state: 'settled' },
           { effect_key: 'party-create', outcome: 'denied', state: 'settled' },
+          { effect_key: 'party-names', outcome: 'unsupported', state: 'settled' },
           { effect_key: 'retail-profile', outcome: 'unsupported', state: 'settled' },
         ]);
         const after = yield* observe(fixture);

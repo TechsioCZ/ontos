@@ -33,6 +33,9 @@
       "path": "../../packages/tax-contracts"
     },
     {
+      "path": "../../packages/commerce-order-contracts"
+    },
+    {
       "path": "../../packages/commerce-search-contracts"
     },
     {

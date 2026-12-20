@@ -16,6 +16,11 @@ const sameRef = (left: typeof StockPositionRefSchema.Type, right: typeof StockPo
 export const ImportSourceAssertionPayloadSchema = Schema.Struct({
   authorizationTargetRef: StockPositionRefSchema,
   items: Schema.Array(InventorySourceAssertionProposalSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  /**
+   * For a source that states a figure without saying when it observed it: an item whose quantity its stream already
+   * holds is answered as an unchanged DUPLICATE and no observation is written.
+   */
+  skipUnchangedQuantity: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter(({ authorizationTargetRef, items }) =>
     items.every(({ positionRef }) => sameRef(positionRef, authorizationTargetRef))

@@ -511,7 +511,7 @@ const resolveCounterparty = (
 const tagOfResolved = (resolved: Option.Option<SymmyPartyCommerceIntent>) =>
   Option.match(resolved, { onNone: () => 'none', onSome: (intent) => intent._tag });
 const payloadOfResolved = (resolved: Option.Option<SymmyPartyCommerceIntent>) =>
-  Option.match(resolved, { onNone: () => 'none', onSome: (intent) => intent.payload });
+  Option.match(resolved, { onNone: () => 'none', onSome: (intent) => ('payload' in intent ? intent.payload : 'none') });
 
 describe('Commerce-only saved address from a profile effect', () => {
   it('decodes only a payload that names its postal address and keeps unknown properties out', () => {

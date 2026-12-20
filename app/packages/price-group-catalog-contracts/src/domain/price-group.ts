@@ -98,6 +98,16 @@ export const PriceGroupSameMeaningDecisionSchema = Schema.Struct({
 });
 export type PriceGroupSameMeaningDecision = typeof PriceGroupSameMeaningDecisionSchema.Type;
 
+/**
+ * The source that created a Price Group restating it whole. The classification purpose and business code may
+ * differ from the predecessor; the Price Group identity, and so its meaning fingerprint, stays.
+ */
+export const PriceGroupSourceCorrectionDecisionSchema = Schema.Struct({
+  ...PriceGroupSameMeaningDecisionSchema.fields,
+  decision: Schema.Literal('SOURCE_CORRECTION'),
+});
+export type PriceGroupSourceCorrectionDecision = typeof PriceGroupSourceCorrectionDecisionSchema.Type;
+
 export const PriceGroupLifecycleSchema = Schema.Struct({
   activeFrom: PriceGroupInstantSchema,
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null distinguishes an ACTIVE identity from terminal retirement on the public contract; expires: 2027-03-31.
@@ -159,8 +169,10 @@ export const PriceGroupDefinitionRevisionSchema = Schema.Struct({
   previousDefinitionRevisionId: Schema.NullOr(PriceGroupDefinitionRevisionIdSchema),
   priceGroupRef: StablePriceGroupRefSchema,
   revisionNumber: PriceGroupDefinitionRevisionNumberSchema,
-  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null identifies the initial revision; every successor carries its owner-issued SAME_MEANING decision; expires: 2027-03-31.
-  semanticContinuity: Schema.NullOr(PriceGroupSameMeaningDecisionSchema),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- null identifies the initial revision; every successor carries its owner-issued continuity decision; expires: 2027-03-31.
+  semanticContinuity: Schema.NullOr(
+    Schema.Union([PriceGroupSameMeaningDecisionSchema, PriceGroupSourceCorrectionDecisionSchema]),
+  ),
 }).check(
   Schema.makeFilter((revision) => {
     const predecessorContractIsValid =
@@ -177,7 +189,7 @@ export const PriceGroupDefinitionRevisionSchema = Schema.Struct({
         revision.semanticContinuity !== null &&
         revision.semanticContinuity.comparedDefinitionRevisionId === revision.previousDefinitionRevisionId);
     if (!continuityContractIsValid) {
-      return 'Every successor Price Group definition must carry a SAME_MEANING decision for its exact predecessor';
+      return 'Every successor Price Group definition must carry a continuity decision for its exact predecessor';
     }
     const contractKeys = revision.compatibilityContracts.map(
       (contract) => `${contract.contractId}@${contract.version}`,

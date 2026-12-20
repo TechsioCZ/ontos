@@ -45,6 +45,8 @@ type OwnerFacts = typeof AssortmentProductClassificationFactsV1Schema.Type;
 const ClosureRowSchema = Schema.Struct({
   categoryId: Schema.OptionFromNullOr(idSchema),
   directId: Schema.OptionFromNullOr(idSchema),
+  /** Stated only for a hidden category, which a public classification withholds with everything below it. */
+  hidden: Schema.optionalKey(Schema.Boolean),
   lifecycle: Schema.OptionFromNullOr(Schema.Literals([active, retired])),
   parentId: Schema.OptionFromNullOr(idSchema),
   productId: idSchema,
@@ -117,7 +119,8 @@ export const catalogSearchClassificationStatements = ({ productIds, tenantId }: 
 
 /** One bounded hierarchy batch: each requested category once, with its parent and lifecycle, or none when absent. */
 export const catalogSearchCategoryNodeStatement = (tenantId: string, categoryIds: readonly string[]) => sql`
-    select node.category_id as "categoryId", c.parent_category_id as "parentId", c.lifecycle_state as "lifecycle"
+    select node.category_id as "categoryId", c.parent_category_id as "parentId", c.lifecycle_state as "lifecycle",
+      c.hidden as "hidden"
     from unnest(${sql.param(categoryIds)}::uuid[]) as node(category_id)
     left join ${productCategories} c on (c.tenant_id, c.category_id) = (${tenantId}::uuid, node.category_id)`;
 
@@ -129,6 +132,7 @@ const DirectRowSchema = Schema.Struct({
 type DirectRow = typeof DirectRowSchema.Type;
 const NodeRowSchema = Schema.Struct({
   categoryId: idSchema,
+  hidden: Schema.OptionFromOptionalNullOr(Schema.Boolean),
   lifecycle: ClosureRowSchema.fields.lifecycle,
   parentId: ClosureRowSchema.fields.parentId,
 });
@@ -186,16 +190,18 @@ const pathRows = (row: DirectRow, directId: string, nodes: ReadonlyMap<string, N
   while (current !== undefined && !visited.has(current)) {
     visited.add(current);
     const node = nodes.get(current);
+    const hidden = node !== undefined && Option.contains(node.hidden, true);
     const lifecycle = node === undefined ? Option.none() : node.lifecycle;
     const parentId = node === undefined ? Option.none<string>() : node.parentId;
-    emitted.push({
+    const closureRow = {
       categoryId: current,
       directId,
       lifecycle: nullable(lifecycle),
       parentId: nullable(parentId),
       productId: row.productId,
       productLifecycle: row.productLifecycle,
-    });
+    };
+    emitted.push(hidden ? { ...closureRow, hidden } : closureRow);
     current = Option.getOrUndefined(lifecycle) === active ? Option.getOrUndefined(parentId) : undefined;
   }
   return emitted;
@@ -493,7 +499,18 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
       return { inactive, owner, revision };
     }
 
+    // A path runs from the direct category to the root, so everything up to its topmost hidden node is that node's
+    // subtree and is withheld like a category that was never published.
+    const hidden = new Set(rows.flatMap((row) => (row.hidden === true ? Option.toArray(row.categoryId) : [])));
+    const withheld = new Set(
+      entries.flatMap(([, paths]) =>
+        paths.flatMap((path) => path.slice(0, path.findLastIndex((id) => hidden.has(id)) + 1)),
+      ),
+    );
     const categoryIds = new Set(entries.flatMap(([, paths]) => paths.flat()));
+    for (const id of withheld) {
+      categoryIds.delete(id);
+    }
     const publications = yield* Effect.forEach(
       categoryIds,
       (id) =>

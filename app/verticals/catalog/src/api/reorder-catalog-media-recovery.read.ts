@@ -79,6 +79,10 @@ export const reorderCatalogMediaRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of reorder catalog media',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: reorderCatalogMediaRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
