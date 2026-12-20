@@ -6,7 +6,7 @@ import { renderToString } from 'react-dom/server';
 
 import { labelsOf } from '../../src/storefront/labels.ts';
 import { StorefrontPage } from '../../src/storefront/storefront-page.tsx';
-import { productView, SCOPE } from '../support/page-fixtures.ts';
+import { productView } from '../support/page-fixtures.ts';
 
 const render = (view: PageView): string =>
   renderToString(createElement(head.HelmetProvider, {}, createElement(StorefrontPage, { view })));
@@ -152,5 +152,4 @@ it('writes no Offer, price or availability into the structured data of a priced 
   const html = render(withFacts({ price: { amount: '120', currencyCode: 'CZK', kind: 'PRICED' } }));
   const written = html.slice(0, html.indexOf('<main'));
   expect(written).not.toMatch(/Offer|offers|"price"|InStock|OutOfStock/u);
-  expect(SCOPE).toBeDefined();
 });
