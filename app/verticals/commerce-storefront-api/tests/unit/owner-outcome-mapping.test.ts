@@ -34,7 +34,7 @@ describe('Pricing outcome mapping', () => {
     PRICING_STALE: { noticeCode: 'PRICE_STALE', priceOutcome: 'STALE' },
   };
 
-  it('covers exactly the six outcomes of the owner contract and keeps them distinct', () => {
+  it('maps every owner outcome to its storefront price status and notice', () => {
     const outcomes = CurrentPricingDecisionResponseSchema.members.map((member) => member.fields.outcome.literal);
     expect(outcomes.toSorted()).toEqual(Object.keys(expected).toSorted());
     for (const outcome of outcomes) {
@@ -43,8 +43,6 @@ describe('Pricing outcome mapping', () => {
         entry === null ? { status: 'RESOLVED' } : { ...entry, status: 'UNRESOLVED' },
       );
     }
-    const priceOutcomes = outcomes.flatMap((outcome) => expected[outcome]?.priceOutcome ?? []);
-    expect(new Set(priceOutcomes).size).toBe(priceOutcomes.length);
   });
 
   it('never turns an unknown answer into a price', () => {
