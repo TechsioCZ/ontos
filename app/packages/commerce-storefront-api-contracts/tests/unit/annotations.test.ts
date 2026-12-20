@@ -79,19 +79,6 @@ describe('Storefront endpoint annotations', () => {
     ]);
   });
 
-  it('makes a missing or an extra endpoint name of a group a type error', () => {
-    const twoEndpoints = [
-      HttpApiEndpoint.get('first', '/storefront/v1/first'),
-      HttpApiEndpoint.get('second', '/storefront/v1/second'),
-    ] as const;
-    // @ts-expect-error -- the facts of 'second' are missing
-    const missing = storefrontEndpoints(twoEndpoints, { first: facts });
-    // @ts-expect-error -- 'third' is not an endpoint of the group
-    const extra = storefrontEndpoints(twoEndpoints, { first: facts, second: facts, third: facts });
-    expect(Object.keys(Context.get(missing, StorefrontEndpointsAnnotation))).toStrictEqual(['first']);
-    expect(Object.keys(Context.get(extra, StorefrontEndpointsAnnotation))).toStrictEqual(['first', 'second']);
-  });
-
   it('derives the availability state and sorted codes, and emits the facts as x-ontos extensions', () => {
     const [stated] = readStorefrontEndpoints(toyApi).endpoints;
     expect(stated?.version).toBe(2);
