@@ -82,6 +82,48 @@ attempts and the time it died, then the total. For a release it shows the tool's
 tool's error code and reason. It never shows the tool's other output. The runs are named `STABLE operator mode
 outbox-dead-delivery (delivers nothing)`, and the next release's delivery plan ignores them.
 
+## STABLE and DEV: Search runner hand-over (#1599)
+
+The first install of a release that contains Commerce Search migration `20261220061543_runner_claim_fence` retires
+the serving release's Search runner. That runner cannot work on the new Search schema: without the fence each live
+runner delivery goes dead about 15 seconds after the migrations, and a dead delivery holds the publication and every
+later boot. With the fence its claim (`claim_runner_lease`) answers no row: each runner delivery completes at its next
+wake (30 seconds at most), nothing fails or goes dead, and nothing is left for the boot's dead-Outbox gate or the
+publication's pre-flight. A turn that was running when the migrations committed fails once and completes on its retry
+one second later. The new release claims through `acquire_runner_lease`. From the migrations until the restart below
+each seller's index does not follow Catalog: Product search keeps answering from the index it has, leaves out
+Products Catalog changed since, may answer unavailable once such a change is older than 5 minutes, and stops for a
+slice whose seal ends in that time.
+
+Before the install:
+
+- `outbox-dead-delivery list` (STABLE above, DEV `zerops-dev.yml`) shows no dead delivery. Release an old
+  `commerce.search.run-search-projection-work` delivery left dead by an earlier install; the restart below replaces it.
+- Hold Catalog imports (Symmy batches, staff Product edits) from the install until the restart has run.
+
+After the release serves, restart every seller that has Search slices with one `RECONCILE` through Search's
+governed Action `request-search-projection-work` (any tuple of that seller). Search admits that Action only from the
+managed API key of the seller's integration Principal bound to `commerce.search.discovery-projection`, the Principal
+that enrolled it. Neither delivery pipeline holds such a key, so the restart is an operator step:
+
+- DEV, OntOS Demo: run `demo-modules` for `commerce.search` (command in "Access modes, Demo dispatch and unsealing on
+  DEV"). It rotates the Demo projection key and requests the Demo storefront's enrollment, which starts the runner; its
+  turns catch up Catalog at once and its reconciliation pass follows within 15 minutes.
+- Any other seller, STABLE included: its integration sends `{"kind":"RECONCILE","languageTag":…,"marketId":…,
+  "storefrontAppId":…}` with its own key, as it sent its enrollment, under the idempotency key
+  `search-runner-handover-<release tag>-<seller id>`. A rerun with that key replays the recorded request and queues
+  nothing new; even a second request never starts a second runner for the seller.
+
+The restart is done when `search-projection-status` (staff read in the seller's company) lists a run that started
+after the install on every slice and each slice is `ACTIVE` and `READY` again. Category and Content groups answer
+unavailable until that seller's group units serve.
+
+When main's next Commerce Search migration reaches demo, the Search chain has two leaves; join them with a
+snapshot-only migration as `app/docs/architecture/MERGING.md` (V27) says, never by editing either folder. The retired
+`claim_runner_lease` is dropped by a release installed after one that applied the fence on STABLE and DEV: name that
+release in `fenceInstalledEverywhereBy` (`verticals/commerce-search/tests/unit/database-schema-contract.test.ts`) in
+the same change as the drop migration, and remove `retiredRunnerLeaseClaim` from `runRoutines`.
+
 ## DEV delivery
 
 `zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.
