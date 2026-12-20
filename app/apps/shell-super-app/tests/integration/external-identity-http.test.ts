@@ -309,6 +309,8 @@ interface ChannelEdge {
   /** A read the workload itself is not permitted to make. */
   readonly deniedRead?: string | undefined;
   readonly keys: ReturnType<typeof createLocalJWKSet>;
+  /** The companies the customer holds a role in; the selling company by default. */
+  readonly selectableLegalEntityIds?: readonly string[] | undefined;
 }
 const edgeAppId = 'commerce-storefront-api';
 const workloadRefusal = '"refusal":"workload"';
@@ -472,7 +474,10 @@ const makeServer = (
         listActiveForTenant: () => Effect.die('The HTTP fixture selects one company'),
         validateSelection: (_tenant, selected) => Effect.succeed({ legalEntityId: selected, legalName: 'Seller' }),
       }),
-      Layer.succeed(AccessDecisionGate, makeShellTestAccessGate({ selectableLegalEntityIds: [legalEntityId] })),
+      Layer.succeed(
+        AccessDecisionGate,
+        makeShellTestAccessGate({ selectableLegalEntityIds: channel?.selectableLegalEntityIds ?? [legalEntityId] }),
+      ),
       enrolledModuleCredentials(
         channel === undefined
           ? []
@@ -1052,6 +1057,7 @@ const dropNulls = (body: Readonly<Record<string, string | null>>) =>
 const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(function* channelClientCase(
   admission: ChannelEdge['admission'],
   deniedRead?: string,
+  selectableLegalEntityIds?: readonly string[],
 ) {
   const { privateKey, publicKey } = yield* Effect.promise(
     async () => await generateKeyPair('EdDSA', { crv: 'Ed25519' }),
@@ -1077,7 +1083,7 @@ const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(fu
       providerEndpointAudience: audience,
     }),
     undefined,
-    { admission, deniedRead, keys },
+    { admission, deniedRead, keys, selectableLegalEntityIds },
   );
   const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
   const accessToken = yield* Effect.promise(
@@ -1182,6 +1188,20 @@ it.live(
       expect((yield* miswired.request({})).status).toBe(403);
       expect(miswired.fixture.issuedPrincipals).toHaveLength(0);
     }),
+);
+
+it.live('refuses a customer with no role in the company as that customer, never as a refusal of the workload', () =>
+  Effect.gen(function* customerWithoutCompanyRole() {
+    const { fixture, request } = yield* channelClientCase(
+      { requireCurrentAccessToken: () => Effect.void },
+      undefined,
+      [],
+    );
+    const answer = yield* request({});
+    expect(answer.status, answer.text).toBe(403);
+    expect(answer.text).not.toContain(workloadRefusal);
+    expect(fixture.issuedPrincipals).toHaveLength(0);
+  }),
 );
 
 it.live('marks a workload that may not read the customer as its own refusal, never as an unknown customer', () =>
