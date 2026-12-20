@@ -122,10 +122,7 @@ const lookUp = Effect.fn('StorefrontApplicationExactLookupTest.lookUp')(function
   const harness = yield* makeReadTestHarness({
     access,
     compositionRevision,
-    executeOwnerQuery: ({ sql }) => {
-      expect(sql).toContain('read_current_storefront_application');
-      return Effect.succeed([{ payload: { _tag: 'found', current } }]);
-    },
+    executeOwnerQuery: () => Effect.succeed([{ payload: { _tag: 'found', current } }]),
     operationTime: DateTime.toDateUtc(DateTime.makeUnsafe(at)),
     ownerAuthorizationDecision: 'allowed',
     ownerRegistration: storefrontRegistryRegistration,

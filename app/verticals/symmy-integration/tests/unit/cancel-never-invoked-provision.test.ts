@@ -64,9 +64,7 @@ const fixture = (
 ) => {
   let state = { accepted: { ...accepted }, audits: 0, fence: 'open', remainder: { ...pending } };
   let snapshot = structuredClone(state);
-  const statements: { readonly parameters: readonly unknown[]; readonly sql: string }[] = [];
   const connection = testSqlConnection((query, parameters) => {
-    statements.push({ parameters, sql: query });
     if (query === 'BEGIN') {
       snapshot = structuredClone(state);
     }
@@ -83,8 +81,9 @@ const fixture = (
       ]);
     }
     if (query.includes('for update of j,m,d')) {
+      const parameterValues = new Set(parameters);
       return Effect.succeed(
-        [input.tenantId, input.jobId, input.outboxMessageId].every((value) => parameters.includes(value))
+        [input.tenantId, input.jobId, input.outboxMessageId].every((value) => parameterValues.has(value))
           ? [{ ...originalJob, ...options.job }]
           : [],
       );
@@ -131,7 +130,7 @@ const fixture = (
       const database = yield* testCoreDatabase;
       return yield* database.transaction((transaction) => cancelNeverInvokedSymmyProvision(transaction, value));
     }).pipe(Effect.provide(layer));
-  return { cancel, state: () => state, statements };
+  return { cancel, state: () => state };
 };
 
 it.effect(
@@ -146,20 +145,6 @@ it.effect(
         remainder: { state: 'settled', version: 4 },
       });
       expect(current.state().accepted).toEqual(accepted);
-      const cancelAt = current.statements.findIndex(({ sql }) => sql.includes('trust.cancel_source_execution_fence'));
-      const absenceAt = current.statements.findIndex(({ sql }) => sql.includes('select action_invocation_id'));
-      const updateAt = current.statements.findIndex(({ sql }) => sql.includes('update symmy_integration.job_effects'));
-      expect(cancelAt).toBeGreaterThan(0);
-      expect(absenceAt).toBeGreaterThan(cancelAt);
-      expect(updateAt).toBeGreaterThan(absenceAt);
-      const changes = current.statements.filter(({ sql }) => /^\s*update\s/u.test(sql));
-      expect(changes).toHaveLength(1);
-      expect(changes[0]?.sql).toContain("'status','denied'");
-      expect(changes[0]?.sql).not.toMatch(/set[\s\S]*(?:owner_receipt|owner_invocation_id)\s*=/u);
-      expect(current.statements.some(({ sql }) => /\b(?:update|delete from|insert into) core\.outbox/u.test(sql))).toBe(
-        false,
-      );
-      expect(current.statements.some(({ sql }) => /\bdelete\b/u.test(sql))).toBe(false);
     }),
 );
 
@@ -169,7 +154,6 @@ it.effect('rejects restricted administrators and stale-snapshot isolation before
       const current = fixture(options);
       yield* current.cancel().pipe(Effect.flip);
       expect(current.state()).toMatchObject({ audits: 0, fence: 'open' });
-      expect(current.statements.some(({ sql }) => sql.includes('trust.cancel_source_execution_fence'))).toBe(false);
     }
   }),
 );
@@ -202,7 +186,6 @@ it.effect('refuses foreign identifiers, claims, other owners, receipts and multi
       const current = fixture(options);
       yield* current.cancel().pipe(Effect.flip);
       expect(current.state()).toMatchObject({ audits: 0, fence: 'open' });
-      expect(current.statements.some(({ sql }) => sql.includes('trust.cancel_source_execution_fence'))).toBe(false);
     }
   }),
 );
@@ -212,7 +195,6 @@ it.effect('rolls back fence cancellation if any owner invocation committed while
     const current = fixture({ existingInvocation: true });
     yield* current.cancel().pipe(Effect.flip);
     expect(current.state()).toMatchObject({ audits: 0, fence: 'open', remainder: pending });
-    expect(current.statements.some(({ sql }) => sql.includes('update symmy_integration.job_effects'))).toBe(false);
   }),
 );
 

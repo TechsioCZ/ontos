@@ -9,7 +9,7 @@ import {
   shellGatewayIssuer,
   streamingBrowserNetwork,
 } from '@app/shared-contracts/testing/http-double';
-import { text, unmountAll } from '@app/admin-ui/testing/module-ui';
+import { unmountAll } from '@app/admin-ui/testing/module-ui';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import {
   RecordsApi as AgreementsApi,
@@ -34,7 +34,7 @@ import { applyCommandActionSchemaErrorLive } from '../../api/apply-command-actio
 import { mountInRoute } from '../support/module-ui.ts';
 import { Deferred, Effect, Fiber, Layer, Option, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
-import { createElement } from 'react';
+import { createElement, useEffect } from 'react';
 import { pageDataScopeKey } from '@app/shared-contracts/page-data';
 import { OpportunitySchema } from '../../shared/model/opportunity.ts';
 import {
@@ -281,18 +281,6 @@ beforeEach(() => {
   recordsAnswer = Effect.succeed(records);
   pinDocumentNavigationModules(['work.tasks', 'demo.merchandise', 'legal.agreements'], document);
 });
-const Detail = () => {
-  const related = useOpportunityRelated(opportunity, row.counterpartyId, context, 7);
-  return createElement(
-    'p',
-    null,
-    [
-      related.tasks.status === 'ready' ? related.tasks.items[0]?.title : related.tasks.status,
-      related.contracts.status === 'ready' ? related.contracts.items[0]?.subject : related.contracts.status,
-      related.orders.status === 'ready' ? related.orders.items[0]?.number : related.orders.status,
-    ].join('|'),
-  );
-};
 it.live('renders the opportunity task, customer contract and case order from the warmed related-data hook', () =>
   Effect.gen(function* relatedHook() {
     yield* pinTestDocument;
@@ -301,8 +289,20 @@ it.live('renders the opportunity task, customer contract and case order from the
     expect(contractReads).toHaveLength(1);
     expect(taskReads).toHaveLength(2);
     expect(orderReads).toHaveLength(1);
+    let committed: ReturnType<typeof useOpportunityRelated> | undefined;
+    const Detail = () => {
+      const related = useOpportunityRelated(opportunity, row.counterpartyId, context, 7);
+      useEffect(() => {
+        committed = related;
+      }, [related]);
+      return null;
+    };
     yield* mountInRoute(createElement(Detail));
-    expect(text()).toContain('Visible task|Visible contract|Order A');
+    expect(committed).toMatchObject({
+      contracts: { items: [{ id: contracts.contracts[0]?.contractRef.resourceId }], status: 'ready' },
+      orders: { items: [{ id: orders.orders[0]?.id }], status: 'ready' },
+      tasks: { items: [{ id: tasks.items[0]?.ref.resourceId }], status: 'ready' },
+    });
     yield* networkIdle;
     expect(contractReads).toHaveLength(1);
     expect(taskReads).toHaveLength(2);

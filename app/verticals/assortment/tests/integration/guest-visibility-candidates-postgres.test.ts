@@ -171,7 +171,7 @@ it.live('fails the whole read for any stored scope or selector it cannot compare
             expect(yield* outcomes(fixture, product)).toEqual(['ELIGIBLE']);
             yield* fixture.bind({ ...unrecognised, legacy: true });
             expect(yield* Effect.flip(read(fixture, product))).toMatchObject({
-              reason: 'Assortment visibility configuration is not in the canonical scope form',
+              code: 'assortment_policy_persistence_unavailable',
             });
           }),
         { concurrency: 1, discard: true },

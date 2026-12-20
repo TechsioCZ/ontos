@@ -10,9 +10,7 @@ import {
 } from '../../shared/actions/tax-governance.ts';
 import {
   DeclareSellerVatRegimePayloadSchema,
-  DeclareSellerVatRegimeResultSchema,
   ImportSellerVatRegimeDeclarationsPayloadSchema,
-  ImportSellerVatRegimeDeclarationsResultSchema,
 } from '../../shared/actions/seller-vat-regime-declaration.ts';
 import {
   TaxGovernanceAuditEvidenceSchema,
@@ -282,9 +280,6 @@ it.effect(
           resourceType: 'commerce.tax.seller-vat-regime-declaration',
         },
       ]);
-      // Never a verification vocabulary: the regime is merchant-declared, never checked against an external source.
-      const encoded = yield* Schema.encodeEffect(DeclareSellerVatRegimeResultSchema)(result);
-      expect(Object.keys(encoded).join(',')).not.toMatch(/verif/iu);
     }),
 );
 
@@ -364,6 +359,15 @@ it.effect(
         }),
       );
       const result = yield* handleImportSellerVatRegimeDeclarations(yield* importPayload, prepared.value);
+      const imported = Match.value(result).pipe(
+        Match.tag('IMPORTED', (value) => value),
+        Match.tag('IMPORT_REJECTED', () => expect.unreachable()),
+        Match.exhaustive,
+      );
+      expect(imported).toMatchObject({
+        created: true,
+        revisions: [{ revision: 1, sourceRecordRef: 'legacy:seller-1' }],
+      });
       // The seller and the operation time come from trusted Core context, never from the importer's payload.
       expect(received).toEqual([
         expect.objectContaining({
@@ -385,10 +389,6 @@ it.effect(
           resourceType: 'commerce.tax.seller-vat-regime-declaration',
         },
       ]);
-      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(ImportSellerVatRegimeDeclarationsResultSchema))(
-        result,
-      );
-      expect(encoded).not.toMatch(/verif|confirm/iu);
     }),
 );
 

@@ -892,13 +892,11 @@ it.live(
           .pipe(Effect.flip);
         assert(Schema.is(CatalogToStockBindingUnavailable)(rollback));
         expect(rollback.code).toBe('catalog_to_stock_binding_unavailable');
-        expect(rollback.reason).toBe('Binding correction impact propagation is temporarily unavailable');
         expect(yield* scenario.observe()).toEqual(before);
         yield* Effect.sync(() => scenario.fixture.faultNextTransaction('rollback'));
         const evidenceRollback = yield* scenario.correct({ key: 'evidence-rollback' }).pipe(Effect.flip);
         assert(Schema.is(ActionTransactionError)(evidenceRollback));
         expect(evidenceRollback.code).toBe('action_transaction_failed');
-        expect(evidenceRollback.reason).toBe('Controlled precommit rollback');
         expect(yield* scenario.observe()).toEqual(before);
         const lawful = { actor: scenario.principal, key: 'lawful-after-rollback' };
         const corrected = yield* scenario.correct(lawful);

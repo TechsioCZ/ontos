@@ -245,7 +245,6 @@ describe('Variant Action handlers', () => {
         run.value,
       ).pipe(Effect.flip);
       expect(Schema.is(VariantCurrentBasisUnavailable)(error)).toBe(true);
-      expect(error.reason).toContain('Current Product evidence');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -294,7 +293,6 @@ describe('Variant Action handlers', () => {
       ).pipe(Effect.flip);
       expect(Schema.is(VariantActionConflict)(error)).toBe(true);
       expect(error).toMatchObject({ conflict: 'INVALID_CHANGE' });
-      expect(error.reason).toContain('original data error');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -323,7 +321,6 @@ describe('Variant Action handlers', () => {
         run.value,
       ).pipe(Effect.flip);
       expect(Schema.is(VariantCurrentBasisUnavailable)(error)).toBe(true);
-      expect(error.reason).toBe('Cart population unavailable');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

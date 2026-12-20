@@ -214,10 +214,10 @@ describe('Brand persistence', () => {
       });
       expect(
         Match.value(result).pipe(
-          Match.tag('invalid', ({ reason }) => reason),
-          Match.orElse(() => ''),
+          Match.tag('invalid', () => true),
+          Match.orElse(() => false),
         ),
-      ).toBe('Retired Brand cannot be newly assigned');
+      ).toBe(true);
     }),
   );
 });

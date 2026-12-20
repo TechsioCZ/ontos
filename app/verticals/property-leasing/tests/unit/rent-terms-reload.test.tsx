@@ -8,7 +8,7 @@
 // and Action endpoints and the Property and Agreement registers answer in process through their HttpApi contracts;
 // the issuer also hands out the reference credentials every lease command carries.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, settle, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   RecordsApi as AgreementsRecordsApi,
   RecordsResponseSchema as AgreementsRecordsSchema,
@@ -210,13 +210,13 @@ describe('rent panel across a background reload', () => {
       Effect.gen(function* typedSurvives() {
         yield* openRent;
         yield* type(monthly, '20000');
-        expect(text()).toContain(labels.unsaved);
+        expect(panelButton(labels.save).disabled).toBe(false);
 
         const gate = yield* Deferred.make<RecordsResponse>();
         yield* reloadThrough(gate);
         // While the leases read `pending`, the panel and the typed value stay on screen.
         expect(value(monthly)).toBe('20000');
-        expect(text()).toContain(labels.unsaved);
+        expect(panelButton(labels.save).disabled).toBe(false);
 
         yield* Deferred.succeed(gate, recordsAt(8, 20));
         yield* waitUntil(() => reads.length >= 2);
@@ -224,7 +224,6 @@ describe('rent panel across a background reload', () => {
         expect(value(monthly)).toBe('20000');
         // A dirty draft keeps its whole input, not just the typed field.
         expect(value(paymentDay)).toBe('15');
-        expect(text()).toContain(labels.unsaved);
         expect(panelButton(labels.save).disabled).toBe(false);
 
         yield* Effect.promise(() =>

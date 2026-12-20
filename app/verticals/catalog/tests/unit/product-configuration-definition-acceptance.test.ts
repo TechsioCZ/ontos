@@ -163,7 +163,6 @@ describe('Product Configuration definition acceptance (#456)', () => {
     expect(configurationChoiceKindMeaning.SINGLE_CHOICE).toContain('Exactly one value');
     expect(inspectProductConfiguration(selected, definition).status).toBe('VALID');
     expect(inspectProductConfiguration({ ...selected, values: selected.values.slice(1) }, definition)).toMatchObject({
-      reason: 'Required choice is missing',
       status: 'INVALID',
     });
     expect(

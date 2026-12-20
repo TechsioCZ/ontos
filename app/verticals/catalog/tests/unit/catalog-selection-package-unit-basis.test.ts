@@ -363,10 +363,9 @@ it.effect('accepts complete selections, multiple optional omissions and an all-o
 it.effect('keeps required, unknown value, unknown choice and stale definition failures (#1263)', () =>
   Effect.gen(function* invalidOptionalSelections() {
     for (const scenario of [
-      { choices: [], reason: 'Configuration Current proof: REQUIRED_CHOICE_MISSING', revision: 1, status: 'INVALID' },
+      { choices: [], revision: 1, status: 'INVALID' },
       {
         choices: [{ choiceKey: 'mount', value: 'X' }],
-        reason: 'Configuration Current proof: UNKNOWN_OPTION',
         revision: 1,
         status: 'INVALID',
       },
@@ -375,13 +374,11 @@ it.effect('keeps required, unknown value, unknown choice and stale definition fa
           { choiceKey: 'mount', value: 'A' },
           { choiceKey: 'foreign', value: 'A' },
         ],
-        reason: 'Configuration Current proof: UNKNOWN_CHOICE',
         revision: 1,
         status: 'INVALID',
       },
       {
         choices: [{ choiceKey: 'mount', value: 'A' }],
-        reason: 'Configuration proof does not match exact target, choices, or Unit revisions',
         revision: 2,
         status: 'INDETERMINATE',
       },
@@ -400,7 +397,6 @@ it.effect('keeps required, unknown value, unknown choice and stale definition fa
         variantRef: selection.variantRef,
       });
       expect(yield* read(optionalConfigurationRows(), requested)).toMatchObject({
-        reason: scenario.reason,
         status: scenario.status,
       });
     }
@@ -574,7 +570,6 @@ it.effect('does not treat a supplied optional value as unrestricted (#1263)', ()
       variantRef: selection.variantRef,
     });
     expect(yield* read(ownerRows, requested)).toMatchObject({
-      reason: 'Configuration Current proof: OPTION_NOT_ALLOWED',
       status: 'INVALID',
     });
   }),
@@ -819,7 +814,6 @@ describe('Catalog Selection package and Unit owner basis', () => {
     Effect.gen(function* omittedConfiguration() {
       const result = yield* read(new Map([[productConfigurationDefinitions, [{ definitionId: packageId }]]]));
       expect(result).toMatchObject({
-        reason: 'Configuration applicability proof is unavailable',
         status: 'INDETERMINATE',
       });
     }),
@@ -903,7 +897,6 @@ describe('Catalog Selection package and Unit owner basis', () => {
       ]);
       const result = yield* read(ownerRows);
       expect(result).toMatchObject({
-        reason: 'Configuration Current proof: REQUIRED_CHOICE_MISSING',
         status: 'INVALID',
       });
       const complete = Schema.decodeUnknownSync(CatalogSelectionSchema)({
@@ -1037,7 +1030,6 @@ describe('Catalog Selection package and Unit owner basis', () => {
         scope,
       ).read(complete, now);
       expect(otherRequired).toMatchObject({
-        reason: 'Configuration Current proof: REQUIRED_CHOICE_MISSING',
         status: 'INVALID',
       });
       ownerRows.set(productConfigurationRevisionActivations, [
@@ -1058,7 +1050,6 @@ describe('Catalog Selection package and Unit owner basis', () => {
         scope,
       ).read(complete, now);
       expect(unknownOther).toMatchObject({
-        reason: 'Configuration applicability proof is unavailable',
         status: 'INDETERMINATE',
       });
     }),
@@ -1177,7 +1168,6 @@ describe('Catalog Selection package and Unit owner basis', () => {
         scope,
       ).read(configured, now);
       expect(result).toMatchObject({
-        reason: 'Configuration Current proof: CURRENT_DEFINITION_UNAVAILABLE',
         status: 'INDETERMINATE',
       });
     }),

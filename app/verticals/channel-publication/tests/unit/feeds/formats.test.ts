@@ -536,7 +536,6 @@ describe('Zbozi.cz XML feed (#1732)', () => {
       expect(tagsOf(firstItem(documentOf(result)))).not.toContain('CATEGORYTEXT');
       const [first] = builtOf(result).report.notes;
       expect(first?.field).toBe('category');
-      expect(first?.reason).toContain('at most 10');
       const ten = yield* runFeed(contextOf('ZBOZI'), [world], { entries: entries.slice(0, 10) });
       expect(tagsOf(firstItem(documentOf(ten))).filter((tag) => tag === 'CATEGORYTEXT')).toHaveLength(10);
     }),

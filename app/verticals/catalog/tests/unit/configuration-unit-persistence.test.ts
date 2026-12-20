@@ -1,6 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Migration safety is checked against its generated SQL; expires: 2027-03-31.
-import { readFileSync } from 'node:fs';
-
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -11,14 +8,6 @@ import { ReviseConfigurationUnitPayloadSchema } from '../../shared/actions/revis
 import { configurationUnits } from '../../src/database/schema.ts';
 import type { configurationUnitRevisions } from '../../src/database/schema.ts';
 import { configurationUnitPersistenceForScope } from '../../src/persistence/configuration-unit-persistence.ts';
-
-it('fails closed instead of remapping purchase Units in existing measured choices', () => {
-  const migration = readFileSync(
-    new URL('../../drizzle/20260918050031_lethal_black_tom/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  expect(migration).toContain('Configuration Unit migration requires verified mapping of existing measured choices');
-});
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';

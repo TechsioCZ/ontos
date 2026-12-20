@@ -1,3 +1,4 @@
+import { loadModule, parseSync } from 'libpg-query';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { PgClient } from '@effect/sql-pg';
 import { getTableColumns } from 'drizzle-orm';
@@ -373,10 +374,13 @@ it.effect('a category-only working set already renames all stored primary-catego
           {},
         ),
       );
-      const productUpdates = statements.filter(({ sql }) => sql.startsWith('update "demo_merchandise"."products"'));
+      yield* Effect.promise(() => loadModule());
+      const productUpdates = statements.filter(({ sql }) => {
+        const stmt = parseSync(sql).stmts?.[0]?.stmt;
+        const relation = stmt && 'UpdateStmt' in stmt ? stmt.UpdateStmt.relation : undefined;
+        return relation?.schemaname === 'demo_merchandise' && relation.relname === 'products';
+      });
       expect(productUpdates).toHaveLength(1);
-      expect(productUpdates[0]?.sql).toContain('jsonb_set(jsonb_set(');
-      expect(productUpdates[0]?.sql).toContain('"category_id"');
       expect(productUpdates[0]?.params).toEqual(
         expect.arrayContaining([scope.tenantId, scope.legalEntityId, 'c', 'Renamed without loading products']),
       );

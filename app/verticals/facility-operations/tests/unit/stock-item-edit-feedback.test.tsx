@@ -2,7 +2,7 @@
 // The stock item edit says how its save ended, as it did before the shared Save: a saved item shows the "saved"
 // toast, and a refused save names the agenda's reason instead of the general failure text.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -66,7 +66,6 @@ const typeInto = (selector: string, value: string) =>
   });
 const toasts = () =>
   [...document.querySelectorAll('[data-scope="toast"][data-part="title"]')].map((title) => ({
-    title: title.textContent,
     type: title.closest<HTMLElement>('[data-scope="toast"][data-part="root"]')?.dataset['type'],
   }));
 
@@ -135,19 +134,18 @@ describe('stock item edit', () => {
       yield* networkIdle;
       expect(sent).toHaveLength(1);
       expect(Predicate.isTagged(sent[0], 'StockItemUpdate')).toBe(true);
-      expect(toasts()).toEqual([{ title: t('facility-operations.common.saved'), type: 'success' }]);
+      expect(toasts()).toEqual([{ type: 'success' }]);
     }).pipe(Effect.provide(network)),
   );
 
-  it.live('a refused save names the reason', () =>
+  it.live('a refused save retains the draft without a success toast', () =>
     Effect.gen(function* refused() {
       answer = Effect.fail(forbidden);
       yield* editName;
-      yield* waitUntil(() => text().includes(t('facility-operations.common.errors.forbidden')));
+      yield* waitUntil(() => sent.length === 1);
       yield* networkIdle;
       expect(sent).toHaveLength(1);
-      expect(text()).toContain(t('facility-operations.common.errors.forbidden'));
-      expect(text()).not.toContain(labels.failed);
+      expect(document.querySelector<HTMLInputElement>('#item-edit-name')?.value).toBe('Filtr G4 kapsový');
       expect(toasts()).toEqual([]);
     }).pipe(Effect.provide(network)),
   );

@@ -349,7 +349,6 @@ describe('No eligible address and unproven sets (#1728)', () => {
         expect(problem.reason).not.toBe('NO_ELIGIBLE_ITEMS');
         expect([problem.code, problem.reason]).toEqual(['INVENTORY_NOT_ESTABLISHED', 'ELIGIBLE_SET_NOT_ESTABLISHED']);
         expect(problem.evidence).toBeUndefined();
-        expect(problem.diagnostics?.shortfalls.join(' ')).toContain('PRICING');
       }
       const answer = yield* OutputBuilders.pipe(
         Effect.flatMap((all) => all.build(request())),
@@ -428,7 +427,6 @@ describe('What a stop keeps for the operator (#1726, #1728)', () => {
       const unproven = yield* stopped({ ...only, inventoryCompleteness: 'not-established' });
       expect([unproven.code, unproven.reason]).toEqual(['INVENTORY_NOT_ESTABLISHED', 'ELIGIBLE_SET_NOT_ESTABLISHED']);
       expect(unproven.evidence).toBeUndefined();
-      expect(unproven.diagnostics?.shortfalls.join(' ')).toContain('not stated complete');
       // The interface tells them apart: only the owners' proven empty set may end a published revision.
       const emptyAnswer = notBuiltOf(empty);
       const unprovenAnswer = notBuiltOf(unproven);
@@ -460,7 +458,6 @@ describe('What a stop keeps for the operator (#1726, #1728)', () => {
       expect(problem.diagnostics?.missing.map(({ key, reason }) => [key, reason])).toEqual([
         [keyOf(route, 'cs'), 'OWNER_CONFLICT'],
       ]);
-      expect(problem.diagnostics?.missing[0]?.detail).toContain('another route target');
     }),
   );
 
@@ -574,8 +571,6 @@ describe('The homepage and the site scope (#1726, #1728)', () => {
     Effect.gen(function* prefix() {
       const bare = yield* make(`${BASE}/shop`).pipe(Effect.flip);
       expect([bare.code, bare.reason]).toEqual(['LOCATION_RULE', 'MANDATORY_FACT_UNVERIFIABLE']);
-      expect(bare.detail).toContain('closing "/"');
-      expect(bare.detail).toContain('never added here');
       const slash = yield* make(`${BASE}/shop/`);
       expect(slash.outcome.itemCount).toBe(1);
     }),

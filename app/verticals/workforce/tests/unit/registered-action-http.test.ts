@@ -106,9 +106,10 @@ it.effect(
 it.effect('the real update-employee HTTP contract keeps duplicate email at 422 and never commits it', () =>
   Effect.scoped(
     Effect.gen(function* duplicateEmail() {
+      const privateMarker = crypto.randomUUID();
       const { harness, request } = yield* makeFixture(
         {},
-        new WorkforceDuplicateEmail({ code: 'workforce_duplicate_email', reason: 'unsafe private database detail' }),
+        new WorkforceDuplicateEmail({ code: 'workforce_duplicate_email', reason: privateMarker }),
       );
       const response = yield* request('/workforce/actions/update-employee', cases[1].command, 'duplicate-email');
       expect(response.status).toBe(422);
@@ -116,7 +117,7 @@ it.effect('the real update-employee HTTP contract keeps duplicate email at 422 a
         yield* Effect.promise(() => response.json()),
       );
       expect(problem.code).toBe('workforce_duplicate_email');
-      expect(problem.detail).not.toContain('unsafe');
+      expect(JSON.stringify(problem)).not.toContain(privateMarker);
       expect(harness.snapshot().committed).toEqual([]);
     }),
   ),

@@ -1,5 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Effect, Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -230,7 +230,11 @@ describe('Tax correction preview read', () => {
     );
 
     it('C-2 a declared CORRECTION over the Order Snapshot fails to decode; over the Billing Document it previews', () => {
-      expect(() => decodeRequest(stageCCorrection(orderSnapshotTerms))).toThrow(/accepted Billing Document/u);
+      expect(
+        Exit.isFailure(
+          Schema.decodeUnknownExit(TaxCorrectionPreviewRequestSchema)(stageCCorrection(orderSnapshotTerms)),
+        ),
+      ).toBe(true);
       expect(() => decodeRequest(stageCCorrection(terms))).not.toThrow();
     });
 

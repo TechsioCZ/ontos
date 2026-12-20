@@ -210,7 +210,6 @@ describe('Product attribute value committed selection source event', () => {
       );
       const failure = yield* handleRemoveProductAttributeValues(removePayload, unproven.value).pipe(Effect.flip);
       expect(Schema.is(CatalogPersistenceUnavailable)(failure)).toBe(true);
-      expect(failure).toMatchObject({ reason: 'Catalog could not prove the affected Variant population' });
       expect(unproven.events).toHaveLength(0);
       expect(unproven.outbox).toHaveLength(0);
     }).pipe(Effect.provide(NodeCrypto.layer)),

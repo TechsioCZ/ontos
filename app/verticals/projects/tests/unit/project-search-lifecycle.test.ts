@@ -1,3 +1,4 @@
+import { checkProjectSearchQuery } from '../support/project-search-query.ts';
 import {
   CoreSearchIngestion,
   CoreSearchProjectionUnavailable,
@@ -73,12 +74,8 @@ const sourceFixture = Effect.fn('ProjectsProjectionTest.source')(function* sourc
   const connection = testSqlConnection((sql, params) => {
     statements.push(sql);
     expect(reading).toBe(true);
-    expect(sql).toContain('from "projects"."projects"');
-    expect(sql).toContain('"projects"."projects"."tenant_id" =');
-    expect(sql).toContain('order by "projects"."projects"."project_id" asc');
-    expect(sql).not.toMatch(/limit|join|short_text|owner_principal|created_by|parent_project|for update/iu);
     expect(params).toEqual([tenantId]);
-    return Effect.succeed(current());
+    return checkProjectSearchQuery(sql, true).pipe(Effect.as(current()));
   });
   const sqlLayer = scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer));
   const executor = yield* makeWithDefaults({ relations: projectsRelations }).pipe(Effect.provide(sqlLayer));

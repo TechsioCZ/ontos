@@ -7,7 +7,7 @@ import { AdmitSymmyJobPayloadSchema } from '../../shared/domain/symmy-job-admiss
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyPriceBatchSchema, SymmyPriceReviseFactsSchema } from '../../shared/domain/symmy-price-batch.ts';
-import { SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
+import { SYMMY_PRICE_REASON, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
 import { buildSymmyPriceBatchPlan } from '../../src/persistence/symmy-price-batch-plan.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -139,7 +139,7 @@ describe('Symmy price batch plan from the public body', () => {
             unitBasis: { quantity: '1', unitRef },
           },
           monetaryAmount: { amount: '25.50', currencyCode: 'CZK' },
-          reason: 'Symmy price import',
+          reason: SYMMY_PRICE_REASON,
           sourceAssertion: {
             lineage: { kind: 'INITIAL' },
             mapping: templateInput.priceSource.mapping,
@@ -183,7 +183,7 @@ describe('Symmy price batch plan from the public body', () => {
           intent: 'VALUE_ONLY_CURRENT',
           monetaryAmount: { amount: '30', currencyCode: 'CZK' },
           priceRef: existingPriceRef,
-          reason: 'Symmy price import',
+          reason: SYMMY_PRICE_REASON,
           sourceAssertion: {
             lineage: { kind: 'SUPERSESSION', supersededSourceAssertionId: '55555555-5555-4555-8555-555555555555' },
             originalAssertion: { monetaryAmount: { amount: '30', currencyCode: 'CZK' }, monetaryBoundary: 'PRE_TAX' },

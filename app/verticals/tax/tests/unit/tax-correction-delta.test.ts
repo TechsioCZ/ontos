@@ -1,4 +1,4 @@
-import { Result, Schema } from 'effect';
+import { Exit, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import type { AcceptedTaxTerms } from '../../src/domain/accepted-tax-terms.ts';
@@ -479,7 +479,7 @@ describe('Tax Correction Delta', () => {
         units: [unitRequest('o-1', quantity('-1'))],
       };
 
-      expect(() => decodeRequest(request)).toThrow(/accepted Billing Document/u);
+      expect(Exit.isFailure(Schema.decodeUnknownExit(TaxCorrectionRequestSchema)(request))).toBe(true);
     });
   });
 

@@ -65,10 +65,9 @@ describe('Attribute Definition and per-subject values', () => {
 
   it('distinguishes presentation, rule revisions, and genuinely different meaning', () => {
     expect(assessDefinitionRuleChange(definition, { ...definition, label: 'Product width' }).kind).toBe('UNCHANGED');
-    expect(assessDefinitionRuleChange(definition, { ...definition, multiplicity: 'MULTIPLE' })).toEqual({
-      kind: 'RULE_REVISION',
-      reasons: ['Multiplicity changed'],
-    });
+    expect(assessDefinitionRuleChange(definition, { ...definition, multiplicity: 'MULTIPLE' }).kind).toBe(
+      'RULE_REVISION',
+    );
     expect(
       assessDefinitionRuleChange(definition, {
         ...definition,
@@ -105,9 +104,7 @@ describe('Attribute Definition and per-subject values', () => {
   });
 
   it('has no built-in cm and mm table: without the owner conversion even cm is not converted', () => {
-    expect(validateAttributeValues(definition, [{ amount: 8, kind: 'MEASUREMENT', unit: 'cm' }]).reasons).toEqual([
-      'No evidenced compatible unit conversion',
-    ]);
+    expect(validateAttributeValues(definition, [{ amount: 8, kind: 'MEASUREMENT', unit: 'cm' }]).valid).toBe(false);
   });
 
   it("converts a merchant's own unit exactly as the owner recorded it", () => {
@@ -131,16 +128,14 @@ describe('Attribute Definition and per-subject values', () => {
     expect(
       validateAttributeValues(definition, [{ amount: 0.001, kind: 'MEASUREMENT', unit: 'cm' }], centimeters).valid,
     ).toBe(true);
-    expect(validateAttributeValues(definition, [{ amount: 0.001, kind: 'MEASUREMENT', unit: 'mm' }]).reasons).toContain(
-      'Measurement loses required precision',
+    expect(validateAttributeValues(definition, [{ amount: 0.001, kind: 'MEASUREMENT', unit: 'mm' }]).valid).toBe(false);
+    expect(validateAttributeValues(definition, [{ amount: 1000.01, kind: 'MEASUREMENT', unit: 'mm' }]).valid).toBe(
+      false,
     );
-    expect(
-      validateAttributeValues(definition, [{ amount: 1000.01, kind: 'MEASUREMENT', unit: 'mm' }]).reasons,
-    ).toContain('Measurement is outside its valid range');
     const thirds = [{ denominator: '3', from: 'third', numerator: '1', quantity: 'length', to: 'mm' }] as const;
-    expect(
-      validateAttributeValues(definition, [{ amount: 1, kind: 'MEASUREMENT', unit: 'third' }], thirds).reasons,
-    ).toContain('Measurement loses required precision');
+    expect(validateAttributeValues(definition, [{ amount: 1, kind: 'MEASUREMENT', unit: 'third' }], thirds).valid).toBe(
+      false,
+    );
   });
 
   it('accepts equivalent exact ratios and exponent input but no malformed or zero ratio', () => {
@@ -162,8 +157,8 @@ describe('Attribute Definition and per-subject values', () => {
           definition,
           [{ amount: 1, kind: 'MEASUREMENT', unit: 'cm' }],
           [{ ...centimeters[0], ...ratio }],
-        ).reasons,
-      ).toContain('No evidenced compatible unit conversion');
+        ).valid,
+      ).toBe(false);
     }
   });
 
@@ -172,9 +167,9 @@ describe('Attribute Definition and per-subject values', () => {
       ...definition,
       measurement: { ...definition.measurement, maximum: 1e20 },
     });
-    expect(
-      validateAttributeValues(wideDefinition, [{ amount: 1e14, kind: 'MEASUREMENT', unit: 'mm' }]).reasons,
-    ).toContain('Measurement exceeds exact numeric precision');
+    expect(validateAttributeValues(wideDefinition, [{ amount: 1e14, kind: 'MEASUREMENT', unit: 'mm' }]).valid).toBe(
+      false,
+    );
   });
 
   it('distinguishes absence, explicit special state, zero, and incomplete measurements', () => {
@@ -185,9 +180,8 @@ describe('Attribute Definition and per-subject values', () => {
     expect(Schema.is(AttributeValueSchema)({ amount: 80, kind: 'MEASUREMENT' })).toBe(false);
     expect(Schema.is(AttributeValueSchema)({ amount: 80, kind: 'MEASUREMENT', unit: '' })).toBe(false);
     expect(Schema.is(AttributeValueSchema)({ kind: 'TEXT', text: '' })).toBe(false);
-    expect(validateAttributeValues(definition, [null])).toEqual({
+    expect(validateAttributeValues(definition, [null])).toMatchObject({
       normalized: [],
-      reasons: ['Malformed value'],
       valid: false,
     });
   });
@@ -197,14 +191,14 @@ describe('Attribute Definition and per-subject values', () => {
       { amount: 80, kind: 'MEASUREMENT', unit: 'mm' },
       { amount: 90, kind: 'MEASUREMENT', unit: 'mm' },
     ] as const;
-    expect(validateAttributeValues(definition, twoWidths).reasons).toContain('Single attribute has multiple values');
+    expect(validateAttributeValues(definition, twoWidths).valid).toBe(false);
     expect(validateAttributeValues({ ...definition, multiplicity: 'MULTIPLE' }, twoWidths).valid).toBe(true);
     expect(
       validateAttributeValues({ ...definition, multiplicity: 'MULTIPLE' }, [
         { kind: 'SPECIAL', state: 'UNKNOWN' },
         twoWidths[0],
-      ]).reasons,
-    ).toContain('A special state cannot coexist with another value');
+      ]).valid,
+    ).toBe(false);
   });
 
   it('accepts multiple controlled materials while enforcing kind and Tenant', () => {

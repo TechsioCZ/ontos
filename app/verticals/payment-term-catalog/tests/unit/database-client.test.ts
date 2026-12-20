@@ -21,7 +21,6 @@ it.effect('keeps catalog client configuration failures in the typed channel', ()
       ),
     );
     expect(Predicate.isTagged(error, 'PaymentTermCatalogDatabaseConnectionError')).toBe(true);
-    expect(error.reason).toBe('Database URL deadline parameters and startup options are unsupported; use deadlines');
   }),
 );
 
@@ -39,6 +38,5 @@ it.effect('rejects invalid catalog pool deadlines before constructing the client
       ),
     );
     expect(Predicate.isTagged(error, 'PaymentTermCatalogDatabaseConnectionError')).toBe(true);
-    expect(error.reason).toBe('Database pool deadlines must be positive 32-bit millisecond integers');
   }),
 );

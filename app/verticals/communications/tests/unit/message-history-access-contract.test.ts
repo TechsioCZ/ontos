@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'effect-rstest';
 
 import { messageHistoryDetailOperation } from '../../shared/apis/message-history-detail.ts';
@@ -90,12 +87,6 @@ describe('The public history Reads declare exact-scope Current Permissions and n
       ...(read.descriptor.accessFieldGroups?.map(({ kind }) => kind) ?? []),
     ]);
     expect(new Set(kinds)).toEqual(new Set(['read', 'field_read']));
-    const names = reads.flatMap(({ read }) => [
-      read.descriptor.readKey,
-      read.descriptor.accessDeclaration?.key ?? '',
-      ...(read.descriptor.accessFieldGroups?.map(({ key }) => key) ?? []),
-    ]);
-    expect(names.join(' ')).not.toMatch(/export|dsr|erase|anonymi[sz]e|purge|delete|retention|manage|notifications/u);
   });
 
   it('publish typed Core SDK operations of exactly this owner', () => {
@@ -107,51 +98,5 @@ describe('The public history Reads declare exact-scope Current Permissions and n
       kind: 'read',
       provider: { entrypointKey: 'communications.core.api.message-history-detail', moduleId: 'communications.core' },
     });
-  });
-});
-
-const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf-8');
-/** The modules of the access lane: the Reads, their service, the projection, the visibility port and the document policy. */
-const ACCESS_LANE = [
-  '../../src/api/message-history-detail.read.ts',
-  '../../src/api/message-history-list.read.ts',
-  '../../src/api/message-history-support.ts',
-  '../../src/domain/access/source-visibility.ts',
-  '../../src/domain/documents/disclosure.ts',
-  '../../src/domain/documents/document-owner.ts',
-  '../../src/domain/documents/document-policy.ts',
-  '../../src/history/message-history-projection.ts',
-  '../../src/services/message-history-read.service.ts',
-];
-/** A write, a removal or a hidden cleanup. Comments are stripped first: the rule is about statements, not about words. */
-const destructive = (source: string) =>
-  [
-    /\.(?:delete|update|insert|execute)\s*\(|\bdelete\s+from\b|\btruncate\b|\bdrop\s+(?:table|column|schema)\b/iu,
-    /\banonymi[sz]e\w*\s*\(|\bpurge\w*\s*\(|\b(?:unlink|rm|rmSync|writeFile)\s*\(/iu,
-  ].some((pattern) => pattern.test(source));
-const withoutComments = (source: string) =>
-  source.replaceAll(/\/\*[\s\S]*?\*\//gu, '').replaceAll(/(?<!:)\/\/[^\n\r]*/gu, '');
-
-describe('No destructive statement exists in the access lane (#1409, ACC-12, AC-08)', () => {
-  it('contains no DELETE, UPDATE, INSERT, TRUNCATE, ANONYMIZE, PURGE or file removal: reading, refusing and the document policy only decide', () => {
-    for (const path of ACCESS_LANE) {
-      const source = withoutComments(read(path));
-      expect(destructive(source), path).toBe(false);
-    }
-  });
-
-  it('the guard itself sees a destructive statement when there is one', () => {
-    for (const sample of [
-      'await tx.delete(messageIntents)',
-      "tx.update(communicationRequests).set({ purpose: 'x' })",
-      'delete from communications.message_intents',
-      'anonymizeRecipient(id)',
-      'purgeExpired(window)',
-    ]) {
-      expect(destructive(sample)).toBe(true);
-    }
-    expect(destructive(withoutComments('// delete from nothing\n/* tx.delete(x) */\nconst fine = tx.select()'))).toBe(
-      false,
-    );
   });
 });

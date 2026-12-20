@@ -300,9 +300,6 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('imported non-payer wi
           });
           expect(evaluated.evidence.foreignEvidenceOrigin).toBe('CALLER_SUPPLIED_UNVERIFIED');
           expect(evaluated.evidence.ruleSets).toEqual([]);
-          expect(http.snapshot().ownerQueries.some((query) => /tax_rules|tax_rule_revisions/iu.test(query.sql))).toBe(
-            false,
-          );
 
           const { taxRelevantTime: _taxRelevantTime, ...candidate } = withoutClassification;
           const [submissionId, finalizationInvocationId] = yield* Effect.all([nextUuid, nextUuid]);

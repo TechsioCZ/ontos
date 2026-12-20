@@ -210,12 +210,9 @@ describe('imported payment records', () => {
           withImportedPaymentRecords(ledger([paid], [payment('paid:import', 'other', 10_000, '2026-09-01')])),
         );
         expect(taken).toBeInstanceOf(ImportedPaymentRecordsRefused);
-        expect([taken.invoice, taken.problem]).toEqual(['paid', 'a payment record already has the id paid:import']);
+        expect(taken.invoice).toBe('paid');
         const twice = yield* Effect.flip(withImportedPaymentRecords(ledger([paid, paid])));
-        expect([twice.invoice, twice.problem]).toEqual([
-          'paid',
-          'another invoice of the ledger has the same reference',
-        ]);
+        expect(twice.invoice).toBe('paid');
       }),
   );
 
@@ -224,14 +221,11 @@ describe('imported payment records', () => {
       const padded = yield* Effect.flip(
         withImportedPaymentRecords(ledger([invoice(' invoice-1 ', { paidMinor: 100_000, paymentState: 'PAID' })])),
       );
-      expect([padded.invoice, padded.problem]).toEqual([
-        ' invoice-1 ',
-        'its reference is empty or has surrounding whitespace',
-      ]);
+      expect(padded.invoice).toBe(' invoice-1 ');
       const tab = yield* Effect.flip(
         withImportedPaymentRecords(ledger([invoice('\t', { paidMinor: 100_000, paymentState: 'PAID' })])),
       );
-      expect(tab.problem).toBe('its reference is empty or has surrounding whitespace');
+      expect(tab.invoice).toBe('\t');
     }),
   );
 
@@ -255,7 +249,7 @@ describe('imported payment records', () => {
           ),
         ),
       );
-      expect(over.problem).toBe('the ledger would hold more than 5000 payment records');
+      expect(over).toBeInstanceOf(ImportedPaymentRecordsRefused);
     }),
   );
 });

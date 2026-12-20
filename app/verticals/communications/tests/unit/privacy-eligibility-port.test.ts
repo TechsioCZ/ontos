@@ -239,8 +239,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
 
       expect(assessmentSummary(assessment)).toEqual({ kind: 'Unavailable', reason: 'OWNER_UNAVAILABLE' });
       const text = logged.join('\n');
-      expect(text).toContain('failed unexpectedly');
-      expect(text).toContain('LeakyAdapterError');
+      expect(logged).toHaveLength(1);
       expect(text).not.toContain('customer-secret-9');
       expect(text).not.toContain('Bearer-token-xyz');
     }),

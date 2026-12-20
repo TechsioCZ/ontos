@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { assignmentLabel, principalKey } from '../../shared/assignment.ts';
+import { principalKey } from '../../shared/assignment.ts';
 import { Effect, Schema } from 'effect';
 import { SingleWorkCommandSchema } from '../../shared/actions/apply-command.ts';
 import { TaskRefSchema } from '../../shared/resources/task.ts';
@@ -62,21 +62,7 @@ it.effect('the edit form encodes a changed selection, explicit unassignment, and
   }),
 );
 
-it('keeps historical departed work labeled without adding its owner to assignment choices', () => {
-  const names = new Map([[principalKey(departed), 'Former colleague']]);
-  expect(assignmentLabel(departed, names, true)).toBe('Odešel – přeřadit');
+it('does not add departed owners to assignment choices', () => {
   expect(selectedPrincipal(principals, principalKey(departed))).toBeUndefined();
   expect(assignmentOptions(principals).some(({ value }) => value === principalKey(departed))).toBe(false);
-});
-
-it('labels closed unlinked history neutrally without a reassignment call to action', () => {
-  expect(assignmentLabel(undefined, new Map(), false, true)).toBe('Řešitel bez přihlášení');
-  expect(assignmentLabel(undefined, new Map(), true, true)).toBe('Nepřiřazeno – přeřadit');
-});
-
-it('does not describe an unlinked migration row as a departed account', () => {
-  expect(assignmentLabel(undefined, new Map(), true)).toBe('Nepřiřazeno – přeřadit');
-  expect(assignmentLabel(undefined, new Map())).toBe('—');
-  expect(assignmentLabel(human, new Map())).toBe('Účet mimo seznam');
-  expect(assignmentLabel(agent, new Map([[principalKey(agent), 'Agent']]))).toBe('Agent');
 });

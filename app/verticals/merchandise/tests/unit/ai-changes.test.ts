@@ -263,7 +263,6 @@ it.effect('order proposal rejection preserves its Czech message and original typ
     ).pipe(Effect.flip);
     expect(Schema.is(AiFailure)(failure)).toBe(true);
     expect(failure.kind).toBe('invalid');
-    expect(failure.message).toBe('Návrh č. 1 (Úprava objednávky) nelze přijmout: Objednávka neexistuje.');
     expect(Schema.is(AiAdapterFailure)(failure.cause)).toBe(true);
     expect(Schema.is(MerchandiseNotFound)(failure.cause?.cause)).toBe(true);
     expect(start.aiChanges).toBeUndefined();

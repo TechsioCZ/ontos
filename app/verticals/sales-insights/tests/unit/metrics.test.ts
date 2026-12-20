@@ -210,9 +210,9 @@ const fixture: MetricInputs = {
 it('groups invoiced revenue by month, ascending, with Czech month labels', () => {
   const result = computeMetric('revenue_invoiced', fixture, { ...range, groupBy: 'month' });
   expect(result.supported).toBe(true);
-  expect(result.series).toEqual([
-    { key: '2026-09', label: 'zář 2026', value: 150_000 },
-    { key: '2026-10', label: 'říj 2026', value: 200_000 },
+  expect(result.series.map(({ key, value }) => ({ key, value }))).toEqual([
+    { key: '2026-09', value: 150_000 },
+    { key: '2026-10', value: 200_000 },
   ]);
   expect(result.total).toBe(350_000);
 });
@@ -222,20 +222,12 @@ it('counts only confirmed outgoing invoices inside the range', () => {
   expect(computeMetric('unpaid_amount', fixture, { ...range, groupBy: 'month' }).total).toBe(100_000 + 150_000);
 });
 
-it('groups revenue by ISO week with Monday labels', () => {
+it('groups revenue by ISO week starting on Monday', () => {
   const result = computeMetric('revenue_invoiced', fixture, { ...range, groupBy: 'week' });
-  expect(result.series).toEqual([
-    { key: '2026-09-14', label: 'Týden 14. 9. 2026', value: 150_000 },
-    { key: '2026-09-28', label: 'Týden 28. 9. 2026', value: 200_000 },
+  expect(result.series.map(({ key, value }) => ({ key, value }))).toEqual([
+    { key: '2026-09-14', value: 150_000 },
+    { key: '2026-09-28', value: 200_000 },
   ]);
-});
-
-it('labels day and week buckets with the year so a multi-year range stays readable', () => {
-  const daily = computeMetric('revenue_invoiced', fixture, { ...range, groupBy: 'day' });
-  expect(daily.series.length).toBeGreaterThan(0);
-  for (const point of daily.series) {
-    expect(point.label).toMatch(/^\d{1,2}\. \d{1,2}\. 2026$/u);
-  }
 });
 
 it('reports no win rate, not 0 %, for a period without closed opportunities', () => {
@@ -248,14 +240,14 @@ it('reports no win rate, not 0 %, for a period without closed opportunities', ()
 it('computes win rate as won over closed in range, overall and per employee', () => {
   const total = computeMetric('win_rate', fixture, { ...range, groupBy: 'month' });
   expect(total.total).toBe(66.7);
-  expect(total.series).toEqual([
-    { key: '2026-09', label: 'zář 2026', value: 100 },
-    { key: '2026-10', label: 'říj 2026', value: 50 },
+  expect(total.series.map(({ key, value }) => ({ key, value }))).toEqual([
+    { key: '2026-09', value: 100 },
+    { key: '2026-10', value: 50 },
   ]);
   const byEmployee = computeMetric('win_rate', fixture, { ...range, groupBy: 'employee' });
-  expect(byEmployee.series).toEqual([
-    { key: 'emp-b', label: 'Obchodník B', value: 100 },
-    { key: 'emp-a', label: 'Obchodník A', value: 50 },
+  expect(byEmployee.series.map(({ key, value }) => ({ key, value }))).toEqual([
+    { key: 'emp-b', value: 100 },
+    { key: 'emp-a', value: 50 },
   ]);
 });
 
@@ -268,26 +260,26 @@ it('excludes cancelled orders from units sold and groups by product', () => {
   const total = computeMetric('units_sold', fixture, { ...range, groupBy: 'month' });
   expect(total.total).toBe(10);
   const byProduct = computeMetric('units_sold', fixture, { ...range, groupBy: 'product' });
-  expect(byProduct.series).toEqual([
-    { key: 'p1', label: 'Šroub M6', value: 8 },
-    { key: 'p2', label: 'Matice', value: 2 },
+  expect(byProduct.series.map(({ key, value }) => ({ key, value }))).toEqual([
+    { key: 'p1', value: 8 },
+    { key: 'p2', value: 2 },
   ]);
 });
 
 it('groups revenue by owning employee through the opportunity, with a none bucket', () => {
   const result = computeMetric('revenue_invoiced', fixture, { ...range, groupBy: 'employee' });
-  expect(result.series).toEqual([
-    { key: 'emp-b', label: 'Obchodník B', value: 200_000 },
-    { key: 'emp-a', label: 'Obchodník A', value: 100_000 },
-    { key: 'none', label: 'Nepřiřazeno', value: 50_000 },
+  expect(result.series.map(({ key, value }) => ({ key, value }))).toEqual([
+    { key: 'emp-b', value: 200_000 },
+    { key: 'emp-a', value: 100_000 },
+    { key: 'none', value: 50_000 },
   ]);
 });
 
 it('counts a record under each of its tags and labels untagged records', () => {
   const result = computeMetric('revenue_invoiced', fixture, { ...range, groupBy: 'tag' });
-  expect(result.series).toEqual([
-    { key: 'vip', label: 'VIP', value: 300_000 },
-    { key: 'none', label: 'Bez štítku', value: 50_000 },
+  expect(result.series.map(({ key, value }) => ({ key, value }))).toEqual([
+    { key: 'vip', value: 300_000 },
+    { key: 'none', value: 50_000 },
   ]);
   expect(result.total).toBe(350_000);
 });
@@ -300,7 +292,7 @@ it('reports unsupported groupings instead of guessing a series', () => {
 it('values stock from movements times the current price', () => {
   const result = computeMetric('stock_value', fixture, { ...range, groupBy: 'product' });
   expect(result.total).toBe(20_000);
-  expect(result.series[0]).toEqual({ key: 'p1', label: 'Šroub M6', value: 15_000 });
+  expect(result.series[0]).toMatchObject({ key: 'p1', value: 15_000 });
 });
 
 it('keeps the top twelve categories and folds the rest into Ostatní', () => {
@@ -315,17 +307,17 @@ it('keeps the top twelve categories and folds the rest into Ostatní', () => {
   const result = computeMetric('revenue_invoiced', { ...fixture, invoices }, { ...range, groupBy: 'customer' });
   expect(result.series).toHaveLength(13);
   expect(result.series[0]?.key).toBe('customer-13');
-  expect(result.series[12]).toEqual({ key: 'other', label: 'Ostatní', value: 1000 });
+  expect(result.series[12]).toMatchObject({ key: 'other', value: 1000 });
 });
 
 it('computes the four headline KPIs over the period', () => {
   const kpis = computeKpis(fixture, { ...range, today: '2026-10-13' });
   const byId = new Map(kpis.map((kpi) => [kpi.id, kpi.value]));
-  expect(kpis.map((kpi) => [kpi.id, kpi.label, kpi.unit])).toEqual([
-    ['revenue_invoiced', 'Tržby (potvrzené)', 'CZK'],
-    ['pipeline_open_value', 'Otevřené příležitosti (k dnešku)', 'CZK'],
-    ['opportunities_won', 'Vyhráno', 'CZK'],
-    ['win_rate', 'Úspěšnost', 'percent'],
+  expect(kpis.map((kpi) => [kpi.id, kpi.unit])).toEqual([
+    ['revenue_invoiced', 'CZK'],
+    ['pipeline_open_value', 'CZK'],
+    ['opportunities_won', 'CZK'],
+    ['win_rate', 'percent'],
   ]);
   expect(byId.get('revenue_invoiced')).toBe(350_000);
   // Snapshot: includes opp-open-late, which closes after the range.
@@ -351,16 +343,18 @@ it('resolves overdue tasks against the reference day in the metric series', () =
 
 it('counts open and done tasks by assignee', () => {
   expect(computeMetric('tasks_open', fixture, { ...range, groupBy: 'employee' }).total).toBe(3);
-  expect(computeMetric('tasks_done', fixture, { ...range, groupBy: 'employee' }).series).toEqual([
-    { key: 'emp-a', label: 'Obchodník A', value: 1 },
-  ]);
+  expect(
+    computeMetric('tasks_done', fixture, { ...range, groupBy: 'employee' }).series.map(({ key, value }) => ({
+      key,
+      value,
+    })),
+  ).toEqual([{ key: 'emp-a', value: 1 }]);
 });
 
-it('exposes the full catalog with Czech labels and allowed groupings', () => {
+it('exposes the full catalog with allowed groupings', () => {
   expect(new Set(metricCatalog.map(({ id }) => id)).size).toBe(metricCatalog.length);
   expect(metricCatalog.map(({ id }) => id)).toEqual(expect.arrayContaining(['revenue_invoiced', 'tasks_done']));
   const revenue = metricCatalog.find((entry) => entry.id === 'revenue_invoiced');
-  expect(revenue?.label).toBe('Tržby z faktur');
   expect(revenue?.unit).toBe('CZK');
   expect(revenue?.allowedGroupings).toContain('month');
   expect(metricCatalog.find((entry) => entry.id === 'stock_value')?.allowedGroupings).toEqual(['product', 'tag']);
@@ -453,11 +447,11 @@ it('summarises the open pipeline today next to the opened, won and lost opportun
   // Snapshot: both open opportunities, including opp-open-late created after the range.
   expect(summary.open.count).toBe(2);
   expect(summary.open.valueMinor).toBe(480_000);
-  expect(summary.open.byStage).toEqual([
-    { count: 1, label: 'Nová', stage: 'LEAD', valueMinor: 80_000 },
-    { count: 0, label: 'Kvalifikovaná', stage: 'QUALIFIED', valueMinor: 0 },
-    { count: 0, label: 'Nabídka', stage: 'PROPOSAL', valueMinor: 0 },
-    { count: 1, label: 'Vyjednávání', stage: 'NEGOTIATION', valueMinor: 400_000 },
+  expect(summary.open.byStage).toMatchObject([
+    { count: 1, stage: 'LEAD', valueMinor: 80_000 },
+    { count: 0, stage: 'QUALIFIED', valueMinor: 0 },
+    { count: 0, stage: 'PROPOSAL', valueMinor: 0 },
+    { count: 1, stage: 'NEGOTIATION', valueMinor: 400_000 },
   ]);
   // Created in range: opp-won-b on the first day, opp-lost-a, opp-open; whatever their stage is now.
   expect(summary.opened).toEqual({ count: 3, valueMinor: 700_000 });
@@ -517,9 +511,8 @@ it('sums values in haléře without rounding and skips opportunities without a c
   ];
   const summary = computePipelineSummary({ ...fixture, opportunities }, range);
   expect(summary.opened).toEqual({ count: 2, valueMinor: 12_346 });
-  expect(summary.open.byStage.find((stage) => stage.stage === 'PROPOSAL')).toEqual({
+  expect(summary.open.byStage.find((stage) => stage.stage === 'PROPOSAL')).toMatchObject({
     count: 3,
-    label: 'Nabídka',
     stage: 'PROPOSAL',
     valueMinor: 12_445,
   });

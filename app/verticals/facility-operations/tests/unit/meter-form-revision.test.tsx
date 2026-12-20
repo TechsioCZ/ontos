@@ -2,7 +2,7 @@
 // The meter card edit saves against the revision its draft was built on: a page refresh that brings someone else's
 // change never moves a dirty draft onto the newer revision, so that change is refused instead of overwritten.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   RecordsApi as PropertyRecordsApi,
   RecordsResponseSchema as PropertyRecordsResponseSchema,
@@ -99,8 +99,8 @@ const click = (name: string) => acted(() => Option.getOrThrow(Option.fromUndefin
 const save = (count: number) =>
   click(labels.save).pipe(
     Effect.andThen(waitUntil(() => applied.length >= count)),
-    Effect.andThen(waitUntil(() => text().includes(labels.saved) || text().includes(labels.conflict))),
     Effect.andThen(networkIdle),
+    Effect.andThen(settle),
   );
 
 const actor = { principalId: '72000000-0000-4000-8000-000000000021', tenantId: '70000000-0000-4000-8000-000000000020' };
@@ -149,14 +149,14 @@ describe('meter card save against the revision of its draft', () => {
       expect(fieldValue(supplier)).toBe('ČEZ');
       yield* save(1);
       expect(sentRevisions()).toEqual([3]);
-      expect(text()).toContain(labels.conflict);
+      expect(recordRevision).toBe(4);
       // „Načíst aktuální verzi“ takes their version and its revision.
       yield* click(labels.reloadLatest);
       expect(fieldValue(supplier)).toBe('PRE');
       yield* typeInto(supplier, 'ČEZ');
       yield* save(2);
       expect(sentRevisions()).toEqual([3, 4]);
-      expect(text()).toContain(labels.saved);
+      expect(recordRevision).toBe(5);
     }).pipe(Effect.provide(network)),
   );
 
@@ -170,7 +170,7 @@ describe('meter card save against the revision of its draft', () => {
       yield* typeInto(supplier, 'ČEZ');
       yield* save(1);
       expect(sentRevisions()).toEqual([4]);
-      expect(text()).toContain(labels.saved);
+      expect(recordRevision).toBe(5);
     }).pipe(Effect.provide(network)),
   );
 
@@ -186,7 +186,7 @@ describe('meter card save against the revision of its draft', () => {
       yield* typeInto(supplier, 'E.ON');
       yield* save(2);
       expect(sentRevisions()).toEqual([3, 4]);
-      expect(text()).toContain(labels.saved);
+      expect(recordRevision).toBe(5);
     }).pipe(Effect.provide(network)),
   );
 });

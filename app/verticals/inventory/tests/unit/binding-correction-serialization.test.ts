@@ -1,3 +1,4 @@
+import { loadModule, parseSync } from 'libpg-query';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -16,7 +17,14 @@ const meaningZ = Schema.decodeUnknownSync(ExactCatalogSelectionMeaningSchema)({
 });
 
 const lockedParams = (statements: readonly { readonly params: readonly unknown[]; readonly sql: string }[]) =>
-  statements.filter(({ sql }) => sql.includes('for update')).map(({ params }) => params);
+  statements.flatMap(({ params, sql }) => {
+    const statement = parseSync(sql).stmts?.[0]?.stmt;
+    if (!statement || !('SelectStmt' in statement)) {
+      return [];
+    }
+    expect(statement.SelectStmt.lockingClause).toMatchObject([{ LockingClause: { strength: 'LCS_FORUPDATE' } }]);
+    return [params];
+  });
 
 it.effect('locks unique binding meanings in one deterministic owner order', () =>
   Effect.gen(function* serializeBindingMeanings() {
@@ -34,9 +42,8 @@ it.effect('locks unique binding meanings in one deterministic owner order', () =
       ]),
     );
 
-    const bindingLocks = statements.filter(({ sql }) => sql.includes('for update'));
-    expect(bindingLocks).toHaveLength(2);
-    expect(bindingLocks.map(({ params }) => params)).toEqual([
+    yield* Effect.promise(() => loadModule());
+    expect(lockedParams(statements)).toEqual([
       ['tenant-a', 'PACKAGE_OPTION', 'meaning-a'],
       ['tenant-b', 'PRODUCT_VARIANT', 'meaning-z'],
     ]);
@@ -70,6 +77,7 @@ it.effect('uses the same canonical lock order for opposite caller demand orders'
       ['shared-tenant', 'PACKAGE_OPTION', 'meaning-a'],
       ['shared-tenant', 'PRODUCT_VARIANT', 'meaning-z'],
     ];
+    yield* Effect.promise(() => loadModule());
     expect(lockedParams(firstStatements)).toEqual(canonicalOrder);
     expect(lockedParams(secondStatements)).toEqual(canonicalOrder);
   }),

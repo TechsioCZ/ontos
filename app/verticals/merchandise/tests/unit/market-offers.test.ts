@@ -721,7 +721,6 @@ it.effect('a new order expecting another payment fee is refused with PAYMENT_PRI
         expectedUnitPriceMinor: 4900,
       }),
     ]);
-    expect(rejected.storefrontOrder?.issues[0]?.message).toContain('Cena platby se změnila');
     expect(rejected.state.orders).toHaveLength(0);
     const accepted = yield* apply(
       state,
@@ -744,7 +743,6 @@ it.effect('PlaceStorefrontOrder reports CZK expectations as a changed market pri
     );
     expect(rejected.storefrontOrder?.outcome).toBe('REJECTED');
     expect(rejected.storefrontOrder?.issues[0]).toMatchObject({ code: 'PRICE_CHANGED', currentUnitPriceMinor: 1036 });
-    expect(rejected.storefrontOrder?.issues[0]?.message).toContain('10,36 €');
     expect(rejected.state.orders).toHaveLength(0);
   }),
 );

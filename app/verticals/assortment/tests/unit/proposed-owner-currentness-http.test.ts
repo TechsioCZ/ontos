@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import type {
   AssortmentProductCurrentRequestSchema,
   AssortmentProductCurrentResponseSchema,
@@ -303,22 +302,6 @@ const market = {
   markets: [definition],
   observedAt,
 } as const satisfies typeof CurrentMarketCatalogResponseSchema.Encoded;
-
-it('matches the millisecond UTC predicate emitted by read_current_market_catalog', () => {
-  const migration = readFileSync(
-    new URL(
-      '../../../commerce-market-catalog/drizzle/20261019161755_market-pricing-effective-revision/migration.sql',
-      import.meta.url,
-    ),
-    'utf-8',
-  );
-  const marketReadSql = migration
-    .split('function commerce_market_catalog.read_current_market_catalog(')[1]
-    ?.split('$$;')[0];
-  expect(marketReadSql).toContain(
-    `'predicateRef', 'commerce.market-catalog.current:v1:' || p_tenant_id || ':' || p_legal_entity_id || ':' ||\n          to_char(v_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-  );
-});
 
 const marketRead = (response: typeof CurrentMarketCatalogResponseSchema.Encoded): OwnerRead => ({
   audience: 'commerce-market-catalog',

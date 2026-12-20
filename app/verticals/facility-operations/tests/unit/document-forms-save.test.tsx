@@ -24,7 +24,7 @@ import { DocumentSchema, StoredFileRefSchema } from '../../shared/domain/documen
 import { SignatureForm, VersionUpload } from '../../src/routes/[lang]/provoz/dokumenty/document-detail.tsx';
 import { DocumentFormPanel } from '../../src/routes/[lang]/provoz/dokumenty/document-form.tsx';
 import { runCommand } from '../../src/ui/use-agenda.ts';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 
 const storedFile = Schema.decodeUnknownSync(StoredFileRefSchema)({
   id: 'file-1',
@@ -64,7 +64,6 @@ const network = browserNetwork(
 );
 const run = (command: OpsCommand) => runCommand(command, 0);
 const labels = saveLabelsFor('cs');
-const t = moduleText('cs');
 const saveButton = () => Option.getOrThrow(Option.fromUndefinedOr(buttons(labels.save)[0]));
 const click = (name: string) => acted(() => Option.getOrThrow(Option.fromUndefinedOr(buttons(name)[0])).click());
 const typeInto = (selector: string, value: string) =>
@@ -163,7 +162,6 @@ describe('new document', () => {
       expect(calls).toEqual(['saved']);
       yield* waitUntil(() => toastTitles().length === 1);
       expect(toastTitles()).toHaveLength(1);
-      expect(toastTitles().map((title) => title.textContent)).toEqual([t('facility-operations.documents.created')]);
     }).pipe(Effect.provide(network)),
   );
 
@@ -205,9 +203,6 @@ describe('new version and signature', () => {
       ]);
       yield* waitUntil(() => toastTitles().length === 1);
       expect(toastTitles()).toHaveLength(1);
-      expect(toastTitles().map((title) => title.textContent)).toEqual([
-        t('facility-operations.documents.detail.versionSaved', { version: 2 }),
-      ]);
       // The next version starts empty: nothing to save, nothing to ask about.
       expect(saveButton().disabled).toBe(true);
       expect(document.querySelector('#version-note')).toBeNull();

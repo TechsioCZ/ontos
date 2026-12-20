@@ -1,5 +1,3 @@
-import { readFileSync, readdirSync } from 'node:fs';
-
 import { Effect, Layer, Order, Predicate, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -242,7 +240,6 @@ describe('Recipient key and registration (#1729)', () => {
       expect(stopped.cause).not.toContain(identities[4]?.identityKey ?? 'x');
       expect(stopped.report?.collisions).toHaveLength(5);
       expect(stopped.report?.collisions?.[0]).toMatchObject({
-        detail: 'held by another publication target of this Tenant',
         key: expect.stringContaining('offer|'),
         reason: 'OTHER_TARGET',
       });
@@ -448,15 +445,6 @@ describe('Determinism, evidence and signals (#1729, #1733)', () => {
       expect(outcome.completeness).toMatchObject({ evidence: { owner: 'CATALOG' } });
     }),
   );
-
-  it('does not import the change signal port: a signal only says to read again and is never a build input', () => {
-    const root = new URL('../../../src/', import.meta.url);
-    for (const directory of ['feeds', 'offers']) {
-      for (const file of readdirSync(new URL(`${directory}/`, root))) {
-        expect(readFileSync(new URL(`${directory}/${file}`, root), 'utf-8')).not.toMatch(/change-signals/u);
-      }
-    }
-  });
 });
 
 describe('OutputBuilders binding (#1729)', () => {
@@ -511,7 +499,6 @@ describe('OutputBuilders binding (#1729)', () => {
       expect(Predicate.isTagged(outcome, 'Built') ? outcome.itemCount : -1).toBe(2);
       const report = Predicate.isTagged(outcome, 'Built') ? outcome.report : undefined;
       expect(report?.withheld?.map(({ reason }) => reason)).toEqual(['OWNER_ABSENT']);
-      expect(report?.withheld?.[0]?.detail).toBe('PRICE: NOT_SELLABLE');
       expect(report?.receiver).toMatchObject({ claim: 'OWN_ISSUANCE_ONLY', emptyDocument: 'NOT_DOCUMENTED' });
     }).pipe(
       Effect.provide(

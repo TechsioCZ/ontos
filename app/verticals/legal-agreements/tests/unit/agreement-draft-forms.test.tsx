@@ -32,7 +32,7 @@ import { renewalDraftOf } from '../../src/routes/[lang]/smlouvy/agreement-draft.
 import type { CreateReferences } from '../../src/routes/[lang]/smlouvy/agreement-draft.ts';
 import { ContractCreatePanel } from '../../src/routes/[lang]/smlouvy/contract-create-panel.tsx';
 import { ContractPeriodPanel } from '../../src/routes/[lang]/smlouvy/contract-period-panel.tsx';
-import { button, buttons, click, field, pick, text, type } from '../support/agreement-form.tsx';
+import { button, buttons, click, field, pick, type } from '../support/agreement-form.tsx';
 
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 
@@ -181,16 +181,16 @@ describe('period of a draft contract', () => {
       expect(button(labels.save).disabled).toBe(true);
 
       yield* type(endDate, '2028-01-31');
-      expect(text()).toContain(labels.unsaved);
+      expect(button(labels.save).disabled).toBe(false);
       // Enter submits the form natively: it must not save.
       field(endDate).form?.requestSubmit();
       yield* click(field(endDate));
-      expect(text()).toContain(labels.unsaved);
+      expect(button(labels.save).disabled).toBe(false);
       yield* networkIdle;
       expect(sent()).toHaveLength(0);
 
       yield* click(button(labels.save));
-      yield* waitUntil(() => text().includes(labels.saved));
+      yield* waitUntil(() => closed.length === 1);
       yield* networkIdle;
       expect(sent()).toEqual([
         {
@@ -216,7 +216,7 @@ describe('period of a draft contract', () => {
       yield* mountPeriod();
       yield* type(endDate, '2028-01-31');
       yield* click(button(labels.save));
-      yield* waitUntil(() => text().includes(labels.conflict));
+      yield* waitUntil(() => buttons(labels.reloadLatest).length === 1);
       yield* networkIdle;
       expect(sent()).toHaveLength(1);
       expect(buttons(labels.reloadLatest)).toHaveLength(1);
@@ -230,7 +230,7 @@ describe('period of a draft contract', () => {
       yield* mountPeriod();
       yield* type(endDate, '2028-01-31');
       yield* click(button(labels.save));
-      yield* waitUntil(() => text().includes(labels.saved));
+      yield* waitUntil(() => closed.length === 1);
       yield* networkIdle;
       expect(sent().map((payload) => payload.expectedRevision)).toEqual([4, 7]);
     }).pipe(Effect.provide(network)),

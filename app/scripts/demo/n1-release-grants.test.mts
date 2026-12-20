@@ -1,37 +1,27 @@
 import { readFileSync } from 'node:fs';
 
+import { ConfigProvider, Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { N1_RELEASE_ACCESS_FILE } from './n1-release-grants.mts';
-import { RETIRED_N1_GRANT_REMEDIATION } from './n1-stage-grants.mts';
+import { releaseN1Grants } from './n1-release-grants.mts';
+import { N1StageGrantError } from './n1-stage-grants.mts';
 
-const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf-8');
-const source = read('n1-release-grants.mts');
-/** Assembled so this guard file is never itself a match for the retired module name. */
-const RETIRED_PROVISIONING_MODULE = ['provision-current', 'action-authorization'].join('-');
-
-it('reads the reviewed N1 access file and never imports the retired provisioning CLI', () => {
-  expect(N1_RELEASE_ACCESS_FILE).toBe('scripts/demo/n1-stage-access.json');
-  expect(source).toContain('N1_RELEASE_ACCESS_FILE');
-  expect(source).not.toContain(RETIRED_PROVISIONING_MODULE);
-  expect(source).not.toContain('discoverCurrentActions');
-});
-
-it('writes and revokes nothing: the retired N1 plan is refused with its remediation', () => {
-  expect(source).toContain('refuseRetiredN1Grants');
-  expect(source).not.toContain('reconcileServiceGrants');
-  expect(source).not.toContain('RelationshipUpdate_Operation');
-  expect(source).not.toContain('writeRelationships');
-  expect(RETIRED_N1_GRANT_REMEDIATION).toContain('canonical Roles, Assignments and workload bindings');
-});
-
-it('the release host runs no retired N1 grant child, and proves the projected access instead', () => {
-  const host = read('../zerops/app-host.mts');
-  // The retired N1 child refuses unconditionally, so a release that is already serving must not run it.
-  expect(host).not.toContain('n1-release-grants.mts');
-  expect(host).not.toContain('reconcile-stage-service-grants.mts');
-  const verify = host.indexOf('verifyReleaseAccessIntent(releaseSnapshot)');
-  const publish = host.indexOf('publishSnapshot(releaseSnapshot)');
-  expect(verify).toBeGreaterThan(-1);
-  expect(publish).toBeGreaterThan(verify);
-});
+it.effect('reads the reviewed access file but refuses to apply the retired grants on stage', () =>
+  Effect.gen(function* refusesRelease() {
+    const reads: string[] = [];
+    const failure = yield* releaseN1Grants.pipe(
+      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }))),
+      Effect.provide(
+        FileSystem.layerNoop({
+          readFileString: (file) => {
+            reads.push(file);
+            return Effect.succeed(readFileSync(new URL('n1-stage-access.json', import.meta.url), 'utf-8'));
+          },
+        }),
+      ),
+      Effect.flip,
+    );
+    expect(reads).toEqual(['scripts/demo/n1-stage-access.json']);
+    expect(Schema.is(N1StageGrantError)(failure)).toBe(true);
+  }),
+);

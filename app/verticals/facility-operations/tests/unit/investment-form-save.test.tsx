@@ -1,7 +1,7 @@
 // @rstest-environment happy-dom
 // Investment saves use the real router, i18n, generated clients and owner HTTP contracts.
 import { saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   RecordsApi as PropertyRecordsApi,
   RecordsResponseSchema as PropertyRecordsResponseSchema,
@@ -180,10 +180,9 @@ describe('investment plan item', () => {
       revision = 4;
       yield* panel.rerender(editOf(theirs, 4));
       yield* save(1);
-      yield* waitUntil(() => text().includes(labels.conflict));
+      yield* waitUntil(() => buttons(labels.reloadLatest).length === 1);
       yield* networkIdle;
       expect(commands.map((entry) => entry.expectedRevision)).toEqual([3]);
-      expect(text()).toContain(labels.conflict);
       expect(saved).toEqual([]);
       yield* click(labels.reloadLatest);
       expect(field('#investment-responsible').value).toBe('Eva Malá');

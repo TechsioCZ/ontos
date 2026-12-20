@@ -139,10 +139,9 @@ const pickVip = () =>
   Effect.gen(function* pickTag() {
     yield* waitUntil(() => document.querySelector('[role="combobox"]') !== null);
     yield* click(button(copy('tagging.tags.filter.toggle')));
-    yield* waitUntil(() =>
-      [...document.querySelectorAll('[role="option"]')].some((option) => option.textContent?.trim() === vip.name),
-    );
-    yield* click(element(`[role="option"][data-value="${vip.id}"]`));
+    const selector = `[role="option"][data-value="${vip.id}"]`;
+    yield* waitUntil(() => document.querySelector(selector) !== null);
+    yield* click(element(selector));
   });
 
 beforeEach(() => {

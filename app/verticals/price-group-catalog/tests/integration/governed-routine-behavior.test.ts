@@ -278,9 +278,6 @@ it.live('executes the tenant-only Price Group lifecycle through the six governed
         ),
       );
       expect(Schema.is(PriceGroupRetirementEffectiveTimeConflict)(activationBoundaryRetirement)).toBe(true);
-      if (Schema.is(PriceGroupRetirementEffectiveTimeConflict)(activationBoundaryRetirement)) {
-        expect(activationBoundaryRetirement.reason).toContain('strictly after');
-      }
 
       const competingCreateInput = {
         ...createInput,

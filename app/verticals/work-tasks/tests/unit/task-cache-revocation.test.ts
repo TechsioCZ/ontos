@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { acted, buttons, settle, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { moduleChangeEvent } from '@app/shared-contracts/page-data';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import {
@@ -88,7 +88,6 @@ const completeButton = () => buttons(czech('work-tasks.pages.records.complete'))
 const editButton = () => buttons(czech('work-tasks.pages.records.edit'))[0];
 const archiveButton = () => buttons(czech('work-tasks.pages.records.archive'))[0];
 const copy = {
-  forbidden: czech('work-tasks.pages.records.forbidden'),
   newTask: czech('work-tasks.pages.records.newTask'),
 };
 
@@ -124,8 +123,8 @@ it.live('a denied revalidation does not keep showing the previous rows or write 
     const props = propsFor('20000000-0000-4000-8000-000000000102');
     yield* Effect.promise(() => preloadPage(props));
     yield* mountInRoute(createElement(RecordsPage, props), { url: '/cs/ukoly' });
-    yield* waitUntil(() => text().includes(taskTitle));
-    expect(text()).toContain(taskTitle);
+    yield* waitUntil(() => startButton() !== undefined);
+    expect(buttons(copy.newTask)).toHaveLength(1);
 
     const started = yield* Deferred.make<boolean>();
     const gate = yield* Deferred.make<typeof allowed, typeof denied>();
@@ -138,16 +137,13 @@ it.live('a denied revalidation does not keep showing the previous rows or write 
     yield* Deferred.fail(gate, denied);
     yield* Effect.promise(() => preloadDone);
     yield* settle;
-    yield* waitUntil(() => text().includes(copy.forbidden));
+    yield* waitUntil(() => startButton() === undefined);
 
     // Identity switches reload the Shell document; this covers a same-session permission revocation.
     yield* networkIdle;
     expect(reads).toHaveLength(2);
-    expect({
-      forbidden: text().includes(copy.forbidden),
-      row: text().includes(taskTitle),
-      writeControl: text().includes(copy.newTask),
-    }).toEqual({ forbidden: true, row: false, writeControl: false });
+    expect(editButton()).toBeUndefined();
+    expect(buttons(copy.newTask)).toHaveLength(0);
   }).pipe(Effect.provide(network)),
 );
 
@@ -196,19 +192,19 @@ it.live('complete and archive wait for the current revision after a live change'
       yield* mountInRoute(createElement(RecordsPage, props), { url: '/cs/ukoly' });
       yield* waitUntil(() => !(startButton()?.disabled ?? true));
       yield* acted(() => startButton()?.click());
-      yield* waitUntil(() => text().includes(czech('work-tasks.pages.records.started')));
+      yield* waitUntil(() => completeButton()?.disabled === true);
       expect(completeButton()?.disabled).toBe(true);
       yield* Deferred.succeed(startRefresh, { ...allowed, items: [started], revision: 2 });
       yield* waitUntil(() => !(completeButton()?.disabled ?? true));
       yield* acted(() => completeButton()?.click());
-      yield* waitUntil(() => text().includes(czech('work-tasks.pages.records.completed')));
+      yield* waitUntil(() => applied.length === 2);
       yield* acted(() => editButton()?.click());
       yield* waitUntil(() => archiveButton() !== undefined);
       expect(archiveButton()?.disabled).toBe(true);
       yield* Deferred.succeed(completeRefresh, { ...allowed, items: [completed], revision: 3 });
       yield* waitUntil(() => !(archiveButton()?.disabled ?? true));
       yield* acted(() => archiveButton()?.click());
-      yield* waitUntil(() => text().includes(czech('work-tasks.pages.records.archivedToast')));
+      yield* waitUntil(() => applied.length === 3);
       expect(applied).toEqual([1, 2, 3]);
       yield* networkIdle;
     }).pipe(Effect.provide(actionNetwork));

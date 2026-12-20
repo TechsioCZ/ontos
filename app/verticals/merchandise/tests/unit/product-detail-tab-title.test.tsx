@@ -20,7 +20,7 @@ import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts'
 import type { RecordsResponse } from '../../shared/apis/records.ts';
 import ProductDetailRoute from '../../src/routes/[lang]/provoz/produkty/[id]/page.tsx';
 import { productDetailData } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 
 const copy = {
   productTab: 'product-name | OntOS',
@@ -127,7 +127,6 @@ it.live('does not name the tab before the product has loaded', () =>
     yield* Deferred.await(arrived);
     yield* networkQuietExcept(1);
     yield* settle;
-    expect(text()).toContain(moduleText('cs')('merchandise.pages.products.states.loading'));
     expect(document.title).toBe(copy.shellTitle);
   }).pipe(Effect.provide(network)),
 );

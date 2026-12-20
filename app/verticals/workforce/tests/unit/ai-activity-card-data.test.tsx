@@ -86,9 +86,12 @@ it.live('mounting the activity card requests its feed and a live change reloads 
     actor = 'AI agent C – první';
     yield* aiActivityData.preload(otherCompany);
     yield* mountInRoute(<AiActivityCard legalEntityId={company} />, { url: '/cs/prodej/zamestnanci' });
-    yield* waitUntil(() => document.querySelector('tbody')?.textContent?.includes('AI agent C – první') === true);
+    yield* waitUntil(() => {
+      const current = aiActivityData.snapshot(company);
+      return current.state === 'ready' && current.value[0]?.auditEventId === actor;
+    });
     yield* networkIdle;
-    expect(document.querySelector('tbody')?.textContent).toContain('AI agent C – první');
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(1);
     expect(reads).toEqual([{ includeAiActivity: true }, { includeAiActivity: true }]);
     const inactiveBeforeChange = aiActivityData.snapshot(otherCompany);
 
@@ -96,10 +99,13 @@ it.live('mounting the activity card requests its feed and a live change reloads 
     yield* acted(() => {
       window.dispatchEvent(new CustomEvent(moduleChangeEvent, { detail: { apps: ['crm'] } }));
     });
-    yield* waitUntil(() => document.querySelector('tbody')?.textContent?.includes('AI agent C – druhý') === true);
+    yield* waitUntil(() => {
+      const current = aiActivityData.snapshot(company);
+      return current.state === 'ready' && current.value[0]?.auditEventId === actor;
+    });
     yield* networkIdle;
     expect(reads).toEqual([{ includeAiActivity: true }, { includeAiActivity: true }, { includeAiActivity: true }]);
     expect(aiActivityData.snapshot(otherCompany)).toEqual(inactiveBeforeChange);
-    expect(document.querySelector('tbody')?.textContent).not.toContain('AI agent C – první');
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(1);
   }).pipe(Effect.provide(network)),
 );

@@ -1,7 +1,6 @@
 // @rstest-environment happy-dom
 // Task editing preserves its submission revision and rejects an empty title.
 import type { RevisionedSaveResult } from '@app/admin-ui';
-import { requiredLabelFor } from '@app/admin-ui';
 import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { pinTestDocument } from '@app/shared-contracts/testing/http-double';
 import { Deferred, Effect, Option, Schema } from 'effect';
@@ -128,11 +127,10 @@ describe('task edit panel with one Save button', () => {
     }),
   );
 
-  it.live('reads the required text of a required field in Czech', () =>
-    Effect.gen(function* requiredText() {
+  it.live('exposes the required field to assistive technology', () =>
+    Effect.gen(function* requiredField() {
       yield* mount();
-      expect(titleField().labels?.[0]?.textContent).toContain(requiredLabelFor('cs'));
-      expect(document.body.textContent).not.toContain('(required)');
+      expect(titleField().matches('[required], [aria-required="true"]')).toBe(true);
     }),
   );
 });

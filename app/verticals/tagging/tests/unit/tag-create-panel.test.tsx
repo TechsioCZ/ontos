@@ -1,6 +1,5 @@
 // @rstest-environment happy-dom
 // Tag creation sends the entered name and selected subject kinds through the owner contract.
-import { requiredLabelFor } from '@app/admin-ui';
 import { acted, buttons, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
@@ -18,9 +17,8 @@ import type { ApplyCommandPayloadSchema } from '../../shared/actions/apply-comma
 import { ApplyCommandActionApi } from '../../shared/apis/apply-command-action.ts';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import { TagCreatePanel } from '../../src/routes/[lang]/nastaveni/stitky/tag-create-panel.tsx';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 
-const copy = moduleText('cs');
 const commands: (typeof ApplyCommandPayloadSchema.Encoded)[] = [];
 const created = Schema.decodeUnknownSync(ApplyCommandResultSchema)({
   affectedAssignments: 0,
@@ -90,17 +88,10 @@ const typeName = (value: string) =>
     field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   });
 
-/** Ticks the real checkbox through its translated label. */
 const tickKind = (kind: string) =>
   acted(() => {
-    const label = Option.getOrThrow(
-      Option.fromUndefinedOr(
-        [...document.querySelectorAll<HTMLLabelElement>('label')].find(
-          (candidate) => candidate.textContent?.trim() === copy(`tagging.kinds.${kind}`),
-        ),
-      ),
-    );
-    label.click();
+    const field = document.querySelector<HTMLInputElement>(`fieldset input[type="checkbox"][value="${kind}"]`);
+    Option.getOrThrow(Option.fromNullOr(field)).click();
   });
 
 const click = (target: HTMLElement) =>
@@ -134,12 +125,11 @@ it.layer(network, { excludeTestServices: true })('tag create panel with one Save
     }),
   );
 
-  suite.effect('reads the required text of a required field in Czech', () =>
-    Effect.gen(function* requiredText() {
+  suite.effect('exposes the required field to assistive technology', () =>
+    Effect.gen(function* requiredField() {
       yield* pinTestDocument;
       yield* mount();
-      expect(nameField().labels?.[0]?.textContent).toContain(requiredLabelFor('cs'));
-      expect(document.body.textContent).not.toContain('(required)');
+      expect(nameField().matches('[required], [aria-required="true"]')).toBe(true);
     }),
   );
 });

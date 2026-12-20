@@ -71,7 +71,6 @@ const nativeWorkforceCommands = Effect.scoped(
     const createFactory = yield* prepareApplyCommandServices(create, context);
     const withoutAdmission = yield* prepareApplyCommandServices(update, context).pipe(Effect.flip);
     expect(Schema.is(OperationContextUnavailable)(withoutAdmission)).toBe(true);
-    expect(withoutAdmission.reason).toBe('Workforce requires its complete invocation-local employee target set');
     // This owner-SQL test starts after Core admitted the exact employee update.
     const decision: ActionTargetSetAdmission['decision'] = {
       evidence: [],

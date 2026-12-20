@@ -578,9 +578,6 @@ describe('Variant allowed-value governance', () => {
       const persistence = variantAxisPersistenceForScope(transactionWith(new Map(), writes), scope);
       const outcome = yield* persistence.governAllowedValues({ ...input, definitionRevision: 2 });
       expect(Schema.is(GovernVariantAllowedValuesInvalidInputSchema)(outcome)).toBe(true);
-      if (Schema.is(GovernVariantAllowedValuesInvalidInputSchema)(outcome)) {
-        expect(outcome.reason).toBe('Allowed values must pin the Current declared axis definition revision');
-      }
       expect(writes).toEqual([]);
     }),
   );
@@ -617,9 +614,6 @@ describe('Variant allowed-value governance', () => {
       );
       const outcome = yield* persistence.governAllowedValues(input);
       expect(Schema.is(GovernVariantAllowedValuesInvalidInputSchema)(outcome)).toBe(true);
-      if (Schema.is(GovernVariantAllowedValuesInvalidInputSchema)(outcome)) {
-        expect(outcome.reason).toBe('Allowed controlled value is not Active in this Tenant');
-      }
       expect(writes).toEqual([]);
     }),
   );

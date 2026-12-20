@@ -1,3 +1,4 @@
+import { checkProjectSearchQuery } from '../support/project-search-query.ts';
 import {
   CoreSearchProjectionHitSchema,
   CoreSearchProjectionUnavailable,
@@ -56,17 +57,13 @@ const harnessFor = (rows: readonly ProjectSearchMetadata[], scope: OperationalSc
     access: 'allowed',
     executeOwnerQuery: ({ params, scope: installed, sql }) => {
       expect(installed).toEqual({ legalEntityId: scope.legalEntityId ?? '', tenantId });
-      expect(sql).toContain('from "projects"."projects"');
-      expect(sql).toMatch(/^select "lifecycle_state", "name", "prefix", "project_id", "tenant_id" from/u);
-      expect(sql).toContain('"projects"."projects"."tenant_id" =');
       expect(params).toContain(tenantId);
-      expect(sql).not.toMatch(/limit|short_text|owner_principal_id|created_by|parent_project|for update/iu);
       for (const project of rows) {
         if (project.tenantId === tenantId) {
           expect(params).toContain(project.projectId);
         }
       }
-      return Effect.succeed(rows);
+      return checkProjectSearchQuery(sql, false).pipe(Effect.as(rows));
     },
     operationTime,
     ownerAuthorizationDecision: 'allowed',

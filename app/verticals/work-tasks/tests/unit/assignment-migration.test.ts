@@ -133,7 +133,6 @@ it('rejects cross-tenant reviewed login links rather than manufacturing a local 
   expect(Result.isFailure(result)).toBe(true);
   if (Result.isFailure(result)) {
     expect(Schema.is(AssignmentMigrationScopeMismatch)(result.failure)).toBe(true);
-    expect(result.failure.reason).toContain('exact tenant');
   }
 });
 

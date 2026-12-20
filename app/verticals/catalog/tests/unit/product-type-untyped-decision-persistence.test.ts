@@ -210,8 +210,8 @@ const decide = (tx: ReturnType<typeof transaction>, input: Payload = payload()) 
       })
       .pipe(
         Effect.match({
-          onFailure: (error) => ({ reason: error.reason, result: null }),
-          onSuccess: (value) => ({ reason: null, result: value }),
+          onFailure: (error) => ({ code: error.code, result: null }),
+          onSuccess: (value) => ({ code: null, result: value }),
         }),
       );
   });
@@ -221,7 +221,7 @@ describe('Product Type untyped decision persistence', () => {
     Effect.gen(function* confirms() {
       const tx = transaction();
       const result = yield* decide(tx);
-      expect(result.reason).toBeNull();
+      expect(result.code).toBeNull();
       expect(result.result).toMatchObject({ changed: true, decisionRevision: 1 });
       expect(tx.inserted).toMatchObject([
         {
@@ -249,7 +249,7 @@ describe('Product Type untyped decision persistence', () => {
         tx,
         payload({ decisionState: 'REVOKED', expectedAxisRevision: 2, expectedDecisionRevision: 1 }),
       );
-      expect(result.reason).toBeNull();
+      expect(result.code).toBeNull();
       expect(tx.inserted).toMatchObject([{ axisRevision: 2, decisionRevision: 2, decisionState: 'REVOKED' }]);
     }),
   );
@@ -316,33 +316,28 @@ describe('Product Type untyped decision persistence', () => {
       });
       const token = `${setId}:1:${definitionId}:2:2`;
       const result = yield* decide(tx, payload({ expectedValueRevisionTokens: [token] }));
-      expect(result.reason).toContain('Structured attributes or Variant Axes still exist');
+      expect(result).toEqual({ code: 'product_type_untyped_decision_rejected', result: null });
       expect(tx.inserted).toHaveLength(0);
     }),
   );
 
-  for (const [name, fixture, reason] of [
-    ['missing Product', { products: [] }, 'Product is not Current'],
-    ['stale Product', { products: [{ currentRevision: 2, productId, tenantId }] }, 'Product revision is stale'],
-    ['stale decision', { decisions: [{ decisionRevision: 1, productId, tenantId }] }, 'basis is stale'],
-    ['stale axis', { axisEvents: [{ axisRevision: 1, productId, tenantId }] }, 'basis is stale'],
-    [
-      'stale Variant',
-      { variants: [{ currentRevision: 2, lifecycleState: 'ACTIVE', productId, tenantId, variantId }] },
-      'inventory revisions are stale',
-    ],
-    ['Current axis', { axes: [{ productId, tenantId }] }, 'Variant Axes still exist'],
+  for (const [name, fixture] of [
+    ['missing Product', { products: [] }],
+    ['stale Product', { products: [{ currentRevision: 2, productId, tenantId }] }],
+    ['stale decision', { decisions: [{ decisionRevision: 1, productId, tenantId }] }],
+    ['stale axis', { axisEvents: [{ axisRevision: 1, productId, tenantId }] }],
+    ['stale Variant', { variants: [{ currentRevision: 2, lifecycleState: 'ACTIVE', productId, tenantId, variantId }] }],
+    ['Current axis', { axes: [{ productId, tenantId }] }],
     [
       'foreign Tenant Product',
       { products: [{ currentRevision: 1, productId, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }] },
-      'Product is not Current',
     ],
   ] as const) {
     it.effect(`rejects ${name} without append`, () =>
       Effect.gen(function* rejects() {
         const tx = transaction(fixture);
         const result = yield* decide(tx);
-        expect(result.reason).toContain(reason);
+        expect(result).toEqual({ code: 'product_type_untyped_decision_rejected', result: null });
         expect(tx.inserted).toHaveLength(0);
       }),
     );

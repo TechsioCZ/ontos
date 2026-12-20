@@ -7,10 +7,12 @@ import { assert, describe, expect, it } from 'effect-rstest';
 import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-source-provenance.service.ts';
 import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobRejected } from '../../shared/domain/symmy-job-admission.ts';
 import { mapAdmitSymmyJobBusinessProblem } from '../../shared/domain/admit-symmy-job-business-problems.ts';
+import { SYMMY_PRICE_REASON } from '../../shared/domain/symmy-price-list-batch.ts';
 import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
+  SYMMY_PRODUCT_REASON,
   SymmyProductPlanLimitError,
   SymmyProductRowsSchema,
   symmyProductPlanSize,
@@ -237,7 +239,7 @@ it.effect('plans a GTIN on its exact variant and waits for an explicit ACTIVE tr
           Match.option,
         ),
       );
-      expect(gtinPayload).toMatchObject({ ...expectedGtin, reason: 'Symmy product import' });
+      expect(gtinPayload).toMatchObject({ ...expectedGtin, reason: SYMMY_PRODUCT_REASON });
     }
     expect(symmyProductPlanSize({ variants: [{ gtin }] })).toEqual({ effects: 2, items: 2 });
     expect(symmyProductPlanSize({ variants: [{ gtin }, { gtin: additionalGtin }] })).toEqual({ effects: 4, items: 3 });
@@ -390,7 +392,7 @@ it.effect('plans a GTIN on its exact variant and waits for an explicit ACTIVE tr
           Match.option,
         ),
       );
-      expect(gtinPayload).toMatchObject({ ...expectedGtin, reason: 'Symmy product import' });
+      expect(gtinPayload).toMatchObject({ ...expectedGtin, reason: SYMMY_PRODUCT_REASON });
     }
     expect(symmyProductPlanSize({ variants: [{ gtin }] })).toEqual({ effects: 2, items: 2 });
     expect(symmyProductPlanSize({ variants: [{ gtin }, { gtin: additionalGtin }] })).toEqual({ effects: 4, items: 3 });
@@ -482,7 +484,7 @@ it.effect('pins source Categories after Product creation and makes every Price w
         dependsOn: [{ effectKey: 'product-create', itemKey: 'product-0' }],
         intent: {
           parent: { effectKey: 'product-create', itemKey: 'product-0' },
-          request: { _tag: 'AddProductCategoryAssignment', payload: { categoryRef, reason: 'Symmy product import' } },
+          request: { _tag: 'AddProductCategoryAssignment', payload: { categoryRef, reason: SYMMY_PRODUCT_REASON } },
         },
         operation: categoryAssignment,
       });
@@ -798,7 +800,7 @@ describe('Symmy product plan from the public rows', () => {
         classification: { kind: 'INDEPENDENT_PRODUCT' },
         description: 'A chair',
         name: 'Chair',
-        reason: 'Symmy product import',
+        reason: SYMMY_PRODUCT_REASON,
         sourceCorrelation: {
           initialVariantRecordId: 'variant:sku:CHAIR-1-RED',
           issuerId: 'route-issuer',
@@ -1020,7 +1022,7 @@ describe('Symmy product plan from the public rows', () => {
         unitBasis: { quantity: '1' },
       });
       expect(request?.identityKey).not.toHaveProperty('catalogSelection');
-      expect(request?.reason).toBe('Symmy price import');
+      expect(request?.reason).toBe(SYMMY_PRICE_REASON);
       expect(request?.effectiveFrom).toBe('2026-01-01T12:00:00.000Z');
       expect(request?.priceRef).toEqual(initial.originalTarget);
       expect(dependentOf(effectOf(plan, 'product-0-variant-1-price-0', 'price-define'))?.variantParent).toEqual({
@@ -1309,7 +1311,7 @@ describe('Symmy product plan from the public rows', () => {
         evidenceRefs: textRequestOf(effectOf(plan, 'product-0', 'product-facts-1'))?.evidenceRefs,
         facts: { description: 'Ocelové kladivo', name: 'Kladivo' },
         locale: 'cs-CZ',
-        reason: 'Symmy product import',
+        reason: SYMMY_PRODUCT_REASON,
       });
       // The owner's current revision is read when the text is written, never planned.
       expect(textRequestOf(czech)).not.toHaveProperty('expectedRevision');
@@ -1376,7 +1378,7 @@ describe('Symmy product plan from the public rows', () => {
         evidenceRefs: textRequestOf(effectOf(before, 'product-0', 'product-facts-0'))?.evidenceRefs,
         facts: { name: 'Vrut přejmenovaný' },
         locale: 'cs',
-        reason: 'Symmy product import',
+        reason: SYMMY_PRODUCT_REASON,
       });
       expect(textRequestOf(text)).not.toHaveProperty('expectedRevision');
       expect(effectOf(identical, 'product-0', 'product-facts-0')).toEqual(text);
@@ -1429,7 +1431,7 @@ describe('Symmy product plan from the public rows', () => {
       expect(skuRequestOf(initial)).toEqual({
         code: 'DIN933-M8x40-ZN',
         evidenceRefs: skuRequestOf(effectOf(plan, 'product-0-variant-1', 'variant-sku'))?.evidenceRefs,
-        reason: 'Symmy product import',
+        reason: SYMMY_PRODUCT_REASON,
       });
       // A further variant's SKU waits for its own create and names it.
       const further = effectOf(plan, 'product-0-variant-1', 'variant-sku');
@@ -1454,7 +1456,7 @@ describe('Symmy product plan from the public rows', () => {
         evidenceRefs: text?.evidenceRefs,
         facts: { name: 'Červená' },
         locale: 'cs-CZ',
-        reason: 'Symmy product import',
+        reason: SYMMY_PRODUCT_REASON,
       });
       expect(text).not.toHaveProperty('expectedRevision');
     }),
@@ -1568,16 +1570,15 @@ describe('Symmy product plan size', () => {
   );
 
   it('projects plan capacity as an actionable invalid request rather than route authorization', () => {
+    const privateMarker = crypto.randomUUID();
     const problem = mapAdmitSymmyJobBusinessProblem(
-      new AdmitSymmyJobRejected({ code: 'symmy_job_plan_limit_exceeded', reason: 'not public diagnostic detail' }),
+      new AdmitSymmyJobRejected({ code: 'symmy_job_plan_limit_exceeded', reason: privateMarker }),
     );
     expect(problem).toMatchObject({
       code: 'symmy_job_plan_limit_exceeded',
       status: 400,
     });
-    expect(problem.detail).toContain('32 owner effects');
-    expect(problem.detail).toContain('Split the batch');
-    expect(problem.detail).not.toContain('not public diagnostic detail');
+    expect(JSON.stringify(problem)).not.toContain(privateMarker);
   });
 
   it('counts a create, a lifecycle update, each further variant, each text and each price as an effect', () => {

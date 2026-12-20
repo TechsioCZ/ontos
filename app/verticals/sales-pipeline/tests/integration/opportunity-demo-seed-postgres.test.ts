@@ -225,18 +225,19 @@ const pipelineDemoSeed = Effect.fn('PipelineDemoSeedPostgres.run')(function* pip
   // A seeded Opportunity is found by its title in the company, and by nobody in another company.
   const [{ title } = { title: '' }] = opportunities;
   const titled: readonly string[] = seeded.items.filter((item) => item.title === title).map(({ id }) => id);
-  const found = yield* search('notebooků');
-  expect(title).toContain('notebooků');
+  const word = title.split(/\s+/u).toSorted((left, right) => right.length - left.length)[0] ?? '';
+  const found = yield* search(word);
+  expect(titled.length).toBeGreaterThan(0);
   expect(found.total).toBe(titled.length);
   expect(found.ids.every((id) => titled.includes(id))).toBe(true);
   expect(found.ids).toHaveLength(Math.min(10, titled.length));
-  expect(yield* search('notebooků', otherCompanyId)).toEqual({ ids: [], total: 0 });
+  expect(yield* search(word, otherCompanyId)).toEqual({ ids: [], total: 0 });
 
   // A second run finds everything in place: no Action, the same document revision, the same page.
   yield* seedPipeline(session, SEED_DAY);
   expect(writes).toBe(writtenOnce);
   expect((yield* records).revision).toBe(seeded.revision);
-  expect(yield* search('notebooků')).toEqual(found);
+  expect(yield* search(word)).toEqual(found);
 });
 
 it.layer(services, { excludeTestServices: true })('Sales pipeline demo seed on native PostgreSQL', (suite) => {

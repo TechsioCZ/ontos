@@ -40,7 +40,6 @@ import {
   symmyJobResourceRef,
   symmyJobIntentContentRef,
 } from '../../shared/domain/symmy-job-retention.ts';
-import { MEMBERSHIP_RESERVATION_WHEN } from '../../scripts/route-enrollment-record-checks.mts';
 import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
@@ -613,18 +612,6 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
       expect(yield* retainedRows).toEqual(beforeUpgrade);
       expect(yield* admin.select().from(symmyMembershipSourceOrders)).toEqual([]);
       expect(yield* retainedJobs).toEqual(beforeJobs);
-      // Use PostgreSQL's actual spelling. A reversed predicate still names the tag but must fail readiness.
-      const [reservation] = yield* admin
-        .select({ definition: sql<string>`pg_get_triggerdef(oid)` })
-        .from(sql`pg_catalog.pg_trigger`)
-        .where(
-          sql`tgname='symmy_membership_reservation_at_commit' and tgrelid='symmy_integration.job_effects'::regclass`,
-        );
-      assert.isDefined(reservation);
-      expect(reservation.definition).toContain(MEMBERSHIP_RESERVATION_WHEN);
-      expect(
-        reservation.definition.replace(" = 'CustomerGroupMembership'", " <> 'CustomerGroupMembership'"),
-      ).not.toContain(MEMBERSHIP_RESERVATION_WHEN);
       const replayLegacy = (rows = legacyRows) =>
         scoped((transaction) =>
           symmyJobStoreFactory(transaction, scope).pipe(

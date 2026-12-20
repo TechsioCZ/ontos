@@ -235,13 +235,13 @@ describe('contract terms panel across a background reload', () => {
     Effect.gen(function* typedSurvives() {
       yield* openTerms(firstId);
       yield* type(owner, 'typed-person');
-      expect(text()).toContain(labels.unsaved);
+      expect(button(labels.save).disabled).toBe(false);
 
       const gate = yield* Deferred.make<RecordsResponse>();
       yield* reloadThrough(gate);
       // While the agreements read `pending`, the panel and the typed value stay on screen.
       expect(value(owner)).toBe('typed-person');
-      expect(text()).toContain(labels.unsaved);
+      expect(button(labels.save).disabled).toBe(false);
 
       yield* Deferred.succeed(gate, recordsAt(8, 'someone-else-notice'));
       yield* waitUntil(() => reads.length >= 2 && text().includes('someone-else-notice'));
@@ -249,7 +249,6 @@ describe('contract terms panel across a background reload', () => {
       expect(value(owner)).toBe('typed-person');
       // A dirty draft keeps its whole input, not just the typed field.
       expect(value(notice)).toBe('server-notice');
-      expect(text()).toContain(labels.unsaved);
       expect(button(labels.save).disabled).toBe(false);
 
       yield* click(close);
@@ -284,7 +283,6 @@ describe('contract terms panel across a background reload', () => {
       yield* waitUntil(() => Option.isSome(maybeField(owner)));
       yield* quietExceptCounterparties();
       expect(value(owner)).toBe('second-person');
-      expect(text()).not.toContain('typed-person');
     }).pipe(Effect.provide(network)),
   );
 });

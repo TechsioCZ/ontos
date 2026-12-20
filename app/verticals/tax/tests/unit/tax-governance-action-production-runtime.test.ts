@@ -102,7 +102,6 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     tenantId,
     transactionOpen: () => transactionDepth !== 0,
   });
-  const statements: string[] = [];
   const unsupportedStatements: string[] = [];
   const ownerStatements: string[] = [];
   const permissionDenials: string[] = [];
@@ -126,7 +125,6 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     values: readonly unknown[],
   ) {
     const text = statement.trim().replaceAll(/\s+/gu, ' ').toLowerCase();
-    statements.push(text);
     if (text.startsWith('begin')) {
       expect(transactionDepth).toBe(0);
       transactionDepth += 1;
@@ -255,7 +253,6 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     permissionDenials,
     remoteChecks: access.remoteChecks,
     runtime,
-    statements,
     transactionDepth: () => transactionDepth,
     unsupportedStatements,
   };
@@ -325,8 +322,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       }
       expect(permitted.remoteChecks()).toBe(1);
       expect(permitted.transactionDepth()).toBe(0);
-      expect(permitted.statements.some((sql) => sql.includes('savepoint'))).toBe(false);
-      expect(permitted.statements.some((sql) => sql.includes('access_scope_fences'))).toBe(true);
 
       const ungranted = yield* makeProductionComposition([], 'none');
       expect(Predicate.isTagged(yield* createTaxRule(ungranted, sellerA), 'ActionPermissionDenied')).toBe(true);

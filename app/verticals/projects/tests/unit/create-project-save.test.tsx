@@ -1,12 +1,11 @@
 // @rstest-environment happy-dom
 // The real create form, module copy, router guard and generated clients run against the owner's HTTP contracts.
-import { requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
+import { saveLabelsFor } from '@app/admin-ui';
 import {
   acted,
   buttons,
   passFakeTime,
   settleOnFakeTimers,
-  text,
   unmountAll,
   waitUntil,
 } from '@app/admin-ui/testing/module-ui';
@@ -146,7 +145,7 @@ it.live('typing and Enter send nothing; Uložit creates once and the page can be
     expect(commands).toHaveLength(0);
     yield* expectBlocked(router);
     yield* acted(() => buttonNamed(labels.save).click());
-    yield* waitUntil(() => text().includes(labels.saved));
+    yield* waitUntil(() => commands.length === 1);
     yield* networkIdle;
     expect(commands).toHaveLength(1);
     expect(commands[0]?.payload).toMatchObject({
@@ -158,15 +157,14 @@ it.live('typing and Enter send nothing; Uložit creates once and the page can be
   }).pipe(Effect.provide(network)),
 );
 
-it.live('reads the required text of a required field in Czech', () =>
-  Effect.gen(function* requiredText() {
+it.live('associates the name label with the required input', () =>
+  Effect.gen(function* requiredName() {
     yield* pinTestDocument;
     yield* mount();
     const label = Option.getOrThrow(
       Option.fromNullishOr(document.querySelector<HTMLLabelElement>('label[for="project-name"]')),
     );
-    expect(label.textContent).toContain(requiredLabelFor('cs'));
-    expect(document.body.textContent).not.toContain('(required)');
+    expect(label?.control?.matches(':required, [aria-required="true"]')).toBe(true);
   }).pipe(Effect.provide(network)),
 );
 
@@ -187,13 +185,12 @@ it.live('an uncertain create locks the inputs, and Uložit retries the same draf
     }
     yield* waitUntil(() => document.querySelector('[data-save-state="error"]') !== null);
     expect(commands).toHaveLength(7);
-    expect(text()).toContain(copy('projects.pages.createProject.uncertain'));
     expect(field('#project-name').disabled).toBe(true);
     expect(field('#project-prefix').disabled).toBe(true);
     expect(buttonNamed(copy('projects.pages.createProject.findOwners')).disabled).toBe(true);
     answer = Effect.succeed(created);
     yield* acted(() => buttonNamed(labels.save).click());
-    yield* waitUntil(() => text().includes(labels.saved));
+    yield* waitUntil(() => commands.length === 8);
     yield* networkIdle;
     expect(commands[0]?.key).toEqual(expect.any(String));
     expect(commands).toEqual(Array.from({ length: 8 }, () => commands[0]));

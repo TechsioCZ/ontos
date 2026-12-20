@@ -63,18 +63,15 @@ describe('Catalog price source selection', () => {
 
   it('refuses a RETIRED Product and a RETIRED Variant', () => {
     expect(assess(rowsOf('RETIRED', 'WORK_IN_PROGRESS'))).toMatchObject({
-      reason: 'Selected Product or Variant is retired',
       status: 'INVALID',
     });
     expect(assess(rowsOf('DRAFT', 'RETIRED'))).toMatchObject({
-      reason: 'Selected Product or Variant is retired',
       status: 'INVALID',
     });
   });
 
   it('refuses a Variant of another Product', () => {
     expect(assess(rowsOf('DRAFT', 'WORK_IN_PROGRESS', '55555555-5555-4555-8555-555555555555'))).toMatchObject({
-      reason: 'Variant belongs to another Product',
       status: 'INVALID',
     });
   });

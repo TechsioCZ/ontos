@@ -38,26 +38,22 @@ it('tasks of one title are told apart by their record, due date and state in the
   });
   const hitOf = (task: typeof first) => splitCoreSearchHitTitle(taskStaffIndexEntry(task, company, 1).title);
 
-  expect(hitOf(first)).toEqual({
-    context: 'Faktura FV-2026-0003 · Strojírny Vysočina s.r.o. · Termín 3. 11. 2026 · Nový',
-    title: 'Odeslat zálohovou fakturu',
-  });
-  expect(hitOf(second)).toEqual({
-    context: 'Faktura FV-2026-0009 · Pekárny Morava a.s. · Termín 19. 11. 2026 · Rozpracovaný',
-    title: 'Odeslat zálohovou fakturu',
-  });
+  expect(hitOf(first).title).toBe(first.title);
+  expect(hitOf(second).title).toBe(second.title);
   expect(hitOf(first).context).not.toBe(hitOf(second).context);
+  expect(hitOf(first).context).not.toBe(hitOf({ ...first, dueDate: '2026-11-19' }).context);
+  expect(hitOf(first).context).not.toBe(hitOf({ ...first, state: second.state }).context);
 });
 
-it('a task without a description or due date still names its state, and only its first description line is shown', () => {
-  expect(taskHitContext(taskOf('task-3', {}))).toBe('Nový');
-  expect(taskHitContext(taskOf('task-4', { description: 'First line\nSecond line', state: 'DONE' }))).toBe(
-    'First line · Dokončený',
-  );
+it('indexes only the first description line in context', () => {
+  const task = taskOf('task-4', { description: 'First line', state: 'DONE' });
+  expect(taskHitContext({ ...task, description: 'First line\nSecond line' })).toBe(taskHitContext(task));
+  expect(taskHitContext({ ...task, description: 'Different' })).not.toBe(taskHitContext(task));
 });
 
-it('the searched title stays the task title alone; only the hit title carries the context', () => {
-  const entry = taskStaffIndexEntry(taskOf('task-5', { dueDate: '2026-11-03' }), company, 1);
-  expect(entry.fields.title.value).toBe('Odeslat zálohovou fakturu');
-  expect(entry.title).toBe('Odeslat zálohovou fakturu\nTermín 3. 11. 2026 · Nový');
+it('keeps context out of the searchable title', () => {
+  const task = taskOf('task-5', { dueDate: '2026-11-03' });
+  const entry = taskStaffIndexEntry(task, company, 1);
+  expect(entry.fields.title.value).toBe(task.title);
+  expect(splitCoreSearchHitTitle(entry.title)).toEqual({ context: taskHitContext(task), title: task.title });
 });

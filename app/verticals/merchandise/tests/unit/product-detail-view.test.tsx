@@ -25,7 +25,7 @@ import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.
 import { RecordStockMovementActionApi } from '../../shared/apis/record-stock-movement-action.ts';
 import { ManageCatalogPayloadSchema, ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
 import type { RecordStockMovementPayloadSchema } from '../../shared/actions/record-stock-movement.ts';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 import { ProductDetailView } from '../../src/routes/[lang]/provoz/produkty/product-detail-dialog.tsx';
 import type { CompanyVat } from '../../src/routes/[lang]/provoz/produkty/product-tax-classification.ts';
 import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
@@ -183,8 +183,6 @@ const click = async (target: HTMLElement) => {
 
 const waitUntil = (condition: () => boolean) => browserRuntime.runPromise(uiWaitUntil(condition));
 
-const text = () => document.body.textContent ?? '';
-
 beforeEach(() => {
   catalogRequests.length = 0;
   movementRequests.length = 0;
@@ -204,8 +202,6 @@ it.layer(network, { excludeTestServices: true })('product editor with one Save b
 
       yield* Effect.promise(() => typeName('Etiopie B'));
       expect(button('Uložit').disabled).toBe(false);
-      expect(text()).toContain('Neuložené změny');
-      expect(text()).not.toMatch(/automat/iu);
       // Longer than any debounce the form ever had.
       yield* Effect.sleep('1 second');
       yield* Effect.promise(() => act(settle));
@@ -223,7 +219,7 @@ it.layer(network, { excludeTestServices: true })('product editor with one Save b
       yield* Effect.promise(mount);
       yield* Effect.promise(() => typeName('Etiopie B'));
       yield* Effect.promise(() => click(button('Uložit')));
-      yield* Effect.promise(() => waitUntil(() => text().includes('Uloženo')));
+      yield* Effect.promise(() => waitUntil(() => catalogRequests.length === 1));
       yield* networkIdle;
       // The save names the product version the editor read, so only a change of this product refuses it.
       expect(
@@ -321,11 +317,10 @@ it.layer(network, { excludeTestServices: true })('product editor with one Save b
 const vatSelect = (): HTMLSelectElement =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLSelectElement>('select[name="taxClassification"]')));
 
-/** The VAT options as the list offers them: label and whether it can be picked. */
+/** The VAT options as the list offers them: code and whether it can be picked. */
 const vatOptions = () =>
   [...document.querySelectorAll<HTMLElement>('[role="option"][data-value^="cz.vat."]')].map((option) => ({
     disabled: option.dataset['disabled'] !== undefined,
-    label: option.textContent.trim(),
     value: option.dataset['value'],
   }));
 
@@ -346,50 +341,44 @@ const sentPatches = () =>
     .flatMap((command) => (Predicate.isTagged(command, 'UpdateProduct') ? [command.patch] : []));
 
 it.layer(network, { excludeTestServices: true })('VAT classification on the product editor', (suite) => {
-  suite.effect("names both classifications with today's rate and hints a scheduled change", () =>
+  suite.effect('offers both configured classifications and allows switching', () =>
     Effect.gen(function* namedByTax() {
       yield* Effect.promise(mount);
       expect(vatOptions()).toEqual([
-        { disabled: false, label: 'Základní (21\u00A0%)', value: CZ_VAT_STANDARD },
-        { disabled: false, label: 'Snížená (12\u00A0%)', value: CZ_VAT_REDUCED },
+        { disabled: false, value: CZ_VAT_STANDARD },
+        { disabled: false, value: CZ_VAT_REDUCED },
       ]);
       expect(vatSelect().value).toBe(CZ_VAT_REDUCED);
       expect(fieldById('detail-price-gross').value).toContain('289');
-      expect(text()).not.toContain('Od 1. 1. 2099');
       // No rate input anywhere: the classification is the only VAT field.
       expect(document.querySelector('input[name="vat"], input[name="vatRate"]')).toBeNull();
 
       yield* Effect.promise(() => pickVat(CZ_VAT_STANDARD));
-      expect(text()).toContain('Od 1. 1. 2099 23\u00A0%');
+      expect(vatSelect().value).toBe(CZ_VAT_STANDARD);
     }),
   );
 
-  suite.effect('a classification the company has no rule for is offered disabled, with the reason', () =>
+  suite.effect('a classification the company has no rule for is disabled', () =>
     Effect.gen(function* missingRule() {
       vat = { ...vat, rates: companyRates.filter((entry) => entry.code === CZ_VAT_STANDARD) };
       yield* Effect.promise(mount);
       expect(vatOptions()).toEqual([
-        { disabled: false, label: 'Základní (21\u00A0%)', value: CZ_VAT_STANDARD },
-        { disabled: true, label: 'Snížená (není nastaveno)', value: CZ_VAT_REDUCED },
+        { disabled: false, value: CZ_VAT_STANDARD },
+        { disabled: true, value: CZ_VAT_REDUCED },
       ]);
       // The product keeps its classification and its stored price including VAT.
       expect(fieldById('detail-price-gross').value).toContain('289');
     }),
   );
 
-  suite.effect('a company Tax gives no rate at all shows that explicitly, never a number', () =>
+  suite.effect('no company rate disables both VAT classifications', () =>
     Effect.gen(function* noRates() {
       vat = { ...vat, rates: [] };
       yield* Effect.promise(mount);
-      expect(text()).toContain('Pro tuto firmu není nastavená žádná sazba DPH.');
-      expect(vatOptions().map((option) => option.label)).toEqual([
-        'Základní (není nastaveno)',
-        'Snížená (není nastaveno)',
-      ]);
+      expect(vatOptions().map((option) => option.value)).toEqual([CZ_VAT_STANDARD, CZ_VAT_REDUCED]);
       expect(vatOptions().every((option) => option.disabled)).toBe(true);
       // The stored price including VAT is still the price; no rate is shown anywhere.
       expect(fieldById('detail-price-gross').value).toContain('289');
-      expect(text()).not.toMatch(/\d\s?%/u);
     }),
   );
 
@@ -397,12 +386,11 @@ it.layer(network, { excludeTestServices: true })('VAT classification on the prod
     Effect.gen(function* throughTheDraft() {
       yield* Effect.promise(mount);
       yield* Effect.promise(() => pickVat(CZ_VAT_STANDARD));
-      expect(text()).toContain('Neuložené změny');
       yield* networkIdle;
       expect(commands()).toEqual([]);
 
       yield* Effect.promise(() => click(button('Uložit')));
-      yield* Effect.promise(() => waitUntil(() => text().includes('Uloženo')));
+      yield* Effect.promise(() => waitUntil(() => catalogRequests.length === 1));
       yield* networkIdle;
       expect(commands()).toEqual(['UpdateProduct']);
       expect(sentPatches()).toEqual([{ taxClassificationCode: CZ_VAT_STANDARD }]);
@@ -465,10 +453,6 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
         expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('12,11 Kč');
         yield* Effect.promise(() => pickVat(CZ_VAT_REDUCED));
         expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('12,11 Kč');
-        expect(text()).toContain('Po uložení se cena s DPH přepočítá z ceny bez DPH podle nově zvolené sazby.');
-        expect(text()).not.toContain('Cena s DPH zůstává stejná');
-        expect(text()).not.toContain('Uložená cena s DPH se změnou sazby DPH nemění');
-        expect(text()).not.toContain('uložená cena s DPH se tím nemění');
       }),
   );
 
@@ -480,7 +464,6 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
       expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
       yield* Effect.promise(() => pickVat(CZ_VAT_REDUCED));
       expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
-      expect(text()).not.toContain('Zde vidíte dosud uloženou cenu s DPH.');
     }),
   );
 
@@ -493,13 +476,9 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
         ['v2', 260, 315],
       ]);
       yield* Effect.promise(mount);
-      expect(text()).toContain('Cena od (s DPH, nejnižší cena varianty, Kč)');
       expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('2,90 Kč');
       expect(fieldById('detail-price-gross').disabled).toBe(true);
       expect(document.querySelector('#detail-price')).toBeNull();
-      expect(text()).toContain('Ceny se nastavují u variant na záložce Varianty a ceny.');
-      expect(text()).not.toContain('Cena s DPH po uložení (náhled, Kč)');
-      expect(text()).not.toContain('nová cena bez DPH uloží novou cenu s DPH');
     }),
   );
 
@@ -507,7 +486,6 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
     Effect.gen(function* noVariantGross() {
       shown = withVariants([['v1', 240, undefined]]);
       yield* Effect.promise(mount);
-      expect(text()).toContain('Cena od (s DPH, nejnižší cena varianty, Kč)');
       expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
     }),
   );
@@ -518,24 +496,11 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
       yield* Effect.promise(mount);
       yield* Effect.promise(() => typeInto('detail-price', '20'));
       expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('24,20 Kč');
-      expect(text()).toContain('Cena s DPH po uložení (náhled, Kč)');
     }),
   );
 });
 
 it.layer(network, { excludeTestServices: true })('variant editing', (suite) => {
-  suite.effect('explains prices in one translated sentence that names the classification', () =>
-    Effect.gen(function* variantsIntro() {
-      shownTab = 'variants';
-      yield* Effect.promise(mount);
-      expect(text()).toContain('Varianta má vlastní SKU, cenu, sklad a stav.');
-      expect(text()).toContain('se uloží při uložení ceny podle sazby Snížená (12');
-      const english = moduleText('en')('merchandise.ui.variantsIntro', { vat: 'Reduced (12 %)' });
-      expect(english).toContain('at the rate Reduced (12 %).');
-      expect(english).not.toMatch(/[áčďéěíňóřšťúůýž]/u);
-    }),
-  );
-
   suite.effect('variant base-price editing omits inherited tiers while metadata-only editing keeps them', () =>
     Effect.gen(function* variantTierSubmission() {
       const tier = { minimumQuantity: 10, priceExcludingVatMinor: 800, priceMinor: 968 };

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { DateTime, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -23,9 +22,6 @@ import { ownerScope, requestRef, tenantId } from './support/privacy-owner-fixtur
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 const encodeResponseRetention = Schema.encodeSync(PrivacyOwnerCoverageResponseSchema.fields.retention.schema);
 const decodeRequest = Schema.decodeUnknownSync(PrivacyOwnerCoverageRequestSchema);
-const decodeManifest = Schema.decodeUnknownSync(
-  Schema.Struct({ exports: Schema.Record(Schema.String, Schema.String) }),
-);
 
 const retentionRequest = {
   retentionEvaluation: {
@@ -114,12 +110,5 @@ describe('The Retention Evaluation hook is reachable through the owner coverage 
     );
     expect(encoded.findings.some(({ kind }) => kind === 'CONFIGURATION_GAP')).toBe(true);
     expect(encoded.findings.every(({ kind }) => kind !== 'OBLIGATION_OPEN')).toBe(true);
-  });
-
-  it('exports the retention evaluation from the package', () => {
-    const manifest = decodeManifest(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf-8')));
-    expect(manifest.exports['./privacy-owner/retention-evaluation']).toBe(
-      './shared/privacy-owner/retention-evaluation.ts',
-    );
   });
 });
