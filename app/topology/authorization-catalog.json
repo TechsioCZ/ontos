@@ -45,6 +45,7 @@
     "communications.core.messaging-adapter",
     "communications.core.request-source",
     "core.identity-provider",
+    "core.identity-resolver",
     "core.media.ingest",
     "core.media.integrity",
     "demo.crm.party-intake",
