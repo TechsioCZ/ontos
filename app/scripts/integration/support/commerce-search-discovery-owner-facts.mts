@@ -1,5 +1,6 @@
 import { constVoid } from 'effect/Function';
 
+import { OWNER_RULE_DENIED_REASON } from '@app/core-runtime';
 import { Context, Effect, Layer, Option, Result, Schema } from 'effect';
 import { HttpClientResponse } from 'effect/http';
 import type { HttpApiGroup } from 'effect/http-api';
@@ -251,7 +252,9 @@ export const expectDiscoveryLateAllowDenial = (
     );
     if (
       problem.code !== 'action_permission_denied' ||
-      problem.reasons?.length !== 0 ||
+      // Assortment's owner rule refuses the ended Binding, and Core names that rule on the 403
+      problem.reasons?.length !== 1 ||
+      problem.reasons[0] !== OWNER_RULE_DENIED_REASON ||
       problem.title !== 'Action forbidden' ||
       problem.type !== 'https://ontos.dev/problems/action-forbidden' ||
       problem.detail !== 'The principal is not permitted to perform this Action.'

@@ -588,7 +588,7 @@ describe('Guest Czech Mug owner policy', () => {
     title: 'Action forbidden',
     type: 'https://ontos.dev/problems/action-forbidden',
   };
-  const forbidden = { ...withoutReasons, reasons: [] };
+  const forbidden = { ...withoutReasons, reasons: ['deny.owner_rule'] };
   const lateProblem = (problem: Schema.Json, status = forbidden.status) =>
     Response.json(problem, { headers: { 'content-type': 'application/problem+json' }, status });
 
@@ -630,7 +630,9 @@ describe('Guest Czech Mug owner policy', () => {
         lateProblem({ ...forbidden, code: 'module_state_denied' }),
         lateProblem({ ...forbidden, detail: 'private owner detail' }),
         lateProblem(withoutReasons),
+        lateProblem({ ...forbidden, reasons: [] }),
         lateProblem({ ...forbidden, reasons: ['deny.workload_only'] }),
+        lateProblem({ ...forbidden, reasons: ['deny.owner_rule', 'deny.workload_only'] }),
         lateProblem({ ...forbidden, extra: true }),
       ]) {
         const { provideOwner, seed } = exercise(undefined, tenantId, reply);
