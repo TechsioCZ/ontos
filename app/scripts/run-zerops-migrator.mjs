@@ -6,9 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Cause, Config, Console, Duration, Effect, Layer, Option } from 'effect';
+import { Cause, Config, Console, Duration, Effect, Layer, Option, Redacted } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
+import { assertPortalWriter, migrateNativeOwner } from './application-migration-native-owner.mts';
 import { OwnerMigrationPlanner, OwnerMigrationPlannerLive } from './application-migration-pending.mts';
 import { assertMigrationVerificationOnly, prepareApplicationMigrationPlan } from './application-migration-runtime.mts';
 import { timedBootStage } from './zerops/boot-stage-timing.mts';
@@ -21,6 +22,7 @@ const migratorPort = Config.Int('MIGRATOR_PORT').pipe(Config.withDefault(8080));
 const ACCESS_CATALOG_CHECK_BUDGET = Duration.minutes(5);
 // The app host runs the same chain once before it publishes; the standalone migrator stays up for readiness.
 const verifyOnly = Config.Boolean('MIGRATOR_VERIFY_ONLY').pipe(Config.withDefault(false));
+const migrationAttempt = Config.Redacted('ONTOS_MIGRATION_ATTEMPT').pipe(Effect.map(Redacted.value));
 const migrateOnce = Config.Boolean('MIGRATOR_ONCE').pipe(Config.withDefault(false));
 
 class MigratorError extends Error {
@@ -120,12 +122,10 @@ const runAppScript = (relativePath, scriptArguments = []) =>
 
 /** @param {'core' | 'party'} owner - Reviewed owner whose histories converge as one ordered group. */
 const migrateConvergentOwner = (owner) =>
-  run(process.execPath, [path.join(appDirectory, 'scripts/migration-convergence-cli.mts'), owner]);
+  run(process.execPath, [path.join(appDirectory, 'scripts/migration-convergence-cli.mts'), owner, '--release']);
 
 /**
- * One owner's native migration. `drizzle-kit migrate` is left out only when its journal provably holds every local
- * migration by name and SQL hash (Drizzle's own name rule) AND drizzle-kit's own folder checks pass in process
- * (`application-migration-pending.mts`); any doubt starts it exactly as before. Either way the owner gets one line.
+ * Skip only a verified current journal. All writes use the owner’s fenced PostgreSQL session.
  * @param {string} relativeDirectory - Application-relative package directory.
  * @param {string} config - Drizzle configuration filename.
  */
@@ -136,13 +136,8 @@ const migrate = (relativeDirectory, config) =>
     if (decision.nothingToApply) {
       return yield* Console.log(`[migrator] ${owner}: ${decision.reason}; drizzle-kit not started`);
     }
-    yield* Console.log(`[migrator] ${owner}: ${decision.reason}; running drizzle-kit migrate`);
-    const workingDirectory = path.join(appDirectory, relativeDirectory);
-    yield* run(
-      path.join(workingDirectory, 'node_modules', '.bin', 'drizzle-kit'),
-      ['migrate', '--config', config],
-      workingDirectory,
-    );
+    yield* Console.log(`[migrator] ${owner}: ${decision.reason}; running fenced migration`);
+    yield* migrateNativeOwner(path.join(appDirectory, relativeDirectory), config, yield* migrationAttempt);
     const applied = decision.pending.length > 0 ? `applied ${String(decision.pending.length)}` : 'migrate finished';
     return yield* Console.log(`[migrator] ${owner}: ${applied}`);
   });
@@ -296,25 +291,39 @@ const verifyJournals = Effect.gen(function* verifyJournalsEffect() {
   }
 });
 
-/** Role bootstrap, every owner's migrations, the role bootstrap again and the optional portal-auth database. */
+/** Role bootstrap, every owner's migrations, the role bootstrap again on the application database. */
 const migrations = Effect.gen(function* migrationsEffect() {
   if (yield* verifyOnly) {
     return yield* verifyJournals;
   }
   // Validate the optional owner's complete configuration before any migration writes.
   const portalAuthDatabase = yield* loadOptionalCommercePortalAuthDatabaseConfig();
-  yield* runAppScript('scripts/postgres/bootstrap-spicedb-database.mts').pipe(
+  if (Option.isSome(portalAuthDatabase)) {
+    yield* assertPortalWriter(
+      path.join(appDirectory, 'verticals/commerce-customer-context'),
+      portalAuthDatabase.value.admin.connectionString,
+      yield* migrationAttempt,
+    );
+  }
+  if (!/^[0-9a-f]{32}$/u.test(yield* migrationAttempt)) {
+    return yield* Effect.fail(new MigratorError('A host migration attempt is required for release writes'));
+  }
+  yield* runAppScript('scripts/postgres/bootstrap-spicedb-database.mts', ['--release']).pipe(
     timedBootStage('migrator.spicedb-database-bootstrap'),
   );
-  yield* runAppScript('scripts/postgres/bootstrap-runtime-role.mts').pipe(timedBootStage('migrator.runtime-role'));
+  yield* runAppScript('scripts/postgres/bootstrap-runtime-role.mts', ['--release']).pipe(
+    timedBootStage('migrator.runtime-role'),
+  );
   yield* ownerMigrations.pipe(timedBootStage('migrator.owner-migrations'));
-  yield* runAppScript('scripts/postgres/bootstrap-runtime-role.mts').pipe(
+  yield* runAppScript('scripts/postgres/bootstrap-runtime-role.mts', ['--release']).pipe(
     timedBootStage('migrator.runtime-role-after-migrations'),
   );
   if (Option.isSome(portalAuthDatabase)) {
     yield* Effect.gen(function* portalAuthDatabaseEffect() {
       yield* migrate('verticals/commerce-customer-context', 'drizzle.portal-auth.config.ts');
-      yield* runAppScript('verticals/commerce-customer-context/scripts/bootstrap-portal-auth-runtime-role.mts');
+      yield* runAppScript('verticals/commerce-customer-context/scripts/bootstrap-portal-auth-runtime-role.mts', [
+        '--release',
+      ]);
       yield* runAppScript('verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts');
     }).pipe(timedBootStage('migrator.portal-auth'));
   }
@@ -343,7 +352,9 @@ const verificationAndReleaseCheck = Effect.gen(function* verificationAndReleaseC
   // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its owners
   // take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled. Access follows only after
   // live publication.
-  yield* runAppScript('scripts/release-staff-search.mts').pipe(timedBootStage('migrator.release-staff-search'));
+  yield* runAppScript('scripts/release-staff-search.mts', ['--release']).pipe(
+    timedBootStage('migrator.release-staff-search'),
+  );
   return yield* checkAccessCatalogPublication;
 });
 

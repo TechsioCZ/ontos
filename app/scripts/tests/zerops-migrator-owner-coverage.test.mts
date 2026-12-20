@@ -82,7 +82,7 @@ it('the migrator verifies every owner schema after every migration, and only the
   expect(migrator).toContain('yield* Effect.andThen(migrations, verificationAndReleaseCheck)');
   const phase = migrator.slice(migrator.indexOf('const verificationAndReleaseCheck = Effect.gen('));
   const verification = phase.indexOf("yield* runAppScript('scripts/verify-application-db-schema.mts', [");
-  const staffSearch = phase.indexOf("yield* runAppScript('scripts/release-staff-search.mts')");
+  const staffSearch = phase.indexOf("yield* runAppScript('scripts/release-staff-search.mts', ['--release'])");
   const check = phase.indexOf('return yield* checkAccessCatalogPublication;');
   expect(verification).toBeGreaterThan(-1);
   expect(staffSearch).toBeGreaterThan(verification);
@@ -99,10 +99,11 @@ it('the migrator asks the pending-migration planner before every native owner mi
   const migrate = migrator.slice(migrator.indexOf('const migrate = '), migrator.indexOf('const closeServer = '));
   const decided = migrate.indexOf('.decide(relativeDirectory, config)');
   const skipped = migrate.indexOf('if (decision.nothingToApply)');
-  const spawned = migrate.indexOf("'drizzle-kit'");
+  const fenced = migrate.indexOf('yield* migrateNativeOwner(');
+  expect(migrate).not.toContain("'drizzle-kit'");
   expect(decided).toBeGreaterThan(-1);
   expect(skipped).toBeGreaterThan(decided);
-  expect(spawned).toBeGreaterThan(skipped);
+  expect(fenced).toBeGreaterThan(skipped);
 });
 
 it.effect('the migrator builds its services and reports the first failed boot stage instead of exiting silently', () =>
@@ -110,7 +111,7 @@ it.effect('the migrator builds its services and reports the first failed boot st
     // No database configuration: the services still build, the first boot stage runs and its failure is reported.
     const result = yield* collectToolingProcess(
       ChildProcess.make(process.execPath, [fileURLToPath(new URL('../run-zerops-migrator.mjs', import.meta.url))], {
-        env: { MIGRATOR_ONCE: 'true' },
+        env: { MIGRATOR_ONCE: 'true', ONTOS_MIGRATION_ATTEMPT: 'a'.repeat(32) },
         extendEnv: false,
       }),
     );
