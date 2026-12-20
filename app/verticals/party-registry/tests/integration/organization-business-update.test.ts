@@ -327,13 +327,17 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                   continue;
                 }
                 const columns = targets.map(selectedColumn);
+                if (columns.includes('business_name')) {
+                  expect(select.fromClause).toMatchObject([{ RangeVar: { schemaname: 'party', relname: 'parties' } }]);
+                  expect(select.lockingClause).toMatchObject([{ LockingClause: { strength: 'LCS_FORUPDATE' } }]);
+                  expect(columns).toEqual(['party_id', 'current_type', 'business_name', 'revision', 'archived_at']);
+                }
                 for (const forbidden of [
                   'first_name',
                   'last_name',
                   'current_display_name',
                   'provenance_source',
                   'normalized_value',
-                  'business_name',
                 ]) {
                   expect(columns).not.toContain(forbidden);
                 }

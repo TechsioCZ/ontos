@@ -62,6 +62,8 @@ import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/ac
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
+import type { AccessProjectionWriteError } from '../../src/access/intent/projection-write-error.ts';
+import { AccessBootstrapError } from '../../src/access/bootstrap/errors.ts';
 import { TenantAccessBootstrapLive } from '../../src/access/bootstrap/bootstrap-tenant-access.ts';
 import {
   AccessDecisionLogLive,
@@ -111,7 +113,7 @@ import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts'
 import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import { followReleaseFullAccess } from '../../src/install/release-full-access.ts';
 import { reconcileStageContextBootstraps } from '../../src/install/stage-context-bootstrap.ts';
-import type { StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
+import type { StageContextBootstrapError, StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
 import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
 import { insertMembership, insertRoleWithCells, tenantScopeIdOf } from '../support/access-scenarios/scenario.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient, makeTestPgSession } from '../support/database.ts';
@@ -267,19 +269,12 @@ const scopeFor = (tenantId: string, principalId: string) =>
 
 const decisionAt = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00:00:00Z'));
 
-/** A failure travels as text: a bootstrap or a reconcile reports a phase plus the reason it recorded. */
-class StageFailure extends Schema.TaggedError<StageFailure>()('StageFailure', {
-  code: Schema.String,
-  reason: Schema.String,
-}) {}
-
-const asStageFailure = (cause: { readonly code: string; readonly reason: string }): StageFailure =>
-  new StageFailure(cause);
-
 /** A refused stage run fails the case with the phase and reason the bootstrap recorded. */
-const failClosed = <A>(effect: Effect.Effect<A, StageFailure>): Effect.Effect<A> =>
+const failClosed = <A>(effect: Effect.Effect<A, StageContextBootstrapError>): Effect.Effect<A> =>
   effect.pipe(
-    Effect.catchTag('StageFailure', (refused) => Effect.die(new Error(`stage bootstrap refused: ${refused.reason}`))),
+    Effect.catchTag('StageContextBootstrapError', (refused) =>
+      Effect.die(new Error(`stage bootstrap refused: ${refused.reason}`)),
+    ),
   );
 
 /** The services a suite may ask of an installation. */
@@ -312,13 +307,13 @@ interface Stage {
     scope: OperationalScope,
   ) => Effect.Effect<
     { readonly deletions: number; readonly touches: number; readonly verified: boolean },
-    StageFailure
+    AccessProjectionWriteError
   >;
   /** The stage bootstrap of one operator accounts file, over this suite's tenant runtime. */
   readonly reconcile: (
     input: Parameters<typeof reconcileStageContextBootstraps>[0],
     release: readonly AccessCatalogModule[],
-  ) => Effect.Effect<readonly { readonly owner: boolean; readonly principalId: string }[], StageFailure>;
+  ) => Effect.Effect<readonly { readonly owner: boolean; readonly principalId: string }[], StageContextBootstrapError>;
   /** What the gate's field redaction reads of the published release (T1-2). */
   readonly releasedFieldPaths: ReleasedSearchPathsService;
   /** Runs an effect over this installation's services: commands, stores and publication. */
@@ -432,8 +427,7 @@ const withStage = <Value, Failure>(
           ),
         ).pipe(Effect.provide(context)),
       offlineCommands,
-      project: (scope) =>
-        projectionWriter.reconcileTenant({ scope }).pipe(Effect.mapError(asStageFailure), Effect.provide(context)),
+      project: (scope) => projectionWriter.reconcileTenant({ scope }).pipe(Effect.provide(context)),
       reconcile: (input, release) =>
         reconcileStageContextBootstraps(input, {
           authenticationNamespaceId: 'staff',
@@ -441,7 +435,6 @@ const withStage = <Value, Failure>(
           modules: release,
         }).pipe(
           Effect.map(({ accounts }) => accounts),
-          Effect.mapError(asStageFailure),
           Effect.provide(context),
         ),
       releasedFieldPaths: makeReleasedSearchPaths({ executor }),
@@ -1876,6 +1869,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           };
           const refused = yield* Effect.flip(stage.reconcile(input, next));
           expect(refused.code).toBe('stage_context_bootstrap_failed');
+          expect((yield* Schema.decodeUnknownEffect(AccessBootstrapError)(refused.cause)).code).toBe(
+            'access_bootstrap_catalog_refused',
+          );
           expect(
             yield* stage.admin.unsafe(
               `select role_id from core.access_role_revisions where tenant_id = '${lateTenantId}'`,
@@ -2657,12 +2653,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           // A build that only adds is published.
           const rolledForward = yield* run(publishedWithExport, ['--keep-superseded', '--application-live']);
           expect(rolledForward.status).toBe(0);
-          // A page that opens the administration surface is named to the operator, checking and publishing.
+          // The new administration page requires publication; checking must not open it.
           const withAdminPage = [...publishedWithExport, agentsAdminPage];
-          for (const args of [['--check'], ['--application-live']]) {
-            const opened = yield* run(withAdminPage, args);
-            expect(opened.status).toBe(0);
-          }
+          const store = yield* storeOf(stage);
+          const before = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          expect((yield* run(withAdminPage, ['--check'])).status).toBe(1);
+          expect(Option.getOrThrow(yield* store.loadPublishedCatalog()).id).toBe(before.id);
+          expect((yield* run(withAdminPage, ['--application-live'])).status).toBe(0);
+          const after = Option.getOrThrow(yield* store.loadPublishedCatalog());
+          expect(
+            after.entries.find(({ key }) => key === 'shell-super-app.access-admin.agents')?.admitsAdminSurface,
+          ).toBe(true);
           return yield* Effect.void;
         }),
       ),
