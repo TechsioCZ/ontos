@@ -13,7 +13,7 @@ const host = 'shop.example.test';
 const origin = `https://${host}`;
 const company = '3f7a2e4c-1b2d-4c3e-8a9f-0b1c2d3e4f5a';
 const profileId = '93ae00b4-9c89-4453-a3aa-9b48ca21c023';
-const portal = 'https://auth.example.test/portal';
+const portal = 'https://api.example.test/commerce-storefront-api-api/storefront/v1/portal-sessions';
 const trusted = 'https://portal.example.test';
 const pair = '__Secure-commerce-portal.session_token=abcdefgh.abc%2B%2F%3D';
 const login = 'action=login&email=test%40example.test&password=example-only';
@@ -34,18 +34,21 @@ const request = (body: string, session = '', headers: Record<string, string> = {
   });
 const run = (
   req: Request,
-  signOut = 200,
+  signOut = 204,
   issued = json(
-    200,
+    201,
     { outcome: 'SESSION_CREATED' },
-    { 'set-cookie': `${pair}; Max-Age=600; Domain=example.test; Secure; HttpOnly` },
+    {
+      location: '/storefront/v1/portal-account',
+      'ontos-portal-set-cookies': JSON.stringify([`${pair}; Max-Age=600; Domain=example.test; Secure; HttpOnly`]),
+    },
   ),
   channel: 'B2B' | 'B2C' = 'B2B',
   me?: Response,
 ) => {
   const world = storefrontWorld({ channel }, [
-    [(s) => s.url.href === `${portal}/sign-in/email`, issued],
-    [(s) => s.url.href === `${portal}/sign-out`, json(signOut, { outcome: 'SESSION_REVOKED' })],
+    [(s) => s.method === 'POST' && s.url.href === portal, issued],
+    [(s) => s.method === 'DELETE' && s.url.href === `${portal}/current`, new Response(null, { status: signOut })],
     [
       (s) => s.url.pathname.endsWith('/me'),
       me ??
@@ -68,7 +71,6 @@ const run = (
     Effect.provide(
       ConfigProvider.layer(
         ConfigProvider.fromEnvRecord({
-          ONTOS_STOREFRONT_PORTAL_AUTH_URL: portal,
           ONTOS_STOREFRONT_PORTAL_ORIGIN: trusted,
         }),
       ),
@@ -79,7 +81,12 @@ it.effect('issues a private host cookie only after portal sign-in and trusted me
   Effect.gen(function* check() {
     const { response, seen } = yield* run(request(login));
     expect(response.status).toBe(204);
-    expect(seen[0]?.headers['origin']).toBe(trusted);
+    const edge = seen.find((s) => s.url.href === portal);
+    expect(edge?.headers['origin']).toBe(trusted);
+    expect(edge?.headers['authorization']).toMatch(/^Bearer .+/u);
+    expect(edge?.headers['ontos-channel']).toBe('B2B');
+    expect(edge?.headers['idempotency-key']).toBeTruthy();
+    expect(JSON.parse(edge?.body ?? '{}')).toEqual({ email: 'test@example.test', password: 'example-only' });
     expect(seen.find((s) => s.url.pathname.endsWith('/me'))?.headers['ontos-customer-session']).toBe(pair);
     const issued = response.headers.getSetCookie().find((value) => value.startsWith('__Host-ontos-session='));
     expect(issued).toContain(cookie);
@@ -108,12 +115,43 @@ it.effect('no portal call on cross-origin, native form, or ambiguous credentials
 );
 it.effect('rejects duplicate same-name session cookies even when the response claims success', () =>
   Effect.gen(function* check() {
-    const issued = json(200, { outcome: 'SESSION_CREATED' });
-    issued.headers.append('set-cookie', pair);
-    issued.headers.append('set-cookie', pair);
-    const { response } = yield* run(request(login), 200, issued);
+    const issued = json(
+      201,
+      { outcome: 'SESSION_CREATED' },
+      { location: '/storefront/v1/portal-account', 'ontos-portal-set-cookies': JSON.stringify([pair, pair]) },
+    );
+    const { response } = yield* run(request(login), 204, issued);
     expect(response.status).toBe(401);
     expect(response.headers.has('set-cookie')).toBe(false);
+  }),
+);
+it.effect('never admits MFA or a raw Set-Cookie as a completed edge session', () =>
+  Effect.gen(function* check() {
+    const location = '/storefront/v1/portal-account';
+    for (const issued of [
+      json(
+        201,
+        { methods: ['otp'], outcome: 'MFA_REQUIRED' },
+        { location, 'ontos-portal-set-cookies': JSON.stringify([pair]) },
+      ),
+      json(201, { outcome: 'SESSION_CREATED' }, { location, 'set-cookie': pair }),
+    ]) {
+      const { response, seen } = yield* run(request(login), 204, issued);
+      expect(response.status).toBe(401);
+      expect(response.headers.has('set-cookie')).toBe(false);
+      expect(seen.some((s) => s.url.pathname.endsWith('/me'))).toBe(false);
+    }
+  }),
+);
+it.effect('revokes an inadmissible new session with a distinct mutation key', () =>
+  Effect.gen(function* check() {
+    const { response, seen } = yield* run(request(login), 204, undefined, 'B2C', json(200, { retailProfiles: [] }));
+    expect(response.status).toBe(403);
+    const mutations = seen.filter((s) => s.url.href.startsWith(portal));
+    expect(mutations.map((s) => s.method)).toEqual(['POST', 'DELETE']);
+    expect(mutations.map((s) => s.headers['ontos-channel'])).toEqual(['B2C', 'B2C']);
+    expect(mutations[1]?.headers['ontos-customer-session']).toBe(pair);
+    expect(mutations[0]?.headers['idempotency-key']).not.toBe(mutations[1]?.headers['idempotency-key']);
   }),
 );
 it.effect('company state and changes use only current me grants', () =>
@@ -132,11 +170,15 @@ it.effect('company state and changes use only current me grants', () =>
 );
 it.effect('revokes the exact portal pair and clears both cookies even when revocation fails', () =>
   Effect.gen(function* check() {
-    for (const status of [200, 503]) {
+    for (const status of [204, 503]) {
       const { response, seen } = yield* run(request('action=logout', `${cookie}; ontos-company=${company}`), status);
-      expect(response.status).toBe(status === 200 ? 204 : 502);
-      expect(seen[0]?.headers['cookie']).toBe(pair);
-      expect(seen[0]?.headers['origin']).toBe(trusted);
+      expect(response.status).toBe(status === 204 ? 204 : 502);
+      const edge = seen.find((s) => s.url.href === `${portal}/current`);
+      expect(edge?.headers['cookie']).toBeUndefined();
+      expect(edge?.headers['ontos-customer-session']).toBe(pair);
+      expect(edge?.headers['origin']).toBe(trusted);
+      expect(edge?.headers['idempotency-key']).toBeTruthy();
+      expect(edge?.headers['authorization']).toMatch(/^Bearer .+/u);
       const cleared = response.headers.getSetCookie();
       expect(cleared).toHaveLength(2);
       expect(cleared.every((value) => value.includes('Max-Age=0'))).toBe(true);
@@ -194,10 +236,10 @@ it.effect('a forbidden company is a denial, not an empty listing or a successful
 
 it.effect('Retail login admits an active profile and state never offers a company', () =>
   Effect.gen(function* check() {
-    const issued = yield* run(request(login), 200, undefined, 'B2C');
+    const issued = yield* run(request(login), 204, undefined, 'B2C');
     expect(issued.response.status).toBe(204);
     expect(issued.response.headers.get('set-cookie')).toContain(cookie);
-    const current = yield* run(request('action=state', cookie), 200, undefined, 'B2C');
+    const current = yield* run(request('action=state', cookie), 204, undefined, 'B2C');
     expect(yield* Effect.promise(() => current.response.json())).toEqual({
       audience: { company: null, market: null, signedIn: true },
       companies: [],

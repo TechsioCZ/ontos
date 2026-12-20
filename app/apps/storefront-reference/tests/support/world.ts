@@ -1,3 +1,5 @@
+import { PortalChanges } from '../../src/bff/portal-session.ts';
+import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
 import {
   disclosureGateDouble,
   fakeNetwork,
@@ -36,7 +38,7 @@ export const storefrontWorld = (
   return {
     layer: CsrfTokens.layer.pipe(
       Layer.provideMerge(StorefrontOwnerFacts.layer),
-      Layer.provideMerge(D24Reader.layer),
+      Layer.provideMerge(Layer.merge(D24Reader.layer, PortalChanges.layer(StorefrontDeployment))),
       Layer.provideMerge(CallLimits.layer),
       Layer.provideMerge(StorefrontTokenProvider.layer),
       Layer.provideMerge(

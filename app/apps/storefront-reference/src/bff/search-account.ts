@@ -54,19 +54,19 @@ const authenticate = Effect.fnUntraced(function* authenticate(
     password === null ||
     password === '' ||
     email.length > 320 ||
-    password.length > 4096 ||
+    password.length > 2048 ||
     form.size !== 3
   ) {
     return new Response(null, { headers, status: 400 });
   }
-  const issued = yield* login(email, Redacted.make(password));
+  const issued = yield* login(profile, email, Redacted.make(password));
   if (issued === null) {
     return new Response(null, { headers, status: 401 });
   }
   const { expires, maxAge, session } = issued;
   const subjects = yield* searchSubjects(profile, session);
   if (Predicate.isString(subjects)) {
-    yield* logout(session);
+    yield* logout(profile, session);
     return new Response(null, { headers, status: 403 });
   }
   return Reply.empty({ headers, status: 204 }).pipe(
@@ -125,7 +125,7 @@ export const answerAccount = Effect.fnUntraced(function* answerAccount(
   const cookie = request.headers.get('cookie');
   const session = sessionOfCookie(cookie);
   if (action === 'logout' && form.size === 1) {
-    const revoked = Option.isSome(session) && (yield* logout(session.value));
+    const revoked = Option.isSome(session) && (yield* logout(profile, session.value));
     return clear(headers, revoked === true ? 204 : 502);
   }
   const present = readCookie(cookie, CUSTOMER_SESSION_COOKIE).outcome !== 'ABSENT';

@@ -1,3 +1,4 @@
+import { PortalChanges } from './bff/portal-session.ts';
 import { answerAccount } from './bff/search-account.ts';
 import { accountPath } from './search/account-wire.ts';
 import type { ConnectionValue, StorefrontDeploymentValue } from '@app/storefront-foundation/host/deployment';
@@ -43,7 +44,10 @@ import type { GuardContext } from './bff/storefront-guard.ts';
 // Only transport, credential caches and call limits have process lifetime.
 const local = (url: string) => ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
 
-export const storefrontServerLayer = D24Reader.connectionLayer.pipe(
+export const storefrontServerLayer = Layer.merge(
+  D24Reader.connectionLayer,
+  PortalChanges.layer(StorefrontConnection),
+).pipe(
   Layer.provideMerge(CallLimits.layer),
   Layer.provideMerge(StorefrontTokenProvider.connectionLayer),
   Layer.provideMerge(

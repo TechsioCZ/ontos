@@ -133,8 +133,7 @@ async function provisionClient(config, demo, deps) {
   check(services.app.status === 'ACTIVE' && (
     (['STOPPED', 'READY_TO_DEPLOY'].includes(target.status) && empty) ||
     (['STOPPED', 'ACTIVE'].includes(target.status) && installedVersion(target))), 'Wrong DEV shop or app state');
-  const settings = { ONTOS_STOREFRONT_PORTAL_AUTH_URL: `${origin}/commerce-customer-context-api/api/portal-auth`,
-    ONTOS_STOREFRONT_PORTAL_ORIGIN: shop };
+  const settings = { ONTOS_STOREFRONT_PORTAL_ORIGIN: shop };
   const entries = await store.list(SHOP);
   const held = new Map();
   for (const { key, content } of entries) {

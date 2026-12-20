@@ -25,10 +25,7 @@ The first HTML contains the form. After hydration the browser posts questions to
 
 On HTTPS the hydrated search page posts account state, email sign-in, company selection and sign-out to `/search/account`. Keep this path on the approved shop origin. Forward `Origin`, `Sec-Fetch-Site`, `X-Ontos-Account` and cookies intact. Do not cache these requests or search answers. The BFF issues a Secure, HttpOnly `__Host-ontos-session` and validates `ontos-company` against the current D24 `me` grants. Sign-out revokes the portal session and clears both cookies.
 
-Set these **server-only** settings on both shops:
-
-- `ONTOS_STOREFRONT_PORTAL_AUTH_URL`: the HTTPS portal authentication base, including its route prefix, without credentials, query or fragment. The BFF appends `/sign-in/email` and `/sign-out` and expects `SESSION_CREATED` with one portal session cookie and `SESSION_REVOKED`, respectively.
-- `ONTOS_STOREFRONT_PORTAL_ORIGIN`: the exact HTTPS origin trusted by that portal for these POSTs, without a path or trailing slash. Use the same portal session authority that D24 accepts.
+Both shops use the authenticated Storefront API portal sessions client with the deployment's D24 channel. Set `ONTOS_STOREFRONT_PORTAL_ORIGIN` server-side to the exact HTTPS shop origin trusted by the edge and portal, without a path or trailing slash.
 
 Configure `d24.marketId` and `d24.sellingLegalEntityId` together for fresh browser contexts without an `ontos-market` selection. B2C guests see no prices. A shopper with exactly one active Retail profile gets one-unit pricing on the first list page. Missing prices and unavailable pricing are different states. B2C asks for stock with a known market. B2B requires a session, an authorized company and a market, and never requests stock.
 

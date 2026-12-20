@@ -208,6 +208,7 @@ test('only the dedicated shop receives the governed client, runtime profile and 
     tokenUrl: `${shell}/shell-super-app-api/auth/oauth2/token`,
   });
   assert.equal(profile.languages[0].preferredHost, host);
+  assert.equal(Object.hasOwn(values, 'ONTOS_STOREFRONT_PORTAL_AUTH_URL'), false);
   assert.equal(values.ONTOS_STOREFRONT_PORTAL_ORIGIN, `https://${host}`);
   rmSync(f.input.expectation);
   f.target.status = 'ACTIVE';
