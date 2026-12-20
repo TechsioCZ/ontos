@@ -153,6 +153,8 @@ it.effect('fails a push that ends before Zerops builds, and names a failed store
 
 const REFUSAL =
   '[app-host] composition publication failed: ApplicationCompositionAuthorityError: The pre-flight refused. What to do: redrive the delivery.';
+const BOOT_REFUSAL =
+  '[app-host] BOOT REFUSED (Dead Outbox deliveries block migrations): 1 dead Outbox delivery listed in Tenant 3f3bacd0-8dc8-4228-820a-5b245f15c8c0. Composition not published.';
 
 it.effect('touches no storefront after a failed app deploy and says why the app refused in the summary', () =>
   Effect.gen(function* failedApp() {
@@ -172,9 +174,13 @@ it.effect('touches no storefront after a failed app deploy and says why the app 
     const runtime = path.join(directory, 'runtime.log');
     yield* fs.writeFileString(
       runtime,
-      ['2026-12-17T10:00:00Z app booting', `2026-12-17T10:00:01Z ${REFUSAL}`, `2026-12-17T10:00:11Z ${REFUSAL}`].join(
-        '\n',
-      ),
+      [
+        '2026-12-17T10:00:00Z app booting',
+        `2026-12-17T10:00:01Z ${REFUSAL}`,
+        `2026-12-17T10:00:11Z ${REFUSAL}`,
+        `2026-12-17T10:01:00Z ${BOOT_REFUSAL}`,
+        `2026-12-17T10:02:00Z ${BOOT_REFUSAL}`,
+      ].join('\n'),
     );
     const reported = yield* stagePush(['refusal', runtime]);
     expect(reported.status).toBe(0);
@@ -182,6 +188,8 @@ it.effect('touches no storefront after a failed app deploy and says why the app 
     expect(written).toContain(`The app did not go live on ${HEAD}`);
     expect(written).toContain('No storefront was deployed');
     expect(written.split(REFUSAL)).toHaveLength(2);
+    // A held boot's reason reaches the summary once, however many minutes it repeated.
+    expect(written.split(BOOT_REFUSAL)).toHaveLength(2);
     expect(written).not.toContain('app booting');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

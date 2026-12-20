@@ -778,12 +778,16 @@ it.effect('fails a boot step at once on a failure that is not a refusal, so a tr
   }),
 );
 
-it('names a refused boot, its reason and what the platform does with it', () => {
+it('names a refused boot, its reason and what happens to the deploy meanwhile', () => {
   const line = bootRefusalLine(DEAD_OUTBOX_REFUSAL);
   expect(line).toContain('[app-host] BOOT REFUSED (Dead Outbox deliveries block migrations');
   expect(line).toContain('1 dead Outbox delivery listed in Tenant 3f3bacd0-8dc8-4228-820a-5b245f15c8c0');
   expect(line).toContain('not restarted');
-  expect(line).toContain('fails this deploy at its readiness limit');
+  expect(line).toContain(
+    "the previous release keeps serving, and the install's waiter cancels this deploy once it has been deploying past its limit",
+  );
+  // Zerops did not fail such a deploy at its readiness limit; the line must not promise it.
+  expect(line).not.toContain('readiness limit');
   expect(line).not.toContain('unclassified');
 });
 

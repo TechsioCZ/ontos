@@ -28,6 +28,12 @@ inputs:
   upload-warmup:
     description: Share one warmed connection with the first upload of each service ('true' or 'false').
     default: 'false'
+  deploying-limit-seconds:
+    description: >-
+      How long the app version may stay DEPLOYING (its new container never ready) before the push cancels the Zerops
+      process and fails, holding the release (DEPLOYING_LIMIT_SECONDS of scripts/zerops/push-service.sh; empty: its
+      default, 1200).
+    default: ''
   zerops-token:
     description: The Zerops API token.
     required: true
@@ -110,6 +116,7 @@ runs:
       if: inputs.app == 'true'
       shell: bash
       env:
+        DEPLOYING_LIMIT_SECONDS: ${{ inputs.deploying-limit-seconds }}
         ONTOS_PUSH_UPLOAD_WARMUP: ${{ inputs.upload-warmup }}
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
       run: bash app/scripts/zerops/stage-push.sh start app

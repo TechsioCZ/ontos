@@ -11,6 +11,7 @@ import { ChildProcess } from 'effect/process';
 import { collectToolingProcess } from '../tests/tooling-process-fixture.mts';
 
 const ZEROPS_API_ORIGIN = 'https://api.app-prg1.zerops.io';
+const CANCEL_ROUTE = 'PUT /api/rest/public/process/process-1/cancel';
 const SERVICE_ID = 'service-under-test';
 const PUSH_SERVICE_SCRIPT = 'push-service.sh';
 const TOKEN = 'test-token';
@@ -106,8 +107,8 @@ fi
 `,
 };
 
-/** Answers the polling GET; `call` counts from 1. */
-type ProcessAnswer = (call: number) => { readonly body: string; readonly status: number };
+/** Answers the polling GET; `call` counts from 1, `cancelled` says whether the waiter has cancelled the process. */
+type ProcessAnswer = (call: number, cancelled: boolean) => { readonly body: string; readonly status: number };
 
 const processState = (status: string) => ({ body: JSON.stringify({ id: 'process-1', status }), status: 200 });
 const badGateway = { body: 'bad gateway', status: 502 };
@@ -144,6 +145,8 @@ const runPush = (
   environment: Readonly<Record<string, string>> = {},
   upload: {
     readonly buildAndDeploy?: { readonly body: string; readonly status: number };
+    /** The status Zerops answers the waiter's cancellation of the process with (default 200). */
+    readonly cancelStatus?: number;
     readonly delayFirstUploadMs?: number;
     readonly origin?: (origin: string) => string;
     readonly status?: number;
@@ -155,6 +158,7 @@ const runPush = (
     const fs = yield* FileSystem.FileSystem;
     const calls: string[] = [];
     let polls = 0;
+    let cancelled = false;
     let uploadCount = 0;
     const api = HttpServer.serve(
       Effect.gen(function* fakeZeropsApi() {
@@ -186,8 +190,16 @@ const runPush = (
         }
         if (route === 'GET /api/rest/public/process/process-1') {
           polls += 1;
-          const { body, status } = answer(polls);
+          const { body, status } = answer(polls, cancelled);
           return HttpServerResponse.text(body, { contentType: 'application/json', status });
+        }
+        if (route === CANCEL_ROUTE) {
+          const status = upload.cancelStatus ?? 200;
+          cancelled = status === 200;
+          return HttpServerResponse.text(JSON.stringify({ id: 'process-1', status: 'RUNNING' }), {
+            contentType: 'application/json',
+            status,
+          });
         }
         return HttpServerResponse.empty({ status: 404 });
       }),
@@ -578,35 +590,94 @@ it.live('another app version failing never classifies this candidate as failed',
   }),
 );
 
-it.live('an app version still DEPLOYING past its readiness limit fails the waiter and points at the boot refusal', () =>
-  Effect.gen(function* refusedBoot() {
-    const result = yield* runPush(
-      () => ({
-        body: JSON.stringify({
-          appVersion: { id: 'version-1', status: 'DEPLOYING' },
-          id: 'process-1',
-          status: 'RUNNING',
-        }),
-        status: 200,
-      }),
-      { DEPLOYING_LIMIT_SECONDS: '0' },
-    );
+/** The process Zerops reports: this app version in `versionStatus`, the process in `status`. */
+const versionState = (versionStatus: string, status: string) => ({
+  body: JSON.stringify({ appVersion: { id: 'version-1', status: versionStatus }, id: 'process-1', status }),
+  status: 200,
+});
+/** A held boot: the app version stays DEPLOYING until the waiter cancels the process, which Zerops then reports. */
+const heldBoot: ProcessAnswer = (_call, cancelled) =>
+  cancelled ? versionState('CANCELLED', 'CANCELED') : versionState('DEPLOYING', 'RUNNING');
+const HELD_LIMITS = { DEPLOY_POLL_SECONDS: '0', DEPLOYING_LIMIT_SECONDS: '0' };
+
+it.live(
+  'an app version still DEPLOYING past its limit: the waiter cancels the process, confirms it and holds the release',
+  () =>
+    Effect.gen(function* refusedBoot() {
+      const result = yield* runPush(heldBoot, HELD_LIMITS);
+      expect(result.status).toBe(1);
+      expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+      expect(result.stderr).toContain(
+        'app version version-1 still DEPLOYING after 0s (DEPLOYING_LIMIT_SECONDS=0): the new container never became ready, so this waiter holds the new release',
+      );
+      expect(result.stderr).toContain("'[app-host] BOOT REFUSED (<reason>)'");
+      expect(result.stderr).toContain(
+        'HELD: Zerops process process-1 is CANCELED and app version version-1 CANCELLED; the new release was not installed and the previous release keeps serving',
+      );
+      expect(result.stderr).not.toContain('STILL RUNNING');
+      expect(result.stdout).not.toContain(DEPLOYED);
+    }),
+);
+
+it.live(
+  'a cancellation Zerops refuses is reported loudly: the process is still running and an operator must cancel it',
+  () =>
+    Effect.gen(function* refusedCancel() {
+      const result = yield* runPush(heldBoot, HELD_LIMITS, { cancelStatus: 409 });
+      expect(result.status).toBe(1);
+      expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+      expect(result.stderr).toContain('Zerops PUT /process/process-1/cancel answered HTTP 409');
+      expect(result.stderr).toContain('ZEROPS PROCESS process-1 IS STILL RUNNING');
+      expect(result.stderr).toContain('AN OPERATOR MUST CANCEL IT');
+      expect(result.stderr).not.toContain('HELD:');
+    }),
+);
+
+it.live('a cancellation that never shows on the process is reported loudly as a process still running', () =>
+  Effect.gen(function* unconfirmedCancel() {
+    const result = yield* runPush(() => versionState('DEPLOYING', 'RUNNING'), {
+      ...HELD_LIMITS,
+      CANCEL_CONFIRM_SECONDS: '0',
+    });
     expect(result.status).toBe(1);
-    expect(result.polls).toBe(1);
-    expect(result.stderr).toContain('app version version-1 still DEPLOYING after 0s, past its readiness limit');
-    expect(result.stderr).toContain("'[app-host] BOOT REFUSED'");
-    expect(result.stderr).toContain('Native process process-1 was not canceled');
-    expect(result.stdout).not.toContain(DEPLOYED);
-    expect(writes(result.calls)).toEqual(ONE_EACH);
+    expect(result.stderr).toContain(
+      'the cancellation of Zerops process process-1 did not show within 0s (process RUNNING, app version DEPLOYING)',
+    );
+    expect(result.stderr).toContain('ZEROPS PROCESS process-1 IS STILL RUNNING');
   }),
 );
 
-it.live('a deploy still running at its deadline fails and names the service', () =>
+it.live('a process that finished before its cancellation took is reported as a release that may be live', () =>
+  Effect.gen(function* lateCancel() {
+    const result = yield* runPush(
+      (_call, cancelled) => (cancelled ? versionState('ACTIVE', 'FINISHED') : versionState('DEPLOYING', 'RUNNING')),
+      HELD_LIMITS,
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('THE CANCELLATION CAME TOO LATE: Zerops process process-1 is FINISHED');
+    expect(result.stderr).not.toContain('HELD:');
+  }),
+);
+
+it.live('a deploy still running at its deadline is cancelled and names the service', () =>
   Effect.gen(function* deadline() {
-    const result = yield* runPush(() => processState('BUILDING'), { DEPLOY_LIMIT_SECONDS: '0' });
+    const result = yield* runPush((_call, cancelled) => processState(cancelled ? 'CANCELED' : 'BUILDING'), {
+      DEPLOY_LIMIT_SECONDS: '0',
+      DEPLOY_POLL_SECONDS: '0',
+    });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`service ${SERVICE_ID} (app): build and deploy process process-1 still BUILDING`);
-    expect(result.polls).toBe(1);
+    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+    expect(result.stderr).toContain('HELD: Zerops process process-1 is CANCELED');
+  }),
+);
+
+it.live('a wait limit that is not a whole number of seconds fails before any Zerops call', () =>
+  Effect.gen(function* invalidLimit() {
+    const result = yield* runPush(() => processState('FINISHED'), { DEPLOYING_LIMIT_SECONDS: '20m' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('DEPLOYING_LIMIT_SECONDS must be a whole number of seconds');
+    expect(result.calls).toEqual([]);
   }),
 );
 

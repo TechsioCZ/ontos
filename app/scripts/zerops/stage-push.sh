@@ -152,8 +152,8 @@ live_app() {
 refusal() {
   local runtime="$1" pushed='' reasons
   [ -e "$state/app.log" ] && [ ! -e "$state/app.live" ] || return 0
-  pushed="$(grep -E 'DEPLOY_FAILED|BUILD_FAILED|PREPARING_RUNTIME_FAILED|BUILD_VALIDATION_FAILED|CANCELLED|build and deploy (FAILED|CANCELED)|upload refused|answered HTTP|still [A-Z_]+ after' "$state/app.log" || true)"
-  reasons="$(grep -E 'composition publication (failed|died)|What to do|\[app-host\] stopped' "$runtime" 2>/dev/null |
+  pushed="$(grep -E 'DEPLOY_FAILED|BUILD_FAILED|PREPARING_RUNTIME_FAILED|BUILD_VALIDATION_FAILED|CANCELLED|build and deploy (FAILED|CANCELED)|upload refused|answered HTTP|still [A-Z_]+ after|HELD: |IS STILL RUNNING|CANCELLATION CAME TOO LATE' "$state/app.log" || true)"
+  reasons="$(grep -E 'composition publication (failed|died)|What to do|\[app-host\] (stopped|BOOT REFUSED)' "$runtime" 2>/dev/null |
     sed -E 's/^.*(\[app-host\])/\1/' | awk '!seen[$0]++' | tail -n 40 || true)"
   {
     echo "## The app did not go live on $RELEASE_SHA"

@@ -28,6 +28,14 @@
 #
 # Keep the package small and push one service at a time: Zerops silently truncates an upload that runs longer
 # than about 30 s, so a slower upload goes again (UPLOAD_LIMIT_SECONDS, default 25).
+#
+# The wait for the deploy (settings, each an environment variable; the stage delivery sets the first through its
+# `deploying-limit-seconds` input, .github/actions/deliver-stage):
+#   DEPLOYING_LIMIT_SECONDS=1200    how long the app version may stay DEPLOYING (its new container started, never ready)
+#                                   before this waiter holds the release: it cancels the Zerops process and fails.
+#   DEPLOY_LIMIT_SECONDS=3600       the whole wait; past it the waiter cancels the Zerops process the same way and fails.
+#   CANCEL_CONFIRM_SECONDS=180      how long a cancellation may take to show on the process before the waiter reports
+#                                   the process still running.
 set -euo pipefail
 
 service_id="${1:?service id is required}"
@@ -200,6 +208,17 @@ case "${ONTOS_PUSH_UPLOAD_WARMUP:-}" in
     ;;
 esac
 
+# Checked before any remote mutation: a typo must never turn into a wait without its bound.
+for limit in DEPLOYING_LIMIT_SECONDS DEPLOY_LIMIT_SECONDS CANCEL_CONFIRM_SECONDS; do
+  if ! [[ "${!limit:-0}" =~ ^[0-9]+$ ]]; then
+    log_error "$limit must be a whole number of seconds"
+    exit 1
+  fi
+done
+deploying_limit_seconds="${DEPLOYING_LIMIT_SECONDS:-1200}"
+deploy_limit_seconds="${DEPLOY_LIMIT_SECONDS:-3600}"
+cancel_confirm_seconds="${CANCEL_CONFIRM_SECONDS:-180}"
+
 timing_format='namelookup=%{time_namelookup} connect=%{time_connect} appconnect=%{time_appconnect} pretransfer=%{time_pretransfer} starttransfer=%{time_starttransfer} total=%{time_total} speed_upload=%{speed_upload} size_upload=%{size_upload} http_code=%{http_code}'
 
 # One tiny throwaway request to the host the upload goes to, in the same curl invocation as that upload. A HEAD to the
@@ -313,21 +332,61 @@ zerops_timeline() {
   while IFS= read -r line; do log "zerops timeline: $line"; done <<<"$stamps"
 }
 
+# The waiter gives up on a deploy that has not ended in time (the limits in the header). Leaving the Zerops process
+# running would let it put the new release live by itself later, after this pipeline failed and skipped every step
+# that must follow go-live. Zerops did not end a DEV deploy whose app host never became ready at the readinessCheck's
+# 15 m failureTimeout (2026-12-20: DEPLOYING for the whole hour), so this waiter ends it: it cancels the process it
+# polls through the public API's process cancel (`PUT /process/<id>/cancel`, PutProcessCancel of Zerops's Go SDK) and
+# reads the process until Zerops reports it CANCELED or FAILED with this app version not ACTIVE, i.e. the previous
+# release still serves. A cancellation it cannot confirm is reported in capitals: the process is still running and an
+# operator must cancel it before anything else.
+cancel_and_fail() {
+  local why="$1" cancel_deadline state status version_status
+  log_error "$why"
+  log_error "cancelling Zerops process $process_id so app version $version_id cannot go live after this waiter has failed"
+  if zerops_api PUT "/process/$process_id/cancel" >/dev/null; then
+    cancel_deadline=$((SECONDS + cancel_confirm_seconds))
+    while true; do
+      state="$(zerops_api GET "/process/$process_id" --retry 6 --retry-max-time 60)" || state='{}'
+      status="$(jq -r '.status // "unreadable"' <<<"$state" 2>/dev/null)" || status=unreadable
+      version_status="$(jq -r --arg id "$version_id" '.appVersion | select(.id == $id) | .status // empty' <<<"$state" 2>/dev/null)" ||
+        version_status=''
+      if [ "$status" = FINISHED ] || [ "$version_status" = ACTIVE ]; then
+        log_error "THE CANCELLATION CAME TOO LATE: Zerops process $process_id is $status and app version $version_id ${version_status:-has an unknown state}; the new release may be live with nothing that must follow go-live run. Check the service before anything else"
+        zerops_timeline "$state"
+        exit 1
+      fi
+      if [ "$status" = CANCELED ] || [ "$status" = FAILED ]; then
+        log_error "HELD: Zerops process $process_id is $status and app version $version_id ${version_status:-is not active}; the new release was not installed and the previous release keeps serving"
+        zerops_timeline "$state"
+        exit 1
+      fi
+      if ((SECONDS >= cancel_deadline)); then
+        log_error "the cancellation of Zerops process $process_id did not show within ${cancel_confirm_seconds}s (process ${status}, app version ${version_status:-unknown})"
+        break
+      fi
+      sleep "${DEPLOY_POLL_SECONDS:-5}"
+    done
+  fi
+  log_error "ZEROPS PROCESS $process_id IS STILL RUNNING: this waiter could not cancel it, and it can still put app version $version_id live by itself. AN OPERATOR MUST CANCEL IT (Zerops GUI: the service's running process, or PUT /process/$process_id/cancel) BEFORE ANYTHING ELSE"
+  exit 1
+}
+
 log "build and deploy request started"
 process="$(jq -n --rawfile yaml app/zerops.yaml --arg setup "$setup" '{zeropsYaml: $yaml, zeropsYamlSetup: $setup}' |
   zerops_api PUT "/app-version/$version_id/build-and-deploy" -H 'content-type: application/json' -d @-)"
 process_id="$(jq -er '.id' <<<"$process")"
 log "build and deploy request ended"
 log "build and deploy process $process_id for app version $version_id"
-# Polling only reads, so a transient answer (408, 429, 5xx, a timeout) is asked again with back-off; Zerops finishes the
-# deploy regardless. The deadline bounds the whole wait (DEPLOY_LIMIT_SECONDS, default one hour). A 5 s period lets the
-# job end within seconds of the deploy (15 s added up to 12 s per push, runs of 2026-11-15); it changes no upload rule.
+# Polling only reads, so a transient answer (408, 429, 5xx, a timeout) is asked again with back-off. The deadline bounds
+# the whole wait (deploy_limit_seconds). A 5 s period lets the job end within seconds of the deploy (15 s added up to
+# 12 s per push, runs of 2026-11-15); it changes no upload rule.
 wait_started=$SECONDS
-deadline=$((wait_started + ${DEPLOY_LIMIT_SECONDS:-3600}))
-# A container that never becomes ready ends the deploy at its readiness limit (app/zerops.yaml: app 15 m, storefronts
-# 3 m), so an app version still DEPLOYING well past it will not finish: an app host that refuses its boot holds there,
-# not ready (scripts/zerops/boot-refusal.mts), and on DEV 2026-12-20 a deploy stayed DEPLOYING for the whole hour.
-# DEPLOYING_LIMIT_SECONDS (default 20 min: the 15 m readiness limit and a margin) fails the waiter then.
+deadline=$((wait_started + deploy_limit_seconds))
+# An app host that refuses its boot holds there, up and never ready (scripts/zerops/boot-refusal.mts), and Zerops kept
+# such an app version DEPLOYING past the readinessCheck's 15 m failureTimeout (app/zerops.yaml; DEV 2026-12-20, the
+# whole hour). deploying_limit_seconds (default 20 min: that 15 m and a margin) holds the release then. The time a
+# healthy deploy takes is this script's own `<setup> deployed in <n>s` line; this file records no DEV figure for it.
 deploying_since=''
 previous_status=''
 previous_version_status=''
@@ -348,11 +407,8 @@ while true; do
   fi
   if [ "$previous_version_status" = DEPLOYING ]; then
     deploying_since="${deploying_since:-$SECONDS}"
-    if ((SECONDS - deploying_since >= ${DEPLOYING_LIMIT_SECONDS:-1200})); then
-      log_error "$setup app version $version_id still DEPLOYING after $((SECONDS - deploying_since))s, past its readiness limit: the new container never became ready. The app host names why on its '[app-host] BOOT REFUSED' runtime log line"
-      log_error "Native process $process_id was not canceled; exiting this CI waiter does not stop or supersede it"
-      zerops_timeline "$state"
-      exit 1
+    if ((SECONDS - deploying_since >= deploying_limit_seconds)); then
+      cancel_and_fail "$setup app version $version_id still DEPLOYING after $((SECONDS - deploying_since))s (DEPLOYING_LIMIT_SECONDS=${deploying_limit_seconds}): the new container never became ready, so this waiter holds the new release. Why: the newest '[app-host] BOOT REFUSED (<reason>)' line of the app's runtime log (zcli service log; the stage delivery quotes it in its job summary)"
     fi
   fi
   case "$version_status" in
@@ -377,9 +433,7 @@ while true; do
       ;;
   esac
   if ((SECONDS >= deadline)); then
-    log_error "service $service_id ($setup): build and deploy process $process_id still $status after ${DEPLOY_LIMIT_SECONDS:-3600}s"
-    log_error "Native process $process_id was not canceled; exiting this CI waiter does not stop or supersede it"
-    exit 1
+    cancel_and_fail "service $service_id ($setup): build and deploy process $process_id still $status after ${deploy_limit_seconds}s (DEPLOY_LIMIT_SECONDS)"
   fi
   sleep "${DEPLOY_POLL_SECONDS:-5}"
 done
