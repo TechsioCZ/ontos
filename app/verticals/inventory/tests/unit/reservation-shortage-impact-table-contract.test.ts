@@ -18,8 +18,6 @@ describe('Reservation shortage impact persistence contract', () => {
     ]);
     expect(`${impacts.schema}.${impacts.name}`).toBe('inventory.reservation_shortage_impacts');
     expect(`${decisions.schema}.${decisions.name}`).toBe('inventory.reservation_shortage_impact_decisions');
-    expect(impacts.enableRLS).toBe(true);
-    expect(decisions.enableRLS).toBe(true);
     expect(impacts.primaryKeys.map((primaryKey) => primaryKey.getName())).toEqual([
       'inventory_reservation_shortage_impacts_pk',
     ]);

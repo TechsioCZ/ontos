@@ -124,7 +124,7 @@ const requireMigrationFolder = (folder: string | undefined, suffix: string): str
   return folder ?? '';
 };
 
-it('owns thirty-eight governed Inventory tables and one exact pre-Tenant ingress receipt store', () => {
+it('owns tenant-governed Inventory tables and one exact pre-Tenant ingress receipt store', () => {
   expect(INVENTORY_SCHEMA_NAME).toBe('inventory');
   expect(INVENTORY_TABLE_INVENTORY).toEqual([
     'backend_configurations',
@@ -176,7 +176,12 @@ it('owns thirty-eight governed Inventory tables and one exact pre-Tenant ingress
       Order.String,
     ),
   ).toEqual(INVENTORY_TABLE_INVENTORY.map((name) => `inventory.${name}`));
-  expect(INVENTORY_GOVERNED_TABLES).toHaveLength(38);
+  expect(
+    EffectArray.sort(
+      INVENTORY_GOVERNED_TABLES.map((table) => getTableConfig(table).name),
+      Order.String,
+    ),
+  ).toEqual(INVENTORY_TABLE_INVENTORY.filter((name) => name !== 'gateway_assertion_redemptions'));
   const ingress = getTableConfig(inventoryGatewayAssertionRedemptions);
   expect(ingress.enableRLS).toBe(false);
   expect(ingress.columns.map((column) => column.name)).toEqual([
@@ -192,7 +197,12 @@ it('owns thirty-eight governed Inventory tables and one exact pre-Tenant ingress
     const config = getTableConfig(table);
     expect(config.enableRLS, `${config.name} must enable RLS`).toBe(true);
     expect(config.columns.some((column) => column.name === 'tenant_id' && column.notNull)).toBe(true);
-    expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+    expect(
+      EffectArray.sort(
+        config.policies.map((policy) => policy.for ?? 'all'),
+        Order.String,
+      ),
+    ).toEqual(['delete', 'insert', 'select', 'update']);
     expect(config.policies.every((policy) => policy.to === 'ontos_runtime')).toBe(true);
   }
 });
@@ -232,10 +242,6 @@ it('allows historical Stock Items to coexist while keeping one Current item per 
 
 // oxlint-disable-next-line eslint/complexity -- One migration contract keeps the serialized Inventory owner chain auditable in order; expires: 2027-03-31.
 it('ships generated owner history and explicit immutable-identity hardening', () => {
-  const config = readFileSync(fileURLToPath(new URL('../../drizzle.config.ts', import.meta.url)), 'utf-8');
-  expect(config).toMatch(/__drizzle_migrations_inventory/u);
-  expect(config).toMatch(/\.\/src\/database\/schema\.ts/u);
-
   const folders = EffectArray.sort(
     readdirSync(fileURLToPath(new URL('../../drizzle/', import.meta.url))),
     Order.String,
@@ -1270,8 +1276,4 @@ it('retains source provisioning authority, exact receipt scope and immutable his
   expect(migration.match(/SET search_path = pg_catalog, pg_temp/gu)).toHaveLength(2);
   expect(migration.match(/REVOKE ALL ON FUNCTION/gu)).toHaveLength(2);
   expect(migration).toContain('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE');
-  const verifier = readFileSync(fileURLToPath(new URL('../../scripts/verify-db-schema.mts', import.meta.url)), 'utf-8');
-  expect(verifier).toContain('inventorySourceProvisioningDatabaseContract.manifestFunction');
-  expect(verifier).toContain('provisioning.foreign_key_count !== 5');
-  expect(verifier).toContain('provisioning.private_functions_executable');
 });

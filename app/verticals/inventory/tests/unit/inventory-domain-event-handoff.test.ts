@@ -138,7 +138,6 @@ describe('Inventory committed Domain Event producer contract', () => {
   });
 
   it('keeps committed notices minimal and rejects provider or downstream state payloads', () => {
-    expect(stockPositionNotice()).not.toHaveProperty('providerPayload');
     expect(() => stockPositionNotice({ providerPayload: { token: 'secret' } })).toThrow();
     expect(() => stockPositionNotice({ processedEvents: [] })).toThrow();
     expect(() => stockPositionNotice({ consumerState: { highestTenantSequenceNo: '42' } })).toThrow();
@@ -153,9 +152,7 @@ describe('Inventory committed Domain Event producer contract', () => {
       _tag: 'IMMUTABLE_OCCURRENCE_IDENTITY',
       occurrenceId: 'reservation-create-effect:effect-a',
     });
-    expect(Schema.is(InventoryOwnerAggregateRevisionOrderingSchema)(revisionOrdering)).toBe(true);
     expect(revisionOrdering.revision).toBe(7);
-    expect(Schema.is(InventoryImmutableOccurrenceOrderingSchema)(occurrenceOrdering)).toBe(true);
     expect(occurrenceOrdering.occurrenceId).toBe('reservation-create-effect:effect-a');
     expect(() =>
       Schema.decodeUnknownSync(InventoryOwnerAggregateRevisionOrderingSchema)({

@@ -7,7 +7,6 @@ it('owns one tenant-isolated Inventory Backend selection per Customer Configurat
   const config = getTableConfig(inventoryBackendConfigurations);
 
   expect(`${config.schema}.${config.name}`).toBe('inventory.backend_configurations');
-  expect(config.enableRLS).toBe(true);
   expect(config.indexes.map((index) => index.config.name)).toEqual(
     expect.arrayContaining([
       'inventory_backend_configurations_scope_id_uk',
@@ -21,5 +20,4 @@ it('owns one tenant-isolated Inventory Backend selection per Customer Configurat
       'inventory_backend_configurations_revision_ck',
     ]),
   );
-  expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
 });

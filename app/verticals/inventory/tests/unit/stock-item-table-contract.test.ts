@@ -7,7 +7,6 @@ it('persists one immutable exact Selection meaning and Unit per tenant-scoped St
   const config = getTableConfig(inventoryStockItems);
 
   expect(`${config.schema}.${config.name}`).toBe('inventory.stock_items');
-  expect(config.enableRLS).toBe(true);
   expect(config.columns.map((column) => column.name)).toEqual([
     'created_at',
     'exact_selection_kind',
@@ -33,5 +32,4 @@ it('persists one immutable exact Selection meaning and Unit per tenant-scoped St
       'inventory_stock_items_unit_ck',
     ]),
   );
-  expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
 });
