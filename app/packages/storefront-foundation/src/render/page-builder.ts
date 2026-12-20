@@ -86,14 +86,18 @@ const homeUrlOf = Effect.fn('StorefrontRender.homeUrlOf')(function* homeUrl(lang
   );
 });
 
+/** The most assets of one page whose delivery is asked about: as many as one Core Media public-use question names. */
+const MAXIMUM_PAGE_MEDIA = 100;
+
 /** The Media state of every asset a text places, asked once each and bounded. */
 const mediaOf = Effect.fn('StorefrontRender.mediaOf')(function* mediaIndexOf(contents: readonly StorefrontContent[]) {
   const media = yield* MediaDelivery;
-  const ids = new Set<string>();
+  const publicIds = new Map<string, string | undefined>();
   const collect = (blocks: StorefrontContent['blocks']): void => {
     for (const block of blocks) {
       if (block.type === 'mediaPlacement') {
-        ids.add(block.assetRef.resourceId.toLowerCase());
+        const assetId = block.assetRef.resourceId.toLowerCase();
+        publicIds.set(assetId, block.publicId ?? publicIds.get(assetId));
       } else if (block.type === 'blockReference' && block.content.status === 'PUBLISHED') {
         collect(block.content.blocks);
       }
@@ -103,8 +107,8 @@ const mediaOf = Effect.fn('StorefrontRender.mediaOf')(function* mediaIndexOf(con
     collect(content.blocks);
   }
   const states = yield* Effect.forEach(
-    [...ids].slice(0, 32),
-    (id) => Effect.map(media.stateOf(id), (state) => [id, state] as const),
+    [...publicIds].slice(0, MAXIMUM_PAGE_MEDIA),
+    ([assetId, publicId]) => Effect.map(media.stateOf({ assetId, publicId }), (state) => [assetId, state] as const),
     { concurrency: 4 },
   );
   return new Map(states);

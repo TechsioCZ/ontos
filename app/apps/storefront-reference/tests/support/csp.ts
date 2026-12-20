@@ -10,6 +10,15 @@ export interface InlineScriptVerdict {
 
 const INLINE_SCRIPT = /<script(?<attributes>\s[^>]*)?>(?<text>[\s\S]*?)<\/script>/giu;
 
+/** Whether a browser enforcing the policy of a page of this origin loads an image from this address. */
+export const imageAllowed = (policy: string, pageOrigin: string, src: string): boolean => {
+  const [, ...sources] = (policy.split(';').find((part) => part.trim().startsWith('img-src')) ?? '')
+    .trim()
+    .split(/\s+/u);
+  const { origin } = new URL(src, pageOrigin);
+  return sources.includes(origin) || (sources.includes("'self'") && origin === pageOrigin);
+};
+
 /**
  * What a browser does with the inline scripts of a page under its `script-src`: one runs only if it carries a nonce the
  * policy states, or its text hashes to a source the policy states. (`'self'` covers external scripts, not inline ones.)

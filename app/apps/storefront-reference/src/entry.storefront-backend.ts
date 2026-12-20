@@ -25,12 +25,13 @@ import {
   StorefrontDeployment,
 } from '@app/storefront-foundation/host/deployment';
 import { normalizeHost, isApprovedHost } from '@app/storefront-foundation/host';
-import { categoryPageUnavailable, isQuantity, mediaDeliveryBlocked } from '@app/storefront-foundation/render';
+import { categoryPageUnavailable, isQuantity } from '@app/storefront-foundation/render';
 import type { OwnerFactsError } from '@app/storefront-foundation/resolution';
 import { registryPageLayer, resolutionOfOwnerFailure } from '@app/storefront-foundation/resolution';
 import { Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
+import { storefrontMediaDelivery } from './bff/core-media-public.ts';
 import { answerSitemapRelay, SitemapRelays } from './bff/sitemap-relay.ts';
 import { askedQuantityOf } from './bff/purchase-response.ts';
 import { StorefrontSecurity } from './bff/storefront-security.ts';
@@ -62,7 +63,7 @@ const pageServices = Layer.mergeAll(
   D24HostAdmission,
   SitemapRelays.layer,
   categoryPageUnavailable,
-  mediaDeliveryBlocked,
+  storefrontMediaDelivery,
   RetailPriceReads.layer,
   CsrfTokens.layer,
 ).pipe(Layer.provideMerge(D24DisclosureGate), Layer.provideMerge(StorefrontOwnerFacts.layer));

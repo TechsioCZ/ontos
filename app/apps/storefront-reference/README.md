@@ -17,6 +17,8 @@ Remove `profileVersion`, `queryClasses.variantParameter`, `approvedHosts`, `lang
 
 Set `ONTOS_STOREFRONT_NOT_FOUND_FLOOR` above the slowest read of a hidden target. The default is two seconds.
 
+Set `ONTOS_CORE_MEDIA_PUBLIC_BASE_URL` to the API base of the Shell as a visitor's browser reaches it, for example `https://host/shell-super-app-api`, to show the images of Content. The server then addresses a placed image as `<base>/core/media/public/<publicId>` and allows the origin of the base in `img-src`. It must be an `https` URL (`http` only for localhost) without a query or fragment; any other value refuses the start. An image without a current Core Media public-use grant is shown as its words only. Unset, no image is shown.
+
 ## Publishing
 
 Use `change-storefront-language` to create, prepare, enable or disable a language. Use the Registry address Actions to publish paths. A new language needs its own addresses and published representations. An alias names a target and follows its current canonical address in one hop. A disabled language stops serving its aliases as well.
@@ -33,4 +35,4 @@ A disabled index or an unbound host cannot serve the sitemap.
 ## Ports without an owner yet
 
 A Product Category and the Content of a Variant or a Category are never disclosed: the Storefront API has no read for
-them. Media bytes and Category listings are not rendered.
+them. Category listings are not rendered.

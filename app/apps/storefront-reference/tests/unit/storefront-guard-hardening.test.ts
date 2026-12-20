@@ -2,13 +2,15 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { contentSecurityPolicy, inlineScriptHashSources } from '@app/storefront-foundation/bff';
+import { MediaDelivery } from '@app/storefront-foundation/render';
 
 import { referenceDeployment } from '@app/storefront-foundation/testing';
-import { Effect, Exit, FiberSet, Option, Redacted, Result } from 'effect';
+import { ConfigProvider, Effect, Exit, FiberSet, Option, Redacted, Result } from 'effect';
 import { Digest } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
+import { CORE_MEDIA_PUBLIC_BASE_URL_ENV, storefrontMediaDelivery } from '../../src/bff/core-media-public.ts';
 import { exposeNonceToFramework, frameworkNonces } from '../../src/bff/framework-nonce.ts';
 import type { NoncedServerConfig } from '../../src/bff/framework-nonce.ts';
 import { guardStorefrontRequest, redactMonitors } from '../../src/bff/storefront-guard.ts';
@@ -16,7 +18,8 @@ import type { GuardContext, GuardMonitors } from '../../src/bff/storefront-guard
 import { checkStorefrontStartup, collidingSegment } from '../../src/bff/startup-checks.ts';
 import { StorefrontStartupRefusedError } from '../../src/bff/startup-refused-error.ts';
 import { PAGE_CALL_HARD_LIMIT, RETRY_HEADROOM } from '../../src/bff/page-call-budget.ts';
-import { inlineScriptVerdicts } from '../support/csp.ts';
+import { StorefrontSecurity } from '../../src/bff/storefront-security.ts';
+import { imageAllowed, inlineScriptVerdicts } from '../support/csp.ts';
 import { storefrontWorld } from '../support/world.ts';
 
 type GuardServices = Effect.Services<ReturnType<typeof guardStorefrontRequest>>;
@@ -392,4 +395,56 @@ it.effect(
       const withoutNonce = yield* inlineScriptVerdicts(policy, rendered.replaceAll(' nonce="NONCE"', ''));
       expect(withoutNonce.filter((verdict) => !verdict.allowed).length).toBeGreaterThanOrEqual(3);
     }),
+);
+
+const mediaDeployment = (base?: string) => {
+  const env: Record<string, string> = base === undefined ? {} : { [CORE_MEDIA_PUBLIC_BASE_URL_ENV]: base };
+  return Effect.gen(function* started() {
+    const security = yield* StorefrontSecurity;
+    const delivery = yield* MediaDelivery;
+    const state = yield* delivery.stateOf({
+      assetId: '00000000-0000-4000-8000-000000000070',
+      publicId: '00000000-0000-4000-8000-000000000080',
+    });
+    return { policy: contentSecurityPolicy(security), state };
+  }).pipe(
+    Effect.provide([StorefrontSecurity.layer, storefrontMediaDelivery]),
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+  );
+};
+
+it.effect('allows images of the stated Media base and of no other origin, and delivers below it', () =>
+  Effect.gen(function* stated() {
+    const { policy, state } = yield* mediaDeployment('https://api.example.test/shell-super-app-api');
+    expect(state).toEqual({
+      kind: 'DELIVERED',
+      src: 'https://api.example.test/shell-super-app-api/core/media/public/00000000-0000-4000-8000-000000000080',
+    });
+    const origin = 'https://shop.example.test';
+    expect(state.kind === 'DELIVERED' && imageAllowed(policy, origin, state.src)).toBe(true);
+    expect(imageAllowed(policy, origin, 'https://evil.example/x.png')).toBe(false);
+  }),
+);
+
+it.effect('delivers no Media and widens no policy when no base is stated', () =>
+  Effect.gen(function* unstated() {
+    const { policy, state } = yield* mediaDeployment();
+    expect(state).toEqual({ kind: 'BLOCKED_UPSTREAM' });
+    expect(policy).toContain("img-src 'self' data:;");
+  }),
+);
+
+it.effect('does not start with a Media base a browser could not be given', () =>
+  Effect.gen(function* invalid() {
+    for (const base of [
+      'http://api.example.test/api',
+      'https://user:secret@api.example.test/api',
+      'https://api.example.test/api?key=1',
+      'not a url',
+    ]) {
+      const exit = yield* Effect.exit(mediaDeployment(base));
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(String(exit)).not.toContain('secret');
+    }
+  }),
 );
