@@ -49,7 +49,7 @@ import { NodeCrypto, NodeRuntime, NodeServices, NodeSink, NodeStream } from '@ef
 import { PgClient } from '@effect/sql-pg';
 import { createReadStream } from 'node:fs';
 import { inspect } from 'node:util';
-import { fixtureOutput } from './preproposal-output.ts';
+import { fixtureOutput } from './preproposal-output.mts';
 import { Cause, Config, Context, Effect, Layer, Logger, Redacted, Schema, Stream } from 'effect';
 import type { Scope } from 'effect';
 import { SecureRandom } from 'effect/crypto';

@@ -10,7 +10,7 @@ for (const brokenDescriptor of [false, true]) {
       Effect.gen(function* actualFixtureWriter() {
         const source = String.raw`
         import { createReadStream, closeSync } from 'node:fs';
-        import { fixtureOutput } from './tests/support/preproposal-output.ts';
+        import { fixtureOutput } from './tests/support/preproposal-output.mts';
         import { NodeRuntime, NodeServices, NodeStream, NodeSink } from '@effect/platform-node';
         import { Cause, Effect, Stream } from 'effect';
         NodeRuntime.runMain(Effect.scoped(Effect.gen(function* writerProtocol() {

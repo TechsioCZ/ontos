@@ -6,7 +6,7 @@ import { assert, expect, it } from 'effect-rstest';
 import { sha256Hex } from '../support/storefront-acceptance/digest.ts';
 import { substitutionsOfFixtures } from '../support/storefront-acceptance/fixtures.ts';
 import { PLAYWRIGHT_RESULT_FILE } from '../support/storefront-acceptance/playwright.ts';
-import { buildReport, verifyReport, writeReport } from '../support/storefront-acceptance/report.ts';
+import { ReportSchema, buildReport, verifyReport, writeReport } from '../support/storefront-acceptance/report.ts';
 import {
   ScenarioDefinitionSchema,
   blockedUpstream,
@@ -241,7 +241,8 @@ it.effect(
         yield* writeReport(directory, report, [], expected);
         const fileSystem = yield* FileSystem.FileSystem;
         expect(yield* fileSystem.exists(`${directory}/report.md`)).toBe(true);
-        expect(JSON.parse(yield* fileSystem.readFileString(`${directory}/report.json`))).toEqual(report);
+        const json = yield* fileSystem.readFileString(`${directory}/report.json`);
+        expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(json)).toEqual(report);
       }),
     ),
 );
