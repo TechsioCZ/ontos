@@ -7,7 +7,7 @@ import { HttpBody, HttpClient } from 'effect/http';
 import { ActivateStorefrontSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { ActivateTenantSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/activate-tenant-search-configuration.ts';
 import { SaveSearchConfigurationDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
-import type { ConfigurationRecordIdSchema } from '../../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
+import type { ConfigurationRecordIdSchema } from '../../../packages/commerce-search-contracts/src/domain/configuration-identity.ts';
 import { SaveSearchMerchandisingDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-merchandising-draft.ts';
 import { SaveSearchLexiconDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-lexicon-draft.ts';
 import { ValidateSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';

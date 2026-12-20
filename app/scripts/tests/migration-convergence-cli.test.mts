@@ -4,12 +4,38 @@ import { fileURLToPath } from 'node:url';
 import { NodeServices } from '@effect/platform-node';
 import { Effect, FileSystem, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { Command } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { CORE_MIGRATION_MANIFEST } from '../../packages/core-runtime/scripts/migration-equivalence.mts';
 import { PARTY_MIGRATION_MANIFESTS } from '../../verticals/party-registry/scripts/migration-equivalence.mts';
-import { ownerSnapshotCheckCommand } from '../migration-convergence-cli.mts';
+import { migrationConvergenceCommand, ownerSnapshotCheckCommand } from '../migration-convergence-cli.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
+
+it.live(
+  'defaults ordinary migrations to independent mode and preserves explicit release mode',
+  Effect.fn(function* migrationModes() {
+    const calls: { owner: string; release: boolean }[] = [];
+    const command = migrationConvergenceCommand.pipe(
+      Command.withHandler((input) =>
+        Effect.sync(() => {
+          calls.push(input);
+        }),
+      ),
+    );
+    const run = Command.runWith(command, { renderErrors: false, version: '1.0.0' });
+    for (const owner of ['core', 'party']) {
+      yield* run([owner]);
+      yield* run([owner, '--release']);
+    }
+    expect(calls).toEqual([
+      { owner: 'core', release: false },
+      { owner: 'core', release: true },
+      { owner: 'party', release: false },
+      { owner: 'party', release: true },
+    ]);
+  }, Effect.provide(NodeServices.layer)),
+);
 
 const CHECK_TIMEOUT = '60 seconds';
 

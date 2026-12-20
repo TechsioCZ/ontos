@@ -457,37 +457,57 @@ test.describe('interactive search', () => {
 for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? 'touch category' : 'desktop category', () => {
     test.use({ hasTouch });
-    test('auto-applies stock and sort in the same category', async ({ page }) => {
-      const { asked } = await serve(page);
-      await page.goto(`${ORIGIN}/category?category=${id(4)}&lang=cs-CZ`);
-      const stock = page.getByRole('checkbox', { name: /Skladem/u });
-      if (hasTouch) {
-        await stock.tap();
-      } else {
-        await stock.click();
-        await expect(stock).toBeFocused();
-      }
-      await expect(stock).toBeChecked();
-      await expect(page.getByRole('main')).toContainText('Počty u filtrů nyní nelze určit');
-      const sort = page.getByRole('main').getByRole('combobox');
-      const choice = page.getByRole('option', { name: 'Název A–Z' });
-      if (hasTouch) {
-        await sort.tap();
-        await choice.tap();
-      } else {
-        await sort.click();
-        await choice.click();
-      }
-      await expect
-        .poll(() => asked.at(-1))
-        .toEqual({
-          filters: { categoryIds: [id(4)], stock: { inStock: true } },
-          kind: 'list',
-          language: 'cs-CZ',
-          query: '',
-          sort: 'TITLE_ASC',
-        });
-      expect(asked.every((question) => question.kind === 'list')).toBe(true);
+    test.describe('native category', () => {
+      test.skip(({ javaScriptEnabled }) => javaScriptEnabled);
+      test('renders selected stock and rejects conflicting category scope in the first HTML', async ({ page }) => {
+        const { asked } = await serve(page);
+        const url = new URL(`${ORIGIN}/category?category=${id(4)}&lang=cs-CZ`);
+        url.searchParams.set('filters', JSON.stringify({ stock: { inStock: true } }));
+        await page.goto(url.href);
+        const main = page.getByRole('main');
+        await expect(main.getByRole('heading', { level: 1, name: 'Produkty' })).toBeVisible();
+        await expect(main.getByRole('checkbox', { name: /Skladem/u })).toBeChecked();
+        url.searchParams.append('category', id(5));
+        await page.goto(url.href);
+        await expect(main).toContainText('Požadavek na vyhledávání není platný.');
+        await expect(main.getByRole('checkbox')).toHaveCount(0);
+        expect(asked).toEqual([]);
+      });
+    });
+    test.describe('interactive category', () => {
+      test.skip(({ javaScriptEnabled }) => !javaScriptEnabled);
+      test('auto-applies stock and sort in the same category', async ({ page }) => {
+        const { asked } = await serve(page);
+        await page.goto(`${ORIGIN}/category?category=${id(4)}&lang=cs-CZ`);
+        const stock = page.getByRole('checkbox', { name: /Skladem/u });
+        if (hasTouch) {
+          await stock.tap();
+        } else {
+          await stock.click();
+          await expect(stock).toBeFocused();
+        }
+        await expect(stock).toBeChecked();
+        await expect(page.getByRole('main')).toContainText('Počty u filtrů nyní nelze určit');
+        const sort = page.getByRole('main').getByRole('combobox');
+        const choice = page.getByRole('option', { name: 'Název A–Z' });
+        if (hasTouch) {
+          await sort.tap();
+          await choice.tap();
+        } else {
+          await sort.click();
+          await choice.click();
+        }
+        await expect
+          .poll(() => asked.at(-1))
+          .toEqual({
+            filters: { categoryIds: [id(4)], stock: { inStock: true } },
+            kind: 'list',
+            language: 'cs-CZ',
+            query: '',
+            sort: 'TITLE_ASC',
+          });
+        expect(asked.every((question) => question.kind === 'list')).toBe(true);
+      });
     });
   });
 }

@@ -86,12 +86,16 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
   return yield* Effect.logInfo('Owner migration histories converged through native Drizzle');
 });
 
+export const migrationConvergenceCommand = Command.make('migration-convergence', {
+  owner: Argument.Literals('owner', ['core', 'party']),
+  release: Flag.Boolean('release').pipe(Flag.withDefault(false)),
+});
+
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const cli = Command.make(
-    'migration-convergence',
-    { owner: Argument.Literals('owner', ['core', 'party']), release: Flag.Boolean('release') },
-    ({ owner, release }) => runOwnerMigrationConvergence(owner, release),
-  ).pipe(Command.provide(({ owner }) => migrationDatabaseLayer(owner).pipe(Layer.provide(Reactivity.layer))));
+  const cli = migrationConvergenceCommand.pipe(
+    Command.withHandler(({ owner, release }) => runOwnerMigrationConvergence(owner, release)),
+    Command.provide(({ owner }) => migrationDatabaseLayer(owner).pipe(Layer.provide(Reactivity.layer))),
+  );
   NodeRuntime.runMain(
     Effect.scoped(Command.run({ version: '1.0.0' })(cli)).pipe(
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
