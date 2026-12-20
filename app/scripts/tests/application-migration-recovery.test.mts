@@ -1,8 +1,9 @@
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { ApplicationMigrationObservation, ApplicationMigrationPlan } from '../application-migration-plan.mts';
 import {
+  ApplicationMigrationRuntimeError,
   assertSameApplicationMigrationTargets,
   reconcileApplicationMigrationOwner,
 } from '../application-migration-runtime.mts';
@@ -52,12 +53,11 @@ it.effect('requires the actual owner verifier before recognizing a committed unc
 
 it.effect('does not claim completion when the journal committed but its owner verifier fails', () =>
   Effect.gen(function* unavailableOwnerVerifier() {
-    const failure = yield* reconcileApplicationMigrationOwner(
-      planned,
-      committed,
-      Effect.fail('owner-verifier-unavailable'),
-    ).pipe(Effect.flip);
-    expect(failure).toBe('owner-verifier-unavailable');
+    const unavailable = { _tag: 'OwnerVerifierUnavailable' } as const;
+    const failure = yield* reconcileApplicationMigrationOwner(planned, committed, Effect.fail(unavailable)).pipe(
+      Effect.flip,
+    );
+    expect(failure).toBe(unavailable);
   }),
 );
 
@@ -113,7 +113,7 @@ for (const [index, observation] of inconsistentObservations.entries()) {
           verifications += 1;
         }),
       ).pipe(Effect.flip);
-      expect(failure.reason.length).toBeGreaterThan(0);
+      expect(Schema.is(ApplicationMigrationRuntimeError)(failure)).toBe(true);
       expect(verifications).toBe(0);
     }),
   );
@@ -146,7 +146,7 @@ for (const [index, observed] of changedTargets.entries()) {
   it.effect(`rejects a changed or incomplete native database binding ${index + 1}`, () =>
     Effect.gen(function* refusesDifferentNativeTarget() {
       const failure = yield* assertSameApplicationMigrationTargets([target], observed).pipe(Effect.flip);
-      expect(failure.reason.length).toBeGreaterThan(0);
+      expect(Schema.is(ApplicationMigrationRuntimeError)(failure)).toBe(true);
     }),
   );
 }

@@ -5,7 +5,7 @@ import { afterEach, expect, it } from "@rstest/core";
 import { CartProvider } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
 import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-revalidation";
-import { cs } from "@/i18n/cs";
+
 import { browserAt, serveHttp } from "../support/http";
 import { NextRouter } from "../support/router";
 import { renderStorefront as render } from "../support/storefront";
@@ -33,11 +33,9 @@ const Probe = () => {
   assert.ok(state !== null);
   return (
     <>
-      <output aria-label="Status">{state.status}</output>
-      <output aria-label="Continue">{String(state.canContinue)}</output>
-      <output aria-label="Verified amount">
-        {state.quote?.totals?.totalMinor ?? "unverified"}
-      </output>
+      <data data-testid="status" value={state.status} />
+      <data data-testid="continue" value={String(state.canContinue)} />
+      <data data-testid="amount" value={state.quote?.totals?.totalMinor ?? "unverified"} />
     </>
   );
 };
@@ -85,8 +83,8 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
       </CartQuoteProvider>
     </CartProvider>,
   );
-  await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
-  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121"));
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
   try {
     mode = "hold";
     act(() => {
@@ -96,38 +94,36 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
       await heldArrived.promise;
     });
     // The amount stays shown, but nobody continues on it while OntOS is asked again.
-    expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
-    expect(screen.getByLabelText("Continue").textContent).toBe("false");
-    expect(screen.getByText(cs.cart.quote.checking)).not.toBeNull();
+    expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
+    expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
     await act(async () => {
       // Past the old 9.75 s lifetime and the old 8 s browser timeout, with no answer: a slow owner is no failure.
       await setTimeout(10_200);
     });
-    expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
-    expect(screen.getByLabelText("Status").textContent).toBe("ready");
-    expect(screen.getByLabelText("Continue").textContent).toBe("false");
-    expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull();
+    expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
+    expect(screen.getByTestId<HTMLDataElement>("status").value).toBe("ready");
+    expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
+    expect(screen.queryByRole("button")).toBeNull();
   } finally {
     held.resolve(null);
   }
   await network.idle();
   // The newest check always ends in its answer.
-  await waitFor(() => expect(screen.getByLabelText("Continue").textContent).toBe("true"));
-  expect(screen.getByText(cs.cart.quote.verified)).not.toBeNull();
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true"));
   mode = "fail";
   act(() => {
     window.dispatchEvent(new Event("focus"));
   });
   await network.idle();
-  await waitFor(() => expect(screen.getByText(cs.cart.quote.refreshFailed)).not.toBeNull());
-  expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
+  await screen.findByRole("button");
+  expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
   mode = "ok";
   act(() => {
-    screen.getByRole("button", { name: cs.cart.quote.retry }).click();
+    screen.getByRole("button").click();
   });
-  await waitFor(() => expect(screen.getByText(cs.cart.quote.verified)).not.toBeNull());
-  expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull();
-  expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
+  await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
+  expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
 }, 20_000);
 it("takes the stock metadata an answer refreshed without asking OntOS about that cart again", async () => {
   network = await serveHttp(async (request) => {
@@ -155,8 +151,8 @@ it("takes the stock metadata an answer refreshed without asking OntOS about that
       </CartQuoteProvider>
     </CartProvider>,
   );
-  await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
-  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121"));
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
   await act(async () => {
     await setTimeout(300);
   });
@@ -166,8 +162,8 @@ it("takes the stock metadata an answer refreshed without asking OntOS about that
   expect(JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null")).toMatchObject({
     lines: [{ stockCount: 9 }],
   });
-  expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
-  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
 });
 
 it("checks again when the shopper returns to the tab and shows a price change as soon as OntOS answers", async () => {
@@ -208,8 +204,8 @@ it("checks again when the shopper returns to the tab and shows a price change as
       </CartQuoteProvider>
     </CartProvider>,
   );
-  await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
-  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121"));
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
   raised = true;
   act(() => {
     window.dispatchEvent(new Event("focus"));
@@ -217,14 +213,14 @@ it("checks again when the shopper returns to the tab and shows a price change as
   await act(async () => {
     await asked.promise;
   });
-  expect(screen.getByLabelText("Continue").textContent).toBe("false");
-  expect(screen.queryByText(cs.cart.quote.priceChangedTitle)).toBeNull();
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
+  expect(screen.queryByRole("alert")).toBeNull();
   await act(async () => {
     answer.resolve(null);
     await network?.idle();
   });
-  expect(screen.getByText(cs.cart.quote.priceChangedTitle)).not.toBeNull();
-  expect(screen.getByLabelText("Continue").textContent).toBe("false");
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
 });
 
 it("checks again when the shopper enters the next checkout step", async () => {
@@ -263,8 +259,8 @@ it("checks again when the shopper enters the next checkout step", async () => {
       </NextRouter>,
     );
   });
-  await waitFor(() => expect(screen.getByLabelText("Verified amount").textContent).toBe("121"));
-  expect(screen.getByLabelText("Continue").textContent).toBe("true");
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121"));
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
   expect(quotes).toBe(1);
   act(() => {
     window.history.pushState(null, "", "/cs/kosik/shrnuti");
@@ -273,11 +269,11 @@ it("checks again when the shopper enters the next checkout step", async () => {
     await asked.promise;
   });
   // The recap does not offer to send on the answer read on the previous step.
-  expect(screen.getByLabelText("Continue").textContent).toBe("false");
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
   await act(async () => {
     held.resolve(null);
     await network?.idle();
   });
-  await waitFor(() => expect(screen.getByLabelText("Continue").textContent).toBe("true"));
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true"));
   expect(quotes).toBe(2);
 });

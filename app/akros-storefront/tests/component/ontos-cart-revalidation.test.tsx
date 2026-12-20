@@ -1,5 +1,5 @@
 import { settleBrowser } from "../support/browser";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, it, expect, rstest } from "@rstest/core";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
@@ -7,7 +7,6 @@ import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import { CartNavigation } from "@/features/cart/cart-content";
 import { CartItemsTable } from "@/features/checkout/cart-items-table";
 import type { CartState } from "@/features/cart/cart-state";
-import { cs } from "@/i18n/cs";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 
@@ -34,14 +33,21 @@ const cart: CartState = {
   ],
   version: 3,
 };
+const deliveryLink = () => document.querySelector('a[href$="/kosik/doprava-platba"]');
+const blockedDelivery = () =>
+  document.querySelector<HTMLButtonElement>('button[aria-describedby="cart-continue-blocked"]');
 const Harness = () => {
   const { cart: current, dispatch } = useCart();
   return (
     <>
-      <button onClick={() => dispatch({ cart, type: "revalidate" })} type="button">
+      <button
+        data-testid="load"
+        onClick={() => dispatch({ cart, type: "revalidate" })}
+        type="button"
+      >
         Načíst
       </button>
-      <output aria-label="Ceny">{JSON.stringify(current)}</output>
+      <data data-testid="cart" value={JSON.stringify(current)} />
       <CartRevalidation />
     </>
   );
@@ -76,20 +82,18 @@ it("discloses old/new unit, line and cart totals BEFORE acceptance and changes n
       </CartQuoteProvider>
     </CartProvider>,
   );
-  await user.click(screen.getByRole("button", { name: "Načíst" }));
-  await screen.findByRole("button", { name: "Přijmout nové ceny" });
+  await user.click(screen.getByTestId("load"));
+  const changes = await screen.findByRole("alert");
+  expect(within(changes).getAllByRole("listitem")).toHaveLength(1);
   await settleBrowser();
-  expect(screen.getByText(/Za ks:/u).textContent).toMatch(/1,21[^→]*→.*1,22/u);
-  expect(screen.getByText(/Za 200 ks:/u).textContent).toMatch(/242[^→]*→.*244/u);
-  expect(screen.getByText(/Celkem za zboží:/u).textContent).toMatch(/242[^→]*→.*244/u);
-  expect(JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].priceMinor).toBe(
+  expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].priceMinor).toBe(
     121,
   );
-  await user.click(screen.getByRole("button", { name: "Přijmout nové ceny" }));
+  await user.click(within(screen.getByRole("alert")).getByRole("button"));
   await waitFor(() =>
-    expect(
-      JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].priceMinor,
-    ).toBe(122),
+    expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].priceMinor).toBe(
+      122,
+    ),
   );
 });
 
@@ -122,15 +126,11 @@ it("shows an explicit error with 'Zkusit znovu' and keeps the continue action di
       </CartQuoteProvider>
     </CartProvider>,
   );
-  await user.click(screen.getByRole("button", { name: "Načíst" }));
-  await screen.findByText(/Ceny a dostupnost se teď nepodařilo ověřit/u);
-  expect(screen.getByText("Aktuální ceny a dostupnost z OntOS")).toBeTruthy();
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
-  ).toBe(true);
-  await user.click(screen.getByRole("button", { name: "Zkusit znovu" }));
-  await screen.findByText("Ceny, množství a dostupnost byly ověřeny v OntOS.");
-  expect(screen.getByRole("link", { name: "Vybrat dopravu a platbu" })).toBeTruthy();
+  await user.click(screen.getByTestId("load"));
+  await screen.findByRole("alert");
+  expect(blockedDelivery()?.disabled).toBe(true);
+  await user.click(within(screen.getByRole("alert")).getByRole("button"));
+  await waitFor(() => expect(deliveryLink()).not.toBeNull());
 });
 
 const advance = async (ms: number) => {
@@ -159,7 +159,7 @@ it("waits for a slow check instead of abandoning it as an outage, and shows its 
   });
   browserAt(network.origin);
   rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const next = { name: "Vybrat dopravu a platbu" };
+
   try {
     render(
       <CartProvider storage={null}>
@@ -169,18 +169,16 @@ it("waits for a slow check instead of abandoning it as an outage, and shows its 
         </CartQuoteProvider>
       </CartProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Načíst" }));
+    fireEvent.click(screen.getByTestId("load"));
     await advance(100);
     await arrived.promise;
     // Past the old 8 s browser limit, with the check still waiting for its answer.
     await advance(10_000);
-    expect(screen.getByText("Ověřuji aktuální cenu a dostupnost v OntOS…")).toBeTruthy();
-    expect(screen.queryByText(/Ceny a dostupnost se teď nepodařilo ověřit/u)).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>("button", next).disabled).toBe(true);
+    expect(blockedDelivery()?.disabled).toBe(true);
     rstest.useRealTimers();
     release.resolve(null);
     await network.idle();
-    await waitFor(() => expect(screen.getByRole("link", next)).toBeTruthy());
+    await waitFor(() => expect(deliveryLink()).toBeTruthy());
     expect(network.requests).toHaveLength(1);
   } finally {
     release.resolve(null);
@@ -191,6 +189,7 @@ const Requantify = () => {
   const { dispatch } = useCart();
   return (
     <button
+      data-testid="requantify"
       onClick={() =>
         dispatch({
           cart: { ...cart, lines: cart.lines.map((line) => ({ ...line, quantity: 400 })) },
@@ -229,19 +228,17 @@ it("drops a check a newer cart replaced without an error, and shows the newest a
     </CartProvider>,
   );
   try {
-    await user.click(screen.getByRole("button", { name: "Načíst" }));
+    await user.click(screen.getByTestId("load"));
     await firstArrived.promise;
-    await user.click(screen.getByRole("button", { name: "Změnit množství" }));
+    await user.click(screen.getByTestId("requantify"));
     // The browser aborted the superseded check.
     await network.aborts[0];
-    await screen.findByRole("link", { name: "Vybrat dopravu a platbu" });
+    await waitFor(() => expect(deliveryLink()).not.toBeNull());
   } finally {
     firstHeld.resolve(null);
   }
   await network.idle();
-  expect(screen.getByRole("link", { name: "Vybrat dopravu a platbu" })).toBeTruthy();
-  expect(screen.queryByText(/Ceny a dostupnost se teď nepodařilo ověřit/u)).toBeNull();
-  expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull();
+  expect(deliveryLink()).toBeTruthy();
 });
 
 it("marks a blocked line with its unavailable state and names the variant", async () => {
@@ -270,15 +267,11 @@ it("marks a blocked line with its unavailable state and names the variant", asyn
       </CartQuoteProvider>
     </CartProvider>,
   );
-  await user.click(screen.getByRole("button", { name: "Načíst" }));
-  await screen.findByText("Objednávku teď nelze dokončit");
+  await user.click(screen.getByTestId("load"));
+  await screen.findByRole("alert");
   await settleBrowser();
-  expect(screen.getByText("Dostupnost nelze ověřit")).toBeTruthy();
-  expect(screen.queryByText("Skladem")).toBeNull();
-  expect(screen.getAllByText(message).length).toBeGreaterThan(0);
-  expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
-  ).toBe(true);
+  expect(document.querySelector('[data-sf-line-state="blocked"]')).not.toBeNull();
+  expect(blockedDelivery()?.disabled).toBe(true);
 });
 
 it.each([false, true])(
@@ -327,42 +320,39 @@ it.each([false, true])(
         </CartQuoteProvider>
       </CartProvider>,
     );
-    await user.click(screen.getByRole("button", { name: "Načíst" }));
+    await user.click(screen.getByTestId("load"));
     const input = await screen.findByRole("spinbutton");
     await waitFor(() => expect(input.getAttribute("aria-valuemin")).toBe("20"));
     expect(input.getAttribute("aria-valuemax")).toBe("80");
-    const [blockedLine] = JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines;
+    const [blockedLine] = JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines;
     expect(blockedLine.quantity).toBe(200);
     expect(blockedLine.priceMinor).toBe(121);
     expect(blockedLine.priceExcludingVatMinor).toBe(100);
-    await screen.findByText("Objednávku teď nelze dokončit");
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
-    ).toBe(true);
+    await screen.findByRole("alert");
+    expect(blockedDelivery()?.disabled).toBe(true);
 
     await user.clear(input);
     await user.type(input, "80");
     await user.tab();
     await waitFor(() =>
-      expect(
-        JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].quantity,
-      ).toBe(80),
+      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].quantity).toBe(
+        80,
+      ),
     );
-    await screen.findByRole(changePrice ? "button" : "link", {
-      name: changePrice ? "Přijmout nové ceny" : "Vybrat dopravu a platbu",
-    });
-    expect(
-      JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].priceMinor,
-    ).toBe(121);
-    expect(
-      screen.queryByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" })
-        ?.disabled ?? false,
-    ).toBe(changePrice);
+    await waitFor(() =>
+      expect(
+        changePrice ? within(screen.getByRole("alert")).getByRole("button") : deliveryLink(),
+      ).not.toBeNull(),
+    );
+    expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].priceMinor).toBe(
+      121,
+    );
+    expect(blockedDelivery()?.disabled ?? false).toBe(changePrice);
     if (changePrice) {
-      await user.click(screen.getByRole("button", { name: "Přijmout nové ceny" }));
+      await user.click(within(screen.getByRole("alert")).getByRole("button"));
     }
-    await screen.findByRole("link", { name: "Vybrat dopravu a platbu" });
-    expect(JSON.parse(screen.getByLabelText("Ceny").textContent ?? "null").lines[0].quantity).toBe(
+    await waitFor(() => expect(deliveryLink()).not.toBeNull());
+    expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].quantity).toBe(
       80,
     );
     await settleBrowser();

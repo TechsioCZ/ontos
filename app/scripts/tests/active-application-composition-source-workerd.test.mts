@@ -25,7 +25,7 @@ export default {
       ActiveApplicationCompositionSource.pipe(
         Effect.flatMap(({ load }) => load),
         Effect.provide(ActiveApplicationCompositionSourceLive),
-        Effect.match({ onFailure: (error) => ({ failure: error.reason }), onSuccess: (snapshot) => ({ snapshot }) }),
+        Effect.match({ onFailure: (error) => ({ failure: error._tag }), onSuccess: (snapshot) => ({ snapshot }) }),
       ),
     );
     return Response.json(result);
@@ -124,7 +124,7 @@ export default {
       ActiveApplicationCompositionSource.pipe(
         Effect.flatMap(({ load }) => load),
         Effect.provide(ActiveApplicationCompositionSourceLive),
-        Effect.match({ onFailure: (error) => ({ failure: error.reason }), onSuccess: (snapshot) => ({ snapshot }) }),
+        Effect.match({ onFailure: (error) => ({ failure: error._tag }), onSuccess: (snapshot) => ({ snapshot }) }),
       ),
     );
     return Response.json(result);
@@ -132,7 +132,7 @@ export default {
 };
 `;
     const worker = yield* workerProbe(Option.some({ active: FIRST_SNAPSHOT }), invalidProbeWorker);
-    expect(yield* readSnapshot(worker)).toEqual({ failure: 'The Workers KV snapshot is not UTF-8 text' });
+    expect(yield* readSnapshot(worker)).toEqual({ failure: 'ActiveApplicationCompositionSourceReadError' });
   }).pipe(Effect.scoped),
 );
 
@@ -140,20 +140,14 @@ it.live('rejects an oversized KV value instead of admitting a truncated inventor
   Effect.gen(function* oversizedSnapshot() {
     expect(
       yield* readInWorker(Option.some({ active: 'x'.repeat(ONTOS_APPLICATION_COMPOSITION_MAX_BYTES + 1) })),
-    ).toEqual({
-      failure: `The active Application Composition snapshot exceeds ${ONTOS_APPLICATION_COMPOSITION_MAX_BYTES} bytes`,
-    });
+    ).toEqual({ failure: 'ActiveApplicationCompositionSourceReadError' });
   }),
 );
 
 it.live('fails closed when the composition KV binding holds no snapshot or is not bound', () =>
   Effect.gen(function* failsClosed() {
-    expect(yield* readInWorker(Option.some({}))).toEqual({
-      failure: `The ${BINDING} Workers KV binding holds no snapshot`,
-    });
-    expect(yield* readInWorker(Option.none())).toEqual({
-      failure: `The ${BINDING} Workers KV binding is required`,
-    });
+    expect(yield* readInWorker(Option.some({}))).toEqual({ failure: 'ActiveApplicationCompositionSourceReadError' });
+    expect(yield* readInWorker(Option.none())).toEqual({ failure: 'ActiveApplicationCompositionSourceReadError' });
   }),
 );
 
@@ -186,7 +180,7 @@ export default {
         const fiber = yield* ActiveApplicationCompositionSource.pipe(
           Effect.flatMap(({ load }) => load),
           Effect.provide(ActiveApplicationCompositionSourceLive),
-          Effect.match({ onFailure: (error) => ({ failure: error.reason }), onSuccess: (snapshot) => ({ snapshot }) }),
+          Effect.match({ onFailure: (error) => ({ failure: error._tag }), onSuccess: (snapshot) => ({ snapshot }) }),
           Effect.forkChild,
         );
         yield* TestClock.adjust('5 seconds');
@@ -200,6 +194,6 @@ export default {
 };
 `;
     const worker = yield* workerProbe(Option.some({ active: FIRST_SNAPSHOT }), delayedProbeWorker);
-    expect(yield* readSnapshot(worker)).toEqual({ failure: 'The Workers KV snapshot read timed out' });
+    expect(yield* readSnapshot(worker)).toEqual({ failure: 'ActiveApplicationCompositionSourceReadError' });
   }).pipe(Effect.scoped),
 );

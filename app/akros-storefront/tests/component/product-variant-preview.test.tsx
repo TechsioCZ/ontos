@@ -21,13 +21,13 @@ it("does not reopen the image preview when the detail restores focus to its link
       <Button type="button">Další prvek</Button>
     </>,
   );
-  const link = screen.getByRole("link", { name: "Řetěz" });
+  const link = screen.getByRole("link");
   // The dialog routes are covered by the browser test; here exercise its focus handoff.
   link.addEventListener("click", (event) => event.preventDefault());
   await act(async () => link.focus());
   await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeNull());
   fireEvent.click(link);
-  await act(async () => screen.getByRole("button", { name: "Další prvek" }).focus());
+  await act(async () => screen.getByRole("button").focus());
   await act(async () => link.focus());
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   await userEvent.hover(link);

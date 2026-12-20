@@ -23,7 +23,6 @@ const Providers = ({ children }: { children: ReactNode }) => (
     </AppRouterContext.Provider>
   </StorefrontProviders>
 );
-const search = { name: "Vyhledat v katalogu" };
 
 afterEach(cleanup);
 
@@ -38,7 +37,8 @@ describe("RouteLoading", () => {
     container.append(document.createRange().createContextualFragment(renderToString(ui)));
     document.body.append(container);
     const root = await act(async () => hydrateRoot(container, ui));
-    expect(within(container).queryByRole("combobox", search)).toBeNull();
+    expect(within(container).getByRole("status", { busy: true })).toBeTruthy();
+    expect(within(container).queryByRole("combobox")).toBeNull();
     act(() => root.unmount());
     container.remove();
   });

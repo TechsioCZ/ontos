@@ -117,7 +117,7 @@ const violation = (files: ReadonlyMap<string, string>, file: string = contractAp
     const graph = createModuleGraph();
     const module = graph.module(path.join(root, file));
     const messages = unconstrainedHttpApiContractSchemas({ file, graph, module });
-    return messages.length > 0 ? messages.join(' ') : undefined;
+    return messages.length > 0;
   });
 
 /** `violation` for the common single-file case. */
@@ -135,43 +135,43 @@ it.live(
         });
       `),
       ),
-    ).toBe(undefined);
+    ).toBe(false);
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         const InvalidProblem = makeProblemDetailsSchema('InvalidProblem', 400, {
           field: Schema.Unknown,
         });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         HttpApiEndpoint.post('execute', '/reads/example', {
           success: Schema.Any,
         });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         const InvalidProblem = makeProblemDetailsSchema('InvalidProblem', 400, {
           diagnostics: Schema.Record(Schema.String, Schema.String),
         });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         const InvalidProblem = makeProblemDetailsSchema('InvalidProblem', 400, {
           diagnostics: Schema.Json,
         });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
   }),
 );
 
@@ -192,7 +192,7 @@ it.live(
           withImports(`export const UnsafeSchema = Schema.Struct({ nested: Schema.Unknown });`),
         ],
       ]);
-      expect((yield* violation(files)) ?? '', member).toMatch(/must use concrete/u);
+      expect(yield* violation(files), member).toBe(true);
     }
   }),
 );
@@ -202,23 +202,23 @@ it.live(
   Effect.fn(function* scenario3() {
     for (const method of ['delete', 'head', 'options']) {
       expect(
-        (yield* violationOf(
+        yield* violationOf(
           withImports(`
           HttpApiEndpoint.${method}('execute', '/reads/example', { success: Schema.Any });
         `),
-        )) ?? '',
+        ),
         method,
-      ).toMatch(/must use concrete/u);
+      ).toBe(true);
     }
 
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         const inspectHeaders = HttpApiEndpoint.head;
         inspectHeaders('execute', '/reads/example', { success: Schema.Unknown });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
 
     const files = new Map([
       [
@@ -230,7 +230,7 @@ it.live(
       ],
       [contractBarrelFixturePath, `export { HttpApiEndpoint as ReexportedEndpoint } from 'effect/http-api';`],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
   }),
 );
 
@@ -250,7 +250,7 @@ it.live(
       makeEndpoint()('execute', '/reads/example', { success: Schema.Any });
     `,
     ]) {
-      expect((yield* violationOf(withImports(source))) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violationOf(withImports(source))).toBe(true);
     }
 
     const files = new Map([
@@ -271,7 +271,7 @@ it.live(
       `,
       ],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
   }),
 );
 
@@ -284,9 +284,7 @@ it.live(
       import * as Endpoint from '${provider}';
       Endpoint.${method}('execute', '/reads/example', { success: Schema.Any });
     `);
-      expect((yield* violation(new Map([[contractApiFixturePath, entry]]))) ?? '', method).toMatch(
-        /must use concrete/u,
-      );
+      expect(yield* violation(new Map([[contractApiFixturePath, entry]])), method).toBe(true);
     }
 
     const makeEntry = withImports(`
@@ -297,7 +295,7 @@ it.live(
       [contractApiFixturePath, makeEntry],
       [contractBarrelFixturePath, `export * as Endpoint from '${provider}';`],
     ]);
-    expect((yield* violation(makeFiles)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(makeFiles)).toBe(true);
 
     const namespaceEntry = withImports(`
     import { Endpoint } from './barrel';
@@ -307,7 +305,7 @@ it.live(
       [contractApiFixturePath, namespaceEntry],
       [contractBarrelFixturePath, `export * as Endpoint from '${provider}';`],
     ]);
-    expect((yield* violation(namespaceFiles)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(namespaceFiles)).toBe(true);
   }),
 );
 
@@ -315,15 +313,15 @@ it.live(
   'follows local and imported function helpers used as public schemas',
   Effect.fn(function* scenario6() {
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         function unsafeResponse() {
           return Schema.Any;
         }
         HttpApiEndpoint.get('read', '/reads/example', { success: unsafeResponse() });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
 
     const files = new Map([
       [
@@ -342,7 +340,7 @@ it.live(
       `,
       ],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
   }),
 );
 
@@ -364,7 +362,7 @@ it.live(
       ],
       [contractBarrelFixturePath, `export { ExtensionFields as UnsafeExtensions } from './unsafe';`],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
   }),
 );
 
@@ -392,7 +390,7 @@ it.live(
         `import { Schema } from 'effect'; export const InternalResponse = Schema.Json;`,
       ],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
 
     const safeFiles = new Map([
       ...files,
@@ -401,7 +399,7 @@ it.live(
         `import { Schema } from 'effect'; export const InternalResponse = Schema.Struct({ value: Schema.String });`,
       ] as const,
     ]);
-    expect(yield* violation(safeFiles)).toBe(undefined);
+    expect(yield* violation(safeFiles)).toBe(false);
   }),
 );
 
@@ -434,7 +432,7 @@ it.live(
         ],
         [unsafeContractFixturePath, unsafeSource],
       ]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
   }),
 );
@@ -457,7 +455,7 @@ it.live(
         [contractBarrelFixturePath, `export { UnsafeSchema } from './unsafe';`],
         [unsafeContractFixturePath, `import { Schema } from 'effect'; export const UnsafeSchema = Schema.Any;`],
       ]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
   }),
 );
@@ -482,7 +480,7 @@ it.live(
       ],
       [unsafeContractFixturePath, `import { Schema } from 'effect'; export const UnsafeSchema = Schema.Any;`],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
   }),
 );
 
@@ -494,7 +492,7 @@ it.live(
     import { Any as UnsafeSchema } from 'effect/Schema';
     Endpoint.get('read', '/reads/example', { success: UnsafeSchema });
   `;
-    expect((yield* violationOf(content)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violationOf(content)).toBe(true);
   }),
 );
 
@@ -513,7 +511,7 @@ it.live(
       ],
       [packageUnsafeFixturePath, `import { Schema } from 'effect'; export const UnsafeSchema = Schema.Any;`],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
   }),
 );
 
@@ -557,7 +555,7 @@ it.live(
     ];
     for (const fixture of fixtures) {
       const files = new Map<string, string>([[contractApiFixturePath, fixture.entry], ...fixture.extraFiles]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
   }),
 );
@@ -579,7 +577,7 @@ it.live(
       HttpApiEndpoint.get('read', '/reads/example', { success: S.Any });
     `,
     ]) {
-      expect((yield* violationOf(content)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violationOf(content)).toBe(true);
     }
 
     const fixtures: readonly (readonly [string, ReadonlyMap<string, string>])[] = [
@@ -632,7 +630,7 @@ it.live(
     ];
     for (const [entry, extraFiles] of fixtures) {
       const files = new Map([[contractApiFixturePath, entry], ...extraFiles]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
   }),
 );
@@ -659,7 +657,7 @@ it.live(
       factory('InvalidProblem', 400, { values: Schema.Record(Schema.String, Schema.String) });
     `,
     ]) {
-      expect((yield* violationOf(content)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violationOf(content)).toBe(true);
     }
 
     expect(
@@ -670,7 +668,7 @@ it.live(
       const makeProblemDetailsSchema = () => undefined;
       makeProblemDetailsSchema('SafeLocalCall', 400, { value: Schema.Any });
     `),
-    ).toBe(undefined);
+    ).toBe(false);
     expect(
       yield* violationOf(
         withImports(`
@@ -679,7 +677,7 @@ it.live(
         });
       `),
       ),
-    ).toBe(undefined);
+    ).toBe(false);
   }),
 );
 
@@ -734,7 +732,7 @@ it.live(
         [contractApiFixturePath, entry] as const,
         ['verticals/catalog/src/contracts/renamed.ts', `export { Problems as Renamed } from './barrel';`] as const,
       ]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
   }),
 );
@@ -743,14 +741,14 @@ it.live(
   'resolves lexical shadows without inspecting unused inner bindings',
   Effect.fn(function* scenario18() {
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         const ResponseSchema = Schema.Any;
         { const ResponseSchema = Schema.String; void ResponseSchema; }
         HttpApiEndpoint.get('read', '/reads/example', { success: ResponseSchema });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
     expect(
       yield* violationOf(
         withImports(`
@@ -759,7 +757,7 @@ it.live(
         HttpApiEndpoint.get('read', '/reads/example', { success: ResponseSchema });
       `),
       ),
-    ).toBe(undefined);
+    ).toBe(false);
   }),
 );
 
@@ -809,7 +807,7 @@ it.live(
       HttpApiEndpoint.get('read', '/reads/example', { success: UnsafeSchema });
     `);
       const files = new Map([[contractApiFixturePath, entry], ...extraFiles]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
 
     const safeEntry = withImports(`
@@ -822,7 +820,7 @@ it.live(
       [packageSafeFixturePath, `import { Schema } from 'effect'; export const ResponseSchema = Schema.String;`],
       ['packages/example/src/api.ts', `import { Schema } from 'effect'; export const ResponseSchema = Schema.Any;`],
     ]);
-    expect(yield* violation(safeFiles)).toBe(undefined);
+    expect(yield* violation(safeFiles)).toBe(false);
 
     const specificEntry = withImports(`
     import { ResponseSchema } from '@app/example/foo/bar';
@@ -834,7 +832,7 @@ it.live(
       [packageSafeFixturePath, `import { Schema } from 'effect'; export const ResponseSchema = Schema.String;`],
       [packageUnsafeFixturePath, `import { Schema } from 'effect'; export const ResponseSchema = Schema.Any;`],
     ]);
-    expect(yield* violation(specificFiles)).toBe(undefined);
+    expect(yield* violation(specificFiles)).toBe(false);
   }),
 );
 
@@ -853,7 +851,7 @@ it.live(
         `import { Schema } from 'effect'; export * from './cycle-a'; export const ResponseSchema = Schema.String;`,
       ],
     ]);
-    expect(yield* violation(safeFiles)).toBe(undefined);
+    expect(yield* violation(safeFiles)).toBe(false);
     const unsafeFiles = new Map([
       ...safeFiles,
       [
@@ -861,7 +859,7 @@ it.live(
         `import { Schema } from 'effect'; export * from './cycle-a'; export const ResponseSchema = Schema.Any;`,
       ] as const,
     ]);
-    expect((yield* violation(unsafeFiles)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(unsafeFiles)).toBe(true);
   }),
 );
 
@@ -881,7 +879,7 @@ it.live(
       ],
       [unsafeContractFixturePath, `import { Schema } from 'effect'; export const ResponseSchema = Schema.Any;`],
     ]);
-    expect(yield* violation(explicitFiles)).toBe(undefined);
+    expect(yield* violation(explicitFiles)).toBe(false);
 
     const diamondFiles = new Map([
       [contractApiFixturePath, entry],
@@ -893,7 +891,7 @@ it.live(
         `import { Schema } from 'effect'; export const ResponseSchema = Schema.Unknown;`,
       ],
     ]);
-    expect((yield* violation(diamondFiles)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(diamondFiles)).toBe(true);
 
     const ambiguousFiles = new Map([
       ...diamondFiles,
@@ -906,7 +904,7 @@ it.live(
         `import { Schema } from 'effect'; export const ResponseSchema = Schema.Any;`,
       ] as const,
     ]);
-    expect(yield* violation(ambiguousFiles)).toBe(undefined);
+    expect(yield* violation(ambiguousFiles)).toBe(false);
   }),
 );
 
@@ -928,7 +926,7 @@ it.live(
         `import { Schema } from 'effect'; export const ResponseSchema = Schema.Any;`,
       ],
     ]);
-    expect(yield* violation(files)).toBe(undefined);
+    expect(yield* violation(files)).toBe(false);
 
     const nodeNextEntry = withImports(`
     import { ResponseSchema } from './foo.js';
@@ -942,7 +940,7 @@ it.live(
         `import { Schema } from 'effect'; export const ResponseSchema = Schema.Json;`,
       ] as const,
     ]);
-    expect((yield* violation(nodeNextFiles)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(nodeNextFiles)).toBe(true);
   }),
 );
 
@@ -996,7 +994,7 @@ it.live(
       HttpApiEndpoint.get('read', '/reads/example', { success: ResponseSchema });
     `),
     ]) {
-      expect((yield* violationOf(content)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violationOf(content)).toBe(true);
     }
 
     for (const content of [
@@ -1018,7 +1016,7 @@ it.live(
       HttpApiEndpoint.get('read', '/reads/example', { success: Schema.Any });
     `,
     ]) {
-      expect(yield* violationOf(content)).toBe(undefined);
+      expect(yield* violationOf(content)).toBe(false);
     }
     expect(
       yield* violationOf(
@@ -1027,7 +1025,7 @@ it.live(
         HttpApiEndpoint.get('read', '/reads/example', { success: S.String });
       `),
       ),
-    ).toBe(undefined);
+    ).toBe(false);
   }),
 );
 
@@ -1047,7 +1045,7 @@ it.live(
         [contractApiFixturePath, entry],
         [contractBarrelFixturePath, barrel],
       ]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
 
     for (const barrel of [
@@ -1063,7 +1061,7 @@ it.live(
         [contractApiFixturePath, entry],
         [contractBarrelFixturePath, barrel],
       ]);
-      expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(files)).toBe(true);
     }
   }),
 );
@@ -1072,13 +1070,13 @@ it.live(
   'follows local and imported aliases of Problem Details factories',
   Effect.fn(function* scenario25() {
     expect(
-      (yield* violationOf(
+      yield* violationOf(
         withImports(`
         const factory = makeProblemDetailsSchema;
         const InvalidProblem = factory('InvalidProblem', 400, { field: Schema.Unknown });
       `),
-      )) ?? '',
-    ).toMatch(/must use concrete/u);
+      ),
+    ).toBe(true);
     expect(
       yield* violationOf(
         withImports(`
@@ -1086,7 +1084,7 @@ it.live(
         const ValidProblem = factory('ValidProblem', 400, { field: Schema.String });
       `),
       ),
-    ).toBe(undefined);
+    ).toBe(false);
 
     const files = new Map([
       [
@@ -1106,7 +1104,7 @@ it.live(
         `import { Schema } from 'effect'; export const UnsafeExtensions = { values: Schema.Record(Schema.String, Schema.String) };`,
       ],
     ]);
-    expect((yield* violation(files)) ?? '').toMatch(/must use concrete/u);
+    expect(yield* violation(files)).toBe(true);
     for (const extensions of [`{ field: Schema.Unknown }`, `{ values: Schema.Record(Schema.String, Schema.String) }`]) {
       const inlineFiles = new Map([
         ...files,
@@ -1118,7 +1116,7 @@ it.live(
         `),
         ] as const,
       ]);
-      expect((yield* violation(inlineFiles)) ?? '').toMatch(/must use concrete/u);
+      expect(yield* violation(inlineFiles)).toBe(true);
     }
     for (const factoryName of ['makeProblemDetailsSchema', 'makeRetryableProblemDetailsSchema']) {
       const factoryFiles = new Map([
@@ -1153,7 +1151,7 @@ it.live(
       `,
       ]) {
         const aliasedFiles = new Map([...factoryFiles, [contractApiFixturePath, entry] as const]);
-        expect((yield* violation(aliasedFiles)) ?? '').toMatch(/must use concrete/u);
+        expect(yield* violation(aliasedFiles)).toBe(true);
       }
     }
   }),

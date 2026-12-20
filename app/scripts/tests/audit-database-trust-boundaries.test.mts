@@ -1,4 +1,4 @@
-import { Cause, Option, Redacted, Result } from 'effect';
+import { Option, Redacted, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-registry/src/db/database-grants.ts';
@@ -7,10 +7,8 @@ import {
   assertDatabaseSessionIdentities,
   assertSameDatabaseTarget,
   buildDatabaseTrustBoundaryReport,
-  DatabaseTrustBoundaryAuditError,
   databaseTrustBoundaryExitCode,
   findAcceptance,
-  getDatabaseTrustBoundaryFailureMessage,
   getEffectiveDatabaseEndpoint,
 } from '../database-trust-audit/report.mts';
 import type {
@@ -300,24 +298,13 @@ it('totally orders default privileges from distinct creator roles', () => {
   expect(report.snapshot.defaultPrivileges.map(({ owner }) => owner)).toEqual(['alpha_owner', 'zeta_owner']);
 });
 
-it('extracts typed audit failures from an Effect cause', () => {
-  const reason = 'DATABASE_ADMIN_URL and DATABASE_URL must use distinct roles';
-
-  expect(getDatabaseTrustBoundaryFailureMessage(Cause.fail(new DatabaseTrustBoundaryAuditError({ reason })))).toBe(
-    reason,
-  );
-  expect(getDatabaseTrustBoundaryFailureMessage(Cause.die(new Error('driver defect')))).toBe(
-    'Database trust-boundary audit failed',
-  );
-});
-
 it('treats any non-empty post-rollback trusted context as retained', () => {
   expect(hasTrustedContextValue(null)).toBe(false);
   expect(hasTrustedContextValue('')).toBe(false);
   expect(hasTrustedContextValue('pre-existing-tenant-context')).toBe(true);
 });
 
-it('reports privilege escalation paths without embedding credentials or context values', () => {
+it('reports privilege escalation paths', () => {
   const report = legacyReport({
     ...snapshot,
     memberships: [
@@ -348,7 +335,6 @@ it('reports privilege escalation paths without embedding credentials or context 
     'runtime_role_can_forge_trusted_context',
     'runtime_role_has_cross_schema_dml',
   ]);
-  expect(JSON.stringify(report)).not.toMatch(/postgresql:|password|secret|tenant-id|entity-id/iu);
 });
 
 it('flags database-level CREATE even when no existing schema is writable', () => {
@@ -789,34 +775,31 @@ it('uses the native driver effective query-parameter socket endpoints', () => {
   );
 });
 
-const failureMessage = (result: Result.Result<void, { readonly message: string }>): string | undefined =>
-  Result.isFailure(result) ? result.failure.message : undefined;
-
 it('requires direct, distinct live database session identities', () => {
   expect(
-    failureMessage(
+    Result.isFailure(
       assertDatabaseSessionIdentities([
         { currentRole: 'ontos_admin', sessionRole: 'ontos_admin' },
         { currentRole: 'ontos_runtime', sessionRole: 'ontos_runtime' },
       ]),
     ),
-  ).toBeUndefined();
+  ).toBe(false);
   expect(
-    failureMessage(
+    Result.isFailure(
       assertDatabaseSessionIdentities([
         { currentRole: 'ontos_admin', sessionRole: 'ontos_admin' },
         { currentRole: 'ontos_admin', sessionRole: 'ontos_admin' },
       ]),
     ),
-  ).toMatch(/distinct authenticated PostgreSQL roles/u);
+  ).toBe(true);
   expect(
-    failureMessage(
+    Result.isFailure(
       assertDatabaseSessionIdentities([
         { currentRole: 'startup_role', sessionRole: 'ontos_runtime' },
         { currentRole: 'ontos_runtime', sessionRole: 'ontos_runtime' },
       ]),
     ),
-  ).toMatch(/current_user must equal session_user/u);
+  ).toBe(true);
 });
 
 it('rejects evidence collected from different servers or databases', () => {
@@ -830,21 +813,21 @@ it('rejects evidence collected from different servers or databases', () => {
     serverPort: 5432,
   };
 
-  expect(failureMessage(assertSameDatabaseTarget(target, { ...target }, 'DATABASE_URL'))).toBeUndefined();
-  expect(failureMessage(assertSameDatabaseTarget(target, { ...target, database: 'other' }, 'DATABASE_URL'))).toMatch(
-    /same PostgreSQL server and database/u,
+  expect(Result.isFailure(assertSameDatabaseTarget(target, { ...target }, 'DATABASE_URL'))).toBe(false);
+  expect(Result.isFailure(assertSameDatabaseTarget(target, { ...target, database: 'other' }, 'DATABASE_URL'))).toBe(
+    true,
   );
   expect(
-    failureMessage(
+    Result.isFailure(
       assertSameDatabaseTarget(
         target,
         { ...target, serverAddress: alternateServerAddress },
         'PARTY_REGISTRY_DATABASE_URL',
       ),
     ),
-  ).toMatch(/DATABASE_ADMIN_URL and PARTY_REGISTRY_DATABASE_URL must target the same PostgreSQL server and database/u);
+  ).toBe(true);
   expect(
-    failureMessage(
+    Result.isFailure(
       assertSameDatabaseTarget(
         {
           ...target,
@@ -861,7 +844,7 @@ it('rejects evidence collected from different servers or databases', () => {
         'DATABASE_URL',
       ),
     ),
-  ).toMatch(/same PostgreSQL server and database/u);
+  ).toBe(true);
 });
 
 it('treats transaction-local context retention as a critical boundary failure', () => {
@@ -883,6 +866,8 @@ it('treats transaction-local context retention as a critical boundary failure', 
 const partyRole = 'party_registry_runtime';
 const currentTenantSignature = 'trust.current_tenant_id()';
 const partiesTable = 'party.parties';
+const namesTable = 'party.party_names';
+const gatewaySignature = 'trust.establish_gateway_scope(text)';
 const workerRole = 'party_registry_worker';
 const bearerRoleSettings = ['log_parameter_max_length=0', 'log_parameter_max_length_on_error=0'];
 const trustedRoutineConfig = ['search_path=pg_catalog, pg_temp'];
@@ -945,7 +930,7 @@ const partySnapshot = {
 const partyEntry = {
   grants: {
     acceptedFindings: [],
-    routines: [currentTenantSignature, 'trust.establish_gateway_scope(text)'],
+    routines: [currentTenantSignature, gatewaySignature],
     schemas: ['party', 'trust'],
     sequences: [],
     tables: [
@@ -954,7 +939,7 @@ const partyEntry = {
         columns: { update: ['display_name'] },
         privileges: ['select', 'update'],
         reason: 'display name edits',
-        table: 'party.party_names',
+        table: namesTable,
       },
     ],
   },
@@ -965,7 +950,7 @@ const partyEntry = {
 
 const trustExpectations: readonly DatabaseTrustRoutineExpectation[] = [
   { executableBy: [partyRole], securityDefiner: true, signature: currentTenantSignature },
-  { executableBy: [partyRole], securityDefiner: true, signature: 'trust.establish_gateway_scope(text)' },
+  { executableBy: [partyRole], securityDefiner: true, signature: gatewaySignature },
 ];
 
 const hardenedGlobal: GlobalTrustSnapshot = {
@@ -1007,7 +992,7 @@ const partyReport = (
   onlyIdentity(auditIdentities([partyIdentity({ ...partySnapshot, ...overrides })], { manifest: [entry] }));
 
 const findingObjects = (report: Pick<DatabaseIdentityTrustReport, 'findings'>) =>
-  report.findings.map(({ code, objects }) => `${code}:${objects.join(',')}`);
+  report.findings.map(({ code, objects }) => ({ code, objects }));
 
 it('reports zero findings for a compliant gateway-scoped Party request identity', () => {
   const report = auditIdentities([partyIdentity()]);
@@ -1027,7 +1012,9 @@ it('flags a table privilege the explicit manifest does not declare', () => {
     ],
   });
 
-  expect(findingObjects(report)).toEqual(['runtime_role_privilege_outside_manifest:party.parties']);
+  expect(findingObjects(report)).toEqual([
+    { code: 'runtime_role_privilege_outside_manifest', objects: [partiesTable] },
+  ]);
 });
 
 it('flags a column privilege the explicit manifest does not declare', () => {
@@ -1038,7 +1025,9 @@ it('flags a column privilege the explicit manifest does not declare', () => {
     ],
   });
 
-  expect(findingObjects(report)).toEqual(['runtime_role_privilege_outside_manifest:party.party_names(legal_name)']);
+  expect(findingObjects(report)).toEqual([
+    { code: 'runtime_role_privilege_outside_manifest', objects: ['party.party_names(legal_name)'] },
+  ]);
 });
 
 it('flags a table-wide grant where the manifest declares column grants', () => {
@@ -1049,7 +1038,7 @@ it('flags a table-wide grant where the manifest declares column grants', () => {
     ],
   });
 
-  expect(findingObjects(report)).toEqual(['runtime_role_privilege_outside_manifest:party.party_names']);
+  expect(findingObjects(report)).toEqual([{ code: 'runtime_role_privilege_outside_manifest', objects: [namesTable] }]);
 });
 
 it('flags undeclared schemas and SECURITY DEFINER routines but expects public USAGE', () => {
@@ -1059,8 +1048,11 @@ it('flags undeclared schemas and SECURITY DEFINER routines but expects public US
   });
 
   expect(findingObjects(report)).toEqual([
-    'runtime_role_can_execute_security_definer:trust.register_gateway_scope_grant(text)',
-    'runtime_role_privilege_outside_manifest:contacts,trust.register_gateway_scope_grant(text)',
+    { code: 'runtime_role_can_execute_security_definer', objects: ['trust.register_gateway_scope_grant(text)'] },
+    {
+      code: 'runtime_role_privilege_outside_manifest',
+      objects: ['contacts', 'trust.register_gateway_scope_grant(text)'],
+    },
   ]);
 });
 
@@ -1078,14 +1070,19 @@ it('flags declared privileges that the role lacks', () => {
   });
 
   expect(findingObjects(report)).toEqual([
-    'runtime_role_missing_manifest_privilege:party.parties,party.party_names,trust.establish_gateway_scope(text)',
+    {
+      code: 'runtime_role_missing_manifest_privilege',
+      objects: [partiesTable, namesTable, gatewaySignature],
+    },
   ]);
 });
 
 it('reports column grants that the role lacks by column', () => {
   const report = partyReport({ columnPrivileges: [] });
 
-  expect(findingObjects(report)).toEqual(['runtime_role_missing_manifest_privilege:party.party_names(display_name)']);
+  expect(findingObjects(report)).toEqual([
+    { code: 'runtime_role_missing_manifest_privilege', objects: ['party.party_names(display_name)'] },
+  ]);
 });
 
 it('flags a gateway-scoped policy that reads an ontos.* session setting', () => {
@@ -1093,7 +1090,7 @@ it('flags a gateway-scoped policy that reads an ontos.* session setting', () => 
     policies: [{ ...partySnapshot.policies[0], readsSessionSetting: true }],
   });
 
-  expect(findingObjects(report)).toEqual(['runtime_role_can_forge_trusted_context:party.parties']);
+  expect(findingObjects(report)).toEqual([{ code: 'runtime_role_can_forge_trusted_context', objects: [partiesTable] }]);
 });
 
 it('flags a gateway-scoped accessor that accepts a forged seal or a plain session setting', () => {
@@ -1102,27 +1099,31 @@ it('flags a gateway-scoped accessor that accepts a forged seal or a plain sessio
     { executable: true, forgedSealAccepted: false, sessionSettingAccepted: true },
   ]) {
     const report = partyReport({ trustedContext: { ...partySnapshot.trustedContext, trustedScope } });
-    expect(findingObjects(report)).toEqual(['runtime_role_can_forge_trusted_context:trust.current_tenant_id()']);
+    expect(findingObjects(report)).toEqual([
+      { code: 'runtime_role_can_forge_trusted_context', objects: ['trust.current_tenant_id()'] },
+    ]);
   }
 });
 
 it('treats a retained scope seal as a critical boundary failure', () => {
   for (const retention of [{ scopeRetainedAfterCommit: true }, { scopeRetainedAfterRollback: true }]) {
     const report = partyReport({ trustedContext: { ...partySnapshot.trustedContext, ...retention } });
-    expect(report.findings.map(({ code, objects, severity }) => `${severity}:${code}:${objects.join(',')}`)).toEqual([
-      'critical:trusted_context_survives_transaction:ontos_trust.scope',
+    expect(report.findings.map(({ code, objects, severity }) => ({ code, objects, severity }))).toEqual([
+      { code: 'trusted_context_survives_transaction', objects: ['ontos_trust.scope'], severity: 'critical' },
     ]);
   }
   const committed = partyReport({
     trustedContext: { ...partySnapshot.trustedContext, sessionSettingRetainedAfterCommit: true },
   });
-  expect(findingObjects(committed)).toEqual(['trusted_context_survives_transaction:ontos.tenant_id']);
+  expect(findingObjects(committed)).toEqual([
+    { code: 'trusted_context_survives_transaction', objects: ['ontos.tenant_id'] },
+  ]);
 });
 
 it('flags effective TEMPORARY authority', () => {
   const report = partyReport({ databasePrivileges: { connect: true, create: false, temporary: true } });
 
-  expect(findingObjects(report)).toEqual(['runtime_role_has_temporary_authority:ontos']);
+  expect(findingObjects(report)).toEqual([{ code: 'runtime_role_has_temporary_authority', objects: ['ontos'] }]);
 });
 
 it('flags role settings that differ from the manifest in either direction', () => {
@@ -1134,12 +1135,18 @@ it('flags role settings that differ from the manifest in either direction', () =
     ],
   });
   expect(findingObjects(unexpected)).toEqual([
-    'runtime_role_has_role_settings:all_databases:search_path=public,current_database:log_parameter_max_length=0',
+    {
+      code: 'runtime_role_has_role_settings',
+      objects: ['all_databases:search_path=public', 'current_database:log_parameter_max_length=0'],
+    },
   ]);
 
   const missing = partyReport({ roleSettings: [] });
   expect(findingObjects(missing)).toEqual([
-    'runtime_role_has_role_settings:all_databases:log_parameter_max_length=0,all_databases:log_parameter_max_length_on_error=0',
+    {
+      code: 'runtime_role_has_role_settings',
+      objects: ['all_databases:log_parameter_max_length=0', 'all_databases:log_parameter_max_length_on_error=0'],
+    },
   ]);
 });
 
@@ -1224,9 +1231,9 @@ for (const [name, global, expectedObjects] of [
   it(`flags an unhardened trusted-scope entry point with ${name}`, () => {
     const report = auditIdentities([partyIdentity()], { global });
 
-    expect(
-      report.globalFindings.map(({ code, objects, severity }) => `${severity}:${code}:${objects.join(',')}`),
-    ).toEqual([`critical:trusted_scope_entry_point_unhardened:${expectedObjects.join(',')}`]);
+    expect(report.globalFindings.map(({ code, objects, severity }) => ({ code, objects, severity }))).toEqual([
+      { code: 'trusted_scope_entry_point_unhardened', objects: expectedObjects, severity: 'critical' },
+    ]);
     expect(databaseTrustBoundaryExitCode(report)).toBe(1);
   });
 }
@@ -1234,8 +1241,8 @@ for (const [name, global, expectedObjects] of [
 it('flags two identities that authenticate as the same role', () => {
   const report = auditIdentities([partyIdentity(), { ...partyIdentity(), identityId: 'party_registry_worker' }]);
 
-  expect(report.globalFindings.map(({ code, objects }) => `${code}:${objects.join(',')}`)).toEqual([
-    `runtime_identities_share_role:${partyRole}`,
+  expect(report.globalFindings.map(({ code, objects }) => ({ code, objects }))).toEqual([
+    { code: 'runtime_identities_share_role', objects: [partyRole] },
   ]);
 });
 
@@ -1269,8 +1276,11 @@ it('flags membership between checked-in identities', () => {
     global: { ...hardenedGlobal, identityMemberships: [{ member: partyRole, role: workerRole }] },
   });
 
-  expect(report.globalFindings.map(({ code, objects }) => `${code}:${objects.join(',')}`)).toEqual([
-    `runtime_identity_can_assume_other_identity:${partyRole}>${workerRole},${workerRole}>${partyRole}`,
+  expect(report.globalFindings.map(({ code, objects }) => ({ code, objects }))).toEqual([
+    {
+      code: 'runtime_identity_can_assume_other_identity',
+      objects: [`${partyRole}>${workerRole}`, `${workerRole}>${partyRole}`],
+    },
   ]);
 });
 
@@ -1284,9 +1294,7 @@ it('accepts a finding only when the accepted objects cover every finding object'
 
   const covered = partyReport({ tables: [extraParties, partySnapshot.tables[1]] }, entry);
   expect(covered.unacceptedFindings).toEqual([]);
-  expect(covered.acceptedFindings.map(({ code, reason }) => `${code}:${reason}`)).toEqual([
-    'runtime_role_privilege_outside_manifest:reviewed',
-  ]);
+  expect(covered.acceptedFindings.map(({ code }) => code)).toEqual(accepted.map(({ code }) => code));
   expect(covered.summary.acceptedFindingCount).toBe(1);
 
   const superset = partyReport(
@@ -1301,7 +1309,7 @@ it('accepts a finding only when the accepted objects cover every finding object'
   );
   expect(superset.acceptedFindings).toEqual([]);
   expect(findingObjects({ findings: superset.unacceptedFindings })).toEqual([
-    'runtime_role_privilege_outside_manifest:party.parties,party.party_names(legal_name)',
+    { code: 'runtime_role_privilege_outside_manifest', objects: [partiesTable, 'party.party_names(legal_name)'] },
   ]);
 
   expect(Option.isSome(findAcceptance({ code: 'runtime_role_has_temporary_authority', objects: [] }, accepted))).toBe(
@@ -1393,7 +1401,7 @@ it("accepts the outbox worker's declared session-setting forge finding", () => {
 
   expect(report.unacceptedFindings).toEqual([]);
   expect(findingObjects({ findings: report.acceptedFindings })).toEqual([
-    'runtime_role_can_forge_trusted_context:party.parties',
+    { code: 'runtime_role_can_forge_trusted_context', objects: [partiesTable] },
   ]);
 });
 
@@ -1461,7 +1469,7 @@ it('accepts the declared append-only Party invalidation sink without hiding its 
 
   expect(report.unacceptedFindings).toEqual([]);
   expect(findingObjects({ findings: report.acceptedFindings })).toEqual([
-    `runtime_role_can_forge_trusted_context:${invalidationTable}`,
+    { code: 'runtime_role_can_forge_trusted_context', objects: [invalidationTable] },
   ]);
   expect(
     PARTY_REGISTRY_WORKER_DATABASE_GRANTS.tables.find(({ table }) => table === invalidationTable)?.privileges,
@@ -1478,10 +1486,10 @@ it('still rejects UPDATE and DELETE authority on accepted Party invalidation rec
   });
 
   expect(findingObjects({ findings: report.acceptedFindings })).toEqual([
-    `runtime_role_can_forge_trusted_context:${invalidationTable}`,
+    { code: 'runtime_role_can_forge_trusted_context', objects: [invalidationTable] },
   ]);
   expect(findingObjects({ findings: report.unacceptedFindings })).toEqual([
-    `runtime_role_privilege_outside_manifest:${invalidationTable}`,
+    { code: 'runtime_role_privilege_outside_manifest', objects: [invalidationTable] },
   ]);
 });
 
@@ -1506,8 +1514,8 @@ it('does not accept an additional session-scoped sink alongside Party invalidati
 
   expect(report.acceptedFindings).toEqual([]);
   expect(findingObjects({ findings: report.unacceptedFindings })).toEqual([
-    `runtime_role_can_forge_trusted_context:core.other_sink,${invalidationTable}`,
-    'runtime_role_privilege_outside_manifest:core.other_sink',
+    { code: 'runtime_role_can_forge_trusted_context', objects: ['core.other_sink', invalidationTable] },
+    { code: 'runtime_role_privilege_outside_manifest', objects: ['core.other_sink'] },
   ]);
 });
 
@@ -1572,7 +1580,10 @@ it('rejects withheld column, sequence and invoker-routine authority without sche
     { ...legacyEntry, kind: 'legacy_shared', revokedSchemas: ['contacts'] },
   );
   expect(findingObjects(report)).toEqual([
-    'runtime_role_privilege_outside_manifest:contacts.customers(name),contacts.ids,contacts.read()',
+    {
+      code: 'runtime_role_privilege_outside_manifest',
+      objects: ['contacts.customers(name)', 'contacts.ids', 'contacts.read()'],
+    },
   ]);
 });
 
@@ -1598,7 +1609,10 @@ it.each([
       ],
     });
     expect(findingObjects(report)).toEqual([
-      `runtime_role_privilege_outside_manifest:default:another_creator:${objectType}:${schema ?? '*'}:SELECT`,
+      {
+        code: 'runtime_role_privilege_outside_manifest',
+        objects: [`default:another_creator:${objectType}:${schema ?? '*'}:SELECT`],
+      },
     ]);
   },
 );

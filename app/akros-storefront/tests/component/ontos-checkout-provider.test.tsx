@@ -8,7 +8,6 @@ import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { createCartCollection } from "@/features/cart/cart-collection";
-import { checkoutSaveError } from "@/ontos/checkout-response";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { ReviewStep } from "@/features/checkout/review-step";
 import { CartQuoteProvider } from "@/ontos/cart-revalidation";
@@ -67,14 +66,16 @@ const Probe = ({
   const { activeCartId, cart, dispatch, selectCart } = useCart();
   return (
     <>
-      <output aria-label="Ready">
-        {String(ready && accountEmail !== null && accountEmail !== "" && methods.length > 0)}
-      </output>
-      <output aria-label="Cart">{cart.lines.length}</output>
-      <output aria-label="Stock">{cart.lines[0]?.stockCount}</output>
-      <output aria-label="Submitted">{String(submitted)}</output>
-      <output aria-label="Methods">{methods.length}</output>
+      <data
+        data-testid="ready"
+        value={String(ready && accountEmail !== null && accountEmail !== "" && methods.length > 0)}
+      />
+      <data data-testid="count" value={cart.lines.length} />
+      <data data-testid="stock" value={cart.lines[0]?.stockCount} />
+      <data data-testid="submitted" value={String(submitted)} />
+      <data data-testid="methods" value={methods.length} />
       <button
+        data-testid="edit"
         onClick={() => {
           if (lineChange !== undefined) {
             dispatch({
@@ -90,16 +91,17 @@ const Probe = ({
       >
         Edit order
       </button>
-      <output aria-label="Active cart">{activeCartId}</output>
-      <button onClick={() => selectCart("default")} type="button">
+      <data data-testid="active" value={activeCartId} />
+      <button data-testid="default" onClick={() => selectCart("default")} type="button">
         Default cart
       </button>
-      <button onClick={() => selectCart("commission")} type="button">
+      <button data-testid="commission" onClick={() => selectCart("commission")} type="button">
         Commission cart
       </button>
-      <output aria-label="Error">{storageError}</output>
-      <output aria-label="Delivery">{draft.deliveryId}</output>
+      <data data-testid="failed" value={String(Boolean(storageError))} />
+      <data data-testid="delivery" value={draft.deliveryId} />
       <button
+        data-testid="submit"
         onClick={() => {
           void completeOrder();
         }}
@@ -240,10 +242,18 @@ describe("OntOS submission recovery", () => {
         });
       });
       let view = await checkout();
-      const submit = await screen.findByRole("button", { name: "Odeslat objednávku" });
+      const submit = await waitFor(() => {
+        const action = document.querySelector<HTMLButtonElement>(
+          'button[type="submit"][data-sf-checkout-action]',
+        );
+        if (!action) {
+          throw new Error("Missing order submit");
+        }
+        return action;
+      });
       await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
       await user.click(submit);
-      await screen.findByText(checkoutSaveError);
+      await screen.findByRole("alert");
       if (remount) {
         view.unmount();
         view = await checkout();
@@ -251,7 +261,15 @@ describe("OntOS submission recovery", () => {
         await act(async () => window.dispatchEvent(new Event("focus")));
       }
       await waitFor(() => expect(rejectedRefreshes).toBeGreaterThan(0));
-      const retry = await screen.findByRole("button", { name: "Ověřit předchozí objednávku" });
+      const retry = await waitFor(() => {
+        const action = document.querySelector<HTMLButtonElement>(
+          "section[aria-label]:has(h1) button",
+        );
+        if (!action) {
+          throw new Error("Missing payment recovery action");
+        }
+        return action;
+      });
       expect(retry.hasAttribute("disabled")).toBe(false);
       await user.click(retry);
       await waitFor(() =>
@@ -381,16 +399,16 @@ describe("OntOS submission recovery", () => {
           </CheckoutProvider>
         </CartProvider>,
       );
-      await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
-      await user.click(screen.getByText("Submit"));
-      await waitFor(() =>
-        expect(screen.getByLabelText("Error").textContent).toBe(checkoutSaveError),
-      );
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("ready").value).toBe("true"));
+      await user.click(screen.getByTestId("submit"));
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("failed").value).toBe("true"));
       const pending = JSON.parse(sessionStorage.getItem("akros-ontos-pending:default") ?? "null");
-      await user.click(screen.getByText("Edit order"));
-      await user.click(screen.getByText("Submit"));
+      await user.click(screen.getByTestId("edit"));
+      await user.click(screen.getByTestId("submit"));
       // OntOS settles the earlier submission by its id: it was placed, so that order is confirmed.
-      await waitFor(() => expect(screen.getByLabelText("Submitted").textContent).toBe("true"));
+      await waitFor(() =>
+        expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+      );
       await settleBrowser();
       expect(settled).toEqual([{ clientRequestId: pending.clientRequestId }]);
       expect(requests).toHaveLength(1);
@@ -476,14 +494,16 @@ describe("OntOS submission recovery", () => {
         </CheckoutProvider>
       </CartProvider>,
     );
-    await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
-    await user.click(screen.getByText("Submit"));
-    await waitFor(() => expect(screen.getByLabelText("Error").textContent).not.toBe(""));
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("ready").value).toBe("true"));
+    await user.click(screen.getByTestId("submit"));
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("failed").value).toBe("true"));
     const pending = JSON.parse(sessionStorage.getItem("akros-ontos-pending:default") ?? "null");
     expect(pending.sent).toBe(false);
-    await user.click(screen.getByText("Edit order"));
-    await user.click(screen.getByText("Submit"));
-    await waitFor(() => expect(screen.getByLabelText("Submitted").textContent).toBe("true"));
+    await user.click(screen.getByTestId("edit"));
+    await user.click(screen.getByTestId("submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+    );
     const placed = JSON.parse(requests.at(-1) ?? "null");
     expect(placed.clientRequestId).not.toBe(pending.clientRequestId);
     expect(placed.cart.lines[0].quantity).toBe(2);
@@ -536,10 +556,12 @@ describe("OntOS submission recovery", () => {
         </CheckoutProvider>
       </CartProvider>,
     );
-    await waitFor(() => expect(screen.getByLabelText("Methods").textContent).toBe("1"));
-    await user.click(screen.getByText("Submit"));
-    await waitFor(() => expect(screen.getByLabelText("Submitted").textContent).toBe("true"));
-    expect(screen.getByLabelText("Error").textContent).toBe("");
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("methods").value).toBe("1"));
+    await user.click(screen.getByTestId("submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+    );
+    expect(screen.getByTestId<HTMLDataElement>("failed").value).toBe("false");
     await settleBrowser();
     const orderRequests = network.requests.filter(
       (request) => new URL(request.url).pathname === "/api/ontos/orders",
@@ -619,15 +641,15 @@ describe("OntOS submission recovery", () => {
         </CheckoutProvider>
       </CartProvider>,
     );
-    await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
-    await user.click(screen.getByText("Submit"));
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("ready").value).toBe("true"));
+    await user.click(screen.getByTestId("submit"));
     await orderArrived.promise;
-    await user.click(screen.getByText("Submit"));
+    await user.click(screen.getByTestId("submit"));
     expect(
       network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/orders"),
     ).toHaveLength(1);
-    await user.click(screen.getByText("Commission cart"));
-    expect(screen.getByLabelText("Active cart").textContent).toBe("commission");
+    await user.click(screen.getByTestId("commission"));
+    expect(screen.getByTestId<HTMLDataElement>("active").value).toBe("commission");
     await act(async () => {
       pendingOrder.resolve(
         Response.json({
@@ -639,7 +661,7 @@ describe("OntOS submission recovery", () => {
         }),
       );
     });
-    expect(screen.getByLabelText("Cart").textContent).toBe("1");
+    expect(screen.getByTestId<HTMLDataElement>("count").value).toBe("1");
     await waitFor(() => {
       const stored = collection;
       expect(stored.activeCartId).toBe("commission");
@@ -650,10 +672,10 @@ describe("OntOS submission recovery", () => {
     expect(
       network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/orders"),
     ).toHaveLength(1);
-    await user.click(screen.getByText("Default cart"));
-    expect(screen.getByLabelText("Cart").textContent).toBe("0");
-    await user.click(screen.getByText("Commission cart"));
-    expect(screen.getByLabelText("Cart").textContent).toBe("1");
+    await user.click(screen.getByTestId("default"));
+    expect(screen.getByTestId<HTMLDataElement>("count").value).toBe("0");
+    await user.click(screen.getByTestId("commission"));
+    expect(screen.getByTestId<HTMLDataElement>("count").value).toBe("1");
   });
 
   it.each([
@@ -734,18 +756,16 @@ describe("OntOS submission recovery", () => {
           </CheckoutProvider>
         </CartProvider>,
       );
-      await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
-      expect(screen.getByLabelText("Delivery").textContent).toBe("PPL");
-      await user.click(screen.getByText("Submit"));
-      await waitFor(() =>
-        expect(screen.getByLabelText("Error").textContent).toBe(checkoutSaveError),
-      );
-      expect(screen.getByLabelText("Cart").textContent).toBe("1");
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("ready").value).toBe("true"));
+      expect(screen.getByTestId<HTMLDataElement>("delivery").value).toBe("PPL");
+      await user.click(screen.getByTestId("submit"));
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("failed").value).toBe("true"));
+      expect(screen.getByTestId<HTMLDataElement>("count").value).toBe("1");
       expect(sessionStorage.getItem("akros-demo-order-v1")).toBeNull();
       const pending = sessionStorage.getItem("akros-ontos-pending:default");
       expect(JSON.parse(pending ?? "null").body).toBe(requests[0]);
-      await user.click(screen.getByText("Edit order"));
-      expect(screen.getByLabelText("Stock").textContent).toBe("99");
+      await user.click(screen.getByTestId("edit"));
+      expect(screen.getByTestId<HTMLDataElement>("stock").value).toBe("99");
       expect(sessionStorage.getItem("akros-ontos-pending:default")).toBe(pending);
       if (failure === "network-remount") {
         view.unmount();
@@ -757,11 +777,11 @@ describe("OntOS submission recovery", () => {
           </CartProvider>,
         );
       }
-      await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
-      expect(screen.getByLabelText("Stock").textContent).toBe("99");
-      await user.click(screen.getByText("Submit"));
-      await waitFor(() => expect(screen.getByLabelText("Cart").textContent).toBe("0"));
-      expect(screen.getByLabelText("Submitted").textContent).toBe("true");
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("ready").value).toBe("true"));
+      expect(screen.getByTestId<HTMLDataElement>("stock").value).toBe("99");
+      await user.click(screen.getByTestId("submit"));
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("count").value).toBe("0"));
+      expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true");
       await settleBrowser();
       expect(quoteChecks).toBe(1);
       expect(requests).toHaveLength(2);

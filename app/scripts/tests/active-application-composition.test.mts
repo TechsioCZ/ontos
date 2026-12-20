@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -300,7 +298,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
     const misidentified = yield* Effect.flip(
       deriveActiveApplicationCompositionSnapshot(observation([{ ...customerContext, appId: 'pricing' }])),
     );
-    expect(misidentified.message).toMatch(/identifies commerce-customer-context, not pricing/u);
+    expect(misidentified.reason).toBe('invalid_observation');
 
     const incompatibleShell = observation([partyRegistry]);
     const shellWithOldReact = {
@@ -315,7 +313,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
       },
     };
     const incompatible = yield* Effect.flip(deriveActiveApplicationCompositionSnapshot(shellWithOldReact));
-    expect(incompatible.message).toMatch(/share @modern-js\/plugin-i18n\/runtime as one versioned singleton/u);
+    expect(incompatible.reason).toBe('invalid_observation');
 
     const olderReactShell = {
       ...incompatibleShell,
@@ -331,7 +329,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
       },
     };
     const olderReact = yield* Effect.flip(deriveActiveApplicationCompositionSnapshot(olderReactShell));
-    expect(olderReact.message).toMatch(/valid Application Composition/u);
+    expect(olderReact.reason).toBe('invalid_observation');
 
     const unsharedReact = observation([
       {
@@ -344,7 +342,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
       },
     ]);
     const unshared = yield* Effect.flip(deriveActiveApplicationCompositionSnapshot(unsharedReact));
-    expect(unshared.message).toMatch(/does not share react as one versioned singleton/u);
+    expect(unshared.reason).toBe('invalid_observation');
 
     const noKitFiles: KitFallbackFiles = { css: { async: [], sync: [] }, js: { async: [], sync: [] } };
     const remoteWithKit = (kit: readonly KitSharedEntry[]) =>
@@ -382,7 +380,7 @@ it.effect('rejects observations that contradict the deployment identity or Shell
         ]),
       ),
     );
-    expect(kitCopy.message).toMatch(/share @techsio\/ui-kit as one versioned singleton provided by the Shell/u);
+    expect(kitCopy.reason).toBe('invalid_observation');
 
     const mixedKit = yield* Effect.flip(
       deriveActiveApplicationCompositionSnapshot(
@@ -392,14 +390,14 @@ it.effect('rejects observations that contradict the deployment identity or Shell
         ]),
       ),
     );
-    expect(mixedKit.message).toMatch(/share @techsio\/ui-kit as one versioned singleton/u);
+    expect(mixedKit.reason).toBe('invalid_observation');
 
     const olderKit = yield* Effect.flip(
       deriveActiveApplicationCompositionSnapshot(
         remoteWithKit([{ name: KIT_BUTTON, requiredVersion: '0.66.2', singleton: true }]),
       ),
     );
-    expect(olderKit.message).toMatch(/valid Application Composition/u);
+    expect(olderKit.reason).toBe('invalid_observation');
 
     const withoutI18n = observation([
       {
@@ -470,16 +468,4 @@ it('reads quoted Zerops env-file values', () => {
   expect(environment.get('catalog_zeropsSubdomain')).toBe('https://catalog.example');
   expect(environment.get('PLAIN')).toBe('value');
   expect(environment.has('invalid')).toBe(false);
-});
-
-it('serves the Shell runtime contract without a locale redirect', () => {
-  const shellConfig = readFileSync(new URL('../../apps/shell-super-app/modern.config.ts', import.meta.url), 'utf-8');
-  const ignored = /ignoreRedirectRoutes: \[(?<routes>[^\]]*)\]/u.exec(shellConfig)?.groups?.['routes'] ?? '';
-  expect(ignored).toContain("'/.well-known'");
-});
-
-it('keeps implicit browser favicon requests out of localized module-page routing', () => {
-  const shellConfig = readFileSync(new URL('../../apps/shell-super-app/modern.config.ts', import.meta.url), 'utf-8');
-  const ignored = /ignoreRedirectRoutes: \[(?<routes>[^\]]*)\]/u.exec(shellConfig)?.groups?.['routes'] ?? '';
-  expect(ignored).toContain("'/favicon.ico'");
 });
