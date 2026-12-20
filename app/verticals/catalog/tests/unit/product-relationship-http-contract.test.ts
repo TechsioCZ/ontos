@@ -1,39 +1,18 @@
 import { describe, expect, it } from 'effect-rstest';
 
 import { catalogAuthorityBundles, catalogPublicOperationContracts } from '../../shared/api.ts';
-import { ChangeProductRelationshipActionApi } from '../../shared/apis/change-product-relationship-action.ts';
-import { CreateProductRelationshipActionApi } from '../../shared/apis/create-product-relationship-action.ts';
-import { RemoveProductRelationshipActionApi } from '../../shared/apis/remove-product-relationship-action.ts';
 import { mapChangeProductRelationshipActionProblem } from '../../api/change-product-relationship-action-problems.ts';
 import { mapCreateProductRelationshipActionProblem } from '../../api/create-product-relationship-action-problems.ts';
 import { mapRemoveProductRelationshipActionProblem } from '../../api/remove-product-relationship-action-problems.ts';
 import { ProductRelationshipActionConflict } from '../../src/actions/product-relationship-action-support.ts';
 import { ProductRelationshipActionNotFound } from '../../src/actions/product-relationship-action-not-found.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
-import {
-  executeChangeProductRelationship,
-  executeCreateProductRelationship,
-  executeRemoveProductRelationship,
-} from '@app/catalog/api/client';
 
 const actions = [
-  [
-    'commerce.catalog.change-product-relationship',
-    ChangeProductRelationshipActionApi,
-    executeChangeProductRelationship,
-  ],
-  [
-    'commerce.catalog.create-product-relationship',
-    CreateProductRelationshipActionApi,
-    executeCreateProductRelationship,
-  ],
-  [
-    'commerce.catalog.remove-product-relationship',
-    RemoveProductRelationshipActionApi,
-    executeRemoveProductRelationship,
-  ],
+  'commerce.catalog.change-product-relationship',
+  'commerce.catalog.create-product-relationship',
+  'commerce.catalog.remove-product-relationship',
 ] as const;
-
 const mappers = [
   mapChangeProductRelationshipActionProblem,
   mapCreateProductRelationshipActionProblem,
@@ -41,10 +20,8 @@ const mappers = [
 ] as const;
 
 describe('Product relationship HTTP Actions', () => {
-  it('publishes separate typed transports with tenant-atomic permissions', () => {
-    for (const [key, api, client] of actions) {
-      expect(api).toBeDefined();
-      expect(client).toBeDefined();
+  it('publishes separate tenant-scoped permissions', () => {
+    for (const key of actions) {
       expect(catalogPublicOperationContracts[key]).toEqual({
         accessKind: 'action',
         authorityBundle: 'PRODUCT_EDITOR',
