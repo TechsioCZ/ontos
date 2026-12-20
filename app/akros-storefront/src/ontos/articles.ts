@@ -8,10 +8,12 @@ import type {
   StorefrontContentPage,
 } from "@app/commerce-storefront-api-contracts/product-content";
 import type { OperationOptions } from "@ontos/storefront-runtime";
-import { Result, Schema } from "effect";
+import { OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
+import { Effect, Result, Schema } from "effect";
 
 import { getMarketResolution } from "./active-market";
-import { OntosError, storefrontRead } from "./gateway";
+import { OntosError, OperationError, storefrontRead } from "./gateway";
+import { storefrontRuntime } from "./runtime";
 
 /**
  * Blog articles are OntOS Content (kind `ARTICLE`) that staff select for a use named `blog-<slug>`, one variant per
@@ -232,6 +234,47 @@ const publishedUses = async (
   return await collect();
 };
 
+/** Article bodies are read this many at a time, the width of the owner work the gateway admits at once. */
+const ARTICLE_READ_CONCURRENCY = OWNER_WORK_LIMIT;
+
+const isOperationError = Schema.is(Schema.instanceOf(OperationError));
+const isError = Schema.is(Schema.instanceOf(Error));
+
+/**
+ * One text Content cannot answer leaves a gap in the list, never an outage of every other article, and is logged with
+ * the failure's tag. The end of the request's own operation (cancelled, deadline, overloaded) is not about the text:
+ * it ends the whole list.
+ */
+const readListed = async (
+  entry: PublishedEntry,
+  language: string,
+  options: OperationOptions,
+): Promise<Article | undefined> => {
+  const slug = articleSlugOf(entry.useKey);
+  if (slug === undefined) {
+    return undefined;
+  }
+  try {
+    return await readArticle(slug, language, { ...options, contentId: entry.contentId });
+  } catch (error) {
+    if (isOperationError(error)) {
+      throw error;
+    }
+    let failure = "unknown";
+    if (OntosError.is(error)) {
+      failure = error.code ?? `HTTP ${error.status}`;
+    } else if (isError(error)) {
+      failure = `${error.name}: ${error.message}`;
+    }
+    storefrontRuntime.runSync(
+      Effect.logError(
+        `AKROS blog article unreadable: contentId=${entry.contentId} use=${entry.useKey} failure=${failure}`,
+      ),
+    );
+    return undefined;
+  }
+};
+
 /** Read full article bodies only for the requested page. */
 export const listArticles = async (
   language: string,
@@ -241,13 +284,20 @@ export const listArticles = async (
   const published = await publishedUses(ARTICLE_USE_PREFIX, { language }, options);
   const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
   const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
-  const articles = await Promise.all(
-    uses.map(async (entry) => {
-      const slug = articleSlugOf(entry.useKey);
-      return slug === undefined
-        ? undefined
-        : await readArticle(slug, language, { ...options, contentId: entry.contentId });
-    }),
+  const articles: (Article | undefined)[] = [];
+  let next = 0;
+  // Each worker takes the next use when its previous read is answered; results keep Content's order.
+  const worker = async (): Promise<void> => {
+    if (next >= uses.length) {
+      return;
+    }
+    const index = next;
+    next += 1;
+    articles[index] = await readListed(uses[index], language, options);
+    await worker();
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(ARTICLE_READ_CONCURRENCY, uses.length) }, worker),
   );
   const cards: ArticleCard[] = articles
     .filter((article) => article !== undefined)

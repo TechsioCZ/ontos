@@ -37,6 +37,8 @@ const aboutUs = publishedArticle({ kind: "PAGE", title: "O nás", useKey: "page-
 
 let published: ContentJson[];
 let refusal: Response | null;
+/** Use keys whose text the edge refuses with the owner's 403, the way an article naming a Product does without Assortment. */
+let forbidden: string[];
 const searchParams = new URLSearchParams();
 
 /** The Storefront API edge's Content routes over `published`; every other Shell request reaches the owner doubles. */
@@ -77,6 +79,9 @@ const contentsRoute = (request: Request): Response | undefined => {
       ],
       nextCursor: end < matching.length ? String(end) : undefined,
     });
+  }
+  if (useKey !== null && forbidden.includes(useKey)) {
+    return edgeProblem(403, "STOREFRONT_NOT_PERMITTED");
   }
   const [content] = matching;
   return content === undefined ? edgeProblem(404, "CONTENT_NOT_FOUND") : Response.json(content);
@@ -143,6 +148,7 @@ beforeEach(async () => {
   vi.resetModules();
   published = [outdoor, torque, slovak, aboutUs];
   refusal = null;
+  forbidden = [];
   runtime = await setup();
 });
 afterEach(async () => {
@@ -241,6 +247,18 @@ describe("blog articles from OntOS Content", () => {
     expect(screen.getByText("Katalog je dočasně nedostupný")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
     expect(screen.queryByText("Zatím zde nejsou žádné články.")).toBeNull();
+  });
+
+  it("lists the other articles when Content refuses to answer one of them", async () => {
+    forbidden = [outdoor.useKey];
+    const BlogPage = runtime.listPage.default;
+    const { container, screen } = await runtime.renderPage(
+      <BlogPage searchParams={Promise.resolve({})} />,
+    );
+    expect(container.querySelector(".sf-blog-outage")).toBeNull();
+    expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
+      torque.title,
+    ]);
   });
 
   it("shows the same outage message on an article page when Content cannot be read", async () => {
