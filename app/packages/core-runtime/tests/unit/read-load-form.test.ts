@@ -68,9 +68,10 @@ const withExtraKey = { extra: true, load: loadFormHandler };
 const withLoadThatIsNoHandler = { load: loadFormHandler };
 Reflect.set(withLoadThatIsNoHandler, 'load', 'no handler');
 
+const define = (definition: { readonly load: typeof loadFormHandler }) => () =>
+  defineRead(loadFormDescriptor('test.read-load.refused'), definition, loadFormServices);
+
 it('refuses every other shape of the { load } form at definition, naming what is wrong', () => {
-  const define = (definition: { readonly load: typeof loadFormHandler }) => () =>
-    defineRead(loadFormDescriptor('test.read-load.refused'), definition, loadFormServices);
   expect(define(withPrepare)).toThrow(loadStepRefusal);
   expect(define(withPrepared)).toThrow(loadStepRefusal);
   expect(define(withFinish)).toThrow(loadStepRefusal);
