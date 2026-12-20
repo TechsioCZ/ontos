@@ -36637,7 +36637,7 @@
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.order.api.buyer-invoices"
         ],
-        "x-ontos-permission": "No capability: any signed-in customer. Commerce Order answers only invoices of Orders whose buyer is that customer’s Principal"
+        "x-ontos-permission": "As the customer: commerce.order.buyer-invoices.read (the Order buyer portal role). Commerce Order answers only invoices of Orders whose buyer is that customer’s Principal"
       }
     }
   },

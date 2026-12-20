@@ -1,4 +1,5 @@
 import { BuyerInvoicesRequestSchema } from '@app/commerce-order-contracts/buyer-invoices';
+import { ORDER_BUYER_PORTAL_ROLE } from '@app/commerce-order-contracts/portal-roles';
 import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Array as Arr, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -28,8 +29,10 @@ describe('Order records entrypoints', () => {
       'commerce.order.symmy-invoice-import',
     ]);
     expect(acceptedOrdersRead.descriptor.entrypoint.authorization.kind).toBe('protected');
-    // No portal role can name an Order capability, so the buyer's list is narrowed to the Principal by its owner.
-    expect(buyerInvoicesRead.descriptor.entrypoint.authorization.kind).toBe('authenticated_principal');
+    // A buyer asks under the Order buyer portal role, whose one capability is this Read's; the owner narrows the
+    // list to the Principal.
+    expect(buyerInvoicesRead.descriptor.entrypoint.authorization.kind).toBe('protected');
+    expect(ORDER_BUYER_PORTAL_ROLE.capabilities).toEqual([buyerInvoicesRead.descriptor.accessDeclaration?.key]);
     for (const descriptor of [
       acceptedOrdersRead.descriptor,
       buyerInvoicesRead.descriptor,

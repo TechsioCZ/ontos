@@ -89,8 +89,11 @@ const appDirectory = fileURLToPath(new URL('../../../../', import.meta.url));
 const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
-/** One binding activation holds this module's Retail customer role, Pricing's display price role and Privacy's own-Consent role. */
-const ROLES_PER_ACTIVATION = 3;
+/**
+ * One binding activation holds this module's Retail customer role, Pricing's display price role, Privacy's own-Consent
+ * role and Commerce Order's own-invoices role.
+ */
+const ROLES_PER_ACTIVATION = 4;
 /** The real CLI over a journal prefix or the whole owner journal. */
 const migrateOwnerFrom = Effect.fn('ProfileReconciliation.migrateOwner')(function* migrateOwner(
   migrations: string,
