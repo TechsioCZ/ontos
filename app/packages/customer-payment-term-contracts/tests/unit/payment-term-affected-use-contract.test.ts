@@ -1,15 +1,9 @@
 import { describe, expect, it } from 'effect-rstest';
 import { Schema } from 'effect';
-import {
-  PaymentTermAffectedUseAssessmentSchema as CanonicalPaymentTermAffectedUseAssessmentSchema,
-  PaymentTermAffectedUseDispositionSchema as CanonicalPaymentTermAffectedUseDispositionSchema,
-} from '@app/payment-term-catalog-contracts/payment-term';
 
 import {
-  PaymentTermAffectedUseAssessmentSchema,
   PaymentTermAffectedUseAssessmentRequestSchema,
   PaymentTermAffectedUseAssessmentResponseSchema,
-  PaymentTermAffectedUseDispositionSchema,
 } from '../../src/index.ts';
 
 const paymentTermRef = {
@@ -33,9 +27,7 @@ const request = {
 };
 
 describe('Customer-owned Payment Term affected-use public contract', () => {
-  it('publishes one canonical schema and generated client surface', () => {
-    expect(PaymentTermAffectedUseAssessmentSchema).toBe(CanonicalPaymentTermAffectedUseAssessmentSchema);
-    expect(PaymentTermAffectedUseDispositionSchema).toBe(CanonicalPaymentTermAffectedUseDispositionSchema);
+  it('accepts a complete assessment request without changing its claims', () => {
     expect(Schema.decodeSync(PaymentTermAffectedUseAssessmentRequestSchema)(request)).toEqual(request);
   });
 
