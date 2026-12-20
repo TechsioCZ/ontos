@@ -4,6 +4,7 @@ import type { Types } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { readStorefrontEndpoints } from '../../../../packages/commerce-storefront-api-contracts/src/annotations.ts';
+import { composed } from '../../../../packages/commerce-storefront-api-contracts/src/endpoint-facts.ts';
 import { StorefrontApi } from '../../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts';
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
@@ -36,7 +37,8 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
 
 /*
  * The refusals of every published route on the composed Commerce Storefront API (#1414; #1423 AC-1, AC-2; #1427
- * E2E-01). The route inventory is the list under test, so a published route without its refusals fails here. Each
+ * E2E-01). The route inventory is the list under test, so a published route that names this suite as the proof of its
+ * refusals and lacks them fails here. Each
  * route refuses a caller without a storefront token, a Channel it does not serve, the wrong kind of customer session
  * and, for a change, a missing idempotency key and, for a change of a versioned resource, a missing `If-Match`. Each route of a signed-in customer that names a subject also refuses
  * a Current customer who holds nothing on that subject: another customer's existing Retail profile, and another
@@ -45,17 +47,28 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  * of Customer Context or Privacy, publishes an event or completes an Action.
  */
 
-/** Every published endpoint as this suite calls it, from the Storefront API definition. */
-const publishedRoutes = readStorefrontEndpoints(StorefrontApi).endpoints.map(
-  ({ annotations, method, operationId, path, schemas }) => ({
-    carriesBody: schemas.payload.length > 0,
-    channels: annotations.audience.channels,
-    errorCodes: annotations.errorCodes,
-    method,
-    path,
-    routeKey: operationId,
-    signed: !annotations.audience.actors.includes('guest'),
-  }),
+const thisSuite = composed('refusals').file;
+
+/**
+ * Every published endpoint whose definition names this suite as the proof of its refusals, as this suite calls it. The
+ * demo storefront routes (the Commerce Portal realm, carts, orders, inquiries, catalog reads) name their own edge tests:
+ * the realm and those routes refuse by other rules than a customer session.
+ */
+const publishedRoutes = readStorefrontEndpoints(StorefrontApi).endpoints.flatMap(
+  ({ annotations, method, operationId, path, schemas }) =>
+    annotations.acceptance.negative.some(({ file }) => file === thisSuite)
+      ? [
+          {
+            carriesBody: schemas.payload.length > 0,
+            channels: annotations.audience.channels,
+            errorCodes: annotations.errorCodes,
+            method,
+            path,
+            routeKey: operationId,
+            signed: !annotations.audience.actors.includes('guest'),
+          },
+        ]
+      : [],
 );
 type Route = (typeof publishedRoutes)[number];
 
@@ -149,6 +162,11 @@ const pathOf = (route: Route, targets: Targets) => {
   const queries: readonly (readonly [matches: boolean, query: string])[] = [
     // The exact purchase, stated together, of a price or availability no customer holds anything on.
     [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
+    // One linked image of a published article, named in full: an asset no article shows.
+    [
+      route.path.endsWith('/article-image'),
+      `assetId=${targets.id}&language=cs&rendition=full&revisionId=${targets.id}&useKey=about-us&variantId=${targets.id}`,
+    ],
     [route.path.endsWith('/content-changes'), 'after=0'],
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],
@@ -417,6 +435,7 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
       'products.b2b-detail',
       'products.b2b-price',
       'retail-product-price.read',
+      'contents.article-image',
       'contents.read',
       'contents.product-read',
       'contents.variant-read',
