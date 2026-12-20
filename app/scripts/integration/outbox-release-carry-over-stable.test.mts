@@ -167,7 +167,7 @@ const runHostCycle = Effect.fn('stableCarryOverHostCycle')(function* runHostCycl
   );
 });
 
-const fixture = Effect.gen(function* stableCarryOverFixture() {
+const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFixture(state: 'due' | 'backoff') {
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     mode: 'empty',
     purpose: 'publication-release-carry-over',
@@ -278,8 +278,12 @@ const fixture = Effect.gen(function* stableCarryOverFixture() {
       ),
     { concurrency: 1 },
   );
-  // The retiring release's own host tries each job and its owner refuses.
-  yield* runHostCycle(runtime, retiring, retiringWorker);
+  if (state === 'due') {
+    const repository = makeOutboxRepository(runtime, yield* SecureRandom.SecureRandom);
+    yield* repository.matchUnmatched(retiring.snapshot.composition.revision, yield* DateTime.nowAsDate);
+  } else {
+    yield* runHostCycle(runtime, retiring, retiringWorker);
+  }
   const deliveries = admin.executor
     .select({
       attemptRows: sql<number>`(select count(*)::int from ${outboxAttempts} where ${outboxAttempts.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`,
@@ -295,24 +299,26 @@ const fixture = Effect.gen(function* stableCarryOverFixture() {
     .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
     .where(inArray(outboxDeliveries.outboxMessageId, messageIds))
     .orderBy(outboxDeliveries.outboxMessageId);
-  const tried = yield* deliveries;
-  expect(tried).toHaveLength(STABLE_BACKOFF_SECONDS.length);
-  for (const row of tried) {
-    expect(row).toMatchObject({ attemptRows: 1, attemptsCount: 1, claimedBy: null, status: 'pending' });
+  if (state === 'backoff') {
+    const tried = yield* deliveries;
+    expect(tried).toHaveLength(STABLE_BACKOFF_SECONDS.length);
+    for (const row of tried) {
+      expect(row).toMatchObject({ attemptRows: 1, attemptsCount: 1, claimedBy: null, status: 'pending' });
+    }
+    // STABLE's shape: 22 attempts, backing off past the drain budget.
+    yield* Effect.forEach(
+      tried,
+      (row, index) =>
+        admin.executor
+          .update(outboxDeliveries)
+          .set({
+            attemptsCount: STABLE_ATTEMPTS,
+            availableAt: sql`clock_timestamp() + make_interval(secs => ${STABLE_BACKOFF_SECONDS[index] ?? 0})`,
+          })
+          .where(eq(outboxDeliveries.outboxDeliveryId, row.outboxDeliveryId)),
+      { discard: true },
+    );
   }
-  // STABLE's shape: 22 attempts, backing off past the drain budget.
-  yield* Effect.forEach(
-    tried,
-    (row, index) =>
-      admin.executor
-        .update(outboxDeliveries)
-        .set({
-          attemptsCount: STABLE_ATTEMPTS,
-          availableAt: sql`clock_timestamp() + make_interval(secs => ${STABLE_BACKOFF_SECONDS[index] ?? 0})`,
-        })
-        .where(eq(outboxDeliveries.outboxDeliveryId, row.outboxDeliveryId)),
-    { discard: true },
-  );
   const durableWork = admin.executor
     .select({
       revision: applicationCompositionDurableWork.originalRevision,
@@ -335,11 +341,37 @@ const fixture = Effect.gen(function* stableCarryOverFixture() {
 });
 
 it.layer(services, { excludeTestServices: true })('the STABLE Symmy release deadlock of 17 December 2026', (suite) => {
+  suite.effect('moves due Symmy jobs with their debt before their first claim', () =>
+    Effect.gen(function* publishDueJobs() {
+      const f = yield* fixture('due');
+      const worker = symmyWorker(Effect.void);
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-due`, worker, 7200);
+      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
+        Effect.provide(f.layer),
+      );
+      const rows = yield* f.deliveries;
+      expect(rows).toHaveLength(f.messageIds.length);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          attemptRows: 0,
+          attemptsCount: 0,
+          debtRevision: next.snapshot.composition.revision,
+          status: 'pending',
+        });
+      }
+      yield* runHostCycle(f.runtime, next, worker);
+      for (const row of yield* f.deliveries) {
+        expect(row).toMatchObject({ attemptRows: 1, attemptsCount: 1, status: 'done' });
+      }
+      expect(yield* f.durableWork).toEqual([]);
+    }),
+  );
+
   suite.effect(
     'publishes the next release over the real 93a8c77fa3 authority, and its host runs each job exactly once more',
     () =>
       Effect.gen(function* publishesOverStableAuthority() {
-        const f = yield* fixture;
+        const f = yield* fixture('backoff');
         const nextWorker = symmyWorker(Effect.void);
         const next = yield* symmyRelease(`${FIXTURE_NAME}-next`, nextWorker, 7200);
 
@@ -391,7 +423,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
 
   suite.effect('still refuses when the next release changes the Symmy payload schema, naming exactly that', () =>
     Effect.gen(function* refusesChangedPayloadSchema() {
-      const f = yield* fixture;
+      const f = yield* fixture('backoff');
       const changed = defineOutboxWorker(
         {
           ...executeSymmyJobWorker.descriptor,

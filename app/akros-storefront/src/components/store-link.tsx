@@ -29,6 +29,21 @@ const StoreLink = ({ href, onNavigate, ...props }: ComponentProps<typeof NextLin
       href={target}
       onNavigate={(event) => {
         onNavigate?.(event);
+        // The article breadcrumb and back link should return to the actual
+        // listing (including pagination), never an unrelated previous site.
+        if (
+          href === "/blog" &&
+          isHrefString(target) &&
+          window.location.pathname.startsWith(`${target}/`)
+        ) {
+          const current = window.navigation?.currentEntry;
+          const previous = current && window.navigation.entries()[current.index - 1];
+          if (isHrefString(previous?.url) && new URL(previous.url).pathname === target) {
+            event.preventDefault();
+            window.history.back();
+            return;
+          }
+        }
         startNavigationProgress(isHrefString(target) ? target : undefined);
       }}
       prefetch={false}

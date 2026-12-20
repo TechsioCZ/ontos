@@ -2,19 +2,29 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
 import { BlogOutage } from "@/components/blog-outage";
-import { ArticleImage, ArticleDate } from "@/components/content-blocks";
-import { ContentLink } from "@/components/content-link";
-import { StorefrontWideShell } from "@/components/storefront-shell";
+import { ArticleImage } from "@/components/content-blocks";
+import StoreLink from "@/components/store-link";
+import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
+import { StorefrontShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
 import { blogCopy } from "@/content/pages";
 import { CatalogPagination } from "@/components/catalog-pagination";
 import { catalogPageNumber } from "@/lib/catalog-pagination";
-import { marketHref } from "@/ontos/active-market";
+import { getDictionary, marketHref } from "@/ontos/active-market";
 import { ARTICLE_PAGE_SIZE, articleLanguage, listArticles } from "@/ontos/articles";
 
 interface BlogPageProps {
   searchParams: Promise<{ page?: string | string[] }>;
 }
+
+const previewText = (text: string) => {
+  const limit = 200;
+  if (text.length <= limit) {
+    return text;
+  }
+  const boundary = text.lastIndexOf(" ", limit);
+  return `${text.slice(0, boundary > 0 ? boundary : limit).trimEnd()}…`;
+};
 
 const pageNumber = async ({ searchParams }: BlogPageProps) => {
   const { page } = await searchParams;
@@ -36,7 +46,11 @@ export const generateMetadata = async (props: BlogPageProps): Promise<Metadata> 
  * be read for is the outage message with a retry: never an empty blog, never the generic error page.
  */
 const BlogPage = async (props: BlogPageProps) => {
-  const [locale, language] = await Promise.all([contentLocale(), articleLanguage()]);
+  const [locale, language, { header }] = await Promise.all([
+    contentLocale(),
+    articleLanguage(),
+    getDictionary(),
+  ]);
   const copy = blogCopy[locale];
   const articles = await listArticles(language, await pageNumber(props)).catch(() => null);
   let listing: ReactNode;
@@ -49,32 +63,25 @@ const BlogPage = async (props: BlogPageProps) => {
       <div className="sf-blog-grid">
         {articles.cards.map((article) => (
           <article className="sf-blog-card" key={article.slug}>
-            <div className="sf-blog-card__content">
-              {article.coverImage && <ArticleImage image={article.coverImage} />}
+            <StoreLink aria-label={article.title} href={`/blog/${article.slug}`}>
               <h2>{article.title}</h2>
-              <ArticleDate date={article.updatedOn} />
-              {article.perex === undefined ? null : <p>{article.perex}</p>}
-              <ContentLink
-                appearance="ghost"
-                className="inline"
-                href={`/blog/${article.slug}`}
-                severity="secondary"
-                size="current"
-              >
-                {copy.readMore}
-              </ContentLink>
-            </div>
+              {article.coverImage && <ArticleImage image={article.coverImage} />}
+              <p>
+                {article.perex !== undefined && <span>{previewText(article.perex)} </span>}
+                <span className="sf-blog-card__more">{copy.readMore}</span>
+              </p>
+            </StoreLink>
           </article>
         ))}
       </div>
     );
   }
   return (
-    <StorefrontWideShell>
+    <StorefrontShell>
+      <StorefrontBreadcrumbs items={[{ href: "/", label: header.home }, { label: header.blog }]} />
       <article className="sf-blog-page">
         <header className="sf-blog-header">
           <h1>{copy.title}</h1>
-          <p>{copy.intro}</p>
         </header>
         <div className="sf-blog-layout">
           <section aria-label={copy.title}>
@@ -91,7 +98,7 @@ const BlogPage = async (props: BlogPageProps) => {
           </section>
         </div>
       </article>
-    </StorefrontWideShell>
+    </StorefrontShell>
   );
 };
 

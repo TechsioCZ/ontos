@@ -225,10 +225,10 @@ const ResultBlock = ({ block }: { block: Extract<ArticleBlock, { type: "testResu
 export const ArticleImage = ({ image }: { image: NonNullable<Article["coverImage"]> }) => (
   <Image
     alt={image.alt}
+    className="sf-article-image"
     height={image.height}
     loading="lazy"
     src={image.path}
-    style={{ height: "auto", maxWidth: "100%" }}
     unoptimized
     width={image.width}
   />

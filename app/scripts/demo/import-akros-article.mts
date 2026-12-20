@@ -1,5 +1,5 @@
 import { Effect, Option, Schema, Record } from 'effect';
-import { parse } from 'parse5';
+import { parse, parseFragment } from 'parse5';
 import type { DefaultTreeAdapterMap } from 'parse5';
 
 import type { ContentBlock } from '../../packages/content-contracts/src/document/block.ts';
@@ -335,11 +335,20 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       }
     }
   };
+  const addPageIntro = () => {
+    const intro = pages ? byClass(main, 'description margin-1-0 no-margin-top') : undefined;
+    if (intro && label(intro) && label(intro) !== label(heading)) {
+      add({ spans: spans(intro), type: 'paragraph' });
+    }
+  };
+  addPageIntro();
   visit(article);
   if (irregular) {
     return yield* new DemoSeedError({ reason: `${slug}: irregular table` });
   }
-  const description = meta('description');
+  const descriptionText = (raw: string | undefined) =>
+    pages && raw !== undefined && raw.startsWith('<p>') ? label(parseFragment(raw)) : raw;
+  const description = descriptionText(meta('description'));
   const [seoTitle] = find(page, 'title');
   const document = yield* Schema.decodeUnknownEffect(ContentDocumentSchema)({
     blocks,

@@ -115,7 +115,8 @@ it.effect('places inline images between runs without importing banners or the au
 
 it.effect('imports page summaries, accordion labels and the withdrawal attachment without copying controls', () =>
   Effect.gen(function* pageDetails() {
-    const html = `<main><h1>Podmínky</h1><div class="listing-articles row"><article>
+    const html = `<main><h1>Podmínky</h1><div class="description margin-1-0 no-margin-top">Podmínky</div>
+      <div class="listing-articles row"><article>
       <h2><a name="formular">Formulář</a></h2><section><p>Odesílatel: <a href="data/attachments/formular.pdf">Více</a></p></section>
       <button class="accordion-header">CENA</button><p>Podle dohody</p><button>Odeslat</button>
     </article></div></main>`;
@@ -131,6 +132,16 @@ it.effect('imports page summaries, accordion labels and the withdrawal attachmen
       { level: 3, text: 'CENA', type: 'heading' },
       { spans: [{ text: 'Podle dohody' }] },
     ]);
+  }),
+);
+
+it.effect('preserves the separate introduction and strips markup from page metadata', () =>
+  Effect.gen(function* intro() {
+    const html = `<meta name="description" content="<p>Nerezové materiály</p>"><main><h1>O nás</h1>
+      <div class="description margin-1-0 no-margin-top">Nerezové materiály</div><article><p>Vážení zákazníci</p></article></main>`;
+    const { document } = yield* convertArticle(html, 'o-nas', new Map(), () => asset, true);
+    expect(document.blocks[0]).toMatchObject({ spans: [{ text: 'Nerezové materiály' }], type: 'paragraph' });
+    expect(document.seo?.entries).toContainEqual({ field: 'description', text: 'Nerezové materiály' });
   }),
 );
 
