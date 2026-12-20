@@ -11,9 +11,8 @@ import type { ContentTarget } from '../routing/target-resolution.ts';
 import { orSkipped } from './optional-read.ts';
 import { isSafeHref } from './view/encoding.ts';
 
-/** An external address is an absolute `https` one: a relative, scheme-relative or `http` address is never one the editor may write. */
-const isHttpsAddress = (value: string): boolean =>
-  isSafeHref(value) && URL.canParse(value) && new URL(value).protocol === 'https:';
+/** An external address is an absolute `http` or `https` one: a relative or scheme-relative address is never external. */
+const isExternalAddress = (value: string): boolean => isSafeHref(value) && URL.canParse(value);
 
 type Block = StorefrontContent['blocks'][number];
 type Span = Extract<Block, { readonly type: 'paragraph' }>['spans'][number];
@@ -145,7 +144,7 @@ export const resolveContentLinks = Effect.fn('StorefrontRender.resolveContentLin
   );
   for (const [key, target] of wanted) {
     if (target.type === 'external') {
-      if (target.usable && isHttpsAddress(target.url)) {
+      if (target.usable && isExternalAddress(target.url)) {
         index.set(key, target.url);
       }
     } else if (internal.size < MAXIMUM_CHECKED_LINKS) {
@@ -165,7 +164,7 @@ export const resolveContentLinks = Effect.fn('StorefrontRender.resolveContentLin
         }
         if (route.kind === 'PRODUCT' && content.destinations !== undefined) {
           const destination = content.destinations.find((item) => item.productId === route.productRef.resourceId);
-          if (destination !== undefined && isHttpsAddress(destination.url)) {
+          if (destination !== undefined && isExternalAddress(destination.url)) {
             index.set(key, destination.url);
           }
           return;

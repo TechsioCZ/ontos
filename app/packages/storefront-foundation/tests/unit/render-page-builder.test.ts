@@ -657,12 +657,13 @@ const renderedLink = (address: string) =>
     ),
   );
 
-// C2-F18, m7: an external link of editorial content is an https address: the owner's contract refuses any other when the
-// content is read, and the renderer links nothing else
-it.effect('links an external address that is https, and the contract refuses any other when the content is read', () =>
+// C2-F18, m7: an external link of editorial content is an absolute http(s), mailto or tel address: the owner's contract
+// refuses any other scheme or a relative address when the content is read, and the renderer links nothing else
+it.effect('links an external http(s) address, and the contract refuses any other when the content is read', () =>
   Effect.gen(function* external() {
     expect(JSON.stringify(yield* renderedLink('https://example.org/a'))).toContain('"href":"https://example.org/a"');
-    for (const refused of ['http://example.org/b', '/cs/aku-vrtacka', '//example.org/c', 'data:text/html,x']) {
+    expect(JSON.stringify(yield* renderedLink('http://example.org/b'))).toContain('"href":"http://example.org/b"');
+    for (const refused of ['/cs/aku-vrtacka', '//example.org/c', 'data:text/html,x']) {
       expect(() => withLink(refused), refused).toThrow();
     }
   }),
