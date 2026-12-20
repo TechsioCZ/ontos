@@ -51,7 +51,7 @@ const readCause = (hidden: StorefrontProblemCause) => ownerReadCause(hidden, una
 
 const decodeLookup = Schema.decodeUnknownEffect(StorefrontCustomerOrdersLookupSchema);
 
-const readRecords = (channel: StorefrontChannelRequestContext, request: StorefrontRecordsRequest) =>
+export const readStorefrontRecords = (channel: StorefrontChannelRequestContext, request: StorefrontRecordsRequest) =>
   callStorefrontOwner(
     channel,
     ownerJson(channel, {
@@ -67,7 +67,7 @@ const readRecords = (channel: StorefrontChannelRequestContext, request: Storefro
 const records = (
   { payload }: { readonly payload: StorefrontPublicRecordsRequest },
   channel: StorefrontChannelRequestContext,
-) => readRecords(channel, payload);
+) => readStorefrontRecords(channel, payload);
 
 const media = (
   { payload }: { readonly payload: StorefrontProductMediaRequest },
@@ -114,7 +114,9 @@ const customerOrders = Effect.fn('StorefrontMerchandiseIngress.customerOrders')(
   const lookup = yield* decodeLookup({ ...query, customerAccountId: account.id }).pipe(
     Effect.catchTag('SchemaError', () => channel.refuse(unavailable)),
   );
-  const answer = yield* readRecords(channel, { view: { storefront: true, storefrontCustomerOrders: lookup } });
+  const answer = yield* readStorefrontRecords(channel, {
+    view: { storefront: true, storefrontCustomerOrders: lookup },
+  });
   // Only orders of the proven account are answered.
   if (answer.orders.some((order) => order.customerAccountId !== account.id)) {
     return yield* channel.refuse(unavailable);

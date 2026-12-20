@@ -164,7 +164,31 @@ const withheldReference = (reference: Reference, shown: ShownCatalog): Option.Op
   return Option.some({ ...reference, content: withField(placed, 'attribution', shownAttribution) });
 };
 
+type Spans = Extract<PublishedBlock, { readonly type: 'paragraph' }>['spans'];
+
+// A link is navigation, not a subject. Keep its label without exposing a hidden Product's reference.
+const visibleLinks = (spans: Spans, shown: ShownCatalog): Spans =>
+  spans.map((span) => {
+    if (
+      span.type === 'link' &&
+      span.link.target.type === 'product' &&
+      !shown.product(span.link.target.productRef.resourceId)
+    ) {
+      return { text: span.link.text, type: 'text' };
+    }
+    return span;
+  });
+
 const withheldBlock = (block: PublishedBlock, shown: ShownCatalog): Option.Option<PublishedBlock> => {
+  if (block.type === 'paragraph') {
+    return keptWhenShown({ ...block, spans: visibleLinks(block.spans, shown) }, shown);
+  }
+  if (block.type === 'bulletList') {
+    return keptWhenShown({ ...block, items: block.items.map((item) => visibleLinks(item, shown)) }, shown);
+  }
+  if (block.type === 'mediaPlacement' && block.caption !== undefined) {
+    return keptWhenShown({ ...block, caption: visibleLinks(block.caption, shown) }, shown);
+  }
   if (block.type === 'comparisonTable') {
     return withheldTable(block, shown);
   }

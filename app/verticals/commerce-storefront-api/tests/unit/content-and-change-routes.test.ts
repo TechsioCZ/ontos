@@ -369,6 +369,7 @@ const run = <Answer, Failure, Requirements>(
       }),
       Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
+      Effect.provide(FetchHttpClient.layer),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.provide(ConfigProvider.layer(routeLimits)),
       Effect.provide(Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
@@ -397,6 +398,14 @@ const variantRead = (routeVariantId: string) => (channel: StorefrontChannelReque
     },
     channel,
   );
+
+const link = (id: string, text: string) => ({
+  link: {
+    target: { productRef: catalog('product', id), type: 'product', verification: 'NOT_VERIFIED_BY_CONTENT' },
+    text,
+  },
+  type: 'link',
+});
 
 describe('Content routes', () => {
   it.live('routes a full-length use key and lets the schema reject the next character', () =>
@@ -435,6 +444,64 @@ describe('Content routes', () => {
       expect(wire.calls.filter(({ pathname }) => pathname === publishedRead).map(({ body }) => body)).toEqual([
         { context: {}, language: 'cs-CZ', use: { useKey } },
       ]);
+    }),
+  );
+
+  it.effect('reads article product links without Assortment and keeps hidden link text', () =>
+    Effect.gen(function* article() {
+      const visible = link(shownProduct, 'Shop');
+      const { calls, result } = yield* run(
+        (channel) =>
+          read({
+            ...channel,
+            delegate: (owner, scope) =>
+              owner === 'assortment'
+                ? channel.refuse({ code: 'STOREFRONT_NOT_PERMITTED' })
+                : channel.delegate(owner, scope),
+            storefrontAppId: 'akros-storefront',
+          }),
+        {
+          '/merchandise-api/reads/records': () =>
+            Response.json({
+              orders: [],
+              products: [
+                {
+                  active: true,
+                  category: 'Tools',
+                  createdAt: '2026-01-01T00:00:00Z',
+                  currentPriceMinor: 100,
+                  id: shownProduct,
+                  lowStock: false,
+                  lowStockThreshold: 0,
+                  name: 'Bolt',
+                  priceHistory: [],
+                  sku: 'B',
+                  stockOnHand: 1,
+                  stockValueMinor: 100,
+                  unit: 'ks',
+                  updatedAt: '2026-01-01T00:00:00Z',
+                },
+              ],
+              revision: 1,
+            }),
+          [publishedRead]: () =>
+            Response.json({
+              ...publishedOf(),
+              blocks: [{ ...paragraph('links'), spans: [visible, link(hiddenProduct, 'Hidden')] }],
+              kind: 'ARTICLE',
+            }),
+        },
+      );
+      expect(result).toMatchObject({ answer: { blocks: [{ spans: [visible, { text: 'Hidden', type: 'text' }] }] } });
+      expect(calls[1]?.body).toMatchObject({
+        view: {
+          storefront: true,
+          storefrontCatalog: {
+            productIds: expect.arrayContaining([shownProduct, hiddenProduct]),
+            storefrontAppId: 'akros-storefront',
+          },
+        },
+      });
     }),
   );
 

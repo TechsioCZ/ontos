@@ -2,6 +2,7 @@ import { readContent, listContent, readProductContent } from '../application/rea
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Aead, Mac } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { answerArticleImage, answerChanges, readLinkedVariantContent } from '../application/read-content.ts';
@@ -28,6 +29,7 @@ export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefron
     .handle('changes', publicRead({ channels: ['B2C'], routeKey: 'contents.changes' }, answerChanges)),
 ).pipe(
   Layer.provide(ResourceServices.live),
+  Layer.provide(FetchHttpClient.layer),
   Layer.provide(storefrontChannelBoundaryLive(contentsChannelEntrypoint)),
   Layer.provide(Aead.layerWebCrypto),
   Layer.provide(Mac.layerWebCrypto),
