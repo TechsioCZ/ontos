@@ -70,3 +70,106 @@ test('every STABLE VPN join ends only when db18 resolves, and gives up after 30 
     assert.match(unresolved.stderr, /db18 did not resolve within 30 s/u);
   }
 });
+
+const mode = workflow.jobs['outbox-dead-delivery'];
+const named = (name) => mode.steps.find((step) => step.name === name);
+const secretsOf = (value) => [...JSON.stringify(value).matchAll(/secrets\.([A-Z0-9_]+)/gu)].map(([, name]) => name);
+const varsOf = (value) => [...JSON.stringify(value).matchAll(/vars\.([A-Z0-9_]+)/gu)].map(([, name]) => name);
+const REQUEST = {
+  ACTION: 'release',
+  MESSAGE_ID: '510a39db-7124-4bda-8e18-b26fb8c1c982',
+  OPERATOR: 'github:release-manager',
+  REASON: 'Search work of the old release; it can\'t run it. $(touch pwned) `touch pwned` "quoted" ${HOME}',
+  TENANT_ID: '3f3bacd0-8dc8-4228-820a-5b245f15c8c0',
+  WORKER_KEY: 'commerce.search.run-search-projection-work',
+};
+const LIST = {
+  ACTION: 'list',
+  MESSAGE_ID: '',
+  OPERATOR: 'github:release-manager',
+  REASON: '',
+  TENANT_ID: '',
+  WORKER_KEY: '',
+};
+
+test('the operator mode sits behind every guard a delivery sits behind, with only the Zerops token', () => {
+  const { inputs } = workflow.on.workflow_dispatch;
+  assert.deepEqual(inputs.mode.options, ['deliver', 'outbox-dead-delivery']);
+  assert.equal(inputs.mode.default, 'deliver');
+  assert.deepEqual(inputs.action.options, ['list', 'release']);
+  const deliver = workflow.jobs.deliver;
+  assert.match(deliver.if, /\) && inputs\.mode == 'deliver'$/u);
+  assert.equal(mode.if, deliver.if.replace("inputs.mode == 'deliver'", "inputs.mode == 'outbox-dead-delivery'"));
+  assert.deepEqual(mode.concurrency, deliver.concurrency);
+  assert.deepEqual(mode.environment, deliver.environment);
+  assert.deepEqual(mode.permissions, { contents: 'read' });
+  assert.deepEqual([...new Set(secretsOf(mode))], ['ZEROPS_TOKEN']);
+  assert.deepEqual([...new Set(varsOf(mode))].sort(), ['ZEROPS_APP_SERVICE_ID', 'ZEROPS_PROJECT_ID']);
+  // The project guard is the delivery's own, and the checked inputs, the trunk and the guard come before anything else.
+  const guard = deliver.steps.find((step) => step.env?.EXPECTED_PROJECT);
+  assert.deepEqual(named(guard.name), guard);
+  assert.deepEqual(
+    mode.steps.slice(0, 3).map((step) => step.name),
+    ['Check the operator request', 'Require the dispatched commit on demo/sales-crm', guard.name],
+  );
+  assert.deepEqual(secretsOf(mode.steps.slice(0, 3)), []);
+  // No input is ever interpolated into a shell line; each reaches it through env.
+  for (const step of mode.steps) assert.doesNotMatch(String(step.run ?? ''), /\$\{\{/u, step.name);
+  assert.doesNotMatch(JSON.stringify(mode), /redrive/u);
+});
+
+test('the operator request is checked on the runner before anything connects', () => {
+  const check = named('Check the operator request');
+  for (const accepted of [REQUEST, LIST]) {
+    const result = runStep(check, accepted);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(`${result.stdout}${result.summary}`, /old release/u);
+  }
+  assert.match(
+    runStep(check, REQUEST).summary,
+    /Action: release\n- Operator: github:release-manager\n- Tenant: 3f3bacd0/u,
+  );
+  for (const change of [
+    { ACTION: 'redrive' },
+    { ACTION: '' },
+    { ...LIST, TENANT_ID: REQUEST.TENANT_ID },
+    { ...LIST, MESSAGE_ID: REQUEST.MESSAGE_ID },
+    { ...LIST, WORKER_KEY: REQUEST.WORKER_KEY },
+    { ...LIST, REASON: 'why' },
+    { TENANT_ID: '' },
+    { TENANT_ID: REQUEST.TENANT_ID.toUpperCase() },
+    { MESSAGE_ID: '' },
+    { MESSAGE_ID: `${REQUEST.MESSAGE_ID}; rm -rf /` },
+    { WORKER_KEY: '' },
+    { WORKER_KEY: 'Commerce.Search' },
+    { WORKER_KEY: '$(id)' },
+    { REASON: '' },
+    { REASON: '   ' },
+    { REASON: 'two\nlines' },
+    { REASON: 'x'.repeat(501) },
+  ]) {
+    const result = runStep(check, { ...REQUEST, ...change });
+    assert.notEqual(result.status, 0, JSON.stringify(change));
+  }
+});
+
+test('the tool step passes each value as one inert argument, the dispatcher as operator', () => {
+  const run = named('Run the tool on the app container');
+  assert.equal(run.env.OPERATOR, 'github:${{ github.actor }} (Zerops STABLE Release outbox-dead-delivery)');
+  const node = 'for a in "$@"; do printf "%s\\n" "$a"; done >>"$SCRATCH/calls"';
+  const result = runStep(run, REQUEST, { node, touch: 'echo touched >>"$SCRATCH/calls"' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.calls.trimEnd().split('\n'), [
+    'ops/zerops-stable/outbox-dead-delivery.mjs',
+    '--action=release',
+    `--tenant-id=${REQUEST.TENANT_ID}`,
+    `--message-id=${REQUEST.MESSAGE_ID}`,
+    `--worker-key=${REQUEST.WORKER_KEY}`,
+    `--operator=${REQUEST.OPERATOR}`,
+    `--reason=${REQUEST.REASON}`,
+  ]);
+  // The tool step follows the VPN join, and the join is cleared whatever happens.
+  const names = mode.steps.map((step) => step.name);
+  assert.ok(names.indexOf('Join the STABLE project VPN') < names.indexOf(run.name));
+  assert.equal(mode.steps.at(-1).if, "always() && steps.vpn.outputs.state-directory != ''");
+});

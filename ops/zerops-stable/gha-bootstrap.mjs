@@ -331,9 +331,10 @@ export const workloadsScript = (registrations, apply) =>
  * `ssh app` over the project VPN; the script (with its secrets) is ssh's stdin, its output goes to this stderr. The
  * runner has no SSH identity of its own, so each call presents a fresh throwaway key. The script is POSIX sh: the
  * container's Alpine image guarantees `sh`, not bash. With `capture`, the script's stdout is also returned, for a
- * plan check.
+ * plan check. With `withhold`, nothing reaches this stderr: the exit status, stdout and stderr are returned, failed or
+ * not, for a caller that prints into a public log only what it has read (outbox-dead-delivery.mjs).
  */
-export const runRemote = (script, { capture = false, run = spawnSync } = {}) => {
+export const runRemote = (script, { capture = false, run = spawnSync, withhold = false } = {}) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-stable-ssh-'));
   try {
     const identity = path.join(directory, 'id_ed25519');
@@ -354,8 +355,17 @@ export const runRemote = (script, { capture = false, run = spawnSync } = {}) => 
         'app',
         'sh -l -s',
       ],
-      { encoding: 'utf8', input: script, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', capture ? 'pipe' : 2, 2] },
+      {
+        encoding: 'utf8',
+        input: script,
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: withhold ? 'pipe' : ['pipe', capture ? 'pipe' : 2, 2],
+      },
     );
+    if (withhold) {
+      if (result.error) fail('ssh could not be started');
+      return { status: result.status, stderr: result.stderr ?? '', stdout: result.stdout ?? '' };
+    }
     if (capture && typeof result.stdout === 'string') process.stderr.write(result.stdout);
     if (result.error || result.status !== 0) fail('a step on the app container failed (its output is above)');
     return capture ? result.stdout : undefined;

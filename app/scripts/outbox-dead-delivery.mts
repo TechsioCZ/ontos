@@ -11,13 +11,21 @@ import {
   listDeadOutboxDeliveries,
   resolveDeadOutboxDelivery,
 } from '../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
-import type { OutboxDeliveryResolutionReceipt } from '../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
+import type {
+  DeadOutboxDelivery,
+  OutboxDeliveryResolutionReceipt,
+} from '../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from './application-composition-authority-publication.mts';
 
 export class OutboxDeadDeliveryCommandError extends Schema.TaggedError<OutboxDeadDeliveryCommandError>()(
   'OutboxDeadDeliveryCommandError',
   { reason: Schema.String },
-) {}
+) {
+  /** The code-authored reason is the failure line the runtime prints; without it the line names only the class. */
+  override get message(): string {
+    return this.reason;
+  }
+}
 
 const WORKER_KEY_PATTERN = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 const COMPOSITION_REVISION_PATTERN = /^[a-f0-9]{64}$/u;
@@ -103,17 +111,31 @@ const failureSummary = (problem: { readonly _tag: string }): string => {
   return isCommandError(problem) ? problem.reason : problem._tag;
 };
 
+const causeSummary = (cause: Cause.Cause<{ readonly _tag: string }>): string =>
+  Option.match(Cause.findErrorOption(cause), { onNone: () => 'a defect or an interruption', onSome: failureSummary });
+
 /**
  * A failed resolution as a public log may carry it. The database's own errors (a connection, a login, a trigger) can
  * name roles, hosts and connection details, so their cause never leaves this process.
  */
 export const resolutionFailure = (action: 'redrive' | 'release', cause: Cause.Cause<{ readonly _tag: string }>) =>
-  new OutboxDeadDeliveryCommandError({
-    reason: `The ${action} did not take effect (${Option.match(Cause.findErrorOption(cause), {
-      onNone: () => 'a defect or an interruption',
-      onSome: failureSummary,
-    })})`,
-  });
+  new OutboxDeadDeliveryCommandError({ reason: `The ${action} did not take effect (${causeSummary(cause)})` });
+
+/** A failed list, summarized as a failed resolution is. */
+export const listFailure = (cause: Cause.Cause<{ readonly _tag: string }>) =>
+  new OutboxDeadDeliveryCommandError({ reason: `The list did not complete (${causeSummary(cause)})` });
+
+/**
+ * One dead delivery of `list`, on one line: the arguments that name it, its delivery id, consumer, tracked revision,
+ * the time it died and its last error, whose line breaks and other control characters become spaces so that it stays
+ * on this line. The STABLE workflow mode `outbox-dead-delivery` (ops/zerops-stable/outbox-dead-delivery.mjs) reads it
+ * and prints only the ids, the worker key, the attempts and the time.
+ */
+export const deadDeliveryListLine = (delivery: DeadOutboxDelivery): string =>
+  `${describeDeadOutboxDeliveries([delivery])} delivery=${delivery.outboxDeliveryId} ` +
+  `consumer=${delivery.consumerModuleKey} trackedRevision=${delivery.completionOriginalRevision ?? 'none'} ` +
+  `deadSince=${delivery.updatedAt.toISOString()} ` +
+  `lastError=${delivery.lastError === null ? 'none' : delivery.lastError.replaceAll(/\p{Cc}+/gu, ' ')}`;
 
 const resolutionFlags = {
   messageId: Flag.String('message-id').pipe(Flag.withDescription('Dead delivery Outbox message id')),
@@ -171,17 +193,17 @@ const listCommand = Command.make(
         return yield* Console.log('No dead Outbox deliveries match.');
       }
       for (const delivery of dead) {
-        yield* Console.log(
-          `${describeDeadOutboxDeliveries([delivery])} consumer=${delivery.consumerModuleKey} ` +
-            `trackedRevision=${delivery.completionOriginalRevision ?? 'none'} deadSince=${delivery.updatedAt.toISOString()} ` +
-            `lastError=${delivery.lastError ?? 'none'}`,
-        );
+        yield* Console.log(deadDeliveryListLine(delivery));
       }
       return yield* Effect.void;
-    }),
+    }).pipe(Effect.catchCause((cause) => Effect.fail(listFailure(cause)))),
 ).pipe(
   Command.withDescription('List dead Outbox deliveries, optionally only those tracked for one composition'),
-  Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive),
+  Command.provide(() =>
+    ApplicationCompositionAuthorityAdminDatabaseLive.pipe(
+      Layer.catchCause((cause) => Layer.effect(CoreDatabase, Effect.fail(listFailure(cause)))),
+    ),
+  ),
 );
 
 const cli = Command.make('outbox-dead-delivery').pipe(

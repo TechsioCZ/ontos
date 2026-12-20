@@ -49,6 +49,7 @@ export interface DeadOutboxDelivery extends OutboxDeliveryReference {
   readonly completionOriginalRevision: string | null;
   readonly consumerModuleKey: string;
   readonly lastError: string | null;
+  readonly outboxDeliveryId: string;
   readonly updatedAt: Date;
 }
 
@@ -82,6 +83,7 @@ export const listDeadOutboxDeliveries = (
       lastError: sql<string | null>`(select ${outboxAttempts.errorMessage} from ${outboxAttempts}
         where ${outboxAttempts.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
         order by ${outboxAttempts.startedAt} desc limit 1)`,
+      outboxDeliveryId: outboxDeliveries.outboxDeliveryId,
       outboxMessageId: outboxDeliveries.outboxMessageId,
       tenantId: outboxMessages.tenantId,
       updatedAt: outboxDeliveries.updatedAt,

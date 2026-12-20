@@ -50,6 +50,38 @@ may list a tenant whose owner signs in with a demo fixture login (the preserved 
 the reconcile only signs in to existing accounts, while the first install (`before-app`, `after-app`) still refuses
 such a login, because it would create an account with a published password.
 
+## Preserved STABLE: dead Outbox deliveries (emergency mode)
+
+Use it when STABLE's boot is held by dead Outbox deliveries (the app log says "Dead Outbox deliveries block this
+startup"), typically after an install that left an old release's Search delivery dead. `zerops-stage.yml` mode
+`outbox-dead-delivery` runs the serving release's audited tool (`pnpm outbox:dead-delivery`) on the app container
+and delivers nothing. `list` is read only. `release` ends one exact delivery without delivery and records you as
+operator, with the reason. The mode offers no redrive, no bulk action and no SQL.
+
+Release, not redrive, is right for a delivery whose worker the serving (old) release cannot run: a redriven delivery
+goes back to that release and dies again. A released delivery's work is not done, so **request a RECONCILE of Search
+for that Tenant afterwards**.
+
+The workflow is disabled between releases, so enable it, dispatch, wait for the run, and disable it again. Do not
+disable it while `release.sh` runs, because `release.sh` disables it at its end. The mode uses the delivery's
+`zerops-stage` queue. It waits while an install runs and never runs during one. A newer pending run replaces an older
+pending one, whatever its mode, so dispatch only when no release is waiting.
+
+```sh
+gh workflow enable zerops-stage.yml -R TechsioCZ/ontos
+gh workflow run zerops-stage.yml -R TechsioCZ/ontos --ref demo/sales-crm -f mode=outbox-dead-delivery -f action=list
+gh workflow run zerops-stage.yml -R TechsioCZ/ontos --ref demo/sales-crm -f mode=outbox-dead-delivery -f action=release \
+  -f tenant-id=<uuid> -f message-id=<uuid> -f worker-key=<worker key> -f reason='<one line, at most 500 characters>'
+gh workflow disable zerops-stage.yml -R TechsioCZ/ontos   # once the run has completed
+```
+
+Take the three ids from the list. The runner checks every input before it connects. `list` takes no other input.
+`release` needs all four: lowercase UUIDs, a worker key, and a one-line reason that is never printed. The log is
+public. It shows the action, the operator, and per dead delivery its delivery id, Tenant, message, worker key,
+attempts and the time it died, then the total. For a release it shows the tool's outcome line, and for a failure the
+tool's error code and reason. It never shows the tool's other output. The runs are named `STABLE operator mode
+outbox-dead-delivery (delivers nothing)`, and the next release's delivery plan ignores them.
+
 ## DEV delivery
 
 `zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.

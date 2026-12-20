@@ -13,6 +13,7 @@ const dead = {
   completionOriginalRevision: null,
   consumerModuleKey: 'commerce.market-catalog',
   lastError: 'not included in the startup diagnostic',
+  outboxDeliveryId: '0b7f3c1e-2d4a-4f6b-8c9d-1e2f3a4b5c6d',
   outboxMessageId: 'ce579216-a027-48bb-a346-51b6ca7ee758',
   tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
   updatedAt: new Date('2026-11-02T16:33:45Z'),

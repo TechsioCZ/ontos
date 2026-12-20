@@ -7,6 +7,8 @@ import {
   OutboxDeadDeliveryCommandError,
   decodeOutboxDeadDeliveryListArguments,
   decodeOutboxDeadDeliveryResolutionArguments,
+  deadDeliveryListLine,
+  listFailure,
   resolutionFailure,
   resolutionOutcomeLine,
 } from '../outbox-dead-delivery.mts';
@@ -156,11 +158,34 @@ describe('outbox dead-delivery public output', () => {
     expect(query.reason).toBe('The release did not take effect (DatabaseQueryError)');
     const defect = resolutionFailure('release', Cause.die(databaseCause));
     expect(defect.reason).toBe('The release did not take effect (a defect or an interruption)');
-    for (const problem of [resolution, database, query, defect]) {
+    const list = listFailure(Cause.fail({ _tag: 'DatabaseQueryError' }));
+    expect(list.reason).toBe('The list did not complete (DatabaseQueryError)');
+    for (const problem of [resolution, database, query, defect, list]) {
       const printed = JSON.stringify(problem);
       expect(printed).not.toContain(ROLE);
       expect(printed).not.toContain(HOST);
       expect(printed).not.toContain('postgresql://');
+      // The runtime prints a failure as its class and message: the message is the reason, not an empty string.
+      expect(problem.message).toBe(problem.reason);
     }
+  });
+
+  it('lists one dead delivery on one line with its delivery id, an error that spans lines on it too', () => {
+    const line = deadDeliveryListLine({
+      attemptsCount: 5,
+      completionOriginalRevision: null,
+      consumerModuleKey: 'commerce.order',
+      lastError: `relation missing\n--tenant-id ${valid.tenantId} (attempts 1)`,
+      outboxDeliveryId: '9d0e3c1a-6b2f-4a8e-9c7d-1e2f3a4b5c6d',
+      outboxMessageId: valid.messageId,
+      tenantId: valid.tenantId,
+      updatedAt: new Date('2026-12-20T05:00:00.000Z'),
+      workerKey: valid.workerKey,
+    });
+    expect(line).toBe(
+      `--tenant-id ${valid.tenantId} --message-id ${valid.messageId} --worker-key ${valid.workerKey} (attempts 5) ` +
+        'delivery=9d0e3c1a-6b2f-4a8e-9c7d-1e2f3a4b5c6d consumer=commerce.order trackedRevision=none ' +
+        `deadSince=2026-12-20T05:00:00.000Z lastError=relation missing --tenant-id ${valid.tenantId} (attempts 1)`,
+    );
   });
 });

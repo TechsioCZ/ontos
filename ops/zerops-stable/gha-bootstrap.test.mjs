@@ -282,6 +282,28 @@ test('app container steps carry secrets only on ssh stdin, never as an argument'
   assert.throws(() => runRemote('exit 1', { run: failing('ssh-keygen') }), /ssh-keygen could not create/u);
 });
 
+test('a withheld app container step echoes nothing and returns its status and output, failed or not', () => {
+  const stdio = [];
+  const answer = (command, _args, options) => {
+    if (command === 'ssh') stdio.push(options.stdio);
+    return command === 'ssh' ? { status: 1, stderr: 'role ontos_admin at db18', stdout: 'line' } : { status: 0 };
+  };
+  const written = [];
+  const write = process.stderr.write;
+  process.stderr.write = (chunk) => written.push(chunk);
+  try {
+    assert.deepEqual(runRemote('exit 1', { run: answer, withhold: true }), {
+      status: 1,
+      stderr: 'role ontos_admin at db18',
+      stdout: 'line',
+    });
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.deepEqual(stdio, ['pipe']);
+  assert.deepEqual(written, []);
+});
+
 test('the remote steps are POSIX sh, and a failed workload dry run stops the script', () => {
   const bundle = parse(bundleValue());
   for (const script of [accountsScript(bundle.accounts, true), workloadsScript({ schemaVersion: 1, tenants: [] }, true)]) {

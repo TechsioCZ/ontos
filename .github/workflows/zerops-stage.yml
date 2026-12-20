@@ -16,6 +16,10 @@ name: Zerops STABLE Release (explicit dispatch only)
 # Cloudflare stays in front of stage only as DNS, WAF and Access.
 # This historical stage project is now STABLE. Never deploy branch pushes here.
 # Dispatch only when the user explicitly authorizes a stable release (ops/zerops-stable/release.sh).
+# The mode outbox-dead-delivery delivers nothing: it is STABLE's emergency tool for dead Outbox deliveries (the job
+# outbox-dead-delivery). Its runs carry their own name, so the delivery history never takes one for a delivery
+# (app/scripts/zerops/read-delivery-history.sh).
+run-name: ${{ inputs.mode == 'outbox-dead-delivery' && 'STABLE operator mode outbox-dead-delivery (delivers nothing)' || 'Zerops STABLE Release (explicit dispatch only)' }}
 on:
   workflow_dispatch:
     inputs:
@@ -31,6 +35,36 @@ on:
         description: Share one warmed connection with the first upload of each service
         type: boolean
         default: false
+      mode:
+        description: 'deliver (a release) or outbox-dead-delivery (list the dead Outbox deliveries, or release one; delivers nothing, and waits while an install runs)'
+        type: choice
+        default: deliver
+        options:
+          - deliver
+          - outbox-dead-delivery
+      action:
+        description: 'outbox-dead-delivery only: list (read only, takes no other input) or release (ends one dead delivery without delivery; never redrive)'
+        type: choice
+        default: list
+        options:
+          - list
+          - release
+      tenant-id:
+        description: 'outbox-dead-delivery release only: the Tenant id of the dead delivery (lowercase UUID)'
+        type: string
+        default: ''
+      message-id:
+        description: 'outbox-dead-delivery release only: its Outbox message id (lowercase UUID)'
+        type: string
+        default: ''
+      worker-key:
+        description: 'outbox-dead-delivery release only: its worker key (lowercase letters, digits, dots, dashes)'
+        type: string
+        default: ''
+      reason:
+        description: 'outbox-dead-delivery release only: why, recorded with the release (one line, at most 500 characters; never printed; the dispatcher is recorded as the operator)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -53,11 +87,12 @@ env:
   ONTOS_INTERNAL_SYMMY_INGRESS: '1'
 
 jobs:
-  # Only deliveries take the zerops-stage queue. No running delivery is cancelled; a newer pending one replaces an
-  # older pending one. A release whose commit stage already runs something newer than skips, so stage never goes back.
+  # Deliveries and the operator mode outbox-dead-delivery take the zerops-stage queue. No running run is cancelled; a
+  # newer pending one replaces an older pending one, whichever mode either has. A release whose commit stage already
+  # runs something newer than skips, so stage never goes back.
   deliver:
     name: Deliver and verify CI-proven stage
-    if: github.ref == 'refs/heads/demo/sales-crm' || startsWith(github.ref, 'refs/heads/candidate/')
+    if: (github.ref == 'refs/heads/demo/sales-crm' || startsWith(github.ref, 'refs/heads/candidate/')) && inputs.mode == 'deliver'
     concurrency:
       group: zerops-stage
       cancel-in-progress: false
@@ -431,6 +466,183 @@ jobs:
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: node ops/zerops-stable/stage-markets.mjs
+
+  # STABLE's emergency tool for dead Outbox deliveries (ops/zerops-stable/README.md, "Dead Outbox deliveries"): `list`
+  # prints them, read only; `release` ends one exact dead delivery without delivery through the serving release's
+  # audited tool (`pnpm outbox:dead-delivery release`), the dispatcher recorded as the operator. No redrive, no bulk
+  # action, no SQL. It sits behind what a delivery sits behind: this dispatch-only workflow (disabled between releases),
+  # a commit on the trunk, the stage-edge environment, the fixed STABLE project guard and the zerops-stage queue, so it
+  # waits while an install runs and never runs during one. The inputs reach the shell only through env and are checked
+  # before anything connects. The log shows the action, the ids, the worker key, counts, times, the operator and the ids
+  # of the tool's outcome line (ops/zerops-stable/outbox-dead-delivery.mjs), never the reason or the tool's own output.
+  outbox-dead-delivery:
+    name: Dead Outbox deliveries on STABLE (operator mode)
+    if: (github.ref == 'refs/heads/demo/sales-crm' || startsWith(github.ref, 'refs/heads/candidate/')) && inputs.mode == 'outbox-dead-delivery'
+    concurrency:
+      group: zerops-stage
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    environment:
+      name: stage-edge
+      deployment: false
+    env:
+      ZEROPS_PROJECT_ID: ${{ vars.ZEROPS_PROJECT_ID }}
+      ZEROPS_APP_SERVICE_ID: ${{ vars.ZEROPS_APP_SERVICE_ID }}
+    steps:
+      - name: Check the operator request
+        env:
+          ACTION: ${{ inputs.action }}
+          TENANT_ID: ${{ inputs.tenant-id }}
+          MESSAGE_ID: ${{ inputs.message-id }}
+          WORKER_KEY: ${{ inputs.worker-key }}
+          REASON: ${{ inputs.reason }}
+          OPERATOR: github:${{ github.actor }}
+        run: |
+          set -euo pipefail
+          uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          worker='^[a-z][a-z0-9]*([.-][a-z0-9]+)*\.[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+          case "$ACTION" in
+            list)
+              if [[ -n "$TENANT_ID$MESSAGE_ID$WORKER_KEY$REASON" ]]; then
+                echo '::error::list takes no tenant-id, message-id, worker-key or reason'
+                exit 1
+              fi
+              ;;
+            release)
+              [[ "$TENANT_ID" =~ $uuid ]] || { echo '::error::tenant-id must be a lowercase UUID'; exit 1; }
+              [[ "$MESSAGE_ID" =~ $uuid ]] || { echo '::error::message-id must be a lowercase UUID'; exit 1; }
+              [[ "$WORKER_KEY" =~ $worker ]] || { echo '::error::worker-key is not a worker key'; exit 1; }
+              if ((${#REASON} > 500)) || [[ -z "${REASON//[[:space:]]/}" || "$REASON" == *[[:cntrl:]]* ]]; then
+                echo '::error::reason must be one line of 1 to 500 characters'
+                exit 1
+              fi
+              ;;
+            *)
+              echo '::error::action must be list or release'
+              exit 1
+              ;;
+          esac
+          {
+            printf '### STABLE dead Outbox deliveries\n\n- Action: %s\n- Operator: %s\n' "$ACTION" "$OPERATOR"
+            if [[ "$ACTION" == release ]]; then
+              printf -- '- Tenant: %s\n- Message: %s\n- Worker key: %s\n' "$TENANT_ID" "$MESSAGE_ID" "$WORKER_KEY"
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # The tool runs on the app container, but the runner's scripts come from this commit: it must be on the trunk.
+      - name: Require the dispatched commit on demo/sales-crm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/demo/sales-crm" --jq .commit.sha)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$head...$GITHUB_SHA" --jq .status)"
+          case "$status" in
+            identical | behind) ;;
+            *)
+              echo "::error title=Operator mode refused::$GITHUB_SHA is $status against demo/sales-crm's head $head, not on it"
+              exit 1
+              ;;
+          esac
+
+      - name: Refuse any target except preserved STABLE
+        env:
+          EXPECTED_PROJECT: t1ljmn3DRDafgi8AuPvhdQ
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$ZEROPS_PROJECT_ID" == "$EXPECTED_PROJECT" ]]
+          [[ "$STAGE_SHELL_URL" == https://ontos-stage.web-revolution.cz ]]
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the project VPN tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo systemctl start systemd-resolved
+          npm install --global --prefix "$RUNNER_TEMP/zcli" @zerops/zcli@1.1.3
+
+      # The toolchain the ops scripts run on, as the delivery installs it.
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile --filter app
+
+      - name: Join the STABLE project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$RUNNER_TEMP/zcli/lib/node_modules/@zerops/zcli/lib/resolve.js")"
+          [[ -x "$cli_path" ]]
+          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
+          chmod 700 "$state_directory"
+          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
+          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
+            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+          # `vpn up` returns before the runner resolves the project's internal names; a step that connects at once then
+          # fails with "could not translate host name". The step ends only when db18 resolves.
+          for _ in $(seq 1 60); do
+            if getent hosts db18 >/dev/null; then exit 0; fi
+            sleep 0.5
+          done
+          echo '::error::the STABLE project VPN is up, but db18 did not resolve within 30 s' >&2
+          exit 1
+
+      # Values travel as single arguments (`--name=value`, so a value cannot pass for an option) and reach the app
+      # container only inside the script on ssh's stdin, each single-quoted.
+      - name: Run the tool on the app container
+        env:
+          ACTION: ${{ inputs.action }}
+          TENANT_ID: ${{ inputs.tenant-id }}
+          MESSAGE_ID: ${{ inputs.message-id }}
+          WORKER_KEY: ${{ inputs.worker-key }}
+          REASON: ${{ inputs.reason }}
+          OPERATOR: github:${{ github.actor }} (Zerops STABLE Release outbox-dead-delivery)
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          node ops/zerops-stable/outbox-dead-delivery.mjs --action="$ACTION" --tenant-id="$TENANT_ID" \
+            --message-id="$MESSAGE_ID" --worker-key="$WORKER_KEY" --operator="$OPERATOR" --reason="$REASON"
+
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
+          VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
+        run: |
+          set -uo pipefail
+          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
+          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
+          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
+          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
+          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
+          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
+          cleanup_status=0
+          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
+          fi
+          if sudo ip link show dev zerops >/dev/null 2>&1; then
+            echo 'The runner-owned Zerops VPN interface is still present.' >&2
+            cleanup_status=1
+          fi
+          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
+          exit "$cleanup_status"
 
   # After a delivery that finished, the AKROS regression suite (app/e2e/akros) runs against the released STABLE, from the
   # released commit, so the next build cannot break a shopper flow unseen. Checkout stops at recap: ABRA is production.

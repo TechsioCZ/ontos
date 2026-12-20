@@ -9,8 +9,8 @@
 # Only the planner needs the later mutation lookups (74 s in run
 # 45228629460), so those still overlap its root-importer install.
 #
-#   runs         this workflow's latest push and dispatch runs on the stage branch in this repository (null when the
-#                list cannot be read)
+#   runs         this workflow's latest push and dispatch runs on the stage branch in this repository, its operator mode's
+#                runs left out (null when the list cannot be read)
 #   mutations    for every earlier run after the newest successful one: whether any attempt reached the step that
 #                precedes every stage mutation (`mutated`, null when the outcome is unknown), and the services its
 #                own plan artifact selected (`services`, null when unknown or not needed)
@@ -28,6 +28,8 @@ workflow='.github/workflows/zerops-stage.yml'
 branch='demo/sales-crm'
 # delivery-plan.mts MUTATION_MARKER: the step right before the first secret sync or push of a run.
 marker='Mark the actual deployment attempt'
+# The run-name of the workflow's operator mode, which delivers nothing: such a run is never a base and changes no service.
+operator_run='STABLE operator mode outbox-dead-delivery (delivers nothing)'
 repository="repos/$GITHUB_REPOSITORY"
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/delivery-history.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -56,8 +58,9 @@ read_runs() {
     [[ "$expected" == "$total" ]] || return 1
     count="$(jq '.workflow_runs | length' "$work/page.json")" || exit 1
     ((count <= 50 && offset + count <= total && (count == 50 || offset + count == total))) || return 1
-    jq -c '.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch") and
-      .head_repository.id == .repository.id) | {conclusion, head_branch, head_sha, id, path, run_attempt, run_number, status}' \
+    jq -c --arg operator "$operator_run" '.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch") and
+      .head_repository.id == .repository.id and .display_title != $operator) |
+      {conclusion, head_branch, head_sha, id, path, run_attempt, run_number, status}' \
       "$work/page.json" >>"$work/runs.jsonl" || exit 1
     offset=$((offset + count))
     if ((offset == total)) || jq -se --arg branch "$branch" --arg workflow "$workflow" --argjson n "$GITHUB_RUN_NUMBER" \

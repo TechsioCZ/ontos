@@ -13,8 +13,11 @@ const HISTORY = 'scripts/zerops/read-delivery-history.sh';
 const BASE = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
 const WORKFLOW = '.github/workflows/zerops-stage.yml';
+const DELIVERY_TITLE = 'Zerops STABLE Release (explicit dispatch only)';
+const OPERATOR_TITLE = 'STABLE operator mode outbox-dead-delivery (delivers nothing)';
 const run = (id: number, number: number, conclusion: string | null, status = 'completed') => ({
   conclusion,
+  display_title: DELIVERY_TITLE,
   event: 'push',
   head_branch: 'demo/sales-crm',
   head_repository: { id: 1 },
@@ -178,6 +181,28 @@ it.effect('reads the newest green run as the base, every later run that changed 
       ],
     });
   }),
+);
+
+it.effect(
+  'never takes a run of the operator mode, which delivers nothing, for the base or for a run that changed stage',
+  () =>
+    Effect.gen(function* operatorRuns() {
+      const fs = yield* FileSystem.FileSystem;
+      // The workflow names its runs exactly as the reader tells them apart.
+      expect(yield* fs.readFileString(path.join(app, '..', WORKFLOW))).toContain(
+        `run-name: \${{ inputs.mode == 'outbox-dead-delivery' && '${OPERATOR_TITLE}' || '${DELIVERY_TITLE}' }}`,
+      );
+      expect(yield* fs.readFileString(path.join(app, HISTORY))).toContain(`operator_run='${OPERATOR_TITLE}'`);
+      const history = yield* readHistory({
+        [COMPARE]: JSON.stringify({ files: [], status: 'ahead' }),
+        [RUNS]: runPage([
+          { ...run(12, 12, 'success'), display_title: OPERATOR_TITLE },
+          { ...run(11, 11, 'failure'), display_title: OPERATOR_TITLE },
+          run(10, 10, 'success'),
+        ]),
+      });
+      expect(history).toMatchObject({ comparison: { base: BASE }, mutations: [], runs: [{ id: 10 }] });
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect('reads past a full page of newer runs and does not trust a partial or moving run list', () =>
