@@ -17,6 +17,15 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 
+/** Only the signed customer-list receiver can delegate standing page admissions as a set. */
+export const isNativeCustomerPage = (scope: TrustedPrincipalContext): boolean => {
+  const route = readVerifiedGatewayRouteScope(scope);
+  return (
+    route?.routeKey === 'adminCustomers' &&
+    route.nativeReadReceiver?.workloadKey === 'commerce.customer-context.source-read'
+  );
+};
+
 /** The issuer verifies this branch again against the original signed owner admission.
  * Recovery authorizes the exact downstream Read input, never a copied historical decision. */
 export const commerceSourceDelegationSubject = (

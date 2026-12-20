@@ -25,6 +25,7 @@ import type { OperationalScope, ReadServiceFactory, ScopedTransactionExecutor } 
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { readVerifiedGatewayRecovery } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { isNativeCustomerPage } from '../integrations/source-delegation-subject.ts';
 import { Array as Arr, DateTime, Effect, Match, Option, Schema } from 'effect';
 import {
   CustomerProfileSourceResponseSchema,
@@ -988,6 +989,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
         return { ...page, items: yield* projectSourceSyncPage(page.items, includeSourceAddresses === true) };
       }
       if (
+        isNativeCustomerPage(scope) &&
         page.items.length > 1 &&
         includeSourceAddresses !== true &&
         page.items.every((item) => item.profile.subject.kind === 'RETAIL')

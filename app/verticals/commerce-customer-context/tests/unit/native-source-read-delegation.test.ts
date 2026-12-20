@@ -8,7 +8,10 @@ import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { commerceSourceDelegationSubject } from '../../src/integrations/source-delegation-subject.ts';
+import {
+  commerceSourceDelegationSubject,
+  isNativeCustomerPage,
+} from '../../src/integrations/source-delegation-subject.ts';
 
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -48,6 +51,14 @@ it('keeps a native source page prerequisite bound to its sealed route, declared 
     tenantId: id(2),
   });
   const scope = trustVerifiedGatewayPrincipalContext(principal, 'a'.repeat(64), undefined, undefined, undefined, route);
+  expect(isNativeCustomerPage(scope)).toBe(true);
+  expect(isNativeCustomerPage(principal)).toBe(false);
+  expect(isNativeCustomerPage({ ...scope })).toBe(false);
+  const otherRoute = trustVerifiedGatewayPrincipalContext(principal, 'a'.repeat(64), undefined, undefined, undefined, {
+    ...route,
+    routeKey: 'adminCustomerExport',
+  });
+  expect(isNativeCustomerPage(otherRoute)).toBe(false);
   const input = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
     consumerModuleId: 'commerce.customer-context',
     operation: 'PROFILE_CREATE',
