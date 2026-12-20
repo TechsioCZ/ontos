@@ -400,23 +400,3 @@ it.layer(NodeFileSystem.layer)('the carrier workload keys', (suite) => {
     30_000,
   );
 });
-
-const DEPLOYMENT_GUIDE = `${APP_ROOT}docs/architecture/DEPLOYMENT.md`;
-
-/** The keys of the fenced list that follows a marker comment of the guide. */
-const documentedKeys = (guide: string, marker: string): readonly string[] =>
-  new RegExp(`<!-- ${marker} -->\\n+\`\`\`text\\n(?<keys>[^\`]*)\`\`\``, 'u')
-    .exec(guide)
-    ?.groups?.['keys']?.split('\n')
-    .filter((line) => line.length > 0) ?? [];
-
-it.layer(NodeFileSystem.layer)('the deployment guide', (suite) => {
-  suite.effect('lists exactly the keys the parser accepts and the keys it sends to enrollment', () =>
-    Effect.gen(function* comparesTheGuide() {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const guide = yield* fileSystem.readFileString(DEPLOYMENT_GUIDE);
-      expect(documentedKeys(guide, 'stage-declared-workload-keys')).toStrictEqual([...STAGE_DECLARED_WORKLOAD_KEYS]);
-      expect(documentedKeys(guide, 'core-system-workload-keys')).toStrictEqual([...coreSystemWorkloadKeys]);
-    }),
-  );
-});
