@@ -50,10 +50,10 @@ describe('ZERO_FLOOR native predicate bootstrap #1277', () => {
   it.effect('uses native bootstrap only when the caller has not supplied a fingerprint', () =>
     Effect.gen(function* routeAbsentPredicate() {
       const { payload, query, scope } = yield* fixture;
-      const calls: string[] = [];
+      const calls: unknown[][] = [];
       const transaction = scopedRoutineInvokerFromTransaction(
         (statement) => {
-          calls.push(new PgDialect().sqlToQuery(statement).sql);
+          calls.push(new PgDialect().sqlToQuery(statement).params);
           return Effect.succeed([{ payload }]);
         },
         { legalEntityId: query.commercialScope.sellingLegalEntityId, tenantId: scope.tenantId },
@@ -62,8 +62,9 @@ describe('ZERO_FLOOR native predicate bootstrap #1277', () => {
       const { exactPredicateRef: _suppliedRef, ...withoutRef } = query;
       expect(yield* persistence.readCurrentSet({ query: withoutRef })).toEqual(payload);
       expect(yield* persistence.readCurrentSet({ query })).toEqual(payload);
-      expect(calls[0]).toContain('read_current_zero_floor_authorization_set_for_query_v1');
-      expect(calls[1]).toContain('read_current_zero_floor_authorization_set_v1');
+      expect(calls[0]?.[2]).toMatchObject({ value: { query: withoutRef } });
+      expect(calls[0]?.[2]).not.toHaveProperty('value.query.exactPredicateRef');
+      expect(calls[1]?.[2]).toMatchObject({ value: { query } });
     }),
   );
 
@@ -84,7 +85,7 @@ describe('ZERO_FLOOR native predicate bootstrap #1277', () => {
           yield* Effect.flip(persistence.readCurrentSet({ query: { ...query, exactPredicateRef: ref } })),
         ).toBeInstanceOf(ZeroFloorAuthorizationPersistenceUnavailable);
       }
-      expect(calls.every((call) => call.sql.includes('read_current_zero_floor_authorization_set_v1'))).toBe(true);
+      expect(calls[1]?.params[2]).toMatchObject({ value: { query: { ...query, exactPredicateRef: '' } } });
       expect(calls[0]?.params[2]).toMatchObject({
         value: { query: { ...query, exactPredicateRef: 'pricing-zero-floor:incorrect:occurrence' } },
       });

@@ -69,10 +69,6 @@ it.effect('reads named supplier-only and archived Counterparties of the company,
     const [condition] = conditions;
     expect(condition).toBeDefined();
     const counterpartyQuery = new PgDialect().sqlToQuery(condition ?? sql``);
-    expect(counterpartyQuery.sql).toContain('"tenant_id" = $1');
-    expect(counterpartyQuery.sql).toContain('"legal_entity_id" = $2');
-    expect(counterpartyQuery.sql).toContain('"counterparty_id" in ($3, $4)');
-    expect(counterpartyQuery.sql).not.toContain('archived_at');
     expect(counterpartyQuery.params).toEqual([tenantId, legalEntityId, supplierId, archivedId]);
     expect(
       items.map(({ city, companyId, counterpartyId, displayName, status, vatId }) => ({

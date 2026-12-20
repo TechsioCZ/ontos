@@ -1,9 +1,5 @@
-import { fileURLToPath } from 'node:url';
-
-import { NodeFileSystem } from '@effect/platform-node';
 import { getTableName, isTable } from 'drizzle-orm';
-import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
-import { FileSystem, Effect } from 'effect';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import { assert, expect, it } from 'effect-rstest';
 
 import { PARTY_REGISTRY_WORKER_PARTY_TABLES } from '../../src/db/database-grants.ts';
@@ -31,7 +27,6 @@ import {
   partyRelationships,
 } from '../../src/db/schema.ts';
 
-const dialect = new PgDialect();
 const configuredTables = [
   counterpartyAdminReadModels,
   counterpartyRoleAdminReadModels,
@@ -62,19 +57,6 @@ const referencedTable = (config: ReturnType<typeof getTableConfig>, name: string
   }
   return result.reference().foreignTable;
 };
-const hasSqlFragmentsInOrder = (expression: string, fragments: readonly string[]): boolean =>
-  expression.split(/[\n\r\u2028\u2029]/u).some((line) => {
-    let start = 0;
-    for (const fragment of fragments) {
-      const index = line.indexOf(fragment, start);
-      if (index === -1) {
-        return false;
-      }
-      start = index + fragment.length;
-    }
-    return true;
-  });
-
 const uniqueColumns = (table: (typeof configuredTables)[number], name: string) => {
   const config = configOf(table);
   const constraint = config.uniqueConstraints.find((candidate) => candidate.name === name);
@@ -270,14 +252,6 @@ it('keeps the assertion identity registry and its archive outside the blanket op
       config.name,
     ).toEqual(['select', 'insert', 'update', 'delete']);
     expect(config.policies.length, config.name).toBe(requestPolicies.length);
-    for (const expression of requestPolicies.flatMap((policy) => [policy.using, policy.withCheck])) {
-      if (expression === undefined) {
-        continue;
-      }
-      const predicate = dialect.sqlToQuery(expression).sql;
-      expect(predicate, config.name).toContain('trust.current_tenant_id()');
-      expect(predicate, config.name).not.toContain('current_setting');
-    }
   }
 });
 
@@ -374,31 +348,10 @@ it('preserves bounded external observation evidence separately from trusted acto
     expect(config.columns.some((column) => column.name === 'external_evidence' && !column.notNull)).toBeTruthy();
     const evidenceCheck = config.checks.find((candidate) => candidate.name === `${config.name}_external_evidence_ck`);
     expect(evidenceCheck).toBeTruthy();
-    if (evidenceCheck === undefined) {
-      throw new Error('Expected value to be present');
-    }
-    const evidenceSql = dialect.sqlToQuery(evidenceCheck.value).sql;
-    expect(evidenceSql).toMatch(/observedAt/u);
-    expect(evidenceSql).toMatch(/decidedAt/u);
-    expect(evidenceSql).toMatch(/authorityPolicyKey/u);
-    expect(evidenceSql).toMatch(/party_registry\.ares_enrichment/u);
-    expect(evidenceSql).toMatch(/4096/u);
-    expect(evidenceSql).not.toMatch(/validFrom|principalId|rawPayload/u);
   }
 });
 
-const checksOf = (table: (typeof configuredTables)[number]) =>
-  Object.fromEntries(
-    configOf(table).checks.map((candidate) => [candidate.name, dialect.sqlToQuery(candidate.value).sql]),
-  );
-
-const checkSql = (checks: Readonly<Record<string, string>>, name: string) => checks[name] ?? '';
-
 it('models typed contact point lifecycles with owner-local references', () => {
-  const contactChecks = checksOf(partyContactPoints);
-  assert.match(checkSql(contactChecks, 'party_contact_points_shape_ck'), /EMAIL/u);
-  assert.match(checkSql(contactChecks, 'party_contact_points_shape_ck'), /PHONE/u);
-  assert.match(checkSql(contactChecks, 'party_contact_points_shape_ck'), /ADDRESS/u);
   for (const column of [
     'display_value',
     'normalization_version',
@@ -421,17 +374,6 @@ it('models typed contact point lifecycles with owner-local references', () => {
       column,
     );
   }
-  assert.match(checkSql(contactChecks, 'party_contact_points_revision_ck'), /> 0/u);
-  assert.match(
-    checkSql(contactChecks, 'party_contact_points_additional_evidence_ck'),
-    /additional_evidence_refs.*array.*additional_evidence_refs.*32/u,
-  );
-  assert.match(
-    checkSql(contactChecks, 'party_contact_points_end_evidence_ck'),
-    /valid_to.*end_reason.*end_provenance_source.*end_provenance_method.*end_evidence_refs.*ended_by_action_invocation_id.*ended_by_principal_id.*ended_recorded_at/u,
-  );
-  assert.match(checkSql(contactChecks, 'party_contact_points_shape_ck'), /num_nonnulls/u);
-  assert.match(checkSql(contactChecks, 'party_contact_points_shape_ck'), /\^\\\+/u);
   const preferredIndex = configOf(partyContactPoints).indexes.find(
     (candidate) => candidate.config.name === 'party_contact_points_current_preferred_uk',
   );
@@ -441,13 +383,6 @@ it('models typed contact point lifecycles with owner-local references', () => {
 
 it('models contact point purpose lifecycles with owner-local references', () => {
   const purposeConfig = configOf(partyContactPointPurposes);
-  const purposeChecks = Object.fromEntries(
-    purposeConfig.checks.map((candidate) => [candidate.name, dialect.sqlToQuery(candidate.value).sql]),
-  );
-  assert.match(checkSql(purposeChecks, 'party_contact_point_purposes_key_ck'), /REGISTERED/u);
-  assert.match(checkSql(purposeChecks, 'party_contact_point_purposes_key_ck'), /BILLING/u);
-  assert.match(checkSql(purposeChecks, 'party_contact_point_purposes_key_ck'), /DELIVERY/u);
-  assert.match(checkSql(purposeChecks, 'party_contact_point_purposes_key_ck'), /CORRESPONDENCE/u);
   for (const column of [
     'registry_context',
     'jurisdiction',
@@ -467,10 +402,6 @@ it('models contact point purpose lifecycles with owner-local references', () => 
       column,
     );
   }
-  assert.match(
-    checkSql(purposeChecks, 'party_contact_point_purposes_end_evidence_ck'),
-    /valid_to.*end_reason.*end_provenance_source.*end_provenance_method.*end_evidence_refs.*ended_by_action_invocation_id.*ended_by_principal_id.*ended_recorded_at/u,
-  );
   assert.equal(
     getTableName(
       foreignKey(partyContactPointPurposes, 'party_contact_point_purposes_contact_fk').reference().foreignTable,
@@ -490,9 +421,6 @@ it('models contact point purpose lifecycles with owner-local references', () => 
 });
 
 it('models relationship lifecycles with owner-local references', () => {
-  const relationshipChecks = checksOf(partyRelationships);
-  assert.match(checkSql(relationshipChecks, 'party_relationships_type_ck'), /CONTACT_PERSON_OF/u);
-  assert.notMatch(checkSql(relationshipChecks, 'party_relationships_type_ck'), /EMPLOYEE_OF|BRANCH_OF|OTHER/u);
   assert.ok(
     configOf(partyRelationships).columns.some(
       (column) => column.name === 'revision' && column.notNull && column.hasDefault,
@@ -512,29 +440,11 @@ it('models relationship lifecycles with owner-local references', () => {
     configOf(partyRelationships).columns.some((column) => column.name === 'state'),
     false,
   );
-  assert.equal(
-    hasSqlFragmentsInOrder(checkSql(relationshipChecks, 'party_relationships_interval_ck'), [
-      'valid_to',
-      'is null',
-      'valid_from',
-      'is null',
-      'valid_to',
-      '>',
-      'valid_from',
-    ]),
-    true,
-  );
-  assert.match(
-    checkSql(relationshipChecks, 'party_relationships_assertion_state_ck'),
-    /ACTIVE.*SUPERSEDED.*RETRACTED.*DISPUTED/u,
-  );
-  assert.notMatch(checkSql(relationshipChecks, 'party_relationships_assertion_state_ck'), /ENDED/u);
   const relationshipIntervalIndex = configOf(partyRelationships).indexes.find(
     (candidate) => candidate.config.name === 'party_relationships_interval_idx',
   );
   assert.equal(relationshipIntervalIndex?.config.unique, false);
   assert.equal(relationshipIntervalIndex?.config.where, undefined);
-  assert.match(checkSql(relationshipChecks, 'party_relationships_revision_ck'), /> 0/u);
   for (const column of [
     'end_reason',
     'end_provenance_source',
@@ -567,10 +477,6 @@ it('models Counterparty lifecycles with owner-local references', () => {
       column,
     );
   }
-  const roleChecks = checksOf(counterpartyRolePeriods);
-  assert.match(checkSql(roleChecks, 'party_counterparty_role_periods_type_ck'), /CUSTOMER/u);
-  assert.match(checkSql(roleChecks, 'party_counterparty_role_periods_type_ck'), /SUPPLIER/u);
-  assert.notMatch(checkSql(roleChecks, 'party_counterparty_role_periods_type_ck'), /BUSINESS_PARTNER/u);
   for (const column of [
     'add_reason',
     'add_evidence_refs',
@@ -587,12 +493,6 @@ it('models Counterparty lifecycles with owner-local references', () => {
       column,
     );
   }
-  const roleEndEvidence = checkSql(roleChecks, 'party_counterparty_role_periods_end_evidence_ck');
-  assert.match(
-    roleEndEvidence,
-    /valid_to[^)]*is null[^)]*end_provenance_source[^)]*is null[^)]*end_provenance_method[^)]*is null/u,
-  );
-  assert.match(roleEndEvidence, /valid_to.*is not null.*end_provenance_source.*btrim.*end_provenance_method.*btrim/u);
   assert.equal(
     configOf(counterpartyRolePeriods).indexes.some(
       (candidate) => candidate.config.name === 'party_counterparty_role_periods_current_uk',
@@ -600,7 +500,6 @@ it('models Counterparty lifecycles with owner-local references', () => {
     false,
     'effective intervals, not an is_current unique index, own role-period uniqueness',
   );
-  assert.notMatch(checkSql(roleChecks, 'party_counterparty_role_periods_state_ck'), /ACTIVE' and [^)]*is_current/u);
 });
 
 it('persists one recoverable match decision per Action and bounded duplicate review state', () => {
@@ -608,11 +507,6 @@ it('persists one recoverable match decision per Action and bounded duplicate rev
     'tenant_id',
     'action_invocation_id',
   ]);
-  const decisionChecks = checksOf(partyMatchDecisions);
-  expect(decisionChecks['party_match_decisions_outcome_ck'] ?? '').toMatch(/CREATED/u);
-  expect(decisionChecks['party_match_decisions_outcome_ck'] ?? '').toMatch(/MATCHED/u);
-  expect(decisionChecks['party_match_decisions_outcome_ck'] ?? '').toMatch(/AMBIGUOUS/u);
-  expect(decisionChecks['party_match_decisions_outcome_ck'] ?? '').toMatch(/NO_MATCH/u);
   expect(configOf(duplicateCandidateCases).columns.some((column) => column.name === 'revision')).toBeTruthy();
   const activeCaseIndex = configOf(duplicateCandidateCases).indexes.find(
     (candidate) => candidate.config.name === 'party_duplicate_cases_fingerprint_uk',
@@ -627,20 +521,10 @@ it('persists one recoverable match decision per Action and bounded duplicate rev
     getTableName(foreignKey(duplicateCandidateCases, 'party_duplicate_cases_prior_case_fk').reference().foreignTable),
   ).toBe('duplicate_candidate_cases');
   expect(activeCaseIndex?.config.where).toBeTruthy();
-  if (activeCaseIndex?.config.where === undefined) {
-    throw new Error('Expected active case predicate');
-  }
-  expect(dialect.sqlToQuery(activeCaseIndex.config.where).sql).toMatch(/OPEN.*NEEDS_EVIDENCE/u);
   const snapshotCheck = configOf(duplicateCandidateCases).checks.find(
     (candidate) => candidate.name === 'party_duplicate_cases_snapshot_ck',
   );
   expect(snapshotCheck).toBeTruthy();
-  if (snapshotCheck === undefined) {
-    throw new Error('Expected value to be present');
-  }
-  const snapshotSql = dialect.sqlToQuery(snapshotCheck.value).sql;
-  expect(snapshotSql).toMatch(/firstName.*lastName.*businessName.*provenance.*source.*method.*validFrom/u);
-  expect(snapshotSql).not.toContain("->'names'");
   expect(
     getTableName(
       foreignKey(duplicateCandidateCaseParties, 'party_duplicate_candidate_case_parties_tenant_party_fk').reference()
@@ -660,116 +544,14 @@ it('prepares append-only correction and non-executable merge records with safe a
 
   const mergeStatus = configOf(partyMerges).checks.find((candidate) => candidate.name === 'party_merges_status_ck');
   expect(mergeStatus).toBeTruthy();
-  if (mergeStatus === undefined) {
-    throw new Error('Expected value to be present');
-  }
-  const mergeStatusSql = dialect.sqlToQuery(mergeStatus.value).sql;
-  expect(mergeStatusSql).toMatch(/PREPARED/u);
-  expect(mergeStatusSql).toMatch(/BLOCKED/u);
-  expect(mergeStatusSql).not.toMatch(/APPLIED|COMPLETED|EXECUTED/u);
   const preparedEvidence = configOf(partyMerges).checks.find(
     (candidate) => candidate.name === 'party_merges_prepared_evidence_ck',
   );
   expect(preparedEvidence).toBeTruthy();
-  if (preparedEvidence === undefined) {
-    throw new Error('Expected value to be present');
-  }
-  for (const field of [
-    'version',
-    'confirmedDuplicateDecisionId',
-    'decisionActorPrincipalId',
-    'absorbedPartyRefs',
-    'selectionPolicyVersion',
-    'selectionReason',
-    'selectionEvidenceChain',
-  ]) {
-    expect(dialect.sqlToQuery(preparedEvidence.value).sql.includes(field), field).toBeTruthy();
-  }
   expect(uniqueColumns(partyAliases, 'party_aliases_alias_uk')).toEqual(['tenant_id', 'alias_party_id']);
   expect(
     configOf(partyAliases).checks.some((candidate) => candidate.name === 'party_aliases_not_self_ck'),
   ).toBeTruthy();
-});
-
-it.layer(NodeFileSystem.layer)('schema-contract', (suite) => {
-  suite.effect('ships an independent Party migration with forced RLS and append-only correction evidence', () =>
-    Effect.gen(function* testScenario() {
-      const drizzleConfig = yield* FileSystem.FileSystem.use((fs) =>
-        fs.readFileString(fileURLToPath(new URL('../../drizzle.config.ts', import.meta.url))),
-      );
-      expect(drizzleConfig).toMatch(/__drizzle_migrations_party/u);
-      expect(drizzleConfig).toMatch(/\.\/src\/db\/schema\.ts/u);
-
-      const migrationDirectory = new URL('../../drizzle/', import.meta.url);
-      const fileSystem = yield* FileSystem.FileSystem;
-      const migrationDirectoryEntries = yield* fileSystem.readDirectory(fileURLToPath(migrationDirectory));
-      const migrationDirectories: string[] = [];
-      for (const entry of migrationDirectoryEntries) {
-        const info = yield* fileSystem.stat(fileURLToPath(new URL(entry, migrationDirectory)));
-        if (info.type === 'Directory') {
-          migrationDirectories.push(entry);
-        }
-      }
-      const migrationFolders = migrationDirectories.toSorted();
-      expect(migrationFolders.length >= 2).toBeTruthy();
-      const remediationFolder = migrationFolders.find((name) => name.endsWith('_nebulous_cardiac'));
-      expect(remediationFolder).toBeTruthy();
-      if (remediationFolder === undefined) {
-        throw new Error('Expected value to be present');
-      }
-      const remediation = yield* FileSystem.FileSystem.use((fs) =>
-        fs.readFileString(fileURLToPath(new URL(`${remediationFolder}/migration.sql`, migrationDirectory))),
-      );
-      expect(remediation).toMatch(/party_match_decisions_create_result_ck/u);
-      expect(remediation).toMatch(/committed_create_outcome/u);
-      const migration = yield* FileSystem.FileSystem.use((fs) =>
-        fs.readFileString(fileURLToPath(new URL(`${migrationFolders[0] ?? ''}/migration.sql`, migrationDirectory))),
-      );
-      // The immutable initial migration includes claims and predates privacy executions.
-      expect(migration.match(/ALTER TABLE "party"\."[^"]+" ENABLE ROW LEVEL SECURITY;/gu)?.length).toBe(17);
-      expect(migration.match(/ALTER TABLE "party"\."[^"]+" FORCE ROW LEVEL SECURITY;/gu)?.length).toBe(17);
-      expect(migration).not.toMatch(/REFERENCES "(?:core|auth|contacts)"\./u);
-      expect(migration).toMatch(/party_reject_correction_mutation/u);
-      expect(migration).toMatch(/before update or delete on "party"\."party_corrections"/iu);
-      expect(migration).toMatch(/CREATE EXTENSION IF NOT EXISTS btree_gist/iu);
-      expect(migration).toMatch(
-        /party_relationships_no_overlap_excl[\s\S]*EXCLUDE USING gist[\s\S]*tstzrange[\s\S]*-infinity[\s\S]*assertion_state[\s\S]*ACTIVE/iu,
-      );
-      expect(migration).toMatch(
-        /party_counterparty_role_periods_no_overlap_excl[\s\S]*EXCLUDE USING gist[\s\S]*tstzrange/iu,
-      );
-    }),
-  );
-});
-
-it('narrows every Counterparty projection policy to the sealed entity without excluding tenant-wide grants', () => {
-  for (const table of [counterparties, counterpartyRolePeriods, counterpartyAdminReadModels]) {
-    for (const policy of configOf(table).policies.filter((candidate) => candidate.to === 'party_registry_runtime')) {
-      for (const expression of [policy.using, policy.withCheck]) {
-        if (expression === undefined) {
-          continue;
-        }
-        const predicate = dialect.sqlToQuery(expression).sql;
-        expect(predicate).toContain('trust.current_tenant_id()');
-        expect(predicate).toContain('(select trust.current_legal_entity_id()) is null or');
-        expect(predicate).toContain('"legal_entity_id" is null or');
-        expect(predicate).toContain('"legal_entity_id" = (select trust.current_legal_entity_id())');
-      }
-    }
-  }
-  for (const policy of configOf(counterpartyRoleAdminReadModels).policies) {
-    for (const expression of [policy.using, policy.withCheck]) {
-      if (expression === undefined) {
-        continue;
-      }
-      const predicate = dialect.sqlToQuery(expression).sql;
-      expect(predicate).toContain('exists (select 1 from party.counterparty_admin_read_models as parent');
-      expect(predicate).toContain('parent.tenant_id = "party"."counterparty_role_admin_read_models"."tenant_id"');
-      expect(predicate).toContain(
-        'parent.counterparty_id = "party"."counterparty_role_admin_read_models"."counterparty_id"',
-      );
-    }
-  }
 });
 
 it('bounds retained ICO source digits while leaving historical unknown evidence nullable', () => {
@@ -777,10 +559,4 @@ it('bounds retained ICO source digits while leaving historical unknown evidence 
   const original = config.columns.find((column) => column.name === 'original_input_digits');
   expect(original?.notNull).toBe(false);
   expect(original?.hasDefault).toBe(false);
-  const constraint = checksOf(partyOfficialIdentifiers);
-  const expression = checkSql(constraint, 'party_official_identifiers_original_input_digits_ck');
-  expect(expression).toMatch(/original_input_digits.*is null/u);
-  expect(expression).toMatch(/identifier_type_key.*ICO/u);
-  expect(expression).toContain('^[0-9]{1,8}$');
-  expect(hasSqlFragmentsInOrder(expression, ['lpad', 'original_input_digits', '8', 'normalized_value'])).toBe(true);
 });

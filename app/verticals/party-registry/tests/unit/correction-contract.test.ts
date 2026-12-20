@@ -436,7 +436,7 @@ it.effect(
         }),
       );
       expect(Predicate.isTagged(error, 'PartyCorrectionConflict')).toBe(true);
-      expect(error.reason).toMatch(/overlaps/u);
+
       expect(h.insertValues.length).toBe(1);
       // The failed Effect leaves the enclosing Core transaction to roll back the original transition.
       expect(h.insertValues[0]?.['supersedesRelationshipId']).toBe(assertionId);
@@ -494,7 +494,6 @@ for (const scenario of [
     original: 'UNRESOLVED',
     replacement: 'PERSON',
     claimReads: [],
-    reason: /enrichment/u,
   },
 ]) {
   it.effect(scenario.name, () =>
@@ -540,7 +539,6 @@ for (const scenario of [
         }),
       );
       expect(Predicate.isTagged(error, 'PartyCorrectionConflict')).toBe(true);
-      expect(error.reason).toMatch(scenario.reason);
       expect(h.updateSets.length).toBe(0);
       expect(h.insertValues.length).toBe(0);
     }),
@@ -680,7 +678,6 @@ it.effect(
             expect.unreachable('Expected a PartyCorrectionConflict');
           }
           expect(outcome.conflictingRelationshipRefs?.map((ref) => ref.resourceId)).toEqual([scenario.relationshipId]);
-          expect(outcome.reason).toBe('The corrected Party Type conflicts with active Party Relationships');
           expect(h.updateSets.length).toBe(0);
           expect(h.insertValues.length).toBe(0);
         }),

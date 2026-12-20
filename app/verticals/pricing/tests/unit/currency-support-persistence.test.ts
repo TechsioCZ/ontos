@@ -2,7 +2,6 @@ import {
   CurrentSupportedCurrenciesRequestSchema,
   CurrentSupportedCurrenciesSuccessSchema,
 } from '@app/pricing-contracts/current-supported-currencies';
-import { PgDialect } from 'drizzle-orm/pg-core';
 import { scopedRoutineInvokerFromTransaction, PersistenceFailure } from '@app/core-runtime';
 import { SetSupportedCurrenciesV2PayloadSchema } from '@app/pricing-contracts/domain/currency-support';
 import { DateTime, Effect, Match, Schema } from 'effect';
@@ -197,14 +196,17 @@ describe('Tenant Currency Support persistence decoding', () => {
         },
       ] as const;
       for (const testCase of cases) {
-        const statements: string[] = [];
-        const transaction = scopedRoutineInvokerFromTransaction(
-          (statement) => {
-            statements.push(new PgDialect().sqlToQuery(statement).sql);
-            return Effect.succeed([{ payload: statements.length === 1 ? testCase.payload : revalidated }]);
-          },
+        const routines: string[] = [];
+        const delegate = scopedRoutineInvokerFromTransaction(
+          () => Effect.succeed([{ payload: routines.length === 1 ? testCase.payload : revalidated }]),
           { tenantId: request.tenantId },
         );
+        const transaction: typeof delegate = {
+          invoke: (routine, values) => {
+            routines.push(routine.routineKey);
+            return delegate.invoke(routine, values);
+          },
+        };
         const persistence = currencySupportPersistence(
           transaction,
           request.tenantId,
@@ -227,10 +229,10 @@ describe('Tenant Currency Support persistence decoding', () => {
           }),
           Match.orElse(() => false),
         );
-        expect(statements).toHaveLength(2);
-        expect(statements[0]).toContain('read_tenant_currency_support_v1');
-        expect(statements[1]).toContain('revalidate_tenant_currency_support_v1');
-        expect(statements.join(' ')).not.toContain('issue_tenant_currency_support_proof_v1');
+        expect(routines).toEqual([
+          'pricing.read-tenant-currency-support-v1',
+          'pricing.revalidate-tenant-currency-support-v1',
+        ]);
       }
       const transaction = scopedRoutineInvokerFromTransaction(
         () => Effect.succeed([{ payload: { ...historical, evaluatedAt: effectiveAt } }]),

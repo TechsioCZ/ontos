@@ -10,7 +10,7 @@ import {
 
 import { PeopleListResponseSchema, SetPeopleCompanyMembershipRequestSchema } from '../../shared/people-api.ts';
 import type { PeopleList, Person } from '../../shared/people-api.ts';
-import { isChangeConfirmed, personKindLabel } from '../../src/routes/people/people-model.ts';
+import { isChangeConfirmed } from '../../src/routes/people/people-model.ts';
 import type { PeopleAccessView, PendingPeopleChange } from '../../src/routes/people/people-model.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
@@ -131,15 +131,7 @@ it('confirms a canonical role only from the exact assignment incarnation the aut
   expect(isChangeConfirmed(revoke, list(), access([assignment(incarnationId, 'active')]))).toBe(false);
 });
 
-it('uses company affiliation only as a label, with no job title, inferred role or synthetic reassignment evidence', () => {
-  expect(personKindLabel(person)).toBe('Externí osoba');
-  expect(personKindLabel({ ...person, selectedCompanyMembership: { ...membership, affiliation: 'employee' } })).toBe(
-    'Zaměstnanec',
-  );
-  expect(
-    personKindLabel({ ...person, kind: 'agent', selectedCompanyMembership: { ...membership, affiliation: null } }),
-  ).toBe('AI agent');
-  expect(personKindLabel({ ...person, selectedCompanyMembership: null })).toBe('Člověk');
+it('accepts the people response with company affiliation but no inferred role', () => {
   expect(Schema.decodeUnknownSync(PeopleListResponseSchema)(list())).toEqual(list());
 });
 

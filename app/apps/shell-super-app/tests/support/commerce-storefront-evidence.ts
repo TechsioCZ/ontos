@@ -14,9 +14,6 @@ import type { Answer, Unit, World } from './commerce-storefront-world.ts';
  * the Reads one correlation id followed.
  */
 
-/** The message of the edge's request record. */
-export const edgeRequestRecord = 'Commerce storefront request';
-
 /** What a suite handled that no log or refusal may repeat, and every refusal it was answered. */
 export interface Ledger {
   readonly refusals: string[];
@@ -141,11 +138,22 @@ export const logsOf = (world: World, shellLines: readonly string[]) =>
 export const logOf = (logs: readonly (readonly [string, string])[], source: string) =>
   logs.find(([name]) => name === source)?.[1] ?? '';
 
-/** The log entries of one process under one correlation id that hold a message. */
-export const entriesOf = (transcript: string, correlationId: string, message: string) =>
-  transcript
-    .split(/^(?=\[\d{2}:\d{2}:\d{2}\.\d{3}\] )/mu)
-    .filter((entry) => entry.includes(message) && entry.includes(`'${correlationId}'`));
+type ProcessRecord = Readonly<Record<string, string>> & { readonly raw: string };
+
+/** Extract the operational fields, independent of the human-readable log message. */
+const processRecords = (transcript: string) =>
+  transcript.split(/^(?=\[\d{2}:\d{2}:\d{2}\.\d{3}\] )/mu).map((raw): ProcessRecord => ({
+    ...Object.fromEntries(
+      Array.from(
+        raw.matchAll(/\b(?<key>[a-zA-Z][\w.]*)'?:\s*(?:'(?<value>[^']*)'|(?<number>\d+)\b)/gu),
+        ([, key, value, number]) => [key, value ?? number],
+      ),
+    ),
+    raw,
+  }));
+
+export const entriesOf = (transcript: string, correlationId: string) =>
+  processRecords(transcript).filter((record) => record['correlationId'] === correlationId);
 
 /**
  * SEC-02: no credential, session or personal value in any log of any process, or in any refusal. `exercised` names the
@@ -176,11 +184,13 @@ export const keepsSecretsOutOfLogs = (
   }
   expect([...new Set(found)]).toStrictEqual([]);
   for (const source of exercised) {
-    // The edge keeps the URL path, which holds personal identifiers, out of the platform's request log: its own request
-    // record, which names the route key, is the live entry of its log.
-    expect(logOf(logs, source), source).toContain(
-      source === 'commerce-storefront-api' ? edgeRequestRecord : 'Sent HTTP response',
-    );
+    const records = processRecords(logOf(logs, source));
+    expect(
+      records.some((record) =>
+        source === 'commerce-storefront-api' ? record['routeKey'] !== undefined : record['http.status'] !== undefined,
+      ),
+      source,
+    ).toBe(true);
   }
 };
 
@@ -228,49 +238,30 @@ export const expectServedReads = (
   served: readonly ServedRead[],
 ) => {
   for (const { readKey, unit } of served) {
-    const records = entriesOf(logOf(logs, unit), correlationId, 'A governed Read was served');
-    expect(records.join('\n'), `${unit} ${readKey}`).toContain(`'${readKey}'`);
+    const records = entriesOf(logOf(logs, unit), correlationId);
+    expect(records, unit).toContainEqual(expect.objectContaining({ readKey }));
+    expect(
+      records.filter(
+        (record) => record['readKey'] === readKey && (record['refusal'] !== undefined || record['tag'] !== undefined),
+      ),
+    ).toEqual([]);
   }
 };
 
-/** One printed `key: value,` line of a log record, without its quotes and comma. */
-const fieldOf = (line: string) => {
-  const colon = line.indexOf(': ');
-  const value = line.slice(colon + 2).replaceAll("'", '');
-  return [line.slice(0, colon).trim(), value.endsWith(',') ? value.slice(0, -1) : value] as const;
-};
-
-/** The request records the edge wrote under one correlation id; `raw` is the printed entry, lists included. */
-export const recordsOf = (transcript: string, correlationId: string): Record<string, string>[] =>
-  entriesOf(transcript, correlationId, `${edgeRequestRecord} {`).map((entry) => ({
-    ...Object.fromEntries(
-      entry
-        .split('\n')
-        .filter((line) => line.startsWith(' '))
-        .map(fieldOf),
-    ),
-    raw: entry,
-  }));
-
-/** Every owner a followed request called, in the order the edge asked them, as its record lists them. */
-export const expectOwnersCalled = (record: Readonly<Record<string, string>> | undefined, owners: readonly string[]) => {
-  const listed = owners.map((owner) => `'${owner}'`).join(', ');
-  expect(record?.['raw']?.replaceAll(/\s+/gu, ' ')).toContain(`ownersCalled: [ ${listed} ]`);
-};
-
-/** What each governed owner writes under a request's correlation id: a Read served or not, an Action not completed, a refusal. */
-const ownerRecordMessages = [
-  'A governed Read was served',
-  'A governed Read did not succeed',
-  'A governed Read was refused at principal authentication',
-  'A governed Action was refused at principal authentication',
-  'An Action request did not succeed',
-] as const;
+export const recordsOf = (transcript: string, correlationId: string) =>
+  entriesOf(transcript, correlationId).filter(
+    (record) => record['routeKey'] !== undefined && record['outcomeClass'] !== undefined,
+  );
 
 /** The owners an edge record lists as called, in the order it lists them. */
 const ownersListedBy = (record: Readonly<Record<string, string>> | undefined) => {
   const listed = /ownersCalled: \[(?<listed>[^\]]*)\]/u.exec(record?.['raw'] ?? '')?.groups?.['listed'] ?? '';
   return [...listed.matchAll(/'(?<owner>[^']+)'/gu)].map((found) => found.groups?.['owner'] ?? '');
+};
+
+/** Every owner a followed request called, in the order the edge asked them, as its record lists them. */
+export const expectOwnersCalled = (record: Readonly<Record<string, string>> | undefined, owners: readonly string[]) => {
+  expect(ownersListedBy(record)).toEqual(owners);
 };
 
 /**
@@ -288,7 +279,10 @@ export const expectRouteRecorded = (
   const owners = ownersListedBy(records[0]);
   expect(owners.length, `${routeKey} calls an owner`).toBeGreaterThan(0);
   for (const owner of owners) {
-    const written = ownerRecordMessages.flatMap((message) => entriesOf(logOf(logs, owner), correlationId, message));
+    const written = entriesOf(logOf(logs, owner), correlationId).filter(
+      (record) =>
+        record['readKey'] !== undefined || record['actionKey'] !== undefined || record['invocationId'] !== undefined,
+    );
     expect(written.length, `${routeKey}: no record of ${owner} under ${correlationId}`).toBeGreaterThan(0);
   }
   return owners;

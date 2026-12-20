@@ -1,3 +1,4 @@
+import { loadModule, parseSync } from 'libpg-query';
 import {
   ReadHandlerUnavailable,
   TrustedPrincipalContextSchema,
@@ -76,6 +77,7 @@ const ownerPhase = Effect.fn('PrivacySubjectsRead.ownerPhaseTest')(function* own
   const { applicationComposition, expectedDeployment, snapshot } = yield* privacySubjectsPartyProviderComposition;
   const compositionRevision = snapshot.composition.revision;
   const principal = trustVerifiedGatewayPrincipalContext(identity, compositionRevision);
+  yield* Effect.promise(() => loadModule());
   const harness = yield* makeReadTestHarness({
     access: 'allowed',
     applicationComposition,
@@ -118,7 +120,9 @@ const ownerPhase = Effect.fn('PrivacySubjectsRead.ownerPhaseTest')(function* own
               // The real Party owner is an outbound fetch; the Core guard refuses it inside the read transaction.
               refuseInsideDatabaseTransaction('outbound-fetch', 'party-registry-api/reads/party-detail').pipe(
                 Effect.andThen(() => {
-                  expect(harness.snapshot().statements.at(-1)).toBe('COMMIT');
+                  const last = harness.snapshot().statements.at(-1) ?? '';
+                  const parsed = parseSync(last);
+                  expect(parsed.stmts).toMatchObject([{ stmt: { TransactionStmt: { kind: 'TRANS_STMT_COMMIT' } } }]);
                   expect(scope).toMatchObject({ legalEntityId, principalId: identity.principalId, tenantId });
                   expect(canonicalWrite).toBe(false);
                   ownerCalls.push({ compositionRevision: revision, partyRef: requested });

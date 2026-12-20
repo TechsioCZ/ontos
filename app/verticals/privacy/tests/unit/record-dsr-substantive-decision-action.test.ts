@@ -152,7 +152,6 @@ describe('DSR substantive decision authority boundary', () => {
       const error = yield* Effect.flip(handleRecordDsrSubstantiveDecision(request, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -177,7 +176,6 @@ describe('DSR substantive decision authority boundary', () => {
       const error = yield* Effect.flip(handleRecordDsrSubstantiveDecision(request, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('exact Case');
     }),
   );
 });

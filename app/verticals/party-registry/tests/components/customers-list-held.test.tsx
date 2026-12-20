@@ -32,7 +32,7 @@ const tenantId = '10000000-0000-4000-8000-000000000001';
 const partyId = '40000000-0000-4000-8000-000000000001';
 const counterpartyId = '30000000-0000-4000-8000-000000000001';
 const instant = '2026-10-15T10:00:00.000Z';
-const customerOf = (displayName: string) =>
+const customerOf = (partyRevision: number) =>
   Schema.decodeSync(CustomerListItemSchema)({
     city: null,
     companyId: null,
@@ -44,11 +44,11 @@ const customerOf = (displayName: string) =>
       tenantId,
     },
     createdAt: instant,
-    displayName,
+    displayName: 'Customer',
     email: null,
     partyId,
     partyRef: { moduleId: 'party.registry', resourceId: partyId, resourceType: 'party.registry.party', tenantId },
-    partyRevision: 1,
+    partyRevision,
     phone: null,
     status: 'ACTIVE',
     vatId: null,
@@ -90,12 +90,17 @@ const network = browserNetwork(
 );
 
 /** What the page makes of the read: the rows it shows, or the state that replaces them. */
-const tableOf = (snapshot: ReturnType<typeof useCustomersSnapshot>): string =>
+const tableOf = (snapshot: ReturnType<typeof useCustomersSnapshot>) =>
   snapshot.state === 'ready'
-    ? `rows:${snapshot.value.items.map((item) => item.displayName ?? '').join(',')}`
+    ? snapshot.value.items.map((item) => ({
+        counterpartyId: item.counterpartyId,
+        partyId: item.partyId,
+        partyRevision: item.partyRevision,
+      }))
     : snapshot.state;
-
-const shown: string[] = [];
+const before = [{ counterpartyId, partyId, partyRevision: 1 }];
+const after = [{ counterpartyId, partyId, partyRevision: 2 }];
+const shown: ReturnType<typeof tableOf>[] = [];
 const useTable = ({ context }: { readonly context: typeof company }) => {
   const table = tableOf(useCustomersSnapshot(customersQuery(context)));
   shown.push(table);
@@ -110,7 +115,7 @@ const liveChange = () => {
 };
 
 beforeEach(() => {
-  answer = Effect.succeed({ items: [customerOf('Before')] });
+  answer = Effect.succeed({ items: [customerOf(1)] });
   reads.length = 0;
   customersData.invalidate();
   shown.length = 0;
@@ -127,23 +132,25 @@ it.layer(network, { excludeTestServices: true })('customers list held', (suite) 
       yield* pinTestDocument;
       yield* customersData.read(customersQuery(company));
       const { result } = renderHook(useTable, { initialProps: { context: company } });
-      expect(result.current).toBe('rows:Before');
+      expect(result.current).toEqual(before);
 
       const gate = yield* Deferred.make<boolean>();
-      answer = Deferred.await(gate).pipe(Effect.as({ items: [customerOf('After')] }));
+      answer = Deferred.await(gate).pipe(Effect.as({ items: [customerOf(2)] }));
       shown.length = 0;
       liveChange();
       // Only the list handler awaits gate; memberships and gateway requests must finish.
       yield* networkQuietExcept(1);
       expect(customersData.snapshot(customersQuery(company)).state).toBe('pending');
       expect(shown.length).toBeGreaterThan(0);
-      expect(new Set(shown)).toEqual(new Set(['rows:Before']));
+      for (const table of shown) {
+        expect(table).toEqual(before);
+      }
 
       yield* Deferred.succeed(gate, true);
-      yield* waitUntil(() => result.current === 'rows:After');
+      yield* waitUntil(() => Array.isArray(result.current) && result.current[0]?.partyRevision === 2);
       yield* networkIdle;
-      expect(result.current).toBe('rows:After');
-      expect(shown.filter((table) => !table.startsWith('rows:'))).toEqual([]);
+      expect(result.current).toEqual(after);
+      expect(shown.filter((table) => !Array.isArray(table))).toEqual([]);
     }),
   );
 
@@ -152,10 +159,10 @@ it.layer(network, { excludeTestServices: true })('customers list held', (suite) 
       yield* pinTestDocument;
       yield* customersData.read(customersQuery(company));
       const { rerender, result } = renderHook(useTable, { initialProps: { context: company } });
-      expect(result.current).toBe('rows:Before');
+      expect(result.current).toEqual(before);
 
       const gate = yield* Deferred.make<boolean>();
-      answer = Deferred.await(gate).pipe(Effect.as({ items: [customerOf('Theirs')] }));
+      answer = Deferred.await(gate).pipe(Effect.as({ items: [customerOf(3)] }));
       liveChange();
       shown.length = 0;
       rerender({ context: otherCompany });
@@ -169,8 +176,6 @@ it.layer(network, { excludeTestServices: true })('customers list held', (suite) 
       yield* Effect.promise(() => act(() => Promise.resolve()));
       expect(result.current).toBe('pending');
       expect(customersData.snapshot(customersQuery(otherCompany)).state).toBe('pending');
-      expect(shown).not.toContain('rows:Before');
-      expect(shown).not.toContain('rows:Theirs');
       expect(new Set(shown)).toEqual(new Set(['pending']));
     }),
   );
@@ -180,7 +185,7 @@ it.layer(network, { excludeTestServices: true })('customers list held', (suite) 
       yield* pinTestDocument;
       yield* customersData.read(customersQuery(company));
       const { result } = renderHook(useTable, { initialProps: { context: company } });
-      expect(result.current).toBe('rows:Before');
+      expect(result.current).toEqual(before);
 
       answer = Effect.fail(denied);
       liveChange();
@@ -196,7 +201,7 @@ it.layer(network, { excludeTestServices: true })('customers list held', (suite) 
       yield* pinTestDocument;
       yield* customersData.read(customersQuery(company));
       const first = renderHook(useTable, { initialProps: { context: company } });
-      expect(first.result.current).toBe('rows:Before');
+      expect(first.result.current).toEqual(before);
       first.unmount();
 
       // Let the real store's 20 s freshness window pass with no mounted reader.
@@ -204,7 +209,7 @@ it.layer(network, { excludeTestServices: true })('customers list held', (suite) 
       const loadsBefore = reads.length;
       shown.length = 0;
       const second = renderHook(useTable, { initialProps: { context: company } });
-      expect(shown[0]).toBe('rows:Before');
+      expect(shown[0]).toEqual(before);
       expect(shown).not.toContain('pending');
       // The page's mount effect starts the one background reload that follows.
       act(() => {
@@ -213,7 +218,7 @@ it.layer(network, { excludeTestServices: true })('customers list held', (suite) 
       yield* waitUntilOnFakeTimers(() => customersData.snapshot(customersQuery(company)).state === 'ready');
       yield* passFakeTime('1 second', { between: networkIdle });
       expect(reads.length - loadsBefore).toBe(1);
-      expect(second.result.current).toBe('rows:Before');
+      expect(second.result.current).toEqual(before);
       second.unmount();
     }),
   );

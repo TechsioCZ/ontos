@@ -8,7 +8,7 @@ import {
 import type { AgentEntitySchema, ManageAgentEntityRequest } from '@app/shared-contracts/agent-access';
 import { browserNetwork, networkIdle } from '@app/shared-contracts/testing/http-double';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
-import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
@@ -93,18 +93,23 @@ for (const status of ['active', 'disabled'] as const) {
         yield* acted(() => {
           fireEvent.click(screen.getByRole('button', { name: confirmName }));
         });
-        expect(screen.getByText(copy('shell.agents.section.dialog.reasonRequired'))).toBeTruthy();
+        expect(within(screen.getByRole('alertdialog')).getByRole('textbox').hasAttribute('required')).toBe(true);
         yield* networkIdle;
         expect(requests).toHaveLength(0);
-        yield* Effect.promise(() => userEvent.type(screen.getByRole('textbox'), '  Ukončení provozu  '));
+        yield* Effect.promise(() =>
+          userEvent.type(within(screen.getByRole('alertdialog')).getByRole('textbox'), '  Ukončení provozu  '),
+        );
         yield* acted(() => {
           fireEvent.click(screen.getByRole('button', { name: confirmName }));
         });
-        yield* Effect.promise(() => screen.findByText('Přerušeno'));
+        yield* waitUntil(() => requests.length === 1);
+        yield* networkIdle;
+        yield* settle;
         missing = true;
         yield* agentEntitiesData.refresh(company);
         yield* settle;
-        expect(screen.queryByText(agent.displayName)).toBeNull();
+        expect(screen.queryByRole('button', { name: copy('shell.agents.section.delete') })).toBeNull();
+        expect(screen.getByRole('alertdialog')).toBeTruthy();
         yield* acted(() => {
           fireEvent.click(screen.getByRole('button', { name: confirmName }));
         });
@@ -122,7 +127,9 @@ for (const status of ['active', 'disabled'] as const) {
         });
         expect(requests[1]).toEqual(requests[0]);
         expect(new Set(requests.map(({ key }) => key)).size).toBe(1);
-        yield* Effect.promise(() => screen.findByText('Přerušeno'));
+        yield* waitUntil(() => requests.length === 1);
+        yield* networkIdle;
+        yield* settle;
       }).pipe(Effect.provide(network));
     },
   );

@@ -6,34 +6,20 @@ import { expect, it } from 'effect-rstest';
 import { partySourceComponentContracts } from '../fixtures/party-source-components.ts';
 
 it.layer(NodeServices.layer)('Party source component contracts', (suite) => {
-  for (const [fileName, before, after] of [
-    ['module-federation.config.ts', "'./PageContacts':", "'./UndeclaredPage':"],
-    ['reference-topology.json', '"id": "party-registry"', '"id": "unplaced-party"'],
-  ] as const) {
-    suite.effect(`refuses source component metadata when ${fileName} does not bind the owner`, () =>
-      Effect.gen(function* refuseUnboundPartyComponent() {
-        const fs = yield* FileSystem.FileSystem;
-        const failure = yield* Effect.flip(
-          partySourceComponentContracts().pipe(
-            Effect.provideService(FileSystem.FileSystem, {
-              ...fs,
-              readFileString: (file, encoding) =>
-                fs.readFileString(file, encoding).pipe(
-                  Effect.map((source) => {
-                    if (!file.endsWith(fileName)) {
-                      return source;
-                    }
-                    expect(source).toContain(before);
-                    return source.replaceAll(before, after);
-                  }),
-                ),
-            }),
-          ),
-        );
-        expect(Predicate.isTagged(failure, 'PartySourceComponentUnavailable')).toBe(true);
-      }),
-    );
-  }
+  suite.effect('refuses component metadata when the topology has no placement for the owner', () =>
+    Effect.gen(function* refuseUnboundPartyComponent() {
+      const fs = yield* FileSystem.FileSystem;
+      const failure = yield* Effect.flip(
+        partySourceComponentContracts().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: () => Effect.succeed(JSON.stringify({ verticals: [] })),
+          }),
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'PartySourceComponentUnavailable')).toBe(true);
+    }),
+  );
   suite.effect('projects actual registered pages as deployment metadata rather than React components', () =>
     Effect.gen(function* actualPartyComponents() {
       const components = yield* partySourceComponentContracts();

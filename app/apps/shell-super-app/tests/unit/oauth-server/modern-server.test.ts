@@ -193,7 +193,7 @@ test.effect('a BFF module that cannot be loaded answers a retryable 503, and the
     const startup = yield* Effect.result(shellBff);
     expect(Result.isFailure(startup)).toBe(true);
     if (Result.isFailure(startup)) {
-      expect(startup.failure.message).toContain('Cannot find module');
+      expect(startup.failure).toBeInstanceOf(TestServerFailure);
     }
 
     const unavailable = Option.getOrUndefined(yield* metadata(rootRequest(OAUTH_ALIAS), Effect.void));

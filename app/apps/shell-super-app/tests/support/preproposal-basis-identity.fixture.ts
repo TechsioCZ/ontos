@@ -47,9 +47,9 @@ import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/module
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { NodeCrypto, NodeRuntime, NodeServices, NodeSink, NodeStream } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { inspect } from 'node:util';
-import { finished } from 'node:stream/promises';
+import { fixtureOutput } from './preproposal-output.ts';
 import { Cause, Config, Context, Effect, Layer, Logger, Redacted, Schema, Stream } from 'effect';
 import type { Scope } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -590,15 +590,7 @@ export const serve = Effect.scoped(
       Effect.provideService(AuthConfig, authConfiguration),
       Effect.provideService(AuthDatabase, authDatabase),
     );
-    const output = yield* Effect.acquireRelease(
-      Effect.sync(() => createWriteStream('', { autoClose: false, fd: 5 })),
-      (stream) =>
-        Effect.tryPromise(async () => {
-          const completion = finished(stream, { cleanup: true });
-          stream.end();
-          await completion;
-        }).pipe(Effect.orDie, Effect.ensuring(Effect.sync(() => stream.destroy()))),
-    );
+    const output = yield* fixtureOutput;
     const send = (line: string) =>
       Stream.make(line).pipe(
         Stream.run(

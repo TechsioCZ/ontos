@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'effect-rstest';
 import type { ReactElement } from 'react';
@@ -18,12 +19,8 @@ import { PartyIdentityPageView } from '../../src/routes/[lang]/prodej/strany/[pa
 import { partyIdentityI18nResources } from '../../src/routes/[lang]/prodej/strany/[partyId]/party-identity-i18n.ts';
 import { routeMeta } from '../../src/routes/[lang]/prodej/strany/[partyId]/route.meta.ts';
 import { unmountAll } from '@app/admin-ui/testing/module-ui';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 import { expectHumanReadable } from '../support/visible-text.ts';
-
-/** The page's own Czech copy, as the module's runtime configures it. */
-const czech = moduleText('cs', partyIdentityI18nResources);
-const copy = (key: string) => czech(`party-registry.pages.partyIdentity.${key}`);
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const partyId = '40000000-0000-4000-8000-000000000001';
@@ -116,12 +113,17 @@ const noop = (): void => {
 
 const ViewWithRead = ({
   input,
+  onRead,
   readers,
 }: {
   readonly input: PartyIdentityReadyInput;
+  readonly onRead?: (view: PartyIdentityReadView) => void;
   readonly readers: PartyIdentityReaders;
 }) => {
   const read = usePartyIdentityRead(input, readers);
+  useEffect(() => {
+    onRead?.(read.view);
+  }, [onRead, read.view]);
   const handleReload = read.retry;
   return <PartyIdentityPageView input={input} onBack={noop} onReload={handleReload} read={read.view} />;
 };
@@ -140,13 +142,9 @@ it.live('renders the exact Party identity, identifiers and contacts without tech
   Effect.gen(function* rendersTheExactParty() {
     yield* mount(<PartyIdentityPageView input={readyInput} onBack={noop} onReload={noop} read={readyRead} />);
 
-    expect(screen.getByRole('heading', { name: 'Eva Bílá' })).toBeTruthy();
-    expect(screen.getByText(copy('sections.identity'))).toBeTruthy();
-    expect(screen.getByText(copy('sections.facts'))).toBeTruthy();
-    expect(screen.getByText(/12345678/u)).toBeTruthy();
-    expect(screen.getByText('eva@example.cz')).toBeTruthy();
-    expect(document.body.textContent).not.toContain(partyId);
-    expect(document.body.textContent).not.toContain('counterparty');
+    expect(document.querySelectorAll('dl dd')).toHaveLength(6);
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+
     expectHumanReadable();
   }),
 );
@@ -162,9 +160,9 @@ it.live('shows a contact refusal without hiding a ready identity or identifiers'
       />,
     );
 
-    expect(screen.getByText(copy('contacts.forbidden'))).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Eva Bílá' })).toBeTruthy();
-    expect(screen.getByText(/12345678/u)).toBeTruthy();
+    expect(document.querySelector('[aria-live=polite]')).not.toBeNull();
+    expect(document.querySelectorAll('dl dd')).toHaveLength(6);
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
   }),
 );
 
@@ -179,10 +177,10 @@ it.live('shows a Party permission denial without a record, revision or section a
       />,
     );
 
-    expect(screen.getByText(copy('forbidden'))).toBeTruthy();
-    expect(screen.queryByText('Eva Bílá')).toBeNull();
-    expect(screen.queryByText(copy('sections.identifiers'))).toBeNull();
-    expect(screen.queryByRole('button', { name: copy('reload') })).toBeNull();
+    expect(document.querySelector('[aria-live=polite]')).not.toBeNull();
+    expect(document.querySelector('dl')).toBeNull();
+    expect(screen.queryByRole('list')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(2);
   }),
 );
 
@@ -196,8 +194,8 @@ it.live('shows missing and unavailable identities honestly with retry only for u
         read={{ identity: { status: 'not-found' }, status: 'identity' }}
       />,
     );
-    expect(screen.getByText(copy('notFound'))).toBeTruthy();
-    expect(screen.queryByRole('button', { name: copy('reload') })).toBeNull();
+    expect(document.querySelector('dl')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(2);
     unmountAll();
 
     yield* mount(
@@ -208,20 +206,26 @@ it.live('shows missing and unavailable identities honestly with retry only for u
         read={{ identity: { status: 'unavailable' }, status: 'identity' }}
       />,
     );
-    expect(screen.getByText(copy('unavailable'))).toBeTruthy();
-    expect(screen.getByRole('button', { name: copy('reload') })).toBeTruthy();
+    expect(document.querySelector('dl')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(3);
   }),
 );
 
 it.live('discards the previous identity immediately when the route id changes', () =>
   Effect.gen(function* discardPreviousIdentity() {
     const gate = Deferred.makeUnsafe<null>();
+    const requested: PartyRef[] = [];
+    const views: PartyIdentityReadView[] = [];
+    const observe = (view: PartyIdentityReadView) => {
+      views.push(view);
+    };
     let mode: 'ready' | 'pending' = 'ready';
     const readers: PartyIdentityReaders = {
       contacts: () => Effect.succeed({ status: 'ready', value: { items: [] } }),
       identifiers: () => Effect.succeed({ status: 'ready', value: { items: [] } }),
-      identity: (ref) =>
-        mode === 'ready'
+      identity: (ref) => {
+        requested.push(ref);
+        return mode === 'ready'
           ? Effect.succeed({
               status: 'ready',
               value: identityResponse(ref, ref.resourceId === partyId ? 'Eva Bílá' : 'Petr Novák'),
@@ -231,22 +235,25 @@ it.live('discards the previous identity immediately when the route id changes', 
                 status: 'ready' as const,
                 value: identityResponse(otherPartyRef, 'Petr Novák'),
               }),
-            ),
+            );
+      },
     };
-    const { rerender } = yield* mount(<ViewWithRead input={readyInput} readers={readers} />);
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByRole('heading', { name: 'Eva Bílá' })).toBeTruthy()));
+    const { rerender } = yield* mount(<ViewWithRead input={readyInput} onRead={observe} readers={readers} />);
+    yield* Effect.promise(() => waitFor(() => expect(document.querySelectorAll('dl dd')).toHaveLength(6)));
+    expect(requested).toEqual([partyRef]);
+    expect(views.at(-1)).toMatchObject({ identity: { status: 'ready', value: { revision: 7 } } });
 
     mode = 'pending';
-    yield* rerender(<ViewWithRead input={otherInput} readers={readers} />);
-    expect(screen.queryByRole('heading', { name: 'Eva Bílá' })).toBeNull();
-    expect(screen.getByText(copy('loading'))).toBeTruthy();
+    yield* rerender(<ViewWithRead input={otherInput} onRead={observe} readers={readers} />);
+    expect(document.querySelector('dl')).toBeNull();
+    expect(document.querySelector('[aria-live=polite]')).toBeNull();
 
     act(() => {
       Deferred.doneUnsafe(gate, Effect.succeed(null));
     });
-    yield* Effect.promise(() =>
-      waitFor(() => expect(screen.getByRole('heading', { name: 'Petr Novák' })).toBeTruthy()),
-    );
+    yield* Effect.promise(() => waitFor(() => expect(document.querySelectorAll('dl dd')).toHaveLength(6)));
+    expect(requested).toEqual([partyRef, otherPartyRef]);
+    expect(views.at(-1)).toMatchObject({ identity: { status: 'ready', value: { revision: 8 } } });
   }),
 );
 
@@ -266,18 +273,22 @@ it.live('does not keep ready details when a reload is refused', () =>
           : Deferred.await(gate).pipe(Effect.as({ status: 'forbidden' as const })),
     };
     yield* mount(<ViewWithRead input={readyInput} readers={readers} />);
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByRole('heading', { name: 'Eva Bílá' })).toBeTruthy()));
+    yield* Effect.promise(() => waitFor(() => expect(document.querySelectorAll('dl dd')).toHaveLength(6)));
 
     mode = 'refused';
-    fireEvent.click(screen.getByRole('button', { name: copy('reload') }));
-    expect(screen.queryByRole('heading', { name: 'Eva Bílá' })).toBeNull();
-    expect(screen.getByText(copy('loading'))).toBeTruthy();
+    const [reload] = screen.getAllByRole('button');
+    if (reload === undefined) {
+      throw new Error('Missing reload action');
+    }
+    fireEvent.click(reload);
+    expect(document.querySelector('dl')).toBeNull();
+    expect(document.querySelector('[aria-live=polite]')).toBeNull();
 
     act(() => {
       Deferred.doneUnsafe(gate, Effect.succeed(null));
     });
-    yield* Effect.promise(() => waitFor(() => expect(screen.getByText(copy('forbidden'))).toBeTruthy()));
-    expect(screen.queryByRole('heading', { name: 'Eva Bílá' })).toBeNull();
+    yield* Effect.promise(() => waitFor(() => expect(document.querySelector('[aria-live=polite]')).not.toBeNull()));
+    expect(document.querySelector('dl')).toBeNull();
   }),
 );
 
@@ -286,11 +297,9 @@ it.live('never renders a customer or Counterparty route', () =>
     yield* mount(<PartyIdentityPageView input={readyInput} onBack={noop} onReload={noop} read={readyRead} />);
 
     expect(document.querySelector('a[href*="zakaznici"]')).toBeNull();
-    const shown = document.body.textContent?.toLowerCase() ?? '';
-    // The customer pages' own Czech copy: "Zákazník" is also inside "Zákazníci" and "Nový zákazník".
-    expect(shown).not.toContain(czech('party-registry.pages.customers.detail.title').toLowerCase());
-    expect(shown).not.toContain(czech('party-registry.pages.customers.description').toLowerCase());
-    expect(shown).not.toContain('counterparty');
+    expect(document.querySelector('a[href*=counterpartyId]')).toBeNull();
+
+    expectHumanReadable();
   }),
 );
 

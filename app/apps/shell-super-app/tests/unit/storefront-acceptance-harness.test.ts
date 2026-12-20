@@ -8,7 +8,7 @@ import { expect, it } from 'effect-rstest';
 
 import { StorefrontDeploymentProfileSchema } from '@app/storefront-foundation/host';
 import { machinePaths, withoutMachinePaths } from '../support/storefront-acceptance/browser-session.ts';
-import { allocatePorts } from '../support/storefront-acceptance/deployments.ts';
+import { DeploymentStartupFailure, allocatePorts } from '../support/storefront-acceptance/deployments.ts';
 import {
   deploymentFixtures,
   substitutedSeeds,
@@ -69,12 +69,12 @@ it.effect('a profile with an unknown property or an http origin of a *.localhost
         { ...profile, surprise: 1 },
         { onExcessProperty: 'error' },
       ),
-    ).toThrow();
+    ).toThrow(Schema.SchemaError);
     const insecure = {
       ...profile,
       approvedHosts: profile.approvedHosts.map(({ host }) => ({ host, origin: `http://${host}` })),
     };
-    expect(() => Schema.decodeUnknownSync(StorefrontDeploymentProfileSchema)(insecure)).toThrow();
+    expect(() => Schema.decodeUnknownSync(StorefrontDeploymentProfileSchema)(insecure)).toThrow(Schema.SchemaError);
   }),
 );
 
@@ -143,10 +143,10 @@ it.effect('ports are distinct, and a port the base names that is taken is a type
         ConfigProvider.fromEnv({ env: { ONTOS_STOREFRONT_ACCEPTANCE_PORT_BASE: String(free[0]) } }),
       ),
       Effect.flip,
-      Effect.map((failure) => failure.message),
       Effect.ensuring(Effect.sync(release)),
     );
-    expect(reason).toContain('is not free');
+    expect(reason).toBeInstanceOf(DeploymentStartupFailure);
+    expect(reason).toMatchObject({ port: free[0] });
   }),
 );
 

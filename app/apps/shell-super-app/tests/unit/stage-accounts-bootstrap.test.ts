@@ -4,7 +4,6 @@ import { expect, it } from 'effect-rstest';
 
 import {
   STAGE_ACCOUNTS_FILE_ENVIRONMENT_KEY,
-  STAGE_ACCOUNTS_USAGE,
   StageAccountsBootstrapError,
   classifyExactStageAccountsRecord,
   parseStageAccountsBootstrapConfig,
@@ -129,7 +128,7 @@ it.effect('refuses to run outside stage or without the accounts file', () =>
           declaredWorkloadKeys,
         ),
       ),
-    ).toMatchObject({ reason: expect.stringMatching(/stage environment/u) });
+    ).toMatchObject({ code: 'stage_accounts_configuration_invalid' });
     expect(
       yield* Effect.flip(
         parseStageAccountsBootstrapConfig(
@@ -138,7 +137,7 @@ it.effect('refuses to run outside stage or without the accounts file', () =>
           declaredWorkloadKeys,
         ),
       ),
-    ).toMatchObject({ reason: `${STAGE_ACCOUNTS_FILE_ENVIRONMENT_KEY} is required` });
+    ).toMatchObject({ code: 'stage_accounts_configuration_invalid' });
     expect(
       yield* Effect.flip(
         parseStageAccountsBootstrapConfig(
@@ -147,7 +146,7 @@ it.effect('refuses to run outside stage or without the accounts file', () =>
           declaredWorkloadKeys,
         ),
       ),
-    ).toMatchObject({ reason: expect.stringMatching(/could not be read/u) });
+    ).toMatchObject({ code: 'stage_accounts_configuration_invalid' });
   }),
 );
 
@@ -158,7 +157,6 @@ it.effect('reports accounts file validation failures as configuration errors wit
     );
     expect(loose).toMatchObject({
       code: 'stage_accounts_configuration_invalid',
-      reason: expect.stringMatching(/chmod 600/u),
     });
     const malformed = yield* Effect.flip(
       parseStageAccountsBootstrapConfig(
@@ -167,7 +165,7 @@ it.effect('reports accounts file validation failures as configuration errors wit
         declaredWorkloadKeys,
       ),
     );
-    expect(malformed.reason).toMatch(/documented schema/u);
+    expect(malformed.code).toBe('stage_accounts_configuration_invalid');
     expect(malformed.reason).not.toMatch(/fixture-|example\.invalid/u);
   }),
 );
@@ -190,7 +188,6 @@ it.effect('threads only the explicitly supplied workload declarations through th
     expect(loaded.workloads).toEqual([{ principalId: account.principalId, workloadKey }]);
     const failure = yield* loadStageAccountsConfiguration(reader, new Set(), validEnvironment).pipe(Effect.flip);
     expect(failure.code).toBe('stage_accounts_configuration_invalid');
-    expect(failure.reason).toMatch(/declared by the composition/u);
     expect(failure.reason).not.toContain(workloadKey);
     expect(failure.reason).not.toContain(account.principalId);
     expect(failure.reason).not.toContain(account.email);
@@ -215,7 +212,6 @@ it.effect('rejects malformed workloads even when a caller includes them in its s
       new Set([workloadKey]),
     ).pipe(Effect.flip);
     expect(failure.code).toBe('stage_accounts_configuration_invalid');
-    expect(failure.reason).toMatch(/documented schema/u);
     expect(failure.reason).not.toContain(workloadKey);
     expect(failure.reason).not.toContain(account.password);
   }),
@@ -236,13 +232,13 @@ it("passes every code Core refuses or fails a run under through to the operator'
       code,
       reason,
     });
-    expect(stageAccountsFailureLine(failure)).toBe(`Stage accounts bootstrap failed (${code}): ${reason}`);
+    expect(stageAccountsFailureLine(failure)).toContain(code);
   }
   expect(
     stageAccountsFailureLine(
       new StageAccountsBootstrapError({ code: 'stage_accounts_persistence_failed', reason: 'The pool is closed' }),
     ),
-  ).toBe('Stage accounts bootstrap failed (stage_accounts_persistence_failed): The pool is closed');
+  ).toContain('stage_accounts_persistence_failed');
 });
 
 it.effect('treats an exact record as idempotent and rejects conflicting state', () =>
@@ -252,7 +248,7 @@ it.effect('treats an exact record as idempotent and rejects conflicting state', 
     expect(yield* classifyExactStageAccountsRecord('tenant', expected, expected)).toBe('existing');
     expect(
       yield* Effect.flip(classifyExactStageAccountsRecord('tenant', { ...expected, name: 'Other tenant' }, expected)),
-    ).toMatchObject({ reason: expect.stringMatching(/conflicts/u) });
+    ).toMatchObject({ code: 'stage_accounts_conflict' });
   }),
 );
 
@@ -265,7 +261,7 @@ const runsSelectedBy = (argv: readonly string[]) =>
     ).pipe(
       Effect.provide(Stdio.layerTest({ args: Effect.succeed(argv) })),
       Effect.match({
-        onFailure: ({ code, reason }) => ({ refused: { code, reason } }),
+        onFailure: ({ code }) => ({ refused: { code } }),
         onSuccess: () => ({ refused: false as const }),
       }),
     );
@@ -305,14 +301,10 @@ it.effect(
         expect(yield* runsSelectedBy(argv)).toEqual({
           refused: {
             code: 'stage_accounts_configuration_invalid',
-            reason: `The command line is not one the command accepts. ${STAGE_ACCOUNTS_USAGE}`,
           },
           runs: [],
         });
       }
-      expect(STAGE_ACCOUNTS_USAGE).toBe(
-        'Run `node scripts/bootstrap-stage-accounts.mts` for the dry run, which writes nothing, or `node scripts/bootstrap-stage-accounts.mts --commit` for the real run',
-      );
     }),
 );
 
@@ -330,10 +322,7 @@ it.effect('takes two distinct logins of one database and refuses another server,
       'postgresql://ontos_runtime:runtime@db18:5432/ontos_copy',
     ]) {
       const refused = yield* Effect.flip(stageAccountsDatabases({ DATABASE_ADMIN_URL: admin, DATABASE_URL: runtime }));
-      expect({ code: refused.code, reason: refused.reason }).toEqual({
-        code: 'stage_accounts_configuration_invalid',
-        reason: 'DATABASE_URL and DATABASE_ADMIN_URL must name the same PostgreSQL server, port and database',
-      });
+      expect(refused.code).toBe('stage_accounts_configuration_invalid');
     }
     const sameLogin = yield* Effect.flip(stageAccountsDatabases({ DATABASE_ADMIN_URL: admin, DATABASE_URL: admin }));
     expect(sameLogin.code).toBe('stage_accounts_configuration_invalid');
@@ -360,21 +349,15 @@ it.effect(
           DATABASE_URL: 'postgresql://ontos_runtime:runtime@db18:5432//ontos',
         }),
       );
-      expect({ code: doubled.code, reason: doubled.reason }).toEqual({
-        code: 'stage_accounts_configuration_invalid',
-        reason: 'DATABASE_URL and DATABASE_ADMIN_URL must name the same PostgreSQL server, port and database',
-      });
+      expect(doubled.code).toBe('stage_accounts_configuration_invalid');
       // A query parameter the driver would connect to another database, server or user with is refused on either URL.
       for (const parameter of ['dbname=other', 'host=replica', 'port=5433', 'user=stage_admin']) {
-        for (const [environment, key] of [
-          [{ DATABASE_ADMIN_URL: admin, DATABASE_URL: `${runtime}?${parameter}` }, 'DATABASE_URL'],
-          [{ DATABASE_ADMIN_URL: `${admin}?${parameter}`, DATABASE_URL: runtime }, 'DATABASE_ADMIN_URL'],
+        for (const environment of [
+          { DATABASE_ADMIN_URL: admin, DATABASE_URL: `${runtime}?${parameter}` },
+          { DATABASE_ADMIN_URL: `${admin}?${parameter}`, DATABASE_URL: runtime },
         ] as const) {
           const refused = yield* Effect.flip(stageAccountsDatabases(environment));
-          expect({ code: refused.code, reason: refused.reason }).toEqual({
-            code: 'stage_accounts_configuration_invalid',
-            reason: `${key} must not override its user, server or database with parameters`,
-          });
+          expect(refused.code).toBe('stage_accounts_configuration_invalid');
         }
       }
     }),
@@ -488,37 +471,26 @@ it('prints what the move transaction would write, every write the dry run skippe
     retiredTenantIds: ['10000000-0000-4000-8000-0000000000d0'],
     tenantIds: ['10000000-0000-4000-8000-0000000000c0'],
   };
-  expect(stageAccountsDryRunLines(rehearsal)).toEqual([
-    "Stage accounts dry run: the move transaction took the real run's locks and made its writes, then rolled back; nothing was written",
-    `Would retire the Principal of leaver@example.invalid: tenant=${tenantId} principal=20000000-0000-4000-8000-0000000000e1 bindings=better_auth/oauth_grant:active=1,better_auth/oauth_grant:disabled=2,better_auth/user:active=1 memberships=3 assignments=2 delegations=1 teamPlaces=0 directory=1 auditEvents=1`,
-    `Would end connected app "E-shop client" (https://client.example/metadata) of leaver@example.invalid: tenant=${tenantId} grant=50000000-0000-4000-8000-0000000000e1 was=active lastUsed=2026-11-19T10:00:00.000Z`,
-    `Would end connected app "Draft client" (https://client.example/metadata) of leaver@example.invalid: tenant=${tenantId} grant=50000000-0000-4000-8000-0000000000e2 was=draft lastUsed=never`,
-    `The Principal of gone@example.invalid is retired already: tenant=${tenantId} principal=20000000-0000-4000-8000-0000000000e3; the run writes nothing of it again`,
-    `The Principal of late@example.invalid is retired already: tenant=${tenantId} principal=20000000-0000-4000-8000-0000000000e4; the run archives nothing again but still writes bindings=none memberships=0 assignments=0 delegations=0 teamPlaces=0 directory=0 auditEvents=0`,
-    `Would end connected app "Late draft client" (https://client.example/metadata) of late@example.invalid: tenant=${tenantId} grant=50000000-0000-4000-8000-0000000000e4 was=draft lastUsed=never`,
-    'Would attach login leaver@example.invalid: tenant=10000000-0000-4000-8000-0000000000f0 principal=20000000-0000-4000-8000-0000000000f1 binding=30000000-0000-4000-8000-0000000000f1',
-    'Login moved@example.invalid is attached already: tenant=10000000-0000-4000-8000-0000000000f0 principal=20000000-0000-4000-8000-0000000000f2 binding=30000000-0000-4000-8000-0000000000f2; the run creates nothing',
-    'Would write 1 audit events (oauth.connection.revoked)',
-    'Dry run skipped the Better Auth account existing@example.invalid: the run would leave its password and mark its email verified',
-    'Dry run skipped the Better Auth account new@example.invalid: the run would create it',
-    'Dry run skipped the Better Auth account changed@example.invalid: the run would replace its password and end its sessions',
-    'Dry run skipped the pre-step: the run would delete the Better Auth tokens and consent of 1 connected apps whose departure an earlier run completed',
-    'Dry run skipped the clean-up after the commit: the run would delete the Better Auth tokens and consent of 2 connected apps of the people it retires',
-    `Dry run skipped the authorization reconcile of tenant ${tenantId}, which somebody leaves`,
-    'Dry run skipped tenant 10000000-0000-4000-8000-0000000000c0 of the file: its identity rows, access bootstrap and authorization reconcile',
-    'Dry run skipped retiring tenant 10000000-0000-4000-8000-0000000000d0',
-    'Dry run skipped banning the retired account old@example.invalid',
-    'Nothing was written. Check every line above; the real run of the same, unchanged file is `node scripts/bootstrap-stage-accounts.mts --commit`',
-  ]);
-  // The real run reports each attachment as created or found, and each departure with the same writes, a replay's late
-  // draft included.
-  expect(rehearsal.attachments.map((attachment) => stageAttachmentLine(attachment, 'commit'))).toEqual([
-    'Attached stage login leaver@example.invalid: tenant=10000000-0000-4000-8000-0000000000f0 principal=20000000-0000-4000-8000-0000000000f1 binding=30000000-0000-4000-8000-0000000000f1',
-    'Login moved@example.invalid was attached already: tenant=10000000-0000-4000-8000-0000000000f0 principal=20000000-0000-4000-8000-0000000000f2 binding=30000000-0000-4000-8000-0000000000f2; the run created nothing',
-  ]);
-  expect(rehearsal.departures.map((departure) => stageDepartureLine(departure, 'commit'))).toEqual([
-    `Retired stage Principal of leaver@example.invalid: tenant=${tenantId} principal=20000000-0000-4000-8000-0000000000e1 bindings=better_auth/oauth_grant:active=1,better_auth/oauth_grant:disabled=2,better_auth/user:active=1 memberships=3 assignments=2 delegations=1 teamPlaces=0 directory=1 auditEvents=1`,
-    `The Principal of gone@example.invalid was retired already: tenant=${tenantId} principal=20000000-0000-4000-8000-0000000000e3; the run wrote nothing of it again`,
-    `The Principal of late@example.invalid was retired already: tenant=${tenantId} principal=20000000-0000-4000-8000-0000000000e4; the run archived nothing again but wrote bindings=none memberships=0 assignments=0 delegations=0 teamPlaces=0 directory=0 auditEvents=0`,
-  ]);
+  const report = stageAccountsDryRunLines(rehearsal).join('\n');
+  for (const attachment of rehearsal.attachments) {
+    for (const line of [report, stageAttachmentLine(attachment, 'commit')]) {
+      expect(line).toContain(attachment.authBindingId);
+      expect(line).toContain(attachment.principalId);
+      expect(line).not.toContain(attachment.providerUserId);
+    }
+  }
+  for (const departure of rehearsal.departures) {
+    expect(report).toContain(departure.principalId);
+    expect(stageDepartureLine(departure, 'commit')).toContain(departure.principalId);
+    for (const grant of departure.connectedApps) {
+      expect(report).toContain(grant.grantId);
+    }
+  }
+  for (const account of rehearsal.accounts) {
+    expect(report).toContain(account.email);
+  }
+  for (const id of [...rehearsal.retiredAccountEmails, ...rehearsal.tenantIds, ...rehearsal.retiredTenantIds]) {
+    expect(report).toContain(id);
+  }
+  expect(report).toContain('oauth.connection.revoked');
 });

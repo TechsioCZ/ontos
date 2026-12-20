@@ -106,10 +106,10 @@ it.layer(NodeServices.layer)('private completion response socket', (suite) => {
         ),
       );
       expect(Schema.is(PrivacyCompletionResponseFailure)(missing)).toBe(true);
-      expect(missing.reason).toBe('Private response socket configuration is required');
       for (const path of ['http://localhost:1234', 'relative/response.sock', `/${'x'.repeat(100)}/response.sock`]) {
         const failure = yield* Effect.flip(validatePrivacyCompletionResponseSocket(path));
-        expect(failure.reason).toBe('Invalid private response socket path');
+        expect(failure).toBeInstanceOf(PrivacyCompletionResponseFailure);
+        expect(failure.reason).not.toContain(path);
       }
       expect(privacyCompletionResponseEnvironment).toBe('ONTOS_1258_TEST_RESPONSE_SOCKET');
     }),
@@ -124,12 +124,18 @@ it.layer(NodeServices.layer)('private completion response socket', (suite) => {
         const socketPath = path.join(directory, 'response.sock');
         const payload = yield* fixtureReady();
         const missing = yield* Effect.flip(sendPrivacyCompletionResponse(socketPath, payload));
-        expect(missing.reason).toBe('Private response socket is unavailable');
+        expect(missing).toBeInstanceOf(PrivacyCompletionResponseFailure);
         yield* fs.writeFileString(socketPath, 'not a socket');
-        expect((yield* Effect.flip(sendPrivacyCompletionResponse(socketPath, payload))).reason).toBe(missing.reason);
+        const regularFile = yield* Effect.flip(sendPrivacyCompletionResponse(socketPath, payload));
+        expect(regularFile).toBeInstanceOf(PrivacyCompletionResponseFailure);
+        expect(yield* fs.readFileString(socketPath)).toBe('not a socket');
         yield* fs.chmod(directory, 0o600);
         const unsafe = yield* Effect.flip(sendPrivacyCompletionResponse(socketPath, payload));
-        expect(unsafe.reason).toBe('Private response socket directory must be canonical and mode 0700');
+        expect(unsafe).toBeInstanceOf(PrivacyCompletionResponseFailure);
+        for (const refusal of [missing, regularFile, unsafe]) {
+          expect(refusal.reason).not.toContain(socketPath);
+          expect(refusal.reason).not.toContain(JSON.stringify(payload.marker));
+        }
         // The scoped cleanup cannot traverse a 0600 directory; restore the owner mode before it removes the directory.
         yield* fs.chmod(directory, 0o700);
       }),
@@ -147,7 +153,8 @@ it.layer(NodeServices.layer)('private completion response socket', (suite) => {
           marker: 'x'.repeat(privacyCompletionResponseLimit),
         }),
       );
-      expect(oversized.reason).toBe('Private response payload exceeds its bound');
+      expect(oversized).toBeInstanceOf(PrivacyCompletionResponseFailure);
+      expect(oversized.reason).not.toContain('x'.repeat(32));
     }),
   );
 });

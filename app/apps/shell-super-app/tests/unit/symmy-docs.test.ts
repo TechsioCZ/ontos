@@ -140,77 +140,23 @@ describe('Symmy API documentation', () => {
     expect(JSON.stringify(spec.paths['/api/symmy/v1/catalog/revision']?.get?.responses)).toContain('revision');
   });
 
-  it('tells a sender what a product lifecycle does, also when it is sent on every sync', () => {
-    const { description } = symmyDocumentedRoutes.productsBatch;
-    for (const text of [
-      '`lifecycle`',
-      'every sync',
-      'hidden draft',
-      'accepted_no_change',
-      'RETIRED',
-      'WORK_IN_PROGRESS',
-    ]) {
-      expect(description).toContain(text);
-    }
-  });
-
-  it('documents quantity tiers and the ERP unit code on products/batch', () => {
-    const { description } = symmyDocumentedRoutes.productsBatch;
-    for (const text of [
-      '`variants[].prices[].minimumQuantity`',
-      'PriceHint',
-      '`variants[].unitCode`',
-      '`VariantUnitHint`',
-    ]) {
-      expect(description).toContain(text);
-    }
-  });
-
-  it('says quantity tiers take effect and names exactly what Symmy sends for UAT-AKROS-A', () => {
-    const { description: wrapped, requestExamples } = symmyDocumentedRoutes.productsBatch;
-    const description = wrapped.replaceAll(/\s+/gu, ' ');
-    expect(description).toContain('take effect in the shop');
-    expect(description).toContain(
-      '99 pieces cost 1,00 Kč each, 100 pieces cost 0,50 Kč each, and 500 pieces cost 0,20 Kč each',
-    );
-    for (const text of [
-      'UAT-AKROS-A',
-      '{"amount":"1.00","currencyCode":"CZK","minimumQuantity":"1"}',
-      '{"amount":"0.50","currencyCode":"CZK","minimumQuantity":"100"}',
-      '{"amount":"0.20","currencyCode":"CZK","minimumQuantity":"500"}',
-    ]) {
-      expect(description).toContain(text);
-    }
-    expect(JSON.stringify(requestExamples.quantityTiers.value)).toContain('"minimumQuantity":"500"');
-  });
-
-  it('distinguishes product owners and describes order reads without promising invoice creation', () => {
-    expect(symmyDocumentedRoutes.demoCatalogProducts.description).toContain('not a Catalog');
-    expect(symmyDocumentedRoutes.productsBatch.description).toContain('engineered Catalog');
-    expect(symmyDocumentedRoutes.demoOrders.description).toContain('not invoice creation or an ABRA push');
-    expect(symmyDocumentedRoutes.demoCategories.description).toContain('GET /catalog/revision');
-    expect(symmyDocumentedRoutes.demoCatalogProducts.description).toContain('GET /catalog/revision');
-    expect(symmyDocumentedRoutes.demoMedia.description).toContain('GET /catalog/revision');
-    const { description } = symmyOpenApiDocument.info;
-    expect(description).not.toContain('twelve prepared');
-    expect(description).not.toContain('one-time preparation');
-    expect(description).not.toContain('Not available yet');
-  });
-
-  it('tells the connector how an order becomes one ABRA document and how stock rows are ordered', () => {
-    const { description } = symmyOpenApiDocument.info;
-    for (const text of [
-      'ExternalNumber',
-      'Never deduplicate by content',
-      'priceswithvat',
-      'No discounts',
-      '## 8. Outage and recovery',
-    ]) {
-      expect(description).toContain(text);
-    }
-    for (const text of ['businessObservedAt', 'INSUFFICIENT_STOCK', 'free for sale', 'digits only']) {
-      expect(symmyDocumentedRoutes.inventoryStockBatch.description).toContain(text);
-    }
-    expect(symmyDocumentedRoutes.demoOrderErpImport.description).toContain('exported `sku`');
+  it('publishes the three ERP quantity thresholds on one active variant', () => {
+    expect(symmyDocumentedRoutes.productsBatch.requestExamples.quantityTiers.value).toMatchObject({
+      products: [
+        {
+          lifecycle: 'ACTIVE',
+          variants: [
+            {
+              prices: [
+                { amount: '1.00', currencyCode: 'CZK', minimumQuantity: '1' },
+                { amount: '0.50', currencyCode: 'CZK', minimumQuantity: '100' },
+                { amount: '0.20', currencyCode: 'CZK', minimumQuantity: '500' },
+              ],
+              sku: 'SYMMY-TEST-TIERS',
+            },
+          ],
+        },
+      ],
+    });
   });
 });

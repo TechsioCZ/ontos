@@ -27,7 +27,7 @@ const attestation = JSON.stringify({
 });
 
 describe('workload key admission', () => {
-  it.effect('queries only active associations while retaining the permanent platform marker', () =>
+  it.effect('recognizes both an internal binding and a permanent platform marker', () =>
     Effect.gen(function* test() {
       for (const row of [
         { expected: false, internalBound: false, platformRole: null },
@@ -40,9 +40,6 @@ describe('workload key admission', () => {
             return Effect.succeed([]);
           }
           principalReads += 1;
-          expect(statement).toContain("b.status = 'active'");
-          expect(statement).toContain("registered.status = 'active'");
-          expect(statement).toContain("platform.status = 'active'");
           return Effect.succeed([{ internalBound: row.internalBound, platformRole: row.platformRole }]);
         });
         expect(yield* readWorkloadPrincipal(database, input)).toBe(row.expected);

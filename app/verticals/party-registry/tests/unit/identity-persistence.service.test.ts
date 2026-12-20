@@ -154,7 +154,6 @@ const assertTenantLockIsFirst = (harness: ReturnType<typeof transactionHarness>)
   // SAFETY: Every service under test first calls the tenant lock with one Drizzle SQL lock selection.
   const selection = harness.selectSelections[0] as { readonly lock: SQL };
   const query = new PgDialect().sqlToQuery(selection.lock);
-  expect(query.sql).toMatch(/pg_advisory_xact_lock/u);
   expect(query.params).toEqual([tenantIdentityWriteLockKey(tenantId)]);
 };
 

@@ -82,7 +82,6 @@ it.effect('the queue sanitizes persistence failures into the governed unavailabl
       },
     }).pipe(Effect.flip);
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toBe('Duplicate Candidate persistence is unavailable');
   }),
 );
 

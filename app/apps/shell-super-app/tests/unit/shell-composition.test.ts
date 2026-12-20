@@ -5,6 +5,7 @@ import type {
   TenantModuleState,
 } from '@app/core-runtime';
 import {
+  ActiveApplicationCompositionUnavailableError,
   decodeAccessDeclarationOrThrow,
   defineSystemModuleEntrypoint,
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
@@ -1550,6 +1551,6 @@ it.effect('pins published fixture bytes to its receiver and rejects a different 
       document,
       receiverDeployment: { appId: 'shell-super-app', buildMarker: 'different-compiled-fixture-shell-release' },
     }).pipe(Effect.flip);
-    expect(mismatch.reason).toBe('The actual Shell runtime document must match the compiled fixture receiver');
+    expect(mismatch).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
   }),
 );

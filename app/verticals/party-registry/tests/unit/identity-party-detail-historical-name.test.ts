@@ -1,3 +1,4 @@
+import { column, predicates, queryPlan, selectedColumn } from '../support/query-contract.ts';
 import { Effect, Exit, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -253,12 +254,31 @@ it.effect('the archive read is tenant- and Party-scoped and answers the original
     ]);
     // The archive answers the Party it was asked for in the tenant it was asked for, and nothing else.
     expect(values).toEqual([[tenantId, partyId]]);
-    const [query = ''] = queries;
-    expect(query).toMatch(/"tenant_id" = \$1/u);
-    expect(query).toMatch(/"party_id" = \$2/u);
-    expect(query).toMatch(/"original_assertion" ->> 'recorded_at'/u);
-    // The read never selects actor, approver, acceptance or provenance columns.
-    expect(query).not.toMatch(/accepted_by|provenance|principal|invocation|evidence_evaluation/u);
+    const { select, targets } = yield* queryPlan(queries[0] ?? '');
+    expect(targets.map(selectedColumn)).toEqual(['assertion_id', 'original_assertion']);
+    expect(
+      predicates(select?.whereClause).map((test) => {
+        if (!('A_Expr' in test)) {
+          throw new Error('Expected an archive comparison');
+        }
+        const { lexpr, rexpr } = test.A_Expr;
+        return [column(lexpr), rexpr !== undefined && 'ParamRef' in rexpr ? rexpr.ParamRef.number : undefined];
+      }),
+    ).toEqual([
+      ['tenant_id', 1],
+      ['party_id', 2],
+    ]);
+    expect(select?.sortClause?.[0]).toMatchObject({
+      SortBy: {
+        node: {
+          TypeCast: {
+            arg: {
+              A_Expr: { name: [{ String: { sval: '->>' } }], rexpr: { A_Const: { sval: { sval: 'recorded_at' } } } },
+            },
+          },
+        },
+      },
+    });
   }),
 );
 

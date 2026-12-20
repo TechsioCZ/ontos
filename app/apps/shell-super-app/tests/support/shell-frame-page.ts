@@ -1,39 +1,25 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
-/** Names of the Shell frame's controls in the language a browser test runs in. */
-const frameNames = {
-  cs: { app: 'Aplikace', context: 'Organizace a firma', navigation: 'Navigace přehledu' },
-  en: { app: 'App', context: 'Tenant and company', navigation: 'Dashboard navigation' },
-} as const;
-type FrameLanguage = keyof typeof frameNames;
+const sidebar = (page: Page, part: 'content' | 'header') => page.locator(`[data-scope="sidebar"][data-part="${part}"]`);
 
-/** The shown app's menu. */
-export const appNavigation = (page: Page, language: FrameLanguage = 'en') =>
-  page.getByRole('navigation', { exact: true, name: frameNames[language].navigation });
+export const appNavigation = (page: Page) => sidebar(page, 'content').getByRole('navigation');
+export const appSwitch = (page: Page) => sidebar(page, 'header').getByRole('combobox');
 
-/** The app switch on top of the menu; it names the shown app. */
-export const appSwitch = (page: Page, language: FrameLanguage = 'en') =>
-  page.getByRole('combobox', { exact: true, name: frameNames[language].app });
-
-/** Shows an app's menu. Picking another app on a desktop also opens its first page. */
-export const showApp = (page: Page, app: string, language: FrameLanguage = 'en') =>
+/** The card choice mirrors its app key into the form's native select. */
+export const showApp = (page: Page, app: string) =>
   test.step(`Show the app ${app}`, async () => {
-    const trigger = appSwitch(page, language);
-    await expect(trigger).toBeVisible();
-    const shown = await trigger.textContent();
-    if (shown?.endsWith(app) === true) {
-      return;
+    const selected = sidebar(page, 'header').locator('select[name="app"]');
+    await expect(appSwitch(page)).toBeVisible();
+    if ((await selected.inputValue()) !== app) {
+      await appSwitch(page).click();
+      await page
+        .getByRole('option')
+        .and(page.locator(`[data-value="${app}"]`))
+        .click();
     }
-    await trigger.click();
-    await page.getByRole('option', { name: new RegExp(`^${app}`, 'u') }).click();
-    await expect(trigger).toContainText(app);
+    await expect(selected).toHaveValue(app);
   });
 
-/** The breadcrumb button that names the session's tenant and company and opens their switcher. */
-export const contextSwitch = (page: Page, language: FrameLanguage = 'en') =>
-  page.getByRole('button', { name: new RegExp(`^${frameNames[language].context}`, 'u') });
-
-/** The open tenant and company switcher. */
-export const contextSwitchPanel = (page: Page, language: FrameLanguage = 'en') =>
-  page.getByRole('dialog', { exact: true, name: frameNames[language].context });
+export const contextSwitch = (page: Page) => page.locator('nav button[data-scope="popover"][data-part="trigger"]');
+export const contextSwitchPanel = (page: Page) => page.getByRole('dialog').filter({ has: page.getByRole('listbox') });

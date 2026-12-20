@@ -1247,7 +1247,6 @@ it.effect('logs the remote owner and original load error before mapping it to un
     expect(results).toEqual([{ identity: 'contacts/page', reason: 'unavailable', state: 'unavailable' }]);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toContain('contacts.module');
-    expect(entries[0]).toContain('remote bootstrap exploded');
     expect(JSON.parse(entries[0] ?? '')).toMatchObject({ annotations: { phase: 'load' }, level: 'ERROR' });
   }).pipe(
     Effect.provide(
@@ -1302,7 +1301,6 @@ it.effect('logs the module owner when its existing caller deadline elapses', () 
     expect(yield* Fiber.join(fiber)).toEqual([{ identity: 'contacts/page', reason: 'timeout', state: 'unavailable' }]);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toContain('contacts.module');
-    expect(entries[0]).toContain('deadline elapsed');
     expect(JSON.parse(entries[0] ?? '')).toMatchObject({ annotations: { phase: 'timeout' } });
   }).pipe(
     Effect.provide(

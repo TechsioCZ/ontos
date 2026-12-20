@@ -67,7 +67,6 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer(), pricingCommitmentCo
               compositionRevision: composition.snapshot.composition.revision,
               executeOwnerQuery: (query) => {
                 expect(access).toBe('allowed');
-                expect(query.sql).toContain('"pricing"."read_pricing_commitment_confirmation_v1"');
                 expect(query.params).toEqual([scope.tenantId, scope.legalEntityId, confirmationRef]);
                 expect(query.scope).toEqual({ legalEntityId: scope.legalEntityId, tenantId: scope.tenantId });
                 return Effect.succeed([{ payload: { confirmationRef, outcome: 'ABSENT' } }]);

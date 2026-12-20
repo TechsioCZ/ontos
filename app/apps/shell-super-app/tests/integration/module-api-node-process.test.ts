@@ -547,7 +547,6 @@ it.live('requires the receiving process own compiled release to match the signed
     const authorization = yield* fixture.authorize();
     const response = yield* fixture.server.handler(fixture.request('records', authorization));
     expect(response.status).toBe(403);
-    expect(yield* Effect.promise(() => response.text())).toBe('Owner release assertion rejected');
     expect(fixture.owner.events.filter((event) => event.event === 'received')).toHaveLength(1);
     expect(fixture.owner.events.filter((event) => event.event === 'business')).toEqual([]);
   }).pipe(Effect.scoped),

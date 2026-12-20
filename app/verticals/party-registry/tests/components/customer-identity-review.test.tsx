@@ -1,5 +1,6 @@
+import { visibleComponentText } from '@app/admin-ui/visible-text';
 // @rstest-environment happy-dom
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, within, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { Clock, Deferred, Effect, Layer, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -51,7 +52,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder, HttpServerRequest } from '@modern-js/bff-effect/effect-edge';
 import { settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
-import { mountInRoute, moduleText } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 import { PartyContactPointsApi } from '../../shared/apis/party-contact-points.ts';
 import { partyCommandSchemaErrorLive } from '../../api/party-command-problems.ts';
 
@@ -455,18 +456,20 @@ const exhaustRecovery = (clock: TestClock.TestClock, attempts: () => number) =>
     yield* networkIdle;
   });
 
-const reviewKey = 'party-registry.pages.customers.identityReview';
-
-/** The module's retry and reload copy: the queue and detail retries, the shared state retry and the detail reload. */
-const retryOrReloadCopy = new Set(
-  [
-    `${reviewKey}.retryQueue`,
-    `${reviewKey}.retryDetail`,
-    'party-registry.pages.customers.state.retry',
-    'party-registry.pages.customers.detail.reload',
-  ].map((key) => moduleText('cs')(key)),
-);
-const copy = moduleText('cs');
+const panel = () => {
+  const body = document.querySelector<HTMLElement>('[data-surface-frame] div[aria-busy]');
+  if (body === null) {
+    throw new Error('Missing review panel');
+  }
+  return body;
+};
+const reviewButton = (selector: string) => {
+  const button = panel().querySelector<HTMLButtonElement>(selector);
+  if (button === null) {
+    throw new Error(`Missing review action ${selector}`);
+  }
+  return button;
+};
 afterEach(unmountAll);
 
 const liveChange = (event = moduleChangeEvent) => {
@@ -488,16 +491,15 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
         act(() => review.result.current.openReview());
         // The panel opens on the next frame.
         yield* settle;
-        expect(document.body.textContent).not.toContain(partyRef.resourceId);
-        expect(document.body.textContent).not.toContain(candidateCase.caseRef.resourceId);
-        expect(document.body.textContent).not.toContain(candidateCase.matchRuleVersion);
+        expect(visibleComponentText(document.body)).not.toContain(candidateCase.matchRuleVersion);
         expectHumanReadable();
-        expect(screen.getByText(copy(`${reviewKey}.loading`))).toBeTruthy();
-        expect(screen.queryByText(copy(`${reviewKey}.empty`))).toBeNull();
+        expect(review.result.current.queue.status).toBe('loading');
+        expect(panel().getAttribute('aria-busy')).toBe('true');
         yield* Deferred.succeed(pendingQueue, { items: [], nextCaseRef: null });
         yield* Effect.promise(() => waitFor(() => expect(review.result.current.queue.status).toBe('ready')));
         yield* settle;
-        expect(screen.getByText(copy(`${reviewKey}.empty`))).toBeTruthy();
+        expect(review.result.current.queue).toMatchObject({ status: 'ready', value: { items: [] } });
+        expect(panel().getAttribute('aria-busy')).toBe('false');
         for (const [schema, tag, status, key] of [
           [DuplicateCandidateListForbiddenProblemSchema, 'DuplicateCandidateListForbiddenProblem', 403, 'forbidden'],
           [
@@ -521,7 +523,7 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
           if (review.result.current.queue.status === 'ready') {
             liveChange();
           } else {
-            fireEvent.click(screen.getByRole('button', { name: copy(`${reviewKey}.retryQueue`) }));
+            fireEvent.click(within(panel()).getByRole('button'));
           }
           if (status === 503) {
             yield* exhaustRecovery(clock, () => listCalls.length - before);
@@ -531,8 +533,7 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
           );
           expect(listCalls.length - before).toBe(status === 503 ? 7 : 1);
           yield* settle;
-          expect(screen.getByText(copy(`${reviewKey}.${key}`))).toBeTruthy();
-          expect(screen.queryByText(copy(`${reviewKey}.empty`))).toBeNull();
+          expect(within(panel()).getByRole<HTMLButtonElement>('button').disabled).toBe(false);
         }
       }),
   );
@@ -542,25 +543,17 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
       yield* pinTestDocument;
       const review = yield* renderReview();
       yield* opened(review);
-      expect(document.body.textContent).not.toContain(partyRef.resourceId);
-      expect(document.body.textContent).not.toContain(candidateCase.caseRef.resourceId);
-      expect(document.body.textContent).not.toContain(candidateCase.matchRuleVersion);
+      expect(visibleComponentText(document.body)).not.toContain(candidateCase.matchRuleVersion);
       expectHumanReadable();
-      const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: copy(`${reviewKey}.match`) });
+      const confirm = () => reviewButton('p + div > button:first-child:not([aria-pressed])');
       expect(confirm().disabled).toBe(true);
-      fireEvent.click(
-        screen.getByRole('button', { name: copy(`${reviewKey}.selectParty`, { name: 'Existing identity' }) }),
-      );
-      fireEvent.change(screen.getByRole('textbox', { name: new RegExp(copy(`${reviewKey}.reason`), 'u') }), {
-        target: { value: 'Compared submitted evidence' },
-      });
+      const subject = reviewButton('div > button[aria-pressed="false"]:first-child');
+      fireEvent.click(subject);
+      fireEvent.change(within(panel()).getByRole('textbox'), { target: { value: 'Compared submitted evidence' } });
       yield* settle;
       expect(confirm().disabled).toBe(false);
-      expect(
-        screen
-          .getByRole('button', { name: copy(`${reviewKey}.selectParty`, { name: 'Existing identity' }) })
-          .getAttribute('aria-pressed'),
-      ).toBe('true');
+      expect(subject.getAttribute('aria-pressed')).toBe('true');
+      expect(review.result.current.selectedPartyId).toBe(partyRef.resourceId);
       listAnswer = Effect.succeed({ items: [], nextCaseRef: null });
       detailAnswer = Effect.succeed({
         ...candidateCase,
@@ -570,11 +563,28 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
       fireEvent.click(confirm());
       yield* Effect.promise(() => waitFor(() => expect(review.result.current.busy).toBe(false)));
       yield* settle;
-      expect(screen.getByText(copy(`${reviewKey}.states.RESOLVED`))).toBeTruthy();
-      expect(screen.getByText(copy(`${reviewKey}.saved`))).toBeTruthy();
+      expect(review.result.current.detail).toMatchObject({
+        status: 'ready',
+        value: {
+          candidateCase: {
+            caseRef: candidateCase.caseRef,
+            lifecycleState: 'RESOLVED',
+            resolutionOutcome: 'MATCH_EXISTING',
+          },
+        },
+      });
+      expect(review.result.current.notice?.success).toBe(true);
       expect(confirm().disabled).toBe(true);
-      expect(screen.getByText(copy(`${reviewKey}.empty`))).toBeTruthy();
+      expect(review.result.current.queue).toMatchObject({ status: 'ready', value: { items: [] } });
+      expect(panel().getAttribute('aria-busy')).toBe('false');
       yield* networkIdle;
+      expect(matchCalls).toHaveLength(1);
+      expect(matchCalls[0]?.[0]).toEqual({
+        caseRef: candidateCase.caseRef,
+        expectedRevision: candidateCase.revision,
+        reason: 'Compared submitted evidence',
+        selectedPartyRef: partyRef,
+      });
       expect(resolved).toHaveLength(1);
     }),
   );
@@ -792,12 +802,8 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
       expect(listCalls).toHaveLength(0);
       yield* opened(review);
       yield* prepare(review);
-      // No button carries any of the module's retry or reload copy (the queue and detail retries, the detail reload).
-      const offered = screen.queryAllByRole('button').map((button) => button.textContent?.trim() ?? '');
-      expect(offered.length).toBeGreaterThan(0);
-      expect(offered.filter((name) => retryOrReloadCopy.has(name) || /^(?:Zkusit znovu|Obnovit)/u.test(name))).toEqual(
-        [],
-      );
+      expect(panel().querySelectorAll('button[aria-pressed]')).toHaveLength(2);
+      expect(panel().querySelectorAll('button:not([aria-pressed])')).toHaveLength(4);
       listCalls.length = 0;
       detailCalls.length = 0;
       detailAnswer = Effect.succeed({ ...candidateCase, revision: 5 });

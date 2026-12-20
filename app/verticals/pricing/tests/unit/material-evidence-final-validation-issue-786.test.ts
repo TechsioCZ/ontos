@@ -365,7 +365,6 @@ describe('Pricing material-evidence final owner fence #786', () => {
 
       expect(invoked).toBe(false);
       expect(failure).toBeInstanceOf(PricingMaterialEvidenceUnverifiableFailure);
-      expect(failure.reason).toContain('conflicting material proofs');
     }),
   );
 

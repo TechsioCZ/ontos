@@ -11,6 +11,7 @@ import { collectResponses } from './responses.ts';
  * and what comes back is what the server answered.
  */
 
+const purchaseError = 'section > div[aria-live="polite"] [data-status="error"]';
 const UNKNOWN_VARIANT = '00000000-0000-4000-8000-000000000000';
 const variantLinks = (page: Page) =>
   page.getByRole('navigation').getByRole('link').and(page.locator('[href^="?variant="]'));
@@ -33,16 +34,16 @@ const isAsk = (url: URL) => url.searchParams.has('variant');
 const asksFor = (request: Request, href: string) =>
   request.resourceType() === 'fetch' && `?variant=${new URL(request.url()).searchParams.get('variant')}` === href;
 
-/** Marks the document once it has ever shown the words, so that what a later answer overwrote is still told. */
-const watchFor = (page: Page, words: string) =>
+/** Marks the document once it has ever shown a purchase error, so that what a later answer overwrote is still told. */
+const watchFor = (page: Page) =>
   page.evaluate((shown) => {
     const look = () => {
-      if (document.body.textContent.includes(shown)) {
+      if (document.querySelector(shown) !== null) {
         document.body.dataset['seen'] = 'yes';
       }
     };
-    new MutationObserver(look).observe(document.body, { characterData: true, childList: true, subtree: true });
-  }, words);
+    new MutationObserver(look).observe(document.body, { attributes: true, childList: true, subtree: true });
+  }, purchaseError);
 
 const seen = (page: Page) => page.evaluate(() => document.body.dataset['seen'] === 'yes');
 
@@ -94,13 +95,13 @@ test('DS-1646 an exact Variant link shows its Variant, the plain address chooses
 
 // The pending, overtaken and unavailable states are also the browser half of DS-1647; its empty state is server-rendered.
 test.describe('DS-1647', () => {
-  test('DS-1647-STATES a pending ask is said, an overtaken answer is dropped, and each other state has its own words', async ({
+  test('DS-1647-STATES discards stale answers and distinguishes pending, refused and unitless selections', async ({
     page,
   }) => {
     const url = productUrl('dep-multi');
     const [first = '', second = ''] = await openedVariants(page, url);
-    await expect(page.getByText('Vyberte variantu')).toBeVisible();
-    const unavailable = page.getByText('se nepodařilo načíst');
+    await expect(current(page)).toHaveCount(0);
+    const unavailable = page.locator(purchaseError);
     const overtaken = Promise.withResolvers<true>();
     const latest = Promise.withResolvers<true>();
     // Which asks the page has had its end of: an answer, or its own giving up. A body it never reads ends neither way.
@@ -134,7 +135,7 @@ test.describe('DS-1647', () => {
     await linkTo(page, first).click();
     const abandoned = await asked;
     await expect(pending(page)).toBeAttached();
-    await watchFor(page, 'se nepodařilo načíst');
+    await watchFor(page);
     await linkTo(page, second).click();
     await expect(linkTo(page, second)).toHaveAttribute('aria-current', 'true');
     // The answer of the choice the visitor left comes while the latest is still unanswered, and changes nothing.
@@ -161,15 +162,16 @@ test.describe('DS-1647', () => {
     );
     await chooseInPlace(page, url, first);
     await expect(unavailable).toBeVisible();
-    await expect(page.getByText('nelze zobrazit')).toHaveCount(0);
+    await expect(linkTo(page, first)).toHaveAttribute('aria-current', 'true');
     await page.unrouteAll({ behavior: 'wait' });
 
     // Disabled: a Variant with no unit, chosen in place, asks nothing and says it cannot be shown.
     const raced = productUrl('dep-paths', 'RACED', 'en');
     const [one = '', other = ''] = await openedVariants(page, raced);
-    const notShown = page.getByText('The price and availability of this variant cannot be shown.');
+    const quantity = page.locator('section > fieldset:has(output)');
     await page.goto(`${raced}${one}`);
-    const unitless = (await notShown.count()) > 0 ? one : other;
+    await takenOver(page);
+    const unitless = (await quantity.count()) === 0 ? one : other;
     const asks: string[] = [];
     page.on('request', (request) => {
       if (asksFor(request, unitless)) {
@@ -177,8 +179,8 @@ test.describe('DS-1647', () => {
       }
     });
     await chooseInPlace(page, raced, unitless);
-    await expect(notShown).toBeVisible();
-    await expect(page.getByText('could not be loaded')).toHaveCount(0);
+    await expect(quantity).toHaveCount(0);
+    await expect(page.locator(purchaseError)).toHaveCount(0);
     await expect(pending(page)).toHaveCount(0);
     expect(asks).toEqual([]);
   });
@@ -221,10 +223,10 @@ test('QD2 two deployments of the one foundation each serve their own visitor, an
     surfaces.push({ name: `request ${pathname}`, text: `${pathname}${search}\n${JSON.stringify(request.headers())}` });
   });
   /** One visitor's visit of one deployment: it asks nothing of any other origin. */
-  const visit = async (url: string, choose: string) => {
+  const visit = async (url: string) => {
     origins.length = 0;
     const [first = ''] = await openedVariants(page, url);
-    await expect(page.getByText(choose)).toBeVisible();
+    await expect(current(page)).toHaveCount(0);
     // The bodies of a document are read before it is left: the browser keeps none of a page it has gone from.
     await responses();
     await chooseInPlace(page, url, first);
@@ -234,8 +236,8 @@ test('QD2 two deployments of the one foundation each serve their own visitor, an
   };
   const multi = productUrl('dep-multi');
   const paths = productUrl('dep-paths', 'SHOWN', 'en');
-  await visit(multi, 'Vyberte variantu');
-  await visit(paths, 'Choose a variant');
+  await visit(multi);
+  await visit(paths);
   const { answeredAsks, surfaces: answered } = await responses();
   // The answer of each deployment about the chosen Variant is among what is scanned.
   expect(answeredAsks).toEqual([new URL(multi).origin, new URL(paths).origin].toSorted());

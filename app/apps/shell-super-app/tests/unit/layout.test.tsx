@@ -20,68 +20,13 @@ import { ultramodernUiMarker } from '../../shared/ultramodern-build.ts';
 import Layout from '../../src/routes/layout';
 import { AuthenticatedDashboardLayout, buildShellNavigation, shellSearchScopeKey } from '../../src/routes/shell-frame';
 import { businessShellTheme } from '../../src/routes/tenant-theme.ts';
-import { ShellI18n, shellTestCopy } from '../support/shell-i18n.tsx';
+import { ShellI18n, shellLocaleCopy, shellTestCopy } from '../support/shell-i18n.tsx';
 import { makeShellRouter, renderShellRoute } from '../support/shell-router.tsx';
 import type { ShellRouter } from '../support/shell-router.tsx';
 
-const copy = shellTestCopy('en', {
-  'shell.accessAdmin.accessible.navigation': 'Access administration',
-  'shell.accessAdmin.navigation.approvals': 'Approvals',
-  'shell.accessAdmin.navigation.changes': 'Permission changes',
-  'shell.accessAdmin.navigation.label': 'Access administration',
-  'shell.accessAdmin.navigation.people': 'People',
-  'shell.accessAdmin.navigation.roles': 'Roles',
-  'shell.accessAdmin.navigation.why': 'Why?',
-  'shell.auth.logout.action': 'Logout',
-  'shell.auth.logout.pending': 'Logging out…',
-  'shell.dashboard.account.label': 'Account menu',
-  'shell.dashboard.apps.groups.administration': 'Administration',
-  'shell.dashboard.apps.groups.business': 'Business',
-  'shell.dashboard.apps.groups.operations': 'Company operations',
-  'shell.dashboard.apps.groups.team': 'Team',
-  'shell.dashboard.apps.label': 'App',
-  'shell.dashboard.apps.recent': 'Recent',
-  'shell.dashboard.apps.recentLabel': 'Recently used apps',
-  'shell.dashboard.brand': 'OntOS',
-  'shell.dashboard.breadcrumb.home': 'Back to home',
-  'shell.dashboard.breadcrumb.label': 'Breadcrumb',
-  'shell.dashboard.contextSwitch.companiesOf': 'Companies in {{tenant}}',
-  'shell.dashboard.contextSwitch.label': 'Tenant and company',
-  'shell.dashboard.contextSwitch.noMatch': 'No company matches “{{query}}”.',
-  'shell.dashboard.contextSwitch.search': 'Find a company…',
-  'shell.dashboard.contextSwitch.tenants': 'Tenants',
-  'shell.dashboard.header.label': 'Dashboard header',
-  'shell.dashboard.legalEntity.accessibleLabel': 'Current legal entity',
-  'shell.dashboard.legalEntity.failed': 'Legal entity switching failed. Try again.',
-  'shell.dashboard.legalEntity.pending': 'Switching company…',
-  'shell.dashboard.legalEntity.placeholder': 'Select a company',
-  'shell.dashboard.legalEntity.tenantContext': 'No company selected',
-  'shell.dashboard.legalEntity.unavailable': 'Legal entity choices are temporarily unavailable.',
-  'shell.dashboard.navigation.groups.commerce': 'E-commerce',
-  'shell.dashboard.navigation.groups.facility': 'Facility operations',
-  'shell.dashboard.navigation.groups.finance': 'Finance',
-  'shell.dashboard.navigation.groups.other': 'Other modules',
-  'shell.dashboard.navigation.groups.realEstate': 'Real estate and leases',
-  'shell.dashboard.navigation.groups.sales': 'Sales and CRM',
-  'shell.dashboard.navigation.groups.settings': 'Settings',
-  'shell.dashboard.navigation.groups.team': 'People and tasks',
-  'shell.dashboard.navigation.home': 'Home',
-  'shell.dashboard.navigation.label': 'Dashboard navigation',
-  'shell.dashboard.navigation.pending': 'Loading page…',
-  'shell.dashboard.sidebar.label': 'Dashboard sidebar',
-  'shell.dashboard.tenant.accessibleLabel': 'Current tenant',
-  'shell.dashboard.tenant.failed': 'Tenant switching failed. Try again.',
-  'shell.dashboard.tenant.pending': 'Switching tenant…',
-  'shell.dashboard.tenant.unavailable': 'Tenant choices are temporarily unavailable.',
-  'shell.modules.deploymentEntry': 'Unavailable agenda',
-  'shell.modules.discovery.incompatible': 'Incompatible module deployment',
-  'shell.modules.discovery.revoked': 'Module revoked',
-  'shell.modules.discovery.timeout': 'Module deployment timed out',
-  'shell.modules.discovery.unavailable': 'Module deployment unavailable',
-  'shell.profile.menu': 'Profile',
-});
+const copy = shellLocaleCopy('en');
 /**
- * The Shell's real i18n context over this file's English copy, in the theme the Shell layout provides, under the router
+ * The Shell's real i18n context over the English catalog, in the theme the Shell layout provides, under the router
  * the dashboard frame reads. */
 const ShellContext = ({ children, router }: { readonly children: ReactNode; readonly router: ShellRouter }) => (
   <ShellI18n translations={copy}>
@@ -188,26 +133,29 @@ const tenantProps = {
   unavailableDeployments: [],
 };
 const testingWorkspaceTitle = 'Testing workspace';
-const approvalsTitle = 'Approvals';
+const approvalsTitle = copy.t('shell.accessAdmin.navigation.approvals');
 
-const contextSwitch = () => screen.getByRole('button', { name: /^Tenant and company/u });
+const contextSwitch = () =>
+  screen.getByRole('button', { name: new RegExp(`^${copy.t('shell.dashboard.contextSwitch.label')}`, 'u') });
 /** Opens the tenant and company switcher of the breadcrumb and returns its panel. */
 const openContextSwitch = (user: ReturnType<typeof userEvent.setup>) =>
   Effect.promise(async () => {
     await user.click(contextSwitch());
-    return within(await screen.findByRole('dialog', { name: 'Tenant and company' }));
+    return within(await screen.findByRole('dialog', { name: copy.t('shell.dashboard.contextSwitch.label') }));
   });
-const appSwitch = () => screen.getByRole('combobox', { name: 'App' });
+const appSwitch = () => screen.getByRole('combobox', { name: copy.t('shell.dashboard.apps.label') });
 const pickApp = (user: ReturnType<typeof userEvent.setup>, name: string) =>
   Effect.promise(async () => {
     await user.click(appSwitch());
     await user.click(await screen.findByRole('option', { name: new RegExp(`^${name}`, 'u') }));
   });
-const menuLinks = () => [...screen.getByRole('navigation', { name: 'Dashboard navigation' }).querySelectorAll('a')];
-const currentLinkNames = () =>
+const menuLinks = () => [
+  ...screen.getByRole('navigation', { name: copy.t('shell.dashboard.navigation.label') }).querySelectorAll('a'),
+];
+const currentLinkPaths = () =>
   menuLinks()
     .filter((link) => link.getAttribute('aria-current') === 'page')
-    .map((link) => link.textContent);
+    .map((link) => link.getAttribute('href'));
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -258,14 +206,20 @@ test('renders the default Home dashboard contract and preserves page children', 
     </AuthenticatedDashboardLayout>,
   );
 
-  expect(screen.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'OntOS – Back to home' })).toBeTruthy();
-  expect(screen.getByRole('heading', { level: 1, name: 'Home overview' })).toBeTruthy();
+  expect(screen.getByRole('complementary', { name: copy.t('shell.dashboard.sidebar.label') })).toBeTruthy();
+  expect(
+    screen.getByRole('link', {
+      name: `${copy.t('shell.dashboard.brand')} – ${copy.t('shell.dashboard.breadcrumb.home')}`,
+    }),
+  ).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 1, name: homeOverviewTitle })).toBeTruthy();
   expect(screen.getByText('Page-specific content')).toBeTruthy();
 
   expect(contextSwitch().textContent).toContain('Alpha tenant');
   expect(contextSwitch().textContent).toContain('Alpha entity');
-  expect(screen.getByRole('link', { name: 'Home' }).getAttribute('aria-current')).toBe('page');
+  expect(
+    screen.getByRole('link', { name: copy.t('shell.dashboard.navigation.home') }).getAttribute('aria-current'),
+  ).toBe('page');
 
   expect(menuLinks().map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
     ['Future generated', '/en/modules/future-generated'],
@@ -431,9 +385,11 @@ test('supports an alternate title and current MicroVertical without changing chi
     </AuthenticatedDashboardLayout>,
   );
 
-  expect(screen.getByRole('heading', { level: 1, name: 'Testing workspace' })).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 1, name: testingWorkspaceTitle })).toBeTruthy();
   expect(screen.getByText('Stable child content')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Home' }).hasAttribute('aria-current')).toBe(false);
+  expect(
+    screen.getByRole('link', { name: copy.t('shell.dashboard.navigation.home') }).hasAttribute('aria-current'),
+  ).toBe(false);
   expect(screen.getByRole('link', { name: 'Testing one' }).getAttribute('aria-current')).toBe('page');
 });
 
@@ -475,7 +431,7 @@ const renderAccessPage = () => {
 const accessLinks = () =>
   menuLinks().map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('aria-current')]);
 const accessAppShown = Effect.promise(() =>
-  waitFor(() => expect(appSwitch().textContent).toContain('Access administration')),
+  waitFor(() => expect(appSwitch().textContent).toContain(copy.t('shell.accessAdmin.navigation.label'))),
 );
 
 it.effect('offers access administration as its own app and marks the current page', () =>
@@ -484,11 +440,11 @@ it.effect('offers access administration as its own app and marks the current pag
     renderAccessPage();
     yield* accessAppShown;
     expect(accessLinks()).toEqual([
-      ['Roles', '/en/access/roles', null],
-      ['People', '/en/access/people', null],
-      ['Permission changes', '/en/access/changes', null],
-      ['Approvals', '/en/access/approvals', 'page'],
-      ['Why?', '/en/access/why', null],
+      [copy.t('shell.accessAdmin.navigation.roles'), '/en/access/roles', null],
+      [copy.t('shell.accessAdmin.navigation.people'), '/en/access/people', null],
+      [copy.t('shell.accessAdmin.navigation.changes'), '/en/access/changes', null],
+      [approvalsTitle, '/en/access/approvals', 'page'],
+      [copy.t('shell.accessAdmin.navigation.why'), '/en/access/why', null],
     ]);
     expect(screen.getAllByRole('heading', { name: approvalsTitle })).toHaveLength(1);
   }).pipe(Effect.provide(accessPagesNetwork(everyAccessPage))),
@@ -499,7 +455,7 @@ it.effect('offers only the access administration pages the person may open', () 
     yield* resetSessionScope;
     renderAccessPage();
     yield* accessAppShown;
-    expect(accessLinks()).toEqual([['Why?', '/en/access/why', null]]);
+    expect(accessLinks()).toEqual([[copy.t('shell.accessAdmin.navigation.why'), '/en/access/why', null]]);
   }).pipe(Effect.provide(accessPagesNetwork(['why']))),
 );
 
@@ -510,7 +466,7 @@ it.live('shows no access administration to a person who may open none of its pag
     yield* waitUntil(() => accessPagesAsked > 0);
     yield* networkIdle;
     yield* settle;
-    expect(appSwitch().textContent).not.toContain('Access administration');
+    expect(appSwitch().textContent).not.toContain(copy.t('shell.accessAdmin.navigation.label'));
     expect(screen.getByText('Page-specific content')).toBeTruthy();
   }).pipe(Effect.provide(accessPagesNetwork([]))),
 );
@@ -529,9 +485,9 @@ test('keeps Home as the only navigation link when no active modules are supplied
     </AuthenticatedDashboardLayout>,
   );
 
-  expect(screen.queryByRole('navigation', { name: 'Dashboard navigation' })).toBeNull();
-  expect(screen.queryByRole('combobox', { name: 'App' })).toBeNull();
-  expect(screen.getByRole('link', { name: 'Home' })).toBeTruthy();
+  expect(screen.queryByRole('navigation', { name: copy.t('shell.dashboard.navigation.label') })).toBeNull();
+  expect(screen.queryByRole('combobox', { name: copy.t('shell.dashboard.apps.label') })).toBeNull();
+  expect(screen.getByRole('link', { name: copy.t('shell.dashboard.navigation.home') })).toBeTruthy();
 });
 
 test('shows failed installed deployments as disabled identities with typed reasons', () => {
@@ -562,14 +518,14 @@ test('shows failed installed deployments as disabled identities with typed reaso
   );
 
   // Each failed deployment stays visible with its reason, under a neutral name instead of its technical app id.
-  expect(screen.getAllByText('Unavailable agenda')).toHaveLength(3);
-  expect(screen.getByText('Module deployment timed out')).toBeTruthy();
-  expect(screen.getByText('Incompatible module deployment')).toBeTruthy();
-  expect(screen.getByText('Module revoked')).toBeTruthy();
+  expect(screen.getAllByText(copy.t('shell.modules.deploymentEntry'))).toHaveLength(3);
+  expect(screen.getByText(copy.t('shell.modules.discovery.timeout'))).toBeTruthy();
+  expect(screen.getByText(copy.t('shell.modules.discovery.incompatible'))).toBeTruthy();
+  expect(screen.getByText(copy.t('shell.modules.discovery.revoked'))).toBeTruthy();
   for (const appId of ['property-registry', 'reporting-center', 'legacy-center']) {
     expect(screen.queryByText(appId)).toBeNull();
   }
-  for (const unavailable of screen.getAllByRole('link', { name: 'Unavailable agenda' })) {
+  for (const unavailable of screen.getAllByRole('link', { name: copy.t('shell.modules.deploymentEntry') })) {
     expect(unavailable.getAttribute('aria-disabled')).toBe('true');
     expect(unavailable.hasAttribute('href')).toBe(false);
   }
@@ -601,8 +557,10 @@ it.effect('renders the account Menu last and dispatches only the logout command 
 
     trigger.focus();
     yield* Effect.promise(() => user.keyboard('{Enter}'));
-    expect(yield* Effect.promise(() => screen.findByRole('menuitem', { name: 'Profile' }))).toBeTruthy();
-    const logout = screen.getByRole('menuitem', { name: 'Logout' });
+    expect(
+      yield* Effect.promise(() => screen.findByRole('menuitem', { name: copy.t('shell.profile.menu') })),
+    ).toBeTruthy();
+    const logout = screen.getByRole('menuitem', { name: copy.t('shell.auth.logout.action') });
     yield* Effect.promise(() => user.keyboard('{End}'));
     expect(screen.getByRole('menu').getAttribute('aria-activedescendant')).toBe(logout.id);
     yield* Effect.promise(() => user.keyboard('{Enter}'));
@@ -631,8 +589,12 @@ it.effect('retains the account trigger and profile item while disabling logout w
     const trigger = screen.getByRole('button', { name: 'Ada Lovelace' });
     yield* Effect.promise(() => user.click(trigger));
     const clearCache = rstest.spyOn(router, 'clearCache');
-    const command = yield* Effect.promise(() => screen.findByRole('menuitem', { name: 'Logging out…' }));
-    expect(screen.getByRole('menuitem', { name: 'Profile' }).getAttribute('aria-disabled')).not.toBe('true');
+    const command = yield* Effect.promise(() =>
+      screen.findByRole('menuitem', { name: copy.t('shell.auth.logout.pending') }),
+    );
+    expect(screen.getByRole('menuitem', { name: copy.t('shell.profile.menu') }).getAttribute('aria-disabled')).not.toBe(
+      'true',
+    );
     expect(command.getAttribute('aria-disabled')).toBe('true');
     yield* Effect.promise(() => user.click(command));
     expect(onLogout).not.toHaveBeenCalled();
@@ -664,7 +626,7 @@ it.effect('renders complete ordered tenant items and dispatches keyboard selecti
       panel.getByRole('button', { name: /Alpha tenant/u }),
       panel.getByRole('button', { name: /Zeta/u }),
     ];
-    expect(panel.getByText('Tenants · 2')).toBeTruthy();
+    expect(panel.getByText(`${copy.t('shell.dashboard.contextSwitch.tenants')} · 2`)).toBeTruthy();
     expect(tenants[0]?.getAttribute('aria-current')).toBe('true');
     tenants[0]?.focus();
     yield* Effect.promise(() => user.keyboard('{ArrowDown}{Enter}'));
@@ -701,15 +663,19 @@ it.effect('switches the company, or to no company, and asks for one while none i
       </AuthenticatedDashboardLayout>,
     );
     const clearCache = rstest.spyOn(router, 'clearCache');
-    expect(contextSwitch().textContent).toContain('Select a company');
+    expect(contextSwitch().textContent).toContain(copy.t('shell.dashboard.legalEntity.placeholder'));
 
     const panel = yield* openContextSwitch(user);
-    expect(panel.getByText('Companies in Alpha tenant · 1')).toBeTruthy();
+    expect(
+      panel.getByText(`${copy.t('shell.dashboard.contextSwitch.companiesOf', { tenant: 'Alpha tenant' })} · 1`),
+    ).toBeTruthy();
     yield* Effect.promise(() => user.click(panel.getByRole('option', { name: /Alpha entity/u })));
     expect(onLegalEntityChange.mock.calls).toEqual([['legal-entity-1']]);
 
     const reopened = yield* openContextSwitch(user);
-    yield* Effect.promise(() => user.click(reopened.getByRole('option', { name: /No company/u })));
+    yield* Effect.promise(() =>
+      user.click(reopened.getByRole('option', { name: copy.t('shell.dashboard.legalEntity.tenantContext') })),
+    );
     expect(onTenantContextChange).toHaveBeenCalledTimes(1);
     expect(clearCache).toHaveBeenCalledTimes(2);
   }),
@@ -739,37 +705,37 @@ const contextSwitchStateCases: ContextSwitchStateCase[] = [
     choices: { company: true, tenant: false },
     name: 'the tenants are unavailable',
     overrides: { tenantState: 'unavailable' },
-    statusText: 'Tenant choices are temporarily unavailable.',
+    statusText: copy.t('shell.dashboard.tenant.unavailable'),
   },
   {
     choices: { company: false, tenant: false },
     name: 'a tenant switch is pending',
     overrides: { tenantSwitchPending: true },
-    statusText: 'Switching tenant…',
+    statusText: copy.t('shell.dashboard.tenant.pending'),
   },
   {
     choices: { company: true, tenant: true },
     name: 'a tenant switch failed',
     overrides: { tenantSwitchFailed: true },
-    statusText: 'Tenant switching failed. Try again.',
+    statusText: copy.t('shell.dashboard.tenant.failed'),
   },
   {
     choices: { company: false, tenant: true },
     name: 'the legal entities are unavailable',
     overrides: { legalEntityState: 'unavailable' },
-    statusText: 'Legal entity choices are temporarily unavailable.',
+    statusText: copy.t('shell.dashboard.legalEntity.unavailable'),
   },
   {
     choices: { company: false, tenant: false },
     name: 'a legal-entity switch is pending',
     overrides: { legalEntitySwitchPending: true },
-    statusText: 'Switching company…',
+    statusText: copy.t('shell.dashboard.legalEntity.pending'),
   },
   {
     choices: { company: true, tenant: true },
     name: 'a legal-entity switch failed',
     overrides: { legalEntitySwitchFailed: true },
-    statusText: 'Legal entity switching failed. Try again.',
+    statusText: copy.t('shell.dashboard.legalEntity.failed'),
   },
 ];
 
@@ -834,15 +800,15 @@ it.effect('offers the Shell sections as apps and shows the menu of the current p
   Effect.gen(function* appsOfTheShell() {
     const user = userEvent.setup();
     renderShop();
-    expect(appSwitch().textContent).toContain('E-commerce');
+    expect(appSwitch().textContent).toContain(copy.t('shell.dashboard.navigation.groups.commerce'));
     expect(menuLinks().map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ['Orders', '/en/fixture-shop/orders'],
       ['Products and stock', '/en/fixture-shop/products'],
     ]);
-    expect(currentLinkNames()).toEqual(['Products and stock']);
-    expect(
-      screen.getByRole('navigation', { name: 'Breadcrumb' }).textContent?.endsWith('/E-commerce/Products and stock'),
-    ).toBe(true);
+    expect(currentLinkPaths()).toEqual(['/en/fixture-shop/products']);
+    const breadcrumb = screen.getByRole('navigation', { name: copy.t('shell.dashboard.breadcrumb.label') });
+    expect(breadcrumb.querySelector('a[href="/en/fixture-shop/orders"]')).not.toBeNull();
+    expect(breadcrumb.querySelector('[aria-current="page"]')?.textContent).toBe(products.label.en);
 
     yield* Effect.promise(() => user.click(appSwitch()));
     yield* Effect.promise(() => screen.findAllByRole('option'));
@@ -857,10 +823,18 @@ it.effect('offers the Shell sections as apps and shows the menu of the current p
         ];
       }),
     ).toEqual([
-      ['Company operations', 'Real estate and leases', 'Finance'],
-      ['Business', 'Sales and CRM', 'E-commerce'],
-      ['Team', 'People and tasks'],
-      ['Administration', 'Other modules'],
+      [
+        copy.t('shell.dashboard.apps.groups.operations'),
+        copy.t('shell.dashboard.navigation.groups.realEstate'),
+        copy.t('shell.dashboard.navigation.groups.finance'),
+      ],
+      [
+        copy.t('shell.dashboard.apps.groups.business'),
+        copy.t('shell.dashboard.navigation.groups.sales'),
+        copy.t('shell.dashboard.navigation.groups.commerce'),
+      ],
+      [copy.t('shell.dashboard.apps.groups.team'), copy.t('shell.dashboard.navigation.groups.team')],
+      [copy.t('shell.dashboard.apps.groups.administration'), copy.t('shell.dashboard.navigation.groups.other')],
     ]);
   }),
 );
@@ -871,21 +845,23 @@ it.effect('opens the first page of a picked app and keeps the page when the app 
     const { router } = renderShop();
     const navigate = rstest.spyOn(router, 'navigate').mockResolvedValue();
 
-    yield* pickApp(user, 'Finance');
+    yield* pickApp(user, copy.t('shell.dashboard.navigation.groups.finance'));
     expect(navigate).not.toHaveBeenCalled();
-    expect(appSwitch().textContent).toContain('Finance');
+    expect(appSwitch().textContent).toContain(copy.t('shell.dashboard.navigation.groups.finance'));
     expect(menuLinks()).toEqual([]);
     expect(screen.getByText('Invoices')).toBeTruthy();
 
     // Back to the app the page belongs to: only its menu returns.
-    yield* pickApp(user, 'E-commerce');
+    yield* pickApp(user, copy.t('shell.dashboard.navigation.groups.commerce'));
     expect(navigate).not.toHaveBeenCalled();
-    expect(currentLinkNames()).toEqual(['Products and stock']);
+    expect(currentLinkPaths()).toEqual(['/en/fixture-shop/products']);
 
-    yield* pickApp(user, 'Real estate and leases');
+    yield* pickApp(user, copy.t('shell.dashboard.navigation.groups.realEstate'));
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ href: '/en/fixture-estate/records' }));
-    expect(menuLinks().map((link) => link.textContent)).toEqual(['Properties', 'Leases and stays']);
+    expect(menuLinks().map((link) => link.getAttribute('href'))).toEqual(
+      [estate, leases].map((item) => `/en${item.href}`),
+    );
   }),
 );
 
@@ -906,13 +882,13 @@ test('keeps the app used last on Home and offers the ones before it as recent', 
       Home page
     </AuthenticatedDashboardLayout>,
   );
-  expect(appSwitch().textContent).toContain('People and tasks');
-  const recent = screen.getByRole('region', { name: 'Recently used apps' });
+  expect(appSwitch().textContent).toContain(copy.t('shell.dashboard.navigation.groups.team'));
+  const recent = screen.getByRole('region', { name: copy.t('shell.dashboard.apps.recentLabel') });
   expect(
     within(recent)
       .getAllByRole('button')
       .map((button) => button.getAttribute('aria-label')),
-  ).toEqual(['E-commerce']);
+  ).toEqual([copy.t('shell.dashboard.navigation.groups.commerce')]);
 
   // The list belongs to one person.
   home.rerender(
@@ -924,8 +900,8 @@ test('keeps the app used last on Home and offers the ones before it as recent', 
       Home page
     </AuthenticatedDashboardLayout>,
   );
-  expect(appSwitch().textContent).toContain('Real estate and leases');
-  expect(screen.queryByRole('region', { name: 'Recently used apps' })).toBeNull();
+  expect(appSwitch().textContent).toContain(copy.t('shell.dashboard.navigation.groups.realEstate'));
+  expect(screen.queryByRole('region', { name: copy.t('shell.dashboard.apps.recentLabel') })).toBeNull();
 });
 
 test('shows the Czech label a module declares for a Czech page', () => {
@@ -986,7 +962,7 @@ test('replaces apps and destinations when the selected entity composition change
     </AuthenticatedDashboardLayout>,
   );
   const clearCache = rstest.spyOn(router, 'clearCache');
-  expect(menuLinks().map((link) => link.textContent)).toEqual(['Contracts and signatures']);
+  expect(menuLinks().map((link) => link.getAttribute('href'))).toEqual([agreements].map((item) => `/en${item.href}`));
   rerender(
     <AuthenticatedDashboardLayout
       {...props}
@@ -996,7 +972,7 @@ test('replaces apps and destinations when the selected entity composition change
       Content
     </AuthenticatedDashboardLayout>,
   );
-  expect(menuLinks().map((link) => link.textContent)).toEqual(['Properties']);
+  expect(menuLinks().map((link) => link.getAttribute('href'))).toEqual([estate].map((item) => `/en${item.href}`));
   expect(clearCache).toHaveBeenCalledTimes(1);
 });
 
@@ -1014,7 +990,7 @@ test('keeps unavailable destinations visible without links', () => {
   );
   expect(menuLinks()).toEqual([]);
   expect(screen.getByText('Invoices')).toBeTruthy();
-  expect(appSwitch().textContent).toContain('Finance');
+  expect(appSwitch().textContent).toContain(copy.t('shell.dashboard.navigation.groups.finance'));
 });
 
 const customersAndContacts = [
@@ -1039,7 +1015,7 @@ test('marks only the page own destination current when two links share its modul
     </AuthenticatedDashboardLayout>,
   );
 
-  expect(currentLinkNames()).toEqual(['Contacts']);
+  expect(currentLinkPaths()).toEqual(['/en/fixture-parties/contacts']);
 });
 
 test('marks the sole destination of a module current on its other pages', () => {
@@ -1058,7 +1034,7 @@ test('marks the sole destination of a module current on its other pages', () => 
     </AuthenticatedDashboardLayout>,
   );
 
-  expect(currentLinkNames()).toEqual(['Employees']);
+  expect(currentLinkPaths()).toEqual(['/en/fixture-staff/records']);
 });
 
 it.effect(
@@ -1097,15 +1073,19 @@ it.effect(
         { wrapper: PendingContext },
       );
 
-      expect(yield* Effect.promise(() => screen.findByRole('progressbar', { name: 'Loading page…' }))).toBeTruthy();
-      expect(screen.queryByText('Loading page…')).toBeNull();
+      expect(
+        yield* Effect.promise(() =>
+          screen.findByRole('progressbar', { name: copy.t('shell.dashboard.navigation.pending') }),
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(copy.t('shell.dashboard.navigation.pending'))).toBeNull();
       expect(screen.getByText('Employee list').closest('.hidden')).toBeNull();
       expect(screen.getByText('Employee list').closest('[aria-busy="true"]')).not.toBeNull();
       expect(screen.getByRole('heading', { level: 1, name: employeesOverviewTitle })).toBeTruthy();
-      expect(currentLinkNames()).toEqual(['Contacts']);
-      expect(
-        screen.getByRole('navigation', { name: 'Breadcrumb' }).textContent?.endsWith('/Sales and CRM/Contacts'),
-      ).toBe(true);
+      expect(currentLinkPaths()).toEqual(['/en/fixture-parties/contacts']);
+      const breadcrumb = screen.getByRole('navigation', { name: copy.t('shell.dashboard.breadcrumb.label') });
+      expect(breadcrumb.querySelector('a[href="/en/fixture-parties/customers"]')).not.toBeNull();
+      expect(breadcrumb.querySelector('[aria-current="page"]')?.textContent).toBe(customersAndContacts[1]?.label.en);
       nextPage.resolve(null);
       yield* Effect.promise(async () => await loading);
     }),
@@ -1129,7 +1109,7 @@ test('keeps the page visible when only search parameters or loader data refresh'
 
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(screen.getByText('Employee list').closest('.hidden')).toBeNull();
-  expect(currentLinkNames()).toEqual(['Employees']);
+  expect(currentLinkPaths()).toEqual(['/en/fixture-staff/records']);
 });
 
 test('the header search scope key follows tenant, company, principal, composition, language and pending switches', () => {

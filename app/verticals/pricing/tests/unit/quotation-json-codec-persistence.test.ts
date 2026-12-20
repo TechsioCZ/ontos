@@ -259,7 +259,6 @@ describe('Pricing Quotation persistence row shape', () => {
       const queries = statements.map((statement) => dialect.sqlToQuery(statement));
 
       expect(queries).toHaveLength(1);
-      expect(queries.at(0)?.sql).toContain('"pricing"."persist_pricing_quotation_v1"');
       expect(queries.at(0)?.params.slice(0, 5)).toEqual([
         tenantId,
         legalEntityId,

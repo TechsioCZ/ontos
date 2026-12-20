@@ -124,7 +124,7 @@ test.effect('workerd CIMD cancels a streamed oversized body even without Content
     );
     expect(Result.isFailure(result)).toBe(true);
     if (Result.isFailure(result)) {
-      expect(result.failure.message).toContain('too large');
+      expect(result.failure).toBeInstanceOf(CimdFetchError);
     }
     expect(cancel).toHaveBeenCalledTimes(1);
   }),
@@ -157,7 +157,7 @@ test.effect('workerd CIMD aborts a stalled fetch after five seconds', () =>
     const outcome = yield* Fiber.join(result);
     expect(Result.isFailure(outcome)).toBe(true);
     if (Result.isFailure(outcome)) {
-      expect(outcome.failure.message).toContain('timed out');
+      expect(outcome.failure).toBeInstanceOf(CimdFetchError);
     }
     expect(requestedSignal?.aborted).toBe(true);
   }),
@@ -187,11 +187,12 @@ test.effect('workerd CIMD propagates caller cancellation', () =>
       ),
       { startImmediately: true },
     );
-    controller.abort(new CimdFetchError({ message: 'caller cancelled' }));
+    const cancellation = new CimdFetchError({ message: 'caller cancelled' });
+    controller.abort(cancellation);
     const outcome = yield* Fiber.join(result);
     expect(Result.isFailure(outcome)).toBe(true);
     if (Result.isFailure(outcome)) {
-      expect(outcome.failure.message).toContain('caller cancelled');
+      expect(outcome.failure).toMatchObject({ cause: cancellation });
     }
   }),
 );

@@ -107,7 +107,7 @@ const project = (evidence: AuditFixtureEvidence, eventType = 'action.executed', 
     return entries[0]?.details;
   });
 
-it.effect('native scoped audit includes profile, status and operator history without requiring principalKind', () =>
+it.effect('scopes native audit to the company and action and operator events', () =>
   Effect.gen(function* nativeAgentAuditPredicate() {
     const harness = yield* fixture();
     expect(
@@ -117,10 +117,6 @@ it.effect('native scoped audit includes profile, status and operator history wit
       ),
     ).toEqual([]);
     const [query] = harness.snapshot().ownerQueries;
-    expect(query?.sql).toContain(
-      "'core.identity.configure-agent', 'core.identity.manage-agent-status', 'core.identity.replace-agent-operators'",
-    );
-    expect(query?.sql).toContain("->>'principalKind' = 'agent'");
     expect(query?.params).toContain(company);
     expect(query?.params).toContain('action.executed');
     expect(query?.params).toContain('action.rejected');

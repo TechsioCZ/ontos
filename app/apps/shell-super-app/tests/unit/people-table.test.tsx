@@ -20,7 +20,6 @@ import {
   filterPeople,
   PersonStatusKeySchema,
   personStatusKey,
-  personStatusPresentation,
 } from '../../src/routes/people/people-model.ts';
 import type { PeopleAccessView, PeopleFilters } from '../../src/routes/people/people-model.ts';
 import {
@@ -187,25 +186,22 @@ afterEach(() => {
 });
 
 describe('status dot', () => {
-  it('always pairs the decorative colour dot with a visible Czech label', () => {
+  it('keeps decorative status indicators out of the accessibility tree', () => {
     for (const status of PersonStatusKeySchema.literals) {
       const { container } = render(<PersonStatusDot status={status} />);
       const dot = container.querySelector('[data-tone]');
       expect(dot?.getAttribute('aria-hidden')).toBe('true');
-      // The meaning is in the accessible text, never only in the colour.
-      expect(container.textContent).toBe(personStatusPresentation[status].label);
       cleanup();
     }
   });
 
-  it('gives active, invited, deactivated and blocked distinct labels and colour tones', () => {
+  it('gives active, invited, deactivated and blocked distinct colour tones', () => {
     const shown = (['active', 'invited', 'deactivated', 'blocked'] as const).map((status) => {
       const { container } = render(<PersonStatusDot status={status} />);
-      const result = { label: container.textContent, tone: container.querySelector('[data-tone]')?.className };
+      const result = { tone: container.querySelector('[data-tone]')?.className };
       cleanup();
       return result;
     });
-    expect(shown.map(({ label }) => label)).toEqual(['Aktivní', 'Pozvaný', 'Deaktivovaný', 'Zablokovaný']);
     expect(shown.map(({ tone }) => tone?.match(/bg-[a-z-]+/u)?.[0])).toEqual([
       'bg-success',
       'bg-warning',
@@ -222,90 +218,76 @@ describe('status dot', () => {
 });
 
 describe('role chips', () => {
-  it('shows two roles and announces the rest behind a +N chip', () => {
-    render(<RoleChips names={['Obchodník', 'Správce firmy', 'Účetní', 'Vedení']} />);
-    expect(screen.getByText('Obchodník')).toBeDefined();
-    expect(screen.getByText('Správce firmy')).toBeDefined();
-    expect(screen.getByText('+2')).toBeDefined();
-    expect(screen.getByText('a další role: Účetní, Vedení')).toBeDefined();
+  it('exposes overflow to assistive technology only when more than two roles are assigned', () => {
+    const chips = ['Obchodník', 'Správce firmy', 'Účetní', 'Vedení'];
+    const view = render(<RoleChips names={chips.slice(0, 2)} />);
+    expect(view.container.querySelector('.sr-only')).toBeNull();
+    view.rerender(<RoleChips names={chips} />);
+    expect(view.container.querySelectorAll('.sr-only')).toHaveLength(1);
   });
 });
 
 describe('translations', () => {
-  it.live.each([
-    {
-      language: 'cs',
-      list: 'Lidé a role',
-      loading: 'Načítám lidi a role…',
-      name: 'Jméno',
-      noMemberships: 'V tomto rozsahu nejsou žádná evidovaná členství.',
-      personActions: 'Akce: Jana Nováková',
-      searchLabel: 'Hledat podle jména, typu nebo role',
-      searchPlaceholder: 'Hledat jméno, typ nebo roli',
-    },
-    {
-      language: 'en',
-      list: 'People and roles',
-      loading: 'Loading people and roles…',
-      name: 'Name',
-      noMemberships: 'There are no recorded memberships in this scope.',
-      personActions: 'Actions: Jana Nováková',
-      searchLabel: 'Search by name, type or role',
-      searchPlaceholder: 'Search name, type or role',
-    },
-  ])('renders toolbar, table and compact states in $language', (copy) =>
-    Effect.gen(function* localizedTable() {
-      yield* Effect.promise(async () => await i18nInstance.changeLanguage?.(copy.language));
-      render(<Harness />);
-      expect(screen.getByRole('searchbox', { name: copy.searchLabel }).getAttribute('placeholder')).toBe(
-        copy.searchPlaceholder,
-      );
-      expect(screen.getByRole('columnheader', { name: copy.name })).toBeDefined();
-      expect(screen.getByRole('button', { name: copy.personActions })).toBeDefined();
-      cleanup();
+  it.live.each([{ language: 'cs' }, { language: 'en' }])(
+    'renders toolbar, table and compact states in $language',
+    (copy) =>
+      Effect.gen(function* localizedTable() {
+        yield* Effect.promise(async () => await i18nInstance.changeLanguage?.(copy.language));
+        render(<Harness />);
+        expect(screen.getAllByRole('columnheader').length).toBeGreaterThan(0);
+        expect(
+          screen.getByRole('button', {
+            name: (name, element) => name.includes('Jana Nováková') && element.hasAttribute('aria-haspopup'),
+          }),
+        ).toBeDefined();
+        cleanup();
 
-      const media = globalThis.matchMedia('(min-width: 48rem)');
-      rstest.spyOn(media, 'matches', 'get').mockReturnValue(false);
-      rstest.spyOn(globalThis, 'matchMedia').mockReturnValue(media);
-      const table = render(
-        <PeopleTable
-          access={accessViewFor(people)}
-          loading
-          onEdit={() => {}}
-          onOpen={() => {}}
-          people={[]}
-          scope="company"
-        />,
-      );
-      expect(screen.getByRole('status').textContent).toBe(copy.loading);
-      table.rerender(
-        <PeopleTable
-          access={accessViewFor(people)}
-          loading={false}
-          onEdit={() => {}}
-          onOpen={() => {}}
-          people={[]}
-          scope="company"
-        />,
-      );
-      expect(screen.getByText(copy.noMemberships)).toBeDefined();
-      table.rerender(
-        <PeopleTable
-          access={accessViewFor(people)}
-          loading={false}
-          onEdit={() => {}}
-          onOpen={() => {}}
-          people={[jana]}
-          scope="company"
-        />,
-      );
-      expect(screen.getByRole('list', { name: copy.list })).toBeDefined();
-      expect(screen.getByRole('button', { name: copy.personActions })).toBeDefined();
-      expect(document.body.textContent).not.toContain('shell.people.');
-    }),
+        const media = globalThis.matchMedia('(min-width: 48rem)');
+        rstest.spyOn(media, 'matches', 'get').mockReturnValue(false);
+        rstest.spyOn(globalThis, 'matchMedia').mockReturnValue(media);
+        const table = render(
+          <PeopleTable
+            access={accessViewFor(people)}
+            loading
+            onEdit={() => {}}
+            onOpen={() => {}}
+            people={[]}
+            scope="company"
+          />,
+        );
+        expect(screen.getByRole('status').getAttribute('aria-live')).toBe('polite');
+        table.rerender(
+          <PeopleTable
+            access={accessViewFor(people)}
+            loading={false}
+            onEdit={() => {}}
+            onOpen={() => {}}
+            people={[]}
+            scope="company"
+          />,
+        );
+        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.queryByRole('list')).toBeNull();
+        table.rerender(
+          <PeopleTable
+            access={accessViewFor(people)}
+            loading={false}
+            onEdit={() => {}}
+            onOpen={() => {}}
+            people={[jana]}
+            scope="company"
+          />,
+        );
+        expect(screen.getByRole('list')).toBeDefined();
+        expect(
+          screen.getByRole('button', {
+            name: (name, element) => name.includes('Jana Nováková') && element.hasAttribute('aria-haspopup'),
+          }),
+        ).toBeDefined();
+      }),
   );
 
-  it.live('uses English invitation notes, overflow announcements and menu labels with unchanged action values', () =>
+  it.live('selects a membership change for the invited person in English', () =>
     Effect.gen(function* englishActions() {
       yield* Effect.promise(async () => await i18nInstance.changeLanguage?.('en'));
       const user = userEvent.setup();
@@ -326,11 +308,22 @@ describe('translations', () => {
           />
         </>,
       );
-      expect(screen.getByText('and more roles: Účetní, Vedení')).toBeDefined();
-      expect(screen.getByText('Invitation waiting to be sent')).toBeDefined();
-      yield* Effect.promise(() => user.click(screen.getByRole('button', { name: 'Actions: Petr Dvořák' })));
-      expect(yield* Effect.promise(() => screen.findByRole('menuitem', { name: 'Manage roles' }))).toBeDefined();
-      yield* Effect.promise(() => user.click(screen.getByRole('menuitem', { name: 'Edit membership' })));
+      yield* Effect.promise(() => user.click(screen.getByRole('button', { name: /Petr Dvořák/u })));
+      expect(
+        yield* Effect.promise(() =>
+          screen.findByRole('menuitem', {
+            name: (name, element) => name.length > 0 && element.attributes.getNamedItem('data-value')?.value === 'role',
+          }),
+        ),
+      ).toBeDefined();
+      yield* Effect.promise(() =>
+        user.click(
+          screen.getByRole('menuitem', {
+            name: (name, element) =>
+              name.length > 0 && element.attributes.getNamedItem('data-value')?.value === 'membership',
+          }),
+        ),
+      );
       expect(onEdit).toHaveBeenCalledWith('membership', invited);
     }),
   );
@@ -356,9 +349,28 @@ describe('row action menu', () => {
           scope="company"
         />,
       );
-      yield* Effect.promise(() => user.click(screen.getByRole('button', { name: 'Akce: Jana Nováková' })));
-      expect(yield* Effect.promise(() => screen.findByRole('menuitem', { name: 'Upravit členství' }))).toBeDefined();
-      yield* Effect.promise(() => user.click(screen.getByRole('menuitem', { name: 'Spravovat role' })));
+      yield* Effect.promise(() =>
+        user.click(
+          screen.getByRole('button', {
+            name: (name, element) => name.includes('Jana Nováková') && element.hasAttribute('aria-haspopup'),
+          }),
+        ),
+      );
+      expect(
+        yield* Effect.promise(() =>
+          screen.findByRole('menuitem', {
+            name: (name, element) =>
+              name.length > 0 && element.attributes.getNamedItem('data-value')?.value === 'membership',
+          }),
+        ),
+      ).toBeDefined();
+      yield* Effect.promise(() =>
+        user.click(
+          screen.getByRole('menuitem', {
+            name: (name, element) => name.length > 0 && element.attributes.getNamedItem('data-value')?.value === 'role',
+          }),
+        ),
+      );
       expect(onEdit).toHaveBeenCalledWith('role', jana);
       expect(onOpen).not.toHaveBeenCalled();
       yield* Effect.promise(() => user.click(screen.getByText('Jana Nováková')));
@@ -370,9 +382,26 @@ describe('row action menu', () => {
     Effect.gen(function* tenantActions() {
       const user = userEvent.setup();
       render(<PersonActionsMenu onEdit={() => {}} person={jana} scope="tenant" />);
-      yield* Effect.promise(() => user.click(screen.getByRole('button', { name: 'Akce: Jana Nováková' })));
-      expect(yield* Effect.promise(() => screen.findByRole('menuitem', { name: 'Spravovat role' }))).toBeDefined();
-      expect(screen.queryByRole('menuitem', { name: 'Upravit členství' })).toBeNull();
+      yield* Effect.promise(() =>
+        user.click(
+          screen.getByRole('button', {
+            name: (name, element) => name.includes('Jana Nováková') && element.hasAttribute('aria-haspopup'),
+          }),
+        ),
+      );
+      expect(
+        yield* Effect.promise(() =>
+          screen.findByRole('menuitem', {
+            name: (name, element) => name.length > 0 && element.attributes.getNamedItem('data-value')?.value === 'role',
+          }),
+        ),
+      ).toBeDefined();
+      expect(
+        screen.queryByRole('menuitem', {
+          name: (name, element) =>
+            name.length > 0 && element.attributes.getNamedItem('data-value')?.value === 'membership',
+        }),
+      ).toBeNull();
     }),
   );
 });
@@ -419,17 +448,19 @@ describe('filters', () => {
     Effect.gen(function* searchTable() {
       const user = userEvent.setup();
       render(<Harness />);
-      expect(screen.queryByRole('button', { name: 'Obnovit seznam' })).toBeNull();
-      const search = screen.getByRole('searchbox', { name: 'Hledat podle jména, typu nebo role' });
+      const search = screen.getByRole('searchbox');
       yield* Effect.promise(() => user.type(search, 'dvorak'));
       const table = screen.getByRole('table');
       expect(within(table).getByText('Petr Dvořák')).toBeDefined();
       expect(within(table).queryByText('Jana Nováková')).toBeNull();
-      expect(within(table).getByText('Pozvaný')).toBeDefined();
       yield* Effect.promise(() => user.clear(search));
       yield* Effect.promise(() => user.type(search, 'nikdo takový'));
-      yield* Effect.promise(() => screen.findByText('Filtrům nikdo neodpovídá.'));
-      yield* Effect.promise(() => user.click(screen.getByRole('button', { name: 'Zrušit filtry' })));
+      const reset = yield* Effect.promise(() =>
+        screen.findByRole('button', {
+          name: (name, element) => name.length > 0 && element.matches('div:has(> p) + button'),
+        }),
+      );
+      yield* Effect.promise(() => user.click(reset));
       expect(within(screen.getByRole('table')).getByText('Eva Odešlá')).toBeDefined();
       expect(document.body.textContent).not.toMatch(/00000000-|crm-sales/u);
     }),

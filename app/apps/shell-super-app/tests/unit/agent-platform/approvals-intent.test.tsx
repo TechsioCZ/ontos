@@ -59,7 +59,7 @@ const emptyQueue = AgentQueueResponseSchema.make({ batches: [], company, pending
 
 /** One mutation as the platform endpoint received it from the window. */
 interface Mutation {
-  readonly body: string;
+  readonly body: unknown;
   readonly credentials: unknown;
   readonly idempotencyKey: string | undefined;
   readonly path: string;
@@ -94,7 +94,7 @@ const mutation = (path: string) =>
       const request = yield* HttpServerRequest.HttpServerRequest;
       const webRequest = yield* HttpServerRequest.toWeb(request);
       mutations.push({
-        body: yield* request.text,
+        body: yield* request.json,
         credentials: Predicate.hasProperty(request.source, 'credentials') ? request.source.credentials : undefined,
         idempotencyKey: request.headers['idempotency-key'],
         path,
@@ -131,22 +131,30 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const approveBatch = '[data-batch-key] > header form + div > button:first-child';
+const rejectBatch = '[data-batch-key] > header form + div > button:last-child';
+const retry = '[aria-live="polite"] + button';
+const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
 /** Opens the approvals and waits until the queue read settled; returns the reads it took. */
 const openApprovals = Effect.gen(function* openApprovals() {
   const router = makeShellRouter({ page: { component: ApprovalsPanel, path: 'approvals' }, url: '/cs/approvals' });
   const view = yield* renderShellRoute(router, shellLocaleCopy('cs'));
-  yield* waitUntil(() => screen.queryByRole('button', { name: 'Schválit dávku (1)' }) !== null);
+  yield* waitUntil(() => button(approveBatch) !== null);
   yield* networkIdle;
   return { reads: queueReads, view };
 });
 
-const click = (name: string) =>
+const requiredButton = (selector: string) => {
+  const element = button(selector);
+  if (!element) {
+    throw new Error(`Missing approval action: ${selector}`);
+  }
+  return element;
+};
+const click = (selector: string) =>
   acted(() => {
-    fireEvent.click(screen.getByRole('button', { name }));
+    fireEvent.click(requiredButton(selector));
   });
-const failedDecision = 'Rozhodnutí se nepodařilo uložit. Zkuste to prosím znovu.';
-const retry = 'Zopakovat původní požadavek';
-
 it.live('retains the original decision and key after a lost response, note edit and queue removal', () =>
   Effect.gen(function* retryOriginalDecision() {
     answers = [lost()];
@@ -154,8 +162,8 @@ it.live('retains the original decision and key after a lost response, note edit 
     yield* acted(() => {
       fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Original note' } });
     });
-    yield* click('Schválit dávku (1)');
-    yield* waitUntil(() => screen.queryByText(failedDecision) !== null);
+    yield* click(approveBatch);
+    yield* waitUntil(() => button(retry) !== null);
     yield* networkIdle;
     expect(queueReads).toBe(reads);
     yield* acted(() => {
@@ -164,7 +172,7 @@ it.live('retains the original decision and key after a lost response, note edit 
     // The queue no longer lists the batch, as after another reviewer's refresh.
     queue = emptyQueue;
     yield* Effect.promise(() => browserRuntime.runPromise(agentQueueData.refresh({ pendingOnly: true })));
-    yield* waitUntil(() => screen.queryByRole('button', { name: 'Schválit dávku (1)' }) === null);
+    yield* waitUntil(() => button(approveBatch) === null);
     const beforeRetry = queueReads;
     answers = [applied()];
     yield* click(retry);
@@ -176,11 +184,14 @@ it.live('retains the original decision and key after a lost response, note edit 
     expect(mutations[0]?.credentials).toBe('same-origin');
     expect(mutations[1]?.credentials).toBe('same-origin');
     expect(mutations[1]?.idempotencyKey).toBe(mutations[0]?.idempotencyKey);
-    expect(mutations[1]?.body).toBe(mutations[0]?.body);
-    expect(mutations[1]?.body).toBe(
-      '{"batchKey":"core:batch","decision":"approve","itemKeys":["core:item"],"note":"Original note"}',
-    );
-    expect(screen.queryByRole('button', { name: retry })).toBeNull();
+    expect(mutations[1]?.body).toEqual(mutations[0]?.body);
+    expect(mutations[1]?.body).toEqual({
+      batchKey: 'core:batch',
+      decision: 'approve',
+      itemKeys: ['core:item'],
+      note: 'Original note',
+    });
+    expect(button(retry)).toBeNull();
   }).pipe(Effect.provide(platform)),
 );
 
@@ -188,18 +199,16 @@ it.live('creates a new key for an intentionally changed decision and clears it a
   Effect.gen(function* changedDecision() {
     answers = [lost(), denied(), denied()];
     const { reads } = yield* openApprovals;
-    yield* click('Schválit dávku (1)');
-    yield* waitUntil(() => screen.queryByText(failedDecision) !== null);
-    yield* click('Zamítnout dávku');
+    yield* click(approveBatch);
+    yield* waitUntil(() => button(retry) !== null);
+    yield* click(rejectBatch);
     yield* waitUntil(() => queueReads === reads + 1);
     yield* networkIdle;
     expect(queueReads).toBe(reads + 1);
     expect(mutations[1]?.idempotencyKey).not.toBe(mutations[0]?.idempotencyKey);
-    expect(screen.queryByRole('button', { name: retry })).toBeNull();
-    yield* waitUntil(
-      () => screen.queryByRole('button', { name: 'Zamítnout dávku' })?.hasAttribute('disabled') === false,
-    );
-    yield* click('Zamítnout dávku');
+    expect(button(retry)).toBeNull();
+    yield* waitUntil(() => button(rejectBatch)?.hasAttribute('disabled') === false);
+    yield* click(rejectBatch);
     yield* waitUntil(() => queueReads === reads + 2);
     yield* networkIdle;
     expect(queueReads).toBe(reads + 2);
@@ -236,7 +245,7 @@ it.live('keeps a mutation single-flight through body consumption and finalizes i
       denied(),
     ];
     const { reads } = yield* openApprovals;
-    const approve = screen.getByRole('button', { name: 'Schválit dávku (1)' });
+    const approve = requiredButton(approveBatch);
     yield* acted(() => {
       fireEvent.click(approve);
       fireEvent.click(approve);
@@ -280,14 +289,14 @@ it.live('retains a revert payload and key through an uncertain server error', ()
       ),
     ];
     yield* openApprovals;
-    yield* click('Vrátit vše');
-    yield* click('Potvrdit vrácení celé dávky');
-    yield* waitUntil(() => screen.queryByText('Dávku se nepodařilo vrátit. Zkuste to prosím znovu.') !== null);
+    yield* click('[data-batch-key] > header form + div + div > button');
+    yield* click('[data-batch-key] header [role=alert] button:first-child');
+    yield* waitUntil(() => button(retry) !== null);
     yield* click(retry);
-    yield* waitUntil(() => screen.queryByText('Restored') !== null);
+    yield* waitUntil(() => mutations.length === 2 && button(retry) === null);
     yield* networkIdle;
     expect(mutations[1]?.path).toBe('/revert');
     expect(mutations[1]?.idempotencyKey).toBe(mutations[0]?.idempotencyKey);
-    expect(mutations[1]?.body).toBe(mutations[0]?.body);
+    expect(mutations[1]?.body).toEqual(mutations[0]?.body);
   }).pipe(Effect.provide(platform)),
 );

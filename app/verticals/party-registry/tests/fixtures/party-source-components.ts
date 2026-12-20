@@ -1,6 +1,7 @@
 import { canonicalOntosPublicApiKey, extractVerticalRuntimeSafeDescriptors } from '@app/core-runtime';
 import { Effect, FileSystem, Schema } from 'effect';
 
+import federation from '../../module-federation.config.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryManifest } from '../../vertical.manifest.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
@@ -31,20 +32,7 @@ export const partySourceComponentContracts = Effect.fn('PartySourceComponents.co
     return yield* new PartySourceComponentUnavailable();
   }
   const mfBoundaryId = placement.moduleFederation.name;
-  // The topology list is a route-level view; the actual component source of truth is the module
-  // federation config the deployment build consumes.
-  const configuration = yield* fs.readFileString(
-    new URL('../../module-federation.config.ts', import.meta.url).pathname,
-  );
-  const declaredExposes = new Set<string>();
-  for (const match of configuration.matchAll(
-    /['"](?<key>\.\/[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z][A-Za-z0-9._-]*)*)['"]\s*:\s*['"][^'"]+['"]/gu,
-  )) {
-    const declaredExpose = match.groups?.['key'];
-    if (declaredExpose !== undefined) {
-      declaredExposes.add(declaredExpose);
-    }
-  }
+  const declaredExposes = new Set(Object.keys(federation.exposes ?? {}));
   const owner = yield* Effect.try({
     catch: () => new PartySourceComponentUnavailable(),
     try: () => extractVerticalRuntimeSafeDescriptors(partyRegistryBackendRegistration),

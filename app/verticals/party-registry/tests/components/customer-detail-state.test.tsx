@@ -9,7 +9,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import type { ReactElement } from 'react';
@@ -25,7 +25,7 @@ import { PartySchema } from '../../shared/domain/identity-contracts.ts';
 import { partyRegistryI18nResources } from '../../src/i18n/resources.ts';
 import type { CustomerDetailSnapshot } from '../../src/routes/[lang]/prodej/zakaznici/customers-data.ts';
 import { CustomerDetailDialog } from '../../src/routes/[lang]/prodej/zakaznici/customer-detail-dialog.tsx';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 import { expectHumanReadable } from '../support/visible-text.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -156,7 +156,6 @@ const network = browserNetwork(
     ),
   ),
 );
-const copy = moduleText('cs', partyRegistryI18nResources);
 const mount = (element: ReactElement) =>
   mountInRoute(element, {
     path: 'prodej/zakaznici',
@@ -180,6 +179,30 @@ const detailDialog = (value?: CustomerDetailSnapshot) => (
     snapshot={value}
   />
 );
+const saveBar = () => {
+  const bar = document.querySelector<HTMLElement>('[data-save-state]');
+  if (bar === null) {
+    throw new Error('Missing save bar');
+  }
+  return bar;
+};
+const saveButton = () => within(saveBar()).getByRole<HTMLButtonElement>('button');
+const cancel = () => {
+  const action = saveBar().previousElementSibling;
+  if (action?.matches('button') !== true) {
+    throw new Error('Missing cancel action');
+  }
+  fireEvent.click(action);
+};
+const confirmation = () => screen.queryByRole('alertdialog');
+const leaveAction = (choice: 'stay' | 'discard') => {
+  const actions = screen.getByRole('alertdialog').querySelector('[data-leave-actions]');
+  const action = actions?.querySelectorAll('button')[choice === 'stay' ? 0 : 1];
+  if (action === undefined) {
+    throw new Error('Missing leave action');
+  }
+  return action;
+};
 const fieldById = <T extends HTMLElement>(id: string) => {
   const element = document.querySelector<T>(`[id="${id}"]`);
   if (element === null) {
@@ -189,7 +212,7 @@ const fieldById = <T extends HTMLElement>(id: string) => {
 };
 const reasonField = () => fieldById<HTMLInputElement>('customer-reason');
 const nameField = () => fieldById<HTMLInputElement>('customer-rename');
-const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Uložit' });
+
 const fillBasis = () => {
   fireEvent.change(fieldById<HTMLInputElement>('customer-evidence'), { target: { value: 'document:42' } });
   fireEvent.change(reasonField(), { target: { value: 'Reviewed document' } });
@@ -200,9 +223,7 @@ it.layer(network, { excludeTestServices: true })('customer detail state', (suite
     Effect.gen(function* readableIdentity() {
       yield* pinTestDocument;
       yield* mount(detailDialog(snapshot));
-      expect(screen.getByRole('heading', { name: 'Before' })).toBeTruthy();
-      expect(document.body.textContent).not.toContain(partyId);
-      expect(document.body.textContent).not.toContain(counterpartyId);
+      expect(nameField().value).toBe(customer.displayName);
       expectHumanReadable();
     }),
   );
@@ -274,13 +295,13 @@ it.layer(network, { excludeTestServices: true })('customer detail state', (suite
       yield* acted(() => {
         fillBasis();
         fireEvent.change(nameField(), { target: { value: 'After' } });
-        fireEvent.click(screen.getByText(copy('party-registry.pages.customers.detail.cancel'), { selector: 'button' }));
+        cancel();
       });
       expect(closed).toHaveLength(0);
-      yield* waitUntil(() => screen.queryByRole('button', { name: 'Zůstat' }) !== null);
-      expect(screen.getByRole('button', { name: 'Zůstat' })).toBeTruthy();
+      yield* waitUntil(() => confirmation() !== null);
+      expect(leaveAction('stay')).toBeTruthy();
       yield* acted(() => {
-        fireEvent.click(screen.getByRole('button', { name: 'Zahodit změny' }));
+        fireEvent.click(leaveAction('discard'));
       });
       yield* waitUntil(() => closed.length > 0);
       yield* networkIdle;
@@ -296,7 +317,7 @@ it.layer(network, { excludeTestServices: true })('customer detail state', (suite
       // A clean panel lets the real router navigate without a leave question.
       yield* Effect.promise(() => router.navigate({ href: '/cs/prodej/zakaznici?clean=1' }));
       yield* waitUntil(() => router.state.location.searchStr === '?clean=1');
-      expect(screen.queryByRole('button', { name: 'Zůstat' })).toBeNull();
+      expect(confirmation()).toBeNull();
       yield* acted(() => {
         fillBasis();
         fireEvent.change(nameField(), { target: { value: 'After' } });
@@ -304,14 +325,14 @@ it.layer(network, { excludeTestServices: true })('customer detail state', (suite
       yield* acted(() => {
         router.history.push('/cs/prodej/zakaznici?next=1');
       });
-      yield* waitUntil(() => screen.queryByRole('button', { name: 'Zůstat' }) !== null);
+      yield* waitUntil(() => confirmation() !== null);
       expect(router.state.location.searchStr).toBe('?clean=1');
-      expect(screen.getByRole('button', { name: 'Zůstat' })).toBeTruthy();
+      expect(leaveAction('stay')).toBeTruthy();
       yield* acted(() => {
-        fireEvent.click(screen.getByRole('button', { name: 'Zůstat' }));
+        fireEvent.click(leaveAction('stay'));
       });
       // Reset resolves the pending navigation and closes its question; proceeding would change the URL.
-      expect(screen.queryByRole('button', { name: 'Zůstat' })).toBeNull();
+      expect(confirmation()).toBeNull();
       expect(router.state.location.searchStr).toBe('?clean=1');
       expect(nameField().value).toBe('After');
       yield* networkIdle;

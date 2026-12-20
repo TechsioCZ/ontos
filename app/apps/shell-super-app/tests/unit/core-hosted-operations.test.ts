@@ -366,14 +366,14 @@ const withBootReadRuntime = Effect.fn('CoreHostedOperationTest.bootReadRuntime')
   }
   const harness = yield* makeReadTestHarness({
     compositionRevision,
-    executeOwnerQuery: ({ params, sql }) => {
-      if (sql.includes('access_catalog_field_paths')) {
+    executeOwnerQuery: ({ params }) => {
+      if (params.includes(current.accessDeclaration.key)) {
         expect(params).toEqual([current.accessDeclaration.key]);
         // The release left join returns a null entry for a read with no field groups.
         expect(current.accessFieldGroups).toEqual([]);
         return Effect.succeed([{ entry: null, snapshot: compositionRevision }]);
       }
-      expect(sql).toContain('media_assets');
+      expect(params).toContain(currentPayload.mediaAssetRefs[0]?.resourceId);
       return Effect.succeed([]);
     },
     operationTime: new Date(issuedAt * 1000),
@@ -442,7 +442,11 @@ it.effect('the hosted handler runs the original Current read with a fresh bindin
         expect(Result.getOrThrow(result), context).toMatchObject({
           entries: [{ kind: 'ABSENT', resourceRef: currentPayload.mediaAssetRefs[0] }],
         });
-        expect(harness.snapshot().ownerQueries.filter(({ sql }) => sql.includes('media_assets'))).toHaveLength(1);
+        expect(
+          harness
+            .snapshot()
+            .ownerQueries.filter(({ params }) => params.includes(currentPayload.mediaAssetRefs[0]?.resourceId)),
+        ).toHaveLength(1);
       } else {
         expect(Result.isFailure(result)).toBe(true);
         const failure = Result.getOrThrow(Result.flip(result));

@@ -1,4 +1,6 @@
 // @effect-diagnostics strictEffectProvide:off -- Test-owned scripted database entrypoint; expires: 2026-12-31.
+import { loadModule, parseSync } from 'libpg-query';
+import type { TransactionStmtKind } from 'libpg-query';
 import { PgClient } from '@effect/sql-pg';
 import { Effect, Layer } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -9,31 +11,42 @@ import { scriptedPgClientLayer } from '../../../../packages/core-runtime/src/tes
 import { testSqlConnection } from '../../../../packages/core-runtime/tests/support/sql-connection.ts';
 import { classifyContactsJournalState, prepareContactsMigration } from '../../scripts/prepare-contacts-migration.mts';
 
-const journalSelect = `select
-        to_regclass('drizzle.__drizzle_migrations_crm') is not null as legacy,
-        to_regclass('drizzle.__drizzle_migrations_contacts') is not null as contacts`;
-
 // Runs the preparation through Effect's own transaction controls over a scripted connection.
 const prepareJournal = (legacy: boolean, contacts: boolean, renameFailure?: SqlError) => {
-  const queries: string[] = [];
+  const events: (TransactionStmtKind | 'rename')[] = [];
+  const journal = { contacts, legacy };
   const execute = (query: string) => {
-    queries.push(query);
-    if (query.startsWith('select')) {
+    const stmt = parseSync(query).stmts?.[0]?.stmt;
+    if (stmt !== undefined && 'TransactionStmt' in stmt && stmt.TransactionStmt.kind !== undefined) {
+      events.push(stmt.TransactionStmt.kind);
+    }
+    if (stmt !== undefined && 'SelectStmt' in stmt) {
       return Effect.succeed([{ contacts, legacy }]);
     }
-    if (query.startsWith('alter table') && renameFailure !== undefined) {
-      return Effect.fail(renameFailure);
+    if (stmt !== undefined && 'RenameStmt' in stmt) {
+      expect(stmt.RenameStmt).toMatchObject({
+        relation: { schemaname: 'drizzle', relname: '__drizzle_migrations_crm' },
+        newname: '__drizzle_migrations_contacts',
+        renameType: 'OBJECT_TABLE',
+      });
+      events.push('rename');
+      if (renameFailure !== undefined) {
+        return Effect.fail(renameFailure);
+      }
+      journal.contacts = true;
+      journal.legacy = false;
     }
     return Effect.succeed([]);
   };
   return Effect.gen(function* prepareScriptedJournal() {
+    yield* Effect.promise(() => loadModule());
     return yield* prepareContactsMigration(yield* PgClient.PgClient);
   }).pipe(
     Effect.provide(
       scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
     ),
-    Effect.map((state) => ({ queries, state })),
-    Effect.mapError((failure) => ({ failure, queries })),
+    Effect.map((state) => ({ journal, events, state })),
+    Effect.mapError((failure) => ({ failure, journal, events })),
   );
 };
 
@@ -46,15 +59,11 @@ it('classifies fresh, legacy, migrated, and ambiguous Contacts journal states', 
 
 it.effect('atomically renames the legacy journal before the Contacts migration chain', () =>
   Effect.gen(function* atomicallyRenamesLegacyJournal() {
-    const { queries, state } = yield* prepareJournal(true, false);
+    const { journal, events, state } = yield* prepareJournal(true, false);
 
     expect(state).toBe('legacy');
-    expect(queries).toEqual([
-      'BEGIN',
-      journalSelect,
-      'alter table drizzle.__drizzle_migrations_crm rename to __drizzle_migrations_contacts',
-      'COMMIT',
-    ]);
+    expect(journal).toEqual({ contacts: true, legacy: false });
+    expect(events).toEqual(['TRANS_STMT_BEGIN', 'rename', 'TRANS_STMT_COMMIT']);
   }),
 );
 
@@ -66,11 +75,10 @@ it.effect('fresh and already-migrated journal states are committed no-ops', () =
     ] as const,
     ([legacy, contacts, expected]) =>
       Effect.gen(function* commitsJournalStateNoOp() {
-        const { queries, state } = yield* prepareJournal(legacy, contacts);
+        const { journal, events, state } = yield* prepareJournal(legacy, contacts);
         expect(state).toBe(expected);
-        expect(queries[0]).toBe('BEGIN');
-        expect(queries.at(-1)).toBe('COMMIT');
-        expect(queries.some((query) => query.startsWith('alter table'))).toBe(false);
+        expect(events).toEqual(['TRANS_STMT_BEGIN', 'TRANS_STMT_COMMIT']);
+        expect(journal).toEqual({ contacts, legacy });
       }),
     { concurrency: 'unbounded', discard: true },
   ),
@@ -79,16 +87,13 @@ it.effect('fresh and already-migrated journal states are committed no-ops', () =
 it.effect('ambiguous or failed journal handoff rolls back without claiming success', () =>
   Effect.gen(function* rollsBackFailedJournalHandoff() {
     const ambiguous = yield* Effect.flip(prepareJournal(true, true));
-    expect(ambiguous.failure.message).toMatch(/both CRM and Contacts journals exist/u);
     expect(ambiguous.failure.cause).toBe('ambiguous');
-    expect(ambiguous.queries.at(-1)).toBe('ROLLBACK');
-    expect(ambiguous.queries.some((query) => query.startsWith('alter table'))).toBe(false);
+    expect(ambiguous.events).toEqual(['TRANS_STMT_BEGIN', 'TRANS_STMT_ROLLBACK']);
+    expect(ambiguous.journal).toEqual({ contacts: true, legacy: true });
 
     const renameError = new SqlError({ reason: new UnknownError({ cause: new Error('rename failed') }) });
     const renameFailure = yield* Effect.flip(prepareJournal(true, false, renameError));
-    expect(renameFailure.failure.message).toMatch(/PostgreSQL query failed/u);
     expect(renameFailure.failure.cause).toBe(renameError);
-    expect(renameFailure.queries.at(-1)).toBe('ROLLBACK');
-    expect(renameFailure.queries.includes('COMMIT')).toBe(false);
+    expect(renameFailure.events).toEqual(['TRANS_STMT_BEGIN', 'rename', 'TRANS_STMT_ROLLBACK']);
   }),
 );

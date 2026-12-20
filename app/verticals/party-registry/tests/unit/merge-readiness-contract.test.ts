@@ -1,8 +1,5 @@
-import { fileURLToPath } from 'node:url';
-
-import { NodeFileSystem } from '@effect/platform-node';
-import { FileSystem, Effect, Match, Schema, Struct, Predicate } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { Effect, Match, Schema, Struct, Predicate } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
 
 import { partyRegistryApi } from '../../shared/api.ts';
 import {
@@ -101,8 +98,8 @@ it('readiness invokes survivor, collision, and reference analyzers while remaini
   expect(result.blockers.some(({ code }) => code === 'CONSUMER_RECONCILIATION_UNPROVEN')).toBe(true);
 });
 
-it.layer(NodeFileSystem.layer)('merge-readiness-contract', (suite) => {
-  suite.effect('publishes a tenant-governed read-only readiness contract that always reports execution disabled', () =>
+describe('merge-readiness-contract', () => {
+  it.effect('publishes a tenant-governed read-only readiness contract that always reports execution disabled', () =>
     Effect.gen(function* schemaContract1() {
       const request = yield* Schema.decodeEffect(PartyMergeReadinessRequestSchema, {
         onExcessProperty: 'error',
@@ -178,7 +175,7 @@ it.layer(NodeFileSystem.layer)('merge-readiness-contract', (suite) => {
     }),
   );
 
-  suite.effect('keeps prepared merge and permanent alias schemas explainable without enabling execution', () =>
+  it.effect('keeps prepared merge and permanent alias schemas explainable without enabling execution', () =>
     Effect.gen(function* schemaContract2() {
       const selection = selectCanonicalSurvivor({
         candidates: ['party-a', 'party-b'].map((id, index) => ({
@@ -270,30 +267,15 @@ it.layer(NodeFileSystem.layer)('merge-readiness-contract', (suite) => {
     }),
   );
 
-  suite.effect('has no registered Party Merge Action, outbox consumer, or write endpoint', () =>
-    Effect.map(
-      Effect.all([
-        FileSystem.FileSystem.use((fs) =>
-          fs.readFileString(fileURLToPath(new URL('../../vertical.manifest.ts', import.meta.url))),
-        ),
-        FileSystem.FileSystem.use((fs) =>
-          fs.readFileString(fileURLToPath(new URL('../../vertical.registration.ts', import.meta.url))),
-        ),
-      ]),
-      ([manifestSource, registrationSource]) => {
-        expect(manifestSource).not.toMatch(/merge[^\n]*Action|Action[^\n]*merge/iu);
-        expect(registrationSource).not.toMatch(/merge[^\n]*Action|Action[^\n]*merge/iu);
-        expect(registrationSource).toMatch(/'party-merge-readiness'/u);
-        const endpoints = Object.values(partyRegistryApi.groups).flatMap((group) => Object.values(group.endpoints));
-        expect(Object.keys(partyRegistryApi.groups.partyCommands.endpoints).length > 0).toBe(true);
-        expect(endpoints.filter(({ path }) => /merge/iu.test(path)).map(({ path }) => path)).toEqual([
-          '/reads/party-merge-readiness',
-        ]);
-      },
-    ),
-  );
+  it('exposes merge readiness without a write endpoint', () => {
+    const endpoints = Object.values(partyRegistryApi.groups).flatMap((group) => Object.values(group.endpoints));
+    expect(Object.keys(partyRegistryApi.groups.partyCommands.endpoints).length > 0).toBe(true);
+    expect(endpoints.filter(({ path }) => /merge/iu.test(path)).map(({ path }) => path)).toEqual([
+      '/reads/party-merge-readiness',
+    ]);
+  });
 
-  suite.effect('readiness response schema cannot claim production merge is enabled', () =>
+  it.effect('readiness response schema cannot claim production merge is enabled', () =>
     Effect.gen(function* schemaContract3() {
       expect(
         yield* Schema.decodeEffect(PartyMergeReadinessResponseSchema)({

@@ -75,15 +75,15 @@ it.live(
         const chain = yield* walkRedirects(start('/a'));
         expect(chain.terminal.status).toBe(200);
         expect(chain.hops.map(({ status }) => status)).toEqual([308, 308, 200]);
-        expect(chain.issues).toEqual(['chain of 2 redirects']);
+        expect(chain.issues).toEqual(['chain']);
         const single = yield* walkRedirects(start('/b'));
         expect(single.issues).toEqual([]);
-        expect((yield* walkRedirects(start('/loop-1'))).issues.join(',')).toContain('cycle');
-        expect((yield* walkRedirects(start('/open'))).issues.join(',')).toContain('open redirect');
-        expect((yield* walkRedirects(start('/script'))).issues.join(',')).toContain('scheme');
-        expect((yield* walkRedirects(start('/cross'))).issues.join(',')).toContain(
-          'cross-host hop: a.localhost to b.localhost',
-        );
+        expect((yield* walkRedirects(start('/loop-1'))).issues).toContain('cycle');
+        expect((yield* walkRedirects(start('/open'))).issues).toEqual(['open_redirect']);
+        expect((yield* walkRedirects(start('/script'))).issues).toContain('scheme');
+        const cross = yield* walkRedirects(start('/cross'));
+        expect(cross.issues).toEqual(['cross_host']);
+        expect(cross.hops.map(({ host }) => new URL(`http://${host}`).hostname)).toEqual(admittedHosts);
       }),
     ),
 );
@@ -111,7 +111,6 @@ it.effect('the page reader finds head metadata, JSON-LD, links and scripts witho
       title: ['Police A'],
     });
     expect(facts.alternates).toEqual([{ href: 'https://shop-sk.localhost/sk/produkty/police-a', hreflang: 'sk' }]);
-    expect(facts.visibleText).toContain('Parametry');
   }),
 );
 
@@ -169,9 +168,11 @@ it.effect('the injection scanner flags a payload that reached the page live and 
     const escaped =
       '<html><body><p>&lt;img src=x onerror=&quot;window.__xss=(window.__xss||0)+1&quot;&gt;</p></body></html>';
     const baseline = { executableScripts: 0 };
-    expect(inspectInjection(live, readPage(live), payload, baseline).join('\n')).toContain(
-      'reached the page unescaped',
-    );
+    const liveFacts = readPage(live);
+    expect(liveFacts.eventHandlerAttributes).toHaveLength(1);
+    expect(
+      inspectInjection(live, { ...liveFacts, eventHandlerAttributes: [] }, payload, baseline).length,
+    ).toBeGreaterThan(0);
     expect(inspectInjection(escaped, readPage(escaped), payload, baseline)).toEqual([]);
     const breakout = xssPayloads.find(({ id }) => id === 'json-ld-breakout');
     const brokenLd =

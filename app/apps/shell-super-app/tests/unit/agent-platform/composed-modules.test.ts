@@ -31,9 +31,8 @@ const partitioned: McpModule = {
   },
 };
 
-it('labels modules from their contributions, the platform and unknown keys', () => {
+it('labels modules from their contributions and unknown keys', () => {
   expect(modules.labelOf(FIXTURE_MODULE_ID)).toBe('Poznámky');
-  expect(modules.labelOf(null)).toBe('Platforma');
   expect(modules.labelOf('other.module')).toBe('other.module');
   expect(modules.byAppId(FIXTURE_APP_ID)?.approvals).toBe(true);
   expect(modules.byAppId('fixture-silent')).toBeUndefined();

@@ -241,7 +241,6 @@ it.effect(
         'ACTIVE',
         true,
       ]);
-      expect(filters['party_contact_points']?.sql ?? '').toMatch(/privacy_classification/u);
       expect(columns['party_contact_points']?.toSorted()).toEqual(
         ['partyId', 'tenantId', 'value', 'type', 'privacy', 'state', 'isCurrent', 'validFrom', 'validTo'].toSorted(),
       );

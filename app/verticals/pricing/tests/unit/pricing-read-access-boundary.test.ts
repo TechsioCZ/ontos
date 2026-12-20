@@ -1,3 +1,5 @@
+import type { Node } from 'libpg-query';
+import { loadModule, parseSync } from 'libpg-query';
 import type { ContextAccessService, OperationalScope } from '@app/core-runtime';
 import { ReadPermissionDenied } from '@app/core-runtime';
 import { CurrentSupportedCurrenciesRequestSchema } from '@app/pricing-contracts/current-supported-currencies';
@@ -32,8 +34,6 @@ const principalId = '30000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
 const effectiveAt = '2026-09-22T12:00:00.000Z';
 const observedAt = '2026-09-22T12:00:02.000Z';
-const installAndReadScopeSql =
-  "select current_user::text as role, set_config('ontos.tenant_id', $1, true) as tenant_id, set_config('ontos.legal_entity_id', $2, true) as legal_entity_id";
 const scope: OperationalScope = {
   authBindingId: '40000000-0000-4000-8000-000000000001',
   authContextRef: 'session:pricing-read-access-boundary',
@@ -61,28 +61,31 @@ interface HarnessOptions {
   readonly readAccess: 'allowed' | 'denied';
 }
 
+const routineName = (source: Node | undefined) => {
+  const functions = source !== undefined && 'RangeFunction' in source ? source.RangeFunction.functions?.[0] : undefined;
+  const call = functions !== undefined && 'List' in functions ? functions.List.items?.[0] : undefined;
+  const name = call !== undefined && 'FuncCall' in call ? call.FuncCall.funcname?.at(-1) : undefined;
+  return name !== undefined && 'String' in name ? name.String.sval : undefined;
+};
+
 const makeHarness = Effect.fn(function* makePricingReadAccessHarness(options: HarnessOptions) {
+  yield* Effect.promise(() => loadModule());
   const routineCalls: string[] = [];
   const stages: string[] = [];
   const operationalScope = options.operationalScope ?? scope;
   const database = {
     executor: yield* makeTestDatabase((text, params) => {
-      if (text.includes('transaction_timestamp')) {
-        return Effect.succeed([
-          {
-            legal_entity_id: operationalScope.legalEntityId ?? '',
-            operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(observedAt)),
-            role: 'ontos_runtime',
-            tenant_id: operationalScope.tenantId,
-          },
-        ]);
-      }
-      if (text.includes('data_access_events')) {
+      const stmt = parseSync(text).stmts?.[0]?.stmt;
+      if (stmt === undefined || !('SelectStmt' in stmt)) {
         return Effect.succeed([]);
       }
-      // A session-setting role installs its scope and reads back the connected role in one statement.
-      if (text === installAndReadScopeSql) {
-        expect(params).toEqual([operationalScope.tenantId, operationalScope.legalEntityId ?? '']);
+      const routine = routineName(stmt.SelectStmt.fromClause?.[0]);
+      const fields =
+        stmt.SelectStmt.targetList?.flatMap((target) => ('ResTarget' in target ? [target.ResTarget.name] : [])) ?? [];
+      if (fields.includes('operation_at') || fields.includes('tenant_id')) {
+        if (fields.includes('tenant_id') && params.length >= 2) {
+          expect(params.slice(0, 2)).toEqual([operationalScope.tenantId, operationalScope.legalEntityId ?? '']);
+        }
         return Effect.succeed([
           {
             legal_entity_id: operationalScope.legalEntityId ?? '',
@@ -93,8 +96,8 @@ const makeHarness = Effect.fn(function* makePricingReadAccessHarness(options: Ha
           },
         ]);
       }
-      if (text.includes('read_tenant_currency_support_v1')) {
-        routineCalls.push('read_tenant_currency_support_v1');
+      if (routine === 'read_tenant_currency_support_v1') {
+        routineCalls.push(routine);
         return Effect.succeed([
           {
             payload: {
@@ -107,8 +110,8 @@ const makeHarness = Effect.fn(function* makePricingReadAccessHarness(options: Ha
           },
         ]);
       }
-      if (text.includes('revalidate_tenant_currency_support_v1')) {
-        routineCalls.push('revalidate_tenant_currency_support_v1');
+      if (routine === 'revalidate_tenant_currency_support_v1') {
+        routineCalls.push(routine);
         return Effect.succeed([
           {
             payload: {

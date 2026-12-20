@@ -39,7 +39,7 @@ const IntentContext = ({
   return (
     <StaffRoutePreloadContext value={preload}>
       <ShellRouteLink to="/finance">Finance</ShellRouteLink>
-      <output data-generation={preload.generation}>{preload.enabled ? 'ready' : 'blocked'}</output>
+      <output data-enabled={preload.enabled} data-generation={preload.generation} />
       <button onClick={() => setContext('company-b')} type="button">
         Switch company
       </button>
@@ -106,7 +106,7 @@ const mountLinks = (
     return { completed, prepared, router, starts };
   });
 
-const ready = () => screen.getByRole('status').textContent === 'ready';
+const ready = () => screen.getByRole('status').dataset['enabled'] === 'true';
 
 /** Capture before starting a phase; the mark follows lazy-root teardown and the route queue's idle barrier. */
 const nextWarmCompletion = (clock: TestClock.TestClock) => {

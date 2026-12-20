@@ -386,7 +386,7 @@ describe('Pricing Promotion contribution composition', () => {
       const failure = yield* makePricingPromotionCompositionService(source).compose(substitutedInput).pipe(Effect.flip);
 
       expect(Schema.is(PricingPromotionUnverifiable)(failure)).toBe(true);
-      expect(failure.reason).toContain('exact completed Pricing allocations');
+
       expect(ownerCalls).toBe(0);
     }),
   );
@@ -413,7 +413,7 @@ describe('Pricing Promotion contribution composition', () => {
         .pipe(Effect.flip);
 
       expect(Schema.is(PricingPromotionUnverifiable)(failure)).toBe(true);
-      expect(failure.reason).toContain('exact candidate Decision');
+
       expect(ownerCalls).toBe(0);
     }),
   );

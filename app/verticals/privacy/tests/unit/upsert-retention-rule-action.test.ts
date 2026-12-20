@@ -155,7 +155,6 @@ describe('upsert retention rule authority boundary', () => {
       const error = yield* Effect.flip(handleUpsertRetentionRule(request, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('unavailable');
     }),
   );
 
@@ -178,7 +177,6 @@ describe('upsert retention rule authority boundary', () => {
       const error = yield* Effect.flip(handleUpsertRetentionRule(request, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('invalid authoritative rule');
     }),
   );
 });

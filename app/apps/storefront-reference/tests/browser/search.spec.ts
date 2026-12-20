@@ -9,10 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { Option, Result, Schema } from 'effect';
 import { SEARCH_MEDIA_TYPE, SearchAnswerSchema, SearchQuestionSchema } from '../../src/search/search-wire.ts';
 import type { SearchAnswer, SearchQuestion } from '../../src/search/search-wire.ts';
+import { ask, idle, receive } from '../../src/search/search-panel.ts';
 import type { documentOf as renderDocument } from './search-harness-render.tsx';
 
 declare global {
   interface Window {
+    __disclosed?: boolean;
     __marker?: number;
   }
 }
@@ -122,7 +124,7 @@ const answerOf = (question: SearchQuestion): SearchAnswer => {
                 state: 'ready',
               }
             : { state: 'unavailable' },
-        items: ['C', 'A', 'B'].map(product),
+        items: [product('C', 2), product('A', 0), product('B', 1)],
         sort: question.sort,
         state: 'results',
         total: 57,
@@ -139,7 +141,7 @@ const answerOf = (question: SearchQuestion): SearchAnswer => {
           product('Držadlo', 1),
           { ...product('Bez odkazu', 2), link: { reason: 'NO_ROUTE', state: 'unavailable' } as const },
         ]
-      : [product(query, 0)];
+      : [product(query, query === 'šroub' ? 1 : 0)];
   return {
     answer: {
       groups: [
@@ -222,8 +224,8 @@ test.describe('interactive search', () => {
     await page.goto(ORIGIN);
     await page.getByRole('combobox').fill('   ');
     await page.clock.runFor(1000);
-    await expect(page.locator('body')).not.toContainText('No results');
-    await expect(page.locator('body')).not.toContainText('Žádné návrhy');
+    await expect(page.getByRole('option')).toHaveCount(0);
+    await expect(page.locator('[data-mode=navigation] [role=status]:not(:empty), [role=alert]')).toHaveCount(0);
     expect(asked).toEqual([]);
   });
   test('moves across groups and opens the chosen product', async ({ page }) => {
@@ -231,10 +233,18 @@ test.describe('interactive search', () => {
     const list = page.getByRole('listbox');
     await expect(box).toHaveAttribute('aria-expanded', 'true');
     await expect(list).toHaveAttribute('id', (await box.getAttribute('aria-controls')) ?? '');
-    await expect(list).toHaveText(
-      /Produkty.*Držák.*Přesná varianta.*Držadlo.*Bez odkazu.*Kategorie.*Nářadí.*Díly.*Obsah.*Rady.*Tipy/su,
-    );
     const options = list.getByRole('option');
+    await expect(list.getByRole('group')).toHaveCount(3);
+    expect(
+      await options.evaluateAll((nodes) => nodes.map((node) => [node.dataset['value'], node.getAttribute('href')])),
+    ).toEqual([
+      [`product:${id(1)}:${id(8)}`, '/cs/p/1'],
+      [`product:${id(2)}`, '/cs/p/2'],
+      [`product:${id(3)}`, null],
+      ...categories.map((item) => [`category:${item.categoryId}`, item.link.url]),
+      ...content.map((item) => [`content:${item.contentId}:${item.language}`, item.link.url]),
+    ]);
+    await expect(options.first().locator('span:not(:empty)')).toBeVisible();
     const move = async (key: string, index: number) => {
       await box.press(key);
       await expect(options.nth(index)).toHaveAttribute('data-highlighted', '');
@@ -278,16 +288,17 @@ test.describe('interactive search', () => {
     await box.clear();
     await box.fill('matice');
     const list = page.getByRole('listbox');
-    await expect(list).toContainText('matice');
+    await expect(list.locator('[data-value^="product:"]')).toHaveAttribute('href', '/cs/p/1');
     harness.release();
     await expect.poll(() => harness.answered).toContain('šroub');
-    await expect(list).not.toContainText('šroub');
-    await expect(list).toContainText('matice');
+    await expect(list.locator(`[data-value="product:${id(2)}"]`)).toHaveCount(0);
+    await expect(list.locator('[data-value^="product:"]')).toHaveAttribute('href', '/cs/p/1');
   });
   test('unavailable options have no destination', async ({ page }) => {
     await open(page);
-    const option = page.getByRole('option').filter({ hasText: 'Bez odkazu' });
-    await expect(option).toContainText('Tato položka nemá stránku');
+    const option = page.locator(`[role=option][data-value="product:${id(3)}"]`);
+    await expect(option).toBeDisabled();
+    await expect(option.locator('span:not(:empty)')).toBeVisible();
     await expect(option).not.toHaveAttribute('href', /.+/u);
     await expect(option.locator('a')).toHaveCount(0);
     await option.evaluate((node) => node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })));
@@ -299,8 +310,18 @@ test.describe('interactive search', () => {
     await serve(page);
     await page.goto(search);
     const main = page.getByRole('main');
-    await expect(main.getByRole('link')).toHaveText(['C', 'A', 'B', 'Nářadí', 'Díly', 'Rady', 'Tipy']);
-    await expect(main).toContainText('Počet produktů: 57');
+    const links = main.getByRole('link');
+    await expect(links).toHaveCount(7);
+    expect(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href')))).toEqual([
+      '/cs/p/3',
+      '/cs/p/1',
+      '/cs/p/2',
+      ...categories.map((item) => item.link.url),
+      ...content.map((item) => item.link.url),
+    ]);
+    const total = main.locator('section:has(ol) > p');
+    await expect(total).toBeVisible();
+    expect(await total.evaluate((node) => Number(/\d+/u.exec(node.textContent)?.[0]))).toBe(57);
     await page.evaluate(() => {
       window.__marker = 1;
       window.scrollTo(0, 300);
@@ -315,7 +336,7 @@ test.describe('interactive search', () => {
     const beforeSort = await page.evaluate(() => window.scrollY);
     const sort = main.getByRole('combobox');
     await sort.click();
-    const choice = page.getByRole('option', { name: 'Název A–Z' });
+    const choice = page.locator('[role=option][data-value=TITLE_ASC]');
     // A visitor clicks an option they see once the list has opened. Playwright, when the option is still animating, retries its
     // click with the page scrolled to put the option at the end, centre or top: that is its scrolling, not the page's.
     await choice.evaluate((node) =>
@@ -339,26 +360,92 @@ test.describe('interactive search', () => {
     await page.evaluate(() => {
       window.__marker = 1;
     });
-    const stock = page.getByRole('checkbox', { name: /Skladem/u });
+    const stock = page.locator('main input[type=checkbox][id$="-stock"]');
     await stock.click();
     await expect(page).toHaveURL(/stock/u);
-    await expect(page.getByRole('main')).toContainText('Počty u filtrů nyní nelze určit');
+    await expect(page.locator('main aside > p:not(:empty)')).toBeVisible();
+    await expect(page.locator('main aside fieldset')).toHaveCount(0);
     await expect(stock).toBeChecked();
     await stock.click();
     await expect(page).not.toHaveURL(/stock/u);
     expect(await page.evaluate(() => window.__marker)).toBe(1);
   });
-  test('withholds products when the current answer echoes a different audience', async ({ page }) => {
-    await serve(page);
-    await page.goto(search.replace('drz', 'zmena'));
-    const main = page.getByRole('main');
-    await expect(main).toContainText('Změnilo se přihlášení nebo firma. Načtěte stránku znovu.');
-    await expect(main.getByRole('link')).toHaveCount(0);
-  });
-  test('unavailable is not empty', async ({ page }) => {
-    await serve(page);
-    await page.goto(search.replace('drz', 'chyba'));
-    await expect(page.getByRole('main')).toContainText('Vyhledávání nyní není dostupné.');
-    await expect(page.getByRole('main')).not.toContainText('Nic nebylo nalezeno');
-  });
+  for (const [query, outcome] of [
+    ['zmena', 'CONTEXT_CHANGED'],
+    ['chyba', 'SEARCH_UNAVAILABLE'],
+  ] as const) {
+    test(`${outcome} withholds all result groups rather than showing empty results`, async ({ page }) => {
+      const { asked } = await serve(page);
+      // Observe insertions too: removing another audience's results after a render is too late.
+      await page.addInitScript(() => {
+        window.__disclosed = false;
+        const hits = 'a, li, ol, aside, section';
+        new MutationObserver((records) => {
+          for (const record of records) {
+            if (
+              record.target.nodeType !== Node.ELEMENT_NODE ||
+              !Element.prototype.closest.call(record.target, 'main')
+            ) {
+              continue;
+            }
+            for (const node of record.addedNodes) {
+              const elements = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT);
+              for (let current: Node | null = node; current !== null; current = elements.nextNode()) {
+                if (current.nodeType === Node.ELEMENT_NODE && Element.prototype.matches.call(current, hits)) {
+                  window.__disclosed = true;
+                  return;
+                }
+              }
+            }
+          }
+        }).observe(document, { childList: true, subtree: true });
+      });
+      const responses = (['full', 'list'] as const).map((kind) =>
+        page.waitForResponse((response) => {
+          const request = response.request();
+          return (
+            request.method() === 'POST' &&
+            request.headers()['accept'] === SEARCH_MEDIA_TYPE &&
+            Result.getOrThrow(decode(request.postDataJSON())).kind === kind
+          );
+        }),
+      );
+      await page.goto(search.replace('drz', query));
+      const main = page.getByRole('main');
+      const alerts = main.locator('[aria-busy=false]').getByRole('alert');
+      await expect(alerts).toHaveCount(2);
+      expect(
+        asked
+          .toSorted((left, right) => left.kind.localeCompare(right.kind))
+          .map((question) => [question.kind, question.query]),
+      ).toEqual([
+        ['full', query],
+        ['list', query],
+      ]);
+      await Promise.all(
+        responses.map(async (pending) => {
+          const response = await pending;
+          const question = Result.getOrThrow(decode(response.request().postDataJSON()));
+          const answer = Result.getOrThrow(Schema.decodeUnknownResult(SearchAnswerSchema)(await response.json()));
+          const panel = receive(ask(idle, { audience, question }, 1), 1, answer);
+          if (outcome === 'CONTEXT_CHANGED') {
+            expect(answer.outcome).toBe('ANSWER');
+            expect(answer.identity.audience.signedIn).toBe(true);
+            expect(panel).toEqual({ identity: { audience, question }, phase: outcome, request: 1 });
+          } else {
+            expect(panel).toMatchObject({ answer: { outcome: 'REFUSED', reason: outcome }, phase: 'SHOWN' });
+          }
+        }),
+      );
+      const visibleAlerts = await alerts.all();
+      await Promise.all(
+        visibleAlerts.map(async (alert) => {
+          await expect(alert).toBeVisible();
+          await expect(alert.locator('span:not([aria-hidden]):not(:empty)')).toBeVisible();
+        }),
+      );
+      await expect(main.locator('a, li, ol, aside, section, [aria-busy=true], [data-status=default]')).toHaveCount(0);
+      expect(await page.evaluate(() => window.__disclosed)).toBe(false);
+    });
+  }
 });

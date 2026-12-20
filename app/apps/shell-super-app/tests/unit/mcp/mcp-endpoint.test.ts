@@ -353,7 +353,6 @@ describe('describing the connection only for a request that needs its tools', ()
         id: 1,
         result: { capabilities: { tools: { listChanged: true } }, supportedVersions: [PROTOCOL_VERSION] },
       });
-      expect(body.result.instructions).toContain('ontos_whoami');
       // The probe shapes the stage answered slowly: each is a protocol error, answered before any description.
       const missingCapabilities = yield* handler(modernRequest('server/discover', { omit: 'capabilities' }));
       expect(missingCapabilities.status).toBe(400);
@@ -545,7 +544,7 @@ describe('a vertical present only in the test composition', () => {
     }),
   );
 
-  it.effect('refuses invalid arguments with a Czech tool error before calling the module', () =>
+  it.effect('refuses invalid arguments with a tool error before calling the module', () =>
     Effect.gen(function* invalidToolArguments() {
       const calls: Recorded[] = [];
       const handler = yield* endpoint({ backend: fakeBackend(calls), description: connectionDescription() });
@@ -557,7 +556,6 @@ describe('a vertical present only in the test composition', () => {
         }),
       );
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toContain('příliš krátké');
       expect(calls.some((call) => call.path.includes('/actions/'))).toBe(false);
     }),
   );

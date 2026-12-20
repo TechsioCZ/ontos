@@ -9,7 +9,7 @@ import { ActivityText } from '../../../src/routes/agent-platform/activity-panel.
 
 it('keeps an unavailable or forbidden destination as plain text, not a disabled anchor', () => {
   const { container, unmount } = render(<ActivityText path={undefined}>Nepřístupný záznam</ActivityText>);
-  expect(screen.getByText('Nepřístupný záznam')).toBeTruthy();
+  expect(container.firstChild?.nodeType).toBe(Node.TEXT_NODE);
   expect(container.querySelector('a')).toBeNull();
   expect(container.querySelector('[tabindex]')).toBeNull();
   unmount();
@@ -36,7 +36,7 @@ it.effect('renders a real localized anchor with a native keyboard tab stop', () 
       </ModernI18nContext.Provider>,
     );
     yield* Effect.addFinalizer(() => Effect.sync(unmount));
-    const link = screen.getByRole('link', { name: 'Otevřít návrh' });
+    const link = screen.getByRole('link');
     expect(link.getAttribute('href')).toContain('/sprava/ke-schvaleni?navrh=core%3Ap1');
     yield* Effect.promise(user.tab.bind(user, {}));
     expect(document.activeElement).toBe(link);

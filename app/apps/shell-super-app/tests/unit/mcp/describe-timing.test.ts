@@ -92,17 +92,17 @@ it.effect("calls the request tracer's context hook on that tracer itself", () =>
   }),
 );
 
-/** A logger keeping each structured entry, as JSON text. */
-const capturedLogs = (entries: string[]) =>
+/** A logger keeping the structured request annotations. */
+const capturedLogs = (entries: ReturnType<typeof Logger.formatStructured.log>['annotations'][]) =>
   Logger.layer([
     Logger.make((options) => {
-      entries.push(JSON.stringify(Logger.formatStructured.log(options)));
+      entries.push(Logger.formatStructured.log(options).annotations);
     }),
   ]);
 
 it.effect('logs one request line with its round trips, when the request succeeds and when it fails', () =>
   Effect.gen(function* roundTripLog() {
-    const entries: string[] = [];
+    const entries: ReturnType<typeof Logger.formatStructured.log>['annotations'][] = [];
     const work = Effect.all([span('sql.transaction'), span('postgres'), span('AccessDecision.spicedbCheckBulk')], {
       concurrency: 1,
     });
@@ -115,16 +115,10 @@ it.effect('logs one request line with its round trips, when the request succeeds
     );
     expect(Exit.isFailure(failed)).toBe(true);
     expect(entries).toHaveLength(2);
-    for (const [index, route] of ['queue', 'decide'].entries()) {
-      const entry = entries[index] ?? '';
-      expect(entry).toContain('agent-platform.request');
-      expect(entry).toContain(`"route":"${route}"`);
-      expect(entry).toContain('"statements":1');
-      expect(entry).toContain('"transactions":1');
-      expect(entry).toContain('"spicedbCalls":1');
-    }
-    expect(entries[0]).toContain('"outcome":"ok"');
-    expect(entries[1]).toContain('"outcome":"failed"');
+    expect(entries).toMatchObject([
+      { outcome: 'ok', route: 'queue', spicedbCalls: 1, statements: 1, transactions: 1 },
+      { outcome: 'failed', route: 'decide', spicedbCalls: 1, statements: 1, transactions: 1 },
+    ]);
   }),
 );
 
@@ -139,7 +133,7 @@ it.effect(
   'logs what a request waited on beyond its round trips: owners, Core Reads and Actions, authority checks',
   () =>
     Effect.gen(function* requestSteps() {
-      const entries: string[] = [];
+      const entries: ReturnType<typeof Logger.formatStructured.log>['annotations'][] = [];
       const work = Effect.all(
         [
           owner('work-tasks', 'prepare;dur=12, gate;dur=40'),
@@ -152,12 +146,8 @@ it.effect(
         { concurrency: 1 },
       );
       yield* withRoundTripLog('decide', work).pipe(Effect.provide(capturedLogs(entries)));
-      const [entry = ''] = entries;
-      expect(entry).toContain('"ownerCalls":2');
-      expect(entry).toContain('"coreReads":2');
-      expect(entry).toContain('"coreActions":1');
-      expect(entry).toContain('"actionAuthorityChecks":1');
-      // The slowest owner call names its app and the phases it reported itself.
-      expect(entry).toMatch(/"slowestOwner":"(?<app>work-tasks|party-registry) \d+ ms: /u);
+      expect(entries).toMatchObject([
+        { actionAuthorityChecks: 1, coreActions: 1, coreReads: 2, ownerCalls: 2, slowestOwner: expect.any(String) },
+      ]);
     }),
 );

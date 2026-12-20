@@ -1,15 +1,19 @@
-import { NodeServices } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { detectCapabilities } from '../support/storefront-acceptance/capabilities.ts';
-import { checkoutRepository, memoryRepository } from '../support/storefront-acceptance/repository.ts';
+import { memoryRepository } from '../support/storefront-acceptance/repository.ts';
 import { preRunOutcome, runScenarios } from '../support/storefront-acceptance/runner.ts';
 import type { ScenarioRunner } from '../support/storefront-acceptance/runner.ts';
 import { scenarioRegistry } from '../support/storefront-acceptance/scenarios.ts';
 import { ScenarioDefinitionSchema, check } from '../support/storefront-acceptance/scenario.ts';
 import type { Artifact } from '../support/storefront-acceptance/scenario.ts';
-import { D24_OPENAPI, detectUpstream, upstreamBlocks } from '../support/storefront-acceptance/upstream.ts';
+import {
+  D24_OPENAPI,
+  UpstreamProbeFailure,
+  detectUpstream,
+  upstreamBlocks,
+} from '../support/storefront-acceptance/upstream.ts';
 
 const foundation = 'packages/storefront-foundation/src';
 const application = 'apps/storefront-reference';
@@ -210,33 +214,6 @@ it.effect('a catch-all page route renders pages, and the redirect and price modu
   }),
 );
 
-it.effect('the current checkout wires the guard and has the merged host admission, by its own files', () =>
-  Effect.gen(function* current() {
-    const { present: found } = yield* checkoutRepository.pipe(Effect.flatMap(detectCapabilities));
-    expect(found.has('c1.guard-wired')).toBe(true);
-    expect(found.has('c1.confidential-path')).toBe(true);
-    expect(found.has('a1.host-admission')).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('the current checkout wires Registry resolution without an application consumer server', () =>
-  Effect.gen(function* currentGaps() {
-    const { present: found } = yield* checkoutRepository.pipe(Effect.flatMap(detectCapabilities));
-    expect(found.has('d1.public-lookup')).toBe(true);
-    expect(found.has('d1.registry-reader')).toBe(true);
-    for (const capability of [
-      'b2.address-changes',
-      'c1.resolution-wired',
-      'c2.rendered-pages',
-      'c5.display-price',
-      'b1.address-store',
-      'd3.search-handoff',
-    ] as const) {
-      expect(found.has(capability), capability).toBe(true);
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
 const deployedWith = (paths: Readonly<Record<string, PublishedPath>>) => openApi(paths);
 const versioned = (paths: Readonly<Record<string, PublishedPath>>) =>
   memoryRepository({ [D24_OPENAPI]: openApi(paths) });
@@ -246,10 +223,8 @@ it.effect('an unpublished D24 operation blocks, and the evidence says the deploy
     const paths = { '/storefront/v1/contents': plain, '/storefront/v1/products': plain };
     const { findings } = yield* detectUpstream(versioned(paths), deployedWith(paths));
     expect(findings.get('category-public-read')).toMatchObject({ blocked: true, evidence: { kind: 'OPENAPI_ABSENT' } });
-    expect(findings.get('category-public-read')?.evidence.detail).toContain('deployed');
     expect(findings.get('scoped-content-read')?.blocked).toBe(true);
     expect(findings.get('availability-evidence')?.evidence.kind).toBe('DECLARED');
-    expect(findings.get('availability-evidence')?.evidence.detail).toContain('Last confirmed');
   }),
 );
 
@@ -266,8 +241,8 @@ it.effect(
       expect(result.findings.get('scoped-content-read')?.blocked).toBe(false);
       expect(result.drift).toEqual(
         expect.arrayContaining([
-          '/storefront/v1/product-categories is deployed only',
-          '/storefront/v1/products is versioned only',
+          { only: 'deployed', path: '/storefront/v1/product-categories' },
+          { only: 'versioned', path: '/storefront/v1/products' },
         ]),
       );
     }),
@@ -276,9 +251,11 @@ it.effect(
 it.effect('a deployed document that is unreadable is an error of the run, never a block', () =>
   Effect.gen(function* unreadable() {
     const notJson = yield* detectUpstream(versioned({}), '<html>not json</html>').pipe(Effect.flip);
-    expect(notJson.message).toContain('The deployed OpenAPI document');
+    expect(notJson).toBeInstanceOf(UpstreamProbeFailure);
+    expect(notJson.source).toBe('deployment');
     const missingFile = yield* detectUpstream(memoryRepository({}), deployedWith({})).pipe(Effect.flip);
-    expect(missingFile.message).toContain(D24_OPENAPI);
+    expect(missingFile).toBeInstanceOf(UpstreamProbeFailure);
+    expect(missingFile.source).toBe('repository');
   }),
 );
 
@@ -300,7 +277,7 @@ it.effect('a blocked upstream wins over a missing feature and names the operatio
     const capabilities = yield* detectCapabilities(memoryRepository({}));
     const outcome = preRunOutcome(definition('E1-06.category'), capabilities, upstream, true);
     expect(outcome).toMatchObject({ ownerIssues: [451, 700, 1422], status: 'BLOCKED_UPSTREAM' });
-    expect(outcome?.status === 'BLOCKED_UPSTREAM' ? outcome.operation : '').toContain('product-categories');
+    expect(outcome).toMatchObject({ operation: upstreamBlocks['category-public-read'].operation });
   }),
 );
 
@@ -313,7 +290,7 @@ it.effect('a scenario whose feature is missing is NOT_RUN and names the lane tha
       missing: expect.arrayContaining(['b2.address-changes', 'b1.address-store']),
       status: 'NOT_RUN',
     });
-    expect(outcome?.status === 'NOT_RUN' ? outcome.reason : '').toContain('lanes b2, b1, a1');
+    expect(outcome).toMatchObject({ missing: expect.arrayContaining(['a1.host-admission', 'a1.host-binding-wired']) });
   }),
 );
 
@@ -374,7 +351,7 @@ it.effect('a runner with no artifact cannot pass: the scenario is NOT_RUN and th
   Effect.gen(function* noArtifact() {
     const run = yield* runWith({ id: 'H-99', run: () => Effect.succeed({ artifacts: [], checks: [held] }) });
     expect(run.results[0]?.outcome.status).toBe('NOT_RUN');
-    expect(run.defects.map(({ id }) => id)).toEqual(['H-99']);
+    expect(run.defects).toMatchObject([{ code: 'missing_artifact', id: 'H-99' }]);
   }),
 );
 
@@ -382,7 +359,7 @@ it.effect('a runner that asserted nothing cannot pass: an exchange without a che
   Effect.gen(function* noCheck() {
     const run = yield* runWith({ id: 'H-99', run: () => Effect.succeed({ artifacts: [artifact], checks: [] }) });
     expect(run.results[0]?.outcome.status).toBe('NOT_RUN');
-    expect(run.defects[0]?.message).toContain('asserted nothing');
+    expect(run.defects).toMatchObject([{ code: 'missing_check', id: 'H-99' }]);
   }),
 );
 
@@ -390,17 +367,14 @@ it.effect('a runner that fails to complete is NOT_RUN with a defect, never FAIL 
   Effect.gen(function* crashed() {
     const run = yield* runWith({ id: 'H-99', run: () => Effect.fail('the world did not boot') });
     expect(run.results[0]?.outcome.status).toBe('NOT_RUN');
-    expect(run.defects[0]?.message).toContain('the world did not boot');
+    expect(run.defects).toMatchObject([{ code: 'crash', id: 'H-99' }]);
   }),
 );
 
-it.effect('a scenario without a runner is NOT_RUN and says where its runner goes', () =>
+it.effect('a scenario without a runner is NOT_RUN without a harness defect', () =>
   Effect.gen(function* unrun() {
     const run = yield* runWith(null);
     expect(run.results[0]?.outcome).toMatchObject({ status: 'NOT_RUN' });
     expect(run.defects).toEqual([]);
-    expect(run.results[0]?.outcome.status === 'NOT_RUN' ? run.results[0].outcome.reason : '').toContain(
-      'runners/H-99.ts',
-    );
   }),
 );

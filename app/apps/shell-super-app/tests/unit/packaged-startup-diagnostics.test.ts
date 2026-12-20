@@ -8,9 +8,9 @@ it('reports the native exit and known startup failure without exposing child out
     Redacted.make('Error [ERR_UNKNOWN_FILE_EXTENSION]: private/path/component.tsx'),
     Redacted.make('Bearer test-private-credential'),
   ]);
-  expect(reason).toBe(
-    'Packaged application exited before readiness (exit=1; diagnostic codes=ERR_UNKNOWN_FILE_EXTENSION)',
-  );
+  expect(reason).toContain('exit=1');
+  expect(reason.split('ERR_UNKNOWN_FILE_EXTENSION')).toHaveLength(2);
+  expect(reason).not.toMatch(/private|Bearer|postgresql|example\.test|credential-url/u);
 });
 
 it('deduplicates fixed error categories while withholding configuration values', () => {
@@ -19,15 +19,16 @@ it('deduplicates fixed error categories while withholding configuration values',
     Redacted.make('ConfigError: private-signing-key'),
     Redacted.make('SchemaError: private-account@example.test'),
   ]);
-  expect(reason).toBe(
-    'Packaged application exited before readiness (exit=2; diagnostic codes=ConfigError, SchemaError)',
-  );
+  expect(reason).toContain('exit=2');
+  expect(reason.split('ConfigError')).toHaveLength(2);
+  expect(reason.split('SchemaError')).toHaveLength(2);
+  expect(reason).not.toMatch(/private|Bearer|postgresql|example\.test|credential-url/u);
 });
 
 it('still refuses a clean exit before readiness when no known error is present', () => {
-  expect(packagedStartupFailureReason(0, [Redacted.make('private arbitrary child output')])).toBe(
-    'Packaged application exited before readiness (exit=0; diagnostic codes=not reported)',
-  );
+  const reason = packagedStartupFailureReason(0, [Redacted.make('private-child-output')]);
+  expect(reason).toContain('exit=0');
+  expect(reason).not.toContain('private-child-output');
 });
 
 it('names a packaged workspace package Node refuses to load from its traced node_modules copy', () => {
@@ -36,7 +37,7 @@ it('names a packaged workspace package Node refuses to load from its traced node
       'Error [ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING]: Stripping types is currently unsupported for files under node_modules, for "private/path/node_modules/@app/shared-contracts/src/credential-url.ts"',
     ),
   ]);
-  expect(reason).toBe(
-    'Packaged application exited before readiness (exit=1; diagnostic codes=ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING)',
-  );
+  expect(reason).toContain('exit=1');
+  expect(reason.split('ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING')).toHaveLength(2);
+  expect(reason).not.toMatch(/private|Bearer|postgresql|example\.test|credential-url/u);
 });

@@ -16,6 +16,7 @@ import {
   ShellTargetForbiddenProblemSchema,
   shellAuthenticationApiContract,
 } from '../../shared/browser-api.ts';
+import en from '../../locales/en/shell.json';
 import { appNavigation, contextSwitch, contextSwitchPanel, showApp } from '../support/shell-frame-page.ts';
 import { CompositionFixtureMetadataSchema, createAuthenticationFixture } from './auth-fixture.ts';
 import type { AuthenticationFixture } from './auth-fixture.ts';
@@ -77,24 +78,10 @@ const gotoHydratedLogin = async (page: Page, language: 'cs' | 'en') => {
 const login = async (page: Page, language: 'cs' | 'en', credentials: AuthenticationFixture['credentials']) => {
   await gotoHydratedLogin(page, language);
   const form = hydratedLoginForm(page);
-  const labels =
-    language === 'en'
-      ? {
-          login: /^Login \(required\)$/u,
-          password: /^Password/u,
-          submit: 'Login',
-          url: /\/en\/?$/u,
-        }
-      : {
-          login: /^Přihlašovací jméno \(povinné\)$/u,
-          password: /^Heslo/u,
-          submit: 'Přihlásit se',
-          url: /\/cs\/?$/u,
-        };
-  await form.getByRole('textbox', { name: labels.login }).fill(credentials.email);
-  await form.getByLabel(labels.password).fill(credentials.password);
-  await form.getByRole('button', { name: labels.submit }).click();
-  await expect(page).toHaveURL(labels.url);
+  await form.locator('input[name="login"]').fill(credentials.email);
+  await form.locator('input[name="password"]').fill(credentials.password);
+  await form.locator('button[type="submit"]').click();
+  await expect(page).toHaveURL(new RegExp(`/${language}/?$`, 'u'));
 };
 
 const sessionPath = `${shellAuthenticationApiContract.apiPrefix}/auth/session`;
@@ -177,12 +164,12 @@ test('preserves a validated return destination query and fragment after sign-in'
 test('redirects anonymous English and Czech home requests to localized login without dashboard chrome', async ({
   page,
 }) => {
-  const expectAnonymousHome = async (language: string, heading: string, submit: string) => {
+  const expectAnonymousHome = async (language: string) => {
     await page.goto(`/${language}/`);
     await expect(page).toHaveURL(new RegExp(`/${language}/login/?(?:\\?.*)?$`, 'u'));
     await Promise.all([
-      expect(page.getByRole('heading', { exact: true, name: heading })).toBeVisible(),
-      expect(page.getByRole('button', { exact: true, name: submit })).toBeVisible(),
+      expect(page.getByRole('heading', { level: 1 })).toBeVisible(),
+      expect(page.locator('form button[type=submit]')).toBeVisible(),
       expect(page.locator('input[name="login"]')).toBeVisible(),
       expect(page.locator('input[name="password"]')).toBeVisible(),
       expect(page.getByRole('checkbox')).toHaveCount(0),
@@ -191,8 +178,8 @@ test('redirects anonymous English and Czech home requests to localized login wit
       expect(page.locator('button[aria-haspopup="menu"]')).toHaveCount(0),
     ]);
   };
-  await expectAnonymousHome('en', 'Login', 'Login');
-  await expectAnonymousHome('cs', 'Přihlášení', 'Přihlásit se');
+  await expectAnonymousHome('en');
+  await expectAnonymousHome('cs');
 });
 
 test('keeps English and Czech login pages free of authenticated dashboard chrome', async ({ page }) => {
@@ -211,27 +198,15 @@ test('keeps English and Czech login pages free of authenticated dashboard chrome
 
 test('shows one generic error for invalid English credentials', async ({ authentication, page }) =>
   await gotoHydratedLogin(page, 'en')
-    .then(
-      async () =>
-        await hydratedLoginForm(page)
-          .getByRole('textbox', { name: /^Login \(required\)$/u })
-          .fill(authentication.credentials.email),
-    )
-    .then(
-      async () =>
-        await hydratedLoginForm(page)
-          .getByLabel(/^Password/u)
-          .fill('wrong-password'),
-    )
-    .then(async () => await hydratedLoginForm(page).getByRole('button', { name: 'Login' }).click())
+    .then(async () => await hydratedLoginForm(page).locator('input[name=login]').fill(authentication.credentials.email))
+    .then(async () => await hydratedLoginForm(page).locator('input[name=password]').fill('wrong-password'))
+    .then(async () => await hydratedLoginForm(page).locator('button[type=submit]').click())
     .then(
       async () =>
         await Promise.all([
-          expect(page.getByText('The login or password is invalid.')).toHaveCount(1),
-          expect(hydratedLoginForm(page).getByRole('textbox', { name: /^Login \(required\)$/u })).toHaveValue(
-            authentication.credentials.email,
-          ),
-          expect(hydratedLoginForm(page).getByLabel(/^Password/u)).toBeFocused(),
+          expect(hydratedLoginForm(page).locator(':scope > [role="alert"]')).toHaveCount(1),
+          expect(hydratedLoginForm(page).locator('input[name=login]')).toHaveValue(authentication.credentials.email),
+          expect(hydratedLoginForm(page).locator('input[name=password]')).toBeFocused(),
         ]),
     ));
 
@@ -255,15 +230,15 @@ test('logs a user in without any server-error response', async ({ authentication
 
   await gotoHydratedLogin(page, 'en');
   const form = hydratedLoginForm(page);
-  await form.getByRole('textbox', { name: /^Login \(required\)$/u }).fill(authentication.credentials.email);
-  await form.getByLabel(/^Password/u).fill(authentication.credentials.password);
+  await form.locator('input[name=login]').fill(authentication.credentials.email);
+  await form.locator('input[name=password]').fill(authentication.credentials.password);
 
   const signInResponsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === shellAuthenticationApiContract.signInPath &&
       response.request().method() === 'POST',
   );
-  await form.getByRole('button', { name: 'Login' }).click();
+  await form.locator('button[type=submit]').click();
   const signInResponse = await signInResponsePromise;
 
   expect(signInResponse.status(), 'The sign-in endpoint should accept valid credentials').toBe(200);
@@ -274,8 +249,8 @@ test('logs a user in without any server-error response', async ({ authentication
   expect(await sessionResponse.json()).toMatchObject(
     expectedAuthenticatedSession(authentication, authentication.tenants.first),
   );
-  await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeVisible();
-  await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
+  await expect(page.getByRole('complementary')).toBeVisible();
+  await expect(page.locator('header[aria-label]')).toBeVisible();
   expect(serverErrors, 'Login and the authenticated page must not return HTTP 5xx').toEqual([]);
 });
 
@@ -287,10 +262,10 @@ test('loads localized English and Czech Contacts pages only after login', async 
 
   await page.goto('/en/contacts');
   await expect(page).toHaveURL(/\/en\/login(?:\?.*)?$/u);
-  await expect(page.getByRole('heading', { name: 'Contacts' })).toHaveCount(0);
+  await expect(page.locator('#contacts-heading')).toHaveCount(0);
   await page.goto('/cs/contacts');
   await expect(page).toHaveURL(/\/cs\/login(?:\?.*)?$/u);
-  await expect(page.getByRole('heading', { name: 'Kontakty' })).toHaveCount(0);
+  await expect(page.locator('#contacts-heading')).toHaveCount(0);
 
   const accessReads: string[] = [];
   page.on('request', (request) => {
@@ -301,44 +276,22 @@ test('loads localized English and Czech Contacts pages only after login', async 
   });
   await login(page, 'cs', authentication.credentials);
   // Party Registry contributes Customers and the protected Contacts destination to navigation.
-  await showApp(page, 'Obchod a CRM', 'cs');
-  const dashboardNavigation = appNavigation(page, 'cs');
-  const customersLink = dashboardNavigation.getByRole('link', { name: 'Zákazníci' });
+  await showApp(page, 'sales');
+  const dashboardNavigation = appNavigation(page);
+  const customersLink = dashboardNavigation.locator('a[href="/cs/prodej/zakaznici"]');
   await expect(customersLink).toBeVisible();
-  await expect(
-    dashboardNavigation
-      .getByRole('listitem')
-      .filter({ hasText: 'Nasazení modulu je dočasně nedostupné.' })
-      .filter({ hasText: 'party-registry' }),
-  ).toHaveCount(0);
-
   await expect(customersLink).toHaveAttribute('href', '/cs/prodej/zakaznici');
   await page.goto('/cs/contacts');
 
-  const expectContacts = async (content: {
-    description: string;
-    empty: string;
-    heading: string;
-    module: string;
-    placeholder: string;
-    url: RegExp;
-  }) => {
-    await expect(page).toHaveURL(content.url);
-    await expect(page.getByRole('heading', { name: content.heading })).toBeVisible();
-    await expect(page.getByRole('heading', { exact: true, name: content.module })).toHaveCount(0);
-    await expect(page.getByText(content.description)).toBeVisible();
-    await expect(page.getByText(content.placeholder)).toHaveCount(0);
-    await expect(page.getByText(content.empty)).toHaveCount(0);
+  const expectContacts = async (url: RegExp) => {
+    await expect(page).toHaveURL(url);
+    await expect(
+      page.locator('[data-module-ready=true] section[aria-labelledby="contacts-heading"] #contacts-heading'),
+    ).toBeVisible();
+    await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
   };
-  await expectContacts({
-    description: 'Kanonické strany, protistrany a jejich profily zapojení v jednom modulu.',
-    empty: 'Zatím zde není žádný obsah.',
-    heading: 'Kontakty',
-    module: 'Modul',
-    placeholder: 'Tato stránka je připravena k implementaci.',
-    url: /\/cs\/contacts\/?$/u,
-  });
-  await expect(page.getByRole('complementary', { name: 'Postranní panel přehledu' })).toBeVisible();
+  await expectContacts(/\/cs\/contacts\/?$/u);
+  await expect(page.getByRole('complementary')).toBeVisible();
 
   // Check background reads only after Contacts is usable: navigation must not wait for them.
   const { accessAdminApprovals, accessAdminChanges, accessAdminPeople, accessAdminRoles } =
@@ -358,7 +311,7 @@ test('loads localized English and Czech Contacts pages only after login', async 
   });
   try {
     await page.goto('/en/contacts', { waitUntil: 'commit' });
-    const heading = page.getByRole('heading', { name: 'Contacts' });
+    const heading = page.locator('#contacts-heading');
     await expect(heading).toBeVisible();
     const original = await heading.elementHandle();
     scripts.resolve(true);
@@ -368,25 +321,13 @@ test('loads localized English and Czech Contacts pages only after login', async 
   } finally {
     scripts.resolve(true);
   }
-  await expectContacts({
-    description: 'Party Registry keeps canonical Parties, Counterparties, and their engagement profiles in one module.',
-    empty: 'No content has been added yet.',
-    heading: 'Contacts',
-    module: 'Module',
-    placeholder: 'This page is ready for implementation.',
-    url: /\/en\/contacts\/?$/u,
-  });
-  await expect(page.getByText('The module is temporarily unavailable. Try again.')).toHaveCount(0);
-  const dashboardSidebar = page.getByRole('complementary', {
-    name: 'Dashboard sidebar',
-  });
+  await expectContacts(/\/en\/contacts\/?$/u);
+  const dashboardSidebar = page.getByRole('complementary');
   await expect(dashboardSidebar).toBeVisible();
   const [sidebarBox, mainBox] = await Promise.all([dashboardSidebar.boundingBox(), page.locator('main').boundingBox()]);
   expect(sidebarBox?.width).toBe(272);
   expect(mainBox?.x).toBe(272);
-  expect(
-    pageErrors.filter((message) => message.includes('FederatedI18nBoundary must be used within ModernI18nProvider')),
-  ).toEqual([]);
+  expect(pageErrors).toEqual([]);
 });
 
 test('keeps authenticated Shell chrome on search and guarded direct-target routes', async ({
@@ -397,8 +338,8 @@ test('keeps authenticated Shell chrome on search and guarded direct-target route
 
   // The top-bar search is controlled: typed text reaches the query only through the renderer's change event.
   await waitForInteractiveAccountMenu(page);
-  const header = page.locator('header[aria-label="Dashboard header"]');
-  const searchbox = header.getByRole('searchbox', { exact: true, name: 'Search' });
+  const header = page.locator('header[aria-label]');
+  const searchbox = header.getByRole('searchbox');
   await searchbox.fill('Unit 1');
   // The authorized search is answered, not refused: OntOS Search reads the tenant's provisioned staff corpus and
   // finds no record named "Unit 1".
@@ -412,20 +353,18 @@ test('keeps authenticated Shell chrome on search and guarded direct-target route
   expect(searched.status()).toBe(200);
   expect(await searched.json()).toMatchObject({ results: [] });
   await expect(page).toHaveURL(/\/en\/search\?q=Unit%201$/u);
-  await expect(page.getByText('No authorized results found.', { exact: true })).toBeVisible();
-  await expect(page.getByText('Search is temporarily unavailable. Try again.', { exact: true })).toHaveCount(0);
+  await expect(page.locator('main li a')).toHaveCount(0);
 
-  const expectPersistentShell = async (path: string, status: string) => {
+  const expectGuarded = async (path: string) => {
     await page.goto(path);
-    await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeVisible();
-    await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
-    await expect(page.getByText(status)).toBeVisible();
+    await expect(page.getByRole('complementary')).toBeVisible();
+    await expect(page.locator('header[aria-label]')).toBeVisible();
+    await expect(
+      page.locator('main section[aria-live="polite"] a[href="/en/"] , main section[aria-live="polite"] a[href="/en"]'),
+    ).toBeVisible();
   };
-  await expectPersistentShell('/en/modules/not-installed', 'This module is not available in the current context.');
-  await expectPersistentShell(
-    '/en/resources/not-installed/example/missing',
-    'This resource was not found in the current context.',
-  );
+  await expectGuarded('/en/modules/not-installed');
+  await expectGuarded('/en/resources/not-installed/example/missing');
 });
 
 const contactsRenderInitializationFault = 'ontos-e2e-contacts-render-initialization-fault';
@@ -531,24 +470,24 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
     .flatMap(({ assets }) => assets.js.sync.map((asset) => new URL(asset, approvedPublicPath).href));
   // Demo's Contacts expose loads its own chunk and one shared Core chunk.
   expect(approvedExposeChunks.length).toBeGreaterThan(0);
-  const sidebar = page.getByRole('complementary', { name: 'Dashboard sidebar' });
+  const sidebar = page.getByRole('complementary');
   const restoreFault = await installContactsRenderInitializationFault(page);
   try {
     // A background preload can finish before the click; observe the entire authenticated document.
     // Contacts is the only page of its app, so choosing the app opens it.
-    await showApp(page, 'Other modules');
+    await showApp(page, 'other');
     await expect.poll(() => approvedExposeChunks.some((url) => downloaded.has(url))).toBe(true);
     const localFailure = page.getByRole('alert');
-    await expect(localFailure).toHaveText('This module could not be displayed. Reload the page to try again.');
+    await expect(localFailure).toBeVisible();
     await expect(localFailure).not.toContainText(contactsRenderInitializationFault);
     await expect(page.locator('html')).toHaveAttribute('data-e2e-contacts-render-initialization-fault', 'fired');
     await expect(page.locator(contactsSectionSelector)).toHaveCount(0);
-    await expect(page.getByRole('button', { exact: true, name: 'Reload page' })).toBeEnabled();
-    await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
+    await expect(page.locator('main [role=alert] + button')).toBeEnabled();
+    await expect(page.locator('header[aria-label]')).toBeVisible();
     await expect(sidebar).toBeVisible();
-    await page.getByRole('searchbox', { exact: true, name: 'Search' }).fill('still usable');
-    await expect(page.getByRole('searchbox', { exact: true, name: 'Search' })).toHaveValue('still usable');
-    await page.getByRole('searchbox', { exact: true, name: 'Search' }).clear();
+    await page.getByRole('searchbox').fill('still usable');
+    await expect(page.getByRole('searchbox')).toHaveValue('still usable');
+    await page.getByRole('searchbox').clear();
     await waitForInteractiveAccountMenu(page);
   } finally {
     if (!page.isClosed()) {
@@ -568,9 +507,9 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         const firstDocumentTimeOrigin = await page.evaluate(() => performance.timeOrigin);
         await Promise.all([
           page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
-          page.getByRole('button', { exact: true, name: 'Reload page' }).click(),
+          page.locator('main [role=alert] + button').click(),
         ]);
-        await expect(page.getByText('You do not have permission to open this module.', { exact: true })).toBeVisible();
+        await expect(page.locator('main section[aria-live="polite"]')).toBeVisible();
         await expect(page.locator('html')).not.toHaveAttribute('data-e2e-render-recovery-document');
         expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(firstDocumentTimeOrigin);
         await expect(page.locator(compositionRevisionSelector)).toHaveAttribute(
@@ -578,10 +517,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
           approved.compositionRevision,
         );
         await expect(page.locator(contactsSectionSelector)).toHaveCount(0);
-        // The denial is an error StatusText, which the kit announces as an alert; no render failure remains.
-        await expect(
-          page.getByText('This module could not be displayed. Reload the page to try again.', { exact: true }),
-        ).toHaveCount(0);
+        await expect(page.locator('main [role=alert] + button')).toHaveCount(0);
         const deniedResponse = await page.request.post(moduleTargetPath, onOwnConnection(requestOptions));
         expect(deniedResponse.status()).toBe(403);
         const deniedBody = await deniedResponse.json();
@@ -597,7 +533,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         );
         expect(narrowedSearch.status()).toBe(200);
         expect(await narrowedSearch.json()).toMatchObject({ results: [] });
-        await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
+        await expect(page.locator('header[aria-label]')).toBeVisible();
         await expect(sidebar).toBeVisible();
         const tenant = contextSwitch(page);
         await expect(tenant).toContainText(authentication.tenants.first.name);
@@ -626,9 +562,9 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
           approved.compositionRevision,
         );
         await expect(page.locator(contactsSectionSelector)).toBeVisible();
-        await expect(page.getByRole('heading', { exact: true, name: 'Contacts' })).toBeVisible();
+        await expect(page.locator('#contacts-heading')).toBeVisible();
         await expect(page.getByRole('alert')).toHaveCount(0);
-        await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
+        await expect(page.locator('header[aria-label]')).toBeVisible();
         await expect(sidebar).toBeVisible();
         const secondTargetResponse = await page.request.post(moduleTargetPath, onOwnConnection(requestOptions));
         expect(secondTargetResponse.status()).toBe(200);
@@ -636,7 +572,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         expect(secondTarget.federation).toEqual(approved.federation);
         await expectApprovedManifestBytes();
         // The independent Tenant/Principal retains its own grant while the first remains revoked.
-        await sidebar.getByRole('link', { exact: true, name: 'Home' }).click();
+        await sidebar.locator('a[href="/en/"], a[href="/en"]').click();
         await expect(page).toHaveURL(/\/en\/?$/u);
         await expect(page.getByRole('button', { name: 'E2E user second tenant' })).toBeVisible();
       });
@@ -701,15 +637,13 @@ test('reloads failed Contacts into a genuinely published R2 with exact retained 
   const restoreFault = await installContactsRenderInitializationFault(page);
   try {
     // Contacts is the only page of its app, so choosing the app opens it.
-    await showApp(page, 'Other modules');
-    await expect(page.getByRole('alert')).toHaveText(
-      'This module could not be displayed. Reload the page to try again.',
-    );
+    await showApp(page, 'other');
+    await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.getByRole('alert')).not.toContainText(contactsRenderInitializationFault);
     await expect(page.locator('html')).toHaveAttribute('data-e2e-contacts-render-initialization-fault', 'fired');
     await expect(page.locator(contactsSectionSelector)).toHaveCount(0);
-    await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
-    await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeVisible();
+    await expect(page.locator('header[aria-label]')).toBeVisible();
+    await expect(page.getByRole('complementary')).toBeVisible();
     await waitForInteractiveAccountMenu(page);
   } finally {
     await restoreFault.evaluate((restore) => restore());
@@ -769,7 +703,7 @@ test('reloads failed Contacts into a genuinely published R2 with exact retained 
   // Admission was observed through HTTP only. The failed original document remains R1;
   // no R2 component is inserted into it and no SDK identity is forced or relabeled.
   await expect(page.locator(compositionRevisionSelector)).toHaveAttribute('content', originalRevision);
-  await expect(page.getByRole('alert')).toHaveText('This module could not be displayed. Reload the page to try again.');
+  await expect(page.getByRole('alert')).toBeVisible();
   await expect(page.locator(contactsSectionSelector)).toHaveCount(0);
   const obsoleteTargetResponse = await page.request.post(
     moduleTargetPath,
@@ -786,16 +720,16 @@ test('reloads failed Contacts into a genuinely published R2 with exact retained 
   const originalDocumentTimeOrigin = await page.evaluate(() => performance.timeOrigin);
   await Promise.all([
     page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
-    page.getByRole('button', { exact: true, name: 'Reload page' }).click(),
+    page.locator('main [role=alert] + button').click(),
   ]);
   await expect(page.locator('html')).not.toHaveAttribute('data-e2e-retained-party-r2-document');
   expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(originalDocumentTimeOrigin);
   await expect(page.locator(compositionRevisionSelector)).toHaveAttribute('content', promotion.compositionRevision);
   await expect(page.locator(contactsSectionSelector)).toBeVisible();
-  await expect(page.getByRole('heading', { exact: true, name: 'Contacts' })).toBeVisible();
+  await expect(page.locator('#contacts-heading')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.locator('header[aria-label="Dashboard header"]')).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Dashboard sidebar' })).toBeVisible();
+  await expect(page.locator('header[aria-label]')).toBeVisible();
+  await expect(page.getByRole('complementary')).toBeVisible();
   const freshTargetResponse = await page.request.post(
     moduleTargetPath,
     onOwnConnection({
@@ -838,19 +772,12 @@ test('persists an English session, logs out, clears the cookie, and stays anonym
   page,
 }) =>
   await gotoHydratedLogin(page, 'en')
+    .then(async () => await hydratedLoginForm(page).locator('input[name=login]').fill(authentication.credentials.email))
     .then(
       async () =>
-        await hydratedLoginForm(page)
-          .getByRole('textbox', { name: /^Login \(required\)$/u })
-          .fill(authentication.credentials.email),
+        await hydratedLoginForm(page).locator('input[name=password]').fill(authentication.credentials.password),
     )
-    .then(
-      async () =>
-        await hydratedLoginForm(page)
-          .getByLabel(/^Password/u)
-          .fill(authentication.credentials.password),
-    )
-    .then(async () => await hydratedLoginForm(page).getByRole('button', { name: 'Login' }).click())
+    .then(async () => await hydratedLoginForm(page).locator('button[type=submit]').click())
     .then(async () => await expect(page).toHaveURL(/\/en\/?$/u))
     .then(async () => {
       const sessionResponse = await page.request.get(sessionPath, onOwnConnection());
@@ -860,7 +787,7 @@ test('persists an English session, logs out, clears the cookie, and stays anonym
       );
       await Promise.all([
         expect(page.getByRole('button', { name: 'E2E user' })).toBeVisible(),
-        expect(page.getByRole('link', { name: 'Home' })).toHaveCount(1),
+        expect(page.getByRole('complementary').locator('a[href="/en/"], a[href="/en"]')).toHaveCount(1),
       ]);
       return true;
     })
@@ -868,20 +795,20 @@ test('persists an English session, logs out, clears the cookie, and stays anonym
     .then(async () => await waitForInteractiveAccountMenu(page))
     .then(async () => await expect(page.getByRole('button', { name: 'E2E user' })).toBeVisible())
     .then(async () => await page.getByRole('button', { name: 'E2E user' }).click())
-    .then(async () => await page.getByRole('menuitem', { name: 'Logout' }).click())
+    .then(async () => await page.getByRole('menuitem').and(page.locator('[data-value="logout"]')).click())
     .then(async () => await expect(page).toHaveURL(/\/en\/login\/?$/u))
     .then(
       async () =>
         await Promise.all([
-          expect(page.getByRole('heading', { name: 'Login' })).toBeVisible(),
-          expect(page.getByRole('button', { name: 'Login' })).toBeVisible(),
+          expect(page.locator('form:has(input[name=login])')).toBeVisible(),
+          expect(page.locator('button[type=submit]')).toBeVisible(),
           expect(page.locator('header[aria-label]')).toHaveCount(0),
           expect(page.getByRole('complementary')).toHaveCount(0),
         ]),
     )
     .then(async () => await page.reload())
     .then(async () => {
-      await expect(page.getByRole('heading', { name: 'Login' })).toBeVisible();
+      await expect(page.locator('form:has(input[name=login])')).toBeVisible();
       const response = await page.request.get(sessionPath, onOwnConnection());
       expect(response.status()).toBe(200);
       expect(await response.json()).toEqual({ state: 'anonymous' });
@@ -903,7 +830,7 @@ test('ends the Home another tab of the same browser shows when the account signs
 
   await waitForInteractiveAccountMenu(page);
   await page.getByRole('button', { name: 'E2E user' }).click();
-  await page.getByRole('menuitem', { name: 'Logout' }).click();
+  await page.getByRole('menuitem').and(page.locator('[data-value="logout"]')).click();
   await expect(page).toHaveURL(/\/en\/login\/?$/u);
 
   // The open tab reloads to the sign-in page: it never keeps showing the account that just signed out.
@@ -972,14 +899,14 @@ test('retains Czech tenant context after one failed switch and supports keyboard
     await route.continue();
   });
 
-  const tenant = contextSwitch(page, 'cs');
+  const tenant = contextSwitch(page);
   await expect(tenant).toContainText(authentication.tenants.first.name);
   await tenant.click();
-  const secondTenantChoice = contextSwitchPanel(page, 'cs').getByRole('button', {
+  const secondTenantChoice = contextSwitchPanel(page).getByRole('button', {
     name: authentication.tenants.second.name,
   });
   await secondTenantChoice.click();
-  await expect(page.getByRole('main').getByText('Přepnutí tenantu selhalo. Zkuste to znovu.')).toBeVisible();
+  await expect(page.locator('main [aria-busy] > [role=alert]:first-child')).toBeVisible();
   await expect(tenant).toContainText(authentication.tenants.first.name);
   const retainedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(retainedSessionResponse.status()).toBe(200);
@@ -1001,7 +928,7 @@ test('retains Czech tenant context after one failed switch and supports keyboard
     page.keyboard.press('Enter'),
   ]);
   await waitForInteractiveAccountMenu(page);
-  await expect(contextSwitch(page, 'cs')).toContainText(authentication.tenants.second.name);
+  await expect(contextSwitch(page)).toContainText(authentication.tenants.second.name);
   const switchedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(switchedSessionResponse.status()).toBe(200);
   expect(await switchedSessionResponse.json()).toMatchObject(
@@ -1020,7 +947,7 @@ test('keeps keyboard logout operable after a Czech failure and succeeds on retry
       async () =>
         await hydratedLoginForm(page).locator('input[name="password"]').fill(authentication.credentials.password),
     )
-    .then(async () => await hydratedLoginForm(page).getByRole('button', { name: 'Přihlásit se' }).click())
+    .then(async () => await hydratedLoginForm(page).locator('button[type=submit]').click())
     .then(async () => await expect(page).toHaveURL(/\/cs\/?$/u))
     .then(
       async () =>
@@ -1046,14 +973,17 @@ test('keeps keyboard logout operable after a Czech failure and succeeds on retry
     })
     .then(
       async () =>
-        await expect(page.getByRole('menuitem', { name: 'Odhlásit se' })).toHaveAttribute('data-highlighted', ''),
+        await expect(page.getByRole('menuitem').and(page.locator('[data-value="logout"]'))).toHaveAttribute(
+          'data-highlighted',
+          '',
+        ),
     )
     .then(async () => await page.getByRole('menu').press('Enter'))
     .then(
       async () =>
         await Promise.all([
           expect(page.getByRole('button', { name: 'E2E user' })).toBeVisible(),
-          expect(page.getByText('Odhlášení selhalo. Zkuste to znovu.')).toBeVisible(),
+          expect.poll(() => failLogout).toBe(false),
           expect(page.getByRole('button', { name: 'E2E user' })).toBeFocused(),
         ]),
     )
@@ -1064,7 +994,10 @@ test('keeps keyboard logout operable after a Czech failure and succeeds on retry
     })
     .then(
       async () =>
-        await expect(page.getByRole('menuitem', { name: 'Odhlásit se' })).toHaveAttribute('data-highlighted', ''),
+        await expect(page.getByRole('menuitem').and(page.locator('[data-value="logout"]'))).toHaveAttribute(
+          'data-highlighted',
+          '',
+        ),
     )
     .then(async () => await page.getByRole('menu').press('Enter'))
     .then(async () => await expect(page).toHaveURL(/\/cs\/login\/?$/u));
@@ -1074,13 +1007,11 @@ test('keeps the login form keyboard- and mobile-usable', async ({ page }) => {
   await page.setViewportSize({ height: 667, width: 375 });
   await gotoHydratedLogin(page, 'cs');
   const form = hydratedLoginForm(page);
-  const loginInput = form.getByRole('textbox', {
-    name: /^Přihlašovací jméno \(povinné\)$/u,
-  });
+  const loginInput = form.locator('input[name=login]');
   await expect(async () => {
     await loginInput.fill('hydration-probe');
-    await form.getByRole('button', { name: 'Přihlásit se' }).click();
-    await expect(page.getByText('Zadejte heslo.')).toBeInViewport({
+    await form.locator('button[type=submit]').click();
+    await expect(form.locator('input[name="password"][aria-invalid="true"]')).toBeInViewport({
       timeout: 1000,
     });
   }).toPass({ timeout: 5000 });
@@ -1089,8 +1020,8 @@ test('keeps the login form keyboard- and mobile-usable', async ({ page }) => {
   await page.keyboard.press('Enter');
   await Promise.all([
     expect(loginInput).toBeFocused(),
-    expect(page.getByText('Zadejte přihlašovací jméno.')).toBeInViewport(),
-    expect(page.getByText('Zadejte heslo.')).toBeInViewport(),
+    expect(form.locator('input[name="login"][aria-invalid="true"]')).toBeInViewport(),
+    expect(form.locator('input[name="password"][aria-invalid="true"]')).toBeInViewport(),
   ]);
 });
 
@@ -1105,7 +1036,7 @@ test('keeps the authenticated dashboard reachable without horizontal overflow at
     async (route) => await route.abort('failed'),
   );
 
-  const dashboardHeader = page.locator('header[aria-label="Dashboard header"]');
+  const dashboardHeader = page.locator('header[aria-label]');
   await expect(dashboardHeader).toBeInViewport();
   await expect(page.getByRole('button', { name: 'E2E user' })).toBeInViewport();
   const initialSessionResponse = await page.request.get(sessionPath, onOwnConnection());
@@ -1113,14 +1044,14 @@ test('keeps the authenticated dashboard reachable without horizontal overflow at
   expect(await initialSessionResponse.json()).toMatchObject(
     expectedAuthenticatedSession(authentication, authentication.tenants.first),
   );
-  const navigationToggle = page.getByRole('button', { name: 'Toggle navigation' });
+  const navigationToggle = page.getByRole('button', { name: en.shell.dashboard.navigation.toggle });
   await expect(navigationToggle).toHaveAttribute('aria-expanded', 'false');
   await navigationToggle.click();
-  const dashboardSidebar = page.getByRole('complementary', { name: 'Dashboard sidebar' });
+  const dashboardSidebar = page.getByRole('complementary');
   await expect(dashboardSidebar).toBeInViewport();
-  await expect(dashboardSidebar.getByRole('link', { exact: true, name: 'Home' })).toBeInViewport();
+  await expect(dashboardSidebar.locator('a[href="/en/"], a[href="/en"]')).toBeInViewport();
   const tenant = contextSwitch(page);
-  await dashboardSidebar.getByRole('button', { name: 'Close navigation' }).click();
+  await dashboardSidebar.getByRole('button', { name: en.shell.dashboard.navigation.close }).click();
   await expect(dashboardSidebar).not.toBeVisible();
   // On a phone the breadcrumb keeps only the switcher, with its names for assistive technology.
   await expect(tenant).toBeInViewport();
@@ -1128,7 +1059,7 @@ test('keeps the authenticated dashboard reachable without horizontal overflow at
   const secondTenant = contextSwitchPanel(page).getByRole('button', { name: authentication.tenants.second.name });
   await expect(secondTenant).toBeInViewport();
   await secondTenant.click();
-  await expect(page.getByRole('main').getByText('Tenant switching failed. Try again.')).toBeInViewport();
+  await expect(page.locator('main [aria-busy] > [role=alert]:first-child')).toBeInViewport();
   await expect(tenant).toContainText(authentication.tenants.first.name);
   const retainedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(retainedSessionResponse.status()).toBe(200);

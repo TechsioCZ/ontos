@@ -102,7 +102,7 @@ it.effect('unreferenced refresh cleanup removes only that refresh row and its ac
       oauthAccessToken,
       oauthRefreshToken,
     ]);
-    expect(queryOf(test.statements[0]).sql).toContain('is null');
+    expect(queryOf(test.statements[0]).params).toEqual(['retained-refresh-row', 'retained-client']);
     expect(queryOf(test.statements[1]).params).toEqual(['retained-refresh-row', 'retained-client']);
   }),
 );

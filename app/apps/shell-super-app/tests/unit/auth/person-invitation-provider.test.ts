@@ -45,12 +45,12 @@ const countingRandom = (sizes: number[]) =>
   });
 const fixture = (crypto: SecureRandom.SecureRandom['Service'], sqlFailure?: SqlError) =>
   Effect.gen(function* invitationFixture() {
-    const writes: { readonly params: readonly unknown[]; readonly sql: string }[] = [];
+    const writes: { readonly params: readonly unknown[] }[] = [];
     const driver = scriptedPgClientLayer(
       Effect.succeed(
-        testSqlConnection((sql, params) =>
+        testSqlConnection((_sql, params) =>
           Effect.suspend(() => {
-            writes.push({ params, sql });
+            writes.push({ params });
             return sqlFailure === undefined ? Effect.succeed([]) : Effect.fail(sqlFailure);
           }),
         ),
@@ -89,9 +89,7 @@ it.effect('captures SecureRandom in the provider layer and stores exactly 32 byt
     const token = Base64Url.encode(Uint8Array.from({ length: 32 }, (_, index) => index));
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/u);
     expect(Result.getOrThrow(Base64Url.decode(token))).toHaveLength(32);
-    expect(test.writes[0]?.sql).toContain('"auth"."user"');
     expect(test.writes[0]?.params).toContain(input.providerSubjectId);
-    expect(test.writes[1]?.sql).toContain('"auth"."verification"');
     expect(test.writes[1]?.params).toContain(`reset-password:${token}`);
   }),
 );

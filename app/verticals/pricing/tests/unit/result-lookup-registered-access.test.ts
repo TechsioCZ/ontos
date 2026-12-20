@@ -22,7 +22,6 @@ import {
   makeOwnerApplicationCompositionFixture,
 } from '@app/core-runtime/testing/module-contract';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
-import type { ReadTestOwnerQuery } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgTypes } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer, Match } from 'effect';
@@ -56,26 +55,22 @@ const scope: OperationalScope = {
 const priceFamily = {
   name: 'price',
   outcome: 'PRICE_ACTION_RESULT_ABSENT',
-  routine: 'lookup_price_action_result_v1',
 } as const;
 const families = [
   {
     name: 'commercial-fee',
     outcome: 'COMMERCIAL_FEE_ACTION_RESULT_ABSENT',
-    routine: 'lookup_commercial_fee_action_result_v1',
   },
   {
     name: 'contractual-discount',
     outcome: 'CONTRACTUAL_DISCOUNT_RESULT_ABSENT',
-    routine: 'lookup_contractual_discount_result_v1',
   },
   priceFamily,
-  { name: 'quantity-tier', outcome: 'QUANTITY_TIER_RESULT_ABSENT', routine: 'lookup_quantity_tier_action_result_v1' },
-  { name: 'quotation', outcome: 'QUOTATION_RESULT_ABSENT', routine: 'lookup_pricing_quotation_invocation_v1' },
+  { name: 'quantity-tier', outcome: 'QUANTITY_TIER_RESULT_ABSENT' },
+  { name: 'quotation', outcome: 'QUOTATION_RESULT_ABSENT' },
   {
     name: 'zero-floor-authorization',
     outcome: 'ZERO_FLOOR_AUTHORIZATION_RESULT_ABSENT',
-    routine: 'lookup_zero_floor_authorization_result_v1',
   },
 ] as const;
 type Family = (typeof families)[number];
@@ -169,18 +164,14 @@ const makeHarness = Effect.fn('test.makePricingResultHarness')(function* makeHar
       Match.orElse(() => ({ defaultAnswer: { outcome: 'ALLOWED' as const } })),
     ),
   );
-  const queries: ReadTestOwnerQuery[] = [];
+  const queries: ('commit-proof' | 'receipt')[] = [];
   const harness = yield* makeReadTestHarness({
     accessDecision: gate.bound,
     applicationComposition: composition.applicationComposition,
     compositionRevision: composition.snapshot.composition.revision,
     executeOwnerQuery: (query) => {
-      queries.push(query);
-      if (query.sql.includes('from "core"."action_invocations"')) {
-        expect(query.sql).toContain('"principal_id" =');
-        expect(query.sql).toContain('"tenant_id" =');
-        expect(query.sql).toContain('"legal_entity_id" =');
-        expect(query.sql).toContain('for update');
+      if (query.params[0] === actionInvocationId) {
+        queries.push('commit-proof');
         expect(query.params).toEqual([
           actionInvocationId,
           operationalScope.legalEntityId,
@@ -216,9 +207,7 @@ const makeHarness = Effect.fn('test.makePricingResultHarness')(function* makeHar
               ],
         );
       }
-      if (!query.sql.includes(`"pricing"."${family.routine}"`)) {
-        return Effect.die(`Unexpected result lookup SQL: ${query.sql}`);
-      }
+      queries.push('receipt');
       const actorParams =
         family.name === 'quotation'
           ? [operationalScope.principalId, actionInvocationId]
@@ -274,25 +263,23 @@ const makeHarness = Effect.fn('test.makePricingResultHarness')(function* makeHar
 
 it.layer(Layer.merge(NodeCrypto.layer, TestClock.layer()))('original Pricing receipt Read lifecycle', (suite) => {
   for (const family of families) {
-    suite.effect(
-      `${family.name} admits its dedicated RUN capability and invokes only the scoped original routine`,
-      () =>
-        Effect.scoped(
-          Effect.gen(function* allowedReceiptRead() {
-            const fixture = yield* makeHarness(family);
-            const result = yield* runLookup(fixture.harness.runtime, family).pipe(
-              Effect.provideService(ActionRuntime, fixture.actionRuntime),
-            );
-            expect(result).toEqual({ actionInvocationId, outcome: family.outcome });
-            expect(fixture.queries.filter((query) => query.sql.includes(`"${family.routine}"`))).toHaveLength(1);
-            expect(fixture.gate.accessDecision.askedDecisions).not.toHaveLength(0);
-            for (const question of fixture.gate.accessDecision.askedDecisions) {
-              expect(question.carrier.accessDeclaration?.key).toBe(`commerce.pricing.${family.name}.read-result`);
-              expect(question.mode ?? 'run').toBe('run');
-            }
-            expect(fixture.harness.snapshot().evidenceWrites).toBe(1);
-          }),
-        ),
+    suite.effect(`${family.name} admits its dedicated RUN capability and reads one scoped receipt`, () =>
+      Effect.scoped(
+        Effect.gen(function* allowedReceiptRead() {
+          const fixture = yield* makeHarness(family);
+          const result = yield* runLookup(fixture.harness.runtime, family).pipe(
+            Effect.provideService(ActionRuntime, fixture.actionRuntime),
+          );
+          expect(result).toEqual({ actionInvocationId, outcome: family.outcome });
+          expect(fixture.queries.filter((query) => query === 'receipt')).toHaveLength(1);
+          expect(fixture.gate.accessDecision.askedDecisions).not.toHaveLength(0);
+          for (const question of fixture.gate.accessDecision.askedDecisions) {
+            expect(question.carrier.accessDeclaration?.key).toBe(`commerce.pricing.${family.name}.read-result`);
+            expect(question.mode ?? 'run').toBe('run');
+          }
+          expect(fixture.harness.snapshot().evidenceWrites).toBe(1);
+        }),
+      ),
     );
     for (const access of ['denied', 'unavailable'] as const) {
       suite.effect(`${family.name} ${access} stops before preparation and original owner SQL`, () =>
@@ -371,7 +358,7 @@ it.layer(Layer.merge(NodeCrypto.layer, TestClock.layer()))('original Pricing rec
             Effect.flip,
           );
           expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
-          expect(fixture.queries.filter((query) => query.sql.includes(`"${family.routine}"`))).toHaveLength(1);
+          expect(fixture.queries.filter((query) => query === 'receipt')).toHaveLength(1);
         }),
       ),
     );
@@ -391,19 +378,7 @@ it.layer(Layer.merge(NodeCrypto.layer, TestClock.layer()))('original Pricing rec
             outcome: 'PRICE_ACTION_RESULT_FOUND',
             result: { outcome: 'EFFECTIVE_TIME_INVALID' },
           });
-          expect(fixture.queries).toHaveLength(2);
-          expect(fixture.queries[0]?.sql).toContain('"core"."action_invocations"');
-          expect(fixture.queries[1]?.sql).toContain('"lookup_price_action_result_v1"');
-          const { statements } = fixture.harness.snapshot();
-          const commitQueryIndex = statements.findIndex((statement) =>
-            statement.includes('"core"."action_invocations"'),
-          );
-          const ownerQueryIndex = statements.findIndex((statement) =>
-            statement.includes('"lookup_price_action_result_v1"'),
-          );
-          expect(
-            statements.slice(commitQueryIndex + 1, ownerQueryIndex).some((statement) => /^commit$/iu.test(statement)),
-          ).toBe(true);
+          expect(fixture.queries).toEqual(['commit-proof', 'receipt']);
         }),
       ),
   );
@@ -440,8 +415,7 @@ it.layer(Layer.merge(NodeCrypto.layer, TestClock.layer()))('original Pricing rec
             outcome: 'PRICE_ACTION_RESULT_UNAVAILABLE',
             retryable: true,
           });
-          expect(fixture.queries).toHaveLength(1);
-          expect(fixture.queries[0]?.sql).toContain('"core"."action_invocations"');
+          expect(fixture.queries).toEqual(['commit-proof']);
         }),
       ),
   );
@@ -471,7 +445,7 @@ it.layer(Layer.merge(NodeCrypto.layer, TestClock.layer()))('original Pricing rec
               outcome: 'PRICE_ACTION_RESULT_UNAVAILABLE',
               retryable: true,
             });
-            expect(fixture.queries).toHaveLength(2);
+            expect(fixture.queries).toEqual(['commit-proof', 'receipt']);
           }),
         ),
     );

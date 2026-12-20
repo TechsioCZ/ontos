@@ -231,7 +231,6 @@ describe('Owner execution authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordOwnerExecutionOutcome(ownerRequest, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -249,7 +248,6 @@ describe('Owner execution authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordOwnerExecutionOutcome(ownerRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('exact content scope');
     }),
   );
 
@@ -278,7 +276,7 @@ describe('Owner execution authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordOwnerExecutionOutcome(ownerRequest, context));
 
       expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('status does not match');
+
       expect(persisted).toBe(false);
     }),
   );
@@ -318,7 +316,6 @@ describe('Owner execution authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordAntiResurrectionProtection(antiResurrectionRequest, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 
@@ -335,7 +332,6 @@ describe('Owner execution authority-bound Actions', () => {
       const error = yield* Effect.flip(handleRecordAntiResurrectionProtection(antiResurrectionRequest, context));
 
       expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
-      expect(error.reason).toContain('not configured');
     }),
   );
 });

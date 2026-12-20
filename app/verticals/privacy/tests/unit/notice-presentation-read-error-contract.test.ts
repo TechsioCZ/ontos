@@ -1,3 +1,4 @@
+import { parse } from 'libpg-query';
 import {
   ReadInputValidationError,
   ReadPolicyDenied,
@@ -220,7 +221,9 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, namespaceLive))('Notice read declared 
           expect(harness.snapshot().evidenceWrites).toBe(testCase.status === 403 ? 2 : 0);
           // Owner load commits before finish calls authority. An outage cannot roll back that read;
           // it still releases no result or success evidence.
-          expect(harness.snapshot().statements.at(-1)).toBe('COMMIT');
+          const last = harness.snapshot().statements.at(-1) ?? '';
+          const parsed = yield* Effect.promise(() => parse(last));
+          expect(parsed.stmts).toMatchObject([{ stmt: { TransactionStmt: { kind: 'TRANS_STMT_COMMIT' } } }]);
         }),
     );
   }

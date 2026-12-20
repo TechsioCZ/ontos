@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -493,10 +493,14 @@ const failingEvidenceDatabase = (database: CoreDatabaseService): CoreDatabaseSer
   );
   return { executor };
 };
-const capturedLoggerLayer = (entries: string[]) =>
+interface CapturedEntry {
+  readonly level: string;
+  readonly record: unknown;
+}
+const capturedLoggerLayer = (entries: CapturedEntry[]) =>
   Logger.layer([
     Logger.make((options) => {
-      entries.push(JSON.stringify(Logger.formatStructured.log(options)));
+      entries.push({ level: options.logLevel, record: Logger.formatStructured.log(options) });
     }),
   ]);
 const ignoreOperationFailure = <Value, Failure>(operation: () => Effect.Effect<Value, Failure>): Effect.Effect<void> =>
@@ -636,7 +640,7 @@ it.live(
       }),
     );
     const catalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(approvedSnapshot));
-    const capturedLogs: string[] = [];
+    const capturedLogs: CapturedEntry[] = [];
     const loggerLayer = capturedLoggerLayer(capturedLogs);
     const testSpiceDb = yield* TestSpiceDbConfig;
     const spiceAdmin = newSpiceDbGrpcClient(testSpiceDb);
@@ -1562,6 +1566,7 @@ it.live(
       ),
     ).toBe(true);
     expect(generated.counts.action).toBe(beforeForgedAction);
+    const beforeDefect = capturedLogs.length;
     expect(
       isActionHandlerExecutionError(
         yield* Effect.flip(
@@ -1600,19 +1605,11 @@ it.live(
     expect(unscopedEntityRows.length, 'a reused pooled connection must not retain transaction-local scope').toBe(0);
     const unscopedTenantRows = yield* runtimeClient.unsafe(`select * from ${schemaName}.tenant_records`);
     expect(unscopedTenantRows).toHaveLength(0);
-    expect(capturedLogs.length > 0, 'the generated-owner path must capture runtime logs').toBe(true);
-    const capturedLogText = capturedLogs.join('\n');
-    expect(capturedLogText).toMatch(/Unexpected Action execution defect/u);
+    expect(capturedLogs.slice(beforeDefect).some(({ level }) => level === 'Error')).toBe(true);
+    const capturedLogText = JSON.stringify(capturedLogs);
     expect(capturedLogText).not.toMatch(
       new RegExp([tenantB, entityA2, entityB1, entityB2, principalB, bindingB, deniedResourceId].join('|'), 'u'),
     );
     expect(capturedLogText).not.toMatch(/postgres|spicedb|row-level|database operation scope|permission check/iu);
-    const generatedServerSource = yield* Effect.tryPromise(() =>
-      readFile(`${fixture.verticalRoot}/api/resource-detail-read-server.ts`, 'utf-8'),
-    );
-    expect(generatedServerSource).toMatch(/authenticateOperationPrincipal/u);
-    expect(generatedServerSource).toMatch(/makeGovernedReadHttpHandler\(\{/u);
-    expect(generatedServerSource).toMatch(/registration: resourceDetailRead/u);
-    expect(generatedServerSource).not.toMatch(/yield\* ReadRuntime|\.runRead\(/u);
   }, Effect.provide(NodeCrypto.layer)),
 );

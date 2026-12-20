@@ -97,7 +97,7 @@ export const buildReport = (
   results: readonly ScenarioResult[],
   defects: readonly RunnerDefect[],
 ): Report => ({
-  defects,
+  defects: defects.map(({ id, message }) => ({ id, message })),
   metadata,
   rows: results.map(({ definition, outcome }) => ({ ...declarationOf(definition), outcome })),
   summary: summaryOfStatuses(results.map(({ outcome }) => outcome.status)),
@@ -129,11 +129,56 @@ const ZIP_SIGNATURE = [0x50, 0x4b, 0x03, 0x04];
 
 type ReportRow = Report['rows'][number];
 
+interface ReportProblem {
+  readonly code:
+    | 'artifact_missing'
+    | 'artifact_reused'
+    | 'blocked_owner'
+    | 'browser_result_missing'
+    | 'browser_status_mismatch'
+    | 'browser_test_failed'
+    | 'browser_test_missing'
+    | 'contradictory_answers'
+    | 'declaration_mismatch'
+    | 'digest_mismatch'
+    | 'duplicate_row'
+    | 'empty_body'
+    | 'foreign_browser_test'
+    | 'foreign_exchange'
+    | 'invalid_bundle'
+    | 'invalid_document'
+    | 'invalid_exchange'
+    | 'invalid_health'
+    | 'invalid_revision'
+    | 'invalid_zip'
+    | 'missing_evidence'
+    | 'missing_location'
+    | 'missing_row'
+    | 'owner_read_missing'
+    | 'secret_exposed'
+    | 'seed_mismatch'
+    | 'summary_mismatch'
+    | 'unattached_trace'
+    | 'unblocked_owner'
+    | 'unknown_row'
+    | 'wrong_target';
+  readonly expectation: EvidenceExpectation | undefined;
+  readonly message: string;
+  readonly rowId: string | undefined;
+}
+
+const problem = (
+  code: ReportProblem['code'],
+  rowId: string | undefined,
+  message: string,
+  expectation?: EvidenceExpectation,
+): ReportProblem => ({ code, expectation, message, rowId });
+
 /** An artifact the verifier opened: what is wrong with the file itself, and what it holds. */
 interface OpenedArtifact {
   readonly artifact: Artifact;
   readonly exchange: Option.Option<Exchange>;
-  readonly problems: readonly string[];
+  readonly problems: readonly ReportProblem[];
 }
 
 /** Opens one cited artifact: the file exists, hashes to its digest and, for an exchange, decodes. */
@@ -149,14 +194,14 @@ const openArtifact = Effect.fn('StorefrontAcceptance.openArtifact')(function* op
     return {
       artifact,
       exchange: Option.none<Exchange>(),
-      problems: [`${row.id}: artifact ${artifact.file} does not exist`],
+      problems: [problem('artifact_missing', row.id, `${row.id}: artifact ${artifact.file} does not exist`)],
     } satisfies OpenedArtifact;
   }
   if ((yield* sha256OfBytes(new Uint8Array(bytes.value))) !== artifact.sha256) {
     return {
       artifact,
       exchange: Option.none<Exchange>(),
-      problems: [`${row.id}: artifact ${artifact.file} does not match its digest`],
+      problems: [problem('digest_mismatch', row.id, `${row.id}: artifact ${artifact.file} does not match its digest`)],
     } satisfies OpenedArtifact;
   }
   if (artifact.kind === 'BROWSER_TRACE') {
@@ -164,7 +209,9 @@ const openArtifact = Effect.fn('StorefrontAcceptance.openArtifact')(function* op
     return {
       artifact,
       exchange: Option.none<Exchange>(),
-      problems: zip ? [] : [`${row.id}: artifact ${artifact.file} is not a zip archive`],
+      problems: zip
+        ? []
+        : [problem('invalid_zip', row.id, `${row.id}: artifact ${artifact.file} is not a zip archive`)],
     } satisfies OpenedArtifact;
   }
   const decoded = yield* decodeExchange(new TextDecoder().decode(bytes.value)).pipe(Effect.option);
@@ -172,13 +219,21 @@ const openArtifact = Effect.fn('StorefrontAcceptance.openArtifact')(function* op
     return {
       artifact,
       exchange: Option.none<Exchange>(),
-      problems: [`${row.id}: artifact ${artifact.file} is not a recorded HTTP exchange`],
+      problems: [
+        problem('invalid_exchange', row.id, `${row.id}: artifact ${artifact.file} is not a recorded HTTP exchange`),
+      ],
     } satisfies OpenedArtifact;
   }
   const own =
     decoded.value.scenario === row.id && artifact.file.startsWith(`exchanges/${row.id}-`)
       ? []
-      : [`${row.id}: artifact ${artifact.file} is the exchange of ${decoded.value.scenario}, not of this row`];
+      : [
+          problem(
+            'foreign_exchange',
+            row.id,
+            `${row.id}: artifact ${artifact.file} is the exchange of ${decoded.value.scenario}, not of this row`,
+          ),
+        ];
   return { artifact, exchange: Option.some(decoded.value), problems: own } satisfies OpenedArtifact;
 });
 
@@ -206,25 +261,27 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const HEALTH_PATH = '/health';
 
 /** What a deployment answer lacks to be what its status says: a PASS stands on no such answer. */
-const hollownessOf = ({ request, response }: Exchange): Option.Option<string> => {
+const hollownessOf = ({ request, response }: Exchange): Option.Option<ReportProblem> => {
   if (REDIRECTS.has(response.status)) {
-    return headerOf(response.headers, 'location') === '' ? Option.some('redirects without a Location') : Option.none();
+    return headerOf(response.headers, 'location') === ''
+      ? Option.some(problem('missing_location', undefined, 'redirects without a Location'))
+      : Option.none();
   }
   if (response.status !== 200 || request.method !== 'GET') {
     return Option.none();
   }
   if (response.bodyBytes === 0) {
-    return Option.some('answers 200 with no body');
+    return Option.some(problem('empty_body', undefined, 'answers 200 with no body'));
   }
   const contentType = headerOf(response.headers, 'content-type');
   const document = contentType.startsWith('text/html');
   if (request.path.startsWith('/static/')) {
-    return document ? Option.some('is not a built client file') : Option.none();
+    return document ? Option.some(problem('invalid_bundle', undefined, 'is not a built client file')) : Option.none();
   }
   if (request.path === HEALTH_PATH) {
-    return document ? Option.some('is not a health answer') : Option.none();
+    return document ? Option.some(problem('invalid_health', undefined, 'is not a health answer')) : Option.none();
   }
-  return document ? Option.none() : Option.some('is not an HTML document');
+  return document ? Option.none() : Option.some(problem('invalid_document', undefined, 'is not an HTML document'));
 };
 
 const hollowProblems = (rowId: string, opened: readonly OpenedArtifact[]) =>
@@ -232,7 +289,10 @@ const hollowProblems = (rowId: string, opened: readonly OpenedArtifact[]) =>
     exchange.pipe(
       Option.filter(({ origin }) => origin === 'DEPLOYMENT'),
       Option.flatMap(hollownessOf),
-      Option.match({ onNone: () => [], onSome: (lack) => [`${rowId}: artifact ${artifact.file} ${lack}`] }),
+      Option.match({
+        onNone: () => [],
+        onSome: (lack) => [problem(lack.code, rowId, `${rowId}: artifact ${artifact.file} ${lack.message}`)],
+      }),
     ),
   );
 
@@ -255,7 +315,13 @@ const unownedProblems = (rowId: string, opened: readonly OpenedArtifact[]) =>
         (answer.ownerCalls?.length !== 1 ||
           !answer.ownerCalls.every((call) => call.method === 'GET' && answeredRead(call))),
     )
-      ? [`${rowId}: artifact ${artifact.file} requires exactly one successful storefront resource read`]
+      ? [
+          problem(
+            'owner_read_missing',
+            rowId,
+            `${rowId}: artifact ${artifact.file} requires exactly one successful storefront resource read`,
+          ),
+        ]
       : [],
   );
 
@@ -338,7 +404,7 @@ const unmetExpectations = (
   opened: readonly OpenedArtifact[],
   tests: readonly BrowserTest[],
   targets: Targets,
-): readonly string[] => {
+): readonly ReportProblem[] => {
   const candidates = definition.evidence.map((expectation) => ({
     expectation,
     meeting: opened.filter(({ artifact, exchange, problems }) => {
@@ -352,7 +418,14 @@ const unmetExpectations = (
   }));
   const unmet = candidates.flatMap(({ expectation, meeting }) =>
     meeting.length === 0
-      ? [`${definition.id}: PASS has no cited artifact that is ${describeExpectation(expectation)}`]
+      ? [
+          problem(
+            'missing_evidence',
+            definition.id,
+            `${definition.id}: PASS has no cited artifact that is ${describeExpectation(expectation)}`,
+            expectation,
+          ),
+        ]
       : [],
   );
   if (unmet.length > 0) {
@@ -360,11 +433,23 @@ const unmetExpectations = (
   }
   const meeting = candidates.map((candidate) => candidate.meeting);
   if (!assignable(meeting, ownArtifact)) {
-    return [`${definition.id}: PASS cites one artifact for two of its expectations`];
+    return [
+      problem(
+        'artifact_reused',
+        definition.id,
+        `${definition.id}: PASS cites one artifact for two of its expectations`,
+      ),
+    ];
   }
   return assignable(meeting, consistentAnswer)
     ? []
-    : [`${definition.id}: PASS is met only where one address is cited for two different answers`];
+    : [
+        problem(
+          'contradictory_answers',
+          definition.id,
+          `${definition.id}: PASS is met only where one address is cited for two different answers`,
+        ),
+      ];
 };
 
 /** A trace a row cites must be of a test of the row, attached by it in the Playwright result, which agrees on it. */
@@ -378,25 +463,59 @@ const traceProblems = (
       return [];
     }
     if (Option.isNone(tests)) {
-      return [`${row.id}: cites browser test "${artifact.test}" but this run ingested no Playwright result`];
+      return [
+        problem(
+          'browser_result_missing',
+          row.id,
+          `${row.id}: cites browser test "${artifact.test}" but this run ingested no Playwright result`,
+        ),
+      ];
     }
     const listed = tests.value.find((test) => browserTestName(test) === browserTestName(artifact));
     if (listed === undefined) {
-      return [`${row.id}: browser test "${artifact.test}" is not in the Playwright result of this run`];
+      return [
+        problem(
+          'browser_test_missing',
+          row.id,
+          `${row.id}: browser test "${artifact.test}" is not in the Playwright result of this run`,
+        ),
+      ];
     }
-    const found: string[] = [];
+    const found: ReportProblem[] = [];
     if (!testsRow(artifact.test, row.id)) {
-      found.push(`${row.id}: browser test "${artifact.test}" is not a test of this row: no part of its title names it`);
+      found.push(
+        problem(
+          'foreign_browser_test',
+          row.id,
+          `${row.id}: browser test "${artifact.test}" is not a test of this row: no part of its title names it`,
+        ),
+      );
     }
     if (!listed.traces.includes(artifact.file)) {
-      found.push(`${row.id}: artifact ${artifact.file} was not attached by browser test "${artifact.test}"`);
+      found.push(
+        problem(
+          'unattached_trace',
+          row.id,
+          `${row.id}: artifact ${artifact.file} was not attached by browser test "${artifact.test}"`,
+        ),
+      );
     }
     if (artifact.testStatus === 'passed' && listed.status !== 'passed') {
       found.push(
-        `${row.id}: the Playwright result lists browser test "${artifact.test}" as ${listed.status}, not passed`,
+        problem(
+          'browser_status_mismatch',
+          row.id,
+          `${row.id}: the Playwright result lists browser test "${artifact.test}" as ${listed.status}, not passed`,
+        ),
       );
     } else if (row.outcome.status === 'PASS' && listed.status !== 'passed') {
-      found.push(`${row.id}: PASS rests on browser test "${artifact.test}", which did not pass`);
+      found.push(
+        problem(
+          'browser_test_failed',
+          row.id,
+          `${row.id}: PASS rests on browser test "${artifact.test}", which did not pass`,
+        ),
+      );
     }
     return found;
   });
@@ -405,18 +524,28 @@ const traceProblems = (
 const claimProblems = (row: ReportRow, definition: ScenarioDefinition, expected: ReportExpectations) => {
   const { outcome } = row;
   const blocked = definition.upstream.some((key) => expected.upstream.get(key)?.blocked === true);
-  const found: string[] = [];
+  const found: ReportProblem[] = [];
   if (blocked && outcome.status !== 'BLOCKED_UPSTREAM') {
-    found.push(`${row.id}: an owner blocks this row in this run, so it cannot be ${outcome.status}`);
+    found.push(
+      problem(
+        'blocked_owner',
+        row.id,
+        `${row.id}: an owner blocks this row in this run, so it cannot be ${outcome.status}`,
+      ),
+    );
   }
   if (!blocked && outcome.status === 'BLOCKED_UPSTREAM') {
-    found.push(`${row.id}: no owner blocks this row in this run`);
+    found.push(problem('unblocked_owner', row.id, `${row.id}: no owner blocks this row in this run`));
   }
   if (outcome.status === 'PASS' || outcome.status === 'FAIL') {
     const rests = substitutionsOfFixtures(definition.fixtures).toSorted().join(', ');
     if (outcome.substitutions.toSorted().join(', ') !== rests) {
       found.push(
-        `${row.id}: the substituted seeds of this row are not the ones its fixtures rest on (${rests || 'none'})`,
+        problem(
+          'seed_mismatch',
+          row.id,
+          `${row.id}: the substituted seeds of this row are not the ones its fixtures rest on (${rests || 'none'})`,
+        ),
       );
     }
   }
@@ -437,14 +566,18 @@ const problemsOfRow = Effect.fn('StorefrontAcceptance.problemsOfRow')(function* 
   const unreached = opened.flatMap(({ artifact, exchange }) =>
     Option.isSome(exchange) && !reachedItsSide(exchange.value, expected.targets)
       ? [
-          `${row.id}: artifact ${artifact.file} says ${exchange.value.origin} but did not reach ${exchange.value.origin === 'EDGE' ? 'the edge' : 'a deployment'} of this run`,
+          problem(
+            'wrong_target',
+            row.id,
+            `${row.id}: artifact ${artifact.file} says ${exchange.value.origin} but did not reach ${exchange.value.origin === 'EDGE' ? 'the edge' : 'a deployment'} of this run`,
+          ),
         ]
       : [],
   );
   const found = [
     ...(sameDeclaration(row, declarationOf(definition))
       ? []
-      : [`${row.id}: the row is not the one the registry declares`]),
+      : [problem('declaration_mismatch', row.id, `${row.id}: the row is not the one the registry declares`)]),
     ...claimProblems(row, definition, expected),
     ...opened.flatMap(({ problems: own }) => own),
     ...unreached,
@@ -475,40 +608,52 @@ export const verifyReport = Effect.fn('StorefrontAcceptance.verifyReport')(funct
   secrets: readonly string[],
   expected: ReportExpectations,
 ) {
-  const problems: string[] = [];
+  const problems: ReportProblem[] = [];
   const registry = new Map(expected.registry.map((definition) => [String(definition.id), definition]));
   const ids = new Set<string>();
   const tests = yield* readBrowserTests(directory);
   for (const row of report.rows) {
     if (ids.has(row.id)) {
-      problems.push(`${row.id}: listed twice`);
+      problems.push(problem('duplicate_row', row.id, `${row.id}: listed twice`));
     }
     ids.add(row.id);
     const definition = registry.get(row.id);
     if (definition === undefined) {
-      problems.push(`${row.id}: the registry has no such row`);
+      problems.push(problem('unknown_row', row.id, `${row.id}: the registry has no such row`));
     } else {
       problems.push(...(yield* problemsOfRow(directory, row, definition, tests, expected)));
     }
   }
   for (const id of registry.keys()) {
     if (!ids.has(id)) {
-      problems.push(`${id}: the registry row is missing from the report`);
+      problems.push(problem('missing_row', id, `${id}: the registry row is missing from the report`));
     }
   }
   const counted = summaryOfStatuses(report.rows.map(({ outcome }) => outcome.status));
   for (const [key, count] of Object.entries(counted)) {
     if (report.summary[key] !== count) {
-      problems.push(`the summary states ${key} ${report.summary[key] ?? 'nothing'}, the rows count ${count}`);
+      problems.push(
+        problem(
+          'summary_mismatch',
+          undefined,
+          `the summary states ${key} ${report.summary[key] ?? 'nothing'}, the rows count ${count}`,
+        ),
+      );
     }
   }
   if (expected.requireRevision === true && !COMMIT.test(report.metadata.revision)) {
-    problems.push(`the report states the revision "${report.metadata.revision}", which is not a commit`);
+    problems.push(
+      problem(
+        'invalid_revision',
+        undefined,
+        `the report states the revision "${report.metadata.revision}", which is not a commit`,
+      ),
+    );
   }
   const text = JSON.stringify(report);
   for (const secret of secrets) {
     if (secret.length >= 6 && text.includes(secret)) {
-      problems.push('the report text holds a secret of the run');
+      problems.push(problem('secret_exposed', undefined, 'the report text holds a secret of the run'));
     }
   }
   return problems;
@@ -602,7 +747,7 @@ export const writeReport = Effect.fn('StorefrontAcceptance.writeReport')(functio
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const problems = yield* verifyReport(directory, report, secrets, expected);
+  const problems = (yield* verifyReport(directory, report, secrets, expected)).map(({ message }) => message);
   if (problems.length > 0) {
     // Every problem, one a line: the message of the refusal is cut short where the test runner prints it.
     yield* fileSystem

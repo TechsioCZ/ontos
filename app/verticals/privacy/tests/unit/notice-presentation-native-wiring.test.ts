@@ -1,3 +1,4 @@
+import { loadModule, parseSync } from 'libpg-query';
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { authenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/external-identity-admission';
 import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
@@ -103,6 +104,7 @@ const nativeNotice = Effect.fn('PrivacyNotice.nativeWiringTest')(function* nativ
     keyId: 'native-notice',
     signingKey: Redacted.make('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
   });
+  yield* Effect.promise(() => loadModule());
   const harness = yield* makeReadTestHarness({
     access: 'allowed',
     compositionRevision,
@@ -136,7 +138,9 @@ const nativeNotice = Effect.fn('PrivacyNotice.nativeWiringTest')(function* nativ
     forScope: (input) => ({
       resolve: (requested) =>
         Effect.gen(function* currentOwnerAuthority() {
-          expect(harness.snapshot().statements.at(-1)).toBe('COMMIT');
+          const last = harness.snapshot().statements.at(-1) ?? '';
+          const parsed = parseSync(last);
+          expect(parsed.stmts).toMatchObject([{ stmt: { TransactionStmt: { kind: 'TRANS_STMT_COMMIT' } } }]);
           expect(input.compositionRevision).toBe(compositionRevision);
           expect(input.scope).toMatchObject({ legalEntityId, principalId: identity.principalId, tenantId });
           expect(requested).toEqual({
@@ -154,7 +158,9 @@ const nativeNotice = Effect.fn('PrivacyNotice.nativeWiringTest')(function* nativ
       ...integrity,
       seal: (claims) =>
         Effect.suspend(() => {
-          expect(harness.snapshot().statements.at(-1)).toBe('COMMIT');
+          const last = harness.snapshot().statements.at(-1) ?? '';
+          const parsed = parseSync(last);
+          expect(parsed.stmts).toMatchObject([{ stmt: { TransactionStmt: { kind: 'TRANS_STMT_COMMIT' } } }]);
           return integrity.seal(claims);
         }),
     }),

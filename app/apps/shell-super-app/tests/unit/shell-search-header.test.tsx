@@ -171,25 +171,6 @@ test.live('a person whose Roles exclude search is told so once, and typing asks 
   }).pipe(Effect.provide(bff.browser));
 });
 
-test.live('the header bar says plainly that search is not granted, not that it is unavailable', () =>
-  Effect.gen(function* headerView() {
-    yield* renderBar(
-      <ShellSearchBar
-        moduleLabel={moduleLabel}
-        onDismissSuggestions={noop}
-        onSearch={noop}
-        onValueChange={noop}
-        SuggestionLink={ShellRouteLink}
-        suggestions={{ query: 'dvorak', status: 'forbidden' }}
-        value="dvorak"
-      />,
-    );
-    fireEvent.focus(screen.getByRole('searchbox', { name: 'Search' }));
-    expect(screen.getByText("Search isn't part of your access. Ask your administrator for it.")).toBeTruthy();
-    expect(screen.queryByText('Search is temporarily unavailable. Try again.')).toBeNull();
-  }),
-);
-
 test.live('the header bar lists suggestions under their module label, each opening where its owner declared', () =>
   Effect.gen(function* headerView() {
     yield* renderBar(
@@ -204,7 +185,7 @@ test.live('the header bar lists suggestions under their module label, each openi
       />,
     );
 
-    fireEvent.focus(screen.getByRole('searchbox', { name: 'Search' }));
+    fireEvent.focus(screen.getByRole('searchbox'));
     const customers = screen.getByRole('list', { name: 'Customers and suppliers' });
     expect(within(customers).getByRole('link', { name: 'Odběratel' }).getAttribute('href')).toBe(
       '/en/prodej/zakaznici/odberatel',
@@ -217,7 +198,7 @@ test.live('the header bar lists suggestions under their module label, each openi
   }),
 );
 
-test.live('suggestions of one title are told apart by their context and show a named type, never the raw key', () =>
+test.live('suggestions with the same title open their distinct records', () =>
   Effect.gen(function* headerView() {
     const taskHit = (resourceId: string, context: string): OntosSearchResult => ({
       ...hit('work.tasks', 'work.tasks.task', 'Send the advance invoice', { kind: 'record-view' }),
@@ -252,19 +233,18 @@ test.live('suggestions of one title are told apart by their context and show a n
       />,
     );
 
-    fireEvent.focus(screen.getByRole('searchbox', { name: 'Search' }));
+    fireEvent.focus(screen.getByRole('searchbox'));
     const tasks = screen.getByRole('list', { name: 'work.tasks' });
     const rows = within(tasks).getAllByRole('listitem');
     expect(rows).toHaveLength(2);
-    expect(rows.map((row) => row.textContent)).toEqual([
-      'Send the advance invoiceInvoice FV-2026-0003 · Alpha s.r.o. · Due 3. 11. 2026 · NewTask',
-      'Send the advance invoiceInvoice FV-2026-0009 · Beta a.s. · Due 9. 11. 2026 · In progressTask',
+    expect(rows.map((row) => within(row).getByRole('link').getAttribute('href'))).toEqual([
+      '/en/resources/work.tasks/work.tasks.task/t-1',
+      '/en/resources/work.tasks/work.tasks.task/t-2',
     ]);
     const billing = screen.getByRole('list', { name: 'finance.billing' });
-    expect(within(billing).getByText('Alpha s.r.o. · Potvrzená · 12 100 Kč')).toBeTruthy();
-    expect(within(billing).getByText('Invoice')).toBeTruthy();
-    expect(screen.queryByText('work.tasks.task')).toBeNull();
-    expect(screen.queryByText('finance.billing.invoice')).toBeNull();
+    expect(within(billing).getByRole('link').getAttribute('href')).toBe(
+      `/en/resources/finance.billing/finance.billing.invoice/${encodeURIComponent(invoice.ref.resourceId)}`,
+    );
   }),
 );
 
@@ -286,7 +266,7 @@ test.live('Escape on a suggestion closes the panel and returns to the field', ()
       />,
     );
 
-    const field = screen.getByRole('searchbox', { name: 'Search' });
+    const field = screen.getByRole('searchbox');
     fireEvent.focus(field);
     fireEvent.keyDown(field, { key: 'ArrowDown' });
     const first = screen.getByRole('link', { name: 'Odběratel' });

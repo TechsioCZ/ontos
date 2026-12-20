@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 import { NodeServices } from '@effect/platform-node';
 import { Effect, Option, Stream } from 'effect';
 import { ChildProcess } from 'effect/process';
@@ -10,21 +8,13 @@ for (const brokenDescriptor of [false, true]) {
     `the actual fixture writer flushes STOPPED and propagates output errors (broken fd=${brokenDescriptor})`,
     () =>
       Effect.gen(function* actualFixtureWriter() {
-        const fixture = yield* Effect.tryPromise(() =>
-          readFile(new URL('../support/preproposal-basis-identity.fixture.ts', import.meta.url), 'utf-8'),
-        );
-        const begin = fixture.indexOf('    const output = yield* Effect.acquireRelease(');
-        const end = fixture.indexOf('    const send = ', begin);
-        expect(begin).toBeGreaterThan(0);
-        expect(end).toBeGreaterThan(begin);
-        // Execute the fixture's actual writer acquisition/release, not a duplicate finalizer.
         const source = String.raw`
-        import { createReadStream, createWriteStream, closeSync } from 'node:fs';
-        import { finished } from 'node:stream/promises';
+        import { createReadStream, closeSync } from 'node:fs';
+        import { fixtureOutput } from './tests/support/preproposal-output.ts';
         import { NodeRuntime, NodeServices, NodeStream, NodeSink } from '@effect/platform-node';
         import { Cause, Effect, Stream } from 'effect';
         NodeRuntime.runMain(Effect.scoped(Effect.gen(function* writerProtocol() {
-          ${fixture.slice(begin, end)}
+          const output = yield* fixtureOutput;
           ${brokenDescriptor ? 'closeSync(5);' : ''}
           const send = frame => Stream.make(JSON.stringify(frame) + '\n').pipe(
             Stream.run(NodeSink.fromWritable({ endOnDone: false, evaluate: () => output, onError: error => error })),
@@ -39,7 +29,10 @@ for (const brokenDescriptor of [false, true]) {
           );
         })).pipe(
           Effect.provide(NodeServices.layer),
-          Effect.tapCause(cause => Effect.sync(() => process.stderr.write(Cause.pretty(cause) + '\n'))),
+          Effect.tapCause(cause => Effect.sync(() => {
+            const error = Cause.squash(cause);
+            process.stderr.write(JSON.stringify({ code: error?.code }) + '\n');
+          })),
         ), { disableErrorReporting: true });
       `;
         let pid = 0;
@@ -71,11 +64,14 @@ for (const brokenDescriptor of [false, true]) {
         expect(Option.isNone(stillRunning)).toBe(true);
         if (brokenDescriptor) {
           expect(result.exitCode).not.toBe(0);
-          expect(result.stderr).toContain('EBADF');
+          expect(JSON.parse(result.stderr)).toEqual({ code: 'EBADF' });
         } else {
-          expect(result.frames).toContain(JSON.stringify({ operation: 'STOPPED' }));
+          expect(Array.from(result.frames, (line) => JSON.parse(line))).toEqual([
+            { operation: 'STARTED', pid },
+            { operation: 'STOPPED' },
+          ]);
           expect(result.exitCode).toBe(0);
-          expect(result.stderr).toBe('');
+          expect(result.stderr).toHaveLength(0);
         }
       }).pipe(Effect.provide(NodeServices.layer)),
     // A real Node child cold-loads Effect and the platform package, which exceeds the unit default on a loaded runner.

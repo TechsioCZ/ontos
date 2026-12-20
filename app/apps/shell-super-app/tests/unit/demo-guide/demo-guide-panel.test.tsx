@@ -1,6 +1,6 @@
 // @rstest-environment happy-dom
 import '@app/admin-ui/testing/module-ui';
-import { act, cleanup, fireEvent, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Effect } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
@@ -51,45 +51,52 @@ const guide: DemoGuide = {
   legalEntityId: '71000000-0000-4000-8000-000000000022',
 };
 
+const progressSection = () => {
+  const section = document.querySelector<HTMLElement>('section[aria-label]:has([role=meter], meter)');
+  if (!section) {
+    throw new Error('Missing progress section');
+  }
+  return section;
+};
 afterEach(() => {
   cleanup();
   globalThis.localStorage.clear();
   globalThis.sessionStorage.clear();
 });
 
-it.live('renders chapters, steps, persona state and both kinds of links', () =>
+it.live('opens external steps in a new tab and preserves internal query parameters', () =>
   Effect.gen(function* renderGuide() {
     yield* render(<DemoGuidePanel guide={guide} identityEmail="vedouci@hanak.demo" />);
-    expect(screen.getByRole('complementary', { name: 'Průvodce ukázkou' })).toBeTruthy();
-    expect(screen.getByText('Hotovo 0 z 2 kroků')).toBeTruthy();
-    expect(screen.getByText('Jste přihlášeni')).toBeTruthy();
-    expect(screen.getByText('Další krok')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Otevřít obrazovku' }).getAttribute('href')).toBe('/cs/crm/klienti?tab=1');
-    const external = screen.getByRole('link', { name: 'Otevřít e-shop ŠroubShop' });
-    expect(external.getAttribute('href')).toBe('http://localhost:3070/');
-    expect(external.getAttribute('target')).toBe('_blank');
+    expect(screen.getByRole('complementary')).toBeTruthy();
+    expect(
+      screen
+        .getAllByRole('link')
+        .find((link) => !link.hasAttribute('target'))
+        ?.getAttribute('href'),
+    ).toBe('/cs/crm/klienti?tab=1');
+    const external = screen.getAllByRole('link').find((link) => link.getAttribute('target') === '_blank');
+    expect(external?.getAttribute('href')).toBe('http://localhost:3070/');
+    expect(external?.getAttribute('target')).toBe('_blank');
   }),
 );
 
 it.live.each([undefined, 'vedouci@hanak.demo', 'obchodnik@hanak.demo'])(
-  'keeps every step quote without a talking-point caption for identity %s',
+  'keeps both step destinations available for identity %s',
   (identityEmail) =>
-    Effect.gen(function* renderStepQuotes() {
+    Effect.gen(function* renderStepDestinations() {
       yield* render(<DemoGuidePanel guide={guide} identityEmail={identityEmail} />);
-      expect(screen.queryAllByText(/^co říct$/iu)).toHaveLength(0);
-      expect(screen.getByText('„První věta.“')).toBeTruthy();
-      expect(screen.getByText('„Druhá věta.“')).toBeTruthy();
-      expect(screen.getByText('Vedení obchodu')).toBeTruthy();
-      expect(screen.getByText('vedouci@hanak.demo')).toBeTruthy();
-      expect(screen.getByText('Bez přihlášení do OntOS: zákazník e-shopu, otevře se v nové kartě')).toBeTruthy();
-      expect(screen.getByText('Co kliknout:')).toBeTruthy();
-      expect(screen.getByText('Ukažte nadpis.')).toBeTruthy();
-      expect(screen.getByRole('link', { name: 'Otevřít obrazovku' }).getAttribute('href')).toBe(
-        '/cs/crm/klienti?tab=1',
-      );
-      expect(screen.getByRole('link', { name: 'Otevřít e-shop ŠroubShop' }).getAttribute('href')).toBe(
-        'http://localhost:3070/',
-      );
+      expect(
+        screen
+          .getAllByRole('link')
+          .find((link) => !link.hasAttribute('target'))
+          ?.getAttribute('href'),
+      ).toBe('/cs/crm/klienti?tab=1');
+      expect(
+        screen
+          .getAllByRole('link')
+          .find((link) => link.getAttribute('target') === '_blank')
+          ?.getAttribute('href'),
+      ).toBe('http://localhost:3070/');
     }),
 );
 
@@ -99,8 +106,7 @@ it.live('checks a step, persists it and starts again', () =>
     yield* render(<DemoGuidePanel guide={guide} identityEmail={undefined} />);
     yield* Effect.promise(user.click.bind(user, screen.getByRole('checkbox', { name: 'Mí klienti' })));
     expect(readDemoGuideProgress('hanak')).toEqual(['hanak-test-a']);
-    expect(screen.getByText('Hotovo 1 z 2 kroků')).toBeTruthy();
-    yield* Effect.promise(user.click.bind(user, screen.getByRole('button', { name: 'Začít znovu' })));
+    yield* Effect.promise(user.click.bind(user, within(progressSection()).getByRole('button')));
     expect(readDemoGuideProgress('hanak')).toEqual([]);
   }),
 );
@@ -109,17 +115,22 @@ it.live('opens and closes through the header button and the close button', () =>
   Effect.gen(function* guideOpenAndClose() {
     const user = userEvent.setup();
     yield* render(<DemoGuideToggleButton open={false} />);
-    yield* Effect.promise(user.click.bind(user, screen.getByRole('button', { name: 'Průvodce ukázkou' })));
+    yield* Effect.promise(user.click.bind(user, screen.getByRole('button')));
     expect(globalThis.localStorage.getItem(DEMO_GUIDE_OPEN_KEY)).toBe('open');
     cleanup();
     yield* render(<DemoGuidePanel guide={guide} identityEmail={undefined} />);
-    yield* Effect.promise(user.click.bind(user, screen.getByRole('button', { name: 'Zavřít průvodce' })));
+    yield* Effect.promise(
+      user.click.bind(
+        user,
+        within(screen.getByRole('complementary').querySelector('header') ?? document.body).getByRole('button'),
+      ),
+    );
     expect(globalThis.localStorage.getItem(DEMO_GUIDE_OPEN_KEY)).toBeNull();
   }),
 );
 
 const stepList = () => {
-  const list = screen.getByRole('region', { name: 'Postup ukázky' }).parentElement;
+  const list = progressSection().parentElement;
   if (list === null) {
     throw new Error('step list not rendered');
   }

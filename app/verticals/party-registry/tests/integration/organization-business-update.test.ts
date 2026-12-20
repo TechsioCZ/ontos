@@ -1,3 +1,4 @@
+import { queryPlan, selectedColumn } from '../support/query-contract.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -320,13 +321,21 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 .from(partySourceEffectReceipts)
                 .where(eq(partySourceEffectReceipts.tenantId, tenantId));
               expect(receipts).toEqual([{ result: { partyRef: created.partyRef, revision: 2 } }]);
-              for (const command of queries.filter(({ query }) => query.startsWith('select'))) {
-                for (const forbidden of ['first_name', 'last_name', 'current_display_name', 'provenance_source']) {
-                  expect(command.query).not.toContain(forbidden);
+              for (const command of queries) {
+                const { select, targets } = yield* queryPlan(command.query);
+                if (select === undefined) {
+                  continue;
                 }
-                // The ownership guard compares the business name ONLY inside SQL and selects no raw name fact.
-                if (command.query.includes('normalized_value')) {
-                  expect(command.query).toContain('coalesce(');
+                const columns = targets.map(selectedColumn);
+                for (const forbidden of [
+                  'first_name',
+                  'last_name',
+                  'current_display_name',
+                  'provenance_source',
+                  'normalized_value',
+                  'business_name',
+                ]) {
+                  expect(columns).not.toContain(forbidden);
                 }
               }
               const exposed = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({

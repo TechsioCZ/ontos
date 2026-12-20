@@ -52,7 +52,7 @@ const ANSI = new RegExp(`${String.fromCodePoint(27)}\\[[0-9;]*[A-Za-z]`, 'gu');
 
 export class DeploymentStartupFailure extends Schema.TaggedError<DeploymentStartupFailure>()(
   'DeploymentStartupFailure',
-  { reason: Schema.String },
+  { port: Schema.optional(Schema.Number), reason: Schema.String },
 ) {
   // The reason is the message: a run that dies of this error names why in its first line.
   override get message() {
@@ -103,7 +103,9 @@ const claimPort = (port: number) =>
     const server = net.createServer();
     server.once('error', (cause) => {
       resume(
-        Effect.fail(new DeploymentStartupFailure({ reason: `Loopback port ${port} is not free: ${cause.message}` })),
+        Effect.fail(
+          new DeploymentStartupFailure({ port, reason: `Loopback port ${port} is not free: ${cause.message}` }),
+        ),
       );
     });
     server.listen(port, '127.0.0.1', () => {

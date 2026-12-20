@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
+
 import { acted, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
@@ -9,7 +9,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApi, HttpApiBuilder, HttpApiGroup } from '@modern-js/bff-effect/effect-edge';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { Deferred, Effect, Layer, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
@@ -24,11 +24,8 @@ import { partyRegistryCommandsApi, PartyCommandSchemaErrorMiddleware } from '../
 import type { CreatedCustomer } from '../../src/api/customers-client.ts';
 import { partyRegistryI18nResources } from '../../src/i18n/resources.ts';
 import { CustomerCreateDialog } from '../../src/routes/[lang]/prodej/zakaznici/customer-create-dialog.tsx';
-import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { mountInRoute } from '../support/module-ui.ts';
 
-const KEY = 'party-registry.pages.customers.create';
-const copy = moduleText('cs', partyRegistryI18nResources);
-const labels = saveLabelsFor('cs');
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const created = {
   counterpartyRef: {
@@ -129,11 +126,30 @@ const type = (id: string, value: string) =>
   acted(() => {
     fireEvent.change(field(id), { target: { value } });
   });
-const button = (name: string) => screen.getByRole('button', { name });
-/** The button with this text, when the confirmation has opened (it opens after a short animation). */
-const findButton = (text: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === text);
-
+const saveBar = () => {
+  const bar = document.querySelector<HTMLElement>('[data-save-state]');
+  if (bar === null) {
+    throw new Error('Missing save bar');
+  }
+  return bar;
+};
+const saveButton = () => within(saveBar()).getByRole<HTMLButtonElement>('button');
+const cancel = () => {
+  const action = saveBar().previousElementSibling;
+  if (action?.matches('button') !== true) {
+    throw new Error('Missing cancel action');
+  }
+  fireEvent.click(action);
+};
+const confirmation = () => screen.queryByRole('alertdialog');
+const leaveAction = (choice: 'stay' | 'discard') => {
+  const actions = screen.getByRole('alertdialog').querySelector('[data-leave-actions]');
+  const action = actions?.querySelectorAll('button')[choice === 'stay' ? 0 : 1];
+  if (action === undefined) {
+    throw new Error('Missing leave action');
+  }
+  return action;
+};
 const renderDialog = () =>
   Effect.gen(function* renderCustomerDialog() {
     const completed = yield* Deferred.make<null>();
@@ -173,17 +189,21 @@ it.layer(network, { excludeTestServices: true })('customer create save', (suite)
       yield* networkIdle;
       expect(partyRequests).toEqual([]);
       expect(onboardRequests).toEqual([]);
-      expect(button(labels.save).hasAttribute('disabled')).toBe(false);
+      expect(saveButton().hasAttribute('disabled')).toBe(false);
     }),
   );
 
-  suite.effect('reads the required text of a required field in Czech', () =>
-    Effect.gen(function* requiredCopyIsCzech() {
+  suite.effect('associates the name label with the required input', () =>
+    Effect.gen(function* requiredName() {
       yield* pinTestDocument;
       yield* renderDialog();
       const label = document.querySelector<HTMLLabelElement>('label[for="customer-name"]');
-      expect(label?.textContent).toContain(requiredLabelFor('cs'));
-      expect(document.body.textContent).not.toContain('(required)');
+      expect(label?.control).toBe(field('customer-name'));
+      yield* type('customer-email', 'required@example.test');
+      expect(saveBar().dataset['saveState']).toBe('invalid');
+      expect(saveButton().disabled).toBe(true);
+      yield* type('customer-name', 'Nová firma');
+      expect(saveButton().disabled).toBe(false);
     }),
   );
 
@@ -193,7 +213,7 @@ it.layer(network, { excludeTestServices: true })('customer create save', (suite)
       const { completed, createdCustomers } = yield* renderDialog();
       yield* type('customer-name', 'Nová firma');
       yield* acted(() => {
-        fireEvent.click(button(labels.save));
+        fireEvent.click(saveButton());
       });
       yield* Deferred.await(completed);
       yield* settle;
@@ -210,24 +230,21 @@ it.layer(network, { excludeTestServices: true })('customer create save', (suite)
       const { openChanges } = yield* renderDialog();
       yield* type('customer-name', 'Nová firma');
       yield* acted(() => {
-        fireEvent.click(button(copy(`${KEY}.cancel`)));
+        cancel();
       });
-      yield* waitUntil(() => findButton(labels.stay) !== undefined);
-      expect(findButton(labels.stay)).toBeDefined();
+      yield* waitUntil(() => confirmation() !== null);
+      expect(leaveAction('stay').disabled).toBe(false);
       yield* networkIdle;
       expect(partyRequests).toEqual([]);
       expect(onboardRequests).toEqual([]);
       expect(openChanges).not.toContain(false);
-      const stay = findButton(labels.stay);
-      if (stay === undefined) {
-        throw new Error('missing Zůstat');
-      }
+      const stay = leaveAction('stay');
       yield* acted(() => {
         fireEvent.click(stay);
       });
-      yield* waitUntil(() => findButton(labels.stay) === undefined);
+      yield* waitUntil(() => confirmation() === null);
       yield* networkIdle;
-      expect(findButton(labels.stay)).toBeUndefined();
+      expect(field('customer-name').value).toBe('Nová firma');
       expect(openChanges).not.toContain(false);
     }),
   );

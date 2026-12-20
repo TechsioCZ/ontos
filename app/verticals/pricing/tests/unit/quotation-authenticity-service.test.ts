@@ -203,7 +203,7 @@ describe('Pricing Quotation authenticity verification', () => {
             },
           },
         }),
-      ).toThrow('Material-evidence result must bind the exact candidate and final validation instant');
+      ).toThrow(Schema.SchemaError);
     }),
   );
 

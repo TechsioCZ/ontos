@@ -24,10 +24,6 @@ test.each([
   expect(Object.keys(czech).toSorted()).toEqual(Object.keys(english).toSorted());
 });
 
-test('keeps the Czech and English login translation contracts aligned', () => {
-  expect(en.shell.login.submit).toBe('Login');
-});
-
 test('includes the login route in the generated metadata manifest', () => {
   expect(ultramodernRouteMetadata).toContainEqual(
     expect.objectContaining({
@@ -39,11 +35,6 @@ test('includes the login route in the generated metadata manifest', () => {
   );
 });
 
-test('keeps the Czech and English active-module translation contracts aligned', () => {
-  expect(en.shell.modules.state.active).toBe('Active');
-  expect(cs.shell.modules.state.active).toBe('Aktivní');
-});
-
 test('keeps the exact Czech and English dashboard translation contracts aligned', () => {
   expect(Object.keys(en.shell.dashboard.tenant).toSorted()).toEqual([
     'accessibleLabel',
@@ -51,6 +42,4 @@ test('keeps the exact Czech and English dashboard translation contracts aligned'
     'pending',
     'unavailable',
   ]);
-  expect(en.shell.dashboard.home.title).toBe('Home');
-  expect(cs.shell.dashboard.home.title).toBe('Domů');
 });

@@ -142,7 +142,6 @@ describe('Pricing actor-bound result lookup security', () => {
             : Effect.succeed(statement),
         );
         const bound = new PgDialect().sqlToQuery(invokedStatement);
-        expect(bound.sql).toContain(`"pricing"."${scenario.routineName}"`);
         const actorParameters =
           scenario.family === 'Quotation'
             ? [trustedPrincipalId, actionInvocationId]

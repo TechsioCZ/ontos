@@ -963,8 +963,7 @@ it.live(
     // denied Module State to not_found, distinct from an explicit permission denial below.
     expect(inactiveTarget.status).toBe(404);
     const inactiveBody = yield* Effect.tryPromise(() => inactiveTarget.json());
-    const inactiveProblem = yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(inactiveBody);
-    expect(inactiveProblem.detail).toBe('The requested module target was not found.');
+    yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(inactiveBody);
     expect(inactiveBody).not.toHaveProperty('federation');
     expect(physicalLoads).toBe(2);
     yield* coreDatabase
@@ -1186,8 +1185,7 @@ it.live(
     // remains to authorize; explicit selectors and missing paths both resolve as not found.
     expect(removedTarget.status).toBe(404);
     const removedBody = yield* Effect.tryPromise(() => removedTarget.json());
-    const removedProblem = yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(removedBody);
-    expect(removedProblem.detail).toBe('The requested module target was not found.');
+    yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(removedBody);
     expect(removedBody).not.toHaveProperty('federation');
     expect(physicalLoads).toBe(2);
     const supersededPageResponse = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest()));
@@ -1792,7 +1790,6 @@ it.live(
     const defectProblem = Schema.decodeUnknownSync(DefectProblemSchema)(
       yield* Effect.tryPromise(() => defectResponse.json()),
     );
-    expect(defectProblem.detail).toBe('Gateway authentication could not complete.');
     expect(JSON.stringify(defectProblem)).not.toMatch(/deliberate gateway test defect/u);
     const stillAuthenticated = yield* authentication
       .currentSession(authenticatedHeaders)

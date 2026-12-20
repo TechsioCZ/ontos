@@ -412,7 +412,7 @@ describe('Pricing Quantity Tier threshold selection #767 runtime acceptance', ()
             }),
           ],
         }),
-      ).toThrow(/canonical Catalog target/u);
+      ).toThrow(Schema.SchemaError);
 
       const packageOption = yield* select(
         makeInput({
@@ -440,7 +440,7 @@ describe('Pricing Quantity Tier threshold selection #767 runtime acceptance', ()
           quantity: '15',
           tiers: [tier10],
         }),
-      ).toThrow(/canonical Catalog target/u);
+      ).toThrow(Schema.SchemaError);
     }),
   );
 });

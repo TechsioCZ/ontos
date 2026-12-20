@@ -124,7 +124,7 @@ it.effect('logs a real SDK protocol error with the live request span and request
     }>();
     const logger = Logger.layer([
       Logger.make((options) => {
-        if (!JSON.stringify(options.message).includes('mcp handler error:')) {
+        if (options.logLevel !== 'Error') {
           return;
         }
         const parent = Option.getOrUndefined(Context.getOption(options.fiber.context, Tracer.ParentSpan));
@@ -138,7 +138,7 @@ it.effect('logs a real SDK protocol error with the live request span and request
     const invalid = request();
     invalid.headers.delete('mcp-method');
     const response = yield* serveMcp(deps)(invalid).pipe(
-      Effect.provideService(RequestLabel, 'rejected request'),
+      Effect.provideService(RequestLabel, 'request-42'),
       Effect.provide(Layer.merge(tracing.layer, logger)),
     );
     expect(response.status).toBe(400);
@@ -146,7 +146,7 @@ it.effect('logs a real SDK protocol error with the live request span and request
     const entry = yield* Effect.promise(() => logged.promise);
     const serving = tracing.spans.find(({ span }) => span.name === 'Mcp.serve')?.span;
     expect(serving).toBeDefined();
-    expect(entry.label).toBe('rejected request');
+    expect(entry.label).toBe('request-42');
     expect(entry.parent).toBe(serving);
     expect(entry.parentStatus).toBe('Started');
   }),

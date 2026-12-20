@@ -14,7 +14,7 @@ import {
   RoleRevisionIdSchema,
 } from '@app/core-runtime/access/ids';
 import type { RoleId } from '@app/core-runtime/access/ids';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type {
@@ -975,7 +975,8 @@ it.effect('treats a release that was never published as unavailability, never as
 
     const failure = yield* readRelease().pipe(Effect.flip);
 
-    expect(failure.reason).toBe('no release has been published, so no capability is in force');
+    expect(Predicate.isTagged(failure, 'AccessExplainCatalogUnavailable')).toBe(true);
+    expect(failure.cause).toBeUndefined();
   }),
 );
 
