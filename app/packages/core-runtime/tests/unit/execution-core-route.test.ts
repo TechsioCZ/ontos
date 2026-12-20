@@ -319,6 +319,25 @@ it.effect(
     }),
 );
 
+it.effect('asks for public use without the caller company, which that tenant-wide read does not accept', () =>
+  Effect.gen(function* publicUse() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    const request = requestOf(coreOperations.assetPublicUse, { mediaAssetRefs: [] });
+    const inStorefront = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      ...principal,
+      legalEntityId: legalEntityRef.resourceId,
+      trustedStorefrontId: 'storefront-a',
+    });
+    yield* coreCallRouteFor(runRead).send({
+      ...request,
+      execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: inStorefront } },
+    });
+    expect(seen.at(-1)?.principal).toEqual(principal);
+    expect(seen.at(-1)?.input).toEqual({ mediaAssetRefs: [] });
+  }),
+);
+
 it.effect('leaves every other Core operation input as the caller encoded it', () =>
   Effect.gen(function* unbound() {
     const runtime = yield* makeRuntime(allowAll());
