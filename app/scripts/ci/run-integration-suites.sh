@@ -38,16 +38,19 @@ if [[ "${1:-}" == --task ]]; then
   phase=reset
   export ONTOS_INTEGRATION_EVENTS=''
   report_failure() {
-    local code=$? file
+    local code=$? file event detail
     set +e
     if [[ "$code" != 0 && -n "${INTEGRATION_FAILURES:-}" && "$task" =~ ^[a-z0-9./:#-]+$ ]] &&
       jq -e --arg task "$task" 'any(.integration[].tasks[]?; . == $task)' scripts/ci-matrices.json >/dev/null; then
       if [[ -s "$ONTOS_INTEGRATION_EVENTS" ]]; then
         phase=test
-        while IFS= read -r file; do
+        while IFS= read -r event; do
+          file=${event%% *}
+          detail=${event#"$file"}
+          [[ -z "$detail" || "$detail" =~ ^\ case=[1-9][0-9]*(\ duration_ms=[0-9]+)?\ reason=(timeout|assertion|other)$ ]] || continue
           if [[ "$file" =~ ^([a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*/)*[a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*\.(test|spec)\.[cm]?[jt]sx?$ ]] &&
             git ls-files -- "$file" 2>/dev/null | grep -Fxq -- "$file"; then
-            printf 'task=%s slot=%s status=%s phase=test file=app/%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" "$file" >>"$INTEGRATION_FAILURES"
+            printf 'task=%s slot=%s status=%s phase=test file=app/%s%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" "$file" "$detail" >>"$INTEGRATION_FAILURES"
             phase=reported
           fi
         done <"$ONTOS_INTEGRATION_EVENTS"

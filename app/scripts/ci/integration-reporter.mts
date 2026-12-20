@@ -1,11 +1,22 @@
-import type { Reporter } from '@rstest/core';
+import type { Reporter, TestResult } from '@rstest/core';
 import { Effect, FileSystem } from 'effect';
 import path from 'node:path';
 
 import { scaffoldingRuntime as runtime } from '../scaffolding-runtime.mts';
 
-// Record only native file events, never the assertion, console output or full result.
-export const integrationReporter = (output: string, app: string): Reporter => {
+const failureReason = ({ errors }: TestResult) => {
+  if (
+    (errors ?? []).some(({ message, name }) => name === 'TimeoutError' || /^test timed out in \d+ms\b/u.test(message))
+  ) {
+    return 'timeout';
+  }
+  return (errors ?? []).some(({ name }) => name === 'AssertionError' || name === 'JestAssertionError')
+    ? 'assertion'
+    : 'other';
+};
+
+// Native results have no source location. Count all cases, including passes and skips, from one.
+export const integrationReporter = (output: string, app: string) => {
   const writes: Promise<void>[] = [];
   const record = (line: string) => {
     writes.push(
@@ -20,13 +31,25 @@ export const integrationReporter = (output: string, app: string): Reporter => {
   let started = false;
   return {
     flushOutputStreams: false,
-    onTestFileResult({ status, testPath }) {
+    onTestFileResult({ results, status, testPath }) {
       if (status !== 'fail' || !path.isAbsolute(testPath)) {
         return;
       }
       const file = path.relative(app, testPath);
       if (/^(?:[\w@-][\w.@-]*\/)*[\w@-][\w.@-]*\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file)) {
-        record(file);
+        let reported = false;
+        for (const [index, result] of results.entries()) {
+          if (result.status !== 'fail') {
+            continue;
+          }
+          const ms = Math.round(result.duration ?? -1);
+          const duration = Number.isSafeInteger(ms) && ms >= 0 ? ` duration_ms=${ms}` : '';
+          record(`${file} case=${index + 1}${duration} reason=${failureReason(result)}`);
+          reported = true;
+        }
+        if (!reported) {
+          record(file);
+        }
       }
     },
     onTestFileStart() {
@@ -38,5 +61,5 @@ export const integrationReporter = (output: string, app: string): Reporter => {
     onTestRunEnd(): ReturnType<NonNullable<Reporter['onTestRunEnd']>> {
       return runtime.runPromise(Effect.asVoid(Effect.promise(async () => await Promise.all(writes))));
     },
-  };
+  } satisfies Reporter;
 };

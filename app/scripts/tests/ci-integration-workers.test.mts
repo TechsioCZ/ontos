@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Option, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { integrationReporter } from '../ci/integration-reporter.mts';
 import {
   IntegrationWorkerSettingsSchema,
   integrationWorkerEnvironment,
@@ -115,6 +116,44 @@ it('keeps a single-worker package process in the scheduler-owned lane', () => {
   expect(new URL(current?.DATABASE_ADMIN_URL ?? '').port).toBe('5542');
   expect(current?.SPICEDB_ENDPOINT).toBe('localhost:55052');
 });
+
+it.effect('records only case ordinals, durations and fixed categories from native failures', () =>
+  Effect.gen(function* checkFailureEvents() {
+    const app = mkdtempSync(path.join(tmpdir(), 'ontos-events-'));
+    const output = path.join(app, 'events');
+    const reporter = integrationReporter(output, app);
+    const failure = {
+      name: 'private title',
+      project: 'private project',
+      status: 'fail' as const,
+      testId: 'private id',
+      testPath: path.join(app, 'sample.test.ts'),
+    };
+    try {
+      reporter.onTestFileResult({
+        ...failure,
+        results: [
+          { ...failure, status: 'pass' },
+          {
+            ...failure,
+            duration: 12.6,
+            errors: [{ actual: 'private', message: 'private input', name: 'AssertionError', stack: 'private stack' }],
+          },
+          { ...failure, errors: [{ message: 'test timed out in 50ms (no expect assertions completed)' }] },
+          { ...failure, duration: Infinity, errors: [{ message: 'private\nforged.test.ts', name: 'private' }] },
+        ],
+      });
+      yield* Effect.promise(() => Promise.resolve(reporter.onTestRunEnd()));
+      expect(readFileSync(output, 'utf-8').trim().split('\n').toSorted()).toEqual([
+        'sample.test.ts case=2 duration_ms=13 reason=assertion',
+        'sample.test.ts case=3 reason=timeout',
+        'sample.test.ts case=4 reason=other',
+      ]);
+    } finally {
+      rmSync(app, { force: true, recursive: true });
+    }
+  }),
+);
 
 it('launches package and root suites with the assigned lane and propagates failures', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-integration-lane-'));
@@ -318,11 +357,18 @@ exit "$LAUNCH_STATUS"
     expect(runOwner('', '17')).toBe(17);
     expect(runOwner('started\n', '124')).toBe(124);
     expect(runOwner(`started\n../outside.test.ts\nuntracked.test.ts\nsecret text\n${tracked}\n`, '9')).toBe(9);
+    expect(
+      runOwner(
+        `${tracked} case=1 reason=private\n${tracked} case=2 duration_ms=7 reason=timeout\nuntracked.test.ts case=3 reason=other\n`,
+        '8',
+      ),
+    ).toBe(8);
     expect(readFileSync(failures, 'utf-8')).toBe(
       'task=./verticals/privacy#2/8 slot=2 status=1 phase=reset\n' +
         'task=./verticals/privacy#2/8 slot=2 status=17 phase=setup\n' +
         'task=./verticals/privacy#2/8 slot=2 status=124 phase=test\n' +
-        `task=./verticals/privacy#2/8 slot=2 status=9 phase=test file=app/${tracked}\n`,
+        `task=./verticals/privacy#2/8 slot=2 status=9 phase=test file=app/${tracked}\n` +
+        `task=./verticals/privacy#2/8 slot=2 status=8 phase=test file=app/${tracked} case=2 duration_ms=7 reason=timeout\n`,
     );
     expect(() =>
       execFileSync('/bin/bash', [script, '--task', pricingSelector], {
