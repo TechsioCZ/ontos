@@ -1,3 +1,5 @@
+import { StorefrontPublicRecordsRequestSchema } from '@app/merchandise-storefront-contracts/storefront-records';
+import { readStorefrontRecords } from '../ingress/storefront-merchandise-ingress.ts';
 import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
@@ -70,6 +72,28 @@ const decideBatch = Effect.fnUntraced(function* decideBatch(
   marketId: string | undefined,
   batch: readonly string[],
 ) {
+  // These demo storefronts publish Merchandise records, not Assortment listings. Select the owner
+  // from the authenticated application, never by retrying a refused visibility decision.
+  const { storefrontAppId } = channel;
+  if (storefrontAppId === 'akros-storefront' || storefrontAppId === 'sroubshop-storefront') {
+    const storefrontCatalog = withField(
+      {
+        fields: 'card' as const,
+        includeCategories: false,
+        pageSize: batch.length,
+        productIds: batch,
+        storefrontAppId,
+      },
+      'marketId',
+      marketId,
+    );
+    const request = yield* ownerRequest(channel, StorefrontPublicRecordsRequestSchema, {
+      view: { storefront: true, storefrontCatalog },
+    });
+    const { products } = yield* readStorefrontRecords(channel, request);
+    const published = new Set<string>(products.map(({ id }) => id));
+    return batch.filter((id) => published.has(id));
+  }
   const payload = yield* ownerRequest(
     channel,
     StorefrontProductListingRequestSchema,
@@ -88,8 +112,8 @@ const decideBatch = Effect.fnUntraced(function* decideBatch(
 });
 
 /**
- * Which of the named Products the storefront's public visibility shows, asked of Assortment in batches within a fixed
- * budget. A Product Assortment omits, or one beyond the budget, is not shown.
+ * Which of the named Products the storefront's public visibility shows, asked of its owner in batches within a fixed
+ * budget. A Product the owner omits, or one beyond the budget, is not shown.
  */
 const decideProducts = Effect.fnUntraced(function* decideProducts(
   channel: StorefrontChannelRequestContext,

@@ -406,6 +406,7 @@ const answered = <Answer, Failure, Requirements>(
     return yield* route(channel).pipe(
       Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
+      Effect.provide(FetchHttpClient.layer),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, scriptedFetch(owners))),
       Effect.provide(ConfigProvider.layer(config)),
       Effect.provide(
