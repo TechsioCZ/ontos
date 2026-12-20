@@ -380,6 +380,14 @@ jobs:
           export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
           sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
             "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
+          # `vpn up` returns before the runner resolves the project's internal names; a step that connects at once then
+          # fails with "could not translate host name". The step ends only when db18 resolves.
+          for _ in $(seq 1 60); do
+            if getent hosts db18 >/dev/null; then exit 0; fi
+            sleep 0.5
+          done
+          echo '::error::the DEV project VPN is up, but db18 did not resolve within 30 s' >&2
+          exit 1
       # The app's start only reconciles explicit logins; a login the release adds is created here, its password a new
       # app secret. A fresh project gets all of them from the bootstrap below instead.
       - name: Ensure the release's explicit database logins
