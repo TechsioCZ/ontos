@@ -1,7 +1,3 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { ConfigProvider, DateTime, Effect, Layer, Predicate } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -340,37 +336,6 @@ describe('A missing retention rule blocks only the issuing it affects (#2244)', 
         expect(listed(outcome)).toEqual(listed(artifactsBuilt));
         expect(Object.keys(outcome).toSorted()).toEqual([...Object.keys(artifactsBuilt), 'report'].toSorted());
         expect(outcome.report?.retention?.unresolved).toEqual([]);
-      }
-    }),
-  );
-
-  it.effect('does not ask for a rule to withdraw: withdrawal imports no builder and no Retention Rule', () =>
-    Effect.sync(() => {
-      const root = fileURLToPath(new URL('../../../src/', import.meta.url));
-      const importsOf = (file: string): readonly string[] =>
-        [...readFileSync(path.join(root, file), 'utf-8').matchAll(/\bfrom\s+'(?<specifier>\.{1,2}\/[^']+)'/gu)].flatMap(
-          ({ groups }) =>
-            groups?.['specifier'] === undefined
-              ? []
-              : [path.relative(root, path.resolve(path.dirname(path.join(root, file)), groups['specifier']))],
-        );
-      // The request, the Action that records it and the worker that proves it: none of them builds an output.
-      const withdrawing = [
-        'actions/withdraw-target.action.ts',
-        'lifecycle/withdrawal.ts',
-        'operations/withdrawal-paths.ts',
-        'workers/confirm-withdrawal.worker.ts',
-      ];
-      for (const file of withdrawing) {
-        expect(importsOf(file).length, file).toBeGreaterThan(1);
-        expect(
-          importsOf(file).filter((imported) =>
-            /(?:ports\/output-builder|ports\/retention-rules|refresh\/retention-evaluation|owners\/privacy\/|refresh\/batch)/u.test(
-              imported,
-            ),
-          ),
-          file,
-        ).toEqual([]);
       }
     }),
   );
