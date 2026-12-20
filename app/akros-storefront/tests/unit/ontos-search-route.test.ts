@@ -3,7 +3,7 @@ import { toSearchGridItem } from "@/ontos/search-suggestions";
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
-import type { getCatalogPage } from "@/ontos/catalog-server";
+import type { getCatalogPage, getCategoryTree } from "@/ontos/catalog-server";
 import type { POST, dynamic, fetchCache } from "@/app/api/ontos/search/route";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
 import { cs } from "@/i18n/cs";
@@ -164,6 +164,7 @@ const parseSearchResponse = Schema.decodeUnknownSync(
 );
 interface Server {
   getCatalogPage: typeof getCatalogPage;
+  getCategoryTree: typeof getCategoryTree;
 }
 interface Route {
   dynamic: typeof dynamic;
@@ -365,6 +366,8 @@ afterEach(async () => {
 
 describe("header search BFF", () => {
   it("asks OntOS for one small page and returns suggestion DTOs with the total", async () => {
+    // Complete market discovery before the search deadline starts, leaving the product page cold.
+    await context.run(() => server.getCategoryTree());
     const response = await ask("  šroub ");
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
