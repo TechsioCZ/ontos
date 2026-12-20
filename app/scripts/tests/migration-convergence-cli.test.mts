@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem } from 'effect';
+import { Effect, FileSystem, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
@@ -12,6 +12,48 @@ import { ownerSnapshotCheckCommand } from '../migration-convergence-cli.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 const CHECK_TIMEOUT = '60 seconds';
+
+// Drizzle printed success before a CI timeout. Distinguish a live CLI from a stalled exit wait,
+// and keep partial output even when interruption prevents the streams from reaching EOF.
+const runSnapshotCheck = Effect.fn(function* runSnapshotCheck(command: ReturnType<typeof ownerSnapshotCheckCommand>) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const handle = yield* spawner.spawn(
+    ChildProcess.make(command.command, command.args, {
+      ...command.options,
+      forceKillAfter: '2 seconds',
+      stderr: 'pipe',
+      stdout: 'pipe',
+    }),
+  );
+  const output = { stderr: '', stdout: '' };
+  const capture = (channel: keyof typeof output) =>
+    handle[channel].pipe(
+      Stream.decodeText(),
+      Stream.runForEach((chunk) =>
+        Effect.sync(() => {
+          output[channel] += chunk;
+        }),
+      ),
+    );
+  const [code] = yield* Effect.all([handle.exitCode, capture('stdout'), capture('stderr')], {
+    concurrency: 'unbounded',
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: CHECK_TIMEOUT,
+      orElse: () =>
+        Effect.gen(function* timeout() {
+          const running = yield* handle.isRunning;
+          // Closing this scope terminates the child, escalating to SIGKILL after the grace period.
+          return yield* Effect.fail(
+            new Error(
+              `Drizzle check timed out after ${CHECK_TIMEOUT} (pid=${handle.pid}, running=${running})\nstdout: ${output.stdout}\nstderr: ${output.stderr}`,
+            ),
+          );
+        }),
+    }),
+  );
+  return { code: Number(code), ...output };
+}, Effect.scoped);
 
 const sources = [
   { manifest: CORE_MIGRATION_MANIFEST, owner: 'core' },
@@ -33,8 +75,8 @@ for (const { manifest, owner } of sources) {
         expect(command.command).toBe(path.join(directory, 'node_modules/.bin/drizzle-kit'));
         expect(command.options.cwd).toBe(directory);
         expect(command.args).toEqual(['check', '--dialect', 'postgresql', '--out', manifest.folder]);
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        expect(Number(yield* spawner.exitCode(command).pipe(Effect.timeout(CHECK_TIMEOUT)))).toBe(0);
+        const result = yield* runSnapshotCheck(command);
+        expect(result.code, result.stdout + result.stderr).toBe(0);
       },
       Effect.scoped,
       Effect.provide(NodeServices.layer),
@@ -51,11 +93,8 @@ it.live(
       const snapshot = path.join(folder, '20261027000000_invalid');
       yield* fs.makeDirectory(snapshot);
       yield* fs.writeFileString(path.join(snapshot, 'snapshot.json'), 'not valid JSON');
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const code = yield* spawner
-        .exitCode(ownerSnapshotCheckCommand('core', folder))
-        .pipe(Effect.timeout(CHECK_TIMEOUT));
-      expect(Number(code)).not.toBe(0);
+      const result = yield* runSnapshotCheck(ownerSnapshotCheckCommand('core', folder));
+      expect(result.code, result.stdout + result.stderr).not.toBe(0);
     },
     Effect.scoped,
     Effect.provide(NodeServices.layer),
