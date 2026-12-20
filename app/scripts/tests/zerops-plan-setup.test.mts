@@ -126,11 +126,11 @@ const readHistory = (fixtures: Readonly<Record<string, string>>, zips: Readonly<
     }),
   );
 
-const RUNS = 'repos/owner/repo/actions/workflows/zerops-stage.yml/runs?branch=demo%2Fsales-crm&per_page=50';
+const RUNS = 'repos/owner/repo/actions/workflows/zerops-stage.yml/runs?per_page=50';
 const runPage = (runs: readonly ReturnType<typeof run>[], total = runs.length) =>
   JSON.stringify({ total_count: total, workflow_runs: runs });
 const greenPage = runPage([run(10, 10, 'success')]);
-const failedAfterGreen = runPage([run(13, 13, 'failure'), run(10, 10, 'success')]);
+const failedAfterGreen = runPage([{ ...run(13, 13, 'failure'), head_branch: 'candidate/new' }, run(10, 10, 'success')]);
 const COMPARE = `repos/owner/repo/compare/${BASE}...${HEAD}?per_page=1`;
 const jobsOf = (id: number) => `repos/owner/repo/actions/runs/${String(id)}/jobs?filter=all&per_page=100`;
 const artifactsOf = (id: number) => `repos/owner/repo/actions/runs/${String(id)}/artifacts?name=zerops-delivery-plan`;

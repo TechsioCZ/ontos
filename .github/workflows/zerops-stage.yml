@@ -21,7 +21,7 @@ on:
     inputs:
       # Another push to the trunk after the proof does not void it: the proven commit, still on the trunk, releases.
       sha:
-        description: The CI-proven commit to release, demo/sales-crm's head or an ancestor of it (empty = the head)
+        description: Expected CI-proven commit at the dispatch ref (empty = that ref's head)
         type: string
         default: ''
       # The upload warm-up shares one curl invocation, and so one connection, with the upload itself
@@ -57,7 +57,7 @@ jobs:
   # older pending one. A release whose commit stage already runs something newer than skips, so stage never goes back.
   deliver:
     name: Deliver and verify CI-proven stage
-    if: github.ref == 'refs/heads/demo/sales-crm'
+    if: github.ref == 'refs/heads/demo/sales-crm' || startsWith(github.ref, 'refs/heads/candidate/')
     concurrency:
       group: zerops-stage
       cancel-in-progress: false
@@ -81,9 +81,7 @@ jobs:
       ZEROPS_SHOP_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_SHOP_STOREFRONT_SERVICE_ID }}
       ZEROPS_N1_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_N1_STOREFRONT_SERVICE_ID }}
     steps:
-      # Before any checkout: only this workflow file, which runs from the trunk head, decides which commit releases.
-      # GITHUB_SHA is the trunk head this dispatch ran on and cannot be overridden, so every later step and script
-      # reads RELEASE_SHA. Compare `head...sha`: `behind` means the trunk head contains the commit.
+      # Bind the workflow and checkout to the same commit, even if the dispatch branch moved.
       - name: Choose the release commit on demo/sales-crm
         id: release
         env:
@@ -91,29 +89,20 @@ jobs:
           REQUESTED: ${{ inputs.sha }}
         run: |
           sha="${REQUESTED:-$GITHUB_SHA}"
-          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error title=Release refused::sha must be a full 40-character commit, not '$sha'"
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error title=Release refused::Expected $sha, dispatch ran on $GITHUB_SHA"
             exit 1
           fi
-          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$sha" --jq .status)"
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/demo/sales-crm" --jq .commit.sha)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$head...$sha" --jq .status)"
           case "$status" in
             identical | behind) ;;
             *)
-              echo "::error title=Release refused::$sha is $status against demo/sales-crm's head $GITHUB_SHA, not on it"
+              echo "::error title=Release refused::$sha is $status against demo/sales-crm's head $head, not on it"
               exit 1
               ;;
           esac
-          # Every script and composite action below comes from the release commit, and they only hold this workflow's
-          # contract (RELEASE_SHA, the proof's own unit builds) when the commit carries this very workflow file. An
-          # older commit's scripts would check the proof of the head instead and name the app after it.
-          workflow=".github/workflows/zerops-stage.yml"
-          head_blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflow?ref=$GITHUB_SHA" --jq .sha)"
-          release_blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflow?ref=$sha" --jq .sha)"
-          if [ "$head_blob" != "$release_blob" ]; then
-            echo "::error title=Release refused::$sha carries another $workflow than demo/sales-crm's head $GITHUB_SHA; release a commit at or after the head's release workflow"
-            exit 1
-          fi
-          echo "Releasing $sha ($status against demo/sales-crm's head $GITHUB_SHA)."
+          echo "Releasing $sha ($status against demo/sales-crm's head $head)."
           echo "RELEASE_SHA=$sha" >>"$GITHUB_ENV"
           echo "sha=$sha" >>"$GITHUB_OUTPUT"
 
@@ -435,7 +424,7 @@ jobs:
   e2e:
     name: AKROS regression suite against STABLE
     needs: [deliver]
-    if: github.ref == 'refs/heads/demo/sales-crm'
+    if: github.ref == 'refs/heads/demo/sales-crm' || startsWith(github.ref, 'refs/heads/candidate/')
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30

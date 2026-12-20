@@ -38,7 +38,7 @@ empty() { jq -n '{runs: null, mutations: [], comparison: null}'; }
 # success. A moving page boundary, missing page, or missing origin must never hide a later mutation.
 read_runs() {
   local page=1 suffix='' total='' expected count offset=0
-  local route="$repository/actions/workflows/zerops-stage.yml/runs?branch=demo%2Fsales-crm&per_page=50"
+  local route="$repository/actions/workflows/zerops-stage.yml/runs?per_page=50"
   : >"$work/runs.jsonl" || exit 1
   while :; do
     gh api "$route$suffix" >"$work/page.json" || return 1
@@ -61,7 +61,7 @@ read_runs() {
       "$work/page.json" >>"$work/runs.jsonl" || exit 1
     offset=$((offset + count))
     if ((offset == total)) || jq -se --arg branch "$branch" --arg workflow "$workflow" --argjson n "$GITHUB_RUN_NUMBER" \
-      'any(.[]; .head_branch == $branch and .path == $workflow and .run_number < $n and
+      'any(.[]; (.head_branch == $branch or (.head_branch | startswith("candidate/"))) and .path == $workflow and .run_number < $n and
         .status == "completed" and .conclusion == "success")' "$work/runs.jsonl" >/dev/null; then break; fi
     page=$((page + 1))
     suffix="&page=$page"
@@ -95,7 +95,7 @@ esac
 
 # This workflow's earlier runs on the branch, newest first, and the newest one that succeeded.
 jq -c --arg branch "$branch" --arg workflow "$workflow" --argjson number "$GITHUB_RUN_NUMBER" \
-  '[.[] | select(.head_branch == $branch and .path == $workflow and .run_number < $number)] | sort_by(-.run_number)' \
+  '[.[] | select((.head_branch == $branch or (.head_branch | startswith("candidate/"))) and .path == $workflow and .run_number < $number)] | sort_by(-.run_number)' \
   "$work/runs.json" >"$work/earlier.json" || exit 1
 base="$(jq -c 'first(.[] | select(.status == "completed" and .conclusion == "success")) // null' "$work/earlier.json")" || exit 1
 if [ "$base" = null ]; then
