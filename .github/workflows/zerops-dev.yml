@@ -13,7 +13,7 @@ on:
         required: true
         default: demo/sales-crm
       mode:
-        description: Build/deploy/verify a release, explicitly start/stop DEV (a push wakes DEV), plan/reconcile DEV accounts, check or re-run the access catalog publication with historical field paths, or inspect DEV durable work read-only (the OntOS Demo setup is zerops-dev-demo.yml)
+        description: Build/deploy/verify a release, explicitly start/stop DEV (a push wakes DEV), plan/reconcile DEV accounts, check or re-run the access catalog publication with historical field paths, inspect DEV durable work read-only, or redrive/release one dead Outbox delivery (the OntOS Demo setup is zerops-dev-demo.yml)
         type: choice
         required: true
         default: build
@@ -29,11 +29,35 @@ on:
           - access-check
           - access-release
           - inspect
+          - outbox-dead-delivery
       include_datastores:
         description: Also stop DEV database and authorization services (stop only; preserves data)
         type: boolean
         required: false
         default: false
+      action:
+        description: 'outbox-dead-delivery only: redrive (back to pending with a fresh attempt budget for the release that serves) or release (ends it without delivery)'
+        type: choice
+        required: false
+        options:
+          - redrive
+          - release
+      tenant-id:
+        description: 'outbox-dead-delivery only: the Tenant id of the dead delivery (lowercase UUID)'
+        type: string
+        required: false
+      message-id:
+        description: 'outbox-dead-delivery only: its Outbox message id (lowercase UUID)'
+        type: string
+        required: false
+      worker-key:
+        description: 'outbox-dead-delivery only: its consumer worker key'
+        type: string
+        required: false
+      reason:
+        description: 'outbox-dead-delivery only: why, recorded with the resolution (one line, at most 500 characters; the dispatcher is recorded as the operator)'
+        type: string
+        required: false
 permissions:
   contents: read
 # One DEV delivery at a time, across push and dispatch; never interrupt an active install.
@@ -706,6 +730,81 @@ jobs:
           url="$(jq -er .databaseAdminUrl <<<"$STABLE_BOOTSTRAP_JSON")"
           echo "::add-mask::$url"
           PGOPTIONS='-c default_transaction_read_only=on' psql "$url" --no-psqlrc --set ON_ERROR_STOP=1 --file ops/zerops-dev/inspect.sql
+      - name: Clear this runner's VPN key and configuration
+        if: always() && steps.vpn.outputs.state-directory != ''
+        env: *vpn-clear-env
+        run: *vpn-clear
+  # One dead Outbox delivery on DEV, resolved through the audited tool (`pnpm outbox:dead-delivery`, run as the app
+  # container runs it) on the app container over the project VPN: redrive or release, for exactly the delivery the
+  # inputs name, with the dispatcher recorded as the operator (ops/zerops-dev/outbox-dead-delivery.mjs). The inputs
+  # reach the shell only through env and are checked before anything connects; the log shows the ids, the action and
+  # the tool's own outcome line, never the reason, a payload or a credential.
+  outbox-dead-delivery:
+    name: Resolve one dead DEV Outbox delivery
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && inputs.mode == 'outbox-dead-delivery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - name: Checkout the dispatched DEV revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the delivery to resolve
+        env:
+          ACTION: ${{ inputs.action }}
+          TENANT_ID: ${{ inputs.tenant-id }}
+          MESSAGE_ID: ${{ inputs.message-id }}
+          WORKER_KEY: ${{ inputs.worker-key }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          worker='^[a-z][a-z0-9]*([.-][a-z0-9]+)*\.[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+          [[ "$ACTION" == redrive || "$ACTION" == release ]] || { echo '::error::action must be redrive or release'; exit 1; }
+          [[ "$TENANT_ID" =~ $uuid ]] || { echo '::error::tenant-id must be a lowercase UUID'; exit 1; }
+          [[ "$MESSAGE_ID" =~ $uuid ]] || { echo '::error::message-id must be a lowercase UUID'; exit 1; }
+          [[ "$WORKER_KEY" =~ $worker ]] || { echo '::error::worker-key is not a worker key'; exit 1; }
+          if ((${#REASON} < 1 || ${#REASON} > 500)) || [[ "$REASON" == *[[:cntrl:]]* ]]; then
+            echo '::error::reason must be one line of 1 to 500 characters'
+            exit 1
+          fi
+          printf '### DEV dead Outbox delivery\n\n- Action: %s\n- Tenant: %s\n- Message: %s\n- Worker key: %s\n' \
+            "$ACTION" "$TENANT_ID" "$MESSAGE_ID" "$WORKER_KEY" >>"$GITHUB_STEP_SUMMARY"
+      - name: Install the app workspace dependencies
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile --filter app
+      - name: Write the sales-stable config outside the repository
+        env:
+          STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
+        run: *dev-config
+      - name: Wake deployed DEV services
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-dev/lifecycle.mjs wake --config "$STABLE_CONFIG"
+      - name: Join the DEV project VPN
+        id: vpn
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *vpn-up
+      - name: Resolve the delivery on the app container
+        env:
+          ACTION: ${{ inputs.action }}
+          TENANT_ID: ${{ inputs.tenant-id }}
+          MESSAGE_ID: ${{ inputs.message-id }}
+          WORKER_KEY: ${{ inputs.worker-key }}
+          REASON: ${{ inputs.reason }}
+          OPERATOR: github:${{ github.actor }} (Zerops Dev Deploy outbox-dead-delivery)
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          node ops/zerops-dev/outbox-dead-delivery.mjs --config "$STABLE_CONFIG" --action "$ACTION" \
+            --tenant-id "$TENANT_ID" --message-id "$MESSAGE_ID" --worker-key "$WORKER_KEY" \
+            --operator "$OPERATOR" --reason "$REASON"
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: *vpn-clear-env

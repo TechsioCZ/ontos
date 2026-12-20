@@ -389,3 +389,60 @@ test('the deploy verifies DEV again after the address reader key restarts the ap
   assert.equal(deploySteps[i + 1].run, verification.run);
   assert.equal(deploySteps[i + 1].if, deploySteps[i].if);
 });
+
+test('the dead-delivery mode is a dispatch-only DEV job in the delivery queue, with only the config and the Zerops token', () => {
+  assert.ok(workflow.on.workflow_dispatch.inputs.mode.options.includes('outbox-dead-delivery'));
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.action.options, ['redrive', 'release']);
+  assert.ok(workflow.concurrency.group.includes('zerops-dev-delivery'));
+  const job = workflow.jobs['outbox-dead-delivery'];
+  assert.ok(job, 'the outbox-dead-delivery job');
+  assert.ok(String(job.if).includes('refs/heads/demo/sales-crm'));
+  assert.ok(String(job.if).includes("github.event_name == 'workflow_dispatch'"));
+  assert.ok(String(job.if).includes("inputs.mode == 'outbox-dead-delivery'"));
+  assert.deepEqual([...new Set(secretsOf(job))].sort(), ['STABLE_CONFIG_JSON', 'ZEROPS_TOKEN']);
+  // The checked inputs come first: nothing is installed, configured or joined before they pass.
+  assert.equal(job.steps[1].name, 'Check the delivery to resolve');
+  assert.deepEqual(secretsOf(job.steps[1]), []);
+});
+
+const DEAD_DELIVERY = {
+  ACTION: 'release',
+  MESSAGE_ID: '510a39db-7124-4bda-8e18-b26fb8c1c982',
+  REASON: 'Search continuation killed by the install migrations',
+  TENANT_ID: '3f3bacd0-8dc8-4228-820a-5b245f15c8c0',
+  WORKER_KEY: 'commerce.search.run-search-projection-work',
+};
+
+test('the dead-delivery inputs are checked on the runner before use, and only ids and the action are printed', () => {
+  const check = workflow.jobs['outbox-dead-delivery'].steps.find((step) => step.name === 'Check the delivery to resolve');
+  const accepted = runStep(check, DEAD_DELIVERY);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.doesNotMatch(accepted.stdout, /Search continuation/u);
+  const refused = [
+    { ACTION: 'list' },
+    { ACTION: '' },
+    { TENANT_ID: '3F3BACD0-8DC8-4228-820A-5B245F15C8C0' },
+    { TENANT_ID: '' },
+    { MESSAGE_ID: '510a39db-7124-4bda-8e18-b26fb8c1c982; rm -rf /' },
+    { WORKER_KEY: 'Commerce.Search' },
+    { WORKER_KEY: '$(id)' },
+    { REASON: '' },
+    { REASON: 'two\nlines' },
+    { REASON: 'x'.repeat(501) },
+  ];
+  for (const change of refused) {
+    const result = runStep(check, { ...DEAD_DELIVERY, ...change });
+    assert.notEqual(result.status, 0, JSON.stringify(change));
+  }
+});
+
+test('the dead-delivery mode runs exactly the audited tool wrapper for the one delivery, with the dispatcher as operator', () => {
+  const resolve = workflow.jobs['outbox-dead-delivery'].steps.find((step) => shell(step).includes('outbox-dead-delivery.mjs'));
+  assert.equal(resolve.env.OPERATOR, 'github:${{ github.actor }} (Zerops Dev Deploy outbox-dead-delivery)');
+  const result = runStep(resolve, { ...DEAD_DELIVERY, OPERATOR: 'github:dispatcher', STABLE_CONFIG: '/cfg.json' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.nodeCalls.trim(),
+    'ops/zerops-dev/outbox-dead-delivery.mjs --config /cfg.json --action release --tenant-id 3f3bacd0-8dc8-4228-820a-5b245f15c8c0 --message-id 510a39db-7124-4bda-8e18-b26fb8c1c982 --worker-key commerce.search.run-search-projection-work --operator github:dispatcher --reason Search continuation killed by the install migrations',
+  );
+});
