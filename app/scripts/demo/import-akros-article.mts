@@ -79,7 +79,19 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       if (target) {
         return target;
       }
-    } else if (link?.protocol === 'https:') {
+      if (!pages) {
+        warnings.add(`plain text: ${href}`);
+        return null;
+      }
+    }
+    if (
+      pages &&
+      link?.protocol === 'http:' &&
+      ['www.coi.cz', 'www.toptrans.cz', 'www.baliky.cz'].includes(link.hostname)
+    ) {
+      link.protocol = 'https:';
+    }
+    if (link?.protocol === 'https:') {
       const external = Schema.decodeUnknownOption(ExternalUrlSchema)(link.href);
       if (Option.isSome(external)) {
         return { type: 'external' as const, url: external.value };
@@ -103,8 +115,9 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
         }
         return;
       }
-      if (name === 'a' && label(n)) {
-        const target = resolve(attr(n, 'href') ?? '');
+      const href = attr(n, 'href');
+      if (name === 'a' && href !== undefined && href !== '' && label(n)) {
+        const target = resolve(href);
         if (target) {
           parts.push({ link: { target, text: label(n) }, type: 'link' });
           return;
@@ -179,7 +192,15 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       return;
     }
     const alt = attr(node, 'alt');
+    const parent = 'parentNode' in node ? node.parentNode : null;
+    const href = pages && parent !== null && tag(parent) === 'a' ? attr(parent, 'href') : undefined;
+    const certificate = href !== undefined && href.startsWith('/data/upload/images/') ? resolve(href) : null;
     add({
+      ...Record.getSomes({
+        caption: certificate
+          ? Option.some([{ link: { target: certificate, text: 'Zobrazit certifikát' }, type: 'link' as const }])
+          : Option.none(),
+      }),
       assetRef: assetFor(source.href),
       type: 'mediaPlacement',
       ...(alt !== undefined && alt !== '' ? { alt } : { decorative: true as const }),
@@ -228,9 +249,6 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
     flush();
   };
   const blockTags = new Set(['p', 'div', 'h2', 'h3', 'table', 'ul', 'ol', 'section', 'header', 'article']);
-  const skip = (name: string) =>
-    pages &&
-    (['iframe', 'form', 'button'].includes(name) || (slug === 'obchodni-podminky-rozcestnik' && name === 'section'));
   const paragraph = (n: Node) =>
     tag(n) === 'p' ||
     (pages &&
@@ -239,6 +257,37 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       !children(n).some((child) => blockTags.has(tag(child))) &&
       !find(n, 'img').length);
   const dataTable = (n: Node) => tag(n) === 'table' && !(pages && (slug === 'kontakty' || find(n, 'img').length));
+  // Page-only elements: accordion labels become headings; the contact map becomes a plain link, so no third-party
+  // scripts are embedded and visitors are not tracked.
+  const pageControl = (n: Node, name: string) => {
+    if (name === 'button' && attr(n, 'class') === 'accordion-header' && label(n) !== '') {
+      add({ level: 3, text: label(n), type: 'heading' });
+      return true;
+    }
+    if (slug !== 'kontakty' || name !== 'iframe') {
+      return ['iframe', 'form', 'button'].includes(name);
+    }
+    const point = /^https:\/\/www\.google\.com\/maps\/embed\?pb=.*?!2d(?<lng>[\d.]+)!3d(?<lat>[\d.]+)!/u.exec(
+      attr(n, 'src') ?? '',
+    );
+    const target = point?.groups
+      ? resolve(`https://www.google.com/maps/search/?api=1&query=${point.groups['lat']},${point.groups['lng']}`)
+      : null;
+    if (target) {
+      add({ spans: [{ link: { target, text: 'Zobrazit na mapě' }, type: 'link' }], type: 'paragraph' });
+    }
+    return true;
+  };
+  const list = (n: Node, name: string) => {
+    const items = find(n, 'li')
+      .map(spans)
+      .filter((s) => spanText(s).trim());
+    if (items.length) {
+      add(
+        name === 'ul' ? { items, type: 'bulletList' } : { steps: items.map((s) => ({ spans: s })), type: 'procedure' },
+      );
+    }
+  };
   const visit = (n: Node) => {
     const name = tag(n);
     if (name === 'h3' && find(n, 'img').some(isPortrait)) {
@@ -251,7 +300,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       }
       return;
     }
-    if (skip(name)) {
+    if (pages && pageControl(n, name)) {
       return;
     }
     if (paragraph(n)) {
@@ -274,16 +323,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
         add({ level: headingLevel(name), text: label(n), type: 'heading' });
       }
     } else if (name === 'ul' || name === 'ol') {
-      const items = find(n, 'li')
-        .map(spans)
-        .filter((s) => spanText(s).trim());
-      if (items.length) {
-        add(
-          name === 'ul'
-            ? { items, type: 'bulletList' }
-            : { steps: items.map((s) => ({ spans: s })), type: 'procedure' },
-        );
-      }
+      list(n, name);
     } else if (dataTable(n)) {
       table(n);
     } else {
