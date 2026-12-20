@@ -4,7 +4,7 @@ catalog:
   '@app/shared-contracts': workspace:*
   '@app/work-tasks': workspace:*
   '@lucas-barake/effect-form': 1.1.1
-  '@techsio/ui-kit': 0.73.0
+  '@techsio/ui-kit': 0.73.1
   '@tiptap/core': 3.35.3
   '@tiptap/extension-bold': 3.35.3
   '@tiptap/extension-heading': 3.35.3
@@ -134,8 +134,6 @@ patchedDependencies:
   '@rstest/core': patches/@rstest__core.patch
   # upstream: https://github.com/millionco/react-doctor (require array evidence before suggesting Set membership)
   oxlint-plugin-react-doctor@0.9.23: patches/oxlint-plugin-react-doctor@0.9.23.patch
-  # upstream: https://github.com/TechsioCZ/new-engine/tree/main/libs/ui (OverlayPortal must hydrate its inline server content before moving it to the portal; unfixed in 0.73.0).
-  '@techsio/ui-kit@0.73.0': patches/@techsio__ui-kit@0.73.0.patch
   # upstream: https://github.com/ultramodernjs/ultramodern.js (Redact abandons hydration on streamed theme resources).
   '@bleedingdev/tanstack-redact@0.3.2': patches/@bleedingdev__tanstack-redact@0.3.2.patch
   # upstream: https://github.com/web-infra-dev/nde/tree/main
