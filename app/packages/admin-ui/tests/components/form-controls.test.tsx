@@ -5,10 +5,12 @@ import { FormInput, FormTextarea } from '../../src/form-controls.tsx';
 afterEach(cleanup);
 
 it('keeps native validation when a required label is overridden', () => {
+  const nameId = 'name';
+  const noteId = 'note';
   render(
     <form>
-      <FormInput id="name" label="Name" required requiredLabel="" />
-      <FormTextarea id="note" label="Note" required />
+      <FormInput id={nameId} label={nameId} required requiredLabel="" />
+      <FormTextarea id={noteId} label={noteId} required />
     </form>,
   );
   const controls = screen.getAllByRole<HTMLInputElement | HTMLTextAreaElement>('textbox');

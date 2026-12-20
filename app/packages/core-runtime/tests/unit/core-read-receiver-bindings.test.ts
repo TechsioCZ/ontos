@@ -1,4 +1,4 @@
-import { ReadDefinitionInvariantError } from '../../src/reads/read-definition-invariant-error.ts';
+import type { ReadDefinitionInvariantError } from '../../src/reads/read-definition-invariant-error.ts';
 import { NodeServices } from '@effect/platform-node';
 import { Context, Effect, FileSystem, Layer, Option, Path, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -40,6 +40,7 @@ const FIELD_KEY = 'core.media.asset-current.details';
 // Build an independent source tree with a test registration in the real Core registry's import slot.
 // Everything that recognizes, binds, or runs access checks against the registration is production code.
 const fixtureExports = `
+  export { ReadDefinitionInvariantError } from './src/reads/read-definition-invariant-error.ts';
   export { assetCurrentRead as hostedRead } from './src/generated-reads/asset-current.ts';
   export { assetMetadataRead } from './src/generated-reads/asset-metadata.ts';
   export { makeAccessDecisionService } from './src/access/enforcement/service.ts';
@@ -84,6 +85,7 @@ interface FixtureCore {
   readonly makeCoreReadReceiverBindings: typeof makeCoreReadReceiverBindingsType;
   readonly materializeAccessQuestions: typeof materializeAccessQuestionsType;
   readonly preserveSystemPrincipalContextTrust: typeof preserveSystemPrincipalContextTrustType;
+  readonly ReadDefinitionInvariantError: typeof ReadDefinitionInvariantError;
   readonly readFieldGroupActor: typeof readFieldGroupActorType;
   readonly resolveCoreReadAccessQuestions: typeof resolveCoreReadAccessQuestionsType;
   readonly resolveCoreReadReceiverActor: typeof resolveCoreReadReceiverActorType;
@@ -192,31 +194,37 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
       expect(isGenuineCoreOperation(hostedRead)).toBe(true);
       const foreignRead = defineRead(hostedRead.descriptor, runFixture, prepareFixture);
       expect(() => makeCoreReadReceiverBindings([{ ...binding, registration: foreignRead }])).toThrow(
-        ReadDefinitionInvariantError,
+        fixture.ReadDefinitionInvariantError,
       );
       const staticBinding = { ...binding, registration: assetMetadataRead };
       const otherVersion = defineRead({ ...hostedRead.descriptor, schemaVersion: '2' }, runFixture, prepareFixture);
       expect(() => makeCoreReadReceiverBindings([{ ...binding, registration: otherVersion }])).toThrow(
-        ReadDefinitionInvariantError,
+        fixture.ReadDefinitionInvariantError,
       );
       expect(resolveCoreReadReceiverActor(otherVersion, bindHostedRead(fixture, ['catalog']))?.callers).toEqual([]);
-      expect(() => makeCoreReadReceiverBindings([staticBinding])).toThrow(ReadDefinitionInvariantError);
+      expect(() => makeCoreReadReceiverBindings([staticBinding])).toThrow(fixture.ReadDefinitionInvariantError);
       expect(() => makeCoreReadReceiverBindings([{ ...binding, registration: new Proxy(hostedRead, {}) }])).toThrow(
-        ReadDefinitionInvariantError,
+        fixture.ReadDefinitionInvariantError,
       );
       for (const callers of [['Catalog'], ['catalog', 'catalog']] as const) {
-        expect(() => makeCoreReadReceiverBindings([{ ...binding, callers }])).toThrow(ReadDefinitionInvariantError);
+        expect(() => makeCoreReadReceiverBindings([{ ...binding, callers }])).toThrow(
+          fixture.ReadDefinitionInvariantError,
+        );
       }
       const bindings = makeCoreReadReceiverBindings([]);
       expect(captureCoreReadReceiverBindings(bindings)).toBe(bindings);
       expect(bindings.actorFor(hostedRead)).toBeUndefined();
-      expect(() => captureCoreReadReceiverBindings({ actorFor: () => {} })).toThrow(ReadDefinitionInvariantError);
-      expect(() => captureCoreReadReceiverBindings(new Proxy(bindings, {}))).toThrow(ReadDefinitionInvariantError);
+      expect(() => captureCoreReadReceiverBindings({ actorFor: () => {} })).toThrow(
+        fixture.ReadDefinitionInvariantError,
+      );
+      expect(() => captureCoreReadReceiverBindings(new Proxy(bindings, {}))).toThrow(
+        fixture.ReadDefinitionInvariantError,
+      );
       expect(() => captureCoreReadReceiverBindings(Object.create(Object.getPrototypeOf(bindings)))).toThrow(
-        ReadDefinitionInvariantError,
+        fixture.ReadDefinitionInvariantError,
       );
       expect(() => Reflect.construct(bindings.constructor, [new Map(), Symbol('forged')])).toThrow(
-        ReadDefinitionInvariantError,
+        fixture.ReadDefinitionInvariantError,
       );
     }),
   );
@@ -237,7 +245,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
       expect(bindings.actorFor(hostedRead)?.callers).toEqual(['catalog']);
       expect(registrationReads).toBe(1);
       expect(() => makeCoreReadReceiverBindings([first, { callers: ['pricing'], registration: hostedRead }])).toThrow(
-        ReadDefinitionInvariantError,
+        fixture.ReadDefinitionInvariantError,
       );
     }),
   );
@@ -340,7 +348,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
         const copied = { ...first };
         expect(resolveCoreReadAccessQuestions([copied], bindings)[0]).toBe(copied);
         expect(() => Reflect.construct(first.constructor, [first, hostedRead, Symbol('forged')])).toThrow(
-          ReadDefinitionInvariantError,
+          fixture.ReadDefinitionInvariantError,
         );
         const unbound = resolveCoreReadAccessQuestions(questions, makeCoreReadReceiverBindings([]));
         expect(unbound).toEqual(questions);

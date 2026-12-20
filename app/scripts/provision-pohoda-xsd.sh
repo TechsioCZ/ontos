@@ -54,7 +54,7 @@ while read -r checksum name; do
     continue
   fi
   partial="${target}.download"
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "${source_base}/${name}" --output "${partial}"
+  curl --http1.1 --fail --silent --show-error --location --proto '=https' --tlsv1.2 "${source_base}/${name}" --output "${partial}"
   if ! verify "${checksum}" "${partial}"; then
     rm -f "${partial}"
     printf 'POHODA schema %s did not match its pinned SHA-256\n' "${name}" >&2

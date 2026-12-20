@@ -68,6 +68,7 @@ test('native owner lifecycle: no dry-run or verify writes, recover after lost co
     },
   };
   const configured = await Effect.runPromise(discover(client));
+  const lostReply = new Error('lost reply');
   const keys = new Set();
   const run = (mode) =>
     Effect.runPromise(
@@ -88,7 +89,7 @@ test('native owner lifecycle: no dry-run or verify writes, recover after lost co
         const result = administerPurchaseCurrencyPolicy(state, command);
         assert.equal(result._tag, 'CHANGED');
         state = result.state;
-        return state.generation === 1 ? Effect.fail('lost reply') : Effect.void;
+        return state.generation === 1 ? Effect.fail(lostReply) : Effect.void;
       }),
     );
   scheduled = true;
@@ -99,7 +100,7 @@ test('native owner lifecycle: no dry-run or verify writes, recover after lost co
   await run('dry-run');
   await assert.rejects(run('verify'), operationalError);
   assert.equal(keys.size, 0);
-  await assert.rejects(run('apply'), operationalError);
+  await assert.rejects(run('apply'), (error) => error === lostReply);
   assert.equal(reads, 4);
   await run('apply');
   await run('verify');

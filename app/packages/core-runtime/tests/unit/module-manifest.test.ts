@@ -651,19 +651,19 @@ it('validates declaration versions and safe operation provenance again when deco
         },
       },
     }),
-  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
+  ).toThrow(Schema.SchemaError);
   expect(() =>
     decodeOntosModuleDeploymentContract({
       ...contract,
       manifest: { ...contract.manifest, requirements: { ...requirements(), schemaVersion: '2' } },
     }),
-  ).toThrow();
+  ).toThrow(Schema.SchemaError);
   expect(() =>
     decodeOntosModuleDeploymentContract({
       ...contract,
       manifest: { ...contract.manifest, requirements: { ...requirements(), handler: () => {} } },
     }),
-  ).toThrow();
+  ).toThrow(Schema.SchemaError);
   expect(() =>
     decodeOntosModuleDeploymentContract({
       ...contract,
@@ -678,7 +678,7 @@ it('validates declaration versions and safe operation provenance again when deco
         },
       },
     }),
-  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
+  ).toThrow(Schema.SchemaError);
 });
 
 it('defines a valid empty manifest, preserves literals, and freezes its public shape', () => {
@@ -867,7 +867,7 @@ it('declares the modules activation installs with it, carried into the deploymen
         activation: { ...contract.manifest.activation, installsWith: ['property.registry'] },
       },
     }),
-  ).toThrow(expect.objectContaining({ _tag: 'OntosModuleManifestValidationError' }));
+  ).toThrow(Schema.SchemaError);
 });
 
 it('declares the system workloads its own code registers: genuine registrations, once each, under its own id', () => {
