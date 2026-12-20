@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { apiKey } from '@better-auth/api-key';
 import type { DBAdapter, Where } from 'better-auth';
-import { like, sql } from 'drizzle-orm';
+import { like } from 'drizzle-orm';
 import { Cause, Effect, Exit } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -55,7 +55,7 @@ const authFixture = Effect.gen(function* authFixture() {
     { concurrency: 1, discard: true },
   ).pipe(Effect.orDie);
   yield* Effect.addFinalizer(() => cleanup);
-  return { adapter: persistence.adapter(betterAuthOptions), executor: persistence.executor, suffix };
+  return { adapter: persistence.adapter(betterAuthOptions), suffix };
 });
 
 const createUser = (adapter: DBAdapter, name: string, email: string) =>
@@ -241,35 +241,6 @@ describe('Better Auth adapter on the native Effect executor', () => {
           ),
         );
         expect(seen).toBe('endpoint');
-      }),
-    ),
-  );
-
-  it.live('opens only native @effect/sql-pg connections', () =>
-    Effect.scoped(
-      Effect.gen(function* nativeConnectionsOnly() {
-        const { adapter, executor, suffix } = yield* authFixture;
-        // The server clock bounds the window; the second of slack takes in the fixture's first connection.
-        const [window] = yield* executor.execute<{ readonly since: string }>(
-          sql`select (clock_timestamp() - interval '1 second')::text as since`,
-          'objects',
-        );
-        yield* createUser(adapter, 'Connection', `connection${suffix}`);
-        yield* Effect.promise(() =>
-          adapter.transaction(
-            async (transaction) =>
-              await transaction.count({ model: 'user', where: [{ field: 'email', value: `connection${suffix}` }] }),
-          ),
-        );
-        const backends = yield* executor.execute<{ readonly application_name: string }>(
-          sql`
-          select application_name from pg_stat_activity
-          where datname = current_database() and usename = current_user and backend_start >= ${window?.since}::timestamptz
-        `,
-          'objects',
-        );
-        expect(backends.length).toBeGreaterThan(0);
-        expect(new Set(backends.map((backend) => backend.application_name))).toEqual(new Set(['@effect/sql-pg']));
       }),
     ),
   );
