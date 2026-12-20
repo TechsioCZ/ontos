@@ -451,7 +451,15 @@ const seedMultiStorefront = Effect.fn(function* seedMultiStorefront(world: World
 
 type Markets = Effect.Success<ReturnType<typeof seedMultiStorefront>>;
 
-/** ID-09: the storefront holds one token per company, and each token sees only that company's Markets. */
+/**
+ * Demo admits a Storefront Client as a module call's subject only in the one company its active binding registers (D6,
+ * O73), and a Storefront has one active client: a storefront configured for several companies serves its first, and
+ * the Shell refuses every exchange of a token for another one before any owner is asked.
+ */
+const refusedOtherCompany = (world: World, answer: Answer) =>
+  expectProblem(world, answer, 403, 'STOREFRONT_NOT_PERMITTED');
+
+/** ID-09: the storefront's token for its first company sees only that company's Markets; another company's is refused. */
 const keepsSellingCompaniesApart = Effect.fn(function* keepsCompaniesApart(world: World, markets: Markets) {
   const client = yield* multiClientOf(world);
   const { companyA, siblingCompany } = world;
@@ -489,20 +497,18 @@ const keepsSellingCompaniesApart = Effect.fn(function* keepsCompaniesApart(world
     const chosen = yield* context(world, firstSeller, { query: selection(marketId, companyA) });
     expect(chosen.market).toStrictEqual({ marketId, selectionSource: 'EXPLICIT', sellingLegalEntityId: companyA });
   }
-  const other = yield* context(world, otherSeller);
-  expect(other.market).toStrictEqual({
-    marketId: markets.sibling,
-    selectionSource: 'SOLE_ELIGIBLE',
-    sellingLegalEntityId: siblingCompany,
-  });
-  // Rewriting the seller or the Market in the request switches neither: only the other token does.
-  for (const [bearer, query] of [
-    [firstSeller, selection(markets.sibling, siblingCompany)],
-    [firstSeller, selection(markets.sibling, companyA)],
-    [otherSeller, selection(markets.first, companyA)],
-    [otherSeller, selection(markets.first, siblingCompany)],
-  ] as const) {
-    yield* expectProblem(world, yield* world.context(bearer, { query }), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
+  // The other company's token is refused (D6): it reaches neither that company's Market nor the first one's.
+  const other = yield* world.context(otherSeller);
+  yield* refusedOtherCompany(world, other);
+  for (const marketId of [markets.sibling, markets.first, markets.second]) {
+    expect(other.text).not.toContain(marketId);
+  }
+  // Rewriting the seller or the Market in the request switches neither.
+  for (const query of [selection(markets.sibling, siblingCompany), selection(markets.sibling, companyA)]) {
+    yield* expectProblem(world, yield* world.context(firstSeller, { query }), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
+  }
+  for (const query of [selection(markets.first, companyA), selection(markets.first, siblingCompany)]) {
+    yield* refusedOtherCompany(world, yield* world.context(otherSeller, { query }));
   }
 
   // B2B: its own Markets, the same rule, and no Retail route.
@@ -523,9 +529,9 @@ const keepsSellingCompaniesApart = Effect.fn(function* keepsCompaniesApart(world
     422,
     'MARKET_UNAVAILABLE_FOR_SELECTION',
   );
-  // The second company has no B2B Market: nothing is borrowed from the first one.
+  // Nor on B2B: nothing is borrowed from the first company.
   const unconfigured = yield* world.context(otherSeller, { channel: 'B2B' });
-  yield* expectProblem(world, unconfigured, 503, 'AUTHORIZATION_UNAVAILABLE');
+  yield* refusedOtherCompany(world, unconfigured);
   for (const marketId of [...markets.business, markets.first]) {
     expect(unconfigured.text).not.toContain(marketId);
   }
@@ -541,7 +547,7 @@ const keepsSellingCompaniesApart = Effect.fn(function* keepsCompaniesApart(world
   );
 });
 
-/** One person's profiles in the two companies: each company's token lists and opens only its own. */
+/** One person's profiles in the two companies: the first company's token lists and opens only its own. */
 const keepsEachCompanysProfiles = Effect.fn(function* keepsCompanysProfiles(world: World) {
   const client = yield* multiClientOf(world);
   const scope = { legalEntityId: world.companyA, tenantId: world.tenantA };
@@ -554,17 +560,24 @@ const keepsEachCompanysProfiles = Effect.fn(function* keepsCompanysProfiles(worl
     account,
   );
   const cookie = yield* signIn(world, account.email);
-  for (const [company, held, foreign] of [
-    [world.companyA, own, sibling],
-    [world.siblingCompany, sibling, own],
-  ] as const) {
-    const requests = customerRequests(world, { bearer: yield* world.accessToken(client, company), cookie });
-    expect(yield* requests.listed).toStrictEqual([held.profileId]);
-    yield* expectStatus(world, yield* requests.profile(held.profileId), 200);
-    const refused = yield* requests.profile(foreign.profileId);
-    yield* expectProblem(world, refused, 403, 'PROFILE_ACCESS_DENIED');
-    expect(refused.text).not.toContain(foreign.partyId);
-    yield* expectProblem(world, yield* requests.add(foreign.profileId), 403, 'ACTION_PERMISSION_DENIED');
+  const requests = customerRequests(world, { bearer: yield* world.accessToken(client, world.companyA), cookie });
+  expect(yield* requests.listed).toStrictEqual([own.profileId]);
+  yield* expectStatus(world, yield* requests.profile(own.profileId), 200);
+  const refused = yield* requests.profile(sibling.profileId);
+  yield* expectProblem(world, refused, 403, 'PROFILE_ACCESS_DENIED');
+  expect(refused.text).not.toContain(sibling.partyId);
+  yield* expectProblem(world, yield* requests.add(sibling.profileId), 403, 'ACTION_PERMISSION_DENIED');
+  // The other company's token opens neither profile, its own company's included (D6).
+  const other = customerRequests(world, { bearer: yield* world.accessToken(client, world.siblingCompany), cookie });
+  for (const answer of [
+    yield* other.me,
+    yield* other.profile(sibling.profileId),
+    yield* other.profile(own.profileId),
+  ]) {
+    yield* refusedOtherCompany(world, answer);
+    for (const { partyId } of [own, sibling]) {
+      expect(answer.text).not.toContain(partyId);
+    }
   }
 });
 
@@ -670,10 +683,10 @@ const requiresTheMarketForProducts = Effect.fn(function* requiresTheMarket(
     422,
     'MARKET_UNAVAILABLE_FOR_SELECTION',
   );
-  // An anonymous visitor of the other company gets nothing the first company's rule shows (#1794).
+  // An anonymous visitor of the other company gets nothing the first company's rule shows (#1794): its token is refused.
   const sibling = productRequests(world, yield* world.accessToken(client, world.siblingCompany));
   for (const answer of [yield* sibling.list(), yield* sibling.detail(productId)]) {
-    yield* expectProblem(world, answer, 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+    yield* refusedOtherCompany(world, answer);
     expect(answer.text).not.toContain(productId);
   }
 });
