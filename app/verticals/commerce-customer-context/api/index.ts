@@ -260,6 +260,9 @@ import {
 // <generated-governed-http-handler-imports>
 import { acceptCounterpartyAccessInvitationApiLive } from './accept-counterparty-access-invitation-server.ts';
 import { addSavedAddressActionApiLive } from './add-saved-address-action-server.ts';
+import { administerCommerceQuantityRuleActionApiLive } from './administer-commerce-quantity-rule-action-server.ts';
+import { administerMarketBootstrapPolicyActionApiLive } from './administer-market-bootstrap-policy-action-server.ts';
+import { administerPaymentTermPolicyActionApiLive } from './administer-payment-term-policy-action-server.ts';
 import { administerPurchaseCurrencyPolicyActionApiLive } from './administer-purchase-currency-policy-action-server.ts';
 import { admitCustomerGroupMembershipSnapshotActionApiLive } from './admit-customer-group-membership-snapshot-action-server.ts';
 import { applyCustomerGroupMembershipSourceActionApiLive } from './apply-customer-group-membership-source-action-server.ts';
@@ -1644,6 +1647,9 @@ export const makeCommerceCustomerContextApiRuntime = (
     ),
     // <generated-governed-http-handler-layers>
     addSavedAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    administerCommerceQuantityRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    administerMarketBootstrapPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    administerPaymentTermPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     administerPurchaseCurrencyPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     admitCustomerGroupMembershipSnapshotActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     applyCustomerGroupMembershipSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
