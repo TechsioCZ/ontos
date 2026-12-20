@@ -1,3 +1,5 @@
+import { CommerceCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/domain/customer-profile-ref';
+import type { CommerceCustomerProfileRef } from '@app/commerce-customer-context-contracts/domain/customer-profile-ref';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { Match, Schema } from 'effect';
 import type {
@@ -11,23 +13,11 @@ import type {
   RetailPortalPermissionCode,
 } from './profile-contracts.ts';
 import { RECONCILIATION_REQUIRED_OWNERS } from './profile-contracts.ts';
-import {
-  CommerceCounterpartyPurchasingProfileSchema,
-  CounterpartyPurchasingProfileRefSchema,
-} from '../resources/counterparty-purchasing-profile.ts';
-import {
-  CommerceRetailCustomerProfileSchema,
-  RetailCustomerProfileRefSchema,
-} from '../resources/retail-customer-profile.ts';
+import { CommerceCounterpartyPurchasingProfileSchema } from '../resources/counterparty-purchasing-profile.ts';
+import { CommerceRetailCustomerProfileSchema } from '../resources/retail-customer-profile.ts';
 
-export const CommerceCustomerProfileRefSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('RETAIL'), ...RetailCustomerProfileRefSchema.fields }),
-  Schema.Struct({
-    kind: Schema.Literal('COUNTERPARTY'),
-    ...CounterpartyPurchasingProfileRefSchema.fields,
-  }),
-]);
-export type CommerceCustomerProfileRef = typeof CommerceCustomerProfileRefSchema.Type;
+export { CommerceCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/domain/customer-profile-ref';
+export type { CommerceCustomerProfileRef } from '@app/commerce-customer-context-contracts/domain/customer-profile-ref';
 
 export const CommerceCustomerProfileSchema = Schema.Union([
   CommerceRetailCustomerProfileSchema,

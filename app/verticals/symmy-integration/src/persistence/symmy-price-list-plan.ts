@@ -2,25 +2,44 @@ import { Array as EffectArray, DateTime, Effect, Option, Schema } from 'effect';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
+import { SYMMY_PRICE_BATCH_REASON } from '../../shared/domain/symmy-price-batch.ts';
+import type { SymmyPriceFacts, SymmyPriceListFact } from '../../shared/domain/symmy-price-batch.ts';
 import {
   SYMMY_PRICE_GROUP_COMPATIBILITY_CONTRACTS,
   SYMMY_PRICE_LIST_REASON,
   SYMMY_PRICE_REASON,
 } from '../../shared/domain/symmy-price-list-batch.ts';
 import type {
-  SymmyPriceListPrice,
   SymmyPriceListRows,
+  SymmyPriceRow,
   SymmyRequestTenant,
 } from '../../shared/domain/symmy-price-list-batch.ts';
 import { uuidFromDigest } from './derived-identity.ts';
+import {
+  findSymmyHeldPrice,
+  planSymmyHeldPrice,
+  symmyOriginalPriceAssertion,
+  symmyPriceRecordVersion,
+} from './symmy-price-write.ts';
+import type { SymmyHeldPrice, SymmyPriceIdentityKey, SymmyPriceMoney } from './symmy-price-write.ts';
 
 export const groupOperation = {
   entrypointKey: 'pricing.price-group-catalog.create-price-group',
   moduleId: 'pricing.price-group-catalog',
   schemaVersion: '1',
 } as const;
+export const groupRevisionOperation = {
+  entrypointKey: 'pricing.price-group-catalog.create-price-group-definition-revision',
+  moduleId: 'pricing.price-group-catalog',
+  schemaVersion: '1',
+} as const;
 export const priceOperation = {
   entrypointKey: 'commerce.pricing.define-price',
+  moduleId: 'commerce.pricing',
+  schemaVersion: '2',
+} as const;
+export const reviseOperation = {
+  entrypointKey: 'commerce.pricing.revise-price',
   moduleId: 'commerce.pricing',
   schemaVersion: '2',
 } as const;
@@ -61,6 +80,21 @@ export interface PriceContext {
   readonly sourceSystem: NonNullable<SymmyFixtureExecutionPlan['pricingSourceSystem']>;
 }
 
+export const priceContextOf = (
+  template: SymmyFixtureExecutionPlan,
+  legalEntityId: string | undefined,
+  operation: Parameters<typeof enrolledItem>[2] = priceOperation,
+): Option.Option<PriceContext> => {
+  const { priceSource, pricingSourceSystem } = template;
+  const priceItem = enrolledItem(template, 'PRICE', operation);
+  return Option.isSome(priceItem) &&
+    legalEntityId !== undefined &&
+    priceSource !== undefined &&
+    pricingSourceSystem !== undefined
+    ? Option.some({ legalEntityId, priceSource, source: priceItem.value.source, sourceSystem: pricingSourceSystem })
+    : Option.none();
+};
+
 /**
  * The source record of a price: qualified by tenant, issuer, namespace, source system and company, because Pricing keys a
  * source fact by tenant and source system alone, so another route's price of the same texts must not share its record.
@@ -87,212 +121,474 @@ export const qualifiedPriceRecord = <Failure>(
       .join(''),
   );
 
-/** Every ref a price names must belong to the tenant of the request. */
-export const namesOnlyTenant = (price: SymmyPriceListPrice, tenantId: SymmyRequestTenant): boolean =>
-  [price.productRef, price.variantRef, price.unitBasis.unitRef].every((ref) => ref.tenantId === tenantId);
+const trimTrailingZeros = (quantity: string) =>
+  quantity.includes('.') ? quantity.replace(/(?<!0)0+$/u, '').replace(/\.$/u, '') : quantity;
 
-/** The same price with every ref moved into the tenant of the request, so the plan stays one tenant's plan. */
-export const inRequestTenant = (price: SymmyPriceListPrice, tenantId: SymmyRequestTenant): SymmyPriceListPrice => ({
-  ...price,
-  productRef: { ...price.productRef, tenantId },
-  unitBasis: { ...price.unitBasis, unitRef: { ...price.unitBasis.unitRef, tenantId } },
-  variantRef: { ...price.variantRef, tenantId },
+/** The two operations a price of a list is written with; a route enrolls each or cannot write that price. */
+export interface PriceContexts {
+  readonly define: Option.Option<PriceContext>;
+  readonly revise: Option.Option<PriceContext>;
+}
+
+/** The list the prices go to: one the source already created, or the one an item of this plan creates. */
+export type PriceListTarget =
+  | { readonly priceGroupRef: SymmyPriceListFact['priceGroupRef'] }
+  | { readonly createdBy: { readonly effectKey: string; readonly itemKey: string } };
+
+export interface PriceItemsInput<Failure> {
+  readonly contexts: PriceContexts;
+  readonly digest: Digest<Failure>;
+  readonly facts: SymmyPriceFacts;
+  readonly idempotencyKey: string;
+  /** The instant of the first admission. A replay never reaches a builder, it reads the saved plan. */
+  readonly importedAt: DateTime.Utc;
+  readonly itemKeyPrefix: string;
+  /** The ERP code of the list. It is part of each price's source record, the same on both price routes. */
+  readonly listCode: string;
+  readonly rows: readonly SymmyPriceRow[];
+  readonly target: PriceListTarget;
+  readonly tenantId: SymmyRequestTenant;
+}
+
+interface PriceItemFacts<Failure> extends Omit<PriceItemsInput<Failure>, 'contexts' | 'facts' | 'rows'> {
+  readonly context: PriceContext;
+  readonly itemKey: string;
+  readonly row: SymmyPriceRow;
+}
+
+const itemSource = (context: PriceContext, sourceRecordId: string) => ({
+  entityKind: 'PRICE',
+  issuerId: context.source.issuerId,
+  sourceNamespace: context.source.sourceNamespace,
+  sourceRecordId,
+});
+
+/** The ids an item derives from the request: the same key and item always give the same ones. */
+const itemIdentity = Effect.fn('SymmyPricePlan.identity')(function* itemIdentity<Failure>(
+  facts: Pick<PriceItemFacts<Failure>, 'digest' | 'idempotencyKey' | 'itemKey'>,
+) {
+  const { digest, idempotencyKey, itemKey } = facts;
+  const [price, occurrence] = yield* Effect.all(
+    [
+      digest(`price\u0000${idempotencyKey}\u0000${itemKey}`),
+      digest(`price-occurrence\u0000${idempotencyKey}\u0000${itemKey}`),
+    ],
+    { concurrency: 2 },
+  );
+  return { occurrenceId: uuidFromDigest(occurrence), priceId: uuidFromDigest(price) };
 });
 
 /**
- * The item of a price that names another tenant. It keeps its place in the plan and names no original target, which
- * the adapter refuses before any owner call, so the item ends not accepted with nothing written and its siblings run.
- * An original target in another tenant would instead make the pin refuse the whole request.
+ * A price this request cannot write: its stock card has no variant, the route names no scope and unit basis, or
+ * Pricing holds the price without any revision an amount could follow. No owner is called.
  */
-export const refusedItem = <Item extends { readonly effects: readonly object[] }>(item: Item) => ({
-  ...item,
-  effects: item.effects.map((effect) =>
-    Object.fromEntries(Object.entries(effect).filter(([key]) => key !== 'originalTarget')),
-  ),
+const unwrittenItem = Effect.fn('SymmyPricePlan.unwritten')(function* unwritten<Failure>(
+  facts: PriceItemFacts<Failure>,
+) {
+  const { context, digest, itemKey, listCode, row, tenantId } = facts;
+  const [{ occurrenceId }, record] = yield* Effect.all(
+    [
+      itemIdentity(facts),
+      qualifiedPriceRecord(
+        context,
+        tenantId,
+        digest,
+        'price-unwritten',
+        [listCode, row.sku, row.currencyCode].map((part) => `${part.length}:${part}`).join(''),
+      ),
+    ],
+    { concurrency: 2 },
+  );
+  return {
+    effects: [],
+    itemKey,
+    source: itemSource(context, `symmy-price:${record}`),
+    sourceOccurrenceId: occurrenceId,
+    unsupportedBranches: [{ branchKey: 'price', kind: 'PriceHint' }],
+  };
 });
 
-interface PriceFacts<Failure> {
-  readonly context: PriceContext;
-  readonly digest: Digest<Failure>;
-  readonly idempotencyKey: string;
-  readonly importedAt: DateTime.Utc;
-  readonly index: readonly [list: number, price: number];
-  readonly listCode: string;
-  readonly price: SymmyPriceListPrice;
-}
-
-/** The stable identity of a price inside its list, so a replay of the same price keeps one source record. */
-const priceIdentity = ({ listCode, price }: Pick<PriceFacts<never>, 'listCode' | 'price'>): string =>
-  [
-    listCode,
-    price.variantRef.resourceId,
-    price.currencyCode,
-    price.commercialScope.channelId,
-    price.commercialScope.marketId,
-    price.unitBasis.unitRef.resourceId,
-    price.unitBasis.quantity,
-  ]
-    .map((part) => `${part.length}:${part}`)
-    .join('');
-
-const buildPrice = Effect.fn('SymmyPriceListPlan.price')(function* buildPrice<Failure>(facts: PriceFacts<Failure>) {
-  const { context, digest, idempotencyKey, importedAt, index, price } = facts;
-  const { legalEntityId, priceSource, source, sourceSystem } = context;
-  const [list, position] = index;
-  const [priceId, occurrence, record] = yield* Effect.all(
+const defineItem = Effect.fn('SymmyPricePlan.define')(function* define<Failure>(
+  facts: PriceItemFacts<Failure> & { readonly variant: SymmyPriceFacts['variants'][number] },
+) {
+  const { context, digest, importedAt, itemKey, listCode, row, target, tenantId, variant } = facts;
+  const { legalEntityId, priceSource, sourceSystem } = context;
+  const { commercialScope, unitBasis } = priceSource.defaults ?? {};
+  if (commercialScope === undefined || unitBasis === undefined) {
+    return yield* unwrittenItem(facts);
+  }
+  const [{ occurrenceId, priceId }, record] = yield* Effect.all(
     [
-      digest(`price\u0000${idempotencyKey}\u0000${list}\u0000${position}`),
-      digest(`price-occurrence\u0000${idempotencyKey}\u0000${list}\u0000${position}`),
-      qualifiedPriceRecord(context, price.productRef.tenantId, digest, 'price-record', priceIdentity(facts)),
+      itemIdentity(facts),
+      qualifiedPriceRecord(
+        context,
+        tenantId,
+        digest,
+        'price-record',
+        [
+          listCode,
+          variant.variantRef.resourceId,
+          row.currencyCode,
+          commercialScope.channelId,
+          commercialScope.marketId,
+          unitBasis.unitRef.resourceId,
+          trimTrailingZeros(unitBasis.quantity),
+        ]
+          .map((part) => `${part.length}:${part}`)
+          .join(''),
+      ),
     ],
-    { concurrency: 3 },
+    { concurrency: 2 },
   );
-  const occurrenceId = uuidFromDigest(occurrence);
   const recordId = `symmy-price:${record}`;
-  const effectiveFrom = instant(price.effectiveFrom);
-  const monetaryAmount = { amount: price.amount, currencyCode: price.currencyCode };
+  const effectiveFrom = instant(row.effectiveFrom ?? DateTime.formatIso(importedAt));
+  const monetaryAmount = { amount: row.amount, currencyCode: row.currencyCode };
   const priceRef = {
     moduleId: priceOperation.moduleId,
-    resourceId: uuidFromDigest(priceId),
+    resourceId: priceId,
     resourceType: 'commerce.pricing.price',
-    tenantId: price.productRef.tenantId,
+    tenantId,
   };
-  const parent = { effectKey: groupEffectKey, itemKey: `price-list-${list}` };
+  const payload = {
+    effectiveFrom,
+    identityKey: {
+      catalogSelection: { productRef: variant.productRef, variantRef: variant.variantRef },
+      commercialScope: { ...commercialScope, sellingLegalEntityId: legalEntityId },
+      currencyCode: row.currencyCode,
+      priceGroupSelector:
+        'createdBy' in target ? { kind: 'PRICE_GROUP' } : { kind: 'PRICE_GROUP', priceGroupRef: target.priceGroupRef },
+      unitBasis,
+    },
+    monetaryAmount,
+    priceRef,
+    reason: 'createdBy' in target ? SYMMY_PRICE_REASON : SYMMY_PRICE_BATCH_REASON,
+    sourceAssertion: {
+      lineage: { kind: 'INITIAL' },
+      mapping: priceSource.mapping,
+      ...symmyOriginalPriceAssertion(row, unitBasis, priceSource.sourceAuthority),
+      sourceAssertionId: occurrenceId,
+      sourceAuthority: priceSource.sourceAuthority,
+      sourceRecord: {
+        // Stable per record, so a repeated or concurrent first definition of the same fact is a replay.
+        sourceChangeCorrelation: `initial:${record}`,
+        sourceRecordRef: recordId,
+        sourceRecordVersion: symmyPriceRecordVersion('1', row.amountWithVat),
+        sourceSystem,
+      },
+      timing: {
+        importedAt: DateTime.formatIso(importedAt),
+        ownerBusinessEffectiveAt: effectiveFrom,
+        sourceEffectiveAt: effectiveFrom,
+      },
+    },
+  };
+  const effect = {
+    effectKey: priceEffectKey,
+    operation: priceOperation,
+    originalTarget: priceRef,
+  };
   return {
     effects: [
-      {
-        dependsOn: [parent],
-        effectKey: priceEffectKey,
-        intent: {
-          _tag: 'PriceDefineFromGroupEffect',
-          fromPriceGroupEffect: parent,
-          payload: {
-            effectiveFrom,
-            identityKey: {
-              catalogSelection: { productRef: price.productRef, variantRef: price.variantRef },
-              commercialScope: { ...price.commercialScope, sellingLegalEntityId: legalEntityId },
-              currencyCode: price.currencyCode,
-              priceGroupSelector: { kind: 'PRICE_GROUP' },
-              unitBasis: price.unitBasis,
-            },
-            monetaryAmount,
-            priceRef,
-            reason: SYMMY_PRICE_REASON,
-            sourceAssertion: {
-              lineage: { kind: 'INITIAL' },
-              mapping: priceSource.mapping,
-              originalAssertion: { monetaryAmount, monetaryBoundary: 'PRE_TAX', unitBasis: price.unitBasis },
-              sourceAssertionId: occurrenceId,
-              sourceAuthority: priceSource.sourceAuthority,
-              sourceRecord: {
-                sourceChangeCorrelation: occurrenceId,
-                sourceRecordRef: recordId,
-                sourceRecordVersion: '1',
-                sourceSystem,
-              },
-              timing: {
-                importedAt: DateTime.formatIso(importedAt),
-                ownerBusinessEffectiveAt: effectiveFrom,
-                sourceEffectiveAt: effectiveFrom,
-              },
-            },
-          },
-        },
-        operation: priceOperation,
-        originalTarget: priceRef,
-      },
+      'createdBy' in target
+        ? {
+            ...effect,
+            dependsOn: [target.createdBy],
+            intent: { _tag: 'PriceDefineFromGroupEffect', fromPriceGroupEffect: target.createdBy, payload },
+          }
+        : { ...effect, intent: { _tag: 'PriceDefine', payload } },
     ],
-    itemKey: `price-list-${list}-price-${position}`,
-    source: {
-      entityKind: 'PRICE',
-      issuerId: source.issuerId,
-      sourceNamespace: source.sourceNamespace,
-      sourceRecordId: recordId,
-    },
+    itemKey,
+    source: itemSource(context, recordId),
     sourceOccurrenceId: occurrenceId,
   };
 });
 
+/** The identity Pricing holds a row's price under: its variant, currency and the route's scope and unit basis. */
+export const symmyListPriceIdentity = (
+  context: PriceContext,
+  variant: SymmyPriceFacts['variants'][number],
+  money: Pick<SymmyPriceMoney, 'currencyCode'>,
+  priceGroupRef: SymmyPriceListFact['priceGroupRef'],
+): Option.Option<SymmyPriceIdentityKey> => {
+  const { commercialScope, unitBasis } = context.priceSource.defaults ?? {};
+  return commercialScope === undefined || unitBasis === undefined
+    ? Option.none()
+    : Option.some({
+        catalogSelection: { productRef: variant.productRef, variantRef: variant.variantRef },
+        commercialScope: { ...commercialScope, sellingLegalEntityId: context.legalEntityId },
+        currencyCode: money.currencyCode,
+        priceGroupSelector: { kind: 'PRICE_GROUP', priceGroupRef },
+        unitBasis,
+      });
+};
+
+interface HeldPriceItemInput<Failure> {
+  /** The enrollment of the price revision: a held price is only ever kept or revised. */
+  readonly context: PriceContext;
+  readonly digest: Digest<Failure>;
+  readonly held: SymmyHeldPrice;
+  readonly idempotencyKey: string;
+  readonly importedAt: DateTime.Utc;
+  readonly itemKey: string;
+  readonly money: SymmyPriceMoney;
+  /** The record ref of a price this source never wrote. */
+  readonly recordRef: string;
+}
+
+/**
+ * A price Pricing already holds: kept when it reads as the ERP sent it, otherwise revised, scheduled or restated.
+ * None when Pricing has no way to hold what the row says, which the caller reports.
+ */
+export const buildSymmyHeldPriceItem = Effect.fn('SymmyPricePlan.held')(function* heldPrice<Failure>(
+  input: HeldPriceItemInput<Failure>,
+) {
+  const { context, held, itemKey } = input;
+  const { occurrenceId } = yield* itemIdentity(input);
+  const write = planSymmyHeldPrice({
+    held,
+    importedAt: input.importedAt,
+    money: input.money,
+    occurrenceId,
+    priceSource: context.priceSource,
+    recordRef: input.recordRef,
+    sourceSystem: context.sourceSystem,
+  });
+  return write.pipe(
+    Option.map(({ intent, recordRef }) => ({
+      effects: [{ effectKey: 'price-revise', intent, operation: reviseOperation, originalTarget: held.priceRef }],
+      itemKey,
+      source: itemSource(context, recordRef),
+      sourceOccurrenceId: occurrenceId,
+    })),
+  );
+});
+
+/** One row of a list that exists whose price Pricing already holds. */
+const listHeldItem = Effect.fn('SymmyPricePlan.listHeld')(function* listHeld<Failure>(
+  facts: PriceItemFacts<Failure> & {
+    readonly held: SymmyHeldPrice;
+    readonly variant: SymmyPriceFacts['variants'][number];
+  },
+) {
+  const { context, digest, held, listCode, row, tenantId, variant } = facts;
+  const record = yield* qualifiedPriceRecord(
+    context,
+    tenantId,
+    digest,
+    'price-record',
+    [
+      listCode,
+      variant.variantRef.resourceId,
+      row.currencyCode,
+      held.identityKey.commercialScope.channelId,
+      held.identityKey.commercialScope.marketId,
+      held.identityKey.unitBasis.unitRef.resourceId,
+      trimTrailingZeros(held.identityKey.unitBasis.quantity),
+    ]
+      .map((part) => `${part.length}:${part}`)
+      .join(''),
+  );
+  const planned = yield* buildSymmyHeldPriceItem({ ...facts, money: row, recordRef: `symmy-price:${record}` });
+  return yield* Option.match(planned, {
+    onNone: () => unwrittenItem(facts),
+    onSome: (item) => Effect.succeed(item),
+  });
+});
+
+/**
+ * One item per price: a define for a price Pricing does not hold, else what the row means for the held one. A route
+ * that cannot price (no define operation or no default scope and unit basis), or that does not enroll the revision
+ * of a price that exists, yields nothing at all.
+ */
+export const buildSymmyPriceItems = Effect.fn('SymmyPricePlan.items')(function* items<Failure>(
+  input: PriceItemsInput<Failure>,
+) {
+  const { contexts, facts, rows, target, tenantId } = input;
+  if (rows.length === 0) {
+    return Option.some<readonly object[]>([]);
+  }
+  if (Option.isNone(contexts.define) || contexts.define.value.priceSource.defaults === undefined) {
+    return Option.none<readonly object[]>();
+  }
+  const defineContext = contexts.define.value;
+  const built = yield* Effect.forEach(
+    rows,
+    (row, position): Effect.Effect<Option.Option<object>, Failure> => {
+      const item = { ...input, context: defineContext, itemKey: `${input.itemKeyPrefix}${position}`, row };
+      const variant = facts.variants.find(({ sku, variantRef }) => sku === row.sku && variantRef.tenantId === tenantId);
+      if (variant === undefined) {
+        return unwrittenItem(item).pipe(Effect.map(Option.some<object>));
+      }
+      const held =
+        'createdBy' in target
+          ? Option.none<SymmyHeldPrice>()
+          : symmyListPriceIdentity(defineContext, variant, row, target.priceGroupRef).pipe(
+              Option.flatMap((identityKey) => findSymmyHeldPrice(facts.prices, identityKey)),
+            );
+      if (Option.isNone(held)) {
+        return defineItem({ ...item, variant }).pipe(Effect.map(Option.some<object>));
+      }
+      return Option.match(contexts.revise, {
+        onNone: () => Effect.succeed(Option.none<object>()),
+        onSome: (context) =>
+          listHeldItem({ ...item, context, held: held.value, variant }).pipe(Effect.map(Option.some<object>)),
+      });
+    },
+    { concurrency: 1 },
+  );
+  return Option.all(built);
+});
+
 /** The route facts of the group source correlation: the issuer and namespace it enrolled and its route identity. */
 interface GroupContext {
+  readonly create: TemplateSource;
   readonly mappingVersion: string;
-  readonly source: TemplateSource;
+  /** The enrollment of the definition revision, which a list that already exists needs. */
+  readonly revisable: boolean;
   readonly sourceRouteId: string;
 }
 
 interface ListFacts<Failure> {
+  readonly contexts: PriceContexts;
   readonly digest: Digest<Failure>;
+  readonly facts: SymmyPriceFacts;
   readonly group: GroupContext;
   readonly idempotencyKey: string;
   readonly importedAt: DateTime.Utc;
   readonly index: number;
-  readonly prices: Option.Option<PriceContext>;
   readonly row: SymmyPriceListRows[number];
   readonly tenantId: SymmyRequestTenant;
 }
 
-/** One list item and the items of its prices. A list waits for no other list: each fences on the head it meets. */
-const buildList = Effect.fn('SymmyPriceListPlan.list')(function* buildList<Failure>(facts: ListFacts<Failure>) {
-  const { digest, group, idempotencyKey, importedAt, index, prices, row, tenantId } = facts;
-  const occurrence = yield* digest(`price-list-occurrence\u0000${idempotencyKey}\u0000${index}`);
-  const priceItems = Option.isNone(prices)
-    ? []
-    : yield* Effect.forEach(
-        row.prices ?? [],
-        (price, position) => {
-          const own = namesOnlyTenant(price, tenantId);
-          return buildPrice({
-            context: prices.value,
-            digest,
-            idempotencyKey,
-            importedAt,
-            index: [index, position],
-            listCode: row.code,
-            price: own ? price : inRequestTenant(price, tenantId),
-          }).pipe(Effect.map((item) => (own ? item : refusedItem(item))));
-        },
-        { concurrency: 1 },
-      );
-  const effect = {
-    effectKey: groupEffectKey,
-    intent: {
-      _tag: 'PriceGroupCreateAtCatalogHead',
-      payload: {
-        businessCode: row.businessCode,
-        classificationPurpose: row.purpose,
-        compatibilityContracts: SYMMY_PRICE_GROUP_COMPATIBILITY_CONTRACTS,
-        description: row.description,
-        displayName: row.name,
-        effectiveFrom: instant(row.effectiveFrom),
-        effectiveTo: null,
-        reason: SYMMY_PRICE_LIST_REASON,
-        sourceCorrelation: {
-          issuer: group.source.issuerId,
-          mappingVersion: group.mappingVersion,
-          namespace: group.source.sourceNamespace,
-          recordKey: row.code,
-          routeId: group.sourceRouteId,
-        },
-      },
-    },
-    operation: groupOperation,
+const sourceCorrelationOf = (group: GroupContext, code: string) => ({
+  issuer: group.create.issuerId,
+  mappingVersion: group.mappingVersion,
+  namespace: group.create.sourceNamespace,
+  recordKey: code,
+  routeId: group.sourceRouteId,
+});
+
+/**
+ * Whether the start the ERP states would change anything: the owner lets a start that has passed take effect at the
+ * operation time, so a past date only matters for a list whose latest definition has not started.
+ */
+const restartsList = (effectiveFrom: string, existing: SymmyPriceListFact, importedAt: DateTime.Utc): boolean => {
+  const stated = DateTime.toEpochMillis(DateTime.makeUnsafe(effectiveFrom));
+  const imported = DateTime.toEpochMillis(importedAt);
+  return stated > imported
+    ? instant(effectiveFrom) !== instant(existing.effectiveFrom)
+    : DateTime.toEpochMillis(DateTime.makeUnsafe(existing.effectiveFrom)) > imported;
+};
+
+/**
+ * A list the source already created: whatever the ERP states differently is restated whole by a source correction,
+ * anything identical writes nothing, and a retired list is not edited.
+ */
+const existingListItem = (
+  { group, importedAt, row }: Pick<ListFacts<never>, 'group' | 'importedAt' | 'row'>,
+  existing: SymmyPriceListFact,
+) => {
+  const { priceGroupRef } = existing;
+  const sourceCorrelation = sourceCorrelationOf(group, row.code);
+  const changed =
+    row.businessCode !== existing.businessCode ||
+    row.name !== existing.name ||
+    row.description !== existing.description ||
+    row.purpose !== existing.purpose ||
+    restartsList(row.effectiveFrom, existing, importedAt);
+  const intent =
+    changed && !existing.retiring
+      ? {
+          _tag: 'PriceGroupRevise',
+          payload: {
+            businessCode: row.businessCode,
+            classificationPurpose: row.purpose,
+            compatibilityContracts: existing.compatibilityContracts,
+            description: row.description,
+            displayName: row.name,
+            effectiveFrom: instant(row.effectiveFrom),
+            effectiveTo: null,
+            expectedCurrent: existing.currentEvidence,
+            reason: SYMMY_PRICE_LIST_REASON,
+            semanticDecision: {
+              comparedDefinitionRevisionId: existing.currentEvidence.definitionRevisionId,
+              decision: 'SOURCE_CORRECTION',
+            },
+            sourceCorrelation,
+          },
+        }
+      : {
+          _tag: 'PriceGroupKeep',
+          definitionRevisionId: existing.currentEvidence.definitionRevisionId,
+          latestDefinitionRevisionId: existing.latestDefinitionRevisionId,
+          priceGroupRef,
+          sourceCorrelation,
+          verdict: changed ? 'CONFLICT' : 'UNCHANGED',
+        };
+  return {
+    effects: [{ effectKey: 'group-revise', intent, operation: groupRevisionOperation, originalTarget: priceGroupRef }],
   };
+};
+
+const newListEffect = ({ group, row }: Pick<ListFacts<never>, 'group' | 'row'>) => ({
+  effectKey: groupEffectKey,
+  intent: {
+    _tag: 'PriceGroupCreateAtCatalogHead',
+    payload: {
+      businessCode: row.businessCode,
+      classificationPurpose: row.purpose,
+      compatibilityContracts: SYMMY_PRICE_GROUP_COMPATIBILITY_CONTRACTS,
+      description: row.description,
+      displayName: row.name,
+      effectiveFrom: instant(row.effectiveFrom),
+      effectiveTo: null,
+      reason: SYMMY_PRICE_LIST_REASON,
+      sourceCorrelation: sourceCorrelationOf(group, row.code),
+    },
+  },
+  operation: groupOperation,
+});
+
+/** One list item and the items of its prices. A list waits for no other list: each fences on what it meets. */
+const buildList = Effect.fn('SymmyPriceListPlan.list')(function* buildList<Failure>(input: ListFacts<Failure>) {
+  const { digest, group, idempotencyKey, index, row, tenantId } = input;
+  const existing = input.facts.lists.find(
+    ({ code, priceGroupRef }) => code === row.code && priceGroupRef.tenantId === tenantId,
+  );
+  if (existing !== undefined && !group.revisable) {
+    return Option.none<readonly object[]>();
+  }
+  const itemKey = `price-list-${index}`;
+  const occurrence = yield* digest(`price-list-occurrence\u0000${idempotencyKey}\u0000${index}`);
+  const content = existing === undefined ? { effects: [newListEffect(input)] } : existingListItem(input, existing);
   const listItem = {
-    effects: [effect],
-    itemKey: `price-list-${index}`,
+    ...content,
+    itemKey,
     source: {
       entityKind: 'PRICE_GROUP',
-      issuerId: group.source.issuerId,
-      sourceNamespace: group.source.sourceNamespace,
+      issuerId: group.create.issuerId,
+      sourceNamespace: group.create.sourceNamespace,
       sourceRecordId: row.code,
     },
     sourceOccurrenceId: uuidFromDigest(occurrence),
   };
-  return [listItem, ...priceItems];
+  const prices = yield* buildSymmyPriceItems({
+    ...input,
+    itemKeyPrefix: `${itemKey}-price-`,
+    listCode: row.code,
+    rows: row.prices ?? [],
+    target:
+      existing === undefined
+        ? { createdBy: { effectKey: groupEffectKey, itemKey } }
+        : { priceGroupRef: existing.priceGroupRef },
+  });
+  return prices.pipe(Option.map((priceItems): readonly object[] => [listItem, ...priceItems]));
 });
 
 export interface SymmyPriceListPlanInput<Failure> {
   readonly digest: Digest<Failure>;
+  /** What the owners held about the named lists and stock cards when the request arrived. */
+  readonly facts: SymmyPriceFacts;
   readonly idempotencyKey: string;
   /** The selling legal entity of every price. It comes from the route scope, never from the body. */
   readonly legalEntityId: string | undefined;
@@ -301,49 +597,39 @@ export interface SymmyPriceListPlanInput<Failure> {
   readonly route: { readonly mappingVersion: string; readonly routeId: string };
   readonly rows: SymmyPriceListRows;
   readonly template: SymmyFixtureExecutionPlan;
-  /** The tenant of the route scope. A price that names another tenant ends not accepted for its item. */
   readonly tenantId: SymmyRequestTenant;
 }
 
-export const priceContextOf = (
-  template: SymmyFixtureExecutionPlan,
-  legalEntityId: string | undefined,
-  operation: Parameters<typeof enrolledItem>[2] = priceOperation,
-): Option.Option<PriceContext> => {
-  const { priceSource, pricingSourceSystem } = template;
-  const priceItem = enrolledItem(template, 'PRICE', operation);
-  return Option.isSome(priceItem) &&
-    legalEntityId !== undefined &&
-    priceSource !== undefined &&
-    pricingSourceSystem !== undefined
-    ? Option.some({ legalEntityId, priceSource, source: priceItem.value.source, sourceSystem: pricingSourceSystem })
-    : Option.none();
-};
-
 /**
- * Maps the public price lists to one internal plan: a Price Group create per list and a Price define per
- * price, named by the list it belongs to. A create carries no fence: the adapter reads the tenant catalog head
- * right before the owner call, so lists neither wait for nor depend on each other. A route that does not enroll
- * the owner operations, the price source or the selling legal entity yields no plan at all.
+ * Maps the public price lists to one internal plan. A list the source has not created is a Price Group create
+ * with its prices defined under it; an existing list is revised or left alone and its prices are written to it
+ * directly. A create carries no catalog fence: the adapter reads the head right before the owner call. A route
+ * that does not enroll what a list needs yields no plan at all.
  */
 export const buildSymmyPriceListPlan = Effect.fn('SymmyPriceListPlan.build')(function* buildSymmyPriceListPlan<Failure>(
   input: SymmyPriceListPlanInput<Failure>,
 ) {
-  const { digest, idempotencyKey, legalEntityId, receivedAt, route, rows, template, tenantId } = input;
+  const { legalEntityId, receivedAt, route, rows, template } = input;
   const groupItem = enrolledItem(template, 'PRICE_GROUP', groupOperation);
-  const prices = priceContextOf(template, legalEntityId);
-  if (Option.isNone(groupItem) || (rows.some((row) => (row.prices?.length ?? 0) > 0) && Option.isNone(prices))) {
+  if (Option.isNone(groupItem)) {
     return Option.none<SymmyFixtureExecutionPlan>();
   }
   const group = {
+    create: groupItem.value.source,
     mappingVersion: template.sourceMappingVersion ?? route.mappingVersion,
-    source: groupItem.value.source,
+    revisable: Option.isSome(enrolledItem(template, 'PRICE_GROUP', groupRevisionOperation)),
     sourceRouteId: template.sourceRouteId ?? route.routeId,
+  };
+  const contexts = {
+    define: priceContextOf(template, legalEntityId),
+    revise: priceContextOf(template, legalEntityId, reviseOperation),
   };
   const lists = yield* Effect.forEach(
     rows,
-    (row, index) => buildList({ digest, group, idempotencyKey, importedAt: receivedAt, index, prices, row, tenantId }),
+    (row, index) => buildList({ ...input, contexts, group, importedAt: receivedAt, index, row }),
     { concurrency: 1 },
   );
-  return Schema.decodeUnknownOption(SymmyFixtureExecutionPlanSchema)({ items: EffectArray.flatten(lists) });
+  return Option.flatMap(Option.all(lists), (planned) =>
+    Schema.decodeUnknownOption(SymmyFixtureExecutionPlanSchema)({ items: EffectArray.flatten(planned) }),
+  );
 });

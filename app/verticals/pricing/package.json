@@ -8,6 +8,7 @@
     "./actions/revise-price": "./shared/actions/revise-price.ts",
     "./api": "./shared/api.ts",
     "./api/client": "./src/api/pricing-client.ts",
+    "./apis/current-prices-by-identity": "./shared/apis/current-prices-by-identity.ts",
     "./apis/external-price-source-policy": "./shared/apis/external-price-source-policy.ts",
     "./apis/price-group-source-prices": "./shared/apis/price-group-source-prices.ts",
     "./apis/price-result-lookup": "./shared/apis/price-result-lookup.ts",

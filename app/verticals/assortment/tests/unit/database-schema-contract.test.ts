@@ -67,7 +67,9 @@ it('owns only the private, tenant/legal-entity-scoped Assortment policy catalog'
       config.name.startsWith('assortment_rule_') ||
       config.name === 'assortment_decision_set_fences';
     expect(config.columns.some(({ name, notNull }) => name === 'legal_entity_id' && notNull)).toBe(!isTenantOwned);
-    const regularPolicies = config.policies.filter((policy) => !policy.name.endsWith('_c14_fixture_insert'));
+    const regularPolicies = config.policies.filter(
+      (policy) => !policy.name.endsWith('_c14_fixture_insert') && !policy.name.endsWith('_source_visibility_insert'),
+    );
     const legacy = regularPolicies.filter((policy) => policy.to === 'ontos_runtime');
     const request = regularPolicies.filter((policy) => policy.to === 'assortment_runtime');
     const isFence = config.name === 'assortment_decision_set_fences';
@@ -100,6 +102,22 @@ it('permits only the scoped internal fixture routine to insert its policy record
   expect(sql).not.toMatch(
     /GRANT (?:SELECT|INSERT|UPDATE|DELETE).*ON TABLE "assortment"\."assortment_(?:stable_rules|rule_revisions|applicability_bindings)"/u,
   );
+});
+
+it('lets a company-scoped request add only the reserved rules of a visibility source', () => {
+  const targets = ASSORTMENT_TABLES.flatMap((table) => {
+    const config = getTableConfig(table);
+    return config.policies
+      .filter((policy) => policy.name.endsWith('_source_visibility_insert'))
+      .map((policy) => ({ command: policy.for, role: policy.to, table: config.name }));
+  });
+  expect(targets).toEqual([
+    { command: 'insert', role: 'assortment_runtime', table: 'assortment_stable_rules' },
+    { command: 'insert', role: 'assortment_runtime', table: 'assortment_rule_revisions' },
+  ]);
+  const sql = migrations();
+  expect(sql).toContain(`starts_with("assortment"."assortment_stable_rules"."stable_code", 'source-visibility.')`);
+  expect(sql).toContain(`starts_with("assortment"."assortment_rule_revisions"."provenance_ref", 'source-visibility:')`);
 });
 
 it('records gateway replay identities separately from tenant policy data', () => {
@@ -266,8 +284,11 @@ it('reaches anonymous visibility and purchase only through scoped owner routines
 it('keeps the tenant-owned Rule lineage reusable across Selling Legal Entities', () => {
   for (const table of [getTableConfig(stableRules), getTableConfig(ruleRevisions)]) {
     expect(table.columns.some(({ name }) => name === 'legal_entity_id')).toBe(false);
+    // The last insert is the reserved source-visibility one.
     expect(table.policies.filter((policy) => policy.to === 'assortment_runtime').map((policy) => policy.for)).toEqual(
-      table.name === 'assortment_stable_rules' ? ['select', 'insert', 'update'] : ['select', 'insert'],
+      table.name === 'assortment_stable_rules'
+        ? ['select', 'insert', 'update', 'insert']
+        : ['select', 'insert', 'insert'],
     );
   }
   const selectorOwner = getTableConfig(ruleRevisions).columns.find(

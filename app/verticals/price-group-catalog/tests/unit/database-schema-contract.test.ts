@@ -98,12 +98,14 @@ it('forces every tenant table through tenant-only RLS', () => {
   }
 });
 
-it('makes tenant-local code and stable classification meaning database invariants', () => {
+it('makes tenant-local code and classification meaning database invariants', () => {
   const groups = getTableConfig(priceGroups);
   const keys = groups.uniqueConstraints.map(({ columns }) => columns.map(({ name }) => name).toSorted());
 
   expect(keys).toContainEqual(['business_code', 'tenant_id']);
-  expect(keys).toContainEqual(['meaning_fingerprint', 'tenant_id']);
+  expect(keys).toContainEqual(['canonical_meaning', 'tenant_id']);
+  // A source correction keeps the group's stable fingerprint, so it must not reserve the meaning it left.
+  expect(keys).not.toContainEqual(['meaning_fingerprint', 'tenant_id']);
   expect(groups.checks.map((constraint) => constraint.name)).toContain('price_group_catalog_groups_retirement_ck');
   expect(groups.foreignKeys.map((foreignKey) => foreignKey.getName())).toContain(
     'price_group_catalog_groups_creation_ledger_fk',

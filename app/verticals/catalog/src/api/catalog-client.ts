@@ -111,6 +111,21 @@ export {
   executeSetPackageOptionNameWithAuthorization,
 } from './set-package-option-name-action-client.ts';
 export type { SetPackageOptionNameActionClientOptions } from './set-package-option-name-action-client.ts';
+export {
+  executeSetProductSupplementaryFacts,
+  executeSetProductSupplementaryFactsWithAuthorization,
+} from './set-product-supplementary-facts-action-client.ts';
+export type { SetProductSupplementaryFactsActionClientOptions } from './set-product-supplementary-facts-action-client.ts';
+export {
+  executeReactivateProductCategory,
+  executeReactivateProductCategoryWithAuthorization,
+} from './reactivate-product-category-action-client.ts';
+export type { ReactivateProductCategoryActionClientOptions } from './reactivate-product-category-action-client.ts';
+export {
+  executeSetProductCategoryAssignments,
+  executeSetProductCategoryAssignmentsWithAuthorization,
+} from './set-product-category-assignments-action-client.ts';
+export type { SetProductCategoryAssignmentsActionClientOptions } from './set-product-category-assignments-action-client.ts';
 // </generated-action-http-client-exports>
 export {
   executeAssortmentSelectionAssessmentV1,

@@ -324,7 +324,7 @@ export const gtinPersistenceForScope = (transaction: ScopedTransaction, scope: O
     }
     const [priorInvocation] = yield* loadPrior(input.actionInvocationId);
     if (priorInvocation !== undefined) {
-      if (priorInvocation.revision !== 1 || !replayMatches(priorInvocation, input)) {
+      if (!replayMatches(priorInvocation, input)) {
         return { _tag: 'invalid', reason: invocationConflict };
       }
       return { _tag: 'confirmed', revision: priorInvocation.revision };
@@ -336,7 +336,9 @@ export const gtinPersistenceForScope = (transaction: ScopedTransaction, scope: O
     if (existing !== undefined && existing.currentRevision !== input.expectedRevision) {
       return { _tag: 'stale', actualRevision: existing.currentRevision };
     }
-    if (existing !== undefined) {
+    // A retired code is free for whoever cites its current revision, the same target or another one: a source states
+    // it again or moves it between its Variants. A code that is still attributed changes only by a correction.
+    if (existing !== undefined && existing.state !== 'RETIRED') {
       return {
         _tag: 'invalid',
         reason: 'GTIN already exists; use an explicit evidenced correction or lifecycle transition',

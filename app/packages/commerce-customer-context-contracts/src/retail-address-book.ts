@@ -6,30 +6,19 @@
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { CounterpartyPurchasingProfileViewRefSchema, CounterpartyViewRefSchema } from './counterparty-refs.ts';
+import {
+  CounterpartyPurchasingProfileViewRefSchema,
+  CounterpartyViewRefSchema,
+  resourceId,
+} from './counterparty-refs.ts';
+import { RetailCustomerProfileViewRefSchema, SavedAddressViewRefSchema } from './domain/customer-profile-ref.ts';
 import { ownerReadProblems } from './owner-problems.ts';
 
-// Branded identifiers, published as the plain strings the consumer view is read and written with.
-const resourceId = Schema.toEncoded(
-  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(Schema.brand('ResourceId')),
-);
-const tenantId = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId')));
 const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const defaultsRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-const customerContextRef = <const Type extends string>(resourceType: Type) =>
-  Schema.Struct({
-    moduleId: Schema.Literal('commerce.customer-context'),
-    resourceId,
-    resourceType: Schema.Literal(resourceType),
-    tenantId,
-  });
-
-export const RetailCustomerProfileViewRefSchema = customerContextRef(
-  'commerce.customer-context.retail-customer-profile',
-);
-export const SavedAddressViewRefSchema = customerContextRef('commerce.customer-context.saved-address');
+export { RetailCustomerProfileViewRefSchema, SavedAddressViewRefSchema } from './domain/customer-profile-ref.ts';
 
 export const RetailAddressBookProfileViewSchema = Schema.Struct({
   kind: Schema.Literal('RETAIL'),

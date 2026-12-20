@@ -441,6 +441,41 @@ describe('Revise Price Action', () => {
     }),
   );
 
+  it.effect('assesses and writes an opened period from its stated instant', () =>
+    Effect.gen(function* openPeriod() {
+      const open = yield* Schema.decodeEffect(RevisePricePayloadSchema)({
+        effectiveFrom: assertedAt,
+        expectedScheduleRevision: 1,
+        intent: 'OPEN_PERIOD',
+        monetaryAmount: { amount: '125', currencyCode: 'CZK' },
+        priceRef,
+        reason: 'The source sells the Price again',
+        sourceAssertion: assertedAtAssertion,
+      });
+      const assessed: unknown[] = [];
+      const written: unknown[] = [];
+      const result = yield* applyPriceRevisionWithServices(
+        open,
+        trusted,
+        servicesFor(
+          (command) => {
+            written.push(command);
+            return Effect.succeed(persistenceSuccess('REVISED', revisedAtAsserted, assertedAtAssertion));
+          },
+          {
+            assessExternalPriceInput: (request) => {
+              assessed.push(request);
+              return Effect.succeed(preparePriceSourceEvidence(request));
+            },
+          },
+        ),
+      );
+      expect(result.outcome).toBe('PRICE_REVISION_CREATED');
+      expect(assessed).toMatchObject([{ effectiveFrom: assertedAt }]);
+      expect(written).toMatchObject([{ effectiveFrom: assertedAt, intent: 'OPEN_PERIOD' }]);
+    }),
+  );
+
   it.effect('refuses an assertion whose time is not the effective time the revision takes', () =>
     Effect.gen(function* mismatchedEffectiveTime() {
       // Without an own time the revision starts at the operation time, so an assertion pinned elsewhere is refused.

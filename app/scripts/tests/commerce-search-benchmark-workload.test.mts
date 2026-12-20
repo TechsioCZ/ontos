@@ -632,8 +632,10 @@ const makeRecordingOwner = (mode: ReadMode, tenant = tenantId) => {
     'create-product-category': (call: BenchmarkOwnerRequest) => ({
       category: {
         categoryRef: benchmarkCatalogRef(tenant, categoryKind, allocate('e')),
+        hidden: false,
         lifecycle: 'ACTIVE',
         name: decodeCall(CreateProductCategoryPayloadSchema, call).name,
+        position: 0,
         revision: 1,
       },
       changed: true,

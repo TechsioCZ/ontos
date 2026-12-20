@@ -36,6 +36,7 @@ import { PriceGroupSourcePricesRequestSchema } from '@app/pricing/apis/price-gro
 import type { PriceGroupSourcePricesResponse } from '@app/pricing/apis/price-group-source-prices';
 import { GatewayAuthenticationRequiredProblemSchema, GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import { SymmyRouteContextSchema } from '@app/shared-contracts/symmy';
+import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { Config, DateTime, Effect, Match, Option, Schema, Redacted } from 'effect';
 
 import { symmyInvalidProblem, symmyUnavailableProblem, symmyUnsupportedProblem } from './contract.ts';
@@ -60,6 +61,7 @@ export interface SymmySourceReadScope {
   readonly issuerId: string;
   readonly legalEntityId?: string;
   readonly mappingVersion: string;
+  readonly priceDefaults?: (typeof SymmyRouteContextResponseSchema.Type)['priceDefaults'];
   readonly routeId: string;
   readonly routeRevision: string;
   readonly sourceEntityKind?: string;

@@ -1,3 +1,4 @@
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -12,11 +13,11 @@ const accepts = (body: Body) => Result.isSuccess(decode(body));
 const many = (count: number) => Array.from({ length: count }, (_, index) => ({ customerId: `AKROS-${index}` }));
 
 describe('Symmy customers of a selected customer group', () => {
-  it('accepts one to sixteen customers, each named by the ERP customer id it sent to POST /customers/batch', () => {
+  it('accepts one customer up to a full plan, each named by the ERP customer id it sent to POST /customers/batch', () => {
     expect(accepts({ customers: [{ customerId: 'AKROS-0001' }] })).toBe(true);
     expect(accepts({ customers: [{ customerId: 'Zákazník Žluťoučký / 42' }] })).toBe(true);
-    expect(accepts({ customers: many(16) })).toBe(true);
-    expect(accepts({ customers: many(17) })).toBe(false);
+    expect(accepts({ customers: many(SYMMY_BATCH_MAX_PLAN_ITEMS) })).toBe(true);
+    expect(accepts({ customers: many(SYMMY_BATCH_MAX_PLAN_ITEMS + 1) })).toBe(false);
     expect(accepts({ customers: [] })).toBe(false);
     expect(accepts({})).toBe(false);
   });

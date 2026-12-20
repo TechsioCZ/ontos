@@ -232,6 +232,7 @@ export interface CreatePriceGroupInput {
 interface CreatePriceGroupDefinitionRevisionInput {
   readonly actingPrincipalId: string;
   readonly actionInvocationId: string;
+  readonly businessCode?: string;
   readonly classificationPurpose: string;
   readonly compatibilityContracts: readonly PriceGroupCompatibilityContract[];
   readonly definitionRevisionId?: string;
@@ -242,7 +243,7 @@ interface CreatePriceGroupDefinitionRevisionInput {
   readonly expectedCurrent: ExpectedPriceGroupCurrentEvidence;
   readonly reason: string;
   readonly semanticDecision:
-    | { readonly comparedDefinitionRevisionId: string; readonly decision: 'SAME_MEANING' }
+    | { readonly comparedDefinitionRevisionId: string; readonly decision: 'SAME_MEANING' | 'SOURCE_CORRECTION' }
     | { readonly decision: 'MATERIAL_CHANGE' };
   readonly sourceCorrelation?: PriceGroupSourceCorrelation;
   readonly trustedEffectiveAt: Date;
@@ -619,7 +620,12 @@ export const priceGroupCatalogPersistenceFromRoutineInvoker = (
       ])
       .pipe(
         Effect.mapError((failure) =>
-          mutationInvocationFailure(failure, input.expectedCurrent.priceGroupRef, input.actionInvocationId),
+          mutationInvocationFailure(
+            failure,
+            input.expectedCurrent.priceGroupRef,
+            input.actionInvocationId,
+            input.businessCode,
+          ),
         ),
       );
     const outcome = yield* decodePayload(DefinitionMutationOutcomeSchema, rows);

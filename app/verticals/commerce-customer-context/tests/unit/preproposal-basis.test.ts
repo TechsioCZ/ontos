@@ -10,7 +10,10 @@ import {
   samePreparedQuantity,
   verifiedPricingIssuerPrincipalId,
 } from '../../src/services/purchase-proposal-basis.service.ts';
-import { PurchaseProposalRevisionSchema } from '../../shared/domain/purchasing-approval.ts';
+import {
+  CheckoutPurchaseProposalSchema,
+  PurchaseProposalRevisionSchema,
+} from '../../shared/domain/purchasing-approval.ts';
 import { PurchaseLimitEvaluationCurrentFactsSchema } from '../../shared/domain/purchase-limit-evaluation-currentness-port.ts';
 import { PurchaseLimitCounterpartyRefSchema } from '../../shared/domain/purchase-limit-policy.ts';
 import { purchasingApprovalCommercialFixture } from './purchasing-approval-fixtures.ts';
@@ -63,7 +66,14 @@ const proposal = Schema.decodeUnknownSync(PurchaseProposalRevisionSchema)({
   createdAt: at,
   currency: 'EUR',
   deliveryDestination: {
-    address: { country: 'CZ' },
+    address: {
+      addressLine1: '1 Native Street',
+      city: 'Prague',
+      countryCode: 'CZ',
+      email: 'buyer@example.test',
+      postalCode: '11000',
+      recipientName: 'Native Buyer',
+    },
     kind: 'DELIVERY',
     method: 'DELIVERY_ADDRESS',
   },
@@ -88,7 +98,14 @@ const proposal = Schema.decodeUnknownSync(PurchaseProposalRevisionSchema)({
     ),
   },
   invoiceRecipient: {
-    address: { country: 'CZ' },
+    address: {
+      addressLine1: '1 Native Street',
+      city: 'Prague',
+      countryCode: 'CZ',
+      email: 'buyer@example.test',
+      postalCode: '11000',
+      recipientName: 'Native Buyer',
+    },
     kind: 'INVOICE',
     method: 'BILLING_ADDRESS',
   },
@@ -201,6 +218,19 @@ const resolved = {
   },
   facts,
 };
+
+it('takes a checkout proposal only with structured addresses and a billing contact', () => {
+  const accepts = Schema.is(Schema.toType(CheckoutPurchaseProposalSchema));
+  const billing = proposal.invoiceRecipient.address;
+  expect(accepts(proposal)).toBe(true);
+  for (const missing of ['addressLine1', 'city', 'postalCode', 'countryCode', 'email', 'recipientName']) {
+    const address = Object.fromEntries(Object.entries(billing).filter(([key]) => key !== missing));
+    expect([missing, accepts({ ...proposal, invoiceRecipient: { ...proposal.invoiceRecipient, address } })]).toEqual([
+      missing,
+      false,
+    ]);
+  }
+});
 
 it.effect('binds exact owner Cart material including quantity, configuration, revision and buyer', () =>
   Effect.sync(() => {

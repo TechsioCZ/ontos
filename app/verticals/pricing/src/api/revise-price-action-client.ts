@@ -62,6 +62,12 @@ export const executeRevisePriceWithAuthorization = (
                 payload: correctRevisionPayload,
               }),
             ),
+            Match.when({ intent: 'OPEN_PERIOD' }, (openPeriodPayload) =>
+              client.revisePriceAction.execute({
+                headers: { 'idempotency-key': options.idempotencyKey },
+                payload: openPeriodPayload,
+              }),
+            ),
             Match.when({ intent: 'RETIRE_CURRENT' }, (retireCurrentPayload) =>
               client.revisePriceAction.execute({
                 headers: { 'idempotency-key': options.idempotencyKey },

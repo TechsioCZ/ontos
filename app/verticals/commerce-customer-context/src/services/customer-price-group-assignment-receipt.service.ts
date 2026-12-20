@@ -90,7 +90,7 @@ export const fingerprintAssignmentCommand = Effect.fn('CustomerPriceGroupAssignm
       payload.priceGroupRef.resourceId,
       payload.priceGroupRef.tenantId,
       payload.expectedProfileRevision,
-      payload.effectiveFrom,
+      payload.effectiveFrom ?? null,
       payload.effectiveTo ?? null,
       payload.reason ?? null,
       counterparty?.moduleId ?? null,

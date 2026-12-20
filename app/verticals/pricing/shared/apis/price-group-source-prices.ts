@@ -26,8 +26,9 @@ export const PriceGroupSourcePriceSchema = Schema.Struct({
     if (price.outcome !== 'PRICE_DEFINITION_CURRENT') {
       return provenance === undefined ? undefined : 'Unresolved Price has no authoritative Current provenance';
     }
+    // A Current value without any source assertion is reported as it is, with no provenance.
     if (provenance === undefined) {
-      return 'Current source Price requires its actual owner provenance';
+      return true;
     }
     const { canonicalLink } = provenance;
     return canonicalLink.priceRef.resourceId === price.definition.priceRef.resourceId &&

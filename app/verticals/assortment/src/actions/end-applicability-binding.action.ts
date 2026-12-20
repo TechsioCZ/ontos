@@ -40,6 +40,31 @@ const ActionErrorSchema = Schema.Union([
   AssortmentPolicyStaleBasis,
 ]);
 
+export const recordApplicabilityBindingEnd = Effect.fn('EndApplicabilityBindingAction.recordEnd')(function* recordEnd(
+  applicabilityBindingRef: EndApplicabilityBindingPayload['applicabilityBindingRef'],
+  context: Omit<ActionHandlerContext<typeof domainEvents>, 'services'>,
+) {
+  const eventPayload = yield* Schema.encodeEffect(
+    EndApplicabilityBindingCommerceAssortmentBindingEndedV1OutboxPayloadSchema,
+  )({
+    change: 'BINDING_ENDED' as const,
+    kind: 'ASSORTMENT_DISCOVERY_PROJECTION_INVALIDATION' as const,
+    slice: { applicabilityBindingRef },
+  }).pipe(Effect.orDie);
+  const event = yield* context.addDomainEvent({
+    eventType: 'commerce.assortment.binding-ended.v1',
+    payloadJson: eventPayload,
+    producerModuleKey: applicabilityBindingRef.moduleId,
+    subjectModuleKey: applicabilityBindingRef.moduleId,
+    subjectResourceId: applicabilityBindingRef.resourceId,
+    subjectResourceType: applicabilityBindingRef.resourceType,
+  });
+  yield* context.addOutboxMessage(
+    event,
+    createEndApplicabilityBindingCommerceAssortmentBindingEndedV1OutboxMessage(eventPayload),
+  );
+});
+
 export const handleEndApplicabilityBinding = Effect.fn('EndApplicabilityBindingAction.handle')(function* endBinding(
   payload: EndApplicabilityBindingPayload,
   context: ActionHandlerContext<typeof domainEvents, AssortmentPolicyPersistence>,
@@ -92,25 +117,7 @@ export const handleEndApplicabilityBinding = Effect.fn('EndApplicabilityBindingA
     resourceType: payload.applicabilityBindingRef.resourceType,
   });
   if (outcome.ended) {
-    const eventPayload = yield* Schema.encodeEffect(
-      EndApplicabilityBindingCommerceAssortmentBindingEndedV1OutboxPayloadSchema,
-    )({
-      change: 'BINDING_ENDED' as const,
-      kind: 'ASSORTMENT_DISCOVERY_PROJECTION_INVALIDATION' as const,
-      slice: { applicabilityBindingRef: payload.applicabilityBindingRef },
-    }).pipe(Effect.orDie);
-    const event = yield* context.addDomainEvent({
-      eventType: 'commerce.assortment.binding-ended.v1',
-      payloadJson: eventPayload,
-      producerModuleKey: payload.applicabilityBindingRef.moduleId,
-      subjectModuleKey: payload.applicabilityBindingRef.moduleId,
-      subjectResourceId: payload.applicabilityBindingRef.resourceId,
-      subjectResourceType: payload.applicabilityBindingRef.resourceType,
-    });
-    yield* context.addOutboxMessage(
-      event,
-      createEndApplicabilityBindingCommerceAssortmentBindingEndedV1OutboxMessage(eventPayload),
-    );
+    yield* recordApplicabilityBindingEnd(payload.applicabilityBindingRef, context);
   }
   return { applicabilityBindingRef: payload.applicabilityBindingRef, ended: outcome.ended };
 });

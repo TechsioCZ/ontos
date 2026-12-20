@@ -492,6 +492,7 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
     'commerce.catalog.promote-package-definition',
     'commerce.catalog.reactivate-brand',
     'commerce.catalog.reactivate-controlled-attribute-value',
+    'commerce.catalog.reactivate-product-category',
     'commerce.catalog.rename-attribute-definition',
     'commerce.catalog.rename-brand',
     'commerce.catalog.rename-controlled-attribute-value',

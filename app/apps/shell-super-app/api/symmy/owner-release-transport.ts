@@ -19,11 +19,27 @@ const operations: ReadonlyMap<string, ReadonlySet<string>> = new Map([
     ]),
   ],
   ['inventory', new Set(['reads/source-stock-position-resolution'])],
-  ['catalog', new Set(['reads/catalog-source-products', 'reads/catalog-source-product-page'])],
+  [
+    'catalog',
+    new Set([
+      'reads/catalog-category-source',
+      'reads/catalog-source-products',
+      'reads/catalog-source-product-page',
+      'reads/variant-codes',
+      'reads/product-import-state',
+      'reads/product-units-by-code',
+      'reads/variant-gtin-assignments',
+    ]),
+  ],
+  ['commerce-order', new Set(['reads/accepted-orders'])],
   ['price-group-catalog', new Set(['reads/price-group-source-associations', 'reads/price-group-definition'])],
   [
     'pricing',
-    new Set(['reads/price-group-source-prices', 'reads/price-schedule', 'reads/current-supported-currencies']),
+    new Set([
+      'reads/price-group-source-prices',
+      'reads/current-prices-by-identity',
+      'reads/current-supported-currencies',
+    ]),
   ],
   ['commerce-market-catalog', new Set(['reads/current-market-catalog'])],
   [
@@ -32,14 +48,21 @@ const operations: ReadonlyMap<string, ReadonlySet<string>> = new Map([
       'reads/customer-group-definition-source',
       'reads/customer-profile-source',
       'reads/customer-profile-source-page',
+      'reads/customer-profile-source-facts',
       'reads/customer-profile-source-parties',
       'reads/customer-profile-ico',
       'reads/organization-customer-profile-ico',
+      'reads/saved-address-source-bindings',
     ]),
   ],
   [
     'party-registry',
-    new Set(['reads/source-profile-export', 'reads/organization-business-name-export', 'reads/source-party-search']),
+    new Set([
+      'reads/source-profile-export',
+      'reads/organization-business-name-export',
+      'reads/source-party-search',
+      'reads/source-contact-points',
+    ]),
   ],
 ]);
 

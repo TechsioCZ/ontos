@@ -1,6 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { Effect, Exit, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { AddContactPointPayloadSchema } from '../../shared/actions/add-contact-point.ts';
@@ -12,6 +12,11 @@ import {
 import { PartyContactPointSchema } from '../../shared/domain/contact-point.ts';
 import { addContactPointAction } from '../../src/actions/add-contact-point.action.ts';
 import { updateContactPointAction } from '../../src/actions/update-contact-point.action.ts';
+import { replacePartyOfficialIdentifierAction } from '../../src/actions/replace-party-official-identifier.action.ts';
+import {
+  ReplacePartyOfficialIdentifierPayloadSchema,
+  ReplacePartyOfficialIdentifierResultSchema,
+} from '../../shared/actions/replace-party-official-identifier.ts';
 import { counterpartyCustomerOnboardAction } from '../../src/actions/counterparty-customer-onboard.action.ts';
 import { SourceOnboardReplaySchema } from '../../src/services/party-source-lifecycle.service.ts';
 import { OrganizationBusinessOnboardedSchema } from '../../src/services/organization-business-onboard.service.ts';
@@ -316,4 +321,86 @@ it.effect(
         validTo: null,
       });
     }),
+);
+
+const identifierRef = (suffix: string) =>
+  ({
+    moduleId: 'party.registry',
+    resourceType: 'party.registry.party-official-identifier',
+    tenantId,
+    resourceId: `ac190000-0000-4000-8000-00000000000${suffix}`,
+  }) as const;
+
+it.effect('source identifier replacement publishes the ended and added values once and nothing on replay', () =>
+  Effect.gen(function* replaceIdentifierAction() {
+    const result = yield* Schema.decodeUnknownEffect(ReplacePartyOfficialIdentifierResultSchema)({
+      changed: true,
+      endedOfficialIdentifierRefs: [identifierRef('1')],
+      identifierType: 'CZ_DIC',
+      officialIdentifierRef: identifierRef('2'),
+      outcome: 'REPLACED',
+      partyRef,
+    });
+    const payload = yield* Schema.decodeUnknownEffect(ReplacePartyOfficialIdentifierPayloadSchema)({
+      sourceReference,
+      partyRef,
+      identifierType: 'CZ_DIC',
+      value: 'CZ27074358',
+      effectiveAt: instant,
+      provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+      provenanceSource: 'internal-route',
+    });
+    for (const [key, effect, published] of [
+      ['source-identifier-write', { added: identifierRef('2'), ended: [identifierRef('1')], result }, 2],
+      ['source-identifier-replay', { added: null, ended: [], result }, 0],
+    ] as const) {
+      const harness = yield* makeActionTestHarness({
+        access: 'allowed',
+        ownerRegistration: partyRegistryBackendRegistration,
+        services: [
+          bindActionTestServices(replacePartyOfficialIdentifierAction, { replace: () => Effect.succeed(effect) }),
+        ],
+      });
+      expect(
+        yield* harness.runtime.runAction({
+          payload: yield* Schema.encodeEffect(ReplacePartyOfficialIdentifierPayloadSchema)(payload),
+          principal,
+          registration: replacePartyOfficialIdentifierAction,
+          transport: { correlationId: key, idempotencyKey: key },
+        }),
+      ).toEqual(result);
+      const [commit] = harness.snapshot().committed;
+      assert.isOk(commit !== undefined);
+      expect(commit.evidence.domainEvents).toHaveLength(published);
+      expect(commit.evidence.outboxMessages).toHaveLength(published);
+      expect(commit.evidence.dataAccessEvents).toHaveLength(1);
+    }
+  }).pipe(withStubbedPersistenceStaffWriters),
+);
+
+it.effect('the replacement accepts only the tax identifier Party owns, in its valid form', () =>
+  Effect.gen(function* refuseForeignIdentifiers() {
+    const base = {
+      sourceReference,
+      partyRef,
+      effectiveAt: instant,
+      provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+      provenanceSource: 'internal-route',
+    };
+    for (const invalid of [
+      { ...base, identifierType: 'ICO', value: '27074358' },
+      { ...base, identifierType: 'CZ_DIC', value: '27074358' },
+      { identifierType: 'CZ_DIC', partyRef, effectiveAt: instant },
+    ]) {
+      const exit = yield* Schema.decodeUnknownEffect(ReplacePartyOfficialIdentifierPayloadSchema)(invalid).pipe(
+        Effect.exit,
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+    }
+    const ending = yield* Schema.decodeUnknownEffect(ReplacePartyOfficialIdentifierPayloadSchema)({
+      ...base,
+      identifierType: 'CZ_DIC',
+    });
+    expect(ending.value).toBeUndefined();
+  }),
 );

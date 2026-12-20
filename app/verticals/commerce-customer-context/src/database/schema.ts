@@ -455,6 +455,8 @@ export const customerProfiles = commerceCustomerContextSchema.table.withRLS(
     ...scopeColumns(),
     createdAt: createdAt(),
     lifecycle: text('lifecycle').default('ACTIVE').notNull(),
+    /** Internal remark of the source that created the profile; never shown to the customer. */
+    note: text('note'),
     profileKind: text('profile_kind').notNull(),
     revision: integer('revision').default(1).notNull(),
     updatedAt: updatedAt(),
@@ -465,6 +467,7 @@ export const customerProfiles = commerceCustomerContextSchema.table.withRLS(
     check('ccc_profiles_kind_ck', sql`${table.profileKind} in ('RETAIL', 'COUNTERPARTY')`),
     check('ccc_profiles_lifecycle_ck', sql`${table.lifecycle} in ('ACTIVE', 'SUSPENDED', 'ARCHIVED')`),
     positiveRevision('ccc_profiles_revision_ck', table.revision),
+    optionalTrimmedBounded('ccc_profiles_note_ck', table.note, 2000),
     ...scopedPolicies('ccc_profiles_scope', table),
   ],
 );

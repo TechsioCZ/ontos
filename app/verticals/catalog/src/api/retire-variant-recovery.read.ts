@@ -79,6 +79,10 @@ export const retireVariantRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover the exact source-requested outcome of retire variant',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: retireVariantRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

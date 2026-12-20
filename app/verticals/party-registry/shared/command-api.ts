@@ -38,6 +38,10 @@ import {
 } from './actions/mark-duplicate-candidate-needs-evidence.ts';
 import { MatchPartyPayloadSchema, MatchPartyResultSchema } from './actions/match-party.ts';
 import {
+  ReplacePartyOfficialIdentifierPayloadSchema,
+  ReplacePartyOfficialIdentifierResultSchema,
+} from './actions/replace-party-official-identifier.ts';
+import {
   RequestSearchRebuildPayloadSchema,
   RequestSearchRebuildResultSchema,
 } from './actions/request-search-rebuild.ts';
@@ -134,6 +138,11 @@ export {
 export type MarkDuplicateCandidateNeedsEvidencePayload = typeof MarkDuplicateCandidateNeedsEvidencePayloadSchema.Type;
 export { MatchPartyPayloadSchema, MatchPartyResultSchema } from './actions/match-party.ts';
 export type MatchPartyPayload = typeof MatchPartyPayloadSchema.Type;
+export {
+  ReplacePartyOfficialIdentifierPayloadSchema,
+  ReplacePartyOfficialIdentifierResultSchema,
+} from './actions/replace-party-official-identifier.ts';
+export type ReplacePartyOfficialIdentifierPayload = typeof ReplacePartyOfficialIdentifierPayloadSchema.Type;
 export {
   RequestSearchRebuildPayloadSchema,
   RequestSearchRebuildResultSchema,
@@ -444,6 +453,17 @@ export const partyRegistryCommandsApi = HttpApi.make('PartyRegistryCommandsApi')
         payload: MatchPartyPayloadSchema,
         success: MatchPartyResultSchema,
       }),
+    )
+    .add(
+      HttpApiEndpoint.post(
+        'replacePartyOfficialIdentifier',
+        '/party-registry/actions/replace-party-official-identifier',
+        {
+          error: commandErrors,
+          payload: ReplacePartyOfficialIdentifierPayloadSchema,
+          success: ReplacePartyOfficialIdentifierResultSchema,
+        },
+      ),
     )
     .add(
       HttpApiEndpoint.post('requestSearchRebuild', '/party-registry/actions/request-search-rebuild', {

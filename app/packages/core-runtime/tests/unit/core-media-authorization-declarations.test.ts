@@ -302,14 +302,14 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   // No bound machine disposes of content, and no module relays it.
   expect(dispose.accessWorkload).toBeUndefined();
   expect(dispose.accessActor).toBeUndefined();
-  // Publishing is a person's or agent's decision: no bound machine holds it.
-  expect(publish.accessWorkload).toBeUndefined();
+  // Publishing is a person's or agent's decision, or the Shell's for an image one module stored for itself.
+  expect(publish.accessWorkload?.workloads).toEqual(['core.media.module-ingest']);
   expect(unpublish.accessWorkload).toBeUndefined();
 });
 
-it('keeps metadata, ingest, integrity and document download workloads separate', () => {
-  expect(upload.accessWorkload?.workloads).toEqual(['core.media.ingest']);
-  expect(confirm.accessWorkload?.workloads).toEqual(['core.media.ingest']);
+it('rides the machine carrier on the upload legs, the integrity record and the download only', () => {
+  expect(upload.accessWorkload?.workloads).toEqual(['core.media.ingest', 'core.media.module-ingest']);
+  expect(confirm.accessWorkload?.workloads).toEqual(['core.media.ingest', 'core.media.module-ingest']);
   // Recording proven corruption is its own workload: the ingest binding of an uploader never records integrity.
   expect(integrity.accessWorkload?.workloads).toEqual(['core.media.integrity']);
   expect(integrity.accessTarget).toBeUndefined();

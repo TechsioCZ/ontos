@@ -67,24 +67,32 @@ export const categoryHistoryPersistenceForScope = (
             categoryRevision: row.categoryRevision,
             changeKind: row.changeKind,
             hierarchyRevision: row.hierarchyRevision,
+            nextHidden: row.nextHidden ?? undefined,
             nextLifecycle: row.nextLifecycleState ?? undefined,
             nextName: row.nextName ?? undefined,
             nextParentRef:
               row.nextParentCategoryId === null ? undefined : categoryRef(tenantId, row.nextParentCategoryId),
+            nextPosition: row.nextPosition ?? undefined,
+            previousHidden: row.previousHidden ?? undefined,
             previousLifecycle: row.previousLifecycleState ?? undefined,
             previousName: row.previousName ?? undefined,
             previousParentRef:
               row.previousParentCategoryId === null ? undefined : categoryRef(tenantId, row.previousParentCategoryId),
+            previousPosition: row.previousPosition ?? undefined,
             productRef: row.productId === null ? undefined : productRef(tenantId, row.productId),
             recordedAt: row.recordedAt.toISOString(),
           };
           for (const key of [
+            'nextHidden',
             'nextLifecycle',
             'nextName',
             'nextParentRef',
+            'nextPosition',
+            'previousHidden',
             'previousLifecycle',
             'previousName',
             'previousParentRef',
+            'previousPosition',
             'productRef',
           ] as const) {
             if (event[key] === undefined) {

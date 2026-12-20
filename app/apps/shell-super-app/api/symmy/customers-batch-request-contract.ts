@@ -3,6 +3,7 @@ import { AddContactPointPayloadSchema } from '@app/party-registry/actions/add-co
 import { CreatePartyPayloadSchema } from '@app/party-registry/actions/create-party';
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
 import { SymmyCustomerPlanSizeSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 
 const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
@@ -28,9 +29,12 @@ const SymmyOfficialIdentifierSchema = Schema.Struct({
 const [EmailContactSchema, PhoneContactSchema] = AddContactPointPayloadSchema.fields.contactPoint.members;
 /** The postal address is the Commerce owner's own Commerce-only address. */
 const [PostalAddressSchema] = AddSavedAddressPayloadSchema.fields.origin.members[1].fields.postalAddress.schema.members;
-/** A Commerce-only saved address. Name, company and phone per address do not exist. */
+/** A Commerce-only saved address, with who receives at it. */
+const addressFields = AddSavedAddressPayloadSchema.fields;
 const SymmyAddressSchema = Schema.Struct({
+  companyName: addressFields.companyName,
   label: Schema.optionalKey(addressLabel),
+  phone: addressFields.phone,
   postalAddress: PostalAddressSchema,
   purposes: Schema.Array(Schema.Literals(['BILLING', 'DELIVERY'])).check(
     Schema.isMinLength(1),
@@ -39,6 +43,7 @@ const SymmyAddressSchema = Schema.Struct({
       new Set(purposes).size === purposes.length ? undefined : 'Address purposes must be unique',
     ),
   ),
+  recipientName: addressFields.recipientName,
 });
 
 const shared = {
@@ -47,6 +52,8 @@ const shared = {
     Schema.Array(Schema.Union([EmailContactSchema, PhoneContactSchema])).check(Schema.isMaxLength(10)),
   ),
   customerId: SymmyCustomerIdSchema,
+  /** Internal text about the customer, never shown to them; a row without one states that there is none. */
+  note: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
   officialIdentifiers: Schema.optionalKey(Schema.Array(SymmyOfficialIdentifierSchema).check(Schema.isMaxLength(20))),
 } as const;
 
@@ -61,12 +68,17 @@ const SymmyCustomerSchema = Schema.Union([
   Schema.Struct({ ...shared, businessName: candidate.businessName.schema, kind: Schema.Literal('ORGANIZATION') }),
 ]);
 
-/** The public body of `POST /customers/batch`: one to sixteen customers. */
+/** The public body of `POST /customers/batch`: one or more customers, within one plan. */
 export const SymmyCustomersBatchRequestSchema = Schema.Struct({
   customers: Schema.NonEmptyArray(SymmyCustomerSchema).check(
-    Schema.isMaxLength(16),
+    Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
     Schema.makeFilter(
       (customers) => Schema.is(SymmyCustomerPlanSizeSchema)(customers) || 'A request needs more than one plan holds',
+    ),
+    Schema.makeFilter((customers) =>
+      new Set(customers.map(({ customerId }) => customerId)).size === customers.length
+        ? undefined
+        : 'Two items name the same customer',
     ),
   ),
 });

@@ -57,7 +57,7 @@ const unavailable = (cause: unknown): CatalogPersistenceUnavailable => {
 const sameTokens = (actual: readonly string[], expected: readonly string[]): boolean =>
   actual.length === expected.length && actual.every((token, index) => token === expected[index]);
 
-interface InventoryRevisionTokens {
+export interface InventoryRevisionTokens {
   readonly valueRevisionTokens: readonly string[];
   readonly variantRevisionTokens: readonly string[];
 }
@@ -85,6 +85,23 @@ const sameSourceDecision = (input: {
   input.previous.structuredAttributesRequired === input.payload.structuredAttributesRequired &&
   input.previous.variantAxesRequired === input.payload.variantAxesRequired &&
   sameInventoryTokens(input.previous, input);
+
+/** The exact value and Variant revisions a decision has to name to be about the Current inventory. */
+export const untypedDecisionRevisionTokens = (
+  inventory: AttributeValueSetValidityBasis,
+  currentVariants: readonly { readonly currentRevision: number; readonly variantId: string }[],
+): InventoryRevisionTokens => ({
+  valueRevisionTokens: inventory.entries
+    .filter((entry) => entry.variantId === null)
+    .map((entry) => entry.sourceRevisionToken)
+    .toSorted(),
+  variantRevisionTokens: [
+    ...currentVariants.map((variant) => `${variant.variantId}:${variant.currentRevision}`),
+    ...inventory.entries
+      .filter((entry) => entry.variantId !== null)
+      .map((entry) => `${entry.variantId}:${entry.sourceRevisionToken}`),
+  ].toSorted(),
+});
 
 const inventoryBelongsToProduct = (
   inventory: AttributeValueSetValidityBasis,
@@ -224,16 +241,10 @@ export const productTypeUntypedDecisionPersistenceForScope = Effect.fn('productT
         if (!currentVariantInventoryIsConsistent(inventory, currentVariants)) {
           return yield* rejected('Current Variant value inventory is inconsistent');
         }
-        const valueRevisionTokens = inventory.entries
-          .filter((entry) => entry.variantId === null)
-          .map((entry) => entry.sourceRevisionToken)
-          .toSorted();
-        const variantRevisionTokens = [
-          ...currentVariants.map((variant) => `${variant.variantId}:${variant.currentRevision}`),
-          ...inventory.entries
-            .filter((entry) => entry.variantId !== null)
-            .map((entry) => `${entry.variantId}:${entry.sourceRevisionToken}`),
-        ].toSorted();
+        const { valueRevisionTokens, variantRevisionTokens } = untypedDecisionRevisionTokens(
+          inventory,
+          currentVariants,
+        );
         if (
           !sameInventoryTokens(
             { valueRevisionTokens, variantRevisionTokens },
@@ -280,9 +291,9 @@ export const productTypeUntypedDecisionPersistenceForScope = Effect.fn('productT
             reason: payload.reason,
             structuredAttributesRequired: false,
             tenantId: scope.tenantId,
-            valueRevisionTokens,
+            valueRevisionTokens: [...valueRevisionTokens],
             variantAxesRequired: false,
-            variantRevisionTokens,
+            variantRevisionTokens: [...variantRevisionTokens],
           })
           .pipe(Effect.mapError(unavailable));
         return { changed: true, decisionRevision: nextRevision, decisionState: payload.decisionState, productRef };

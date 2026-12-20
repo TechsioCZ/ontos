@@ -5,6 +5,7 @@ import { SymmyRouteContextSchema, SymmyRouteRefSchema, SymmySourceRecordRefSchem
 import { TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { RegisteredGatewayRouteScopeSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { SymmyFixtureExecutionPlanSchema } from '../domain/symmy-job-execution.ts';
+import { SymmyPriceSourceSchema } from '../domain/symmy-price-list-batch.ts';
 import { SymmyLifecycleRouteIdSchema } from '../domain/symmy-job-notification.ts';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
@@ -15,10 +16,14 @@ export const SymmyRouteContextRequestSchema = Schema.Struct({
   replayIdempotencyKey: Schema.optionalKey(AdmitSymmyJobPayloadSchema.fields.idempotencyKey),
   routeKey: Schema.Literals([
     'adminCustomers',
+    'adminOrders',
     'adminProducts',
     'adminRegions',
+    'categoriesBatch',
     'customerGroupsBatch',
     'inventoryStockBatch',
+    'invoicesBatch',
+    'priceListCustomersBatch',
     'priceLists',
     'customerGroupCustomersBatch',
     'customersBatch',
@@ -36,6 +41,8 @@ export const SymmyRouteContextResponseSchema = Schema.Struct({
   issuerId: SymmyRouteContextSchema.fields.issuerId,
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   mappingVersion: SymmyRouteContextSchema.fields.mappingVersion,
+  /** The scope and unit basis the route prices in, which the Shell names a current price with. */
+  priceDefaults: SymmyPriceSourceSchema.fields.defaults,
   replayIdempotencyDigest: RegisteredGatewayRouteScopeSchema.fields.replayIdempotencyDigest,
   resolvedCode: Schema.optionalKey(
     Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),

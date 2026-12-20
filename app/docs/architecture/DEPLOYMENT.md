@@ -699,6 +699,7 @@ payment.provider-notification-ingress
 payment.provider-reconciliation
 integration.symmy-admit
 integration.symmy-poll
+commerce.assortment.symmy-product-visibility
 commerce.catalog.symmy-product-import
 commerce.catalog.symmy-product-read
 commerce.catalog.symmy-variant-gtin
@@ -749,6 +750,8 @@ commerce.channel-publication.revision-builder
 commerce.channel-publication.withdrawal-worker
 commerce.channel-publication.owner-reads
 commerce.catalog.communications-document-disclosure
+commerce.order.symmy-order-read
+commerce.order.symmy-invoice-import
 ```
 
 A Core system workload key is refused by name, and the whole file with it:
@@ -758,11 +761,13 @@ A Core system workload key is refused by name, and the whole file with it:
 ```text
 core.media.catalog-document-download
 core.media.integrity
+core.media.module-ingest
 ```
 
 Only `core.identity.change-system-workload-enrollment` binds it: a tenant administrator runs it with `ENROLL` for the
 module and the key (see [Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal) and
-[the document owner](CORE_MEDIA.md#the-document-owner-download)). The same
+[the document owner](CORE_MEDIA.md#the-document-owner-download),
+[module uploads](CORE_MEDIA.md#images-a-module-stores)). The same
 Action enrolls the system workloads an installed module declares in its manifest.
 
 | Value                                                                        | Who provides it                                                                                                |

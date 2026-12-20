@@ -5,6 +5,8 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/client": "./shared/commerce-order-client.ts",
+    "./api/accepted-orders": "./shared/apis/accepted-orders.ts",
+    "./api/accepted-orders/client": "./src/api/accepted-orders-client.ts",
     "./api/order-commitment-state": "./shared/apis/order-commitment-state.ts",
     "./api/order-commitment-state/client": "./src/api/order-commitment-state-client.ts",
     "./outbox/commerce-order-finalization-work": "./shared/outbox/commerce-order-finalization-work.ts",

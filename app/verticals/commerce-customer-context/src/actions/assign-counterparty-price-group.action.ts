@@ -113,8 +113,9 @@ const validateAssignCounterpartyPriceGroupProfile = Effect.fn(
 )(function* validateAssignCounterpartyPriceGroupProfileEffect(
   payload: AssignCounterpartyPriceGroupPayload,
   profileValidation: CustomerPriceGroupProfileValidationPort,
+  effectiveFrom: string,
 ) {
-  const validation = yield* profileValidation.inspect(payload.profile, payload.effectiveFrom, payload.counterpartyRef);
+  const validation = yield* profileValidation.inspect(payload.profile, effectiveFrom, payload.counterpartyRef);
   if (validation._tag === 'NOT_FOUND') {
     return yield* new CustomerPriceGroupProfileNotFound({
       code: 'customer_price_group_profile_not_found',
@@ -182,6 +183,7 @@ const mapAssignCounterpartyPriceGroupPersistenceResult = Effect.fn('mapAssignCou
     stored: AssignCustomerPriceGroupStoreResult,
     payload: AssignCounterpartyPriceGroupPayload,
     profileValidation: CustomerPriceGroupProfileValidationPort,
+    effectiveFrom: string,
   ) {
     if (stored._tag === 'overlap') {
       return yield* new CustomerPriceGroupOverlapConflict({
@@ -196,7 +198,7 @@ const mapAssignCounterpartyPriceGroupPersistenceResult = Effect.fn('mapAssignCou
       });
     }
     if (stored._tag === 'profile_revision_conflict') {
-      const latest = yield* profileValidation.inspect(payload.profile, payload.effectiveFrom, payload.counterpartyRef);
+      const latest = yield* profileValidation.inspect(payload.profile, effectiveFrom, payload.counterpartyRef);
       if (latest._tag === 'NOT_FOUND') {
         return yield* new CustomerPriceGroupProfileNotFound({
           code: 'customer_price_group_profile_not_found',
@@ -232,10 +234,11 @@ const recordAssignCounterpartyPriceGroupDataAccess = Effect.fn(
   payload: AssignCounterpartyPriceGroupPayload,
   catalogOutcome: UsablePriceGroupCatalogOutcome,
   context: AssignCounterpartyPriceGroupContext,
+  effectiveFrom: string,
 ) {
   yield* context.recordDataAccess({
     accessKind: 'read',
-    queryHash: `counterparty-price-group-assign:${payload.counterpartyRef.resourceId}:${payload.profile.resourceId}:${payload.effectiveFrom}`,
+    queryHash: `counterparty-price-group-assign:${payload.counterpartyRef.resourceId}:${payload.profile.resourceId}:${effectiveFrom}`,
     resultCount: 1,
     servingModuleKey: 'commerce.customer-context',
     targetModuleKey: payload.profile.moduleId,
@@ -298,14 +301,18 @@ const handleAssignCounterpartyPriceGroup = Effect.fn(
   yield* context.services.validateAssignmentSource({ _tag: 'COUNTERPARTY', payload });
 
   const recordedAt = yield* context.services.now;
-  if (isPriceGroupInstantBefore(payload.effectiveFrom, recordedAt)) {
+  const startsAt = payload.effectiveFrom ?? recordedAt;
+  if (
+    isPriceGroupInstantBefore(startsAt, recordedAt) ||
+    (payload.effectiveTo !== undefined && !isPriceGroupInstantBefore(startsAt, payload.effectiveTo))
+  ) {
     return yield* new CustomerPriceGroupRetroactiveScheduleRejected({
       code: 'customer_price_group_retroactive_schedule_rejected',
       reason: 'Counterparty PriceGroup assignment must take effect now or in the future',
     });
   }
 
-  yield* validateAssignCounterpartyPriceGroupProfile(payload, context.services.profileValidation);
+  yield* validateAssignCounterpartyPriceGroupProfile(payload, context.services.profileValidation, startsAt);
 
   const catalogOutcome = yield* resolveAssignCounterpartyPriceGroupCatalog(
     payload.priceGroupRef,
@@ -317,7 +324,7 @@ const handleAssignCounterpartyPriceGroup = Effect.fn(
     actionInvocationId: context.actionInvocationId,
     compatibility: catalogOutcome.compatibility,
     counterpartyRef: payload.counterpartyRef,
-    effectiveFrom: payload.effectiveFrom,
+    effectiveFrom: startsAt,
     effectiveTo: payload.effectiveTo ?? null,
     expectedProfileRevision: payload.expectedProfileRevision,
     organizationBusiness: Schema.is(OrganizationPriceGroupAssignmentPayloadSchema)(payload),
@@ -332,13 +339,14 @@ const handleAssignCounterpartyPriceGroup = Effect.fn(
     stored,
     payload,
     context.services.profileValidation,
+    startsAt,
   );
   let auditEvidence: typeof CustomerPriceGroupAssignedAuditEvidenceSchema.Type = {
     assignmentId: result.assignment.assignmentRef.resourceId,
     assignmentRevision: result.assignment.revision,
     changed: result.changed,
     operation: 'ASSIGN',
-    requestedEffectiveFrom: payload.effectiveFrom,
+    requestedEffectiveFrom: startsAt,
   };
   if (result.replacedAssignmentRef !== null) {
     auditEvidence = { ...auditEvidence, replacedAssignmentId: result.replacedAssignmentRef.resourceId };
@@ -347,7 +355,7 @@ const handleAssignCounterpartyPriceGroup = Effect.fn(
     auditEvidence = { ...auditEvidence, requestedEffectiveTo: payload.effectiveTo };
   }
   yield* context.recordAuditEvidence(auditEvidence);
-  yield* recordAssignCounterpartyPriceGroupDataAccess(payload, catalogOutcome, context);
+  yield* recordAssignCounterpartyPriceGroupDataAccess(payload, catalogOutcome, context, startsAt);
 
   const committedResult = {
     assignment: result.assignment,

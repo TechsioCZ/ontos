@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Match, Schema } from 'effect';
 
 import { MediaAssetRefSchema } from '../resources/media-asset.ts';
 
@@ -12,6 +12,20 @@ export { MediaAssetRefSchema } from '../resources/media-asset.ts';
 
 /** The image types a grant may publish. Nothing a browser runs as a document (SVG, HTML) can be made public. */
 export const PUBLIC_MEDIA_MIME_TYPES: readonly string[] = ['image/gif', 'image/jpeg', 'image/png', 'image/webp'];
+
+const startsWith = (bytes: Uint8Array, signature: readonly number[], offset = 0) =>
+  signature.every((byte, index) => bytes[offset + index] === byte);
+const ascii = (text: string) => Array.from(text, (letter) => letter.codePointAt(0) ?? 0);
+
+/** Whether the bytes carry the signature of the publishable type they are declared as. */
+export const hasPublicMediaSignature = (mimeType: string, bytes: Uint8Array): boolean =>
+  Match.value(mimeType).pipe(
+    Match.when('image/jpeg', () => startsWith(bytes, [0xff, 0xd8, 0xff])),
+    Match.when('image/png', () => startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    Match.when('image/gif', () => startsWith(bytes, ascii('GIF87a')) || startsWith(bytes, ascii('GIF89a'))),
+    Match.when('image/webp', () => startsWith(bytes, ascii('RIFF')) && startsWith(bytes, ascii('WEBP'), 8)),
+    Match.orElse(() => false),
+  );
 
 export const PublicMediaIdSchema = Schema.String.check(Schema.isUUID(), Schema.isLowercased()).pipe(
   Schema.brand('PublicMediaId'),

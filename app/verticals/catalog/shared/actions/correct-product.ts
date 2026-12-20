@@ -17,6 +17,8 @@ import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/var
 
 export const CorrectProductPayloadSchema = Schema.Struct({
   classification: ProductChangeClassificationSchema,
+  /** Removes the description; a payload that also states one is refused. */
+  clearDescription: Schema.optionalKey(Schema.Literal(true)),
   description: Schema.optionalKey(ProductDescriptionSchema),
   expectedRevision: ProductRevisionSchema,
   name: Schema.optionalKey(ProductNameSchema),

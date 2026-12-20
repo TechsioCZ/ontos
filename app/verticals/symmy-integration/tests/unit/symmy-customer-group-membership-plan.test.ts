@@ -2,7 +2,11 @@ import {
   readSymmyGroupMembershipFacts,
   SymmyMembershipSourceUnavailable,
 } from '../../shared/readers/symmy-membership-customer-facts.ts';
-import { symmyCustomerRecordProven, symmyCustomerSourceRecordId } from '@app/shared-contracts/symmy';
+import {
+  SYMMY_BATCH_MAX_PLAN_ITEMS,
+  symmyCustomerRecordProven,
+  symmyCustomerSourceRecordId,
+} from '@app/shared-contracts/symmy';
 import { CustomerProfileSourceResponseSchema } from '@app/commerce-customer-context/api/customer-profile-source';
 import { createHash } from 'node:crypto';
 
@@ -311,6 +315,22 @@ describe('Symmy group membership plan from the public customers', () => {
                 },
               },
               {
+                effectKey: 'names',
+                operation: {
+                  entrypointKey: 'party.registry.update-party',
+                  moduleId: 'party.registry',
+                  schemaVersion: '1',
+                },
+              },
+              {
+                effectKey: 'dic',
+                operation: {
+                  entrypointKey: 'party.registry.replace-party-official-identifier',
+                  moduleId: 'party.registry',
+                  schemaVersion: '1',
+                },
+              },
+              {
                 effectKey: 'profile',
                 operation: {
                   entrypointKey: 'commerce.customer-context.ensure-retail-customer-profile',
@@ -334,6 +354,7 @@ describe('Symmy group membership plan from the public customers', () => {
         yield* buildSymmyCustomerPlan({
           authority,
           digest,
+          facts: { customers: [] },
           idempotencyKey: 'customer-protocol',
           legalEntityId,
           receivedAt: DateTime.makeUnsafe('2026-11-20T10:00:00.000Z'),
@@ -430,10 +451,10 @@ describe('Symmy group membership plan from the public customers', () => {
     }),
   );
 
-  it('refuses a request that names one customer twice, none or more than sixteen', () => {
+  it('refuses a request that names one customer twice, none or more than one plan holds', () => {
     const accepts = Schema.is(SymmyGroupCustomerRowsSchema);
-    expect(accepts(many(16))).toBe(true);
-    expect(accepts(many(17))).toBe(false);
+    expect(accepts(many(SYMMY_BATCH_MAX_PLAN_ITEMS))).toBe(true);
+    expect(accepts(many(SYMMY_BATCH_MAX_PLAN_ITEMS + 1))).toBe(false);
     expect(accepts([])).toBe(false);
     expect(accepts([{ customerId: 'customer-1' }, { customerId: 'customer-1' }])).toBe(false);
   });

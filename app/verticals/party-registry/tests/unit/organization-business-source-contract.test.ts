@@ -113,6 +113,18 @@ it.effect('the corporate projection refuses personal values, arbitrary evidence 
   }),
 );
 
+it.effect('a source organization may carry its tax identifier and nothing else official', () =>
+  Effect.gen(function* acceptTaxIdentifier() {
+    const projection = yield* organizationBusinessSourceInputDigest({
+      operation: 'CREATE',
+      payload: {
+        candidate: { ...candidate, officialIdentifiers: [{ identifierType: 'CZ_DIC', value: 'CZ27074358' }] },
+      },
+    });
+    expect(projection.inputDigest).not.toBe((yield* organizationBusinessSourceInputDigest(input())).inputDigest);
+  }),
+);
+
 const partyRef = {
   moduleId: 'party.registry',
   resourceType: 'party.registry.party',

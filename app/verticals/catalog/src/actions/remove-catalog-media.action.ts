@@ -109,6 +109,10 @@ export const removeCatalogMediaAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.remove-catalog-media.access.v1',
     },
+    accessWorkload: {
+      reason: 'Remove the Product images the source no longer states',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

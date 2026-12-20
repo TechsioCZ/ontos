@@ -6,6 +6,7 @@ import { CounterpartyCustomerOnboardPayloadSchema } from '../actions/counterpart
 import { CreatePartyPayloadSchema } from '../actions/create-party.ts';
 import { EndContactPointPayloadSchema } from '../actions/end-contact-point.ts';
 import { MatchPartyPayloadSchema } from '../actions/match-party.ts';
+import { ReplacePartyOfficialIdentifierPayloadSchema } from '../actions/replace-party-official-identifier.ts';
 import { UpdateContactPointPayloadSchema } from '../actions/update-contact-point.ts';
 import { UpdatePartyPayloadSchema } from '../actions/update-party.ts';
 
@@ -77,4 +78,11 @@ export const updateContactPointRequestIdentity = (payload: Schema.Json) =>
 export const endContactPointRequestIdentity = (payload: Schema.Json) =>
   requestIdentity(EndContactPointPayloadSchema, payload, 'party.registry.end-contact-point', (decoded) =>
     recordTarget(decoded.contactPointRef.resourceId, 'party.registry.contact-point.end'),
+  );
+export const replacePartyOfficialIdentifierRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(
+    ReplacePartyOfficialIdentifierPayloadSchema,
+    payload,
+    'party.registry.replace-party-official-identifier',
+    (decoded) => recordTarget(decoded.partyRef.resourceId, 'party.registry.official-identifier.replace'),
   );

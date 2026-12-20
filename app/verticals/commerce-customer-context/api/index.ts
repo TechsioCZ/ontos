@@ -279,6 +279,7 @@ import { customerProfileIcoMigrationReadApiLive } from './customer-profile-ico-m
 import { customerProfileIcoReadApiLive } from './customer-profile-ico-read-server.ts';
 import { customerProfileOrganizationIcoFactsReadApiLive } from './customer-profile-organization-ico-facts-read-server.ts';
 import { customerProfileReadReadApiLive } from './customer-profile-read-read-server.ts';
+import { customerProfileSourceFactsReadApiLive } from './customer-profile-source-facts-read-server.ts';
 import { customerProfileSourcePageReadApiLive } from './customer-profile-source-page-read-server.ts';
 import { customerProfileSourcePartiesReadApiLive } from './customer-profile-source-parties-read-server.ts';
 import { customerProfileSourceReadApiLive } from './customer-profile-source-read-server.ts';
@@ -374,7 +375,9 @@ import { revokeRetailPortalProfileBindingActionApiLive } from './revoke-retail-p
 import { savedAddressDefaultsReadApiLive } from './saved-address-defaults-read-server.ts';
 import { savedAddressDetailReadApiLive } from './saved-address-detail-read-server.ts';
 import { savedAddressListReadApiLive } from './saved-address-list-read-server.ts';
+import { savedAddressSourceBindingsReadApiLive } from './saved-address-source-bindings-read-server.ts';
 import { savedAddressSourceReceiptReadApiLive } from './saved-address-source-receipt-read-server.ts';
+import { setCustomerProfileNoteActionApiLive } from './set-customer-profile-note-action-server.ts';
 import { setDefaultBillingAddressActionApiLive } from './set-default-billing-address-action-server.ts';
 import { setDefaultDeliveryDestinationActionApiLive } from './set-default-delivery-destination-action-server.ts';
 import { sourceProfileSubjectReadApiLive } from './source-profile-subject-read-server.ts';
@@ -1462,6 +1465,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     customerProfileIcoReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileOrganizationIcoFactsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerProfileSourceFactsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileSourcePageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileSourcePartiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1557,7 +1561,9 @@ export const makeCommerceCustomerContextApiRuntime = (
     savedAddressDefaultsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     savedAddressDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     savedAddressListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    savedAddressSourceBindingsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     savedAddressSourceReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    setCustomerProfileNoteActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setDefaultBillingAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setDefaultDeliveryDestinationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     sourceProfileSubjectReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

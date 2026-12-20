@@ -1,0 +1,6 @@
+DROP INDEX "catalog"."catalog_product_category_events_category_revision_uk";--> statement-breakpoint
+CREATE UNIQUE INDEX "catalog_product_category_events_category_revision_uk" ON "catalog"."product_category_events" ("tenant_id","category_id","category_revision") WHERE "change_kind" in ('CREATED', 'RENAMED', 'REVISED', 'MOVED', 'RETIRED', 'REACTIVATED');--> statement-breakpoint
+ALTER TABLE "catalog"."product_category_events" DROP CONSTRAINT "catalog_product_category_events_invocation_uk";--> statement-breakpoint
+ALTER TABLE "catalog"."product_category_events" ADD CONSTRAINT "catalog_product_category_events_invocation_uk" UNIQUE("tenant_id","action_invocation_id","category_id");--> statement-breakpoint
+ALTER TABLE "catalog"."product_category_events" DROP CONSTRAINT "catalog_product_category_events_kind_ck", ADD CONSTRAINT "catalog_product_category_events_kind_ck" CHECK ("change_kind" in ('CREATED', 'RENAMED', 'REVISED', 'MOVED', 'RETIRED', 'REACTIVATED', 'ASSIGNED', 'UNASSIGNED'));--> statement-breakpoint
+ALTER TABLE "catalog"."product_category_events" DROP CONSTRAINT "catalog_product_category_events_snapshot_ck", ADD CONSTRAINT "catalog_product_category_events_snapshot_ck" CHECK ("change_kind" not in ('CREATED', 'RENAMED', 'REVISED', 'MOVED', 'RETIRED', 'REACTIVATED') or ("next_name" is not null and "next_lifecycle_state" is not null));

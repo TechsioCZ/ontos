@@ -54,11 +54,14 @@ import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } fr
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { acceptedOrdersReadApiLive } from './accepted-orders-read-server.ts';
+import { buyerInvoicesReadApiLive } from './buyer-invoices-read-server.ts';
 import { cancelOrderCommitmentActionApiLive } from './cancel-order-commitment-action-server.ts';
 import { commitOrderActionApiLive } from './commit-order-action-server.ts';
 import { committedOrderApprovalEvidenceReadApiLive } from './committed-order-approval-evidence-read-server.ts';
 import { completeOrderApprovalConsumptionActionApiLive } from './complete-order-approval-consumption-action-server.ts';
 import { completeOrderPreparationActionApiLive } from './complete-order-preparation-action-server.ts';
+import { importOrderInvoicesActionApiLive } from './import-order-invoices-action-server.ts';
 import { orderCommitmentStateReadApiLive } from './order-commitment-state-read-server.ts';
 import { orderFinalizationWorkReadApiLive } from './order-finalization-work-read-server.ts';
 import { preparedOrderApprovalBindingReadApiLive } from './prepared-order-approval-binding-read-server.ts';
@@ -166,11 +169,14 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
 
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
+  acceptedOrdersReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  buyerInvoicesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   cancelOrderCommitmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   commitOrderActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   committedOrderApprovalEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   completeOrderApprovalConsumptionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   completeOrderPreparationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  importOrderInvoicesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   orderCommitmentStateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderFinalizationWorkReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   preparedOrderApprovalBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

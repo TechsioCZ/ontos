@@ -31,6 +31,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'brand_revisions',
   'brands',
   'catalog_accepted_source_assertions',
+  'catalog_category_source_correlations',
   'catalog_local_override_heads',
   'catalog_local_override_revisions',
   'catalog_media_assignment_revisions',
@@ -91,6 +92,8 @@ export const CATALOG_TABLE_INVENTORY = [
   'product_size_usage_revision_items',
   'product_size_usage_revisions',
   'product_size_usage_sets',
+  'product_supplementary_fact_revisions',
+  'product_supplementary_facts',
   'product_type_assignment_events',
   'product_type_assignments',
   'product_type_revision_attributes',
@@ -727,6 +730,7 @@ export const productLocalizedFacts = catalogSchema.table.withRLS(
     state: text('state').notNull(),
     name: text('name'),
     description: text('description'),
+    shortDescription: text('short_description'),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -754,6 +758,10 @@ export const productLocalizedFacts = catalogSchema.table.withRLS(
       sql`${table.description} is null or (${table.description} = btrim(${table.description}) and length(${table.description}) between 1 and 4000)`,
     ),
     check(
+      'catalog_product_localized_facts_short_description_ck',
+      sql`${table.shortDescription} is null or (${table.shortDescription} = btrim(${table.shortDescription}) and length(${table.shortDescription}) between 1 and 1000)`,
+    ),
+    check(
       'catalog_product_localized_facts_shape_ck',
       sql`(${table.state} = 'SET' and (${table.name} is not null or ${table.description} is not null)) or (${table.state} = 'REMOVED' and ${table.name} is null and ${table.description} is null)`,
     ),
@@ -771,6 +779,7 @@ export const productLocalizedFactRevisions = catalogSchema.table.withRLS(
     state: text('state').notNull(),
     name: text('name'),
     description: text('description'),
+    shortDescription: text('short_description'),
     reason: text('reason').notNull(),
     evidenceRefs: text('evidence_refs').array().notNull(),
     actionInvocationId: uuid('action_invocation_id').notNull(),
@@ -799,6 +808,10 @@ export const productLocalizedFactRevisions = catalogSchema.table.withRLS(
       sql`${table.description} is null or (${table.description} = btrim(${table.description}) and length(${table.description}) between 1 and 4000)`,
     ),
     check(
+      'catalog_product_localized_fact_revisions_short_description_ck',
+      sql`${table.shortDescription} is null or (${table.shortDescription} = btrim(${table.shortDescription}) and length(${table.shortDescription}) between 1 and 1000)`,
+    ),
+    check(
       'catalog_product_localized_fact_revisions_shape_ck',
       sql`(${table.state} = 'SET' and (${table.name} is not null or ${table.description} is not null)) or (${table.state} = 'REMOVED' and ${table.name} is null and ${table.description} is null)`,
     ),
@@ -807,6 +820,84 @@ export const productLocalizedFactRevisions = catalogSchema.table.withRLS(
       sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
     ),
     ...tenantRlsPolicies('catalog_product_localized_fact_revisions_tenant', table.tenantId),
+  ],
+);
+
+/** Product-level facts a source holds that are not localized; `internalDescription` is never customer-facing. */
+export const productSupplementaryFacts = catalogSchema.table.withRLS(
+  'product_supplementary_facts',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    currentRevision: integer('current_revision').notNull(),
+    internalDescription: text('internal_description'),
+    warrantyMonths: integer('warranty_months'),
+    volumeUnit: text('volume_unit'),
+    /** The tax category the source states for the Product; it comes before any `TAX_CATEGORY` Attribute value. */
+    taxCategory: text('tax_category'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.productId], name: 'catalog_product_supplementary_facts_pk' }),
+    check(
+      'catalog_product_supplementary_facts_tax_category_ck',
+      sql`${table.taxCategory} is null or (${table.taxCategory} = btrim(${table.taxCategory}) and length(${table.taxCategory}) between 1 and 200)`,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.productId],
+      foreignColumns: [products.tenantId, products.productId],
+      name: 'catalog_product_supplementary_facts_product_fk',
+    }).onDelete('restrict'),
+    check('catalog_product_supplementary_facts_revision_ck', sql`${table.currentRevision} > 0`),
+    check(
+      'catalog_product_supplementary_facts_internal_description_ck',
+      sql`${table.internalDescription} is null or (${table.internalDescription} = btrim(${table.internalDescription}) and length(${table.internalDescription}) between 1 and 4000)`,
+    ),
+    check(
+      'catalog_product_supplementary_facts_warranty_ck',
+      sql`${table.warrantyMonths} is null or ${table.warrantyMonths} between 0 and 600`,
+    ),
+    check(
+      'catalog_product_supplementary_facts_volume_unit_ck',
+      sql`${table.volumeUnit} is null or (${table.volumeUnit} = btrim(${table.volumeUnit}) and length(${table.volumeUnit}) between 1 and 80)`,
+    ),
+    ...tenantRlsPolicies('catalog_product_supplementary_facts_tenant', table.tenantId),
+  ],
+);
+
+export const productSupplementaryFactRevisions = catalogSchema.table.withRLS(
+  'product_supplementary_fact_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    revision: integer('revision').notNull(),
+    internalDescription: text('internal_description'),
+    warrantyMonths: integer('warranty_months'),
+    volumeUnit: text('volume_unit'),
+    taxCategory: text('tax_category'),
+    reason: text('reason').notNull(),
+    evidenceRefs: text('evidence_refs').array().notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.productId, table.revision],
+      name: 'catalog_product_supplementary_fact_revisions_pk',
+    }),
+    unique('catalog_product_supplementary_fact_revisions_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    foreignKey({
+      columns: [table.tenantId, table.productId],
+      foreignColumns: [productSupplementaryFacts.tenantId, productSupplementaryFacts.productId],
+      name: 'catalog_product_supplementary_fact_revisions_fact_fk',
+    }).onDelete('restrict'),
+    check('catalog_product_supplementary_fact_revisions_number_ck', sql`${table.revision} > 0`),
+    check(
+      'catalog_product_supplementary_fact_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
+    ),
+    ...tenantRlsPolicies('catalog_product_supplementary_fact_revisions_tenant', table.tenantId),
   ],
 );
 
@@ -3174,6 +3265,10 @@ export const productCategories = catalogSchema.table.withRLS(
     tenantId: uuid('tenant_id').notNull(),
     parentCategoryId: uuid('parent_category_id'),
     name: text('name').notNull(),
+    /** Order among siblings; equal positions fall back to the name. */
+    position: integer('position').default(0).notNull(),
+    /** A hidden Category and its subtree are not shown to customers. */
+    hidden: boolean('hidden').default(false).notNull(),
     lifecycleState: text('lifecycle_state').default('ACTIVE').notNull(),
     currentRevision: integer('current_revision').default(1).notNull(),
     createdByActionInvocationId: uuid('created_by_action_invocation_id').notNull(),
@@ -3194,12 +3289,53 @@ export const productCategories = catalogSchema.table.withRLS(
       sql`${table.name} = btrim(${table.name}) and length(${table.name}) between 1 and 240`,
     ),
     check('catalog_product_categories_state_ck', sql`${table.lifecycleState} in ('ACTIVE', 'RETIRED')`),
+    check('catalog_product_categories_position_ck', sql`${table.position} >= 0`),
     check('catalog_product_categories_revision_ck', sql`${table.currentRevision} > 0`),
     check(
       'catalog_product_categories_not_self_parent_ck',
       sql`${table.parentCategoryId} is null or ${table.parentCategoryId} <> ${table.categoryId}`,
     ),
     ...tenantRlsPolicies('catalog_product_categories_tenant', table.tenantId),
+  ],
+);
+
+/** Immutable source identity of a Category, captured in the native creation transaction. */
+export const catalogCategorySourceCorrelations = catalogSchema.table.withRLS(
+  'catalog_category_source_correlations',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    issuerId: text('issuer_id').notNull(),
+    routeScope: text('route_scope').notNull(),
+    recordNamespace: text('record_namespace').notNull(),
+    recordId: text('record_id').notNull(),
+    mappingRevision: text('mapping_revision').notNull(),
+    categoryId: uuid('category_id').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.issuerId, table.routeScope, table.recordNamespace, table.recordId],
+      name: 'catalog_category_source_correlations_pk',
+    }),
+    uniqueIndex('catalog_category_source_correlations_category_uk').on(
+      table.tenantId,
+      table.issuerId,
+      table.routeScope,
+      table.recordNamespace,
+      table.categoryId,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.categoryId],
+      foreignColumns: [productCategories.tenantId, productCategories.categoryId],
+      name: 'catalog_category_source_correlations_category_fk',
+    }).onDelete('restrict'),
+    check(
+      'catalog_category_source_correlations_parts_ck',
+      sql`${table.issuerId} = btrim(${table.issuerId}) and length(${table.issuerId}) between 1 and 300 and ${table.routeScope} = btrim(${table.routeScope}) and length(${table.routeScope}) between 1 and 300 and ${table.recordNamespace} = btrim(${table.recordNamespace}) and length(${table.recordNamespace}) between 1 and 300 and ${table.recordId} = btrim(${table.recordId}) and length(${table.recordId}) between 1 and 300 and ${table.mappingRevision} = btrim(${table.mappingRevision}) and length(${table.mappingRevision}) between 1 and 300`,
+    ),
+    ...tenantRlsPolicies('catalog_category_source_correlations_tenant', table.tenantId),
   ],
 );
 
@@ -3244,6 +3380,10 @@ export const productCategoryEvents = catalogSchema.table.withRLS(
     nextParentCategoryId: uuid('next_parent_category_id'),
     previousName: text('previous_name'),
     nextName: text('next_name'),
+    previousPosition: integer('previous_position'),
+    nextPosition: integer('next_position'),
+    previousHidden: boolean('previous_hidden'),
+    nextHidden: boolean('next_hidden'),
     previousLifecycleState: text('previous_lifecycle_state'),
     nextLifecycleState: text('next_lifecycle_state'),
     categoryRevision: integer('category_revision'),
@@ -3257,10 +3397,15 @@ export const productCategoryEvents = catalogSchema.table.withRLS(
   },
   (table) => [
     unique('catalog_product_category_events_scope_id_uk').on(table.tenantId, table.productCategoryEventId),
-    unique('catalog_product_category_events_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    // One statement of a Product's assignments changes several Categories, each with its own event.
+    unique('catalog_product_category_events_invocation_uk').on(
+      table.tenantId,
+      table.actionInvocationId,
+      table.categoryId,
+    ),
     uniqueIndex('catalog_product_category_events_category_revision_uk')
       .on(table.tenantId, table.categoryId, table.categoryRevision)
-      .where(sql`${table.changeKind} in ('CREATED', 'RENAMED', 'MOVED', 'RETIRED')`),
+      .where(sql`${table.changeKind} in ('CREATED', 'RENAMED', 'REVISED', 'MOVED', 'RETIRED', 'REACTIVATED')`),
     foreignKey({
       columns: [table.tenantId, table.categoryId],
       foreignColumns: [productCategories.tenantId, productCategories.categoryId],
@@ -3284,7 +3429,7 @@ export const productCategoryEvents = catalogSchema.table.withRLS(
     index('catalog_product_category_events_history_idx').on(table.tenantId, table.categoryId, table.recordedAt),
     check(
       'catalog_product_category_events_kind_ck',
-      sql`${table.changeKind} in ('CREATED', 'RENAMED', 'MOVED', 'RETIRED', 'ASSIGNED', 'UNASSIGNED')`,
+      sql`${table.changeKind} in ('CREATED', 'RENAMED', 'REVISED', 'MOVED', 'RETIRED', 'REACTIVATED', 'ASSIGNED', 'UNASSIGNED')`,
     ),
     check(
       'catalog_product_category_events_revisions_ck',
@@ -3293,7 +3438,7 @@ export const productCategoryEvents = catalogSchema.table.withRLS(
     check('catalog_product_category_events_category_revision_ck', sql`${table.categoryRevision} > 0`),
     check(
       'catalog_product_category_events_snapshot_ck',
-      sql`${table.changeKind} not in ('CREATED', 'RENAMED', 'MOVED', 'RETIRED') or (${table.nextName} is not null and ${table.nextLifecycleState} is not null)`,
+      sql`${table.changeKind} not in ('CREATED', 'RENAMED', 'REVISED', 'MOVED', 'RETIRED', 'REACTIVATED') or (${table.nextName} is not null and ${table.nextLifecycleState} is not null)`,
     ),
     check(
       'catalog_product_category_events_previous_lifecycle_ck',
@@ -4509,6 +4654,7 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
 const catalogDatabaseSchema = {
   productInventoryEpochs,
   publicationSourceEpochs,
+  catalogCategorySourceCorrelations,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
@@ -4534,6 +4680,8 @@ const catalogDatabaseSchema = {
   catalogMediaAssignmentSets,
   productLocalizedFactRevisions,
   productLocalizedFacts,
+  productSupplementaryFactRevisions,
+  productSupplementaryFacts,
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
   brandRevisions,
@@ -4606,6 +4754,7 @@ const catalogDatabaseSchema = {
 export const CATALOG_TABLES = [
   productInventoryEpochs,
   publicationSourceEpochs,
+  catalogCategorySourceCorrelations,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
@@ -4631,6 +4780,8 @@ export const CATALOG_TABLES = [
   catalogMediaAssignmentSets,
   productLocalizedFactRevisions,
   productLocalizedFacts,
+  productSupplementaryFactRevisions,
+  productSupplementaryFacts,
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
   brandRevisions,

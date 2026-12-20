@@ -463,7 +463,34 @@ describe('Define Price Action', () => {
       }),
   );
 
-  it.effect('keeps key conflicts and future-first-revision rejection distinct', () =>
+  it.effect('passes a first revision that starts after the operation on to persistence', () =>
+    Effect.gen(function* defineFuture() {
+      const effectiveFrom = '2099-01-01T00:00:00.000Z';
+      const commands: unknown[] = [];
+      yield* applyPriceDefinition(
+        {
+          ...payload,
+          effectiveFrom,
+          sourceAssertion: {
+            ...payload.sourceAssertion,
+            timing: {
+              ...payload.sourceAssertion.timing,
+              ownerBusinessEffectiveAt: effectiveFrom,
+              sourceEffectiveAt: effectiveFrom,
+            },
+          },
+        },
+        trusted,
+        servicesFor((command) => {
+          commands.push(command);
+          return Effect.succeed({ outcome: 'CONFLICT' as const, reason: 'EXACT_KEY_ALREADY_BOUND' as const });
+        }),
+      );
+      expect(commands).toMatchObject([{ effectiveFrom }]);
+    }),
+  );
+
+  it.effect('keeps key conflicts and refused-effective-time rejection distinct', () =>
     Effect.gen(function* rejectConflicts() {
       const conflict = yield* applyPriceDefinition(
         payload,

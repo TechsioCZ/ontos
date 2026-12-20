@@ -14,6 +14,7 @@ import { CommercialFeeScheduleApi } from './apis/commercial-fee-schedule.ts';
 import { CommitmentConfirmationVerificationApi } from '@app/pricing-contracts/commitment-confirmation-verification';
 import { ContractualDiscountResultLookupApi } from './apis/contractual-discount-result-lookup.ts';
 import { CurrencySupportResultLookupApi } from './apis/currency-support-result-lookup.ts';
+import { CurrentPricesByIdentityApi } from './apis/current-prices-by-identity.ts';
 import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricing-decision';
 import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-supported-currencies';
 import { DefineCommercialFeeActionApi } from './apis/define-commercial-fee-action.ts';
@@ -77,6 +78,7 @@ export const pricingApi = HttpApi.make('PricingApi')
   .addHttpApi(CommitmentConfirmationVerificationApi)
   .addHttpApi(ContractualDiscountResultLookupApi)
   .addHttpApi(CurrencySupportResultLookupApi)
+  .addHttpApi(CurrentPricesByIdentityApi)
   .addHttpApi(CurrentPricingDecisionApi)
   .addHttpApi(CurrentSupportedCurrenciesApi)
   .addHttpApi(DefineCommercialFeeActionApi)

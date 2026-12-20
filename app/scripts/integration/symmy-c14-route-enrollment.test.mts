@@ -306,6 +306,8 @@ it.live(
         // The receivers this composition does not install stay pending, each named by its declared call.
         expect(enrollment.pending.map(({ workloadKey }) => workloadKey)).toEqual([
           'commerce.assortment.symmy-fixture-rule-import',
+          'commerce.assortment.symmy-product-visibility',
+          'commerce.order.symmy-invoice-import',
           'commerce.tax.symmy-seller-vat-fixture-import',
         ]);
         const systemBindings =

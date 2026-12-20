@@ -59,6 +59,7 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
       AddSavedCounterpartyAddressFromProfileEffect: () => null,
       AddSavedRetailAddressFromOwnerReceipts: () => null,
       AddSavedRetailAddressFromProfileEffect: () => null,
+      AlignPartyNamesFromParty: () => null,
       AssignCounterpartyPriceGroup: ({ payload }) =>
         target('COUNTERPARTY_PURCHASING_PROFILE', payload.profile.resourceId),
       AssignCustomerPriceGroup: ({ payload }) => target('RETAIL_CUSTOMER_PROFILE', payload.profile.resourceId),
@@ -71,6 +72,7 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
       EndPartyContactPoint: ({ payload }) => contactTarget(payload.contactPointRef.resourceId),
       EnsureRetailProfile: ({ payload }) => partyTarget(payload.subject.partyRef.resourceId),
       EnsureRetailProfileFromParty: () => null,
+      NoOwnerWrite: () => null,
       OnboardCounterpartyCustomer: ({ payload }) => partyTarget(payload.partyRef.resourceId),
       OnboardCounterpartyCustomerFromParty: () => null,
       OrganizationCustomerProfileIco: ({ payload }) => profileTarget(payload.profileRef),
@@ -85,6 +87,10 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
         payload.priorCaseRef === undefined ? null : target('DUPLICATE_CANDIDATE', payload.priorCaseRef.resourceId),
       PartyUpdate: ({ payload }) => partyTarget(payload.partyRef.resourceId),
       RemoveSavedAddress: ({ payload }) => profileTarget(payload.profile.profileRef),
+      ReplaceOfficialIdentifier: ({ payload }) => partyTarget(payload.partyRef.resourceId),
+      ReplaceOfficialIdentifierFromParty: () => null,
+      SetCustomerProfileNote: ({ payload }) => profileTarget(payload.profileRef),
+      SetCustomerProfileNoteFromProfileEffect: () => null,
       UpdatePartyContactPoint: ({ payload }) => contactTarget(payload.contactPointRef.resourceId),
       UpdateSavedAddress: ({ payload }) => profileTarget(payload.profile.profileRef),
     }),
@@ -131,10 +137,14 @@ const deferredSource = (intent: SymmyPartyCommerceIntent): Source | null | 'DIRE
       AddSavedCounterpartyAddressFromProfileEffect: ({ payload }) => payload.source?.identity ?? null,
       AddSavedRetailAddressFromOwnerReceipts: ({ payload }) => payload.source?.identity ?? null,
       AddSavedRetailAddressFromProfileEffect: ({ payload }) => payload.source?.identity ?? null,
+      AlignPartyNamesFromParty: ({ sourceReference }) => flattenSourceReference(sourceReference),
       CreateCounterpartyProfileFromCounterparty: ({ payload }) => flattenProfileSource(payload.source),
       EnsureRetailProfileFromParty: ({ payload }) => flattenProfileSource(payload.source),
+      NoOwnerWrite: ({ sourceReference }) => flattenSourceReference(sourceReference),
       OnboardCounterpartyCustomerFromParty: ({ payload }) => flattenSourceReference(payload.sourceReference),
       OrganizationCustomerProfileIcoFromProfileEffect: ({ sourceReference }) => flattenSourceReference(sourceReference),
+      ReplaceOfficialIdentifierFromParty: ({ sourceReference }) => flattenSourceReference(sourceReference),
+      SetCustomerProfileNoteFromProfileEffect: ({ payload }) => flattenProfileSource(payload.source),
     }),
     Match.orElse(() => 'DIRECT' as const),
   );
@@ -160,6 +170,8 @@ const organizationBusinessUse = (
   }
   return Match.value(intent).pipe(
     Match.tags({
+      AlignPartyNamesFromParty: ({ payload }) =>
+        payload.businessName === undefined ? null : ('COMPANY_NAME' as const),
       AssignCounterpartyPriceGroup: ({ payload }) =>
         payload.processingKind === 'ORGANIZATION_BUSINESS' ? ('PRICE_GROUP_ASSIGNMENT' as const) : null,
       CustomerGroupMembership: ({ payload }) =>

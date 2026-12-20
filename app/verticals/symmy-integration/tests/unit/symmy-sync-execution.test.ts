@@ -119,11 +119,170 @@ const refreshed = (hash = requestHash) =>
     replayed: true,
   });
 
+const uuid = (prefix: string, index: number) => `${prefix}-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
+describe('a synchronous effect the owner already holds', () => {
+  it.effect('answers accepted_no_change without any owner adapter or executor', () =>
+    Effect.gen(function* keptAssignment() {
+      const kept = Schema.decodeUnknownSync(Schema.toType(AdmitSymmySyncResultSchema))({
+        ...admitted,
+        plan: {
+          ...admitted.plan,
+          items: [
+            {
+              ...firstItem,
+              effects: [
+                {
+                  effectKey: 'price-list-assignment',
+                  intent: { _tag: 'NoOwnerWrite', status: 'accepted_no_change' },
+                  itemId,
+                  ref: first.ref,
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const result = yield* executeSymmySyncAdmission(kept, 'b'.repeat(64), 1).pipe(
+        Effect.provideService(SymmySyncOriginalInvocationFacts, { read: () => Effect.succeedNone }),
+        Effect.provideService(SymmyEffectAdapters, { adapters: [] }),
+      );
+      expect(result.items[0]?.effects).toMatchObject([{ effectId, status: 'accepted_no_change' }]);
+    }),
+  );
+});
+
+describe('a synchronous price list assignment the owner held at admission', () => {
+  it.effect('is read again by its owner adapter, without a pinned executor, also on a repeated request', () =>
+    Effect.gen(function* readAgain() {
+      const kept = Schema.decodeUnknownSync(Schema.toType(AdmitSymmySyncResultSchema))({
+        ...admitted,
+        plan: {
+          ...admitted.plan,
+          items: [
+            {
+              ...firstItem,
+              effects: [
+                {
+                  effectKey: 'price-list-assignment',
+                  intent: {
+                    _tag: 'NoOwnerWrite',
+                    keptAssignment: {
+                      priceGroupRef: {
+                        moduleId: 'pricing.price-group-catalog',
+                        resourceId: nativeId,
+                        resourceType: 'pricing.price-group-catalog.price-group',
+                        tenantId,
+                      },
+                      request: {
+                        issuer: 'INTERNAL',
+                        mappingRevision: 'mapping-1',
+                        namespace: 'customers',
+                        profileRefs: [
+                          {
+                            kind: 'RETAIL',
+                            moduleId: 'commerce.customer-context',
+                            resourceId: nativeId,
+                            resourceType: 'commerce.customer-context.retail-customer-profile',
+                            tenantId,
+                          },
+                        ],
+                        recordType: 'CUSTOMER',
+                        route: { id: routeId, revision: 'route-1' },
+                      },
+                    },
+                    status: 'accepted_no_change',
+                  },
+                  itemId,
+                  ref: first.ref,
+                },
+              ],
+            },
+          ],
+        },
+        replayed: true,
+      });
+      const result = yield* executeSymmySyncAdmission(kept, 'b'.repeat(64), 1).pipe(
+        Effect.provideService(SymmySyncOriginalInvocationFacts, { read: () => Effect.succeedNone }),
+        Effect.provideService(SymmyEffectAdapters, {
+          adapters: [
+            {
+              execute: (input) =>
+                Effect.succeed({
+                  effectId: input.effect.ref.effectId,
+                  owner: input.effect.ref.operation.moduleId,
+                  status: 'conflict' as const,
+                }),
+              operation: first.ref.operation,
+              recover: () => Effect.fail(symmyJobWorkerUnavailable()),
+            },
+          ],
+        }),
+      );
+      expect(result.items[0]?.effects).toMatchObject([{ effectId, status: 'conflict' }]);
+    }),
+  );
+});
+
+describe('synchronous item concurrency', () => {
+  it.effect('writes independent items side by side and still answers them in request order', () =>
+    Effect.gen(function* sideBySide() {
+      const several = Schema.decodeUnknownSync(Schema.toType(AdmitSymmySyncResultSchema))({
+        ...admitted,
+        plan: {
+          ...admitted.plan,
+          items: Array.from({ length: 6 }, (_item, index) => ({
+            ...firstItem,
+            effects: firstItem.effects.map((effect) => ({
+              ...effect,
+              itemId: uuid('30000000', index),
+              ref: { ...effect.ref, effectId: uuid('20000000', index) },
+            })),
+            itemId: uuid('30000000', index),
+            itemKey: `row-${index}`,
+          })),
+        },
+      });
+      let running = 0;
+      let most = 0;
+      const result = yield* executeSymmySyncAdmission(several, 'b'.repeat(64), 3).pipe(
+        Effect.provideService(SymmySyncOriginalInvocationFacts, { read: () => Effect.succeedNone }),
+        Effect.provideService(SymmyEffectAdapters, {
+          adapters: [
+            {
+              execute: (input) =>
+                Effect.gen(function* slowOwner() {
+                  running += 1;
+                  most = Math.max(most, running);
+                  // Earlier items yield more often, so a result ordered by completion would come back reversed.
+                  const position = several.plan.items.findIndex((planned) => planned.itemId === input.effect.itemId);
+                  yield* Effect.forEach(Array.from({ length: 6 - position }), () => Effect.yieldNow, { discard: true });
+                  running -= 1;
+                  return {
+                    effectId: input.effect.ref.effectId,
+                    owner: input.effect.ref.operation.moduleId,
+                    status: 'accepted_change' as const,
+                  };
+                }),
+              operation: first.ref.operation,
+              recover: () => Effect.fail(symmyJobWorkerUnavailable()),
+            },
+          ],
+        }),
+      );
+      expect(result.items.map((answered) => answered.itemId)).toEqual(
+        several.plan.items.map((planned) => planned.itemId),
+      );
+      expect(most).toBe(3);
+    }),
+  );
+});
+
 describe('synchronous fresh original invocation facts', () => {
   it.effect('distinguishes failure before owner dispatch from a possibly committed write', () =>
     Effect.gen(function* ownerFailureBoundary() {
       for (const dispatchPossible of [false, true]) {
-        const result = yield* executeSymmySyncAdmission(admitted, 'b'.repeat(64)).pipe(
+        const result = yield* executeSymmySyncAdmission(admitted, 'b'.repeat(64), 1).pipe(
           Effect.provideService(SymmySyncOriginalInvocationFacts, { read: () => Effect.succeedNone }),
           Effect.provideService(SymmyEffectAdapters, {
             adapters: [
@@ -152,7 +311,7 @@ describe('synchronous fresh original invocation facts', () => {
   it.effect('reads the just-committed current native identity instead of reusing the pre-admission snapshot', () =>
     Effect.gen(function* actualFreshCapability() {
       const stages: string[] = [];
-      const result = yield* executeSymmySyncAdmission(admitted, 'b'.repeat(64)).pipe(
+      const result = yield* executeSymmySyncAdmission(admitted, 'b'.repeat(64), 1).pipe(
         Effect.provideService(SymmySyncOriginalInvocationFacts, {
           read: (requested) =>
             Effect.gen(function* freshRead() {

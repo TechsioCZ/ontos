@@ -7,7 +7,7 @@
  * MicroVertical: only the composing host (the Shell) imports this.
  */
 export { assetByteSourceRead } from '../generated-reads/asset-byte-source.ts';
-export { MediaByteSource } from './byte-source-contract.ts';
+export { isCallersReservation, MediaByteSource } from './byte-source-contract.ts';
 export type { MediaByteSourceOffer } from './byte-source-contract.ts';
 export { confirmReservedUpload } from './confirm-upload.ts';
 export { disposalAttemptKey, disposeMediaContent } from './disposal-executor.ts';

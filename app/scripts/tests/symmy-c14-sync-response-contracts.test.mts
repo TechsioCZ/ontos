@@ -6,13 +6,11 @@ import {
 } from '@app/symmy-integration/api/admit-symmy-sync-action';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { Effect, Exit, Logger, Redacted, Schema } from 'effect';
-import { FetchHttpClient, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import {
   SymmyClientIdempotencyKeySchema,
-  SymmyStockDependencyNotReadyProblemSchema,
-  SymmyStockInputProblemSchema,
   SymmyUnavailableProblemSchema,
 } from '../../apps/shell-super-app/api/symmy/contract.ts';
 import { makeSymmyGovernedDispatch } from '../../apps/shell-super-app/api/symmy/governed-dispatch.ts';
@@ -35,10 +33,10 @@ const unitRef = {
 };
 const row = {
   businessObservedAt: '2026-01-01T10:00:00.000Z',
-  itemKey: 'unprovisioned-stock',
   locationKey: 'warehouse',
-  quantity: { amount: '10', unitId: unitRef.resourceId },
+  quantity: '10',
   revision: '1',
+  sku: 'unprovisioned-stock',
   sourceReference: 'stock-source',
 };
 const route = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
@@ -99,96 +97,17 @@ const admission: SymmyIngressAdmission = {
 };
 const dispatch = makeSymmyGovernedDispatch(Effect.succeed('test-request'));
 const idempotencyKey = Schema.decodeUnknownSync(SymmyClientIdempotencyKeySchema)('test-stock-key');
-const stockFailure = (input: {
-  readonly admission?: SymmyIngressAdmission;
-  readonly fetch: typeof globalThis.fetch;
-  readonly row?: typeof row;
-}) =>
+const stockFailure = (input: { readonly admission?: SymmyIngressAdmission; readonly fetch: typeof globalThis.fetch }) =>
   dispatch
     .apply({
       admission: input.admission ?? admission,
       request: {
         idempotencyKey,
         route: 'inventoryStockBatch',
-        stock: Schema.decodeUnknownSync(SymmyStockBatchRequestSchema)({ stock: [input.row ?? row] }).stock,
+        stock: Schema.decodeUnknownSync(SymmyStockBatchRequestSchema)({ stock: [row] }).stock,
       },
     })
     .pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, input.fetch));
-
-const problemBody = <A extends { readonly status: number }>(schema: Schema.ConstraintEncoder<A>, value: A) =>
-  HttpServerResponse.schemaJson(schema)(value, { status: value.status }).pipe(
-    Effect.flatMap((response) => Effect.promise(() => HttpServerResponse.toWeb(response).text())),
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))),
-  );
-
-for (const reason of ['ITEM_NOT_PROVISIONED', 'POSITION_NOT_FOUND'] as const) {
-  it.effect(`decodes Shell's public ${reason} refusal without admitting or importing Stock`, () =>
-    Effect.gen(function* stockReadinessContract() {
-      const requests: string[] = [];
-      const failure = yield* stockFailure({
-        fetch: (url) => {
-          requests.push(new Request(url).url);
-          return Promise.resolve(Response.json({ _tag: 'UNRESOLVED', reason }));
-        },
-      });
-      expect(Schema.is(SymmyStockDependencyNotReadyProblemSchema)(failure)).toBe(true);
-      const publicProblem = yield* Schema.decodeUnknownEffect(SymmyStockDependencyNotReadyProblemSchema)(failure);
-      expect(Schema.is(syncNegativeResponseSchemas.unavailable)(publicProblem)).toBe(false);
-      const body = yield* problemBody(SymmyStockDependencyNotReadyProblemSchema, publicProblem);
-      const decoded = yield* decodeInternalSyncProblem({
-        body,
-        phase: 'stock-unprovisioned-row',
-        schema: syncNegativeResponseSchemas.stockDependency,
-        status: 503,
-      });
-      expect(decoded).toMatchObject({
-        itemKey: row.itemKey,
-        locationKey: row.locationKey,
-        reason,
-        retryable: true,
-        status: 503,
-      });
-      expect(requests).toHaveLength(1);
-      expect(requests[0]).toContain('/reads/source-stock-position-resolution');
-    }),
-  );
-}
-
-it.effect('validates exact unit and location refusals before any owner request', () =>
-  Effect.gen(function* stockInputContracts() {
-    for (const input of [
-      { changed: { ...row, locationKey: 'not-enrolled' }, reason: 'LOCATION_NOT_ENROLLED' },
-      {
-        changed: { ...row, quantity: { ...row.quantity, unitId: otherId } },
-        reason: 'UNIT_NOT_ENROLLED',
-      },
-    ] as const) {
-      let requests = 0;
-      const failure = yield* stockFailure({
-        fetch: () => {
-          requests += 1;
-          return Promise.resolve(Response.json({}));
-        },
-        row: input.changed,
-      });
-      const problem = yield* Schema.decodeUnknownEffect(SymmyStockInputProblemSchema)(failure);
-      const decoded = yield* decodeInternalSyncProblem({
-        body: yield* problemBody(SymmyStockInputProblemSchema, problem),
-        phase: input.reason === 'LOCATION_NOT_ENROLLED' ? 'stock-unenrolled-location' : 'stock-unenrolled-unit',
-        schema: syncNegativeResponseSchemas.stockInput,
-        status: problem.status,
-      });
-      expect(decoded).toMatchObject({
-        itemKey: row.itemKey,
-        locationKey: input.changed.locationKey,
-        reason: input.reason,
-        status: 422,
-      });
-      expect('retryable' in decoded).toBe(false);
-      expect(requests).toBe(0);
-    }
-  }),
-);
 
 it.effect(
   'answers ineligibility as forbidden, a cancelled replay as unresolved and a rolled back admission as unavailable',

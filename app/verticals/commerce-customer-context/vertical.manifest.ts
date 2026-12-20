@@ -112,6 +112,8 @@ import { CustomerProfileOrganizationIcoFactsApi } from './shared/apis/customer-p
 import { customerProfileOrganizationIcoFactsRead } from './src/api/customer-profile-organization-ico-facts.read.ts';
 import { CustomerProfileReadApi } from './shared/apis/customer-profile-read.ts';
 import { CustomerProfileSourceApi } from './shared/apis/customer-profile-source.ts';
+import { CustomerProfileSourceFactsApi } from '@app/commerce-customer-context-contracts/customer-profile-source-facts';
+import { customerProfileSourceFactsRead } from './src/api/customer-profile-source-facts.read.ts';
 import { CustomerProfileSourcePageApi } from './shared/apis/customer-profile-source-page.ts';
 import { customerProfileSourcePageRead } from './src/api/customer-profile-source-page.read.ts';
 import { CustomerProfileSourcePartiesApi } from './shared/apis/customer-profile-source-parties.ts';
@@ -249,8 +251,12 @@ import { SavedAddressDefaultsApi } from './shared/apis/saved-address-defaults.ts
 import { SavedAddressDetailApi } from './shared/apis/saved-address-detail.ts';
 import { SavedAddressListApi } from './shared/apis/saved-address-list.ts';
 import { savedAddressResourceDescriptor } from './shared/resources/saved-address.ts';
+import { SavedAddressSourceBindingsApi } from '@app/commerce-customer-context-contracts/saved-address-source-bindings';
+import { savedAddressSourceBindingsRead } from './src/api/saved-address-source-bindings.read.ts';
 import { SavedAddressSourceReceiptApi } from './shared/apis/saved-address-source-receipt.ts';
 import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-receipt.read.ts';
+import { SetCustomerProfileNoteActionApi } from './shared/apis/set-customer-profile-note-action.ts';
+import { setCustomerProfileNoteAction } from './src/actions/set-customer-profile-note.action.ts';
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { SourceProfileSubjectApi } from './shared/apis/source-profile-subject.ts';
@@ -446,6 +452,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       revokeGuestSessionAction,
       revokeRetailPortalPermissionAction,
       revokeRetailPortalProfileBindingAction,
+      setCustomerProfileNoteAction,
       setDefaultBillingAddressAction,
       setDefaultDeliveryDestinationAction,
       startPortalEnrollmentAction,
@@ -498,6 +505,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'customer-profile-organization-ico-facts': CustomerProfileOrganizationIcoFactsApi,
       'customer-profile-read': CustomerProfileReadApi,
       'customer-profile-source': CustomerProfileSourceApi,
+      'customer-profile-source-facts': CustomerProfileSourceFactsApi,
       'customer-profile-source-page': CustomerProfileSourcePageApi,
       'customer-profile-source-parties': CustomerProfileSourcePartiesApi,
       'customer-profile-trading-gate': CustomerProfileTradingGateApi,
@@ -557,7 +565,9 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'saved-address-defaults': SavedAddressDefaultsApi,
       'saved-address-detail': SavedAddressDetailApi,
       'saved-address-list': SavedAddressListApi,
+      'saved-address-source-bindings': SavedAddressSourceBindingsApi,
       'saved-address-source-receipt': SavedAddressSourceReceiptApi,
+      'set-customer-profile-note-action': SetCustomerProfileNoteActionApi,
       'source-profile-subject': SourceProfileSubjectApi,
       'storefront-purchasing-context': StorefrontPurchasingContextApi,
       'update-customer-group-action': UpdateCustomerGroupActionApi,
@@ -602,6 +612,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'change-customer-profile-ico-action',
         operationKey: 'changeCustomerProfileIcoAction.execute',
         registration: changeCustomerProfileIcoAction,
+      },
+      {
+        apiKey: 'set-customer-profile-note-action',
+        operationKey: 'setCustomerProfileNoteAction.execute',
+        registration: setCustomerProfileNoteAction,
       },
       {
         apiKey: 'change-organization-customer-profile-ico-action',
@@ -677,6 +692,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'customer-profile-organization-ico-facts',
         operationKey: 'customerProfileOrganizationIcoFacts.execute',
         registration: customerProfileOrganizationIcoFactsRead,
+      },
+      {
+        apiKey: 'customer-profile-source-facts',
+        operationKey: 'customerProfileSourceFacts.execute',
+        registration: customerProfileSourceFactsRead,
       },
       {
         apiKey: 'customer-profile-source-page',
@@ -837,6 +857,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'retail-portal-permission-states',
         operationKey: 'retailPortalPermissionStates.execute',
         registration: retailPortalPermissionStatesRead,
+      },
+      {
+        apiKey: 'saved-address-source-bindings',
+        operationKey: 'savedAddressSourceBindings.execute',
+        registration: savedAddressSourceBindingsRead,
       },
       {
         apiKey: 'saved-address-source-receipt',
@@ -1475,6 +1500,28 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         entrypointKey: 'commerce.customer-context.api.saved-address-source-receipt',
         evidence: [currentProcessingEligibilityEvidence, currentAntiResurrectionEvidence],
         key: 'commerce.customer-context.requirement.saved-address-source-receipt-privacy',
+        provider: {
+          entrypointKey: sourcePrivacyProviderEntrypoint,
+          moduleId: privacyModuleId,
+          schemaVersion: '2',
+        },
+      },
+      {
+        condition: currentSourceProcessingCondition,
+        entrypointKey: 'commerce.customer-context.api.saved-address-source-bindings',
+        evidence: [currentProcessingEligibilityEvidence, currentAntiResurrectionEvidence],
+        key: 'commerce.customer-context.requirement.saved-address-source-bindings-privacy',
+        provider: {
+          entrypointKey: sourcePrivacyProviderEntrypoint,
+          moduleId: privacyModuleId,
+          schemaVersion: '2',
+        },
+      },
+      {
+        condition: currentSourceProcessingCondition,
+        entrypointKey: 'commerce.customer-context.set-customer-profile-note',
+        evidence: [currentProcessingEligibilityEvidence, currentAntiResurrectionEvidence],
+        key: 'commerce.customer-context.requirement.set-customer-profile-note-privacy',
         provider: {
           entrypointKey: sourcePrivacyProviderEntrypoint,
           moduleId: privacyModuleId,

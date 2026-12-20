@@ -25,6 +25,7 @@ import {
   projectSymmyExecutionJob,
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import {
+  SYMMY_JOB_DELIVERY_BUDGET_MS,
   collectSymmyWorkerDefectFrames,
   makeSymmyJobWorker,
   SymmyJobWorkerError,
@@ -32,6 +33,7 @@ import {
   SymmyWorkerIdentity,
   SymmyJobExecutionPersistence,
 } from '../../src/services/symmy-job-worker.service.ts';
+import { executeSymmyJobWorker } from '../../src/workers/execute-symmy-job.worker.ts';
 import type {
   SymmyEffectAdapter,
   SymmyEffectAdapterInput,
@@ -246,6 +248,9 @@ const harness = () => {
   const lineage = new Map<string, 'waiting' | 'refused'>();
   let notified = 0;
   let notificationFails = false;
+  let jobLoads = 0;
+  /** Another holder moved the row on after this delivery claimed it. */
+  let rowMovedOn = false;
   const claimed: string[] = [];
   const executed: SymmyPinnedEffect[] = [];
   const recovered: SymmyPinnedEffect[] = [];
@@ -312,10 +317,22 @@ const harness = () => {
         return { effect: Option.some(entry.effect), mode, version };
       }),
     load: () =>
+      Effect.suspend(() => {
+        jobLoads += 1;
+        return executed.length >= outageAfterExecutions
+          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
+          : Effect.succeed(jobPresent ? Option.some(job) : Option.none());
+      }),
+    loadEffect: (_jobId: string, readId: string) =>
       Effect.suspend(() =>
         executed.length >= outageAfterExecutions
           ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
-          : Effect.succeed(jobPresent ? Option.some(job) : Option.none()),
+          : Effect.succeed(
+              Option.fromUndefinedOr(job.effects.find(({ effect }) => effect.ref.effectId === readId)).pipe(
+                Option.filter(() => jobPresent),
+                Option.map((saved) => (rowMovedOn ? { ...saved, version: saved.version + 1 } : saved)),
+              ),
+            ),
       ),
     markBlocked: (_jobId: string, markedId: string) =>
       Effect.sync(() => {
@@ -527,6 +544,7 @@ const harness = () => {
     },
     executed,
     job: () => job,
+    jobLoads: () => jobLoads,
     jobPresent: (value: boolean) => {
       jobPresent = value;
     },
@@ -557,6 +575,9 @@ const harness = () => {
     },
     routeEligible: (value: boolean) => {
       routeEligible = value;
+    },
+    rowMovedOn: () => {
+      rowMovedOn = true;
     },
     systemEligible: (value: boolean) => {
       systemEligible = value;
@@ -971,6 +992,30 @@ describe('Symmy durable execution and original-effect recovery', () => {
     }),
   );
 
+  it.effect('reads the whole job once per wave and never once per effect', () =>
+    Effect.gen(function* loadsPerWave() {
+      const fixture = harness();
+      fixture.replaceJob({
+        ...initialJob,
+        effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+      });
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.executed).toHaveLength(2);
+      // The load that admits the delivery and the refresh that ends its one wave.
+      expect(fixture.jobLoads()).toBe(2);
+    }),
+  );
+
+  it.effect('makes no owner call when the claimed row no longer matches the database', () =>
+    Effect.gen(function* movedRow() {
+      const fixture = harness();
+      fixture.rowMovedOn();
+      const failed = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(failed).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+      expect(fixture.executed).toEqual([]);
+    }),
+  );
+
   it.effect('shows fresh revoked authority as blocked and reactivates only the same effect', () =>
     Effect.gen(function* blockedOriginal() {
       const fixture = harness();
@@ -1131,6 +1176,27 @@ describe('Symmy durable execution and original-effect recovery', () => {
       expect(Option.isNone(fixture.job().effects[1]?.outcome ?? Option.none())).toBe(true);
     }),
   );
+  it.effect('stops starting effects when the delivery budget is spent and finishes in the next delivery', () =>
+    Effect.gen(function* budgetedDelivery() {
+      const fixture = harness();
+      fixture.replaceJob({
+        ...initialJob,
+        effects: initialJob.effects.map((saved) => ({ ...saved, outcome: Option.none(), state: 'planned' as const })),
+      });
+      fixture.execute((effect) =>
+        TestClock.adjust(SYMMY_JOB_DELIVERY_BUDGET_MS).pipe(Effect.andThen(defaultExecute(effect))),
+      );
+      const worker = yield* fixture.makeWorker();
+      const deferred = yield* Effect.flip(worker.execute({ jobId }, context));
+      expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
+      expect(deferred).toMatchObject({ wakeAtMs: SYMMY_JOB_DELIVERY_BUDGET_MS + 5000 });
+      expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'planned']);
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId, effectId]);
+      expect(SYMMY_JOB_DELIVERY_BUDGET_MS).toBeLessThan(executeSymmyJobWorker.descriptor.leaseDurationMs);
+    }),
+  );
+
   it.effect('continues an independent branch after an uncertain owner response', () =>
     Effect.gen(function* independentBranches() {
       const fixture = harness();

@@ -233,7 +233,7 @@ export const requireSupportedPartyEvidenceOperation = (
   );
 };
 
-const sourceDecisionEvidence = (assertion: PartyClientSourceAssertion, exactOccurrence: boolean) => {
+export const sourceDecisionEvidence = (assertion: PartyClientSourceReference, exactOccurrence: boolean) => {
   const { issuer, namespace, recordType, routeRef } = assertion.source;
   const source = sql`jsonb_build_object('issuer', ${issuer}::text, 'namespace', ${namespace}::text, 'recordType', ${recordType}::text, 'routeRef', ${routeRef}::text)`;
   const occurrence = exactOccurrence
@@ -307,7 +307,7 @@ export const findPartySourceTargetMetadata = Effect.fn('PartyClientSourceEvidenc
 export const findPartySourceDecision = Effect.fn('PartyClientSourceEvidence.findDecision')(function* findDecision(
   transaction: Pick<PartyTransaction, 'select'>,
   tenantId: string,
-  assertion: PartyClientSourceAssertion,
+  assertion: PartyClientSourceReference,
   exactOccurrence: boolean,
 ) {
   const identity = and(

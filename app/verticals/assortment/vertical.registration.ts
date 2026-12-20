@@ -21,6 +21,7 @@ import { replaceApplicabilityBindingAction } from './src/actions/replace-applica
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
+import { setSourceProductVisibilityAction } from './src/actions/set-source-product-visibility.action.ts';
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
 import { storefrontPurchaseEligibilityRead } from './src/api/storefront-purchase-eligibility.read.ts';
@@ -42,6 +43,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     replaceApplicabilityBindingAction,
     replaceClosedAssortmentBoundaryAction,
     retireRuleAction,
+    setSourceProductVisibilityAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {

@@ -23,7 +23,8 @@ export const ConfirmGtinPayloadSchema = Schema.Struct({
   attributionEvidenceRef: ProductEvidenceReferenceSchema,
   code: GtinCodeSchema,
   effectiveAt: ProductInstantSchema,
-  expectedRevision: Schema.Literal(0),
+  /** Zero for a first assignment; the current revision confirms again a RETIRED code for its own target. */
+  expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   reason: ProductReasonSchema,
   target: GtinTargetSchema,
 });

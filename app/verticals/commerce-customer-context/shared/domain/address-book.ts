@@ -1,49 +1,33 @@
+import {
+  AddressBookProfileSchema,
+  PostalAddressSchema,
+  SavedAddressCompanyNameSchema,
+  SavedAddressPhoneSchema,
+  SavedAddressPurposesSchema,
+  SavedAddressRecipientNameSchema,
+} from '@app/commerce-customer-context-contracts/domain/saved-address-fields';
+import type { SavedAddressPurpose } from '@app/commerce-customer-context-contracts/domain/saved-address-fields';
 import { Schema } from 'effect';
 import { PartyContactPointRefSchema } from '@app/party-registry/resources/party-contact-point';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
-import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
-import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 import { SavedAddressRefSchema } from '../resources/saved-address.ts';
 
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
-const CountryCode = Schema.String.check(Schema.isPattern(/^[A-Z]{2}$/u));
 
-export const AddressBookProfileSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('RETAIL'), profileRef: RetailCustomerProfileRefSchema }),
-  Schema.Struct({
-    counterpartyRef: CounterpartyRefSchema,
-    kind: Schema.Literal('COUNTERPARTY'),
-    profileRef: CounterpartyPurchasingProfileRefSchema,
-  }).check(
-    Schema.makeFilter(({ counterpartyRef, profileRef }) =>
-      counterpartyRef.tenantId === profileRef.tenantId
-        ? undefined
-        : 'The Counterparty and purchasing profile must belong to the same Tenant',
-    ),
-  ),
-]);
-export type AddressBookProfile = typeof AddressBookProfileSchema.Type;
-
-export const PostalAddressSchema = Schema.Struct({
-  addressLine1: NonEmptyText,
-  addressLine2: Schema.optional(NonEmptyText),
-  city: NonEmptyText,
-  countryCode: CountryCode,
-  postalCode: NonEmptyText,
-  region: Schema.optional(NonEmptyText),
-});
-export type PostalAddress = typeof PostalAddressSchema.Type;
-
-export const SavedAddressPurposeSchema = Schema.Literals(['BILLING', 'DELIVERY']);
-export type SavedAddressPurpose = typeof SavedAddressPurposeSchema.Type;
-export const SavedAddressPurposesSchema = Schema.Array(SavedAddressPurposeSchema).check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(2),
-  Schema.makeFilter((purposes) =>
-    new Set(purposes).size === purposes.length ? undefined : 'Address purposes must be unique',
-  ),
-);
+export {
+  AddressBookProfileSchema,
+  PostalAddressSchema,
+  SavedAddressCompanyNameSchema,
+  SavedAddressPhoneSchema,
+  SavedAddressPurposeSchema,
+  SavedAddressPurposesSchema,
+  SavedAddressRecipientNameSchema,
+} from '@app/commerce-customer-context-contracts/domain/saved-address-fields';
+export type {
+  AddressBookProfile,
+  PostalAddress,
+  SavedAddressPurpose,
+} from '@app/commerce-customer-context-contracts/domain/saved-address-fields';
 
 export const SavedAddressOriginSchema = Schema.Union([
   Schema.Struct({
@@ -70,11 +54,14 @@ export type SavedAddressOrigin = typeof SavedAddressOriginSchema.Type;
  */
 
 export const SavedAddressSchema = Schema.Struct({
+  companyName: Schema.optional(SavedAddressCompanyNameSchema),
   label: Schema.optional(NonEmptyText),
   lifecycle: Schema.Literals(['ACTIVE', 'REMOVED']),
   origin: SavedAddressOriginSchema,
+  phone: Schema.optional(SavedAddressPhoneSchema),
   profile: AddressBookProfileSchema,
   purposes: SavedAddressPurposesSchema,
+  recipientName: Schema.optional(SavedAddressRecipientNameSchema),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   savedAddressRef: SavedAddressRefSchema,
 }).check(

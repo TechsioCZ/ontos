@@ -1,9 +1,12 @@
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { SetProductLocalizedFactsPayloadSchema } from '@app/catalog/api/set-product-localized-facts-action';
+import { SetProductSupplementaryFactsPayloadSchema } from '@app/catalog/api/set-product-supplementary-facts-action';
 import { SetProductUnitTargetDivisibilityPayloadSchema } from '@app/catalog/api/set-product-unit-target-divisibility-action';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
+  SYMMY_BATCH_MAX_PLAN_ITEMS,
   SymmyEffectOutcomeSchema,
   SymmyItemOutcomeSchema,
   SymmyOwnerEffectRefSchema,
@@ -23,18 +26,28 @@ import {
   symmyMembershipCustomerSource,
 } from './symmy-party-commerce-intents.ts';
 
+import { SymmyCategoryIntentSchema, SymmyCategoryReceiptSchema } from './symmy-category-intents.ts';
+import { SymmyOrderInvoiceImportIntentSchema } from './symmy-invoices.ts';
 import { SymmyPolicyFixtureIntentSchema } from './symmy-policy-fixture-intents.ts';
 import { SymmyPriceSourceSchema } from './symmy-price-list-batch.ts';
+import { SymmyVatRateSchema } from './symmy-product-batch.ts';
+import { SymmyImageSourcesSchema, SymmyProductMediaIntentSchema } from './symmy-product-media.ts';
+import { SymmyEshopScopesSchema, SymmyProductVisibilityIntentSchema } from './symmy-product-visibility.ts';
 import { SymmyInventorySourceSchema } from './symmy-stock-batch.ts';
 
 export const SymmyOwnerIntentSchema = Schema.Union([
   SymmyCatalogPricingInventoryIntentSchema,
   SymmyPartyCommerceIntentSchema,
+  SymmyOrderInvoiceImportIntentSchema,
+  SymmyCategoryIntentSchema,
+  SymmyProductMediaIntentSchema,
+  SymmyProductVisibilityIntentSchema,
 ]);
 const fixtureOwnerIntent = Schema.Union([SymmyOwnerIntentSchema, SymmyPolicyFixtureIntentSchema]);
 export const SymmyOwnerReceiptSchema = Schema.Union([
   SymmyCatalogPricingInventoryReceiptSchema,
   SymmyPartyCommerceOwnerReceiptSchema,
+  SymmyCategoryReceiptSchema,
 ]);
 export type SymmyOwnerReceipt = typeof SymmyOwnerReceiptSchema.Type;
 
@@ -67,6 +80,7 @@ const unsupportedBranchSchema = Schema.Struct({
     'ClassificationHint',
     'PriceHint',
     'StockProvisioningHint',
+    'StockTargetHint',
     'IdentifierHint',
     'CustomerHint',
   ]),
@@ -183,7 +197,7 @@ const executionPlanItem = Schema.Struct(executionPlanItemFields).check(itemState
 
 const executionPlanDefinition = Schema.Struct({
   inventoryBackendId: Schema.optionalKey(SymmyInventorySourceSchema.fields.issuer.fields.backendId),
-  items: Schema.NonEmptyArray(executionPlanItem).check(Schema.isMaxLength(16)),
+  items: Schema.NonEmptyArray(executionPlanItem).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   pricingSourceSystem: Schema.optionalKey(
     DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceSystem,
   ),
@@ -208,11 +222,32 @@ export const SymmyFixtureExecutionPlanSchema = Schema.Struct({
         Schema.Struct({ ...effectDefinition.fields, intent: Schema.optionalKey(fixtureOwnerIntent) }),
       ).check(Schema.isMaxLength(32)),
     }).check(itemStatesWork),
-  ).check(Schema.isMaxLength(16)),
+  ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   /** Only the price list routes: the grant refs a price assertion names. Prices are never enrolled themselves. */
   priceSource: Schema.optionalKey(SymmyPriceSourceSchema),
   /** One integration-wide Inventory policy, shared by product completion and stock resolution. */
   inventorySource: Schema.optionalKey(SymmyInventorySourceSchema),
+  /**
+   * Only the products route: the Product Categories each of its products is assigned to. No ERP record names one, and
+   * Pricing accepts a price only for a product inside the selection of its price policy.
+   */
+  catalogCategories: Schema.optionalKey(
+    Schema.NonEmptyArray(ProductCategoryRefSchema).check(
+      Schema.isMaxLength(8),
+      Schema.makeFilter(
+        (refs) =>
+          new Set(refs.map(({ resourceId }) => resourceId)).size === refs.length || 'Category refs must be distinct',
+      ),
+    ),
+  ),
+  /** Only the products route: the commercial scope each e-shop code of the ERP stands for. */
+  catalogEshops: Schema.optionalKey(SymmyEshopScopesSchema),
+  /** Only the products route: the URL prefixes product images may be fetched from. */
+  catalogImageSources: Schema.optionalKey(SymmyImageSourcesSchema),
+  /** Only the products route: the tax category each VAT rate of the ERP stands for. */
+  catalogTaxCategories: Schema.optionalKey(
+    Schema.Record(SymmyVatRateSchema, SetProductSupplementaryFactsPayloadSchema.fields.taxCategory.schema),
+  ),
   /** Explicit operator authority for source-requested ACTIVE, axis-free, untyped Products. */
   catalogReadiness: Schema.optionalKey(
     Schema.Struct({
@@ -269,7 +304,7 @@ export interface SymmyFixtureExecutionPlan extends SymmyFixtureExecutionPlanDeco
   readonly items: SymmyFixtureExecutionPlanDecoded['items'];
 }
 
-export const SymmyPinnedEffectSchema = Schema.Struct({
+const pinnedEffectStruct = Schema.Struct({
   authContextRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   dependsOn: effectDefinition.fields.dependsOn,
   effectKey: effectKeySchema,
@@ -284,6 +319,12 @@ export const SymmyPinnedEffectSchema = Schema.Struct({
   ref: SymmyOwnerEffectRefSchema,
   requestHash: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
 });
+type PinnedEffectStruct = typeof pinnedEffectStruct;
+/** Named, so a schema that nests an effect refers to this type instead of spelling every intent out again. */
+export interface SymmyPinnedEffectStruct extends PinnedEffectStruct {
+  readonly fields: PinnedEffectStruct['fields'];
+}
+export const SymmyPinnedEffectSchema: SymmyPinnedEffectStruct = pinnedEffectStruct;
 type SymmyPinnedEffectDecoded = typeof SymmyPinnedEffectSchema.Type;
 export interface SymmyPinnedEffect extends SymmyPinnedEffectDecoded {
   readonly ref: SymmyPinnedEffectDecoded['ref'];
@@ -298,7 +339,7 @@ export const SymmyPinnedJobPlanSchema = Schema.Struct({
       itemKey: itemKeySchema,
       unsupportedBranches: pinnedUnsupportedBranches,
     }).check(itemStatesWork),
-  ).check(Schema.isMaxLength(16)),
+  ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   pricingSourceSystem: SymmyFixtureExecutionPlanSchema.fields.pricingSourceSystem,
   selector: Schema.optionalKey(selectorSchema),
   sourceMappingVersion: Schema.optionalKey(SymmyOwnerEffectRefSchema.fields.mappingVersion),
@@ -381,24 +422,26 @@ export const SymmyJobExecutionProjectionSchema = Schema.Struct({
   ]),
 });
 
+const inventoryOwner = 'commerce.inventory';
 const unsupportedCatalogMeaning = { owner: 'commerce.catalog', reason: 'unsupported_meaning' } as const;
 const unsupportedBranchOutcomes = {
-  AssortmentHint: { owner: 'commerce.assortment', reason: 'owner_not_activated' },
+  AssortmentHint: { branchKind: 'AssortmentHint', owner: 'commerce.assortment', reason: 'missing_context' },
   AttributeHint: { ...unsupportedCatalogMeaning, branchKind: 'AttributeHint' },
-  CategoryHint: { ...unsupportedCatalogMeaning, branchKind: 'CategoryHint' },
+  CategoryHint: { ...unsupportedCatalogMeaning, branchKind: 'CategoryHint', reason: 'missing_context' },
   ClassificationHint: { ...unsupportedCatalogMeaning, branchKind: 'ClassificationHint' },
   CustomerHint: { branchKind: 'CustomerHint', owner: 'commerce.customer-context', reason: 'missing_context' },
   DescriptiveHint: { ...unsupportedCatalogMeaning, branchKind: 'DescriptiveHint' },
   IdentifierHint: { branchKind: 'IdentifierHint', owner: 'party.registry', reason: 'owner_not_activated' },
-  MediaHint: { ...unsupportedCatalogMeaning, branchKind: 'MediaHint' },
+  MediaHint: { ...unsupportedCatalogMeaning, branchKind: 'MediaHint', reason: 'missing_context' },
   PriceHint: { branchKind: 'PriceHint', owner: 'commerce.pricing', reason: 'missing_context' },
-  ReservedQuantityHint: { owner: 'commerce.inventory', reason: 'unsupported_meaning' },
+  ReservedQuantityHint: { owner: inventoryOwner, reason: 'unsupported_meaning' },
   StockProvisioningHint: {
     branchKind: 'StockProvisioningHint',
-    owner: 'commerce.inventory',
+    owner: inventoryOwner,
     reason: 'missing_context',
   },
-  TaxHint: { owner: 'commerce.tax', reason: 'owner_not_activated' },
+  StockTargetHint: { branchKind: 'StockTargetHint', owner: inventoryOwner, reason: 'unsupported_meaning' },
+  TaxHint: { ...unsupportedCatalogMeaning, branchKind: 'TaxHint', reason: 'missing_context' },
   VariantUpdateHint: { ...unsupportedCatalogMeaning, branchKind: 'VariantUpdateHint', reason: 'missing_context' },
 } as const;
 

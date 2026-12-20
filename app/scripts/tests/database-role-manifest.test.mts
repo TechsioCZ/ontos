@@ -328,6 +328,7 @@ it('enrolls Assortment without giving the shared login owner data or giving the 
       Order.String,
     ),
   ).toEqual([
+    'assortment.assortment_applicability_binding_end_facts',
     'assortment.assortment_applicability_bindings',
     'assortment.assortment_decision_evidence',
     'assortment.assortment_rule_revisions',

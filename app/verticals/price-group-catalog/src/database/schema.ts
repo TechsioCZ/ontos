@@ -107,7 +107,6 @@ export const priceGroups = priceGroupCatalogSchema.table.withRLS(
     unique('price_group_catalog_groups_scope_id_uk').on(table.tenantId, table.priceGroupId),
     unique('price_group_catalog_groups_scope_code_uk').on(table.tenantId, table.businessCode),
     unique('price_group_catalog_groups_scope_canonical_meaning_uk').on(table.tenantId, table.canonicalMeaning),
-    unique('price_group_catalog_groups_scope_meaning_uk').on(table.tenantId, table.meaningFingerprint),
     foreignKey({
       columns: [table.tenantId, table.currentDefinitionScheduleRevision],
       foreignColumns: [priceGroupCatalogLedger.tenantId, priceGroupCatalogLedger.catalogRevision],
@@ -179,7 +178,7 @@ export const priceGroupDefinitionRevisions = priceGroupCatalogSchema.table.withR
     ),
     check(
       'price_group_catalog_definitions_continuity_ck',
-      sql`(${table.revisionNumber} = 1 and ${table.comparedDefinitionRevisionId} is null and ${table.semanticContinuityDecision} is null) or (${table.revisionNumber} > 1 and ${table.semanticContinuityDecision} = 'SAME_MEANING' and ${table.comparedDefinitionRevisionId} = ${table.previousDefinitionRevisionId})`,
+      sql`(${table.revisionNumber} = 1 and ${table.comparedDefinitionRevisionId} is null and ${table.semanticContinuityDecision} is null) or (${table.revisionNumber} > 1 and ${table.semanticContinuityDecision} in ('SAME_MEANING', 'SOURCE_CORRECTION') and ${table.comparedDefinitionRevisionId} = ${table.previousDefinitionRevisionId})`,
     ),
     check(
       'price_group_catalog_definitions_display_ck',

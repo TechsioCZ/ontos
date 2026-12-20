@@ -77,6 +77,7 @@ import { replaceApplicabilityBindingActionApiLive } from './replace-applicabilit
 import { replaceClosedAssortmentBoundaryActionApiLive } from './replace-closed-assortment-boundary-action-server.ts';
 import { retireRuleActionApiLive } from './retire-rule-action-server.ts';
 import { sealGuestDiscoveryCoverageReadApiLive } from './seal-guest-discovery-coverage-read-server.ts';
+import { setSourceProductVisibilityActionApiLive } from './set-source-product-visibility-action-server.ts';
 import { storefrontProductListingReadApiLive } from './storefront-product-listing-read-server.ts';
 import { storefrontProductVisibilityReadApiLive } from './storefront-product-visibility-read-server.ts';
 import { storefrontPurchaseEligibilityReadApiLive } from './storefront-purchase-eligibility-read-server.ts';
@@ -277,6 +278,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     replaceClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     retireRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     sealGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    setSourceProductVisibilityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontProductListingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontPurchaseEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

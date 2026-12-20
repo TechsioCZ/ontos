@@ -94,7 +94,7 @@ it('has no duplicate declaration key anywhere in the release catalog once Core M
 it('pairs every declaration with a workload carrier naming one core.media workload key', () => {
   for (const { descriptor } of registrations) {
     expect(descriptor.accessWorkload).toBeDefined();
-    expect(descriptor.accessWorkload?.workloads).toEqual(['core.media.ingest']);
+    expect(descriptor.accessWorkload?.workloads).toEqual(['core.media.ingest', 'core.media.module-ingest']);
     for (const workload of descriptor.accessWorkload?.workloads ?? []) {
       expect(workload.startsWith('core.media.')).toBe(true);
     }

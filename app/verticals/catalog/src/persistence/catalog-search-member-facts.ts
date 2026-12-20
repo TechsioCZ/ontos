@@ -613,10 +613,12 @@ const memberFacts = (
   const axes = basis.axes.map((axis) => axisSelection(axis, member.variantId, sets));
   if (
     !axes.every((axis) => axis !== null) ||
-    recordedVariantCombinationKey(
-      axes.map(({ selection }) => selection),
-      member.tenantId,
-    ) !== member.combinationKey
+    // Without axes there are no value rows that could have moved since the combination was recorded.
+    (axes.length > 0 &&
+      recordedVariantCombinationKey(
+        axes.map(({ selection }) => selection),
+        member.tenantId,
+      ) !== member.combinationKey)
   ) {
     return null;
   }

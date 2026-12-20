@@ -422,6 +422,8 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
       'contents.variant-read',
       'contents.list',
       'contents.changes',
+      // The signed-in buyer's own invoices: the route names no subject.
+      'invoices.list',
       'search.list',
       'search.full',
       'search.suggestions',

@@ -203,6 +203,8 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.read_current_supported_currencies(uuid,uuid,jsonb)',
       'pricing.read_current_price_definition_v1(uuid,uuid,uuid)',
       'pricing.read_price_group_source_prices_v1(uuid,uuid,jsonb)',
+      'pricing.current_price_revision_source_v1(uuid,uuid,uuid,uuid)',
+      'pricing.read_current_prices_by_identity_v1(uuid,uuid,jsonb)',
       'pricing.read_price_schedule_v1(uuid,uuid,jsonb)',
       'pricing.read_quantity_tier_schedule_v1(uuid,uuid,jsonb)',
       'pricing.read_tenant_currency_support_v1(uuid,jsonb)',
@@ -219,7 +221,7 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.end_external_price_source_policy_v1(uuid,uuid,jsonb)',
     ]),
   );
-  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(94);
+  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(96);
   const signatures = PRICING_RUNTIME_ROUTINE_SIGNATURES.map(normalizedRoutine);
   expect(new Set(signatures).size).toBe(signatures.length);
   for (const signature of migrationRoutineGrants) {

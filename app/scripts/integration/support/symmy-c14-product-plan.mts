@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import type { Schema } from 'effect';
 
 const catalogModule = 'commerce.catalog';
@@ -14,9 +12,9 @@ export const internalProductSource = {
   routeRevision: 'INTERNAL_C14_ROUTE_V1',
 } as const;
 
-/** The source record ids the admission derives from the public identifiers. */
-export const productRecordId = (identifier: string) => `product:erpId:${identifier}`;
-export const variantRecordId = (identifier: string) => `variant:variantId:${identifier}`;
+/** The source record ids the admission derives from the public SKUs. */
+export const productRecordId = (sku: string) => `product:sku:${sku}`;
+export const variantRecordId = (sku: string) => `variant:sku:${sku}`;
 
 const operation = (moduleId: string, entrypointKey: string, schemaVersion: string) => ({
   entrypointKey,
@@ -24,11 +22,14 @@ const operation = (moduleId: string, entrypointKey: string, schemaVersion: strin
   schemaVersion,
 });
 export const createProductOperation = operation(catalogModule, 'commerce.catalog.create-product', '2');
+const bindInitialVariantOperation = operation(catalogModule, 'commerce.catalog.bind-initial-variant-source', '1');
+const correctProductOperation = operation(catalogModule, 'commerce.catalog.correct-product', '1');
 export const createVariantOperation = operation(catalogModule, 'commerce.catalog.create-variant', '2');
 export const updateProductOperation = operation(catalogModule, 'commerce.catalog.update-product', '1');
 export const variantFactsOperation = operation(catalogModule, 'commerce.catalog.set-variant-localized-facts', '1');
 export const confirmGtinOperation = operation(catalogModule, 'commerce.catalog.confirm-gtin', '1');
 const catalogSourceProductsRead = operation(catalogModule, 'commerce.catalog.api.catalog-source-products', '1');
+const productImportStateRead = operation(catalogModule, 'commerce.catalog.api.product-import-state', '1');
 export const definePriceOperation = operation('commerce.pricing', 'commerce.pricing.define-price', '2');
 
 const enrolled = (entityKind: string, ...operations: readonly ReturnType<typeof operation>[]) => ({
@@ -68,7 +69,16 @@ export const makeInternalC14ProductRouteTemplate = (input: {
   readonly unitRef: typeof Schema.Json.Type;
 }) => ({
   items: [
-    enrolled('PRODUCT', createProductOperation, updateProductOperation, catalogSourceProductsRead),
+    enrolled(
+      'PRODUCT',
+      createProductOperation,
+      bindInitialVariantOperation,
+      correctProductOperation,
+      updateProductOperation,
+      catalogSourceProductsRead,
+      // A batch naming a held product compares with and fences its writes on what Catalog holds.
+      productImportStateRead,
+    ),
     enrolled('VARIANT', createVariantOperation, variantFactsOperation, confirmGtinOperation),
     enrolled('PRICE', definePriceOperation),
   ],
@@ -79,45 +89,40 @@ export const makeInternalC14ProductRouteTemplate = (input: {
   sourceRouteRevision: internalProductSource.routeRevision,
 });
 
+const internalProductName = 'INTERNAL_C14 native Product';
+
 /**
  * The public body of the first job: a product with an initial variant (localized text and a price) and a further
- * variant, plus unsupported fields. It stays category-free: Category ids now request real owner assignments, not
- * unsupported hints, and this Product recovery route enrolls no assignment authority.
+ * variant, plus what no route writes: a localized Product text and a variant lifecycle.
  */
 export const makeInternalC14ProductBody = (): Schema.Json => ({
   products: [
     {
-      attributes: [{ attributeDefinitionId: randomUUID(), values: [] }],
-      identifier: { type: 'erpId', value: internalProductSource.productIdentifier },
-      media: [{ order: 1, purpose: 'GALLERY', resourceId: randomUUID(), resourceKind: 'MEDIA' }],
-      name: 'INTERNAL_C14 native Product',
-      productTypeId: randomUUID(),
-      sku: 'INTERNAL_C14_SKU',
+      localized: [{ locale: 'en', name: internalProductName }],
+      name: internalProductName,
+      sku: internalProductSource.productIdentifier,
       variants: [
         {
-          identifier: { type: 'variantId', value: internalProductSource.initialVariantIdentifier },
           localized: [{ locale: 'en', name: 'INTERNAL_C14 initial Variant' }],
           prices: [{ amount: '25', currencyCode: 'CZK' }],
+          sku: internalProductSource.initialVariantIdentifier,
         },
         {
-          identifier: { type: 'variantId', value: internalProductSource.additionalVariantIdentifier },
           lifecycle: 'ACTIVE',
+          sku: internalProductSource.additionalVariantIdentifier,
         },
       ],
     },
   ],
 });
 
-/** The same source product and variants, named again with a new key: every create is a semantic replay. */
+/** The same source product and variants, sent again under a new key: only what differs is written. */
 export const makeInternalC14ReplayBody = (extraVariants: readonly (typeof Schema.Json.Type)[] = []) => ({
   products: [
     {
-      identifier: { type: 'erpId', value: internalProductSource.productIdentifier },
-      name: 'INTERNAL_C14 native Product',
-      variants: [
-        { identifier: { type: 'variantId', value: internalProductSource.initialVariantIdentifier } },
-        ...extraVariants,
-      ],
+      name: internalProductName,
+      sku: internalProductSource.productIdentifier,
+      variants: [{ sku: internalProductSource.initialVariantIdentifier }, ...extraVariants],
     },
   ],
 });

@@ -61,7 +61,14 @@ const sourcesOf = (scope: CustomerContextScope, key: string, expectation: Custom
       scope.source,
       key,
       `address-${index}-${position}`,
-      addressRecordId(expectation.recordId, address),
+      addressRecordId(
+        expectation.recordId,
+        address,
+        (expectation.addresses ?? [])
+          .slice(0, position)
+          .filter((other) => [...other.purposes].toSorted().join(',') === [...address.purposes].toSorted().join(','))
+          .length,
+      ),
     ),
   ),
   contacts: (expectation.contacts ?? []).map((contact, position) =>
@@ -69,7 +76,11 @@ const sourcesOf = (scope: CustomerContextScope, key: string, expectation: Custom
       scope.source,
       key,
       `contact-${index}-${position}`,
-      contactRecordId(expectation.recordId, contact),
+      contactRecordId(
+        expectation.recordId,
+        contact,
+        (expectation.contacts ?? []).slice(0, position).filter((other) => other.type === contact.type).length,
+      ),
     ),
   ),
   customer: customerItemSource(scope.source, key, `customer-${index}`, expectation.recordId),

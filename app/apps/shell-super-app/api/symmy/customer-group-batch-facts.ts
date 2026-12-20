@@ -10,6 +10,7 @@ import type {
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { Effect, Match, Option, Redacted, Schema } from 'effect';
 
+import { forEachOwnerRead } from './bounded-owner-reads.ts';
 import { symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
 import {
@@ -61,7 +62,7 @@ export const readSymmyCustomerGroupDefinitionFacts = Effect.fn('SymmyCustomerGro
         revision: routeScope.sourceRouteRevision ?? routeScope.routeRevision,
       },
     };
-    const found = yield* Effect.forEach(
+    const found = yield* forEachOwnerRead(
       groups,
       Effect.fn('SymmyCustomerGroupBatch.definitionFact')(function* readGroup({ code }) {
         const request = yield* Schema.decodeUnknownEffect(CustomerGroupDefinitionSourceRequestSchema)({
@@ -105,7 +106,6 @@ export const readSymmyCustomerGroupDefinitionFacts = Effect.fn('SymmyCustomerGro
           Match.orElse(unavailable),
         );
       }),
-      { concurrency: 1 },
     );
     return yield* Schema.decodeUnknownEffect(SymmyCustomerGroupDefinitionFactsSchema)(
       found.flatMap(Option.toArray),

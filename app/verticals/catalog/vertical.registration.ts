@@ -28,6 +28,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'bind-initial-variant-source-recovery': () => import('./src/api/bind-initial-variant-source-recovery-client.ts'),
       'brand-current': () => import('./src/api/brand-current-client.ts'),
       'brand-history': () => import('./src/api/brand-history-client.ts'),
+      'catalog-category-source': () => import('./src/api/catalog-category-source-client.ts'),
       'catalog-document-current': () => import('./src/api/catalog-document-current-client.ts'),
       'catalog-document-disclosure': () =>
         import('@app/catalog-customer-product-contracts/catalog-document-disclosure/client'),
@@ -98,9 +99,11 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'product-category-history': () => import('./src/api/product-category-history-client.ts'),
       'product-detail': () => import('@app/catalog-selection-contracts/product-detail/client'),
       'product-history': () => import('./src/api/product-history-client.ts'),
+      'product-import-state': () => import('./src/api/product-import-state-client.ts'),
       'product-relationship-current': () => import('./src/api/product-relationship-current-client.ts'),
       'product-relationship-history': () => import('./src/api/product-relationship-history-client.ts'),
       'product-size-current': () => import('./src/api/product-size-current-client.ts'),
+      'product-units-by-code': () => import('./src/api/product-units-by-code-client.ts'),
       'product-variant-snapshot': () => import('./src/api/product-variant-snapshot-client.ts'),
       'promote-package-definition-recovery': () => import('./src/api/promote-package-definition-recovery-client.ts'),
       'public-category-search': () => import('@app/catalog-selection-contracts/public-category-search/client'),
@@ -111,6 +114,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'reactivate-brand-recovery': () => import('./src/api/reactivate-brand-recovery-client.ts'),
       'reactivate-controlled-attribute-value-recovery': () =>
         import('./src/api/reactivate-controlled-attribute-value-recovery-client.ts'),
+      'reactivate-product-category-recovery': () => import('./src/api/reactivate-product-category-recovery-client.ts'),
       'reactivate-product-recovery': () => import('./src/api/reactivate-product-recovery-client.ts'),
       'reactivate-variant-recovery': () => import('./src/api/reactivate-variant-recovery-client.ts'),
       'release-local-override-recovery': () => import('./src/api/release-local-override-recovery-client.ts'),
@@ -162,8 +166,12 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'set-product-attribute-values-recovery': () =>
         import('./src/api/set-product-attribute-values-recovery-client.ts'),
       'set-product-brand-recovery': () => import('./src/api/set-product-brand-recovery-client.ts'),
+      'set-product-category-assignments-recovery': () =>
+        import('./src/api/set-product-category-assignments-recovery-client.ts'),
       'set-product-localized-facts-recovery': () => import('./src/api/set-product-localized-facts-recovery-client.ts'),
       'set-product-manufacturer-recovery': () => import('./src/api/set-product-manufacturer-recovery-client.ts'),
+      'set-product-supplementary-facts-recovery': () =>
+        import('./src/api/set-product-supplementary-facts-recovery-client.ts'),
       'set-product-type-recovery': () => import('./src/api/set-product-type-recovery-client.ts'),
       'set-product-unit-target-divisibility-recovery': () =>
         import('./src/api/set-product-unit-target-divisibility-recovery-client.ts'),
@@ -172,6 +180,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'set-variant-localized-facts-recovery': () => import('./src/api/set-variant-localized-facts-recovery-client.ts'),
       'sku-lookup': () => import('./src/api/sku-lookup-client.ts'),
       'update-product-recovery': () => import('./src/api/update-product-recovery-client.ts'),
+      'variant-codes': () => import('./src/api/variant-codes-client.ts'),
+      'variant-gtin-assignments': () => import('./src/api/variant-gtin-assignments-client.ts'),
       'variant-history': () => import('./src/api/variant-history-client.ts'),
       // </generated-module-registration-apis>
     },

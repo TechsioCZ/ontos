@@ -164,6 +164,7 @@ export * from './counterparty-migration-correlation-client.ts';
 
 export * from './source-person-admission-client.ts';
 
+export * from './source-contact-points-client.ts';
 export * from './source-profile-export-client.ts';
 
 export * from './source-counterparty-admission-client.ts';

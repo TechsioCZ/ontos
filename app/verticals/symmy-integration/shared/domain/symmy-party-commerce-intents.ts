@@ -1,5 +1,6 @@
 import { ChangeOrganizationCustomerProfileIcoPayloadSchema } from '@app/commerce-customer-context/domain/organization-profile-ico';
 import { OrganizationBusinessSourceReferenceSchema } from '@app/party-registry/apis/organization-record-facts';
+import { CustomerProfileSourceFactsRequestSchema } from '@app/commerce-customer-context-contracts/customer-profile-source-facts';
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
 import { UpdateSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/update-saved-address-action';
 import { RemoveSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/remove-saved-address-action';
@@ -24,6 +25,8 @@ import { CreateCounterpartyPurchasingProfilePayloadSchema } from '@app/commerce-
 import { CreateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/create-customer-group-action';
 import { EnsureRetailCustomerProfilePayloadSchema } from '@app/commerce-customer-context/api/ensure-retail-customer-profile-action';
 import { UpdateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/update-customer-group-action';
+import { ReplacePartyOfficialIdentifierPayloadSchema } from '@app/party-registry/actions/replace-party-official-identifier';
+import { SetCustomerProfileNotePayloadSchema } from '@app/commerce-customer-context/actions/set-customer-profile-note';
 import { Match, Option, Schema, Struct } from 'effect';
 import type { SymmyOwnerEffectRef } from '@app/shared-contracts/symmy';
 import { PartySourceContactResultSchema } from '@app/party-registry/apis/party-source-effect-receipt';
@@ -71,20 +74,60 @@ const counterpartyProfileFromCounterpartyPayload = Schema.Struct({
  * The company ICO of a profile the same job creates: the profile and the effect id are the two facts the owner action
  * needs that no plan can name before the job ran, so the intent carries every other field of a first SET.
  */
-const [organizationIcoSet] = ChangeOrganizationCustomerProfileIcoPayloadSchema.members;
-const organizationIcoFromProfilePayload = Schema.Struct({
-  countryCode: organizationIcoSet.fields.countryCode,
-  effectiveAt: organizationIcoSet.fields.effectiveAt,
-  expectedRevision: organizationIcoSet.fields.expectedRevision,
-  identifier: organizationIcoSet.fields.identifier,
-  operation: organizationIcoSet.fields.operation,
-  originalInput: organizationIcoSet.fields.originalInput,
+const [organizationIcoSet, , organizationIcoEnd] = ChangeOrganizationCustomerProfileIcoPayloadSchema.members;
+const organizationIcoFromProfilePayload = Schema.Union([
+  Schema.Struct({
+    countryCode: organizationIcoSet.fields.countryCode,
+    effectiveAt: organizationIcoSet.fields.effectiveAt,
+    expectedRevision: organizationIcoSet.fields.expectedRevision,
+    identifier: organizationIcoSet.fields.identifier,
+    operation: organizationIcoSet.fields.operation,
+    originalInput: organizationIcoSet.fields.originalInput,
+  }),
+  /** The source no longer states an ICO it holds. It ends only the revision the plan read, never a later one. */
+  Schema.Struct({
+    countryCode: organizationIcoEnd.fields.countryCode,
+    effectiveAt: organizationIcoEnd.fields.effectiveAt,
+    expectedRevision: organizationIcoEnd.fields.expectedRevision,
+    operation: organizationIcoEnd.fields.operation,
+  }),
+]);
+
+const replaceOfficialIdentifier = ReplacePartyOfficialIdentifierPayloadSchema.fields;
+/** Everything of the DIC change but the Party, which the parent effect names. */
+const replaceOfficialIdentifierFromPartyPayload = Schema.Struct({
+  effectiveAt: replaceOfficialIdentifier.effectiveAt,
+  identifierType: replaceOfficialIdentifier.identifierType,
+  provenanceMethod: replaceOfficialIdentifier.provenanceMethod,
+  provenanceSource: replaceOfficialIdentifier.provenanceSource,
+  sourceReference: replaceOfficialIdentifier.sourceReference,
+  value: replaceOfficialIdentifier.value,
+});
+
+/** The note of a profile the same job ensures. The profile is named by the parent effect. */
+const setCustomerProfileNoteFromProfilePayload = Schema.Struct({
+  note: SetCustomerProfileNotePayloadSchema.fields.note,
+  source: SetCustomerProfileNotePayloadSchema.fields.source,
+});
+
+/** The names the ERP states now. The Party and its current revision are read when the effect runs. */
+const alignPartyNamesPayload = Schema.Struct({
+  businessName: UpdatePartyPayloadSchema.fields.businessName,
+  firstName: UpdatePartyPayloadSchema.fields.firstName,
+  lastName: UpdatePartyPayloadSchema.fields.lastName,
+  provenanceMethod: UpdatePartyPayloadSchema.fields.provenanceMethod,
+  provenanceSource: UpdatePartyPayloadSchema.fields.provenanceSource,
+  subjectEvidence: UpdatePartyPayloadSchema.fields.subjectEvidence,
+  validFrom: UpdatePartyPayloadSchema.fields.validFrom,
 });
 
 const savedAddressFromReceiptsPayload = Schema.Struct({
+  companyName: AddSavedAddressPayloadSchema.fields.companyName,
   label: AddSavedAddressPayloadSchema.fields.label,
+  phone: AddSavedAddressPayloadSchema.fields.phone,
   purposes: AddSavedAddressPayloadSchema.fields.purposes,
   reason: AddSavedAddressPayloadSchema.fields.reason,
+  recipientName: AddSavedAddressPayloadSchema.fields.recipientName,
   source: AddSavedAddressPayloadSchema.fields.source,
 });
 /** A Commerce-only address names its postal address itself, so no Party contact point stands behind it. */
@@ -132,6 +175,43 @@ export const SymmyPartyCommerceIntentSchema = Schema.Union([
     fromPartyEffect: partyDependency,
     payload: Schema.toEncoded(contactFromPartyPayload),
   }),
+  Schema.TaggedStruct('ReplaceOfficialIdentifierFromParty', {
+    fromPartyEffect: partyDependency,
+    payload: Schema.toEncoded(replaceOfficialIdentifierFromPartyPayload),
+    // The observation of the customer item itself, which is what Privacy checks before the change is resolved.
+    sourceReference: OrganizationBusinessSourceReferenceSchema,
+  }),
+  Schema.TaggedStruct('ReplaceOfficialIdentifier', {
+    payload: Schema.toEncoded(ReplacePartyOfficialIdentifierPayloadSchema),
+  }),
+  Schema.TaggedStruct('SetCustomerProfileNoteFromProfileEffect', {
+    fromProfileEffect: partyDependency,
+    payload: Schema.toEncoded(setCustomerProfileNoteFromProfilePayload),
+  }),
+  Schema.TaggedStruct('SetCustomerProfileNote', {
+    payload: Schema.toEncoded(SetCustomerProfileNotePayloadSchema),
+  }),
+  /**
+   * The owner already holds what the source states, or the source stated the same record twice: the effect settles
+   * without any owner write.
+   */
+  Schema.TaggedStruct('NoOwnerWrite', {
+    /** A price list assignment the customer held at admission: it is read again before the effect says so. */
+    keptAssignment: Schema.optionalKey(
+      Schema.Struct({
+        priceGroupRef: Schema.toEncoded(AssignCustomerPriceGroupPayloadSchema.fields.priceGroupRef),
+        request: Schema.toEncoded(CustomerProfileSourceFactsRequestSchema),
+      }),
+    ),
+    sourceReference: Schema.optionalKey(OrganizationBusinessSourceReferenceSchema),
+    status: Schema.Literals(['accepted_no_change', 'duplicate']),
+  }),
+  Schema.TaggedStruct('AlignPartyNamesFromParty', {
+    fromPartyEffect: partyDependency,
+    payload: Schema.toEncoded(alignPartyNamesPayload),
+    // The observation of the customer item itself, which is what Privacy checks before the update is resolved.
+    sourceReference: OrganizationBusinessSourceReferenceSchema,
+  }),
   Schema.TaggedStruct('CreateCounterpartyProfileFromCounterparty', {
     fromCounterpartyEffect: partyDependency,
     payload: Schema.toEncoded(counterpartyProfileFromCounterpartyPayload),
@@ -167,7 +247,7 @@ export const SymmyPartyCommerceIntentSchema = Schema.Union([
     fromProfileEffect: partyDependency,
     payload: Schema.toEncoded(organizationIcoFromProfilePayload).check(
       Schema.makeFilter((input) =>
-        input.originalInput === input.identifier.value
+        input.operation === 'END' || input.originalInput === input.identifier.value
           ? undefined
           : 'The original numeric digits must equal the accepted input',
       ),
@@ -212,7 +292,12 @@ export const SymmyPartyCommerceOwnerReceiptSchema = Schema.Union([
   }),
 
   Schema.TaggedStruct('PartyCreated', { actionInvocationId: invocationId, partyRef: PartyRefSchema }),
-  Schema.TaggedStruct('PartyMatched', { actionInvocationId: invocationId, partyRef: PartyRefSchema }),
+  Schema.TaggedStruct('PartyMatched', {
+    actionInvocationId: invocationId,
+    partyRef: PartyRefSchema,
+    // Only the customer import keeps a matched Party whose facts differ: its name update effect acts on it.
+    suppliedFactsDiffer: Schema.optionalKey(Schema.Boolean),
+  }),
   Schema.TaggedStruct('RetailProfileEnsured', {
     actionInvocationId: invocationId,
     partyRef: PartyRefSchema,
@@ -255,6 +340,7 @@ export const materializeSymmyPartyCommerceIntent = (
         value.payload.source === undefined
           ? value
           : { ...value, payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } } },
+      AlignPartyNamesFromParty: (value) => value,
       AssignCounterpartyPriceGroup: (value) =>
         value.payload.source === undefined
           ? value
@@ -293,6 +379,7 @@ export const materializeSymmyPartyCommerceIntent = (
         value.payload.source === undefined
           ? value
           : { ...value, payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } } },
+      NoOwnerWrite: (value) => value,
       OnboardCounterpartyCustomer: (value) => value,
       OnboardCounterpartyCustomerFromParty: (value) => value,
       OrganizationCustomerProfileIco: (value) => ({ ...value, payload: { ...value.payload, effectId: ref.effectId } }),
@@ -305,6 +392,16 @@ export const materializeSymmyPartyCommerceIntent = (
         value.payload.source === undefined
           ? value
           : { ...value, payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } } },
+      ReplaceOfficialIdentifier: (value) => value,
+      ReplaceOfficialIdentifierFromParty: (value) => value,
+      SetCustomerProfileNote: (value) => ({
+        ...value,
+        payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } },
+      }),
+      SetCustomerProfileNoteFromProfileEffect: (value) => ({
+        ...value,
+        payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } },
+      }),
       UpdatePartyContactPoint: (value) => value,
       UpdateSavedAddress: (value) =>
         value.payload.source === undefined
@@ -394,6 +491,31 @@ export const resolveSymmyCounterpartySavedAddress = (
         },
       })
     : Option.none();
+
+export const resolveSymmyOfficialIdentifierParty = (
+  intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'ReplaceOfficialIdentifierFromParty' }>,
+  partyRef: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'ReplaceOfficialIdentifier' }>['payload']['partyRef'],
+): Extract<SymmyPartyCommerceIntent, { readonly _tag: 'ReplaceOfficialIdentifier' }> => ({
+  _tag: 'ReplaceOfficialIdentifier',
+  payload: { ...intent.payload, partyRef },
+});
+
+export const resolveSymmyCustomerProfileNote = (
+  intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'SetCustomerProfileNoteFromProfileEffect' }>,
+  profileRef: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'SetCustomerProfileNote' }>['payload']['profileRef'],
+): Extract<SymmyPartyCommerceIntent, { readonly _tag: 'SetCustomerProfileNote' }> => ({
+  _tag: 'SetCustomerProfileNote',
+  payload: { ...intent.payload, profileRef },
+});
+
+export const resolveSymmyAlignedPartyNames = (
+  intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AlignPartyNamesFromParty' }>,
+  partyRef: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'PartyUpdate' }>['payload']['partyRef'],
+  expectedRevision: number,
+): Extract<SymmyPartyCommerceIntent, { readonly _tag: 'PartyUpdate' }> => ({
+  _tag: 'PartyUpdate',
+  payload: { ...intent.payload, expectedRevision, partyRef },
+});
 
 type CommerceOnlyAddressIntent = Extract<
   SymmyPartyCommerceIntent,

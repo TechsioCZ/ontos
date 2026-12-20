@@ -42,6 +42,13 @@ const rejected = {
   },
 } as const;
 
+/** A customers plan also holds the contacts and addresses to end or remove. */
+const customerPlanLimit = {
+  code: 'symmy_job_plan_limit_exceeded',
+  reason:
+    'The Customer batch exceeds the plan item limit of one request, counting the contacts and addresses it removes. Split the batch.',
+} as const;
+
 const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admitSymmyJob(
   payload: AdmitSymmyJobPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
@@ -62,7 +69,12 @@ const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admi
     .pipe(
       // The caller gets the public problem only; the service log names the store's refusal, never the payload.
       Effect.tapError(({ code }) => Effect.logWarning({ boundary: 'symmy-job-admission', code })),
-      Effect.mapError(({ code }) => new AdmitSymmyJobRejected(rejected[code])),
+      Effect.mapError(
+        ({ code }) =>
+          new AdmitSymmyJobRejected(
+            code === 'plan_limit_exceeded' && payload.customers !== undefined ? customerPlanLimit : rejected[code],
+          ),
+      ),
     );
   if (admitted.inserted && admitted.executionReady) {
     const work = yield* Schema.decodeEffect(OutboxPayloadSchema)({ jobId: admitted.jobId }).pipe(

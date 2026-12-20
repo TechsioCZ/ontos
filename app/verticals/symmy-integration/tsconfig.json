@@ -40,6 +40,9 @@
       "path": "../assortment"
     },
     {
+      "path": "../../packages/assortment-contracts"
+    },
+    {
       "path": "../catalog"
     },
     {
@@ -56,6 +59,12 @@
     },
     {
       "path": "../commerce-customer-context"
+    },
+    {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
+      "path": "../../packages/commerce-order-contracts"
     },
     {
       "path": "../privacy"

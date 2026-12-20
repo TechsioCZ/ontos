@@ -128,6 +128,8 @@ export const pricingMcpContribution = defineOntosMcpContribution({
         en: 'Current supported currencies',
       },
     },
+    // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
+    'current-prices-by-identity': OntosMcpHidden,
     'exact-price-resolution': 'hidden',
     // Integration administration readback; not a general agent tool.
     'external-price-source-policy': 'hidden',

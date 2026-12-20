@@ -23,6 +23,7 @@ import { assert, expect, it } from 'effect-rstest';
 import type { SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import {
   SymmyFixtureExecutionPlanSchema,
+  SymmyOwnerReceiptSchema,
   SymmyPinnedEffectSchema,
   SymmyPinnedJobPlanSchema,
 } from '../../shared/domain/symmy-job-execution.ts';
@@ -34,7 +35,9 @@ import {
   counterpartyProfileOperation,
   createPartyOperation,
   onboardOperation,
+  replaceIdentifierOperation,
   retailProfileOperation,
+  updatePartyOperation,
 } from '../../src/persistence/symmy-customer-plan.ts';
 import { SymmyStockPositionFactsSchema, SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import { AdmitSymmySyncPayloadSchema, AdmitSymmySyncResultSchema } from '../../shared/actions/admit-symmy-sync.ts';
@@ -1014,6 +1017,8 @@ it.live('keeps organization evidence readable from a newly admitted mixed plan w
       counterpartyProfileOperation,
       retailProfileOperation,
       addContactOperation,
+      updatePartyOperation,
+      replaceIdentifierOperation,
     ];
     const template = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
       items: [
@@ -1053,6 +1058,7 @@ it.live('keeps organization evidence readable from a newly admitted mixed plan w
       yield* buildSymmyCustomerPlan({
         authority: { mappingRevision: 'job-mapping', routeId, routeRevision: 'job-r1' },
         digest: sha256Digest,
+        facts: { customers: [] },
         idempotencyKey: fixtureId,
         legalEntityId,
         receivedAt: DateTime.makeUnsafe('2026-11-16T10:00:00.000Z'),
@@ -1082,14 +1088,15 @@ it.live('keeps organization evidence readable from a newly admitted mixed plan w
     assert.isNotNull(row.plan);
     const direct = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(row.plan);
     const { plan } = Option.getOrThrow(yield* scoped((_, execution) => execution.load(jobId)));
-    expect(direct.items[0].effects).toHaveLength(4);
+    expect(direct.items[0].effects).toHaveLength(5);
     for (const effect of direct.items[0].effects) {
       const projection = yield* projectSymmyOrganizationAcceptedEffect(direct, effect);
-      expect(Option.isSome(projection)).toBe(true);
+      // The later names write states no organization evidence, so it is pinned like any personal effect.
+      expect(Option.isSome(projection)).toBe(effect.effectKey !== 'party-names');
       expect(projection).toEqual(yield* projectSymmyOrganizationAcceptedEffect(plan, effect));
     }
     const pins = row.plan.items.slice(1).flatMap(({ effects }) => effects);
-    expect(pins).toHaveLength(3);
+    expect(pins).toHaveLength(4);
     for (const pin of pins) {
       expect(pin).not.toHaveProperty('intent');
       expect(pin).toHaveProperty('effectSha256');
@@ -1108,7 +1115,10 @@ it.live('keeps organization evidence readable from a newly admitted mixed plan w
     assert.isDefined(inline);
     assert.isNotNull(inline.plan);
     for (const effect of inline.plan.items[0].effects) {
-      expect(effect).not.toHaveProperty('effectSha256');
+      expect([effect.effectKey, 'effectSha256' in effect]).toEqual([
+        effect.effectKey,
+        effect.effectKey === 'party-names',
+      ]);
     }
     const loadCompany = scoped((_, execution) => execution.load(companyOnly.jobId));
     const [original] = Option.getOrThrow(yield* loadCompany).plan.items[0].effects;
@@ -1550,6 +1560,233 @@ it.live('records the company ICO resolved onto the profile of its own item, and 
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
 );
 
+/*
+ * Every command the Catalog and category adapters resolve, and every Catalog receipt they keep, recorded through the
+ * real routines. A step the routine does not know refuses the whole item at execution.
+ */
+it.effect('records every command and receipt the Catalog adapters resolve', () =>
+  Effect.gen(function* verifyCatalogResolutions() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const tenantId = crypto.randomUUID();
+    const scope = makeScope(tenantId, crypto.randomUUID());
+    yield* Effect.addFinalizer(() =>
+      admin
+        .delete(symmyJobEffects)
+        .where(eq(symmyJobEffects.tenantId, tenantId))
+        .pipe(
+          Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+          Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+          Effect.orDie,
+        ),
+    );
+    const catalog = 'commerce.catalog';
+    const refOf = (resourceType: string, moduleId = catalog) => ({
+      moduleId,
+      resourceId: crypto.randomUUID(),
+      resourceType: `${moduleId}.${resourceType}`,
+      tenantId,
+    });
+    const productRef = refOf('product');
+    const variantRef = refOf('variant');
+    const categoryRef = refOf('product-category');
+    const parent = { effectKey: 'product-create', itemKey: 'product-0' };
+    const dependent = (request: Readonly<Record<string, Schema.Json>>) => ({
+      _tag: 'CatalogProductDependentEffect',
+      parent,
+      request,
+    });
+    const payload = { reason: 'Symmy product import' };
+    const onProduct = (tag: string) => ({ _tag: tag, payload: { ...payload, productRef } });
+    interface Case {
+      readonly admitted: Schema.Json;
+      readonly moduleId?: string;
+      readonly resolved: Schema.Json;
+      readonly target?: Schema.Json;
+    }
+    const step = (tag: string, name: string, resolvedTag: string): Case => ({
+      admitted: dependent({ _tag: tag, step: name }),
+      resolved: onProduct(resolvedTag),
+      target: productRef,
+    });
+    const named = (request: string, resolvedTag: string): Case => ({
+      admitted: dependent({ _tag: request, payload }),
+      resolved: onProduct(resolvedTag),
+      target: productRef,
+    });
+    const readinessSteps = [
+      ['AXES', 'CatalogReadinessAxes'],
+      ['CONFIRM', 'CatalogReadinessConfirm'],
+      ['ACTIVATE', 'CatalogUpdateProduct'],
+      ['UNTYPED', 'CatalogReadinessUntyped'],
+    ] as const;
+    const cases: readonly Case[] = [
+      ...readinessSteps.map(([name, resolvedTag]) => step('HeldCatalogReadiness', name, resolvedTag)),
+      step('HeldCatalogReadiness', 'RETIRE', 'CatalogRetireProduct'),
+      ...readinessSteps.map(([name, resolvedTag]) => step('CatalogReadiness', name, resolvedTag)),
+      step('CatalogReadiness', 'NAME', 'CatalogReadinessName'),
+      step('CatalogReadiness', 'UNIT', 'CatalogReadinessUnit'),
+      named('UpdateProduct', 'CatalogUpdateProduct'),
+      named('SetProductLocalizedFacts', 'CatalogReadinessName'),
+      named('SetProductSupplementaryFacts', 'CatalogSetProductSupplementaryFacts'),
+      named('SetProductCategories', 'CatalogSetProductCategories'),
+      named('RetireVariantGtin', 'CatalogRetireGtin'),
+      named('SetVariantUnit', 'CatalogReadinessUnit'),
+      named('SetVariantLocalizedFacts', 'CatalogSetVariantLocalizedFacts'),
+      {
+        admitted: dependent({ _tag: 'AddProductCategoryAssignment', payload: { ...payload, categoryRef } }),
+        resolved: { _tag: 'CatalogAddProductCategoryAssignment', payload: { ...payload, categoryRef, productRef } },
+        target: productRef,
+      },
+      {
+        admitted: { _tag: 'CatalogCreateVariantFromProductEffect' },
+        resolved: { _tag: 'CatalogCreateVariant' },
+        target: productRef,
+      },
+      {
+        admitted: { _tag: 'CatalogCategoryCreateUnderParent', payload },
+        resolved: { _tag: 'CatalogCategoryCreate', payload: { ...payload, parentRef: categoryRef } },
+      },
+      {
+        admitted: { _tag: 'CatalogCategoryMoveUnderParent', payload },
+        resolved: { _tag: 'CatalogCategoryMove', payload: { ...payload, parentRef: categoryRef } },
+      },
+      {
+        admitted: dependent({ _tag: 'DefinePrice', payload }),
+        moduleId: 'commerce.pricing',
+        resolved: { _tag: 'PriceDefine', payload },
+        target: refOf('price', 'commerce.pricing'),
+      },
+    ];
+    const receipts: readonly (readonly [string, Readonly<Record<string, Schema.Json>>])[] = [
+      [
+        'create-product',
+        { _tag: 'ProductCreated', actionInvocationId: crypto.randomUUID(), initialVariantRef: variantRef, productRef },
+      ],
+      [
+        'bind-initial-variant-source',
+        { _tag: 'ProductCreated', actionInvocationId: crypto.randomUUID(), initialVariantRef: variantRef, productRef },
+      ],
+      ['create-variant', { _tag: 'VariantCreated', productRef, variantRef }],
+      ['govern-variant-axes', { _tag: 'ReadinessAxes', axisRevision: 1 }],
+      ['confirm-variant-combination', { _tag: 'ReadinessVariant', variantRevision: 2 }],
+      ['update-product', { _tag: 'ReadinessProduct', productRevision: 3 }],
+      ['create-product-category', { _tag: 'CategoryCreated', categoryRef }],
+    ];
+    const operations = [
+      ...cases.map(({ moduleId = catalog }) => ({ entrypointKey: `${moduleId}.resolved`, moduleId })),
+      ...receipts.map(([entrypoint]) => ({ entrypointKey: `${catalog}.${entrypoint}`, moduleId: catalog })),
+    ];
+    const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      items: [
+        {
+          effects: operations.map((selected, position) => ({
+            effectKey: `effect-${String(position)}`,
+            operation: { ...selected, schemaVersion: '1' },
+          })),
+          itemKey: 'product-0',
+          source: {
+            entityKind: 'PRODUCT',
+            issuerId: 'internal-issuer',
+            sourceNamespace: 'internal-fixtures',
+            sourceRecordId: 'product-0',
+          },
+        },
+      ],
+    });
+    yield* admin.insert(symmyJobRoutes).values({
+      active: true,
+      fixtureIds: ['internal-resolutions'],
+      fixturePlan,
+      mappingVersion: 'mapping-original',
+      principalId: scope.principalId,
+      routeId: crypto.randomUUID(),
+      routeKey: 'productsBatch',
+      routeRevision: 'route-original',
+      tenantId,
+    });
+    const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
+      withScopedStores(connections.runtime.connectionString, scope, run);
+    const admitted = yield* scoped((admission) =>
+      admission.admit({ fixtureId: 'internal-resolutions', idempotencyKey: 'resolutions', routeKey: 'productsBatch' }),
+    );
+    const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(admitted.jobId)));
+    const effects = job.plan.items[0]?.effects ?? [];
+    const claim = Effect.fnUntraced(function* claimEffect(position: number) {
+      const selected = effects[position];
+      if (selected === undefined) {
+        return yield* Effect.die('every operation must be planned');
+      }
+      const token = crypto.randomUUID();
+      const claimed = yield* scoped((_admission, execution) =>
+        execution.claim(job.jobId, selected.ref.effectId, token),
+      );
+      return { effectId: selected.ref.effectId, selected, token, version: claimed.version };
+    });
+    const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+    /** Stores the admitted command the planner would have, then asks the routine to record its resolution. */
+    const resolve = Effect.fnUntraced(function* resolveCase(
+      held: Effect.Success<ReturnType<typeof claim>>,
+      { admitted: original, resolved, target }: Case,
+    ) {
+      const encoded = Schema.encodeSync(SymmyPinnedEffectSchema)(held.selected);
+      const stored = yield* Schema.decodeUnknownEffect(Schema.Json)({ ...encoded, intent: original });
+      yield* admin.execute(
+        sql`update symmy_integration.job_effects set effect = ${yield* encodeJson(stored)}::jsonb, resolved_effect = null
+          where tenant_id = ${tenantId}::uuid and effect_id = ${held.effectId}::uuid`,
+        'objects',
+      );
+      const ref = target === undefined ? encoded.ref : { ...encoded.ref, originalTarget: target };
+      const resolution = yield* Schema.decodeUnknownEffect(Schema.Json)({ ...encoded, intent: resolved, ref });
+      return yield* recordGtinResolutionSql({
+        connectionString: connections.runtime.connectionString,
+        effectId: held.effectId,
+        jobId: job.jobId,
+        resolutionJson: yield* encodeJson(resolution),
+        scope,
+        token: held.token,
+        version: held.version,
+      });
+    });
+    const applied: boolean[] = [];
+    for (const [position, resolution] of cases.entries()) {
+      applied.push(yield* resolve(yield* claim(position), resolution));
+    }
+    expect(applied).toEqual(cases.map(() => true));
+    // A retirement resolves only to the retirement of the Product the effect targets.
+    const retirement = step('HeldCatalogReadiness', 'RETIRE', 'CatalogRetireProduct');
+    const held = yield* claim(cases.length);
+    for (const resolved of [
+      onProduct('CatalogRetireVariant'),
+      { _tag: 'CatalogRetireProduct', payload: { ...payload, productRef: refOf('product') } },
+    ]) {
+      const refused = yield* resolve(held, { ...retirement, resolved }).pipe(Effect.flip);
+      expect(Option.getOrThrow(findPostgresFailure(refused))).toMatchObject({ code: '22023' });
+    }
+    const kept: boolean[] = [];
+    for (const [position, [, receipt]] of receipts.entries()) {
+      const effect = position === 0 ? held : yield* claim(cases.length + position);
+      yield* admin.execute(
+        sql`update symmy_integration.job_effects set owner_executor_principal_id = ${scope.principalId}::uuid
+          where tenant_id = ${tenantId}::uuid and effect_id = ${effect.effectId}::uuid`,
+        'objects',
+      );
+      kept.push(
+        yield* scoped((_admission, execution) =>
+          execution.recordOwnerReceipt(
+            job.jobId,
+            effect.effectId,
+            effect.token,
+            effect.version,
+            Schema.decodeUnknownSync(SymmyOwnerReceiptSchema)(receipt),
+          ),
+        ),
+      );
+    }
+    expect(kept).toEqual(receipts.map(() => true));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
 it.live(
   'pins a product-dependent Inventory provisioning command once and resumes its exact target after interruption',
   () =>
@@ -1737,6 +1974,123 @@ it.live(
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
 );
 
+it.effect('answers a saved sync key whose every row was refused from the source its route enrolls', () =>
+  Effect.gen(function* refusedReplayContext() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const cases = [
+      { entityKind: 'STOCK', kind: 'StockProvisioningHint', legalEntityId: null, routeKey: 'inventoryStockBatch' },
+      {
+        entityKind: 'CUSTOMER',
+        kind: 'CustomerHint',
+        legalEntityId: crypto.randomUUID(),
+        routeKey: 'priceListCustomersBatch',
+      },
+    ] as const;
+    for (const { entityKind, kind, legalEntityId, routeKey } of cases) {
+      const tenantId = crypto.randomUUID();
+      const scope = makeScope(tenantId, crypto.randomUUID(), ...(legalEntityId === null ? [] : [legalEntityId]));
+      const routeId = crypto.randomUUID();
+      const key = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema.fields.idempotencyKey)(`refused-${routeKey}`);
+      const keyDigest = yield* sha256Digest(key);
+      const source = { entityKind, issuerId: 'fixture', sourceNamespace: 'enrolled-namespace', sourceRecordId: 'row' };
+      const inventoryRef = inventoryRefFor(tenantId);
+      // Only a stock route may, and must, name the Inventory source of its rows.
+      const inventory =
+        routeKey === 'inventoryStockBatch'
+          ? {
+              inventoryBackendId: 'backend',
+              inventorySource: {
+                customerConfigurationId: 'configuration',
+                externalScope: 'stock',
+                issuer: { backendId: 'backend', backendKind: 'external_business_system' },
+                locations: [{ locationKey: 'warehouse', stockLocationRef: inventoryRef('stock-location') }],
+                namespace: 'stock',
+                policyRef: inventoryRef('source-provisioning-policy'),
+                unitRef: {
+                  moduleId: 'commerce.catalog',
+                  resourceId: crypto.randomUUID(),
+                  resourceType: 'commerce.catalog.product-unit',
+                  tenantId,
+                },
+              },
+            }
+          : {};
+      yield* Effect.addFinalizer(() =>
+        admin
+          .delete(symmySyncAdmissions)
+          .where(eq(symmySyncAdmissions.tenantId, tenantId))
+          .pipe(
+            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+            Effect.orDie,
+          ),
+      );
+      yield* admin.insert(symmyJobRoutes).values({
+        active: true,
+        fixtureIds: ['INTERNAL_C14'],
+        fixturePlan: Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+          ...inventory,
+          items: [
+            {
+              effects: [
+                {
+                  effectKey: 'write',
+                  operation: {
+                    entrypointKey: 'integration.symmy.fixture-effect',
+                    moduleId: 'integration.symmy',
+                    schemaVersion: '1',
+                  },
+                },
+              ],
+              itemKey: 'enrolled',
+              source,
+            },
+          ],
+        }),
+        legalEntityId,
+        mappingVersion: 'v1',
+        principalId: scope.principalId,
+        routeId,
+        routeKey,
+        routeRevision: 'r1',
+        tenantId,
+      });
+      // What the admission saved: one row, no owner effect, only the reason it was refused.
+      const refused = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+        items: [{ effects: [], itemKey: 'row-0', source, unsupportedBranches: [{ branchKey: 'row', kind }] }],
+      });
+      const [pinned] = yield* admin.execute<{ readonly plan: unknown }>(
+        sql`select symmy_integration.pin_symmy_fixture_plan(
+        ${JSON.stringify(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(refused))}::jsonb,
+        ${tenantId}::uuid, ${routeId}::uuid, 'r1', 'v1') as plan`,
+        'objects',
+      );
+      yield* admin.insert(symmySyncAdmissions).values({
+        admissionId: crypto.randomUUID(),
+        executionPlan: Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)(pinned?.plan),
+        idempotencyDigest: keyDigest,
+        intentDigest: 'b'.repeat(64),
+        legalEntityId,
+        mappingVersion: 'v1',
+        principalId: scope.principalId,
+        routeId,
+        routeKey,
+        routeRevision: 'r1',
+        tenantId,
+      });
+      const context = yield* withScopedStores(connections.runtime.connectionString, scope, (store) =>
+        store.routeContext({ replayIdempotencyKey: key, routeKey }),
+      );
+      expect(context, routeKey).toMatchObject({
+        allowedOwnerOperations: [],
+        issuerId: 'fixture',
+        replayIdempotencyDigest: keyDigest,
+        sourceNamespace: 'enrolled-namespace',
+      });
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
 it.effect(
   'prioritizes retained stock keys on configured routes while preserving conflict, retention and caller scope',
   () =>
@@ -1846,7 +2200,7 @@ it.effect(
           businessObservedAt: '2026-01-01T00:00:00.000Z',
           itemKey: 'different-SKU',
           locationKey: 'warehouse',
-          quantity: { amount: '1', unitRef },
+          quantity: '1',
           revision: '2',
           sourceReference: 'different',
         },
@@ -1987,7 +2341,7 @@ it.live(
           businessObservedAt: '2026-01-01T00:00:00.000Z',
           itemKey: 'legacy-SKU',
           locationKey: 'warehouse',
-          quantity: { amount: '12', unitRef },
+          quantity: '12',
           revision: '1',
           sourceReference: 'legacy-native-row',
         },

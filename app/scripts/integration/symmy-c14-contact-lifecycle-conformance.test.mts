@@ -467,8 +467,14 @@ const addContact = Effect.fn('SymmyC14ContactLifecycle.add')(function* add(fixtu
     foreign ? otherKey : addKey,
     customersBody(contactCustomer(fixture, foreign)),
   );
-  const rows = yield* settle(fixture, accepted.jobId, 3);
-  expect(rows.every((row) => Option.isSome(row.owner_invocation_id))).toBe(true);
+  // The Party create, its name update, the Retail profile and the contact. The name update calls no owner when the
+  // supplied names agree with the Party.
+  const rows = yield* settle(fixture, accepted.jobId, 4);
+  expect(
+    rows
+      .filter(({ effect_key }) => effect_key !== 'party-names')
+      .every((row) => Option.isSome(row.owner_invocation_id)),
+  ).toBe(true);
   const added = rows.find(({ effect_key }) => effect_key === 'contact-add');
   assert.isDefined(added);
   expect(added.outcome_status).toBe('accepted_change');

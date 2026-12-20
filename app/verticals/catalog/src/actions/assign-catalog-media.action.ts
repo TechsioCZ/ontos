@@ -109,6 +109,10 @@ export const assignCatalogMediaAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.assign-catalog-media.access.v1',
     },
+    accessWorkload: {
+      reason: 'Assign the Product images the source supplies',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

@@ -5,6 +5,7 @@ import { Effect, Match, Option, Schema } from 'effect';
 
 import {
   SymmyEffectClaimSchema,
+  SymmyExecutionEffectStateSchema,
   SymmyExecutionJobSchema,
   SymmyJobExecutionProjectionSchema,
   SymmyPinnedEffectSchema,
@@ -50,6 +51,17 @@ const readExecution = defineScopedRoutine({
     state: Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']),
   }),
   routineKey: 'symmy-job.read-execution',
+});
+const readEffect = defineScopedRoutine({
+  ...routineBase,
+  name: 'read_symmy_job_effect',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({ saved: Schema.toEncoded(SymmyExecutionEffectStateSchema) }),
+  routineKey: 'symmy-job.read-effect',
 });
 /**
  * The membership protocol this worker implements, stated with every claim: a ledger-ordered membership is claimed in
@@ -183,7 +195,7 @@ export const symmyRequestItemKey = (itemKey: string): string =>
   itemKey
     .replace(/^(?:contact|address)-(?<customer>\d+)-\d+$/u, 'customer-$<customer>')
     .replace(/^(?<list>price-list-\d+)-price-\d+$/u, '$<list>')
-    .replace(/^(?<product>product-\d+)-variant-\d+(?:-price-\d+)?$/u, '$<product>');
+    .replace(/^(?<product>product-\d+)(?:-retired)?-variant-\d+(?:-price-\d+)?$/u, '$<product>');
 
 interface ProjectedPlanItem<Effect> {
   readonly effects: readonly Effect[];
@@ -275,6 +287,11 @@ interface SymmyJobExecutionStore {
     claimToken: string,
   ) => Effect.Effect<SymmyEffectClaim, SymmyJobExecutionStoreError>;
   readonly load: (jobId: string) => Effect.Effect<Option.Option<SymmyExecutionJob>, SymmyJobExecutionStoreError>;
+  /** One effect of the job as it stands now; a delivery reads the whole job only once per wave. */
+  readonly loadEffect: (
+    jobId: string,
+    effectId: string,
+  ) => Effect.Effect<Option.Option<typeof SymmyExecutionEffectStateSchema.Type>, SymmyJobExecutionStoreError>;
   readonly markBlocked: (
     jobId: string,
     effectId: string,
@@ -359,6 +376,16 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       return yield* unavailable();
     }
     return yield* Schema.decodeUnknownEffect(Schema.OptionFromNullOr(SymmyExecutionJobSchema))(row.job).pipe(
+      Effect.mapError(unavailable),
+    );
+  }),
+  loadEffect: Effect.fn('SymmyJobExecution.loadEffect')(function* loadEffect(jobId: string, effectId: string) {
+    const [row] = yield* transaction.invoke(readEffect, [jobId, effectId]).pipe(Effect.mapError(unavailable));
+    if (row === undefined) {
+      return Option.none<typeof SymmyExecutionEffectStateSchema.Type>();
+    }
+    return yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)(row.saved).pipe(
+      Effect.asSome,
       Effect.mapError(unavailable),
     );
   }),

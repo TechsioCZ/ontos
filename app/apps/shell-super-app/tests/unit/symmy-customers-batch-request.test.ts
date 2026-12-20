@@ -1,3 +1,4 @@
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -13,24 +14,35 @@ const postalAddress = { addressLine1: 'Ulice 1', city: 'Praha', countryCode: 'CZ
 const emailContacts = (count: number) =>
   Array.from({ length: count }, () => ({ preferred: false, type: 'EMAIL', value: 'a@b.cz' }));
 const withCustomerContacts = (count: number) => ({ ...person, contacts: emailContacts(count) });
+/** A request names each customer once. */
+const distinct = <Customer extends object>(customers: readonly Customer[]) =>
+  customers.map((customer, index) => ({ ...customer, customerId: `c-${index}` }));
 const withCustomer = (customer: Body) => ({ customers: [customer] });
 const withIdentifiers = (officialIdentifiers: Body) => withCustomer({ ...organization, officialIdentifiers });
 const withContacts = (contacts: Body) => withCustomer({ ...person, contacts });
 const withAddresses = (addresses: Body) => withCustomer({ ...organization, addresses });
 
 describe('Symmy customers batch request: customers', () => {
-  it('accepts a person and an organization, one to sixteen customers', () => {
+  it('accepts a person and an organization, one customer up to a full plan', () => {
     expect(accepts(withCustomer(person))).toBe(true);
     expect(accepts(withCustomer(organization))).toBe(true);
     expect(accepts({ customers: [person, organization] })).toBe(true);
-    expect(accepts({ customers: Array.from({ length: 16 }, () => person) })).toBe(true);
+    expect(accepts({ customers: distinct(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => person)) })).toBe(
+      true,
+    );
   });
 
   it('rejects a missing, empty, oversized or wrongly typed list', () => {
     expect(accepts({})).toBe(false);
     expect(accepts({ customers: [] })).toBe(false);
-    expect(accepts({ customers: Array.from({ length: 17 }, () => person) })).toBe(false);
+    expect(accepts({ customers: distinct(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => person)) })).toBe(
+      false,
+    );
     expect(accepts({ customers: person })).toBe(false);
+  });
+
+  it('refuses a request that names one customer twice', () => {
+    expect(accepts({ customers: [person, { ...organization, customerId: person.customerId }] })).toBe(false);
   });
 
   it('requires customerId and kind', () => {
@@ -70,6 +82,26 @@ describe('Symmy customers batch request: customers', () => {
   });
 });
 
+describe('Symmy customers batch request: note and data the import never takes', () => {
+  it('takes an internal note of up to 2000 characters', () => {
+    expect(accepts(withCustomer({ ...person, note: 'n'.repeat(2000) }))).toBe(true);
+    expect(accepts(withCustomer({ ...person, note: 'n'.repeat(2001) }))).toBe(false);
+    expect(accepts(withCustomer({ ...person, note: '   ' }))).toBe(false);
+  });
+
+  it('refuses passwords, bank accounts, loyalty points and usernames', () => {
+    for (const extra of [
+      { password: 'secret' },
+      { bankAccounts: [{ iban: 'CZ6508000000192000145399' }] },
+      { loyaltyPoints: 12 },
+      { username: 'jana' },
+    ]) {
+      expect(accepts(withCustomer({ ...person, ...extra })), JSON.stringify(extra)).toBe(false);
+      expect(accepts(withCustomer({ ...organization, ...extra })), JSON.stringify(extra)).toBe(false);
+    }
+  });
+});
+
 describe('Symmy customers batch request: what one plan holds', () => {
   const address = { postalAddress, purposes: ['BILLING'] };
   const withAddressCount = (count: number) => ({ ...person, addresses: Array.from({ length: count }, () => address) });
@@ -82,25 +114,27 @@ describe('Symmy customers batch request: what one plan holds', () => {
   });
 
   it('counts each address as a plan item of its own, next to the customers', () => {
-    // 16 plan items: five customers with two addresses (15 items) and one more customer.
-    expect(accepts({ customers: [...Array.from({ length: 5 }, () => withAddressCount(2)), person] })).toBe(true);
-    expect(accepts({ customers: [...Array.from({ length: 5 }, () => withAddressCount(2)), withAddressCount(1)] })).toBe(
-      false,
-    );
-    expect(accepts({ customers: Array.from({ length: 16 }, () => withAddressCount(1)) })).toBe(false);
-    expect(accepts({ customers: [withAddressCount(10), withAddressCount(4)] })).toBe(true);
-    expect(accepts({ customers: [withAddressCount(10), withAddressCount(5)] })).toBe(false);
+    // A customer with ten addresses is eleven items; the last customer fills the plan exactly or passes it by one.
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withAddressCount(10));
+    const remaining = SYMMY_BATCH_MAX_PLAN_ITEMS % 11;
+    expect(accepts({ customers: distinct([...full, withAddressCount(remaining - 1)]) })).toBe(true);
+    expect(accepts({ customers: distinct([...full, withAddressCount(remaining)]) })).toBe(false);
+    const halfAndOne = Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 2) + 1;
+    expect(accepts({ customers: distinct(Array.from({ length: halfAndOne }, () => withAddressCount(1))) })).toBe(false);
   });
 
   it('counts each contact as a plan item of its own as well', () => {
+    // One customer stays within a plan even with the most contacts and addresses it may state.
     expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(5) })),
+      accepts(
+        withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(10) }),
+      ),
     ).toBe(true);
-    expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(6) })),
-    ).toBe(false);
     expect(accepts(withCustomer({ ...organization, contacts: emailContacts(10) }))).toBe(true);
-    expect(accepts({ customers: [withCustomerContacts(10), withCustomerContacts(6)] })).toBe(false);
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withCustomerContacts(10));
+    expect(accepts({ customers: distinct([...full, withCustomerContacts(SYMMY_BATCH_MAX_PLAN_ITEMS % 11)]) })).toBe(
+      false,
+    );
   });
 });
 
@@ -147,6 +181,9 @@ describe('Symmy customers batch request: contacts', () => {
       { countryCode: 'CZ', preferred: false, type: 'PHONE', value: '123456789' },
       { countryCode: 'cz', preferred: false, type: 'PHONE', value: '(02) 123 456' },
       { extension: '12', preferred: false, type: 'PHONE', value: '+420123456789' },
+      { preferred: false, type: 'PHONE', usage: 'MOBILE', value: '+420123456789' },
+      { preferred: false, type: 'PHONE', usage: 'LANDLINE', value: '+420223456789' },
+      { preferred: false, type: 'PHONE', usage: 'FAX', value: '+420323456789' },
     ]) {
       expect(accepts(withContacts([contact])), JSON.stringify(contact)).toBe(true);
     }
@@ -168,6 +205,8 @@ describe('Symmy customers batch request: contacts', () => {
       { type: 'PHONE', value: '+420123456789' },
       { preferred: true, type: 'FAX', value: '+420123456789' },
       { preferred: true, type: 'ADDRESS', value: 'x' },
+      { preferred: false, type: 'PHONE', usage: 'PAGER', value: '+420123456789' },
+      { preferred: false, type: 'EMAIL', usage: 'MOBILE', value: 'a@b.cz' },
     ]) {
       expect(accepts(withContacts([contact])), JSON.stringify(contact)).toBe(false);
     }
@@ -218,8 +257,13 @@ describe('Symmy customers batch request: addresses', () => {
     expect(accepts(withAddresses([{ ...address, label: '' }]))).toBe(false);
   });
 
-  it('rejects per-address name, company and phone', () => {
-    for (const extra of [{ name: 'x' }, { company: 'x' }, { phone: '+420123456789' }]) {
+  it('takes who receives at an address, under the names the owner uses', () => {
+    expect(
+      accepts(
+        withAddresses([{ ...address, companyName: 'Firma', phone: '+420123456789', recipientName: 'Jana Nováková' }]),
+      ),
+    ).toBe(true);
+    for (const extra of [{ name: 'x' }, { company: 'x' }, { phone: 'abc' }, { recipientName: '   ' }]) {
       expect(accepts(withAddresses([{ ...address, ...extra }])), JSON.stringify(extra)).toBe(false);
     }
   });

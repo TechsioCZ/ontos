@@ -926,7 +926,8 @@ export const variantAxisPersistenceForScope = (
         // The stored combination key is the recorded authority. Current value rows are
         // the recorded form only while they still reproduce it; otherwise a value-set
         // change must fail closed instead of relabelling Current values as recorded.
-        if (recordedVariantCombinationKey(values, tenantId) !== item.combinationKey) {
+        // Without axes there are no value rows that could have moved.
+        if (axes.axes.length > 0 && recordedVariantCombinationKey(values, tenantId) !== item.combinationKey) {
           return yield* basisUnavailable();
         }
         return { ...item, values } satisfies RecordedVariantWithValues;

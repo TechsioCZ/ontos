@@ -4,7 +4,9 @@ import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
 import { CategoryValidSchema, validateCategoryMove } from '../../shared/domain/category-hierarchy.ts';
+import type { CatalogSourceCorrelation } from '../../shared/domain/catalog-source-correlation.ts';
 import {
+  catalogCategorySourceCorrelations,
   productCategories,
   productCategoryAssignments,
   productCategoryEvents,
@@ -26,9 +28,11 @@ export class CategoryPersistenceUnavailable extends Schema.TaggedError<CategoryP
 
 interface CategoryRecord {
   readonly categoryRef: ProductCategoryRef;
+  readonly hidden: boolean;
   readonly lifecycle: 'ACTIVE' | 'RETIRED';
   readonly name: string;
   readonly parentRef?: ProductCategoryRef;
+  readonly position: number;
   readonly revision: number;
 }
 
@@ -41,14 +45,19 @@ interface MutationBase {
 
 export interface CreateCategoryInput extends MutationBase {
   readonly categoryId: string;
+  readonly hidden?: boolean | undefined;
   readonly name: string;
-  readonly parentCategoryId?: string;
+  readonly parentCategoryId?: string | undefined;
+  readonly position?: number | undefined;
+  readonly source?: CatalogSourceCorrelation | undefined;
 }
 
 export interface RenameCategoryInput extends MutationBase {
   readonly categoryId: string;
   readonly expectedRevision: number;
+  readonly hidden?: boolean | undefined;
   readonly name: string;
+  readonly position?: number | undefined;
 }
 
 interface MoveCategoryInput extends MutationBase {
@@ -62,16 +71,28 @@ interface RetireCategoryInput extends MutationBase {
   readonly expectedRevision: number;
 }
 
+interface ReactivateCategoryInput extends MutationBase {
+  readonly categoryId: string;
+  readonly expectedRevision: number;
+}
+
 interface CategoryAssignmentInput extends MutationBase {
   readonly categoryId: string;
   readonly productId: string;
 }
 
+interface CategoryAssignmentSetInput extends MutationBase {
+  readonly categoryIds: readonly string[];
+  readonly productId: string;
+}
+
 const CategoryRecordSchema = Schema.Struct({
   categoryRef: ProductCategoryRefSchema,
+  hidden: Schema.Boolean,
   lifecycle: Schema.Literals(['ACTIVE', 'RETIRED']),
   name: Schema.String,
   parentRef: Schema.optionalKey(ProductCategoryRefSchema),
+  position: Schema.Finite,
   revision: Schema.Finite,
 });
 const MutationSuccessFields = {
@@ -84,6 +105,7 @@ const CategoryMutationOutcomeSchema = Schema.Union([
   Schema.TaggedStruct('renamed', MutationSuccessFields),
   Schema.TaggedStruct('moved', MutationSuccessFields),
   Schema.TaggedStruct('retired', MutationSuccessFields),
+  Schema.TaggedStruct('reactivated', MutationSuccessFields),
   Schema.TaggedStruct('not_found', { reason: Schema.String }),
   Schema.TaggedStruct('lifecycle_conflict', { reason: Schema.String }),
   Schema.TaggedStruct('hierarchy_conflict', { reason: Schema.String }),
@@ -106,6 +128,17 @@ const CategoryAssignmentOutcomeSchema = Schema.Union([
   Schema.TaggedStruct('reference_conflict', { reason: Schema.String }),
 ]);
 export type CategoryAssignmentOutcome = typeof CategoryAssignmentOutcomeSchema.Type;
+const CategoryAssignmentSetOutcomeSchema = Schema.Union([
+  Schema.TaggedStruct('set', {
+    added: Schema.Array(ProductCategoryRefSchema),
+    assignmentRevision: Schema.Finite,
+    productRef: ProductRefSchema,
+    removed: Schema.Array(ProductCategoryRefSchema),
+  }),
+  Schema.TaggedStruct('not_found', { reason: Schema.String }),
+  Schema.TaggedStruct('lifecycle_conflict', { reason: Schema.String }),
+]);
+export type CategoryAssignmentSetOutcome = typeof CategoryAssignmentSetOutcomeSchema.Type;
 
 /** An owner-local service bound to Core's already-scoped transaction. */
 export interface CategoryPersistence {
@@ -118,6 +151,9 @@ export interface CategoryPersistence {
   readonly moveCategory: (
     input: MoveCategoryInput,
   ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable>;
+  readonly reactivateCategory: (
+    input: ReactivateCategoryInput,
+  ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable, CoreSearchStaffWriters>;
   readonly removeAssignment: (
     input: CategoryAssignmentInput,
   ) => Effect.Effect<CategoryAssignmentOutcome, CategoryPersistenceUnavailable>;
@@ -127,6 +163,9 @@ export interface CategoryPersistence {
   readonly retireCategory: (
     input: RetireCategoryInput,
   ) => Effect.Effect<CategoryMutationOutcome, CategoryPersistenceUnavailable, CoreSearchStaffWriters>;
+  readonly setAssignments: (
+    input: CategoryAssignmentSetInput,
+  ) => Effect.Effect<CategoryAssignmentSetOutcome, CategoryPersistenceUnavailable>;
 }
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -145,12 +184,15 @@ type MutationInput =
   | RenameCategoryInput
   | MoveCategoryInput
   | RetireCategoryInput
-  | CategoryAssignmentInput;
+  | ReactivateCategoryInput
+  | CategoryAssignmentInput
+  | CategoryAssignmentSetInput;
 
 const tenantMismatchReason = 'Tenant mismatch';
 const categoryNotFoundReason = 'Category not found';
 const revisionChangedReason = 'Revision changed';
 const categoryRetiredReason = 'Category retired';
+const assignmentTargetNotFoundReason = 'Product or category not found';
 const inconsistentHierarchyReason = 'Hierarchy is inconsistent';
 
 const unavailable = (cause?: unknown): CategoryPersistenceUnavailable => {
@@ -179,8 +221,10 @@ const productRef = (tenantId: string, resourceId: string): ProductRef => ({
 const record = (row: CategoryRow): CategoryRecord => {
   const result = {
     categoryRef: categoryRef(row.tenantId, row.categoryId),
+    hidden: row.hidden,
     lifecycle: row.lifecycleState === 'RETIRED' ? 'RETIRED' : 'ACTIVE',
     name: row.name,
+    position: row.position,
     revision: row.currentRevision,
   } satisfies CategoryRecord;
   return row.parentCategoryId === null
@@ -242,12 +286,16 @@ export const categoryPersistenceForScope = (
         categoryRevision: after.currentRevision,
         changeKind: kind,
         hierarchyRevision: revisions.hierarchyRevision,
+        nextHidden: after.hidden,
         nextLifecycleState: after.lifecycleState,
         nextName: after.name,
         nextParentCategoryId: after.parentCategoryId,
+        nextPosition: after.position,
+        previousHidden: before?.hidden ?? null,
         previousLifecycleState: before?.lifecycleState ?? null,
         previousName: before?.name ?? null,
         previousParentCategoryId: before?.parentCategoryId ?? null,
+        previousPosition: before?.position ?? null,
         productId: productId ?? null,
         reason: input.reason,
         tenantId,
@@ -279,12 +327,42 @@ export const categoryPersistenceForScope = (
     const parent = yield* find(parentId);
     return parent?.lifecycleState === 'ACTIVE';
   });
+  const sourceRecord = (source: CatalogSourceCorrelation) =>
+    query(
+      transaction
+        .select({ categoryId: catalogCategorySourceCorrelations.categoryId })
+        .from(catalogCategorySourceCorrelations)
+        .where(
+          and(
+            eq(catalogCategorySourceCorrelations.tenantId, tenantId),
+            eq(catalogCategorySourceCorrelations.issuerId, source.issuerId),
+            eq(catalogCategorySourceCorrelations.routeScope, source.routeScope),
+            eq(catalogCategorySourceCorrelations.recordNamespace, source.recordNamespace),
+            eq(catalogCategorySourceCorrelations.recordId, source.recordId),
+          ),
+        )
+        .limit(1),
+    ).pipe(Effect.map((rows) => rows[0]?.categoryId));
   const createCategory: CategoryPersistence['createCategory'] = Effect.fn('CategoryPersistence.createCategory')(
     function* createCategory(input) {
       if (input.tenantId !== tenantId) {
         return { _tag: 'not_found', reason: tenantMismatchReason } as const;
       }
       const revision = yield* lock();
+      // The tenant row lock above serializes two creations of one source record.
+      const createdId = input.source === undefined ? undefined : yield* sourceRecord(input.source);
+      if (createdId !== undefined) {
+        const existing = yield* find(createdId);
+        if (existing === undefined) {
+          return yield* unavailable();
+        }
+        return {
+          _tag: 'created',
+          category: record(existing),
+          changed: false,
+          hierarchyRevision: revision.hierarchyRevision,
+        } as const;
+      }
       if ((yield* find(input.categoryId)) !== undefined) {
         return { _tag: 'reference_conflict', reason: 'Category already exists' } as const;
       }
@@ -298,14 +376,32 @@ export const categoryPersistenceForScope = (
             categoryId: input.categoryId,
             createdByActionInvocationId: input.actionInvocationId,
             createdByPrincipalId: input.principalId,
+            hidden: input.hidden ?? false,
             name: input.name,
             parentCategoryId: input.parentCategoryId ?? null,
+            position: input.position ?? 0,
             tenantId,
           })
           .returning(),
       );
       if (created === undefined) {
         return yield* unavailable();
+      }
+      if (input.source !== undefined) {
+        const { issuerId, mappingRevision, recordId, recordNamespace, routeScope } = input.source;
+        yield* query(
+          transaction.insert(catalogCategorySourceCorrelations).values({
+            actingPrincipalId: input.principalId,
+            actionInvocationId: input.actionInvocationId,
+            categoryId: created.categoryId,
+            issuerId,
+            mappingRevision,
+            recordId,
+            recordNamespace,
+            routeScope,
+            tenantId,
+          }),
+        );
       }
       const next = yield* bump('hierarchy', revision);
       yield* event(input, 'CREATED', undefined, created, next);
@@ -340,7 +436,9 @@ export const categoryPersistenceForScope = (
       if (current.lifecycleState !== 'ACTIVE') {
         return { _tag: 'lifecycle_conflict', reason: categoryRetiredReason } as const;
       }
-      if (current.name === input.name) {
+      const position = input.position ?? current.position;
+      const hidden = input.hidden ?? current.hidden;
+      if (current.name === input.name && current.position === position && current.hidden === hidden) {
         return {
           _tag: 'renamed',
           category: record(current),
@@ -353,7 +451,9 @@ export const categoryPersistenceForScope = (
           .update(productCategories)
           .set({
             currentRevision: current.currentRevision + 1,
+            hidden,
             name: input.name,
+            position,
             updatedAt: DateTime.toDateUtc(yield* DateTime.now),
           })
           .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, input.categoryId)))
@@ -363,7 +463,7 @@ export const categoryPersistenceForScope = (
         return yield* unavailable();
       }
       const next = yield* bump('hierarchy', revision);
-      yield* event(input, 'RENAMED', current, updated, next);
+      yield* event(input, current.name === input.name ? 'REVISED' : 'RENAMED', current, updated, next);
       // The new name reaches the Category's staff search entry in this same transaction.
       yield* writeProductCategoryStaffEntry(transaction, scope, staffRow(updated), unavailable);
       return {
@@ -537,6 +637,62 @@ export const categoryPersistenceForScope = (
     },
   );
 
+  const reactivateCategory: CategoryPersistence['reactivateCategory'] = Effect.fn(
+    'CategoryPersistence.reactivateCategory',
+  )(function* reactivateCategory(input) {
+    if (input.tenantId !== tenantId) {
+      return { _tag: 'not_found', reason: tenantMismatchReason } as const;
+    }
+    const revision = yield* lock();
+    const current = yield* find(input.categoryId);
+    if (current === undefined) {
+      return { _tag: 'not_found', reason: categoryNotFoundReason } as const;
+    }
+    if (current.currentRevision !== input.expectedRevision) {
+      return {
+        _tag: 'revision_conflict',
+        actualRevision: current.currentRevision,
+        reason: revisionChangedReason,
+      } as const;
+    }
+    if (current.lifecycleState === 'ACTIVE') {
+      return {
+        _tag: 'reactivated',
+        category: record(current),
+        changed: false,
+        hierarchyRevision: revision.hierarchyRevision,
+      } as const;
+    }
+    // An active Category never sits under a retired one, so the parent comes back first.
+    if (!(yield* validParent(current.parentCategoryId ?? undefined))) {
+      return { _tag: 'reference_conflict', reason: 'Parent is not active' } as const;
+    }
+    const [updated] = yield* query(
+      transaction
+        .update(productCategories)
+        .set({
+          currentRevision: current.currentRevision + 1,
+          lifecycleState: 'ACTIVE',
+          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        })
+        .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, input.categoryId)))
+        .returning(),
+    );
+    if (updated === undefined) {
+      return yield* unavailable();
+    }
+    const next = yield* bump('hierarchy', revision);
+    yield* event(input, 'REACTIVATED', current, updated, next);
+    // The Category is listed in staff search again in this same transaction.
+    yield* writeProductCategoryStaffEntry(transaction, scope, staffRow(updated), unavailable);
+    return {
+      _tag: 'reactivated',
+      category: record(updated),
+      changed: true,
+      hierarchyRevision: next.hierarchyRevision,
+    } as const;
+  });
+
   const assignment = Effect.fn('CategoryPersistence.assignment')(function* assignment(
     kind: 'add' | 'remove',
     input: CategoryAssignmentInput,
@@ -547,7 +703,7 @@ export const categoryPersistenceForScope = (
     const revision = yield* lock();
     const category = yield* find(input.categoryId);
     if (category === undefined) {
-      return { _tag: 'not_found', reason: 'Product or category not found' } as const;
+      return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
     }
     if (category.lifecycleState !== 'ACTIVE') {
       return { _tag: 'lifecycle_conflict', reason: categoryRetiredReason } as const;
@@ -560,7 +716,7 @@ export const categoryPersistenceForScope = (
         .limit(1),
     );
     if (product === undefined) {
-      return { _tag: 'not_found', reason: 'Product or category not found' } as const;
+      return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
     }
     const [existing] = yield* query(
       transaction
@@ -613,12 +769,93 @@ export const categoryPersistenceForScope = (
     } as const;
   });
 
+  /** Adds and removes in one transaction until the direct assignments are exactly the named ones. */
+  const setAssignments: CategoryPersistence['setAssignments'] = Effect.fn('CategoryPersistence.setAssignments')(
+    function* setAssignments(input) {
+      if (input.tenantId !== tenantId) {
+        return { _tag: 'not_found', reason: tenantMismatchReason } as const;
+      }
+      const revision = yield* lock();
+      const [product] = yield* query(
+        transaction
+          .select({ productId: products.productId })
+          .from(products)
+          .where(and(eq(products.tenantId, tenantId), eq(products.productId, input.productId)))
+          .limit(1),
+      );
+      if (product === undefined) {
+        return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
+      }
+      const held = yield* query(
+        transaction
+          .select({ categoryId: productCategoryAssignments.categoryId })
+          .from(productCategoryAssignments)
+          .where(
+            and(
+              eq(productCategoryAssignments.tenantId, tenantId),
+              eq(productCategoryAssignments.productId, input.productId),
+            ),
+          ),
+      );
+      const heldIds = new Set(held.map(({ categoryId }) => categoryId));
+      const wantedIds = new Set(input.categoryIds);
+      const added = input.categoryIds.filter((categoryId) => !heldIds.has(categoryId));
+      const removed = [...heldIds].filter((categoryId) => !wantedIds.has(categoryId)).toSorted();
+      // Every row is checked before the first write, so a refused statement changes nothing.
+      const rows = yield* Effect.forEach([...added, ...removed], find, { concurrency: 1 });
+      const found = rows.filter((row) => row !== undefined);
+      if (found.length !== rows.length) {
+        return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
+      }
+      if (found.some((row) => row.lifecycleState !== 'ACTIVE')) {
+        return { _tag: 'lifecycle_conflict', reason: categoryRetiredReason } as const;
+      }
+      const next = found.length === 0 ? revision : yield* bump('assignment', revision);
+      yield* Effect.forEach(
+        found,
+        Effect.fn('CategoryPersistence.setAssignment')(function* setAssignment(category) {
+          const adds = !heldIds.has(category.categoryId);
+          yield* query(
+            adds
+              ? transaction.insert(productCategoryAssignments).values({
+                  assignedByActionInvocationId: input.actionInvocationId,
+                  assignedByPrincipalId: input.principalId,
+                  categoryId: category.categoryId,
+                  productId: input.productId,
+                  tenantId,
+                })
+              : transaction
+                  .delete(productCategoryAssignments)
+                  .where(
+                    and(
+                      eq(productCategoryAssignments.tenantId, tenantId),
+                      eq(productCategoryAssignments.productId, input.productId),
+                      eq(productCategoryAssignments.categoryId, category.categoryId),
+                    ),
+                  ),
+          );
+          yield* event(input, adds ? 'ASSIGNED' : 'UNASSIGNED', category, category, next, input.productId);
+        }),
+        { concurrency: 1, discard: true },
+      );
+      return {
+        _tag: 'set',
+        added: added.map((categoryId) => categoryRef(tenantId, categoryId)),
+        assignmentRevision: next.assignmentRevision,
+        productRef: productRef(tenantId, input.productId),
+        removed: removed.map((categoryId) => categoryRef(tenantId, categoryId)),
+      } as const;
+    },
+  );
+
   return Effect.succeed({
     addAssignment: (input) => assignment('add', input),
     createCategory,
     moveCategory,
+    reactivateCategory,
     removeAssignment: (input) => assignment('remove', input),
     renameCategory,
     retireCategory,
+    setAssignments,
   });
 };

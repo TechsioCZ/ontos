@@ -31,7 +31,7 @@ import { symmyIntegrationRegistration } from '../../vertical.registration.ts';
 /**
  * The genuine Core worker claim the Symmy job worker runs under. Its conditional owner operation
  * requirements are resolved by Core against a sealed Application Composition holding the actual Symmy
- * contract and the three owner deployments it delegates to; only the Core claim SQL is not run.
+ * contract and the owner deployments it delegates to; only the Core claim SQL is not run.
  */
 type ModuleContract = typeof OntosModuleDeploymentContractSchema.Type;
 const decodeContract = Schema.decodeUnknownSync(OntosModuleDeploymentContractSchema, { onExcessProperty: 'error' });
@@ -80,6 +80,8 @@ const ownerDeployments = [
   { appId: 'party-registry', moduleId: 'party.registry' },
   { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' },
   { appId: 'privacy', moduleId: 'privacy.core' },
+  { appId: 'catalog', moduleId: 'commerce.catalog' },
+  { appId: 'assortment', moduleId: 'commerce.assortment' },
 ] as const;
 const providerContract = (appId: string, moduleId: string): ModuleContract => {
   const base = makeModuleContractFixture({ appId, moduleId });

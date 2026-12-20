@@ -62,6 +62,8 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Retire an assortment rule',
       },
     },
+    // Writes what an enrolled source states about its e-shops; never a general agent tool.
+    'set-source-product-visibility': OntosMcpHidden,
   },
   approvals: false,
   description: {

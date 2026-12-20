@@ -114,6 +114,10 @@ export const reorderCatalogMediaAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.reorder-catalog-media.access.v1',
     },
+    accessWorkload: {
+      reason: 'Order the Product images as the source states them',
+      workloads: ['commerce.catalog.symmy-product-import'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

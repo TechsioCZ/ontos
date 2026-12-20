@@ -79,6 +79,10 @@ export const createProductUnitRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover a Unit creation made by the registered Product integration',
+      workloads: ['commerce.catalog.symmy-product-read'],
+    },
     entrypoint: createProductUnitRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

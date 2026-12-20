@@ -22,6 +22,8 @@ import {
   productUnits,
 } from '../../src/database/schema.ts';
 import { packageOptionTaxCategoryPersistenceForScope } from '../../src/persistence/package-option-tax-category-persistence.ts';
+import { SetProductSupplementaryFactsPayloadSchema } from '../../shared/actions/set-product-supplementary-facts.ts';
+import { productSupplementaryFactsPersistenceForScope } from '../../src/persistence/product-supplementary-facts-persistence.ts';
 import { readVariantItemCondition } from '../../src/persistence/variant-text-attribute.ts';
 import { readCatalogTaxCategory } from '../../src/persistence/catalog-tax-category-read.ts';
 import { declareTaxCategory, seedTaxedProduct, setTaxCategory } from '../support/tax-category.fixture.ts';
@@ -208,6 +210,46 @@ it.live('states the one tax category of a Variant and never chooses between two'
       yield* declareTaxCategory(admin, product, otherConditionId, 'ITEM_CONDITION');
       yield* setCategory(otherConditionId, 'USED');
       expect(yield* condition).toEqual({ condition: 'UNDETERMINED' });
+
+      // The category the Product's source states comes before the ambiguous Attribute values, and a change of
+      // another supplementary fact does not restate it.
+      const supplement = (expectedRevision: number, values: Readonly<Record<string, number | string>>) =>
+        inTenant((transaction) =>
+          productSupplementaryFactsPersistenceForScope(transaction, scope).change({
+            actionInvocationId: randomUUID(),
+            payload: Schema.decodeUnknownSync(SetProductSupplementaryFactsPayloadSchema)({
+              ...values,
+              evidenceRefs: ['fixture:erp'],
+              expectedRevision,
+              productRef: variant.productRef,
+              reason: 'ERP product import',
+            }),
+            principalId,
+          }),
+        );
+      yield* supplement(0, { taxCategory: 'cz.vat.standard' });
+      yield* supplement(1, { taxCategory: 'cz.vat.standard', warrantyMonths: 12 });
+      expect(yield* read).toMatchObject({
+        category: 'cz.vat.standard',
+        factRevisionRef: `commerce.catalog.product-tax-category:${productId}@1`,
+        outcome: 'STATED',
+        statedSince: expect.any(String),
+      });
+      // The statement speaks for the Product's own Variants: a Variant it does not have gets none of it.
+      expect(
+        yield* inTenant((transaction) =>
+          readCatalogTaxCategory(transaction, scope, { productId, variantId: randomUUID() }).pipe(
+            Effect.provide(NodeCrypto.layer),
+          ),
+        ),
+      ).not.toHaveProperty('category');
+      yield* supplement(2, { taxCategory: 'cz.vat.reduced' });
+      expect(yield* read).toMatchObject({
+        category: 'cz.vat.reduced',
+        factRevisionRef: `commerce.catalog.product-tax-category:${productId}@3`,
+      });
+      yield* supplement(3, {});
+      expect(yield* read).toEqual({ outcome: 'AMBIGUOUS' });
     }),
   ),
 );

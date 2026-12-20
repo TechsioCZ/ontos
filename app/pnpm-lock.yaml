@@ -525,9 +525,15 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../../verticals/commerce-customer-context
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-customer-context-contracts
       '@app/commerce-market-catalog':
         specifier: workspace:*
         version: link:../../verticals/commerce-market-catalog
+      '@app/commerce-order':
+        specifier: workspace:*
+        version: link:../../verticals/commerce-order
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -1001,6 +1007,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
+      '@app/party-registry-contracts':
+        specifier: workspace:*
+        version: link:../party-registry-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -2820,6 +2829,9 @@ importers:
       '@app/commerce-customer-context-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-customer-context-contracts
+      '@app/commerce-order-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-order-contracts
       '@app/commerce-search-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-search-contracts
@@ -4246,6 +4258,9 @@ importers:
       '@app/assortment':
         specifier: workspace:*
         version: link:../assortment
+      '@app/assortment-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-contracts
       '@app/catalog':
         specifier: workspace:*
         version: link:../catalog
@@ -4255,6 +4270,12 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-customer-context-contracts
+      '@app/commerce-order-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-order-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime

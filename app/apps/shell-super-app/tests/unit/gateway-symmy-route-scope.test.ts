@@ -310,14 +310,18 @@ it.effect(
       // A write admits, a business read admits or polls, and only the job read polls; an unknown route never reaches SQL.
       expect(Object.fromEntries(routes.map((route, index) => [route, current.purposes[index]]))).toEqual({
         adminCustomers: 'read',
+        adminOrders: 'read',
         adminProducts: 'read',
         adminRegions: 'read',
         assortmentRulesFixtureBatch: 'admit',
+        categoriesBatch: 'admit',
         customerGroupCustomersBatch: 'admit',
         customerGroupsBatch: 'admit',
         customersBatch: 'admit',
         inventoryStockBatch: 'admit',
+        invoicesBatch: 'admit',
         job: 'poll',
+        priceListCustomersBatch: 'admit',
         priceListPricesBatch: 'admit',
         priceLists: 'read',
         priceListsBatchUpsert: 'admit',
@@ -672,6 +676,22 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
       }),
     );
     expect(internal).toMatchObject({ code: 'forbidden' });
+    // The customers route reads several things about each customer before it admits, and is signed all it enrolls.
+    const factsRead = 'commerce.customer-context.api.customer-profile-source-facts';
+    const bindingsRead = 'commerce.customer-context.api.saved-address-source-bindings';
+    const customers = yield* issue({
+      catalog: yield* publish('read', [profileRead, factsRead, bindingsRead]),
+      entrypointKeys: [membershipWrite, otherRead, profileRead, factsRead, bindingsRead],
+      routeKey: 'customersBatch',
+    });
+    expect(customers.payload['routeScope']).toMatchObject({
+      legalEntityId,
+      operations: [profileRead, factsRead, bindingsRead].map((entrypointKey) => ({
+        entrypointKey,
+        schemaVersion: '1',
+      })),
+      routeKey: 'customersBatch',
+    });
   }),
 );
 

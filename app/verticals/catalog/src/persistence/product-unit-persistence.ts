@@ -133,6 +133,7 @@ const targetCurrentConflict = (
   current: { readonly currentRevision: number; readonly unitId: string } | undefined,
   expectedCurrentRevision: number | undefined,
   unitId: string,
+  unitReplaceable: boolean,
 ): Extract<ProductUnitMutationOutcome, { readonly _tag: 'invalid' | 'stale' }> | undefined => {
   if (current === undefined && expectedCurrentRevision !== undefined) {
     return { _tag: 'stale', actualRevision: 0 };
@@ -140,7 +141,8 @@ const targetCurrentConflict = (
   if (current !== undefined && expectedCurrentRevision !== current.currentRevision) {
     return { _tag: 'stale', actualRevision: current.currentRevision };
   }
-  if (current !== undefined && current.unitId !== unitId) {
+  // A Variant's selling Unit follows what its source states now; a Package's Unit identifies its content and stays.
+  if (!unitReplaceable && current !== undefined && current.unitId !== unitId) {
     return { _tag: 'invalid', reason: 'Target Unit identity cannot be silently reassigned' };
   }
   return undefined;
@@ -411,7 +413,7 @@ export const productUnitPersistenceForScope = (
         } else {
           const [updated] = yield* transaction
             .update(variantUnitDivisibility)
-            .set({ currentRevision: revision, divisible })
+            .set({ currentRevision: revision, divisible, unitId: unit.unitId })
             .where(
               and(
                 eq(variantUnitDivisibility.tenantId, tenantId),
@@ -534,7 +536,7 @@ export const productUnitPersistenceForScope = (
         unit,
       });
     }
-    const conflict = targetCurrentConflict(current, expectedCurrentRevision, unit.unitId);
+    const conflict = targetCurrentConflict(current, expectedCurrentRevision, unit.unitId, variant);
     if (conflict !== undefined) {
       return conflict;
     }

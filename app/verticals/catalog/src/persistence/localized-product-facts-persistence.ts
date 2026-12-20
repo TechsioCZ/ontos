@@ -24,6 +24,8 @@ type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, n
 interface Facts {
   readonly description?: string;
   readonly name?: string;
+  /** Held for Products only; a Variant has no short description. */
+  readonly shortDescription?: string;
 }
 interface Change {
   readonly actionInvocationId: string;
@@ -87,7 +89,8 @@ const validChange = (input: Change) => {
     (facts === undefined ||
       ((facts.name !== undefined || facts.description !== undefined) &&
         validText(facts.name, 240) &&
-        validText(facts.description, 4000)))
+        validText(facts.description, 4000) &&
+        validText(facts.shortDescription, 1000)))
   );
 };
 const validProduct = (ref: ProductRef, tenantId: string) =>
@@ -104,6 +107,10 @@ const rowValue = (input: Change) => ({
   description: input.value.kind === 'SET' ? (input.value.facts.description ?? null) : null,
   name: input.value.kind === 'SET' ? (input.value.facts.name ?? null) : null,
   state: input.value.kind === 'SET' ? 'SET' : 'REMOVED',
+});
+const productRowValue = (input: Change) => ({
+  ...rowValue(input),
+  shortDescription: input.value.kind === 'SET' ? (input.value.facts.shortDescription ?? null) : null,
 });
 const hasOtherName = (
   rows: readonly { readonly locale: string; readonly name: string | null; readonly state: string }[],
@@ -231,13 +238,14 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
       )
       .limit(1)
       .pipe(Effect.mapError(unavailable));
-    const value = rowValue(input);
+    const value = productRowValue(input);
     if (prior !== undefined) {
       return prior.productId === productId &&
         prior.locale === input.locale &&
         prior.state === value.state &&
         prior.name === value.name &&
         prior.description === value.description &&
+        prior.shortDescription === value.shortDescription &&
         prior.actingPrincipalId === input.principalId &&
         prior.revision === input.expectedRevision + 1 &&
         prior.reason === input.reason &&
@@ -259,7 +267,8 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
       actualRevision === 1 &&
       current?.state === value.state &&
       current.name === value.name &&
-      current.description === value.description
+      current.description === value.description &&
+      current.shortDescription === value.shortDescription
     ) {
       return { kind: 'REPLAYED', revision: actualRevision };
     }
