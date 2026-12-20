@@ -18,7 +18,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
-import { answerChanges, answerList, answerVariantRead } from '../../api/application/read-content.ts';
+import { answerChanges, answerList, answerRead, answerVariantRead } from '../../api/application/read-content.ts';
 
 /*
  * The public Content schemas are the contracts package's own (audit T3-11): a change in Content's owner schema can no
@@ -142,6 +142,7 @@ const generalBlocks = [
     blockId: 'photo',
     caption: [linkTo(toContent)],
     dataBlockId: 'compare',
+    publicId: uuid(30),
     purpose: 'Illustration',
     summary: [words('A scale')],
     transcript: [words('Nothing is said')],
@@ -222,6 +223,7 @@ const ownerPublished = {
   language: 'cs-CZ',
   legal: { context: 'Distance selling', purpose: 'Information duty' },
   matchedTarget: { kind: 'TENANT' },
+  mediaPublicUse: 'ANSWERED',
   outcome: 'PUBLISHED',
   revisionRef: contentRef('content-revision', 8),
   scope: { kind: 'TENANT' },
@@ -238,7 +240,28 @@ const ownerPublished = {
   variantRef: contentRef('content-variant', 9),
 };
 
+const placement = (blockId: string, asset: number, publicId: string) =>
+  unit({
+    alt: blockId,
+    assetRef: assetRef(asset),
+    blockId,
+    caption: [words(blockId)],
+    publicId,
+    purpose: 'Illustration',
+    summary: [words(blockId)],
+    transcript: [words(blockId)],
+    type: 'mediaPlacement' as const,
+  });
+
+/** The published text of a Tenant use that names no subject, attribution or SEO unit. */
+const ownerPlain = {
+  ...Struct.omit(ownerPublished, ['attribution', 'seo', 'subject']),
+  use: { useKey: 'about-us' },
+};
+
 const strict = { onExcessProperty: 'error' } as const;
+
+const query = { language: 'cs-CZ' } as const;
 
 /** What the storefront has always been answered for `ownerPublished`: the owner's units, under the public names. */
 const publicText = {
@@ -250,6 +273,7 @@ const publicText = {
   kind: 'PAGE',
   language: 'cs-CZ',
   legal: ownerPublished.legal,
+  mediaPublicUse: 'ANSWERED',
   revisionId: uuid(8),
   seo: ownerPublished.seo,
   subject: { variantId },
@@ -393,6 +417,7 @@ const scriptedFetch =
 const answered = <Answer, Failure, Requirements>(
   route: (context: StorefrontChannelRequestContext) => Effect.Effect<Answer, Failure, Requirements>,
   owners: Owners,
+  context: StorefrontChannelRequestContext = channel,
 ) =>
   Effect.gen(function* answeredRoute() {
     const state = {
@@ -403,7 +428,7 @@ const answered = <Answer, Failure, Requirements>(
       owners: yield* Ref.make<OwnerTrail>({ called: [] }),
       replayed: yield* Ref.make(false),
     };
-    return yield* route(channel).pipe(
+    return yield* route(context).pipe(
       Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, scriptedFetch(owners))),
@@ -439,6 +464,7 @@ describe('Content owner compatibility', () => {
       'kind',
       'language',
       'legal',
+      'mediaPublicUse',
       'seo',
       'title',
     ] as const;
@@ -474,6 +500,51 @@ describe('Content owner compatibility', () => {
         },
       );
       expect(Schema.encodeUnknownSync(StorefrontContentSchema)(text)).toStrictEqual(publicText);
+    }),
+  );
+
+  it.effect('asks for media as the application the Registry confirmed and relays that Core Media gave no answer', () =>
+    Effect.gen(function* registeredApplication() {
+      const asked: string[] = [];
+      const text = yield* answered(
+        (context) => answerRead({ params: { useKey: 'about-us' }, query }, context),
+        {
+          '/content-api/reads/published-content': (body) => {
+            asked.push(body);
+            return Response.json({ ...ownerPlain, blocks: [], mediaPublicUse: 'UNAVAILABLE' });
+          },
+          [listing]: disclosed,
+        },
+        { ...channel, storefrontApplicationId: uuid(50) },
+      );
+      expect(asked.map((body) => toJson(JSON.parse(body)))).toMatchObject([
+        { mediaPublicUse: { storefrontApplicationId: uuid(50) } },
+      ]);
+      expect(text.mediaPublicUse).toBe('UNAVAILABLE');
+    }),
+  );
+
+  it.effect('leaves no public id of a placement bound to a withheld data block in the answer', () =>
+    Effect.gen(function* withheldMedia() {
+      const text = yield* answered((context) => answerRead({ params: { useKey: 'about-us' }, query }, context), {
+        '/content-api/reads/published-content': () =>
+          Response.json({
+            ...ownerPlain,
+            blocks: [
+              unit({ blockId: 'gated', level: 2, text: 'Data', type: 'heading' }, [catalog('product', otherProductId)]),
+              { ...placement('of-gated', 40, uuid(41)), dataBlockId: 'gated' },
+              placement('free', 42, uuid(43)),
+            ],
+            dependencies: { ...dependencies, linkedTargets: [] },
+            titleSubjects: [],
+          }),
+        [listing]: () =>
+          Response.json({ channel: 'B2C', disclosableProductIds: [], marketId: tenantId, outcome: 'EVALUATED' }),
+      });
+      const encoded = JSON.stringify(Schema.encodeUnknownSync(StorefrontContentSchema)(text));
+      expect(text.blocks.map(({ blockId }) => blockId)).toStrictEqual(['free']);
+      expect(encoded).toContain(uuid(43));
+      expect(encoded).not.toContain(uuid(41));
     }),
   );
 
