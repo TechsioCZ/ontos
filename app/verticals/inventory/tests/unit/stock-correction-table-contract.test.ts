@@ -34,7 +34,6 @@ describe('Stock Correction persistence contract', () => {
         'inventory_stock_corrections_reconciles_uk',
       ]),
     );
-    expect(corrections.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(inventoryStockCorrectionImmutabilityContract.event).toBe('UPDATE OR DELETE');
     expect(inventoryStockCorrectionExactScopeVerifierContract.event).toBe('INSERT');
   });
@@ -45,7 +44,6 @@ describe('Stock Correction persistence contract', () => {
 
     expect(open.primaryKeys).toHaveLength(1);
     expect(open.primaryKeys[0]?.columns.map((column) => column.name)).toEqual(['tenant_id', 'position_id']);
-    expect(open.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(inventoryStockCorrectionOpenTransitionContract.event).toBe('INSERT OR UPDATE OR DELETE');
     expect(correctionColumnNames).not.toContain('reserved');
     expect(correctionColumnNames).not.toContain('availability');

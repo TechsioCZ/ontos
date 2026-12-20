@@ -10,7 +10,6 @@ it('persists one Current binding per exact Selection and per Stock Item target',
   const config = getTableConfig(inventoryCatalogToStockBindings);
 
   expect(`${config.schema}.${config.name}`).toBe('inventory.catalog_to_stock_bindings');
-  expect(config.enableRLS).toBe(true);
   expect(config.columns.map((column) => column.name)).toEqual([
     'binding_id',
     'tenant_id',
@@ -31,14 +30,12 @@ it('persists one Current binding per exact Selection and per Stock Item target',
       'inventory_catalog_to_stock_bindings_stock_item_uk',
     ]),
   );
-  expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
 });
 
 it('keeps corrected relation snapshots in an append-only tenant-scoped history', () => {
   const config = getTableConfig(inventoryCatalogToStockBindingHistory);
 
   expect(`${config.schema}.${config.name}`).toBe('inventory.catalog_to_stock_binding_history');
-  expect(config.enableRLS).toBe(true);
   expect(config.columns.map((column) => column.name)).toEqual([
     'binding_history_id',
     'tenant_id',

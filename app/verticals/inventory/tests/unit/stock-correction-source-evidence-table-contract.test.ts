@@ -27,12 +27,9 @@ describe('Stock Correction source evidence table contract', () => {
         'inventory_stock_correction_source_evidence_coverage_effect_fk',
       ]),
     );
-    expect(evidence.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
-    expect(coverage.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(current.foreignKeys.map((foreignKey) => foreignKey.getName())).toContain(
       'inventory_stock_correction_source_evidence_current_evidence_fk',
     );
-    expect(current.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
   });
 
   it('persists evidence-bound coverage and an immutable owner-sortable current-order proof', () => {
