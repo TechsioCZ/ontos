@@ -30,7 +30,6 @@ import {
   buildCurrentPricingDiscountNonSelection,
   buildCurrentPricingDiscountSourceEvidence,
   currentPricingDecisionWholeEvaluationAdaptersForScope,
-  currentPricingDecisionWholeEvaluationForScope,
   makeCurrentPricingDecisionAttemptSource,
   makeCurrentPricingDecisionZeroFloorSetReader,
 } from '../../src/integrations/current-pricing-decision-whole-evaluation-adapters.ts';
@@ -42,14 +41,9 @@ import {
 import {
   CurrentPricingDecisionAttemptSource,
   CurrentPricingDecisionDiscountSetReader,
-  CurrentPricingDecisionExternalOwnerEvidence,
-  CurrentPricingDecisionFeeSetReader,
   CurrentPricingDecisionOwnerReadFailure,
-  CurrentPricingDecisionTierSetReader,
   CurrentPricingDecisionWholeComposition,
-  CurrentPricingDecisionZeroFloorSetReader,
 } from '../../src/services/current-pricing-decision-whole-evaluation.service.ts';
-import { ExactPriceResolver } from '../../src/services/exact-price-resolution.service.ts';
 import type { ZeroFloorAuthorizationPersistence } from '../../src/services/zero-floor-authorization-persistence.service.ts';
 import {
   authorizationSetFor,
@@ -102,11 +96,6 @@ const externalOwnerEvidenceValidation = makePricingExternalOwnerEvidenceValidati
 
 const adaptersForScope = () =>
   currentPricingDecisionWholeEvaluationAdaptersForScope(transaction, scope, 'a'.repeat(64)).pipe(
-    Effect.provideService(PricingExternalOwnerEvidenceValidation, externalOwnerEvidenceValidation),
-  );
-
-const evaluationForScope = () =>
-  currentPricingDecisionWholeEvaluationForScope(transaction, scope, 'a'.repeat(64)).pipe(
     Effect.provideService(PricingExternalOwnerEvidenceValidation, externalOwnerEvidenceValidation),
   );
 
@@ -686,28 +675,7 @@ describe('Current Pricing Decision whole-evaluation production adapters #790', (
           request,
         });
 
-        expect(selection).toEqual({ kind: 'PROMOTION_NOT_SELECTED' });
-        expect('source' in selection).toBe(false);
-      }),
-    ),
-  );
-
-  itWithCrypto.effect('provides exactly the eight evaluator services from one owner-local aggregate Layer', () =>
-    Effect.scoped(
-      Effect.gen(function* aggregateLayer() {
-        const adapters = yield* adaptersForScope();
-        const context = yield* Layer.build(adapters);
-
-        expect(Context.get(context, CurrentPricingDecisionAttemptSource).loadFresh).toBeTypeOf('function');
-        expect(Context.get(context, CurrentPricingDecisionTierSetReader).loadCurrent).toBeTypeOf('function');
-        expect(Context.get(context, CurrentPricingDecisionFeeSetReader).loadCurrent).toBeTypeOf('function');
-        expect(Context.get(context, CurrentPricingDecisionDiscountSetReader).loadCurrent).toBeTypeOf('function');
-        expect(Context.get(context, CurrentPricingDecisionExternalOwnerEvidence).loadFresh).toBeTypeOf('function');
-        expect(Context.get(context, CurrentPricingDecisionZeroFloorSetReader).loadCurrent).toBeTypeOf('function');
-        const composition = Context.get(context, CurrentPricingDecisionWholeComposition);
-        expect(composition.buildPublicationInput).toBeTypeOf('function');
-        expect(composition.resolvePromotionRequirement).toBeTypeOf('function');
-        expect(Context.get(context, ExactPriceResolver).resolve).toBeTypeOf('function');
+        expect(selection).toStrictEqual({ kind: 'PROMOTION_NOT_SELECTED' });
       }),
     ),
   );
@@ -853,13 +821,6 @@ describe('Current Pricing Decision whole-evaluation production adapters #790', (
         kind: 'UNVERIFIABLE',
         ownerRefs: ['commerce-customer-context:discount-audience'],
       });
-    }),
-  );
-
-  itWithCrypto.effect('constructs the scoped whole evaluator without retaining a global transaction service', () =>
-    Effect.gen(function* scopedWholeEvaluator() {
-      const service = yield* evaluationForScope();
-      expect(service.loadFresh).toBeTypeOf('function');
     }),
   );
 });

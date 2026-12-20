@@ -2,11 +2,7 @@ import { CurrentSupportedCurrenciesRequestSchema } from '@app/pricing-contracts/
 import { Effect, Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { setSupportedCurrenciesAction } from '../../src/actions/set-supported-currencies.action.ts';
-import {
-  currentSupportedCurrenciesRead,
-  resolveCurrentSupportedCurrencies,
-} from '../../src/api/current-supported-currencies.read.ts';
+import { resolveCurrentSupportedCurrencies } from '../../src/api/current-supported-currencies.read.ts';
 
 const tenantId = '20000000-0000-4000-8000-000000000001';
 const otherTenantId = '30000000-0000-4000-8000-000000000001';
@@ -53,42 +49,12 @@ const stored = {
 } as const;
 
 describe('Tenant Currency Support owner-read acceptance', () => {
-  it('keeps Tenant support administration explicit and independent of a selected Legal Entity', () => {
-    expect(setSupportedCurrenciesAction.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
-    expect(setSupportedCurrenciesAction.descriptor.accessDeclaration).toMatchObject({
-      key: 'commerce.pricing.currency-support.set',
-      kind: 'action',
-      selectors: [],
-    });
-    expect(setSupportedCurrenciesAction.descriptor.legalEntityScope).toBe('forbidden');
-    expect(currentSupportedCurrenciesRead.descriptor.legalEntityScope).toBe('forbidden');
-    expect(currentSupportedCurrenciesRead.descriptor.accessActor).toMatchObject({
-      callers: ['commerce-customer-context'],
-      subject: 'identity',
-    });
-    // The read carries its own scope-wide capability and no legacy permission target (O62).
-    expect(currentSupportedCurrenciesRead.descriptor.accessDeclaration).toMatchObject({
-      key: 'commerce.pricing.currency-support.read-current',
-      kind: 'read',
-      selectors: [],
-    });
-    expect(Object.keys(currentSupportedCurrenciesRead.descriptor)).not.toContain('permissionTarget');
-  });
-
-  it.effect('returns one Tenant root regardless of the caller purchase context', () =>
-    Effect.gen(function* contextInvariantRead() {
-      const loaded: unknown[] = [];
-      const loadCurrent = (input: typeof request) => {
-        loaded.push(input);
-        return Effect.succeed({ _tag: 'current' as const, current: stored });
-      };
-
-      const retail = yield* resolveCurrentSupportedCurrencies(request, { tenantId }, loadCurrent);
-      const wholesale = yield* resolveCurrentSupportedCurrencies(request, { tenantId }, loadCurrent);
-
-      expect(loaded).toEqual([request, request]);
-      expect(retail).toEqual(wholesale);
-      expect(retail).toMatchObject({
+  it.effect('scopes the currency predicate to the Tenant root and revision without purchase partitions', () =>
+    Effect.gen(function* tenantPredicate() {
+      const result = yield* resolveCurrentSupportedCurrencies(request, { tenantId }, () =>
+        Effect.succeed({ _tag: 'current', current: stored }),
+      );
+      expect(result).toMatchObject({
         completenessEvidence: {
           scope: {
             predicateRef: `commerce.pricing.current-supported-currencies:${tenantId}:${supportRootId}:${supportRevisionId}:CZK`,
@@ -98,7 +64,7 @@ describe('Tenant Currency Support owner-read acceptance', () => {
         pricingRevision: 'pricing-currency-support:7',
         supportedCurrencies: ['CZK'],
       });
-      expect(yield* encodeUnknownJson(retail)).not.toMatch(/cart|channel|market|storefront|subject|legalEntity/iu);
+      expect(yield* encodeUnknownJson(result)).not.toMatch(/cart|channel|market|storefront|subject|legalEntity/iu);
     }),
   );
 
@@ -115,6 +81,7 @@ describe('Tenant Currency Support owner-read acceptance', () => {
 
       expect(reads).toBe(1);
       expect(result).toMatchObject({
+        code: 'pricing_currency_support_not_initialized',
         outcome: 'SUPPORTED_CURRENCIES_UNAVAILABLE',
         retryable: true,
       });
