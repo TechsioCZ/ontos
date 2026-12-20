@@ -21,6 +21,9 @@
   ],
   "references": [
     {
+      "path": "../pricing-contracts"
+    },
+    {
       "path": "../shared-contracts"
     },
     {

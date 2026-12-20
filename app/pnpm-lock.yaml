@@ -1720,6 +1720,9 @@ importers:
       '@app/email-delivery':
         specifier: workspace:*
         version: link:../email-delivery
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../pricing-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
