@@ -168,6 +168,15 @@ describe("Comgate status verification for one order", () => {
     });
   });
 
+  it("rejects a matching PAID status outside the supported currencies", () => {
+    const payment = statusFound({ curr: "USD" });
+    expect(
+      verdictOf(verifyComgateStatus(payment, { ...expected, currency: "USD" }, config)),
+    ).toEqual({
+      reason: "AMOUNT",
+    });
+  });
+
   it("refuses PAID for a different amount, currency, order or transaction", () => {
     expect(verdictOf(verifyComgateStatus(statusFound({ price: "100" }), expected, config))).toEqual(
       {
@@ -216,6 +225,15 @@ const createInput = {
 };
 
 describe("Comgate server-to-server calls", () => {
+  it("refuses unsupported currencies before sending a request", async () => {
+    const result = await createComgatePayment(
+      config,
+      { ...createInput, currency: "USD" },
+      "invalid:",
+    );
+    expect(result).toMatchObject({ code: -1, message: "unsupported Comgate currency" });
+  });
+
   it("creates a payment with the order amount, reference, test flag and basic authorization", async () => {
     const network = await serveHttp(() =>
       Response.json({

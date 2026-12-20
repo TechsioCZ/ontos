@@ -26,7 +26,7 @@ export const googleItem = (item: FeedItem, context: FeedContext): string => {
     element("g:link", pageUrl(item, context)),
     element("g:image_link", imageUrl(item, context)),
     element("g:availability", item.inStock ? "in_stock" : "out_of_stock"),
-    element("g:price", `${amount(item.priceMinor)} ${item.currency}`),
+    element("g:price", `${amount(item)} ${item.currency}`),
     element("g:condition", "new"),
     element("g:brand", item.brand),
     element("g:identifier_exists", "no"),

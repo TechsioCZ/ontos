@@ -51,8 +51,24 @@ export const xmlText = (value: string): string =>
 export const element = (name: string, value: string | undefined): string =>
   value === undefined || value.trim() === "" ? "" : `<${name}>${xmlText(value.trim())}</${name}>`;
 
-/** Minor units as a decimal amount with two places (`12345` → `123.45`). */
-export const amount = (minor: number): string => (minor / 100).toFixed(2);
+const fractionDigits = new Map<StoreCurrency, number>();
+
+/** XML prices use a decimal point, no grouping and the offer currency's minor units. */
+export const amount = ({
+  currency,
+  priceMinor,
+}: Pick<FeedItem, "priceMinor" | "currency">): string => {
+  let digits = fractionDigits.get(currency);
+  if (digits === undefined) {
+    digits = new Intl.NumberFormat("en", { currency, style: "currency" }).resolvedOptions()
+      .maximumFractionDigits;
+    if (digits === undefined) {
+      throw new RangeError(`Missing minor unit for ${currency}`);
+    }
+    fractionDigits.set(currency, digits);
+  }
+  return (priceMinor / 10 ** digits).toFixed(digits);
+};
 
 /** The item's page in the market: absolute, in the market's own page words (`/sk/produkt/…`). */
 export const pageUrl = (item: FeedItem, context: FeedContext): string =>

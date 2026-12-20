@@ -4,7 +4,7 @@ import { Effect, Option, Schema, Match } from "effect";
 import "server-only";
 import { portalCookie, readAccount } from "@/ontos/account";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
-import { createComgatePayment } from "@/ontos/comgate";
+import { createComgatePayment, isComgateCurrency } from "@/ontos/comgate";
 import { getConfig } from "@/ontos/config";
 import { guard, jsonBody, problem, requestDictionary, requestOrigin } from "@/ontos/http";
 import { localizeHref } from "@/ontos/market-locale";
@@ -98,7 +98,11 @@ export const startComgatePayment = async (
       );
     }
     const { order } = started;
-    if (order.payment?.method !== "ONLINE_GATEWAY" || order.payment.provider === "MOCK_HOSTED") {
+    if (
+      order.payment?.method !== "ONLINE_GATEWAY" ||
+      order.payment.provider === "MOCK_HOSTED" ||
+      !isComgateCurrency(order.currency)
+    ) {
       return Response.json(
         { message: t.server.payment.notPayable },
         { headers: responseHeaders, status: 409 },

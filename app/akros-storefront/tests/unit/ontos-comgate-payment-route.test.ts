@@ -33,7 +33,7 @@ interface HeldOrder {
   customerAccountId: string;
   history: string[];
   id: string;
-  market: { currency: "CZK" | "EUR"; marketCode: string; marketId: string };
+  market: { currency: "CZK" | "EUR" | "USD"; marketCode: string; marketId: string };
   number: string;
   payment: {
     label: string;
@@ -548,6 +548,18 @@ describe("Comgate online card payment", () => {
         providerRef: "CG-1",
       },
     ]);
+  });
+
+  it("never redirects to a pending payment in an unsupported currency", async () => {
+    held = {
+      ...held,
+      market: { ...held.market, currency: "USD" },
+      payment: { ...held.payment, provider: "COMGATE", providerRef: "CG-1", status: "PENDING" },
+    };
+    const response = await start({ clientRequestId, orderId });
+    expect(response.status).toBe(409);
+    expect(comgateCreateRequests).toEqual([]);
+    expect(recordCommands).toEqual([]);
   });
 
   it("uses the order's market currency (EUR) in the Comgate payment", async () => {

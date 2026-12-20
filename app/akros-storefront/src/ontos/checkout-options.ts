@@ -11,6 +11,7 @@ import type { MarketReadOperation } from "./market";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { onlinePaymentGateway } from "./config";
+import { isComgateCurrency } from "./comgate";
 import { storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
 
@@ -104,7 +105,9 @@ export const readCheckoutOptions = async (
         Effect.tryPromise({
           catch: (cause) => cause,
           try: async () => {
-            const { marketId } = await getActiveMarket(marketReads ?? marketReadsFor(operation));
+            const { currency, marketId } = await getActiveMarket(
+              marketReads ?? marketReadsFor(operation),
+            );
             const storefront = { storefront: true, storefrontCheckout: true };
             // Without a market (none exists yet) the owner answers in CZK and carries no `market`.
             const view =
@@ -122,7 +125,11 @@ export const readCheckoutOptions = async (
             if (body === undefined || body.market?.marketId !== marketId) {
               throw new Error("OntOS checkout options response is malformed");
             }
-            return withOnlineOffer(body.checkout, onlinePaymentGateway());
+            const gateway = onlinePaymentGateway();
+            return withOnlineOffer(
+              body.checkout,
+              gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
+            );
           },
         }),
       ),

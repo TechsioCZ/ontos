@@ -41,6 +41,7 @@ interface CustomerOrdersFixture {
 }
 let customerOrders: CustomerOrdersFixture;
 let onlinePayment = false;
+let currency = "CZK";
 /** Issues the owner refuses the order with; null places it. */
 let ownerRefusal: Schema.JsonObject[] | null = null;
 /** How OntOS settles a submission (AbandonStorefrontSubmission); null: OntOS cannot answer. */
@@ -153,9 +154,11 @@ beforeEach(async () => {
   marketLocale = "cs";
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
+  currency = "CZK";
   ownerRefusal = null;
   settlement = { issues: [], lines: [], outcome: "ABANDONED" };
   settleInvocations.clear();
+  const checkout = await import("@/app/api/ontos/checkout/route");
   const placement = await import("@/app/api/ontos/orders/placement/route");
   const { GET, POST } = await import("@/app/api/ontos/orders/route");
   // The portal account as the edge answers it; the Market catalog and merchandise as the edge relays them.
@@ -267,7 +270,7 @@ beforeEach(async () => {
           return Response.json(
             {
               ...catalog,
-              market: { configured: true, currency: "CZK", marketCode: "AKROS-CZ", marketId },
+              market: { configured: true, currency, marketCode: "AKROS-CZ", marketId },
             },
             { headers },
           );
@@ -303,6 +306,14 @@ beforeEach(async () => {
   );
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
+    if (path === "/api/ontos/checkout") {
+      const context = nextRequest(request.url, { headers: request.headers });
+      try {
+        return await context.run(() => checkout.GET(context.request));
+      } finally {
+        await context.close();
+      }
+    }
     if (path === "/api/ontos/orders/placement") {
       const context = nextRequest(request.url, {
         body: await request.text(),
@@ -347,6 +358,20 @@ afterEach(async () => {
 });
 
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
+const comgateMethods = async (code: string) => {
+  currency = code;
+  onlinePayment = true;
+  vi.stubEnv("AKROS_COMGATE_MERCHANT", "fixture");
+  vi.stubEnv("AKROS_COMGATE_SECRET", "fixture");
+  vi.stubEnv("AKROS_COMGATE_TEST", "true");
+  const response = await routeRequest("/api/ontos/checkout", {
+    headers: { "x-akros-market-locale": marketLocale },
+  });
+  expect(response.status).toBe(200);
+  const { paymentMethods } = await response.json();
+  return paymentMethods;
+};
+
 const submit = async (
   company = "Company",
   deliveryId = "PPL",
@@ -558,6 +583,20 @@ describe("real order boundary", () => {
     });
     expect(JSON.stringify(payload)).not.toMatch(/DEMO|simulace|forged|attacker/u);
   });
+  it.each(["CZK", "EUR", "PLN"])("offers Comgate for %s", async (code) => {
+    expect(await comgateMethods(code)).toContainEqual(
+      expect.objectContaining({ id: "ONLINE_GATEWAY" }),
+    );
+  });
+  it("hides Comgate for USD and rejects a forged selection before placement", async () => {
+    const paymentMethods = await comgateMethods("USD");
+    expect(paymentMethods).not.toContainEqual(expect.objectContaining({ id: "ONLINE_GATEWAY" }));
+    expect(paymentMethods).toContainEqual(expect.objectContaining({ id: "CASH_ON_DELIVERY" }));
+    const rejected = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });
+    expect(rejected.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+  });
+
   it("redirects an online card order to the signed mock hosted payment page", async () => {
     onlinePayment = true;
     const response = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });

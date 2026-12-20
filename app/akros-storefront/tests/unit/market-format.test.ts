@@ -23,11 +23,28 @@ describe("market currency formatting", () => {
     expect(currencySymbol(money)).toBe(symbol);
   });
 
+  it.each([
+    ["JPY", "¥123,450"],
+    ["USD", "$1,234.50"],
+    ["KWD", "KWD 123.450"],
+  ])("displays %s in its own minor units", (currency, expected) => {
+    expect(plain(formatPrice(123_450, { currency, locale: "en" }))).toBe(expected);
+  });
+
+  it.each([
+    ["JPY", 123_450, "¥123,450"],
+    ["USD", 123_450, "$1,234.50"],
+    ["KWD", 123_450, "KWD 123.450"],
+    ["KWD", 123_000, "KWD 123"],
+  ] as const)("shows %s checkout minor units %i", (currency, minor, expected) => {
+    expect(formatCheckoutPrice(minor, { currency, locale: "en" })).toBe(expected);
+  });
+
   it("keeps historical orders without a market separate from malformed snapshots", () => {
     const historical = orderMoney({});
     const market = { currency: "EUR", marketCode: "CZ", marketId: "saved" };
     expect(plain(formatPrice(12_100, orderMoney({ market })))).toBe("121,00 €");
-    for (const currency of ["", "USD", "eur"]) {
+    for (const currency of ["", "ZZZ", "eur"]) {
       expect(() => orderMoney({ market: { ...market, currency } })).toThrow(
         "Invalid market currency",
       );

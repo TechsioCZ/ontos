@@ -107,7 +107,7 @@ export interface CustomerOrder {
 
 /** What decides whether an order still has an online payment to make, and what its gateway session shows. */
 export interface OnlinePaymentOrder {
-  currency?: "CZK" | "EUR" | "PLN" | undefined;
+  currency?: MoneyFormat["currency"] | undefined;
   orderId: string;
   orderNumber: string;
   payer?: { email: string; name: string } | undefined;
