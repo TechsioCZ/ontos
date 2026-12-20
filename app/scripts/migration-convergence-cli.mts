@@ -5,7 +5,7 @@ import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Effect, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { Argument, Command } from 'effect/cli';
+import { Argument, Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { CORE_MIGRATION_MANIFEST } from '../packages/core-runtime/scripts/migration-equivalence.mts';
@@ -35,6 +35,7 @@ export const ownerSnapshotCheckCommand = (owner: typeof OwnerSchema.Type, folder
 
 export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owner')(function* run(
   owner: typeof OwnerSchema.Type,
+  release: boolean,
 ) {
   const manifests = owner === 'core' ? [CORE_MIGRATION_MANIFEST] : PARTY_MIGRATION_MANIFESTS;
   const sources = yield* Effect.forEach(manifests, (manifest) => loadConvergentMigrationSource(manifest), {
@@ -81,15 +82,15 @@ export const runOwnerMigrationConvergence = Effect.fn('MigrationConvergence.owne
     yield* Effect.logInfo(`Party structured names preparation: ${structuredNames}`);
   });
   const prepare = owner === 'core' ? Effect.void : preparePartyOwners;
-  yield* convergeMigrationHistories(sources, prepare);
+  yield* convergeMigrationHistories(sources, prepare, release ? 'release' : 'independent');
   return yield* Effect.logInfo('Owner migration histories converged through native Drizzle');
 });
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cli = Command.make(
     'migration-convergence',
-    { owner: Argument.Literals('owner', ['core', 'party']) },
-    ({ owner }) => runOwnerMigrationConvergence(owner),
+    { owner: Argument.Literals('owner', ['core', 'party']), release: Flag.Boolean('release') },
+    ({ owner, release }) => runOwnerMigrationConvergence(owner, release),
   ).pipe(Command.provide(({ owner }) => migrationDatabaseLayer(owner).pipe(Layer.provide(Reactivity.layer))));
   NodeRuntime.runMain(
     Effect.scoped(Command.run({ version: '1.0.0' })(cli)).pipe(

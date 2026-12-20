@@ -7,6 +7,8 @@ import type { MigrationMeta } from 'drizzle-orm/migrator';
 import { migrate } from 'drizzle-orm/pg-core/effect/session';
 import { Cause, Config, Duration, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
+import { activeTransactionConnection } from 'effect/sql/SqlClient';
+import { MigrationFenceError, withMigrationWriter } from './application-migration-writer-fence.mts';
 
 import {
   MigrationEquivalenceError,
@@ -222,6 +224,7 @@ const singleCommandChunks = (migration: MigrationMeta): MigrationMeta => ({
 export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(function* converge(
   sources: readonly ConvergentMigrationSource[],
   preparation: Effect.Effect<void, MigrationEquivalenceError, PgClient.PgClient> = Effect.void,
+  mode: 'release' | 'independent' = 'independent',
 ) {
   const client = yield* PgClient.PgClient;
   const database = yield* makeWithDefaults();
@@ -232,35 +235,54 @@ export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(
       reason: 'Owner migration histories are missing or repeated',
     });
   }
+  const attempt = yield* Config.option(Config.String('ONTOS_MIGRATION_ATTEMPT'));
+  const work = Effect.gen(function* convergenceTransaction() {
+    // Also serializes fresh journals, where LOCK TABLE cannot yet be used.
+    yield* database.execute(
+      sql`select pg_advisory_xact_lock(hashtext('ontos.exact-migration-equivalence'), 1)`,
+      'objects',
+    );
+    yield* preparation;
+    const plans = yield* Effect.forEach(
+      sources,
+      (source) => readPlan(database, source).pipe(Effect.map((plan) => ({ manifest: source.manifest, plan }))),
+      { concurrency: 1 },
+    );
+    for (const { manifest, plan } of plans) {
+      yield* migrate(plan.migrations.map(singleCommandChunks), database._.session, {
+        migrationsFolder: manifest.folder,
+        migrationsSchema: 'drizzle',
+        migrationsTable: journal(plan.history),
+      }).pipe(
+        Effect.mapError((error) =>
+          describeMigrationFailure(
+            plan.history,
+            plan.migrations,
+            Option.getOrElse(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error), () => ({})),
+          ),
+        ),
+      );
+    }
+  });
   return yield* client
     .withTransaction(
-      Effect.gen(function* convergenceTransaction() {
-        // Also serializes fresh journals, where LOCK TABLE cannot yet be used.
-        yield* database.execute(
-          sql`select pg_advisory_xact_lock(hashtext('ontos.exact-migration-equivalence'), 1)`,
-          'objects',
-        );
-        yield* preparation;
-        const plans = yield* Effect.forEach(
-          sources,
-          (source) => readPlan(database, source).pipe(Effect.map((plan) => ({ manifest: source.manifest, plan }))),
-          { concurrency: 1 },
-        );
-        for (const { manifest, plan } of plans) {
-          yield* migrate(plan.migrations.map(singleCommandChunks), database._.session, {
-            migrationsFolder: manifest.folder,
-            migrationsSchema: 'drizzle',
-            migrationsTable: journal(plan.history),
-          }).pipe(
-            Effect.mapError((error) =>
-              describeMigrationFailure(
-                plan.history,
-                plan.migrations,
-                Option.getOrElse(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error), () => ({})),
-              ),
-            ),
-          );
+      Effect.gen(function* admitConvergence() {
+        if (mode === 'independent' && Option.isNone(attempt)) {
+          return yield* work;
         }
+        const transaction = yield* Effect.serviceOption(client.transactionService);
+        if (Option.isNone(transaction)) {
+          return yield* new MigrationFenceError();
+        }
+        const connection = yield* activeTransactionConnection(transaction.value);
+        // Xact locks settle with COMMIT/ROLLBACK. The CLI's scoped makeClient owns the dedicated wire.
+        return yield* withMigrationWriter(
+          connection,
+          Option.getOrUndefined(attempt),
+          'transaction',
+          work,
+          Effect.die('Transaction fences must not perform session cleanup'),
+        );
       }),
     )
     .pipe(
