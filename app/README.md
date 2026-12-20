@@ -210,8 +210,8 @@ use `format:check`. Do not disable lifecycle scripts globally as a substitute fo
 Run focused tests first. Before completion, run the required task commands and the repository gate:
 
 ```sh
-mise install
-mise exec -- pnpm install
+# In each fresh worktree, from app/ (including before the first commit):
+mise run deps
 mise exec -- pnpm check
 ```
 

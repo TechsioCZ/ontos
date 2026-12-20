@@ -18,7 +18,7 @@
     "cloudflare:preview": "pnpm run cloudflare:build && wrangler dev --config .output/wrangler.json",
     "cloudflare:proof": "ultramodern-create ultramodern cloudflare-proof --app promotion",
     "serve": "ultramodern serve",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json",
     "test:unit": "rstest --project unit",
     "test:integration": "node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && rstest --project integration",
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",
