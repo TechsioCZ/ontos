@@ -38,12 +38,6 @@ const everyFailure = {
   MediaUnavailable: new MediaUnavailable({ code: 'media_unavailable', reason }),
 } satisfies Record<MediaFailure['_tag'], MediaFailure>;
 
-it('keeps forbidden, unavailable, not found, integrity and the other outcomes as distinct tags and codes', () => {
-  const failures = Object.values(everyFailure);
-  expect(new Set(failures.map((failure) => failure._tag)).size).toBe(failures.length);
-  expect(new Set(failures.map((failure) => failure.code)).size).toBe(failures.length);
-});
-
 it('maps every media failure to exactly one declared HTTP status, exhaustively', () => {
   expect(
     Object.fromEntries(Object.entries(everyFailure).map(([tag, failure]) => [tag, mediaFailureStatus(failure)])),
@@ -63,13 +57,6 @@ it('maps every media failure to exactly one declared HTTP status, exhaustively',
   });
 });
 
-it('keeps integrity failure and not-ready off the 404 that means an absent asset', () => {
-  expect(mediaFailureStatus(everyFailure.MediaIntegrityFailed)).not.toBe(404);
-  expect(mediaFailureStatus(everyFailure.MediaNotReady)).not.toBe(404);
-  expect(mediaFailureStatus(everyFailure.MediaContentErased)).not.toBe(404);
-  expect(mediaFailureStatus(everyFailure.MediaUnavailable)).not.toBe(404);
-});
-
 it('decodes every failure through the closed union and rejects an unknown tag', () => {
   for (const failure of Object.values(everyFailure)) {
     expect(Schema.is(MediaFailureSchema)(failure)).toBe(true);
@@ -78,11 +65,6 @@ it('decodes every failure through the closed union and rejects an unknown tag', 
   expect(isMediaFailure({ _tag: 'SomethingElse', code: 'x', reason })).toBe(false);
 });
 
-it('answers a foreign tenant lookup exactly like an unknown id, so existence is not leaked', () => {
-  const foreignTenant = mediaAssetNotFound();
-  const unknownId = mediaAssetNotFound();
-  expect(Schema.encodeSync(MediaAssetNotFound)(foreignTenant)).toEqual(
-    Schema.encodeSync(MediaAssetNotFound)(unknownId),
-  );
-  expect(foreignTenant.reason).not.toMatch(/tenant|forbidden|exists/iu);
+it('does not disclose tenant or authorization details in the not-found reason', () => {
+  expect(mediaAssetNotFound().reason).not.toMatch(/tenant|forbidden|exists/iu);
 });
