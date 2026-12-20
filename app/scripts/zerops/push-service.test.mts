@@ -35,6 +35,16 @@ for arg in "$@"; do
   fi
   args+=("$arg")
 done
+# A reset after 100 Continue leaves curl with an interim status and no response file.
+if [[ " \${args[*]} " == *" -T "* ]] && [ -n "\${FAKE_UPLOAD_RESETS:-}" ]; then
+  count=0
+  [ ! -f "$RUNNER_TEMP/resets" ] || read -r count <"$RUNNER_TEMP/resets"
+  if ((count < FAKE_UPLOAD_RESETS)); then
+    echo "$((count + 1))" >"$RUNNER_TEMP/resets"
+    echo 'request=upload size_upload=3 http_code=100'
+    exit 56
+  fi
+fi
 # The warm-up and the upload share one curl invocation, joined by --next, so a fake that failed or delayed the whole
 # process would take the upload with it. These two replace the warm-up request alone: they write the write-out line
 # curl would have written for it and hand the arguments after --next to the real curl, which uploads as usual.
@@ -746,6 +756,24 @@ for (const bytes of [13_072_776, 230_621_080]) {
     }),
   );
 }
+
+it.live('a reset after 100 Continue abandons the partial upload and builds only after a fresh upload', () =>
+  Effect.gen(function* interruptedUpload() {
+    const result = yield* runPush(() => processState('FINISHED'), { FAKE_UPLOAD_RESETS: '1' });
+    expect(result.status).toBe(0);
+    expect(writes(result.calls)).toEqual([ONE_EACH[0], ...ONE_EACH]);
+    expect(uploads(result.curlArguments)).toHaveLength(2);
+  }),
+);
+
+it.live('three resets after 100 Continue exhaust the upload budget without starting a build', () =>
+  Effect.gen(function* interruptedUploads() {
+    const result = yield* runPush(() => processState('FINISHED'), { FAKE_UPLOAD_RESETS: '3' });
+    expect(result.status).toBe(1);
+    expect(writes(result.calls)).toEqual([ONE_EACH[0], ONE_EACH[0], ONE_EACH[0]]);
+    expect(result.stderr).not.toContain('No such file');
+  }),
+);
 
 it.live('an upload refused by HTTP status never starts a build even when curl sent every byte', () =>
   Effect.gen(function* refusedUpload() {

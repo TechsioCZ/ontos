@@ -268,6 +268,20 @@ for attempt in 1 2 3; do
   fi
   timing="${timing#request=upload }"
   upload_code="${timing##*http_code=}"
+  # A reset during PUT can leave curl reporting only 100 Continue and no response body.
+  # Never build a possibly partial upload or reuse its signed URL. A final HTTP refusal
+  # still stops the push immediately; transport retries share the slow-upload budget.
+  if ((curl_exit != 0)); then
+    log_error "upload interrupted (attempt $attempt): HTTP $upload_code (curl exit $curl_exit)"
+    case "$curl_exit" in
+      18 | 28 | 52 | 55 | 56)
+        if ((attempt < 3)) && [[ "$upload_code" == [012]?? ]]; then
+          continue
+        fi
+        ;;
+    esac
+    exit 1
+  fi
   if [[ "$upload_code" != 2?? ]]; then
     log_error "upload refused (attempt $attempt): HTTP $upload_code (curl exit $curl_exit): $(head -c 8192 "$work/upload-response")"
     exit 1
