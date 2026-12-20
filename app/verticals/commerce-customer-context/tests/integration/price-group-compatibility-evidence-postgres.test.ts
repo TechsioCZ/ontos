@@ -77,11 +77,12 @@ it.live('preserves an existing assignment without inventing canonical evidence d
             `${create.trim().replace('CREATE TABLE', 'CREATE TEMP TABLE').replace(/;$/u, '')} ON COMMIT DROP`,
           );
           yield* Effect.forEach(alterations, apply, { discard: true });
-          yield* transaction.execute(insertLegacyAssignment(temporary));
-          const assignments = () => transaction.execute(sql`select * from ${temporary}`, 'objects');
-          const legacy = one(yield* assignments());
+          // Capture the original row without preparing the same SELECT * across a result-type change.
+          const legacy = one(
+            yield* transaction.execute(sql`${insertLegacyAssignment(temporary)} returning *`, 'objects'),
+          );
           yield* Effect.forEach(upgrade, apply, { discard: true });
-          expect(yield* assignments()).toEqual([
+          expect(yield* transaction.execute(sql`select * from ${temporary}`, 'objects')).toEqual([
             {
               ...legacy,
               compatibility_trusted_at: null,
