@@ -144,7 +144,7 @@ export const demoId = (tenantId, key) => {
  */
 export const STOREFRONT_LAUNCHER = `
 import { Cause, DateTime, Duration, Effect, Exit, Redacted, Schedule, Schema } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { connectSeedClient, DemoSeedError } from './scripts/demo/seed-client.mts';
 import { AssociateStorefrontPayloadSchema, CreateMarketPayloadSchema, CreateMarketResultSchema, StorefrontAssociationResultSchema } from './verticals/commerce-market-catalog/shared/action-contracts.ts';
 import { CurrentMarketCatalogRequestSchema, CurrentMarketCatalogResponseSchema } from './verticals/commerce-market-catalog/shared/apis/current-market-catalog.ts';
@@ -160,20 +160,77 @@ const channel = input.channel;
 const provenance = { kind: 'CONFIGURATION_ACTION', reference: input.storefrontAppId + ':v1' };
 const sellerRef = { moduleId: 'core.identity', resourceId: input.legalEntityId, resourceType: 'core.identity.legal-entity', tenantId: input.tenantId };
 const marketRef = { moduleId: 'commerce.market-catalog', resourceId: input.marketId, resourceType: 'commerce.market-catalog.market', tenantId: input.tenantId };
+const demoId = ${demoId};
+import { createHash } from 'node:crypto';
+const openReferenceTenant = (checkpoint) => Effect.gen(function* () {
+  const http = yield* HttpClient.HttpClient;
+  const origin = input.shellUrl;
+  let cookies = Cookies.empty;
+  const send = (request) => Effect.gen(function* () {
+    const response = yield* http.execute(request.pipe(HttpClientRequest.setHeaders({
+      origin, cookie: Cookies.toCookieHeader(cookies), 'x-correlation-id': randomUUID(),
+    }))).pipe(Effect.timeout('30 seconds'), Effect.flatMap(HttpClientResponse.filterStatusOk));
+    cookies = Cookies.merge(cookies, response.cookies);
+    return response;
+  });
+  const shell = (route, body) => {
+    const url = origin + '/shell-super-app-api' + route;
+    return body === undefined ? send(HttpClientRequest.get(url)) :
+      HttpClientRequest.bodyJson(HttpClientRequest.post(url), body).pipe(Effect.flatMap(send));
+  };
+  yield* shell('/auth/sign-in', { email: input.email, password: input.password });
+  yield* Effect.addFinalizer(() => shell('/auth/sign-out', {}).pipe(Effect.ignore));
+  yield* shell('/auth/tenant/switch', { tenantId: input.tenantId });
+  yield* shell('/auth/legal-entity/switch', { legalEntityId: input.legalEntityId });
+  const { compositionRevision } = yield* shell('/shell/composition').pipe(Effect.flatMap(
+    HttpClientResponse.schemaBodyJson(Schema.Struct({ compositionRevision: Schema.String, state: Schema.Literal('available') }))));
+  yield* shell('/auth/context/tenant', {});
+  yield* shell('/auth/session').pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({
+    state: Schema.Literal('tenant_authenticated'), identity: Schema.Struct({ tenantId: Schema.Literal(input.tenantId),
+      principalId: Schema.Literal(input.ownerPrincipalId), email: Schema.Literal(input.email), impersonating: Schema.optionalKey(Schema.Never) }),
+  }))));
+  const call = (audience, route, schema, payload, output, write) => Effect.gen(function* () {
+    const assertion = yield* shell('/auth/gateway-context', { audience, compositionRevision }).pipe(
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({
+        apiBaseUrl: Schema.String, token: Schema.Redacted(Schema.String), compositionRevision: Schema.String,
+      }))));
+    const url = new URL(assertion.apiBaseUrl, origin);
+    if (!assertion.apiBaseUrl.startsWith('/') || url.origin !== origin || url.search || url.hash) {
+      return yield* new DemoSeedError({ reason: 'Unexpected tenant owner API origin' });
+    }
+    const key = write ? yield* checkpoint(audience, route, yield* Schema.encodeEffect(Schema.fromJsonString(schema))(payload)) : undefined;
+    const request = yield* HttpClientRequest.schemaBodyJson(schema)(HttpClientRequest.post(origin + assertion.apiBaseUrl + route, {
+      headers: { origin, 'x-correlation-id': randomUUID(), authorization: 'Bearer ' + Redacted.value(assertion.token), 'idempotency-key': key,
+        'x-ontos-composition-revision': assertion.compositionRevision },
+    }), payload);
+    return yield* http.execute(request).pipe(Effect.timeout('30 seconds'), Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(output)));
+  });
+  const explain = (question) => shell('/shell/access/explain', question).pipe(
+    Effect.flatMap(response => response.status === 200 ? response.json : Effect.fail(new DemoSeedError({ reason: 'Unexpected Explain response' }))));
+  return { call, explain };
+});
 const program = Effect.gen(function* () {
-  const client = yield* Effect.acquireRelease(
+  const publication = input.referenceSite ? yield* Effect.promise(() => import('./scripts/demo/reference-publication.mts')) : undefined;
+  const checkpoint = input.businessSite
+    ? (audience, route, payload) => Effect.succeed(demoId(input.tenantId, JSON.stringify([input.storefrontAppId, input.legalEntityId, audience, route, payload])))
+    : publication?.referenceCheckpoint(input, demoId);
+  const company = yield* Effect.acquireRelease(
     connectSeedClient({ legalEntityId: input.legalEntityId, shellUrl: input.shellUrl, tenantId: input.tenantId }, input.email, Redacted.make(input.password),
-      input.referenceSite ? (_, path) => Effect.succeed(path.endsWith('/change-storefront-address') ? input.homepageKey : randomUUID()) : undefined),
+      checkpoint),
     (session) => session.signOut.pipe(Effect.ignore),
   );
+  const tenant = checkpoint && (yield* openReferenceTenant(checkpoint));
+  if (input.businessSite) {
+    const { provisionBusinessStorefront } = yield* Effect.promise(() => import('./scripts/demo/business-storefront.mts'));
+    return yield* provisionBusinessStorefront(company, tenant);
+  }
+  const client = tenant ? { ...company, call: publication.referenceCall(company.call, tenant.call) } : company;
   const now = () => DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const applications = () => now().pipe(Effect.flatMap((at) => client.call('storefront-registry', '/reads/storefront-applications', enc(StorefrontApplicationsRequestSchema), { at }, enc(StorefrontApplicationsResponseSchema))));
   const catalog = () => now().pipe(Effect.flatMap((at) => client.call('commerce-market-catalog', '/reads/current-market-catalog', enc(CurrentMarketCatalogRequestSchema), { at }, enc(CurrentMarketCatalogResponseSchema))));
   const report = [];
-  if (input.referenceSite) {
-    const { provisionReferenceSite } = yield* Effect.promise(() => import('./scripts/demo/reference-site.mts'));
-    return yield* provisionReferenceSite(input, client, applications, catalog);
-  }
+  if (publication) return yield* publication.publishReference({ ...input, password: Redacted.make(input.password) }, client, applications, catalog, tenant.explain);
   if (input.inspectOnly) return { registry: yield* applications(), catalog: yield* catalog() };
   if (!(yield* applications()).applications.some(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId)) {
     report.push('registered ' + input.storefrontAppId);
@@ -230,7 +287,13 @@ const program = Effect.gen(function* () {
   }
   return { marketId: input.marketId, report, storefrontApplicationId: application.storefrontApplicationRef.resourceId };
 });
-const exit = await Effect.runPromiseExit(program.pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer)));
+let scoped = Effect.scoped(program);
+if (input.referenceSite) {
+  const { RecorderLive } = await import('./scripts/search-local/recorder.mts');
+  const { NodeCrypto } = await import('@effect/platform-node');
+  scoped = scoped.pipe(Effect.provide(RecorderLive), Effect.provide(NodeCrypto.layer));
+}
+const exit = await Effect.runPromiseExit(scoped.pipe(Effect.provide(FetchHttpClient.layer)));
 if (Exit.isSuccess(exit)) {
   process.stdout.write(JSON.stringify(exit.value) + '\\n');
 } else {
@@ -246,24 +309,35 @@ export const runStorefrontLauncher = (input) => {
     encoding: 'utf8',
     env: { PATH: process.env.PATH },
     input: JSON.stringify(input),
-    stdio: ['pipe', 'pipe', input.inspectOnly ? 'pipe' : 2],
+    stdio: ['pipe', 'pipe', input.inspectOnly || input.referenceSite || input.businessSite ? 'pipe' : 2],
   });
   if (result.error || result.status !== 0) fail(`the storefront ${input.storefrontAppId} could not be registered`);
   return JSON.parse(result.stdout.trim().split('\n').at(-1));
 };
 
 /** Called only after the reference client has verified DEV, --apply and the shop service. */
-export const setupReferenceSite = ({ demo, shell, shop }) => {
+export const setupReferenceSite = ({ demo, shell, shop, readerPrincipalId }, launch = runStorefrontLauncher) => {
   const { tenantId, legalEntityId, owner } = demo;
   if (shell !== 'https://ontos.web-revolution.cz' || shop !== 'https://ontos-shop.web-revolution.cz' ||
       tenantId !== DEMO_TENANT_ID || owner.email !== 'demo-owner@ontos.web-revolution.cz') {
     fail('Expected the DEV Demo reference shop and owner');
   }
-  return runStorefrontLauncher({
-    referenceSite: true, shellUrl: shell, tenantId, legalEntityId, email: owner.email, password: owner.password,
+  const principal = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
+  if (legalEntityId !== '6c182746-49ca-4074-93f5-3bdfa4d6139b' || !principal.test(owner.principalId) ||
+      !principal.test(readerPrincipalId) || owner.principalId.toLowerCase() === readerPrincipalId.toLowerCase()) {
+    fail('Expected the Demo selling company and approved address reader');
+  }
+  const mapping = JSON.parse(readFileSync(new URL('./demo-availability.json', import.meta.url), 'utf8'));
+  if (mapping.tenantId !== DEMO_TENANT_ID || typeof mapping.customerConfigurationId !== 'string' ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(mapping.customerConfigurationId)) {
+    fail('Expected the Demo tenant availability configuration');
+  }
+  return launch({
+    referenceSite: true, ownerPrincipalId: owner.principalId, customerConfigurationId: mapping.customerConfigurationId, readerPrincipalId, shellUrl: shell, tenantId, legalEntityId, email: owner.email, password: owner.password,
     storefrontAppId: REFERENCE_STOREFRONT_APP_ID, marketCode: DEMO_MARKET_CODE,
     marketId: demoId(tenantId, `market:${DEMO_MARKET_CODE}`),
     associationId: demoId(tenantId, `association:${DEMO_MARKET_CODE}:${REFERENCE_STOREFRONT_APP_ID}`),
+    productKey: demoId(tenantId, `product:${REFERENCE_STOREFRONT_APP_ID}:/cs/cs-product/reference`),
     homepageKey: demoId(tenantId, `homepage:${REFERENCE_STOREFRONT_APP_ID}:/cs`),
   });
 };

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Run only under zerops-dev-delivery with the DEV VPN. Never start, replace or rotate a runtime here.
 import { randomUUID } from 'node:crypto';
+import { open, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
@@ -11,7 +12,7 @@ import { assertProjectServices } from '../zerops-stable/maintenance.mjs';
 import { createSecretStore } from '../zerops-stable/secret-store.mjs';
 import { assertDevConfig, DEV_SHOP_ID as SHOP, devClient, installedVersion, readDevShop } from './lifecycle.mjs';
 import {
-  DEMO_MARKET_CODE, DEMO_TENANT_ID as TENANT, REFERENCE_STOREFRONT_APP_ID, demoId, demoTenant, registerClientScript,
+  DEMO_ADDRESS_READER_NAME, DEMO_MARKET_CODE, DEMO_TENANT_ID as TENANT, REFERENCE_STOREFRONT_APP_ID, demoId, demoTenant, registerClientScript,
   setupReferenceSite, shellPost,
 } from './demo-storefront.mjs';
 
@@ -81,28 +82,46 @@ async function verify(profile, id, secret, request) {
     page.context.market.sellingLegalEntityId === sellingLegalEntityId, 'Registry host, Czech homepage routing or D24 market is not ready');
 }
 
-async function bind({ demo, cookie, principalId, post, remote, origin }) {
-  const operator = await post(origin, '/identity/api-keys/self', { name: 'reference-shop-op' }, {
-    cookie, 'idempotency-key': `dev-reference-op-${randomUUID()}`,
+export async function bindShopClient({ demo, cookie, principalId, post, remote, origin, storefrontAppId }) {
+  const purpose = storefrontAppId === REFERENCE_STOREFRONT_APP_ID ? 'reference' : 'b2b';
+  check(purpose === 'reference' || storefrontAppId === 'ontos-demo-b2b', 'Unexpected shop application');
+  const operator = await post(origin, '/identity/api-keys/self', { name: `${purpose}-shop-op` }, {
+    cookie, 'idempotency-key': `dev-${purpose}-op-${randomUUID()}`,
   });
   const execute = (script) => check(remote(`set -eu\ntest "$ONTOS_PUBLIC_ORIGIN" = '${origin}'\n${script}`, { withhold: true }).status === 0,
     'Governed client registration failed');
   try {
     check(typeof operator.secret === 'string' && operator.secret.length && uuid(operator.authBindingId), 'Invalid operator issuance');
     execute(registerClientScript({ legalEntityId: demo.legalEntityId, operatorKey: operator.secret, principalId,
-      storefrontAppId: REFERENCE_STOREFRONT_APP_ID, tenantId: TENANT }));
+      storefrontAppId, tenantId: TENANT }));
   } finally {
     await post(origin, '/identity/api-keys/self/status', { authBindingId: operator.authBindingId, expectedStatus: 'active',
-      newStatus: 'revoked', reason: 'DEV reference registration finished' }, { cookie, 'idempotency-key': `dev-reference-revoke-${operator.authBindingId}` });
+      newStatus: 'revoked', reason: `DEV ${purpose} registration finished` }, { cookie, 'idempotency-key': `dev-${purpose}-revoke-${operator.authBindingId}` });
   }
   execute(workloadsScript({ schemaVersion: 1, tenants: [{ ownerPrincipalId: demo.owner.principalId, tenantId: TENANT,
     workloads: [{ legalEntityId: demo.legalEntityId, principalId, workloadKey: 'commerce.storefront-client' }] }] }, true));
 }
 
-export async function provision({ config, demo, apply }, deps = {}) {
+export async function provision({ config, demo, apply, expectation }, deps = {}) {
+  check(apply === true && expectation, 'Expected --apply and --expectation PATH');
+  const file = await open(expectation, 'wx', 0o600);
+  try {
+    try {
+      const receipt = await provisionClient(config, demo, deps);
+      await file.writeFile(JSON.stringify(receipt));
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await unlink(expectation);
+    throw error;
+  }
+}
+
+async function provisionClient(config, demo, deps) {
   const dev = assertDevConfig(config);
   const { shell: origin, shop } = dev.origins;
-  check(apply === true && !Object.values(dev.services).includes(SHOP) && demo.tenantId === TENANT &&
+  check(!Object.values(dev.services).includes(SHOP) && demo.tenantId === TENANT &&
     demo.owner.email === 'demo-owner@ontos.web-revolution.cz' && uuid(demo.owner.principalId) && uuid(demo.legalEntityId) &&
     typeof demo.owner.password === 'string' && demo.owner.password.length, 'Expected authorized Demo owner and --apply');
   const { token = process.env.ZEROPS_TOKEN, fetchImpl = fetch } = deps;
@@ -135,14 +154,23 @@ export async function provision({ config, demo, apply }, deps = {}) {
   const post = deps.post ?? shellPost;
   const cookie = await shell.signIn(demo.owner.email, demo.owner.password);
   try {
-    const found = (await shell.listManaged(cookie)).filter((row) => row.displayName === NAME);
+    const managed = await shell.listManaged(cookie);
+    const readers = managed.filter(row => row.displayName === DEMO_ADDRESS_READER_NAME);
+    const [reader] = readers;
+    check(readers.length === 1 && reader.kind === 'service' && reader.principalStatus === 'active' && uuid(reader.principalId) &&
+      reader.key?.bindingStatus === 'active' && reader.key.enabled === true && !reader.key.cleanupPending &&
+      reader.key.name === DEMO_ADDRESS_READER_NAME, 'Expected one active Demo Search address reader');
+    const found = managed.filter((row) => row.displayName === NAME);
     check(found.length <= 1, 'Ambiguous shop principal');
     const [existing] = found;
     check(existing === undefined ? !held.has(ID) : existing.kind === 'service' && existing.principalStatus === 'active' &&
       existing.principalId === held.get(ID) && (held.has(SECRET)
         ? existing.key?.bindingStatus === 'active' && existing.key.enabled === true && existing.key.name === REFERENCE_STOREFRONT_APP_ID && !existing.key.cleanupPending
         : existing.key === null), 'Shop principal or key ownership mismatch; refusing adoption or rotation');
-    const view = await (deps.setupReferenceSite ?? setupReferenceSite)({ demo, shell: origin, shop });
+    const view = await (deps.setupReferenceSite ?? setupReferenceSite)({ demo, shell: origin, shop, readerPrincipalId: reader.principalId });
+    const { productId, query } = view.expectation ?? {};
+    check(uuid(productId) && /[1-8]/u.test(productId[14]) && /[89ab]/u.test(productId[19]) && typeof query === 'string' && query.trim() &&
+      query.length <= 200 && query.isWellFormed() && !/[\x00-\x1f]/u.test(query), 'Invalid reference product expectation');
     const profile = deployment(view, demo, dev.origins);
     settings[PROFILE] = JSON.stringify(profile);
     check(!held.has(PROFILE) || held.get(PROFILE) === settings[PROFILE], 'Conflicting shop settings');
@@ -151,7 +179,7 @@ export async function provision({ config, demo, apply }, deps = {}) {
     if (!held.has(ID)) await store.create(SHOP, ID, id);
     let secret = held.get(SECRET);
     if (!secret) {
-      await bind({ demo, cookie, principalId: id, post, remote: deps.remote ?? runRemote, origin });
+      await bindShopClient({ storefrontAppId: REFERENCE_STOREFRONT_APP_ID, demo, cookie, principalId: id, post, remote: deps.remote ?? runRemote, origin });
       secret = await shell.issueManagedKey(cookie, id, REFERENCE_STOREFRONT_APP_ID);
       check(typeof secret === 'string' && secret.trim(), 'Missing managed key');
       // Persist immediately. A later Registry refusal is retryable without another issuance.
@@ -159,6 +187,7 @@ export async function provision({ config, demo, apply }, deps = {}) {
     }
     await verify(profile, id, secret, deps.request ?? fetch);
     for (const [key, value] of Object.entries(settings)) if (!held.has(key)) await store.create(SHOP, key, value);
+    return { productId, query };
   } finally {
     await post(origin, '/sign-out', {}, { cookie });
   }
@@ -166,9 +195,9 @@ export async function provision({ config, demo, apply }, deps = {}) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { values } = parseArgs({ options: { config: { type: 'string' }, apply: { type: 'boolean' } } });
-    check(values.config && values.apply, 'Usage: reference-client.mjs --config PATH --apply');
-    await provision({ config: await loadStableConfig(values.config), demo: demoTenant(process.env.DEV_EXTRA_ACCOUNTS_JSON), apply: values.apply });
+    const { values } = parseArgs({ options: { config: { type: 'string' }, expectation: { type: 'string' }, apply: { type: 'boolean' } } });
+    check(values.config && values.apply && values.expectation, 'Usage: reference-client.mjs --config PATH --apply --expectation PATH');
+    await provision({ config: await loadStableConfig(values.config), demo: demoTenant(process.env.DEV_EXTRA_ACCOUNTS_JSON), apply: values.apply, expectation: values.expectation });
     console.log('DEV reference shop client verified');
   } catch (error) {
     console.error(error instanceof Refusal ? error.message : 'DEV reference provisioning failed; provider details withheld');

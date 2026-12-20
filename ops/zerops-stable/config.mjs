@@ -4,6 +4,7 @@
 // per-environment string: credentials stay Zerops service variables of the stable project, never in this file.
 // Error messages name the offending field, never its value.
 import { readFile } from 'node:fs/promises';
+import { availabilityKey, validateAvailability } from '../zerops-dev/demo-availability.mjs';
 
 export class StableConfigError extends Error {
   name = 'StableConfigError';
@@ -208,7 +209,11 @@ export const validateStableConfig = (value) => {
   const variables = {};
   const setupKeys = Object.keys(STABLE_VARIABLES).filter((setup) => Object.hasOwn(services, setup));
   for (const [setup, entries] of Object.entries(exactKeys(config.variables, 'variables', setupKeys))) {
-    variables[setup] = setupVariables(entries, `variables.${setup}`, STABLE_VARIABLES[setup]);
+    const rules = STABLE_VARIABLES[setup];
+    const devApp = setup === 'app' && projectId === 'TMULOfPyTFWAKabzFcvANQ' && services.app === 'Bn6WnbJxQBScSTxNrnW3aA';
+    variables[setup] = setupVariables(entries, `variables.${setup}`, devApp
+      ? { ...rules, optional: { ...rules.optional, [availabilityKey]: validateAvailability } }
+      : rules);
   }
   for (const key of ['STOREFRONT_BRAND', 'ONTOS_STOREFRONT_APP_ID', 'ONTOS_STOREFRONT_LEGAL_ENTITY_ID']) {
     if (variables.shop && variables.storefront[key] === variables.shop[key]) fail(`variables.shop.${key}`, 'must differ from the storefront');

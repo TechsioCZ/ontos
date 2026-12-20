@@ -73,13 +73,33 @@ test('normal and bootstrap installs both finish reader verification before one i
   assert.equal(promote.steps[workspace].with['install-args'], '--trust-lockfile');
   assert.equal(promote.steps[indexes[1] + 1].run, 'getent hosts app >/dev/null');
   assert.equal(indexes[2], indexes[1] + 2);
-  assert.equal(client.run, 'node ops/zerops-dev/reference-client.mjs --config "$STABLE_CONFIG" --apply >/dev/null 2>&1');
+  assert.equal(client.run, 'node ops/zerops-dev/reference-client.mjs --config "$STABLE_CONFIG" --apply --expectation "$RUNNER_TEMP/reference-expectation.json" >/dev/null 2>&1');
+  assert.ok(verify.run.includes('reference-verify.mjs --config "$STABLE_CONFIG" --expectation "$RUNNER_TEMP/reference-expectation.json" >/dev/null 2>&1'));
+  assert.equal(verify.env, undefined);
+  const cleanup = promote.steps[indexes[5] + 1];
+  assert.equal(cleanup.if, 'always()');
+  assert.equal(cleanup.run, 'rm -f -- "$RUNNER_TEMP/reference-expectation.json"');
   assert.deepEqual(Object.keys(deploy.env).sort(), ['RELEASE_SHA', 'ZEROPS_TOKEN']);
   assert.equal(deploy.env.RELEASE_SHA, sha);
   assert.match(route.run, /route-stage-domains\.sh ontos-shop\.web-revolution\.cz kWAsjGyoTHClG0pL4S1GJA 3070 >/u);
   assert.match(verify.run, /exit 1\s*$/u);
   for (const step of [client, deploy, route, verify]) assert.equal(step.if, undefined);
   assert.equal(JSON.stringify(jobs).split('reference-deploy.mjs').length, 2);
+});
+
+test('public verification requires a fresh local receipt and cleanup removes it', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'reference-verify-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const verify = promote.steps.find(step => step.run?.includes('reference-verify.mjs'));
+  const cleanup = promote.steps[promote.steps.indexOf(verify) + 1];
+  const run = script => spawnSync('bash', ['-c', `node() { [[ "$4" == --expectation && "$5" == "$RUNNER_TEMP/reference-expectation.json" ]]; }
+    sleep() { exit 2; }
+    ${script}`], { env: { PATH: process.env.PATH, RUNNER_TEMP: dir } }).status;
+  assert.equal(run(verify.run), 1);
+  writeFileSync(join(dir, 'reference-expectation.json'), '{}');
+  assert.equal(run(verify.run), 0);
+  assert.equal(run(cleanup.run), 0);
+  assert.equal(run(verify.run), 1);
 });
 
 test('demo candidates exercise the same offline packager without a deployment', () => {
