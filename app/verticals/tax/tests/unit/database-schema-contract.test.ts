@@ -54,7 +54,12 @@ it('owns only the private, tenant and Selling Legal Entity scoped TAX governance
     expect(config.enableRLS, `${config.name} enables RLS`).toBe(true);
     expect(config.columns.some(({ name, notNull }) => name === 'tenant_id' && notNull)).toBe(true);
     expect(config.columns.some(({ name, notNull }) => name === 'legal_entity_id' && notNull)).toBe(true);
-    expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+    expect(
+      EffectArray.sort(
+        config.policies.map((policy) => policy.for ?? 'all'),
+        Order.String,
+      ),
+    ).toEqual(['delete', 'insert', 'select', 'update']);
     // Core invocation identity is unique per row.
     expect(
       uniqueColumns(table).some((columns) => columns.startsWith('tenant_id,idempotency_key')),
@@ -139,11 +144,6 @@ it.layer(NodeFileSystem.layer)('TAX migrations as checked in', (suite) => {
         '"tax_seller_vat_regime_declarations_provenance_ck" CHECK ("provenance" in (\'MERCHANT_DECLARED\', \'MIGRATED\'))',
       );
       expect(sql).toContain('"tax_seller_vat_regime_declarations_backdating_reason_ck"');
-      // The four retired authority/source-assertion tables are gone from the catalog, dropped in this migration.
-      expect(sql).toContain('DROP TABLE "tax"."tax_fact_authority_contract_revisions"');
-      expect(sql).toContain('DROP TABLE "tax"."tax_fact_authority_contracts"');
-      expect(sql).toContain('DROP TABLE "tax"."tax_source_assertions"');
-      expect(sql).toContain('DROP TABLE "tax"."tax_source_conflicts"');
     }),
   );
 

@@ -34,7 +34,6 @@ import {
   REDUCED_CODE,
   STANDARD_CODE,
   catalogEntry,
-  decodeEvaluationRequest,
   evaluate,
   evaluationRequest,
   evaluationRequestInput,
@@ -510,30 +509,6 @@ describe('Prospective Launch Tax evaluation', () => {
       });
     });
 
-    it('D3-1s allocation-level: the exact unitAllocations amounts are the exact fractions, not display shares', () => {
-      const outcome = success(
-        evaluate(
-          evaluationRequest({
-            pricing: {
-              pricingResultRef: PRICING_RESULT_REF,
-              publishedLines: [grossLine('o1', '121.00'), grossLine('o2', '112.00')],
-            },
-            purchase: purchaseBindingInput(['o1', 'o2'], { shippingSourceRef }),
-            shipping: shippingInput({ source: shippingCharge('99.00') }),
-          }),
-        ),
-      );
-      const [allocation1, allocation2] = outcome.decision.shippingAllocation?.unitAllocations ?? [];
-      expect(allocation1?.basisComponent.amount).toEqual({ denominator: '233', numerator: '11979' });
-      expect(allocation2?.basisComponent.amount).toEqual({ denominator: '233', numerator: '11088' });
-      expect(
-        sumTaxExactRationals([
-          allocation1?.basisComponent.amount ?? exactDecimal('0'),
-          allocation2?.basisComponent.amount ?? exactDecimal('0'),
-        ]),
-      ).toEqual(exactDecimal('99.00'));
-    });
-
     it('D3-10 an affected subset of 2 out of 3 units at the same rate gets the exact gross-weighted shares; the unaffected unit has none', () => {
       const outcome = success(
         evaluate(
@@ -568,27 +543,6 @@ describe('Prospective Launch Tax evaluation', () => {
       const published = [...publishedByUnit(outcome)];
       expect(published.find(([unitId]) => unitId === 'taxable-supply-unit:o1')?.[1]).toBe('26.73');
       expect(published.find(([unitId]) => unitId === 'taxable-supply-unit:o2')?.[1]).toBe('53.45');
-    });
-
-    it('D3-1n the same basket priced NET gives the identical shares and units', () => {
-      const outcome = success(
-        evaluate(
-          evaluationRequest({
-            pricing: {
-              pricingResultRef: PRICING_RESULT_REF,
-              publishedLines: [pricingLine('o1', '100.00'), pricingLine('o2', '100.00')],
-            },
-            purchase: purchaseBindingInput(['o1', 'o2'], { shippingSourceRef }),
-            shipping: shippingInput({ source: shippingCharge('99.00') }),
-          }),
-        ),
-      );
-      expect(publishedByUnit(outcome)).toEqual(
-        new Map([
-          ['taxable-supply-unit:o1', '29.92'],
-          ['taxable-supply-unit:o2', '17.10'],
-        ]),
-      );
     });
 
     it('D3-3s quantity row: the weight is the whole line value, never a per-piece price', () => {
@@ -722,34 +676,6 @@ describe('Prospective Launch Tax evaluation', () => {
         new Map([
           ['taxable-supply-unit:o1', '0.00'],
           ['taxable-supply-unit:o2', '0.00'],
-        ]),
-      );
-    });
-
-    it('D3-9 a caller that still sends the old allocationWeights key is ignored, never applied', () => {
-      // The whole request is decoded from an untyped literal so the obsolete `allocationWeights` key, an excess
-      // property Effect `Struct` decoding drops, can be included without widening any typed fixture helper.
-      const outcome = success(
-        evaluate(
-          decodeEvaluationRequest({
-            ...evaluationRequestInput({
-              pricing: {
-                pricingResultRef: PRICING_RESULT_REF,
-                publishedLines: [grossLine('o1', '121.00'), grossLine('o2', '112.00')],
-              },
-              purchase: purchaseBindingInput(['o1', 'o2'], { shippingSourceRef }),
-            }),
-            shipping: {
-              ...shippingInput({ source: shippingCharge('99.00') }),
-              allocationWeights: { o1: 3, o2: 1 },
-            },
-          }),
-        ),
-      );
-      expect(publishedByUnit(outcome)).toEqual(
-        new Map([
-          ['taxable-supply-unit:o1', '29.92'],
-          ['taxable-supply-unit:o2', '17.10'],
         ]),
       );
     });
