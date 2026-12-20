@@ -12,7 +12,7 @@ export class Staff {
   constructor(private readonly ctx: StaffCtx) {}
 
   /** Signs in through the same-origin sign-in route and opens the staff home. */
-  async signIn(): Promise<void> {
+  async signIn(email = staffEmail()): Promise<void> {
     const url = staffUrl();
     await this.ctx.browser.goto(`${url}/cs/login`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     const status = (await this.ctx.browser.evaluate(
@@ -24,7 +24,7 @@ export class Staff {
         });
         return response.status;
       },
-      { email: staffEmail(), password: required('AKROS_STAFF_PASSWORD') },
+      { email, password: required('AKROS_STAFF_PASSWORD') },
     )) as number;
     expect(status, 'staff sign-in status').toBe(200);
     await this.ctx.browser.goto(`${url}/cs`, { waitUntil: 'domcontentloaded', timeout: 30_000 });

@@ -35,7 +35,7 @@ trace.
 | `AKROS_STAFF_URL`                                 | STABLE back office        | OntOS back office of the same environment                  |
 | `AKROS_N1_URL`                                    | STABLE N1 storefront      | N1 storefront of the same environment                      |
 | `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`        | edits AKROS articles                                       |
-| `AKROS_STAFF_PASSWORD`                            | required                  | its password (article check)                               |
+| `AKROS_STAFF_PASSWORD`                            | required                  | demo password shared by e-shop and dispatch staff          |
 | `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD` | required                  | a customer whose e-mail is already verified (sign-in test) |
 
 A missing required variable fails the test that needs it, naming the variable (never its value). Credentials come only
@@ -51,15 +51,23 @@ from the environment.
 | `tests/checkout.e2e.ts` | guest checkout through shipping, payment and addresses to the recap, including quantities, fees, totals and note                                                                                                                                                             |
 | `tests/n1.e2e.ts`       | the N1 storefront home loads with products                                                                                                                                                                                                                                   |
 
-The `akros-next` tag covers ERP minimum and multiple rounding, carrier/payment compatibility, the blog and product XML
+The `akros-next` tag covers ERP minimum and multiple rounding, carrier/payment compatibility and the blog
 (`tests/requirements.e2e.ts`), CSV/XLSX round trips and unknown-code previews (`tests/files.e2e.ts`), and the
-article editor and anonymous blog publication lifecycle (`tests/article.e2e.ts`). DEV runs it
+article editor and anonymous blog publication lifecycle (`tests/article.e2e.ts`). It also covers:
+
+- `tests/public.e2e.ts`: Czech information pages and sitemap, missing pages, Czech-only routing, and three XML feeds
+  with over 10,000 offers each and a working product link.
+- `tests/account.e2e.ts`: invoices and a saved cart reopened in a second isolated session and removed in `finally`.
+- `tests/staff.e2e.ts`: direct access to Stránky and Feedy for e-shop staff and refusal for `expedice@akros.demo`.
+- `tests/vies.e2e.ts`: Czech DIČ field feedback and recovery after an intercepted VIES refusal, not a live VAT lookup.
+
+DEV runs it
 by default. The STABLE job passes `--exclude-tag akros-next`; remove that exclusion and the tags when the release carries
 these features. To run just these guest checks without credentials:
 
 ```sh
 AKROS_URL=https://ontos-akros.web-revolution.cz AKROS_STAFF_URL=https://ontos.web-revolution.cz \
-  npx e2e run tests/requirements.e2e.ts tests/files.e2e.ts --target desktop
+  npx e2e run tests/requirements.e2e.ts tests/files.e2e.ts tests/public.e2e.ts tests/vies.e2e.ts --target desktop
 ```
 
 Both targets run every test. The mobile target is a 390×844 viewport with an iPhone user agent (the web engine has no
@@ -85,7 +93,9 @@ touch emulation): it checks the narrow layout, not touch.
 
 ## Safety
 
-- Stop at the recap on every target. Symmy can export a submitted order as a real received order in production
+- Never send an order to the server. Live checkout stops at the recap. The VIES test installs a browser route before
+  navigation that blocks writes except quote reads and fulfills the order request locally with `409 INVALID_VAT_ID`.
+  Symmy can export a submitted order as a real received order in production
   ABRA (`AKROS`). The test label is not an export filter. Never rerun a pre-cutover suite that submits orders.
 - The article test writes only the reserved `e2e-editor-desktop` and `e2e-editor-mobile` articles. It briefly
   publishes each on the public blog, then withdraws it and retains the draft for reuse. Do not run two copies of the

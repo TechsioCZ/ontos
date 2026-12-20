@@ -1,10 +1,11 @@
-import type { Shop } from '../lib/shop.ts';
-import type { Browser } from '@e2e-dev/web';
+import { launch } from '@e2e-dev/core';
+import { type Browser, web } from '@e2e-dev/web';
 
 import { CATALOG, CZ_MARKET } from '../lib/data.ts';
-import { required } from '../lib/env.ts';
+import { required, shopUrl } from '../lib/env.ts';
 import { expect, test } from '../lib/fixtures.ts';
 import { netFirstTotals } from '../lib/money.ts';
+import { Shop } from '../lib/shop.ts';
 
 test('a new customer registers, and cannot sign in until the e-mail is verified', async ({ shop, screen, me }) => {
   await shop.register({
@@ -31,10 +32,10 @@ test('an unknown customer is refused at sign-in', async ({ shop, me }) => {
 });
 
 /** Only touch our own draft. The active choice is shared by all sessions of the test account. */
-async function withDraft(shop: Shop, browser: Browser, token: string, run: () => Promise<void>) {
+async function withDraft(shop: Shop, browser: Browser, token: string, run: (name: string) => Promise<void>) {
   const name = `AKROS-E2E-${token}`;
   await shop.open('/cs/kosik');
-  const selector = browser.locator('[data-sf-cart-selector]');
+  const selector = browser.locator('body').getByRole('region', 'Vaše košíky');
   await selector.waitFor({ timeout: 30_000 });
   const original = await browser.evaluate(async () => {
     const response = await fetch('/api/ontos/carts', { headers: { 'x-akros-market-locale': 'cs' } });
@@ -42,13 +43,13 @@ async function withDraft(shop: Shop, browser: Browser, token: string, run: () =>
     return (await response.json()).collection?.activeCartId ?? 'default';
   });
   await selector.getByRole('button', 'Přidat košík').click();
-  const field = browser.locator('#new-cart-name');
+  const field = browser.locator('body').getByRole('textbox', 'Název košíku');
   await field.fill(name);
   const saved = browser.waitForResponse({ method: 'POST', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 });
-  await field.press('Enter');
-  expect((await saved).status).toBe(200);
   try {
-    await run();
+    await field.press('Enter');
+    expect((await saved).status).toBe(200);
+    await run(name);
   } finally {
     const removed = await browser.evaluate(
       async ({ name, original }: { name: string; original: string }) => {
@@ -76,6 +77,44 @@ async function withDraft(shop: Shop, browser: Browser, token: string, run: () =>
     expect(removed, 'remove only the test cart').toBe(200);
   }
 }
+
+async function signInVerified(shop: Shop) {
+  const login = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
+  expect(login.status).toBe(200);
+  await shop.waitForSignInDone();
+}
+
+const next = { tags: ['akros-next'], timeout: 180_000 };
+
+test('a verified customer can open invoices', next, async ({ shop, screen }) => {
+  await signInVerified(shop);
+  await shop.open('/cs/muj-ucet/faktury');
+  await expect(screen.getByRole('heading', 'Přehled faktur')).toBeVisible({ timeout: 30_000 });
+});
+
+test('a named cart survives a reload in a fresh customer session', next, async ({ shop, browser, me }) => {
+  await signInVerified(shop);
+  await withDraft(shop, browser, me.token, async (name) => {
+    const device = await browser.evaluate(() => ({
+      viewport: { width: innerWidth, height: innerHeight },
+      userAgent: navigator.userAgent,
+      deviceScaleFactor: devicePixelRatio,
+    }));
+    const host = await launch(web({ ...device, locale: 'cs-CZ' }), { app: { url: shopUrl() } });
+    try {
+      const session = await host.newSession();
+      const other = new Shop(session);
+      await signInVerified(other);
+      await other.open('/cs/kosik');
+      const cart = session.screen.getByRole('button', `Odstranit košík ${name}`);
+      await expect(cart).toBeVisible({ timeout: 30_000 });
+      await other.reload();
+      await expect(cart).toBeVisible({ timeout: 30_000 });
+    } finally {
+      await host.close();
+    }
+  });
+});
 
 test('a verified customer signs in, and the cart is kept across reloads and pages', async ({ shop, browser, me }) => {
   const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
