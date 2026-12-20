@@ -1,3 +1,4 @@
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Layer, ManagedRuntime, Schema } from "effect";
 import { createOperation, INGRESS_BYTES } from "@ontos/storefront-runtime";
 import { jsonBody, jsonValue } from "@/ontos/http";
@@ -35,8 +36,8 @@ const owners = ownerDouble((owner) => {
   }
   return Response.json(
     read.audience === "commerce-market-catalog"
-      ? { associations: [], markets: [] }
-      : { categories: [], page: 1, pageSize: 6, products: [], total: 0 },
+      ? activeMarketCatalog
+      : { categories: [], market: catalogMarket, page: 1, pageSize: 6, products: [], total: 0 },
   );
 });
 
@@ -181,6 +182,7 @@ describe("public storefront search query ingress", () => {
         {
           fields: "card",
           includeCategories: false,
+          marketId: catalogMarket.marketId,
           page: 1,
           pageSize: 6,
           q: query,
@@ -199,6 +201,7 @@ describe("public storefront search query ingress", () => {
       {
         fields: "card",
         includeCategories: false,
+        marketId: catalogMarket.marketId,
         page: 1,
         pageSize: 6,
         q: "x".repeat(200),

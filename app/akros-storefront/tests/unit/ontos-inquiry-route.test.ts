@@ -1,3 +1,4 @@
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import assert from "node:assert/strict";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
@@ -107,12 +108,12 @@ beforeEach(async () => {
       recordReads.push(body);
       if (body.audience === "commerce-market-catalog") {
         assert.equal(body.readName, "current-market-catalog");
-        return Response.json({ associations: [], markets: [] });
+        return Response.json(activeMarketCatalog);
       }
       assert.equal(body.audience, "merchandise");
       assert.equal(body.readName, "records");
       catalogReads.push(body.query);
-      return Response.json({ products, total: products.length });
+      return Response.json({ market: catalogMarket, products, total: products.length });
     }
     if (owner.path === actionPath) {
       const [, vertical, , slug] = owner.path.split("/");
@@ -323,6 +324,7 @@ describe("persisted storefront inquiries", () => {
         storefrontCatalog: {
           fields: "card",
           includeCategories: false,
+          marketId: catalogMarket.marketId,
           pageSize: 1,
           productIds: ["p1"],
           storefrontAppId: "akros-storefront",
@@ -340,7 +342,17 @@ describe("persisted storefront inquiries", () => {
         },
       },
     };
-    expect(catalogReads).toEqual([revisionQuery, ownerQuery, ownerQuery]);
+    const currencyQuery = {
+      view: {
+        storefront: true,
+        storefrontCatalog: {
+          includeCategories: false,
+          marketId: catalogMarket.marketId,
+          mode: "categories",
+        },
+      },
+    };
+    expect(catalogReads).toEqual([revisionQuery, currencyQuery, ownerQuery, ownerQuery]);
     expect(actionCalls[0]?.[2]).toEqual({
       description:
         "Kontakt: Zákazník <customer@example.test>\nProdukt: Owner product\n\nProsím o ověření dostupnosti.",

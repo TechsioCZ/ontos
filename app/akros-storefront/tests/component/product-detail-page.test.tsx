@@ -8,7 +8,6 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import singletonRouter from "next/router";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
@@ -182,6 +181,7 @@ const renderPage = async (
     // React's server stream resolves the async page AND the real async CategoryBranch.
     // These cases guard server-rendered content, not hydration or purchase interactions.
     const html = await request.run(async () => {
+      const { default: singletonRouter } = await import("next/router");
       const router = adaptForAppRouterInstance(singletonRouter);
       const localizedPathname = `/cs${pathname}`;
       const stream = await renderToReadableStream(

@@ -5,7 +5,6 @@ import type { Document } from "happy-dom";
 import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
-import singletonRouter from "next/router";
 import { expect, it, rstest } from "@rstest/core";
 
 import type { CatalogCategory } from "@/ontos/catalog-types";
@@ -222,6 +221,7 @@ const renderCategory = async (compact: boolean) => {
         </MarketProvider>
       );
       const errors: unknown[] = [];
+      const { default: singletonRouter } = await import("next/router");
       const router = adaptForAppRouterInstance(singletonRouter);
       const stream = await renderToReadableStream(
         <AppRouterContext.Provider value={router}>

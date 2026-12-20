@@ -24,8 +24,11 @@ const nativeApiCode = 'const runner = import(`node:test`); const assertion = req
 const nativeImportCode = 'effect-native(no-unregistered-native-test-imports)';
 const nativeToolingTest = 'scripts/native-api.test.mts';
 const nativeToolingSpec = 'scripts/example.spec.mts';
+const restrictedImportCode = 'eslint(no-restricted-imports)';
 const applicationRunner = 'apps/demo/tests/runner.test.ts';
 const e2eRunner = 'apps/demo/tests/e2e/runner.test.ts';
+const storefrontVitest = 'akros-storefront/tests/runner.test.ts';
+const storefrontRstest = 'n1-storefront/tests/runner.test.ts';
 const restrictedRunner = "import { test } from '@rstest/core';\n\nvoid test;\n";
 
 const source = 'apps/demo/src/check.ts';
@@ -109,6 +112,8 @@ const staged: readonly (readonly [string, string])[] = [
   [nativeToolingSpec, nativeApiCode],
   [applicationRunner, restrictedRunner],
   [e2eRunner, restrictedRunner],
+  [storefrontVitest, "import { test } from 'vitest';\n\nvoid test;\n"],
+  [storefrontRstest, restrictedRunner],
   [handlers, domainVocabulary],
   [discardedAssignment, 'export const read = () => { let value = 1; value = 2; return value; };\n'],
   [
@@ -153,8 +158,10 @@ it('production configuration loads every repository plugin and scopes its overri
   // structural native registration, and the Rstest restriction keeps the same boundary.
   expect(codesFor(applicationTest)).toContain(nativeImportCode);
   expect(codesFor(e2eTest)).not.toContain(nativeImportCode);
-  expect(codesFor(applicationRunner)).toContain('eslint(no-restricted-imports)');
-  expect(codesFor(e2eRunner)).not.toContain('eslint(no-restricted-imports)');
+  expect(codesFor(applicationRunner)).toContain(restrictedImportCode);
+  expect(codesFor(e2eRunner)).not.toContain(restrictedImportCode);
+  expect(codesFor(storefrontVitest)).toContain(restrictedImportCode);
+  expect(codesFor(storefrontRstest)).not.toContain(restrictedImportCode);
 });
 
 it('production configuration rejects dynamic native test API access in an unregistered tooling test', () => {

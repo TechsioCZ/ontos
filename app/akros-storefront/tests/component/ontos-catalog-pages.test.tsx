@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
-import singletonRouter from "next/router";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import CategoryPage from "@/app/kategorie/[slug]/page";
@@ -127,11 +126,11 @@ afterEach(async () => {
   }
 });
 
-const appRouter = adaptForAppRouterInstance(singletonRouter);
-
 /** React's public server renderer awaits the real async page and its async children. */
 const renderPage = async (page: () => Promise<ReactNode>) =>
   await request.run(async () => {
+    const { default: singletonRouter } = await import("next/router");
+    const appRouter = adaptForAppRouterInstance(singletonRouter);
     const content = await page();
     const errors: unknown[] = [];
     const stream = await renderToReadableStream(
