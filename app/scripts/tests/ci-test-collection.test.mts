@@ -1610,8 +1610,13 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
   expect(selects('operator', file)).toBe(false);
   const executor = read(integrationExecutorFile);
   const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
-  expect(matrices.integration).toHaveLength(15);
+  expect(matrices.integration).toHaveLength(16);
+  const publication = matrices.integration.find(
+    (row) => row.name === 'Owner Integration (Content and Channel Publication)',
+  );
+  expect(publication?.tasks).toEqual(['./verticals/channel-publication', './verticals/content']);
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
+  expect(new Set(tasks).size).toBe(tasks.length);
   expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
   const shards = tasks.filter((candidate) => candidate.startsWith('./apps/shell-super-app#'));
   expect(shards).toHaveLength(30);
