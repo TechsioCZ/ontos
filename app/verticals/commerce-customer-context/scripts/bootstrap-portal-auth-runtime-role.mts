@@ -1,7 +1,10 @@
 /// <reference types="node" />
 
+import { NodeServices } from '@effect/platform-node';
+import { Command, Flag } from 'effect/cli';
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Console, Effect, Exit, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Config, Console, Effect, Exit, Option, Order, Redacted, Schema } from 'effect';
+import { withMigrationWriter } from '../../../scripts/application-migration-writer-fence.mts';
 import { Reactivity } from 'effect/reactivity';
 import { getTableName } from 'drizzle-orm';
 
@@ -114,49 +117,97 @@ export const grantCommercePortalAuthRuntimePrivileges = Effect.fn('CommercePorta
   },
 );
 
-const main = Effect.scoped(
-  Effect.gen(function* bootstrapPortalAuthRuntimeRole() {
-    const configuration = yield* loadCommercePortalAuthDatabaseConfig();
-    const client = yield* PgClient.makeClient({ url: configuration.admin.connectionString }).pipe(
-      Effect.mapError((cause) => failure('Provider administrator connection failed', cause)),
-    );
-    yield* validateGrantTarget(client, configuration);
-    const role = quoteIdentifier(configuration.runtime.user);
-    const password = quoteLiteral(yield* runtimePassword(configuration.runtime.connectionString));
-    yield* client
-      .withTransaction(
-        Effect.gen(function* provisionRuntimeRole() {
-          // A fresh deployment gets the role; a redeployment re-asserts its restrictions and the
-          // credential its runtime URL names. An existing role is inspected before any mutation, so a
-          // runtime URL that names a privileged role fails without rewriting that role.
-          const [existing] = yield* query<{ safe: boolean }>(client, restrictedLoginRole, [configuration.runtime.user]);
-          if (existing !== undefined && !existing.safe) {
-            yield* failure('The configured provider runtime role exists but is not a restricted login role');
-          }
-          yield* query(
-            client,
-            `${existing === undefined ? 'create' : 'alter'} role ${role} login password ${password}
-               nosuperuser nocreatedb nocreaterole noinherit nobypassrls`,
-          );
-          const [provisioned] = yield* query<{ safe: boolean }>(client, restrictedLoginRole, [
-            configuration.runtime.user,
-          ]);
-          if (provisioned === undefined || !provisioned.safe) {
-            yield* failure('The provider runtime role must be a restricted login role');
-          }
-          yield* applyCanonicalRuntimeGrants(client, configuration);
-        }),
-      )
-      .pipe(
-        Effect.catchTag('SqlError', (cause) => Effect.fail(failure('Provider runtime role transaction failed', cause))),
+const refused = () => Effect.fail(failure('Portal migration writer refused'));
+
+export const portalReleaseGuard = (release: boolean, attempt?: string) =>
+  Effect.gen(function* selectGuard() {
+    if ((release || attempt !== undefined) && (attempt === undefined || !/^[0-9a-f]{32}$/u.test(attempt))) {
+      return yield* failure('Invalid migration attempt');
+    }
+    return (
+      service: PgClient.PgClient['transactionService'],
+      work: Effect.Effect<void, PortalAuthRuntimeBootstrapError>,
+    ) =>
+      Effect.gen(function* guardTransaction() {
+        if (attempt === undefined) {
+          return yield* work;
+        }
+        const pin = yield* Effect.serviceOption(service);
+        if (Option.isNone(pin)) {
+          return yield* failure('Missing portal writer transaction');
+        }
+        // Transaction locks end on rollback/commit. The enclosing makeClient scope closes the dedicated wire on failure.
+        return yield* withMigrationWriter(pin.value[0], attempt, 'transaction', work, Effect.void).pipe(
+          Effect.catchTag('MigrationFenceError', refused),
+        );
+      });
+  });
+
+const main = (release: boolean) =>
+  Effect.scoped(
+    Effect.gen(function* bootstrapPortalAuthRuntimeRole() {
+      const token = yield* Config.option(Config.Redacted('ONTOS_MIGRATION_ATTEMPT')).pipe(
+        Effect.mapError(() => failure('Invalid migration attempt')),
       );
-    yield* Console.log(
-      'Provisioned the provider runtime role and granted it the exact migrated Commerce authentication tables',
-    );
-  }).pipe(Effect.tapError((failureValue) => Console.error(failureValue.reason))),
-);
+      const guard = yield* portalReleaseGuard(release, Option.isSome(token) ? Redacted.value(token.value) : undefined);
+      const configuration = yield* loadCommercePortalAuthDatabaseConfig();
+      const client = yield* PgClient.makeClient({ url: configuration.admin.connectionString }).pipe(
+        Effect.mapError((cause) => failure('Provider administrator connection failed', cause)),
+      );
+      yield* validateGrantTarget(client, configuration);
+      const role = quoteIdentifier(configuration.runtime.user);
+      const password = quoteLiteral(yield* runtimePassword(configuration.runtime.connectionString));
+      yield* client
+        .withTransaction(
+          guard(
+            client.transactionService,
+            Effect.gen(function* provisionRuntimeRole() {
+              // A fresh deployment gets the role; a redeployment re-asserts its restrictions and the
+              // credential its runtime URL names. An existing role is inspected before any mutation, so a
+              // runtime URL that names a privileged role fails without rewriting that role.
+              const [existing] = yield* query<{ safe: boolean }>(client, restrictedLoginRole, [
+                configuration.runtime.user,
+              ]);
+              if (existing !== undefined && !existing.safe) {
+                yield* failure('The configured provider runtime role exists but is not a restricted login role');
+              }
+              yield* query(
+                client,
+                `${existing === undefined ? 'create' : 'alter'} role ${role} login password ${password}
+               nosuperuser nocreatedb nocreaterole noinherit nobypassrls`,
+              );
+              const [provisioned] = yield* query<{ safe: boolean }>(client, restrictedLoginRole, [
+                configuration.runtime.user,
+              ]);
+              if (provisioned === undefined || !provisioned.safe) {
+                yield* failure('The provider runtime role must be a restricted login role');
+              }
+              yield* applyCanonicalRuntimeGrants(client, configuration);
+            }),
+          ),
+        )
+        .pipe(
+          Effect.catchTag('SqlError', (cause) =>
+            Effect.fail(failure('Provider runtime role transaction failed', cause)),
+          ),
+        );
+      yield* Console.log(
+        'Provisioned the provider runtime role and granted it the exact migrated Commerce authentication tables',
+      );
+    }).pipe(Effect.tapError((failureValue) => Console.error(failureValue.reason))),
+  );
 
 if (import.meta.main) {
-  const exit = await Effect.runPromiseExit(main.pipe(Effect.provide(Reactivity.layer)));
+  const command = Command.make(
+    'bootstrap-portal-auth-runtime-role',
+    { release: Flag.Boolean('release').pipe(Flag.withDefault(false)) },
+    ({ release }) => main(release),
+  );
+  const exit = await Effect.runPromiseExit(
+    Command.run(command, { version: '1.0.0' }).pipe(
+      Effect.provide(Reactivity.layer),
+      Effect.provide(NodeServices.layer),
+    ),
+  );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }
