@@ -13,6 +13,7 @@ import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { MEDIA_CAPABILITIES, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { MediaE2eWorld, ShellEdge } from '../support/core-media-e2e-fixture.ts';
 import { parseJson, putBytes, reserve } from '../support/core-media-e2e-steps.ts';
@@ -218,20 +219,21 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
           const content = pngOf(2048);
 
           const stored = yield* upload(shell, { bytes: content });
-          expect(stored.status).toBe(200);
+          observeOutcome(ctx, 'module upload is stored and published', 200, stored.status);
           const { mediaAssetRef, publicId } = publishedOf(stored.bytes);
           expect(mediaAssetRef.tenantId).toBe(world.tenantId);
           const served = yield* publicRead(shell, publicId);
           expect(served.status).toBe(200);
           expect(served.headers.get('content-type')).toBe('image/png');
-          expect(served.bytes).toEqual(content);
+          observeContent(ctx, 'module image served publicly', content, served.bytes);
 
           const replayed = yield* upload(shell, { bytes: content });
           expect(replayed.status).toBe(200);
           expect(publishedOf(replayed.bytes)).toEqual({ mediaAssetRef, publicId });
           expect(yield* assetCount(world)).toBe(1);
           // The same key with other bytes is a conflict, not a second asset.
-          expect((yield* upload(shell, { bytes: pngOf(2049) })).status).toBe(409);
+          const conflicting = yield* upload(shell, { bytes: pngOf(2049) });
+          observeOutcome(ctx, 'same key with other bytes', 409, conflicting.status);
 
           // No credential, an unknown one and another module's one.
           expect((yield* upload(shell, { apiKey: null, bytes: content })).status).toBe(401);
@@ -319,7 +321,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             const assetId = yield* mapped;
             expect(gallery.assets()).toEqual([assetId]);
             const [grant] = yield* grants(assetId);
-            expect((yield* publicRead(shell, grant?.public_id ?? '')).bytes).toEqual(content);
+            observeContent(
+              ctx,
+              'gallery image served',
+              content,
+              (yield* publicRead(shell, grant?.public_id ?? '')).bytes,
+            );
 
             yield* revokeByHand(world, grant?.public_id ?? '');
             expect(yield* gallery.run).toMatchObject({ status: 'accepted_no_change' });
@@ -335,8 +342,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             expect(replacement).not.toBe(assetId);
             expect(gallery.assets()).toEqual([replacement]);
             const [regranted] = yield* grants(replacement);
-            expect((yield* publicRead(shell, regranted?.public_id ?? '')).bytes).toEqual(content);
-            expect(imageRequests).toBe(2);
+            observeContent(
+              ctx,
+              'replacement gallery image served',
+              content,
+              (yield* publicRead(shell, regranted?.public_id ?? '')).bytes,
+            );
+            observeOutcome(ctx, 'image fetches from the source', 2, imageRequests);
           }),
         ),
       ),
