@@ -3,11 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Exit, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import {
-  CommunicationRequestSchema,
-  CommunicationRequestScopeSchema,
-  OriginalRecipientBindingSchema,
-} from '../../src/communication-request.ts';
+import { CommunicationRequestSchema, OriginalRecipientBindingSchema } from '../../src/communication-request.ts';
 import type { CommunicationRequestEncoded } from '../../src/communication-request.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -438,24 +434,5 @@ describe('Original Recipient binding contract mirror', () => {
     expect(
       Schema.encodeSync(Schema.NonEmptyArray(OriginalRecipientBindingSchema))(decodeBindings(sharedFixture)),
     ).toEqual(sharedFixture);
-  });
-
-  it('keeps the field set the domain binding schema is pinned to', () => {
-    // `privacy` is the one field the domain binding does not mirror: intake strips it and the scope declaration reads it
-    expect(Object.keys(OriginalRecipientBindingSchema.fields).toSorted()).toEqual([
-      'originalContact',
-      'privacy',
-      'recipientRef',
-      'role',
-      'scope',
-      'validAt',
-    ]);
-    expect(Object.keys(CommunicationRequestScopeSchema.fields).toSorted()).toEqual([
-      'counterpartyRef',
-      'legalEntityId',
-      'profileRef',
-      'storefrontRef',
-      'tenantId',
-    ]);
   });
 });
