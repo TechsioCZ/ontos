@@ -318,17 +318,21 @@ it('preserves Shell Problem Details wire shapes and sign-in failures', () => {
     type: 'https://ontos.dev/problems/shell-rate-limited',
   } as const;
   const decodedUnavailable = Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema)(unavailable);
-  expect(decodedUnavailable).toEqual(unavailable);
+  expect(Schema.encodeSync(AuthenticationUnavailableProblemSchema)(decodedUnavailable)).toEqual(unavailable);
   const decodedRetryable = Schema.decodeUnknownSync(TenantCapabilityUnavailableProblemSchema)(retryable);
-  expect(decodedRetryable).toEqual(retryable);
+  expect(Schema.encodeSync(TenantCapabilityUnavailableProblemSchema)(decodedRetryable)).toEqual(retryable);
   const decodedRateLimited = Schema.decodeUnknownSync(ShellRateLimitedProblemSchema)(rateLimited);
-  expect(decodedRateLimited).toEqual(rateLimited);
+  expect(Schema.encodeSync(ShellRateLimitedProblemSchema)(decodedRateLimited)).toEqual(rateLimited);
   expect(() =>
     Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema, {
       onExcessProperty: 'error',
     })({ ...unavailable, retryable: true }),
   ).toThrow();
-  expect([...ShellAuthenticationApi.groups.authentication.endpoints.signIn.error].map(problemTag).toSorted()).toEqual([
+  expect(
+    [...ShellAuthenticationApi.groups.authentication.endpoints.signIn.error]
+      .map(problemTag)
+      .toSorted((left, right) => String(left).localeCompare(String(right))),
+  ).toEqual([
     'AuthenticationInternalProblem',
     'AuthenticationUnavailableProblem',
     'InvalidCredentialsProblem',

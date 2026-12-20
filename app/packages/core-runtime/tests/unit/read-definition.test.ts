@@ -715,18 +715,16 @@ const declaredReadWithoutPermissionTarget = () => {
   return rest;
 };
 
-const protectedReadDescriptorWithoutLegacyTarget = () => {
-  return {
-    ...declaredReadWithoutPermissionTarget(),
-    entrypoint: defineSystemModuleEntrypoint({
-      access: 'read' as const,
-      authorization: { kind: 'protected' as const },
-      entrypointKey: 'core.shell.list',
-      moduleKey: 'core.shell',
-      role: 'api' as const,
-    }),
-  };
-};
+const protectedReadDescriptorWithoutLegacyTarget = () => ({
+  ...declaredReadWithoutPermissionTarget(),
+  entrypoint: defineSystemModuleEntrypoint({
+    access: 'read' as const,
+    authorization: { kind: 'protected' as const },
+    entrypointKey: 'core.shell.list',
+    moduleKey: 'core.shell',
+    role: 'api' as const,
+  }),
+});
 
 it('accepts a protected governed read that declares no legacy permission target or resolver (O62)', () => {
   const registration = defineRead(protectedReadDescriptorWithoutLegacyTarget(), readHandler, readServices);
