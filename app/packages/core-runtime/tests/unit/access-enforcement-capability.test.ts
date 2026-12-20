@@ -131,15 +131,6 @@ it('refuses a required company scope the request did not select', () => {
   expect(scope.refusal?.code).toBe('deny.scope_mismatch');
 });
 
-it('decides an explicit company admin key in the selected company and tenant administration in the tenant', () => {
-  // O88: an operation on one company's data or roles names its target company, so a company access
-  // administrator is decided inside that company. Administration that names no company stays in the
-  // tenant context and needs no company selection (O28).
-  expect(gateScopeOf('required', scopeFor(legalEntityId)).legalEntityId).toBe(legalEntityId);
-  expect(gateScopeOf('required', scopeFor()).refusal?.code).toBe('deny.scope_mismatch');
-  expect(gateScopeOf('optional', scopeFor(legalEntityId)).legalEntityId).toBeUndefined();
-});
-
 it('runs an optional or forbidden company scope in the tenant context', () => {
   expect(gateScopeOf('optional', scopeFor(legalEntityId)).legalEntityId).toBeUndefined();
   expect(gateScopeOf('forbidden', scopeFor(legalEntityId)).legalEntityId).toBeUndefined();
