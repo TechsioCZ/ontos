@@ -527,7 +527,6 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
           {
             kind: 'STOREFRONT',
             options: {
-              autocompleteLimits: { categories: 3, content: 3 },
               fullSearch: { categories: true, content: true },
               priceAvailabilityPolicy: 'PRODUCT_LEVEL',
             },
