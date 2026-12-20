@@ -1,3 +1,4 @@
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { catalogDocumentLink } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import {
   CatalogDocumentAssetCheck,
@@ -7,7 +8,7 @@ import { CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { ConfigProvider, Effect, Schema, Stream } from 'effect';
+import { ConfigProvider, Effect, Predicate, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -180,6 +181,9 @@ const changeLink = (
   });
 };
 
+const linkStatus = (...change: Parameters<typeof changeLink>) =>
+  changeLink(...change).pipe(Effect.map(({ status }) => status));
+
 const documentBytes = (
   edge: ShellEdge,
   input: {
@@ -298,7 +302,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 const content = bytesOf('the datasheet of one product');
                 const upload = Effect.fn(function* uploadReady(key: string) {
                   const { mediaAssetRef } = yield* reserve(world, uploader, content, { idempotencyKey: key });
-                  expect((yield* putBytes(edge, uploader, mediaAssetRef.resourceId, content)).status).toBe(200);
+                  observeOutcome(
+                    ctx,
+                    `byte upload of the ${key} asset`,
+                    200,
+                    (yield* putBytes(edge, uploader, mediaAssetRef.resourceId, content)).status,
+                  );
                   return mediaAssetRef.resourceId;
                 });
                 const linked = yield* upload('linked');
@@ -310,29 +319,48 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                   documentBytes(edge, { apiKey: catalogKey, documentId, mediaAssetId, tenantId: world.tenantId });
 
                 // Nothing is linked yet: even the right deployment gets the absent answer.
-                expect((yield* bytesFor(linked, catalogKey)).status).toBe(404);
+                observeOutcome(ctx, 'bytes before any link', 404, (yield* bytesFor(linked, catalogKey)).status);
 
                 // The Action route: key required, capability required, then the link is recorded.
                 const link = { change: 'LINK' as const, idempotencyKey: 'link-1', mediaAssetId: linked };
-                expect((yield* changeLink(edge, owner, world, { ...link, idempotencyKey: null })).status).toBe(428);
-                expect((yield* changeLink(edge, nobody, world, link)).status).toBe(403);
-                expect((yield* changeLink(edge, owner, world, link)).status).toBe(200);
-                expect((yield* changeLink(edge, owner, world, link)).status).toBe(200);
+                observeOutcome(
+                  ctx,
+                  'link without an idempotency key',
+                  428,
+                  yield* linkStatus(edge, owner, world, { ...link, idempotencyKey: null }),
+                );
+                observeOutcome(ctx, 'link without the capability', 403, yield* linkStatus(edge, nobody, world, link));
+                observeOutcome(ctx, 'link', 200, yield* linkStatus(edge, owner, world, link));
+                observeOutcome(ctx, 'link, same key again', 200, yield* linkStatus(edge, owner, world, link));
 
                 const fetched = yield* bytesFor(linked, catalogKey);
-                expect(fetched.status).toBe(200);
-                expect(fetched.bytes).toEqual(content);
+                observeOutcome(ctx, 'module download of the linked asset', 200, fetched.status);
+                observeContent(ctx, 'module download of the linked asset', content, fetched.bytes);
                 // Catalog's own client, with its own configuration, gets the same bytes.
                 const throughCatalog = catalogClientOf(edge, world.tenantId, catalogKey);
-                expect(new Uint8Array(yield* throughCatalog(linked))).toEqual(content);
-                expect(yield* Effect.flip(throughCatalog(unlinked))).toMatchObject({
+                observeContent(
+                  ctx,
+                  'download by the Catalog client',
+                  content,
+                  new Uint8Array(yield* throughCatalog(linked)),
+                );
+                const refusedClient = yield* Effect.flip(throughCatalog(unlinked));
+                observeOutcome(
+                  ctx,
+                  'Catalog client, unlinked asset, status',
+                  404,
+                  Predicate.hasProperty(refusedClient, 'status') && Predicate.isNumber(refusedClient.status)
+                    ? refusedClient.status
+                    : 'MISSING',
+                );
+                expect(refusedClient).toMatchObject({
                   reason: 'REFUSED',
                   status: 404,
                 });
                 // The check Catalog asks before it approves a disclosure: its production default, over the same route.
                 const readable = catalogCheckOf(edge, world.tenantId, catalogKey);
-                expect(yield* readable(linked)).toBe(true);
-                expect(yield* readable(unlinked)).toBe(false);
+                observeOutcome(ctx, 'Catalog check of the linked asset', true, yield* readable(linked));
+                observeOutcome(ctx, 'Catalog check of an unlinked asset', false, yield* readable(unlinked));
                 // The link Catalog puts into a message opens only for a person who may download that exact asset now.
                 const { apiPrefix } = shellAuthenticationApiContract;
                 const opened = new URL(
@@ -348,22 +376,32 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                   },
                 );
                 const head = () => edge.request({ actor: recipient, method: 'HEAD', path: opened });
-                const refused = Effect.fn(function* refused() {
-                  expect((yield* openAs(recipient)).status).toBe(404);
-                  expect((yield* head()).status).toBe(404);
-                  expect((yield* metadataOf(edge, recipient, linked)).status).toBe(404);
+                const refused = Effect.fn(function* refused(when: string) {
+                  observeOutcome(ctx, `link opened ${when}`, 404, (yield* openAs(recipient)).status);
+                  observeOutcome(ctx, `link headers ${when}`, 404, (yield* head()).status);
+                  observeOutcome(ctx, `metadata ${when}`, 404, (yield* metadataOf(edge, recipient, linked)).status);
                 });
                 // The exact Core grants alone must not open a Catalog document, even via its bare asset URL.
-                yield* refused();
+                yield* refused('without the Catalog read right');
                 const ownerRead = yield* world.grant(recipient, ['commerce.catalog.catalog-document-current.read']);
-                expect((yield* head()).status).toBe(204);
-                expect((yield* metadataOf(edge, recipient, linked)).status).toBe(200);
+                observeOutcome(ctx, 'link headers with the Catalog read right', 204, (yield* head()).status);
+                observeOutcome(
+                  ctx,
+                  'metadata with the Catalog read right',
+                  200,
+                  (yield* metadataOf(edge, recipient, linked)).status,
+                );
                 const read = yield* openAs(recipient);
-                expect(read.status).toBe(200);
-                expect(read.bytes).toEqual(content);
-                expect((yield* openAs()).status).toBe(401);
-                expect((yield* openAs(nobody)).status).toBe(403);
-                expect((yield* downloadOf(edge, recipient, unlinked)).status).toBe(403);
+                observeOutcome(ctx, 'recipient download', 200, read.status);
+                observeContent(ctx, 'recipient download', content, read.bytes);
+                observeOutcome(ctx, 'link opened without a person', 401, (yield* openAs()).status);
+                observeOutcome(ctx, 'link opened without the capability', 403, (yield* openAs(nobody)).status);
+                observeOutcome(
+                  ctx,
+                  'recipient opens another asset',
+                  403,
+                  (yield* downloadOf(edge, recipient, unlinked)).status,
+                );
                 // Suspending the owner also closes the direct route without changing either grant.
                 const catalogState = (state: 'active' | 'suspended') =>
                   world.admin
@@ -373,25 +411,61 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                     )
                     .pipe(Effect.orDie);
                 yield* catalogState('suspended');
-                yield* refused();
+                yield* refused('while Catalog is suspended');
                 yield* catalogState('active');
-                expect((yield* openAs(recipient)).status).toBe(200);
-                yield* world.revoke(ownerRead.incarnationId);
-                yield* refused();
-                yield* world.revoke(recipientGrant.incarnationId);
-                expect((yield* openAs(recipient)).status).toBe(403);
-                // Exactly the linked asset, in its own tenant.
-                expect((yield* bytesFor(unlinked, catalogKey)).status).toBe(404);
-                expect((yield* bytesFor(linked, catalogKey, '00000000-0000-4000-8000-0000000000aa')).status).toBe(403);
-                // No credential, an unknown one, another module's one; a signed-in person is no module.
-                expect((yield* documentBytes(edge, { mediaAssetId: linked, tenantId: world.tenantId })).status).toBe(
-                  401,
+                observeOutcome(
+                  ctx,
+                  'link opened after Catalog is active again',
+                  200,
+                  (yield* openAs(recipient)).status,
                 );
-                expect((yield* bytesFor(linked, 'e2e-unknown-key-000000000000000000000000')).status).toBe(401);
-                expect((yield* bytesFor(linked, otherKey)).status).toBe(403);
-                expect((yield* bytesFor(linked, staleRevisionKey)).status).toBe(403);
-                expect((yield* bytesFor(linked, staleBuildKey)).status).toBe(403);
-                expect(
+                yield* world.revoke(ownerRead.incarnationId);
+                yield* refused('after the Catalog read right is revoked');
+                yield* world.revoke(recipientGrant.incarnationId);
+                observeOutcome(ctx, 'link opened after the revoke', 403, (yield* openAs(recipient)).status);
+                // Exactly the linked asset, in its own tenant.
+                observeOutcome(
+                  ctx,
+                  'module asks for an unlinked asset',
+                  404,
+                  (yield* bytesFor(unlinked, catalogKey)).status,
+                );
+                observeOutcome(
+                  ctx,
+                  'module asks under another tenant',
+                  403,
+                  (yield* bytesFor(linked, catalogKey, '00000000-0000-4000-8000-0000000000aa')).status,
+                );
+                // No credential, an unknown one, another module's one; a signed-in person is no module.
+                observeOutcome(
+                  ctx,
+                  'no credential',
+                  401,
+                  (yield* documentBytes(edge, { mediaAssetId: linked, tenantId: world.tenantId })).status,
+                );
+                observeOutcome(
+                  ctx,
+                  'unknown credential',
+                  401,
+                  (yield* bytesFor(linked, 'e2e-unknown-key-000000000000000000000000')).status,
+                );
+                observeOutcome(ctx, 'credential of another module', 403, (yield* bytesFor(linked, otherKey)).status);
+                observeOutcome(
+                  ctx,
+                  'credential of a stale composition',
+                  403,
+                  (yield* bytesFor(linked, staleRevisionKey)).status,
+                );
+                observeOutcome(
+                  ctx,
+                  'credential of a stale build',
+                  403,
+                  (yield* bytesFor(linked, staleBuildKey)).status,
+                );
+                observeOutcome(
+                  ctx,
+                  'signed-in person asks as a module',
+                  401,
                   (yield* edge.request({
                     actor: owner,
                     body: JSON.stringify(catalogAssetOf(world.tenantId, linked, DOCUMENT_A)),
@@ -399,33 +473,64 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                     method: 'POST',
                     path: '/core/media/document-downloads',
                   })).status,
-                ).toBe(401);
+                );
 
                 // Document B holds the same asset: A's link is no grant for it until B has a link of its own.
-                expect((yield* bytesOfDocument(DOCUMENT_B)).status).toBe(404);
+                observeOutcome(
+                  ctx,
+                  'second document before its link',
+                  404,
+                  (yield* bytesOfDocument(DOCUMENT_B)).status,
+                );
                 const linkB = { ...link, documentId: DOCUMENT_B, idempotencyKey: 'link-b' };
-                expect((yield* changeLink(edge, owner, world, linkB)).status).toBe(200);
+                observeOutcome(ctx, 'link of the second document', 200, yield* linkStatus(edge, owner, world, linkB));
                 // A link naming a made-up document opens the asset for no real one.
                 const wrong = { ...link, documentId: MADE_UP_DOCUMENT, idempotencyKey: 'link-wrong' };
-                expect((yield* changeLink(edge, owner, world, { ...wrong, mediaAssetId: mislinked })).status).toBe(200);
-                expect((yield* bytesOfDocument(DOCUMENT_A, mislinked)).status).toBe(404);
-                expect(yield* readable(mislinked)).toBe(false);
+                observeOutcome(
+                  ctx,
+                  'link naming a made-up document',
+                  200,
+                  yield* linkStatus(edge, owner, world, { ...wrong, mediaAssetId: mislinked }),
+                );
+                observeOutcome(
+                  ctx,
+                  'real document after the made-up link',
+                  404,
+                  (yield* bytesOfDocument(DOCUMENT_A, mislinked)).status,
+                );
+                observeOutcome(ctx, 'Catalog check after the made-up link', false, yield* readable(mislinked));
 
                 // Ending A's link stops A's next fetch, while B's link still serves B alone.
-                expect(
-                  (yield* changeLink(edge, owner, world, { ...link, change: 'END', idempotencyKey: 'end-1' })).status,
-                ).toBe(200);
-                expect((yield* bytesFor(linked, catalogKey)).status).toBe(404);
-                expect(yield* readable(linked)).toBe(false);
-                expect((yield* bytesOfDocument(DOCUMENT_B)).bytes).toEqual(content);
-                expect(new Uint8Array(yield* throughCatalog(linked, DOCUMENT_B))).toEqual(content);
+                observeOutcome(
+                  ctx,
+                  'END of the first link',
+                  200,
+                  yield* linkStatus(edge, owner, world, { ...link, change: 'END', idempotencyKey: 'end-1' }),
+                );
+                observeOutcome(ctx, 'first document after END', 404, (yield* bytesFor(linked, catalogKey)).status);
+                observeOutcome(ctx, 'Catalog check after END', false, yield* readable(linked));
+                observeContent(ctx, 'second document after END', content, (yield* bytesOfDocument(DOCUMENT_B)).bytes);
+                observeContent(
+                  ctx,
+                  'Catalog client, second document after END',
+                  content,
+                  new Uint8Array(yield* throughCatalog(linked, DOCUMENT_B)),
+                );
                 // A second current link keeps the asset governed; the last END never declassifies it.
-                expect((yield* openAs(owner)).status).toBe(200);
-                expect(
-                  (yield* changeLink(edge, owner, world, { ...linkB, change: 'END', idempotencyKey: 'end-b' })).status,
-                ).toBe(200);
-                expect((yield* openAs(owner)).status).toBe(404);
-                expect((yield* metadataOf(edge, owner, linked)).status).toBe(404);
+                observeOutcome(ctx, 'owner opens while one link remains', 200, (yield* openAs(owner)).status);
+                observeOutcome(
+                  ctx,
+                  'END of the second link',
+                  200,
+                  yield* linkStatus(edge, owner, world, { ...linkB, change: 'END', idempotencyKey: 'end-b' }),
+                );
+                observeOutcome(ctx, 'owner opens after the last END', 404, (yield* openAs(owner)).status);
+                observeOutcome(
+                  ctx,
+                  'metadata after the last END',
+                  404,
+                  (yield* metadataOf(edge, owner, linked)).status,
+                );
               }),
             ),
           { contracts: [catalogContract()] },
@@ -479,9 +584,9 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                   idempotencyKey: 'revoked-upload',
                 });
                 const assetId = mediaAssetRef.resourceId;
-                expect((yield* putBytes(edge, uploader, assetId, content)).status).toBe(200);
+                observeOutcome(ctx, 'byte upload', 200, (yield* putBytes(edge, uploader, assetId, content)).status);
                 const link = { change: 'LINK' as const, idempotencyKey: 'revoked-link', mediaAssetId: assetId };
-                expect((yield* changeLink(edge, owner, world, link)).status).toBe(200);
+                observeOutcome(ctx, 'link', 200, (yield* changeLink(edge, owner, world, link)).status);
                 const fetchWith = (name: string, range?: string) =>
                   documentBytes(edge, {
                     apiKey: rawKeyOf(name),
@@ -492,12 +597,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
                 // The credential of a live service principal in the platform tenant, not the asset's, is served.
                 const served = yield* fetchWith('live');
-                expect(served.status).toBe(200);
-                expect(served.bytes).toEqual(content);
+                observeOutcome(ctx, 'live Catalog credential download', 200, served.status);
+                observeContent(ctx, 'live Catalog credential download', content, served.bytes);
                 // A key with no Core principal or binding at all is not a credential of anyone.
-                expect((yield* fetchWith('unbound')).status).toBe(403);
+                observeOutcome(ctx, 'key with no Core identity', 403, (yield* fetchWith('unbound')).status);
                 for (const name of names) {
-                  expect({ name, status: (yield* fetchWith(name)).status }).toEqual({ name, status: 403 });
+                  observeOutcome(ctx, `look-alike Core identity, ${name}`, 403, (yield* fetchWith(name)).status);
                 }
 
                 // A live credential revoked at Core stops the next download, Range and reconnect; a started one is not asked again.
@@ -507,17 +612,22 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                     state,
                   ]);
                 yield* principalOf('disabled');
-                expect((yield* fetchWith('live')).status).toBe(403);
-                expect((yield* fetchWith('live', 'bytes=4-')).status).toBe(403);
+                observeOutcome(ctx, 'disabled principal', 403, (yield* fetchWith('live')).status);
+                observeOutcome(ctx, 'disabled principal, Range', 403, (yield* fetchWith('live', 'bytes=4-')).status);
                 yield* principalOf('active');
-                expect((yield* fetchWith('live', 'bytes=4-')).status).toBe(200);
+                observeOutcome(
+                  ctx,
+                  'principal active again, Range',
+                  200,
+                  (yield* fetchWith('live', 'bytes=4-')).status,
+                );
                 yield* world.admin.unsafe(
                   `update core.principal_auth_bindings set status = 'revoked', revoked_at = now()
                    where principal_id = $1::uuid`,
                   [live.principalId],
                 );
-                expect((yield* fetchWith('live')).status).toBe(403);
-                expect((yield* fetchWith('live', 'bytes=4-')).status).toBe(403);
+                observeOutcome(ctx, 'revoked binding', 403, (yield* fetchWith('live')).status);
+                observeOutcome(ctx, 'revoked binding, Range', 403, (yield* fetchWith('live', 'bytes=4-')).status);
               }),
             ),
           { contracts: [catalogContract()] },

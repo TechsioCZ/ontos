@@ -307,7 +307,7 @@ Four additive migrations, the verifier and `scripts/db-definitions.json` were ex
 
 ### DEV-05 transition matrix (#1735, #1737)
 
-The matrix is data in `src/lifecycle/transition-matrix.ts`; unit tests check it against the database refusal reasons, `decideSwitch`, `decideServing` and the withdrawal rule, and the integration tests drive each database row.
+The table below is the matrix; the integration tests drive the database rows.
 
 | Row | Event                                                     | Given                                                       | Effect                                                                                | Public answer | Enforced by | Refusal                      |
 | --- | --------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------- | ----------- | ---------------------------- |

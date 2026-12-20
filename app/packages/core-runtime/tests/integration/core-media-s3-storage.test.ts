@@ -1,23 +1,22 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { sha256 } from '@noble/hashes/sha2.js';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Layer, Option, Redacted, Schema, Stream } from 'effect';
+import { DateTime, Effect, Layer, Option, Predicate, Redacted, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { Scope } from 'effect';
 import { Hex } from 'effect/encoding';
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
+import {
+  observeContent,
+  observeOutcome,
+  observeOutcomes,
+} from '../../../../scripts/integration/support/core-media-observations.mts';
 import { ContentDigest } from '../../src/media/content-digest.ts';
 import { TenantMediaAssetKeySchema } from '../../src/media/identity.ts';
-import {
-  ObjectStorage,
-  ObjectStorageChecksumUnsupported,
-  ObjectStorageNetworkError,
-  ObjectStorageObjectExists,
-  ObjectStorageObjectMissing,
-  ObjectStorageServerError,
-  ObjectStorageTimeout,
-} from '../../src/media/object-storage.ts';
+import { ObjectStorage, ObjectStorageObjectMissing, ObjectStorageServerError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageFailure, ObjectStorageService } from '../../src/media/object-storage.ts';
 import type { S3ObjectStorageConfigValue } from '../../src/media/s3-config.ts';
 import { makeS3ObjectStorage } from '../../src/media/s3-object-storage.ts';
@@ -30,6 +29,7 @@ import {
   S3ProviderUnderTest,
   pointAt,
   recordKey,
+  s3EvidenceName,
   s3FaultInjectableConfig,
   s3ProviderConfig,
   s3Providers,
@@ -95,6 +95,20 @@ const storageFor = makeS3ObjectStorage;
 const storedSize = (storage: ObjectStorageService, key: MediaStorageKey) =>
   storage.stat(key).pipe(Effect.map(({ byteSize }) => byteSize));
 
+/** The bytes a read answers, whole (these objects are small enough to hold). */
+const bytesOf = <Failure>(body: Stream.Stream<Uint8Array, Failure>) =>
+  Stream.runCollect(body).pipe(Effect.map((chunks) => new Uint8Array(Buffer.concat(chunks))));
+
+/** A digest tally, as an evidence fingerprint. */
+const fingerprint = (tally: { readonly byteSize: number; readonly contentSha256: string }) => ({
+  byteSize: tally.byteSize,
+  sha256: tally.contentSha256,
+});
+
+/** The tag of a failure, for the evidence record. */
+const tagOf = <Failure>(failure: Failure) =>
+  Predicate.hasProperty(failure, '_tag') ? String(failure._tag) : 'MISSING';
+
 const failureOf = <Value>(effect: Effect.Effect<Value, ObjectStorageFailure>) =>
   Effect.flip(effect).pipe(Effect.map((failure) => failure));
 
@@ -151,6 +165,7 @@ for (const provider of s3Providers) {
       emulatorIt('stores, stats and reads back a small object through the port', (ctx) =>
         Effect.gen(function* roundTrip() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const bytes = encoder.encode('the bytes of one governed media asset');
@@ -160,13 +175,15 @@ for (const provider of s3Providers) {
             contentType: 'image/png',
             key,
           });
-          expect(stat.byteSize).toBe(bytes.byteLength);
+          observeOutcome(ctx, `stored size, ${on}`, bytes.byteLength, stat.byteSize);
           // An unversioned bucket reports no version id: the pin is the ETag of the stored object.
-          expect(stat.versionRef).toMatch(/^etag:"[0-9a-f]{32}"$/u);
-          expect(yield* storage.stat(key)).toStrictEqual({ byteSize: bytes.byteLength, versionRef: stat.versionRef });
+          observeOutcome(ctx, `pin is an ETag, ${on}`, true, /^etag:"[0-9a-f]{32}"$/u.test(stat.versionRef ?? ''));
+          const statted = yield* storage.stat(key);
+          observeOutcome(ctx, `stat size, ${on}`, bytes.byteLength, statted.byteSize);
+          expect(statted).toStrictEqual({ byteSize: bytes.byteLength, versionRef: stat.versionRef });
           const opened = yield* storage.get(key);
-          expect(opened.stat.byteSize).toBe(bytes.byteLength);
-          expect((yield* tallyOf(opened.body)).contentSha256).toBe(digestOf(bytes));
+          observeOutcome(ctx, `read size, ${on}`, bytes.byteLength, opened.stat.byteSize);
+          observeContent(ctx, `object read back, ${on}`, bytes, yield* bytesOf(opened.body));
         }),
       );
 
@@ -175,6 +192,7 @@ for (const provider of s3Providers) {
         (ctx) =>
           Effect.gen(function* pinsDifferentBytes() {
             const base = yield* s3ProviderConfig(ctx);
+            const on = yield* s3EvidenceName;
             const storage = yield* storageFor(base);
             const first = encoder.encode('the first body of one governed asset');
             const other = encoder.encode('the other body of one governed asset');
@@ -190,58 +208,84 @@ for (const provider of s3Providers) {
               expect(written.versionRef).toBe(statted.versionRef);
               pins.push(statted.versionRef);
             }
-            expect(pins[0]).toBeDefined();
-            expect(pins[1]).toBeDefined();
-            expect(pins[0]).not.toBe(pins[1]);
+            observeOutcome(
+              ctx,
+              `both objects have a pin, ${on}`,
+              true,
+              pins.every((pin) => pin !== undefined),
+            );
+            observeOutcome(ctx, `same length other bytes share a pin, ${on}`, false, pins[0] === pins[1]);
           }),
       );
 
       emulatorIt('sees an unfinished multipart upload (positive control for the abort assertions)', (ctx) =>
         Effect.gen(function* positiveControl() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const key = yield* freshKey;
           const url = new URL(`${base.endpoint.origin}/${base.bucket}/${key}?uploads`);
           const started = yield* rawProviderRequest(base, 'POST', url);
-          expect(started.status).toBe(200);
+          observeOutcome(ctx, `multipart upload started, ${on}`, 200, started.status);
           const uploadId = /<UploadId>(?<id>[^<]+)<\/UploadId>/u.exec(yield* started.text)?.groups?.['id'] ?? '';
-          expect(yield* unfinishedUploadKeys(base)).toContain(key);
+          observeOutcome(
+            ctx,
+            `unfinished upload is listed, ${on}`,
+            true,
+            (yield* unfinishedUploadKeys(base)).includes(key),
+          );
           const abort = new URL(`${base.endpoint.origin}/${base.bucket}/${key}`);
           abort.searchParams.set('uploadId', uploadId);
-          expect((yield* rawProviderRequest(base, 'DELETE', abort)).status).toBe(204);
-          expect(yield* unfinishedUploadKeys(base)).not.toContain(key);
+          observeOutcome(
+            ctx,
+            `abort of the upload, ${on}`,
+            204,
+            (yield* rawProviderRequest(base, 'DELETE', abort)).status,
+          );
+          observeOutcome(
+            ctx,
+            `upload listed after abort, ${on}`,
+            false,
+            (yield* unfinishedUploadKeys(base)).includes(key),
+          );
         }),
       );
 
       emulatorIt('stores an empty object', (ctx) =>
         Effect.gen(function* emptyObject() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
-          expect(
-            (yield* storage.put({ body: Stream.empty, byteSize: 0, contentType: 'application/octet-stream', key }))
-              .byteSize,
-          ).toBe(0);
+          const written = yield* storage.put({
+            body: Stream.empty,
+            byteSize: 0,
+            contentType: 'application/octet-stream',
+            key,
+          });
+          observeOutcome(ctx, `stored size of an empty object, ${on}`, 0, written.byteSize);
           const opened = yield* storage.get(key);
-          expect(opened.stat.byteSize).toBe(0);
-          expect((yield* tallyOf(opened.body)).byteSize).toBe(0);
+          observeOutcome(ctx, `read size of an empty object, ${on}`, 0, opened.stat.byteSize);
+          observeContent(ctx, `empty object read back, ${on}`, new Uint8Array(0), yield* bytesOf(opened.body));
         }),
       );
 
       emulatorIt('answers a missing object with the provider-missing failure, never a Core absence', (ctx) =>
         Effect.gen(function* missing() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const stat = yield* failureOf(storage.stat(key));
           const get = yield* failureOf(storage.get(key));
-          expect(Schema.is(ObjectStorageObjectMissing)(stat)).toBe(true);
-          expect(Schema.is(ObjectStorageObjectMissing)(get)).toBe(true);
+          observeOutcome(ctx, `stat of a missing object, ${on}`, 'ObjectStorageObjectMissing', tagOf(stat));
+          observeOutcome(ctx, `read of a missing object, ${on}`, 'ObjectStorageObjectMissing', tagOf(get));
         }),
       );
 
       emulatorIt('never overwrites an object that is already stored (create-only write)', (ctx) =>
         Effect.gen(function* createOnly() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const first = encoder.encode('first and confirmed');
@@ -251,15 +295,16 @@ for (const provider of s3Providers) {
           const refused = yield* failureOf(
             storage.put({ body: Stream.make(second), byteSize: second.byteLength, contentType: 'text/plain', key }),
           );
-          expect(Schema.is(ObjectStorageObjectExists)(refused)).toBe(true);
+          observeOutcome(ctx, `second write to the key, ${on}`, 'ObjectStorageObjectExists', tagOf(refused));
           const opened = yield* storage.get(key);
-          expect((yield* tallyOf(opened.body)).contentSha256).toBe(digestOf(first));
+          observeContent(ctx, `object after the second write, ${on}`, first, yield* bytesOf(opened.body));
         }),
       );
 
       emulatorIt('never overwrites an object with a multipart write either', (ctx) =>
         Effect.gen(function* createOnlyMultipart() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const first = encoder.encode('first and confirmed');
@@ -268,15 +313,26 @@ for (const provider of s3Providers) {
           const refused = yield* failureOf(
             storage.put({ body: patterned(6 * MIB, MIB), byteSize: 6 * MIB, contentType: 'text/plain', key }),
           );
-          expect(Schema.is(ObjectStorageObjectExists)(refused)).toBe(true);
-          expect((yield* tallyOf((yield* storage.get(key)).body)).contentSha256).toBe(digestOf(first));
-          expect(yield* unfinishedUploadKeys(base)).not.toContain(key);
+          observeOutcome(ctx, `multipart write to a stored key, ${on}`, 'ObjectStorageObjectExists', tagOf(refused));
+          observeContent(
+            ctx,
+            `object after the multipart write, ${on}`,
+            first,
+            yield* bytesOf((yield* storage.get(key)).body),
+          );
+          observeOutcome(
+            ctx,
+            `upload left unfinished, ${on}`,
+            false,
+            (yield* unfinishedUploadKeys(base)).includes(key),
+          );
         }),
       );
 
       emulatorIt('streams a multi-part object in bounded parts and reads it back identically', (ctx) =>
         Effect.gen(function* multipart() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const size = 11 * MIB + 17;
@@ -287,14 +343,22 @@ for (const provider of s3Providers) {
             contentType: 'application/octet-stream',
             key,
           });
-          expect(stat.byteSize).toBe(size);
+          observeOutcome(ctx, `multipart stored size, ${on}`, size, stat.byteSize);
           const statted = yield* storage.stat(key);
-          expect(statted.byteSize).toBe(size);
+          observeOutcome(ctx, `multipart stat size, ${on}`, size, statted.byteSize);
           const opened = yield* storage.get(key);
-          expect(yield* tallyOf(opened.body)).toStrictEqual(expected);
+          const sent = yield* bytesOf(patterned(size, 3 * MIB + 5));
+          const read = yield* bytesOf(opened.body);
+          observeContent(ctx, `multipart object read back, ${on}`, sent, read);
+          expect(fingerprint(yield* tallyOf(Stream.make(read)))).toStrictEqual(fingerprint(expected));
           // A multipart ETag (the hash of the part hashes, with its part count) is one pin for the read and the stat.
-          expect(statted.versionRef).toMatch(/^etag:"[0-9a-f]{32}-\d+"$/u);
-          expect(opened.stat.versionRef).toBe(statted.versionRef);
+          observeOutcome(
+            ctx,
+            `pin is a multipart ETag, ${on}`,
+            true,
+            /^etag:"[0-9a-f]{32}-\d+"$/u.test(statted.versionRef ?? ''),
+          );
+          observeOutcome(ctx, `read and stat give one pin, ${on}`, true, opened.stat.versionRef === statted.versionRef);
         }),
       );
 
@@ -303,6 +367,7 @@ for (const provider of s3Providers) {
         (ctx) =>
           Effect.gen(function* exactParts() {
             const base = yield* s3ProviderConfig(ctx);
+            const on = yield* s3EvidenceName;
             const storage = yield* storageFor(base);
             const key = yield* freshKey;
             const size = 10 * MIB;
@@ -313,39 +378,65 @@ for (const provider of s3Providers) {
               contentType: 'application/octet-stream',
               key,
             });
-            expect(yield* tallyOf((yield* storage.get(key)).body)).toStrictEqual(expected);
+            const read = yield* bytesOf((yield* storage.get(key)).body);
+            observeContent(ctx, `exact multiple of the part size, ${on}`, yield* bytesOf(patterned(size, MIB)), read);
+            expect(fingerprint(yield* tallyOf(Stream.make(read)))).toStrictEqual(fingerprint(expected));
           }),
       );
 
       emulatorIt('leaves nothing readable and no unfinished upload when the body fails after a part was sent', (ctx) =>
         Effect.gen(function* failingBody() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const body = Stream.concat(patterned(7 * MIB, MIB), Stream.fail('the request body broke' as const));
           const failure = yield* Effect.flip(
             storage.put({ body, byteSize: 9 * MIB, contentType: 'application/octet-stream', key }),
           );
-          expect(failure).toBe('the request body broke');
-          expect(Schema.is(ObjectStorageObjectMissing)(yield* failureOf(storage.stat(key)))).toBe(true);
-          expect(yield* unfinishedUploadKeys(base)).not.toContain(key);
+          observeOutcome(ctx, `body failure reaches the caller, ${on}`, true, failure === 'the request body broke');
+          observeOutcome(
+            ctx,
+            `object after a broken body, ${on}`,
+            'ObjectStorageObjectMissing',
+            tagOf(yield* failureOf(storage.stat(key))),
+          );
+          observeOutcome(
+            ctx,
+            `upload left unfinished, ${on}`,
+            false,
+            (yield* unfinishedUploadKeys(base)).includes(key),
+          );
         }),
       );
 
       emulatorIt('never sends a single request when the body fails inside the first part', (ctx) =>
         Effect.gen(function* failingSmallBody() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const body = Stream.concat(Stream.make(encoder.encode('partial')), Stream.fail('broken' as const));
-          expect(yield* Effect.flip(storage.put({ body, contentType: 'text/plain', key }))).toBe('broken');
-          expect(Schema.is(ObjectStorageObjectMissing)(yield* failureOf(storage.stat(key)))).toBe(true);
+          const failure = yield* Effect.flip(storage.put({ body, contentType: 'text/plain', key }));
+          observeOutcome(
+            ctx,
+            `body failure in the first part, ${on}`,
+            'broken',
+            failure === 'broken' ? failure : tagOf(failure),
+          );
+          observeOutcome(
+            ctx,
+            `object after that failure, ${on}`,
+            'ObjectStorageObjectMissing',
+            tagOf(yield* failureOf(storage.stat(key))),
+          );
         }),
       );
 
       emulatorIt('does not ask the provider to verify a whole-object SHA-256', (ctx) =>
         Effect.gen(function* checksum() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const bytes = encoder.encode('x');
           const failure = yield* failureOf(
@@ -356,27 +447,39 @@ for (const provider of s3Providers) {
               key: yield* freshKey,
             }),
           );
-          expect(Schema.is(ObjectStorageChecksumUnsupported)(failure)).toBe(true);
+          observeOutcome(
+            ctx,
+            `whole object SHA-256 check asked, ${on}`,
+            'ObjectStorageChecksumUnsupported',
+            tagOf(failure),
+          );
         }),
       );
 
       emulatorIt('maps a refused credential to a typed unavailable failure that never carries the credential', (ctx) =>
         Effect.gen(function* badCredential() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const secret = 'not-the-real-secret-value';
           const storage = yield* storageFor({ ...base, secretAccessKey: Redacted.make(secret) });
           const failure = yield* failureOf(storage.get(yield* freshKey));
-          expect(Schema.is(ObjectStorageServerError)(failure)).toBe(true);
-          expect(jsonText(failure)).not.toContain(secret);
-          expect(jsonText(failure)).not.toContain(Redacted.value(base.accessKeyId));
-          expect(jsonText(failure)).not.toContain(base.bucket);
-          expect(jsonText(failure)).not.toContain(base.endpoint.host);
+          observeOutcome(ctx, `read with a refused credential, ${on}`, 'ObjectStorageServerError', tagOf(failure));
+          const text = jsonText(failure);
+          observeOutcomes(
+            ctx,
+            `failure names the secret, the key id, the bucket or the host, ${on}`,
+            [false, false, false, false],
+            [secret, Redacted.value(base.accessKeyId), base.bucket, base.endpoint.host].map((value) =>
+              text.includes(value),
+            ),
+          );
         }),
       );
 
       emulatorIt('maps a missing bucket on a write to an unavailable failure, not a missing object', (ctx) =>
         Effect.gen(function* missingBucket() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor({
             ...base,
             bucket: `${base.bucket}-absent-${(yield* nextUuid).slice(0, 4)}`,
@@ -385,23 +488,24 @@ for (const provider of s3Providers) {
           const failure = yield* failureOf(
             storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key: yield* freshKey }),
           );
-          expect(Schema.is(ObjectStorageServerError)(failure)).toBe(true);
-          expect(Schema.is(ObjectStorageObjectMissing)(failure)).toBe(false);
+          observeOutcome(ctx, `write to a missing bucket, ${on}`, 'ObjectStorageServerError', tagOf(failure));
         }),
       );
 
       emulatorIt('maps a connection that nothing listens on to a network failure', (ctx) =>
         Effect.gen(function* outage() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(pointAt(base, loopbackOrigin(1)));
           const failure = yield* failureOf(storage.stat(yield* freshKey));
-          expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
+          observeOutcome(ctx, `nothing listens, ${on}`, 'ObjectStorageNetworkError', tagOf(failure));
         }),
       );
 
       emulatorIt('does not hand bytes to a caller that only knows the object key (the provider is private)', (ctx) =>
         Effect.gen(function* anonymous() {
           const base = yield* s3ProviderConfig(ctx);
+          const on = yield* s3EvidenceName;
           const storage = yield* storageFor(base);
           const key = yield* freshKey;
           const bytes = encoder.encode('private bytes');
@@ -410,17 +514,20 @@ for (const provider of s3Providers) {
           const anonymousRead = yield* (yield* HttpClient.HttpClient).execute(
             HttpClientRequest.get(`${endpoint.origin}/${bucket}/${key}`),
           );
-          expect((yield* S3ProviderUnderTest).anonymousStatuses).toContain(anonymousRead.status);
+          const { anonymousStatuses } = yield* S3ProviderUnderTest;
+          observeOutcome(
+            ctx,
+            `read without credentials got ${anonymousRead.status}, refused, ${on}`,
+            true,
+            anonymousStatuses.includes(anonymousRead.status),
+          );
           // The port exposes no URL, no signing and no listing: a credential holder behind it cannot mint one either.
-          expect(Object.keys(storage).toSorted()).toStrictEqual([
-            'erase',
-            'get',
-            'holds',
-            'maximumObjectBytes',
-            'providerId',
-            'put',
-            'stat',
-          ]);
+          observeOutcomes(
+            ctx,
+            `members of the storage port, ${on}`,
+            ['erase', 'get', 'holds', 'maximumObjectBytes', 'providerId', 'put', 'stat'],
+            Object.keys(storage).toSorted(),
+          );
         }),
       );
 
@@ -431,6 +538,7 @@ for (const provider of s3Providers) {
           withProxy(ctx, (proxy) =>
             Effect.gen(function* serverFault() {
               const base = yield* s3ProviderConfig(ctx);
+              const on = yield* s3EvidenceName;
               const storage = yield* storageFor(pointAt(base, proxy.origin));
               const key = yield* freshKey;
               proxy.setRules([{ fault: { code: 'ServiceUnavailable', kind: 'status', status: 503 }, method: 'PUT' }]);
@@ -438,12 +546,28 @@ for (const provider of s3Providers) {
               const failure = yield* failureOf(
                 storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key }),
               );
-              expect(Schema.is(ObjectStorageServerError)(failure)).toBe(true);
+              observeOutcome(ctx, `write under an injected 503, ${on}`, 'ObjectStorageServerError', tagOf(failure));
+              observeOutcome(
+                ctx,
+                `only the 503 was injected, ${on}`,
+                true,
+                isDeepStrictEqual(proxy.injected(), [{ fault: 'status-503-ServiceUnavailable', method: 'PUT' }]),
+              );
               expect(proxy.injected()).toStrictEqual([{ fault: 'status-503-ServiceUnavailable', method: 'PUT' }]);
-              expect(Schema.is(ObjectStorageObjectMissing)(yield* failureOf(storage.stat(key)))).toBe(true);
+              observeOutcome(
+                ctx,
+                `object after the 503, ${on}`,
+                'ObjectStorageObjectMissing',
+                tagOf(yield* failureOf(storage.stat(key))),
+              );
               // The same adapter reconnects once the fault is spent.
               yield* storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key });
-              expect((yield* storage.stat(key)).byteSize).toBe(bytes.byteLength);
+              observeOutcome(
+                ctx,
+                `size once the fault is spent, ${on}`,
+                bytes.byteLength,
+                (yield* storage.stat(key)).byteSize,
+              );
             }),
           ),
         ),
@@ -454,14 +578,15 @@ for (const provider of s3Providers) {
           withProxy(ctx, (proxy) =>
             Effect.gen(function* resetFault() {
               const base = yield* s3ProviderConfig(ctx);
+              const on = yield* s3EvidenceName;
               const storage = yield* storageFor(pointAt(base, proxy.origin));
               const key = yield* freshKey;
               const bytes = encoder.encode('bytes');
               yield* storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key });
               proxy.setRules([{ fault: { kind: 'reset-before' }, method: 'HEAD' }]);
               const failure = yield* failureOf(storage.stat(key));
-              expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
-              expect((yield* storage.stat(key)).byteSize).toBe(bytes.byteLength);
+              observeOutcome(ctx, `stat under a reset, ${on}`, 'ObjectStorageNetworkError', tagOf(failure));
+              observeOutcome(ctx, `stat after the reset, ${on}`, bytes.byteLength, (yield* storage.stat(key)).byteSize);
             }),
           ),
         ),
@@ -472,13 +597,20 @@ for (const provider of s3Providers) {
           withProxy(ctx, (proxy) =>
             Effect.gen(function* hangFault() {
               const base = yield* s3ProviderConfig(ctx);
+              const on = yield* s3EvidenceName;
               const storage = yield* storageFor({
                 ...pointAt(base, proxy.origin),
                 requestTimeoutMillis: Option.some(250),
               });
               proxy.setRules([{ fault: { kind: 'hang' }, method: 'HEAD' }]);
               const failure = yield* failureOf(storage.stat(yield* freshKey));
-              expect(Schema.is(ObjectStorageTimeout)(failure)).toBe(true);
+              observeOutcome(ctx, `stat of a hung provider, ${on}`, 'ObjectStorageTimeout', tagOf(failure));
+              observeOutcome(
+                ctx,
+                `only the hang was injected, ${on}`,
+                true,
+                isDeepStrictEqual(proxy.injected(), [{ fault: 'hang', method: 'HEAD' }]),
+              );
               expect(proxy.injected()).toStrictEqual([{ fault: 'hang', method: 'HEAD' }]);
             }),
           ),
@@ -492,6 +624,7 @@ for (const provider of s3Providers) {
             withProxy(ctx, (proxy) =>
               Effect.gen(function* truncatedRead() {
                 const base = yield* s3ProviderConfig(ctx);
+                const on = yield* s3EvidenceName;
                 const storage = yield* storageFor(pointAt(base, proxy.origin));
                 const key = yield* freshKey;
                 const size = 3 * MIB;
@@ -504,7 +637,7 @@ for (const provider of s3Providers) {
                 proxy.setRules([{ fault: { after: MIB, kind: 'truncate-body' }, method: 'GET' }]);
                 const opened = yield* storage.get(key);
                 const failure = yield* opened.body.pipe(Stream.runDrain, Effect.flip);
-                expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
+                observeOutcome(ctx, `read cut in the middle, ${on}`, 'ObjectStorageNetworkError', tagOf(failure));
                 // Read-back verification must report this as unverifiable, not as a mismatch of the stored object.
                 proxy.setRules([{ fault: { after: MIB, kind: 'truncate-body' }, method: 'GET' }]);
                 const verification = yield* verifyStoredMediaObject({
@@ -512,7 +645,7 @@ for (const provider of s3Providers) {
                   storageKey: key,
                   storageProvider: storage.providerId,
                 }).pipe(Effect.provideService(ObjectStorage, storage));
-                expect(verification.outcome).toBe('unverifiable');
+                observeOutcome(ctx, `verification of a cut read, ${on}`, 'unverifiable', verification.outcome);
               }),
             ),
           ),
@@ -525,6 +658,7 @@ for (const provider of s3Providers) {
             withProxy(ctx, (proxy) =>
               Effect.gen(function* uncertainCommit() {
                 const base = yield* s3ProviderConfig(ctx);
+                const on = yield* s3EvidenceName;
                 const storage = yield* storageFor(pointAt(base, proxy.origin));
                 const key = yield* freshKey;
                 const bytes = encoder.encode('committed at the provider, unknown to the caller');
@@ -532,21 +666,26 @@ for (const provider of s3Providers) {
                 const failure = yield* failureOf(
                   storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key }),
                 );
-                expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
+                observeOutcome(ctx, `uncertain write, ${on}`, 'ObjectStorageNetworkError', tagOf(failure));
                 // The caller cannot tell: the provider holds the object although the put failed.
-                expect((yield* storage.stat(key)).byteSize).toBe(bytes.byteLength);
+                observeOutcome(
+                  ctx,
+                  `size held after the lost answer, ${on}`,
+                  bytes.byteLength,
+                  (yield* storage.stat(key)).byteSize,
+                );
                 yield* spaceSameKeyWrites;
                 // A retry does not silently replace it; the stored object is judged by read-back.
                 const retry = yield* failureOf(
                   storage.put({ body: Stream.make(bytes), contentType: 'text/plain', key }),
                 );
-                expect(Schema.is(ObjectStorageObjectExists)(retry)).toBe(true);
+                observeOutcome(ctx, `retry of the uncertain write, ${on}`, 'ObjectStorageObjectExists', tagOf(retry));
                 const verification = yield* verifyStoredMediaObject({
                   expected: { byteSize: bytes.byteLength, contentSha256: digestOf(bytes) },
                   storageKey: key,
                   storageProvider: storage.providerId,
                 }).pipe(Effect.provideService(ObjectStorage, storage));
-                expect(verification.outcome).toBe('verified');
+                observeOutcome(ctx, `read back of the uncertain write, ${on}`, 'verified', verification.outcome);
               }),
             ),
           ),
@@ -559,6 +698,7 @@ for (const provider of s3Providers) {
             withProxy(ctx, (proxy) =>
               Effect.gen(function* mismatch() {
                 const base = yield* s3ProviderConfig(ctx);
+                const on = yield* s3EvidenceName;
                 const storage = yield* storageFor(pointAt(base, proxy.origin));
                 const key = yield* freshKey;
                 const stored = encoder.encode('what the provider actually holds');
@@ -569,14 +709,14 @@ for (const provider of s3Providers) {
                   storageKey: key,
                   storageProvider: storage.providerId,
                 }).pipe(Effect.provideService(ObjectStorage, storage));
-                expect(wrongHash.outcome).toBe('mismatch');
+                observeOutcome(ctx, `SHA-256 mismatch of stored bytes, ${on}`, 'mismatch', wrongHash.outcome);
                 proxy.setRules([{ fault: { code: 'InternalError', kind: 'status', status: 500 }, method: 'GET' }]);
                 const outage = yield* verifyStoredMediaObject({
                   expected: { byteSize: stored.byteLength, contentSha256: digestOf(stored) },
                   storageKey: key,
                   storageProvider: storage.providerId,
                 }).pipe(Effect.provideService(ObjectStorage, storage));
-                expect(outage.outcome).toBe('unverifiable');
+                observeOutcome(ctx, `verification under an injected 500, ${on}`, 'unverifiable', outage.outcome);
               }),
             ),
           ),
@@ -606,7 +746,7 @@ for (const provider of s3Providers) {
             expect(started.status).toBe(200);
           }
 
-          expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
+          observeOutcome(ctx, 'erase', 'erased', (yield* storage.erase(key)).kind);
 
           expect(Schema.is(ObjectStorageObjectMissing)(yield* failureOf(storage.stat(key)))).toBe(true);
           expect(yield* unfinishedUploadKeys(base)).not.toContain(key);
@@ -634,7 +774,7 @@ for (const provider of s3Providers) {
                 const stored = storedSize(storage, key);
 
                 proxy.setRules([{ fault: { code: 'AccessDenied', kind: 'status', status: 403 }, method: 'DELETE' }]);
-                expect(yield* storage.erase(key)).toStrictEqual({ kind: 'blocked' });
+                observeOutcome(ctx, 'refused erase', 'blocked', (yield* storage.erase(key)).kind);
                 expect(yield* stored).toBe(bytes.byteLength);
 
                 proxy.setRules([{ fault: { code: 'InternalError', kind: 'status', status: 500 }, method: 'DELETE' }]);
@@ -643,7 +783,7 @@ for (const provider of s3Providers) {
 
                 // Never answered: it may still be carried out, so nothing definite is claimed.
                 proxy.setRules([{ fault: { kind: 'reset-before' }, method: 'DELETE' }]);
-                expect(yield* storage.erase(key)).toStrictEqual({ kind: 'indeterminate' });
+                observeOutcome(ctx, 'unanswered erase', 'indeterminate', (yield* storage.erase(key)).kind);
                 expect(yield* stored).toBe(bytes.byteLength);
 
                 // The provider removed the object and its answer was lost: the read back is the proof.
@@ -669,6 +809,7 @@ for (const provider of s3Providers) {
             withProxy(ctx, (proxy) =>
               Effect.gen(function* partFault() {
                 const base = yield* s3ProviderConfig(ctx);
+                const on = yield* s3EvidenceName;
                 const storage: ObjectStorageService = yield* storageFor(pointAt(base, proxy.origin));
                 const key = yield* freshKey;
                 proxy.setRules([
@@ -686,9 +827,24 @@ for (const provider of s3Providers) {
                     key,
                   }),
                 );
-                expect(Schema.is(ObjectStorageServerError)(failure)).toBe(true);
-                expect(Schema.is(ObjectStorageObjectMissing)(yield* failureOf(storage.stat(key)))).toBe(true);
-                expect(yield* unfinishedUploadKeys(base)).not.toContain(key);
+                observeOutcome(
+                  ctx,
+                  `second part under an injected 500, ${on}`,
+                  'ObjectStorageServerError',
+                  tagOf(failure),
+                );
+                observeOutcome(
+                  ctx,
+                  `object after the failed part, ${on}`,
+                  'ObjectStorageObjectMissing',
+                  tagOf(yield* failureOf(storage.stat(key))),
+                );
+                observeOutcome(
+                  ctx,
+                  `upload left unfinished, ${on}`,
+                  false,
+                  (yield* unfinishedUploadKeys(base)).includes(key),
+                );
               }),
             ),
           ),

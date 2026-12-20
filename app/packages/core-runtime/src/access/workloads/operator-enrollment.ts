@@ -2,7 +2,7 @@ import type { PrincipalKind, PrincipalStatus } from '../../db/schema.ts';
 import type { WorkloadBindingStatus } from './store.ts';
 
 /*
- * What the operator enrollments of a storefront's service Principals decide from: the Current facts about one
+ * What the operator enrollments of machine Principals decide from: the Current facts about one
  * Principal of one Tenant, without I/O. `operator-enrollment-persistence.ts` reads them.
  */
 

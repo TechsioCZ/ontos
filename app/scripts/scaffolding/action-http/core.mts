@@ -10,6 +10,7 @@ import {
   requireCanonicalSlug,
   raiseScaffoldFailure,
   requireCoreModuleKey,
+  requirePrincipalResolver,
   resolveContainedPath,
   scaffoldFailure,
   toCamelCase,
@@ -154,6 +155,7 @@ const renderCoreActionServerGroup = (
   action: string,
   problems: readonly CoreActionHttpDomainProblem[],
   providerExport?: string,
+  principalResolver?: string,
 ): string => {
   const type = toPascalCase(action);
   const value = toCamelCase(action);
@@ -169,7 +171,7 @@ const renderCoreActionServerGroup = (
       ? `return yield* ${run}.pipe(
         Effect.catch((error) => pipe(error, coreAction${type}Problem, failIdentityProblem)),
       );`
-      : `return yield* ${providerExport}({ payload, principal: resolved.principal, transport: { correlationId } })(
+      : `return yield* ${providerExport}({ payload, principal: resolved.principal, transport: { correlationId, idempotencyKey } })(
         ${run},
       ).pipe(Effect.catch((error) => pipe(error, coreAction${type}Problem, failIdentityProblem)));`;
   return `${renderDomainMapper(type, value, problems)}
@@ -177,7 +179,9 @@ const renderCoreActionServerGroup = (
 const coreAction${type}GroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'coreAction${type}', (handlers) =>
   handlers.handle('execute${type}', ({ headers, payload, request }) =>
     Effect.gen(function* execute${type}CoreAction() {
-      const authentication = yield* AuthenticationService;
+${
+  principalResolver === undefined
+    ? `      const authentication = yield* AuthenticationService;
       const resolved = yield* authentication.resolveTenantContext(requestHeaders(request.headers)).pipe(
         Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)),
       );
@@ -185,6 +189,9 @@ const coreAction${type}GroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 
       if (resolved.state !== 'authenticated') {
         return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
       }
+`
+    : `      const resolved = yield* ${principalResolver}(request);\n`
+}
       const idempotencyKey = yield* requiredIdempotencyKey(headers);
       const correlationId = correlationFromRequest(request);
       const runtime = yield* ActionRuntime;
@@ -316,7 +323,23 @@ const planCoreActionHttpScaffold = Effect.fn('CoreActionHttpScaffold.plan')(func
   const requestServices = yield* tryScaffold('request services are invalid', () =>
     parseRequestServices(config.requestServices),
   );
-  const { hostLayer } = config;
+  const { hostLayer, principalResolver } = config;
+  if (principalResolver !== undefined) {
+    yield* requirePrincipalResolver(workspaceRoot, principalResolver, [
+      'handlers',
+      'headers',
+      'payload',
+      'request',
+      'resolved',
+      'idempotencyKey',
+      'correlationId',
+      'runtime',
+      `execute${toPascalCase(action)}CoreAction`,
+      `coreAction${toPascalCase(action)}GroupLive`,
+      `coreAction${toPascalCase(action)}Problem`,
+      `coreAction${toPascalCase(action)}HandlersLive`,
+    ]);
+  }
   if (hostLayer !== undefined && !HOST_LAYER_PATTERN.test(hostLayer)) {
     return yield* scaffoldFailure('--host-layer must name a <name>Live layer that api/index.ts defines');
   }
@@ -424,6 +447,7 @@ const planCoreActionHttpScaffold = Effect.fn('CoreActionHttpScaffold.plan')(func
               Option.map(({ export: exported }) => exported),
               Option.getOrUndefined,
             ),
+            principalResolver,
           ),
         ],
         [

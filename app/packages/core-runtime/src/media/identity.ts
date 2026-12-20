@@ -6,6 +6,9 @@ import type { MediaAssetNotFound } from './errors.ts';
 
 /** Core Media is a Core-owned system capability; this is its owner key (entrypoint `moduleKey`, access-key prefix). */
 export const CORE_MEDIA_MODULE_ID = 'core.media';
+/** The workloads of a machine that uploads Core Media, and of its reading of its own uploads' metadata. */
+export const CORE_MEDIA_INGEST_WORKLOAD = 'core.media.ingest';
+export const CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD = 'core.media.own-upload-metadata';
 /** The owner-qualified resource type of one Media Asset; it must start with the module id and a dot. */
 export const CORE_MEDIA_ASSET_RESOURCE_TYPE = 'core.media.asset';
 

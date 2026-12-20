@@ -1,6 +1,11 @@
-import { Effect, Schema, Stream } from 'effect';
+import { Effect, Predicate, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import {
+  observeContent,
+  observeOutcome,
+  observeFields,
+} from '../../../../scripts/integration/support/core-media-observations.mts';
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
@@ -48,6 +53,24 @@ const platform = {
   makeReadRuntime,
   makeShellAuthenticationApiRuntime,
 };
+
+/** What an HTTP answer states about the sealed content, as observed. */
+const SealedAnswerSchema = Schema.Struct({ byteSize: Schema.Int, contentSha256: Schema.String });
+const sealedIn = (answer: typeof Schema.Json.Type) => {
+  const { byteSize, contentSha256 } = Schema.decodeUnknownSync(SealedAnswerSchema)(answer);
+  return { byteSize, sha256: contentSha256 };
+};
+/** A response field that is a text or a yes/no, or `MISSING`. */
+const fieldOf = (answer: typeof Schema.Json.Type, field: string): boolean | string => {
+  const value = Predicate.hasProperty(answer, field) ? answer[field] : undefined;
+  return Predicate.isString(value) || Predicate.isBoolean(value) ? value : 'MISSING';
+};
+
+const rowStateOf = (world: MediaE2eWorld, mediaAssetId: string) =>
+  rowOf(world, mediaAssetId).pipe(Effect.map((row) => row?.processing_status ?? 'MISSING'));
+
+const renameStatus = (...rename: Parameters<typeof renameOverHttp>) =>
+  renameOverHttp(...rename).pipe(Effect.map(({ status }) => status));
 
 const uploaderCapabilities = [MEDIA_CAPABILITIES.upload, MEDIA_CAPABILITIES.confirm];
 const readerCapabilities = [MEDIA_CAPABILITIES.metadata, MEDIA_CAPABILITIES.download];
@@ -104,9 +127,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 idempotencyKey: 'flow-reserve',
                 originalFilename: 'Brochure.pdf',
               });
-              expect(reserved.status).toBe(200);
+              observeOutcome(ctx, 'reserve route', 200, reserved.status);
               const id = assetIdOf(reserved);
-              expect(id).toMatch(MEDIA_ID_PATTERN);
+              observeOutcome(ctx, 'reserve answer carries an asset id', true, MEDIA_ID_PATTERN.test(id));
+              observeOutcome(ctx, 'reserve answer state', 'uploaded', fieldOf(reserved.json, 'processingStatus'));
               expect(reserved.json).toEqual({
                 mediaAssetRef: {
                   moduleId: 'core.media',
@@ -116,16 +140,36 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 },
                 processingStatus: 'uploaded',
               });
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
-              expect((yield* metadataOf(edge, reader, id)).json).toMatchObject({
+              observeOutcome(
+                ctx,
+                'row after reserve',
+                'uploaded',
+                (yield* rowOf(world, id))?.processing_status ?? 'MISSING',
+              );
+              const reservedMetadata = (yield* metadataOf(edge, reader, id)).json;
+              observeOutcome(
+                ctx,
+                'metadata verified before the bytes',
+                false,
+                fieldOf(reservedMetadata, 'contentVerified'),
+              );
+              observeFields(ctx, 'metadata before the bytes', { processingStatus: 'uploaded' }, reservedMetadata);
+              expect(reservedMetadata).toMatchObject({
                 contentVerified: false,
                 processingStatus: 'uploaded',
               });
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(409);
+              observeOutcome(ctx, 'download before the bytes', 409, (yield* downloadOf(edge, reader, id)).status);
 
               // BYTES to the existing edge, at the id the answer named.
               const put = yield* putBytes(edge, uploader, id, bytes);
-              expect(put.status).toBe(200);
+              observeOutcome(ctx, 'byte upload', 200, put.status);
+              observeContent(
+                ctx,
+                'identity answered by the byte upload',
+                bytes,
+                sealedIn(JSON.parse(textOf(put.bytes))),
+              );
+              observeFields(ctx, 'byte upload answer', { processingStatus: 'ready' }, JSON.parse(textOf(put.bytes)));
               expect(JSON.parse(textOf(put.bytes))).toMatchObject({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
@@ -134,7 +178,9 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               // CONFIRM over HTTP: a sealed asset is answered from its row, with the same sealed identity.
               const confirmed = yield* confirmOverHttp(edge, uploader, id, 'flow-confirm');
-              expect(confirmed.status).toBe(200);
+              observeOutcome(ctx, 'confirm route of a sealed asset', 200, confirmed.status);
+              observeContent(ctx, 'identity answered by confirm', bytes, sealedIn(confirmed.json));
+              observeFields(ctx, 'confirm answer', { processingStatus: 'ready' }, confirmed.json);
               expect(confirmed.json).toEqual({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
@@ -143,15 +189,32 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               });
 
               // METADATA read, then RENAME over HTTP by the owner, then the metadata again.
-              expect((yield* metadataOf(edge, reader, id)).json).toMatchObject({
+              const sealedMetadata = (yield* metadataOf(edge, reader, id)).json;
+              observeContent(ctx, 'identity reported by the metadata read', bytes, sealedIn(sealedMetadata));
+              observeFields(
+                ctx,
+                'metadata of the sealed asset',
+                { contentVerified: true, processingStatus: 'ready' },
+                sealedMetadata,
+              );
+              expect(sealedMetadata).toMatchObject({
                 contentVerified: true,
                 displayFilename: 'Brochure.pdf',
                 processingStatus: 'ready',
               });
               const renamed = yield* renameOverHttp(edge, owner, id, 'Renamed.pdf', 'flow-rename');
-              expect(renamed.status).toBe(200);
+              observeOutcome(ctx, 'rename route by the owner', 200, renamed.status);
               expect(renamed.json).toMatchObject({ displayFilename: 'Renamed.pdf' });
-              expect((yield* metadataOf(edge, reader, id)).json).toMatchObject({
+              const renamedMetadata = (yield* metadataOf(edge, reader, id)).json;
+              observeContent(ctx, 'identity after the rename', bytes, sealedIn(renamedMetadata));
+              observeOutcome(
+                ctx,
+                'original filename after the rename',
+                true,
+                fieldOf(renamedMetadata, 'originalFilename') === 'Brochure.pdf',
+              );
+              observeFields(ctx, 'metadata after the rename', { processingStatus: 'ready' }, renamedMetadata);
+              expect(renamedMetadata).toMatchObject({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
                 displayFilename: 'Renamed.pdf',
@@ -161,9 +224,9 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               // DOWNLOAD: the very bytes that were sent.
               const download = yield* downloadOf(edge, reader, id);
-              expect(download.status).toBe(200);
-              expect(download.bytes).toEqual(bytes);
-              expect(yield* rowsOf(world)).toHaveLength(1);
+              observeOutcome(ctx, 'download at the end of the flow', 200, download.status);
+              observeContent(ctx, 'download at the end of the flow', bytes, download.bytes);
+              observeOutcome(ctx, 'asset rows after the flow', 1, (yield* rowsOf(world)).length);
             }),
           ),
         ),
@@ -183,49 +246,77 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const bytes = bytesOf('one reservation per key');
 
               // No Idempotency-Key header is a 428 and creates nothing.
-              expect((yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: null })).status).toBe(428);
-              expect(yield* rowsOf(world)).toHaveLength(0);
+              observeOutcome(
+                ctx,
+                'reserve without an idempotency key',
+                428,
+                (yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: null })).status,
+              );
+              observeOutcome(ctx, 'asset rows after that refusal', 0, (yield* rowsOf(world)).length);
 
               const first = yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'once' });
-              expect(first.status).toBe(200);
+              observeOutcome(ctx, 'first reservation', 200, first.status);
               const id = assetIdOf(first);
               // The same key again is the same answer, from the saved reply: one asset, not two.
               const replay = yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'once' });
-              expect(replay.status).toBe(200);
+              observeOutcome(ctx, 'same key again', 200, replay.status);
+              observeOutcome(ctx, 'same key answers the same asset', true, assetIdOf(replay) === id);
               expect(replay.json).toEqual(first.json);
-              expect(assetIdOf(replay)).toBe(id);
-              expect(yield* rowsOf(world)).toHaveLength(1);
+              observeOutcome(ctx, 'asset rows after the replay', 1, (yield* rowsOf(world)).length);
               // The same key for another request is a conflict, never a silent swap of the payload.
               const other = yield* reserveOverHttp(edge, uploader, bytesOf('another file'), { idempotencyKey: 'once' });
-              expect(other.status).toBe(409);
-              expect(yield* rowsOf(world)).toHaveLength(1);
+              observeOutcome(ctx, 'same key for another request', 409, other.status);
+              observeOutcome(ctx, 'asset rows after the conflict', 1, (yield* rowsOf(world)).length);
               // A new key is an independent upload: a second asset.
               const second = yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'twice' });
-              expect(second.status).toBe(200);
-              expect(assetIdOf(second)).not.toBe(id);
-              expect(yield* rowsOf(world)).toHaveLength(2);
+              observeOutcome(ctx, 'new key, same file', 200, second.status);
+              observeOutcome(ctx, 'new key answers another asset', true, assetIdOf(second) !== id);
+              observeOutcome(ctx, 'asset rows after the second upload', 2, (yield* rowsOf(world)).length);
 
               // Without the capability the engine refuses, and nothing is created.
-              expect((yield* reserveOverHttp(edge, nobody, bytes, { idempotencyKey: 'denied' })).status).toBe(403);
-              expect(yield* rowsOf(world)).toHaveLength(2);
+              observeOutcome(
+                ctx,
+                'reserve without the capability',
+                403,
+                (yield* reserveOverHttp(edge, nobody, bytes, { idempotencyKey: 'denied' })).status,
+              );
+              observeOutcome(ctx, 'asset rows after the denial', 2, (yield* rowsOf(world)).length);
               // One byte more than 10,000 parts of 5 GiB: the store can never write it, so nothing is reserved.
               const tooLarge = yield* reserveOverHttp(edge, uploader, bytes, {
                 declaredByteSize: 10_000 * 5 * 1024 ** 3 + 1,
                 idempotencyKey: 'too-large',
               });
-              expect(tooLarge.status).toBe(422);
-              expect(yield* rowsOf(world)).toHaveLength(2);
+              observeOutcome(ctx, 'reserve above the store limit', 422, tooLarge.status);
+              observeOutcome(ctx, 'asset rows after that size refusal', 2, (yield* rowsOf(world)).length);
               // A rename needs its own key and its own capability, which the uploader does not hold.
-              expect((yield* renameOverHttp(edge, owner, id, 'Named.pdf', null)).status).toBe(428);
-              expect((yield* renameOverHttp(edge, uploader, id, 'Named.pdf', 'rename-denied')).status).toBe(403);
-              expect((yield* renameOverHttp(edge, owner, id, 'Named.pdf', 'rename-ok')).status).toBe(200);
-              expect((yield* renameOverHttp(edge, owner, id, 'Named.pdf', 'rename-ok')).status).toBe(200);
-              expect((yield* renameOverHttp(edge, owner, id, 'Other.pdf', 'rename-ok')).status).toBe(409);
+              observeOutcome(ctx, 'rename without a key', 428, yield* renameStatus(edge, owner, id, 'Named.pdf', null));
+              observeOutcome(
+                ctx,
+                'rename without the capability',
+                403,
+                yield* renameStatus(edge, uploader, id, 'Named.pdf', 'rename-denied'),
+              );
+              observeOutcome(ctx, 'rename', 200, yield* renameStatus(edge, owner, id, 'Named.pdf', 'rename-ok'));
+              observeOutcome(
+                ctx,
+                'rename, same key again',
+                200,
+                yield* renameStatus(edge, owner, id, 'Named.pdf', 'rename-ok'),
+              );
+              observeOutcome(
+                ctx,
+                'rename, same key and another name',
+                409,
+                yield* renameStatus(edge, owner, id, 'Other.pdf', 'rename-ok'),
+              );
               // A rename of an asset this tenant does not have is the unknown-id answer.
-              expect(
+              observeOutcome(
+                ctx,
+                'rename of an unknown asset',
+                404,
                 (yield* renameOverHttp(edge, owner, '00000000-0000-4000-8000-0000000000ff', 'X.pdf', 'rename-missing'))
                   .status,
-              ).toBe(404);
+              );
             }),
           ),
         ),
@@ -249,31 +340,52 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               // Nothing stored yet: uncertain, never a success, and the asset stays recoverable.
               const early = yield* confirmOverHttp(edge, uploader, id, 'confirm-early');
-              expect(early.status).toBe(503);
-              expect(textOf(early.bytes)).not.toMatch(/ready|contentSha256|storage|s3:/u);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
+              observeOutcome(ctx, 'confirm with nothing stored', 503, early.status);
+              observeOutcome(
+                ctx,
+                'that answer claims ready content or storage',
+                false,
+                /ready|contentSha256|storage|s3:/u.test(textOf(early.bytes)),
+              );
+              observeOutcome(ctx, 'row after the uncertain confirm', 'uploaded', yield* rowStateOf(world, id));
 
               // The bytes were stored but the client's answer was lost: another principal does not find the asset,
               // even with the confirm capability, and causes no read-back.
               yield* storeObjectOutOfBand(world, id, bytes);
-              expect((yield* confirmOverHttp(edge, stranger, id, 'confirm-stranger')).status).toBe(404);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
+              observeOutcome(
+                ctx,
+                'confirm by another principal',
+                404,
+                (yield* confirmOverHttp(edge, stranger, id, 'confirm-stranger')).status,
+              );
+              observeOutcome(ctx, 'row after that refusal', 'uploaded', yield* rowStateOf(world, id));
 
               // The reserving principal settles it: ready, with the identity of the stored bytes.
               const settled = yield* confirmOverHttp(edge, uploader, id, 'confirm-settle');
-              expect(settled.status).toBe(200);
+              observeOutcome(ctx, 'confirm after the lost answer', 200, settled.status);
+              observeContent(ctx, 'identity settled by confirm', bytes, sealedIn(settled.json));
+              observeFields(ctx, 'settling confirm answer', { processingStatus: 'ready' }, settled.json);
               expect(settled.json).toMatchObject({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
                 processingStatus: 'ready',
               });
-              expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
-              expect((yield* downloadOf(edge, reader, id)).bytes).toEqual(bytes);
+              observeOutcome(ctx, 'row after the settling confirm', 'ready', yield* rowStateOf(world, id));
+              observeContent(ctx, 'download of the settled asset', bytes, (yield* downloadOf(edge, reader, id)).bytes);
               // The same key answers the saved reply; a new key answers from the sealed row.
-              expect((yield* confirmOverHttp(edge, uploader, id, 'confirm-settle')).json).toEqual(settled.json);
-              expect((yield* confirmOverHttp(edge, uploader, id, 'confirm-again')).json).toEqual(settled.json);
-              expect((yield* confirmOverHttp(edge, uploader, id, null)).status).toBe(428);
-              expect(yield* rowsOf(world)).toHaveLength(1);
+              const sameKey = (yield* confirmOverHttp(edge, uploader, id, 'confirm-settle')).json;
+              observeContent(ctx, 'identity in the saved reply', bytes, sealedIn(sameKey));
+              expect(sameKey).toEqual(settled.json);
+              const newKey = (yield* confirmOverHttp(edge, uploader, id, 'confirm-again')).json;
+              observeContent(ctx, 'identity answered to a new key', bytes, sealedIn(newKey));
+              expect(newKey).toEqual(settled.json);
+              observeOutcome(
+                ctx,
+                'confirm without a key',
+                428,
+                (yield* confirmOverHttp(edge, uploader, id, null)).status,
+              );
+              observeOutcome(ctx, 'asset rows after recovery', 1, (yield* rowsOf(world)).length);
             }),
           ),
         ),
@@ -298,19 +410,34 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 yield* reserveOverHttp(edge, reserver, bytes, { idempotencyKey: 'no-confirm' }),
               );
               yield* storeObjectOutOfBand(world, refused, bytes);
-              expect((yield* confirmOverHttp(edge, reserver, refused, 'confirm-denied')).status).toBe(403);
-              expect((yield* rowOf(world, refused))?.processing_status).toBe('uploaded');
+              observeOutcome(
+                ctx,
+                'confirm without the capability',
+                403,
+                (yield* confirmOverHttp(edge, reserver, refused, 'confirm-denied')).status,
+              );
+              observeOutcome(ctx, 'row after the denied confirm', 'uploaded', yield* rowStateOf(world, refused));
 
               const id = assetIdOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'mismatch' }));
               yield* storeObjectOutOfBand(world, id, wrong);
               const failed = yield* confirmOverHttp(edge, uploader, id, 'confirm-wrong');
-              expect(failed.status).toBe(422);
-              expect(textOf(failed.bytes)).not.toMatch(/contentSha256|storage|s3:/u);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('failed');
+              observeOutcome(ctx, 'confirm of stored bytes with a SHA-256 mismatch', 422, failed.status);
+              observeOutcome(
+                ctx,
+                'mismatch answer names a hash or storage',
+                false,
+                /contentSha256|storage|s3:/u.test(textOf(failed.bytes)),
+              );
+              observeOutcome(ctx, 'row after the SHA-256 mismatch', 'failed', yield* rowStateOf(world, id));
               // A failed asset stays failed and never becomes usable; the other reservation is untouched.
-              expect((yield* confirmOverHttp(edge, uploader, id, 'confirm-wrong-again')).status).toBe(422);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('failed');
-              expect((yield* rowOf(world, refused))?.processing_status).toBe('uploaded');
+              observeOutcome(
+                ctx,
+                'confirm of a failed asset',
+                422,
+                (yield* confirmOverHttp(edge, uploader, id, 'confirm-wrong-again')).status,
+              );
+              observeOutcome(ctx, 'failed asset row stays', 'failed', yield* rowStateOf(world, id));
+              observeOutcome(ctx, 'other reservation row stays', 'uploaded', yield* rowStateOf(world, refused));
             }),
           ),
         ),
@@ -328,36 +455,73 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const edge = yield* world.shell;
               const bytes = patternBytes(1024);
               const sealed = assetIdOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'seal' }));
-              expect((yield* putBytes(edge, uploader, sealed, bytes)).status).toBe(200);
+              observeOutcome(ctx, 'byte upload', 200, (yield* putBytes(edge, uploader, sealed, bytes)).status);
               const closed = assetIdOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'close' }));
               yield* storeObjectOutOfBand(world, closed, patternBytes(1025));
-              expect((yield* confirmOverHttp(edge, uploader, closed, 'close-confirm')).status).toBe(422);
+              observeOutcome(
+                ctx,
+                'confirm of another size than declared',
+                422,
+                (yield* confirmOverHttp(edge, uploader, closed, 'close-confirm')).status,
+              );
               const settled = yield* confirmOverHttp(edge, uploader, sealed, 'seal-confirm');
-              expect(settled.status).toBe(200);
+              observeOutcome(ctx, 'confirm with the grant', 200, settled.status);
+              observeContent(ctx, 'identity answered with the grant', bytes, sealedIn(settled.json));
               // While the grant stands the same key is answered with the saved reply: the control for the refusal below.
               const replayed = yield* confirmOverHttp(edge, uploader, sealed, 'seal-confirm');
-              expect(replayed.status).toBe(200);
+              observeOutcome(ctx, 'same key while the grant stands', 200, replayed.status);
+              observeContent(ctx, 'identity in the saved reply', bytes, sealedIn(replayed.json));
               expect(replayed.json).toEqual(settled.json);
 
               // A foreign tenant named in the reference is "not found" before any read-back, whatever the asset's state.
               const foreignTenant = '00000000-0000-4000-8000-0000000000aa';
-              expect((yield* confirmOverHttp(edge, uploader, sealed, 'foreign', foreignTenant)).status).toBe(404);
+              observeOutcome(
+                ctx,
+                'confirm naming a foreign tenant',
+                404,
+                (yield* confirmOverHttp(edge, uploader, sealed, 'foreign', foreignTenant)).status,
+              );
 
               // The capability goes away: a sealed asset is no longer answered from its row, and neither is a failed one.
               yield* world.revoke(confirmGrant.incarnationId);
-              expect((yield* confirmOverHttp(edge, uploader, sealed, 'seal-confirm-new')).status).toBe(403);
-              expect((yield* confirmOverHttp(edge, uploader, closed, 'close-confirm-new')).status).toBe(403);
+              observeOutcome(
+                ctx,
+                'confirm of a sealed asset after the revoke',
+                403,
+                (yield* confirmOverHttp(edge, uploader, sealed, 'seal-confirm-new')).status,
+              );
+              observeOutcome(
+                ctx,
+                'confirm of a failed asset after the revoke',
+                403,
+                (yield* confirmOverHttp(edge, uploader, closed, 'close-confirm-new')).status,
+              );
               // Nor is the saved reply of the earlier key handed to a caller who may no longer confirm. Core refuses a
               // replay as an already committed invocation: the policy conflict, with no sealed identity in it.
               const refusedReplay = yield* confirmOverHttp(edge, uploader, sealed, 'seal-confirm');
-              expect(refusedReplay.status).toBe(409);
+              observeOutcome(ctx, 'earlier key after the revoke', 409, refusedReplay.status);
               expect(JSON.parse(textOf(refusedReplay.bytes))).toMatchObject({
                 status: 409,
                 type: 'https://ontos.dev/problems/policy-conflict',
               });
-              expect(textOf(refusedReplay.bytes)).not.toMatch(/contentSha256|byteSize|mediaAssetRef/u);
-              expect((yield* rowOf(world, sealed))?.processing_status).toBe('ready');
-              expect((yield* rowOf(world, closed))?.processing_status).toBe('failed');
+              observeOutcome(
+                ctx,
+                'that refusal carries the sealed identity',
+                false,
+                /contentSha256|byteSize|mediaAssetRef/u.test(textOf(refusedReplay.bytes)),
+              );
+              observeOutcome(
+                ctx,
+                'sealed asset row stays',
+                'ready',
+                (yield* rowOf(world, sealed))?.processing_status ?? 'MISSING',
+              );
+              observeOutcome(
+                ctx,
+                'failed asset row stays',
+                'failed',
+                (yield* rowOf(world, closed))?.processing_status ?? 'MISSING',
+              );
             }),
           ),
         ),
@@ -380,30 +544,35 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const edge = yield* world.shell;
               const bytes = patternBytes(2048);
               const id = assetIdOf(yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'head' }));
-              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(200);
+              observeOutcome(ctx, 'byte upload', 200, (yield* putBytes(edge, uploader, id, bytes)).status);
               const headOf = (actor: E2eActor) =>
                 edge.request({ actor, method: 'HEAD', path: `/core/media/assets/${id}/content` });
 
               // Success is an empty response: 204, not the 200 of GET, and so it states no length.
               const head = yield* headOf(reader);
-              expect(head.status).toBe(204);
-              expect(head.bytes).toHaveLength(0);
-              expect(head.headers.get('content-length')).toBeNull();
+              observeOutcome(ctx, 'HEAD with the download capability', 204, head.status);
+              observeOutcome(ctx, 'HEAD body bytes', 0, head.bytes.byteLength);
+              observeOutcome(ctx, 'HEAD states a content length', false, head.headers.get('content-length') !== null);
               // Reading about an asset is no right to ask about its bytes.
-              expect((yield* headOf(stranger)).status).toBe(403);
+              observeOutcome(ctx, 'HEAD, metadata only', 403, (yield* headOf(stranger)).status);
 
               yield* world.revoke(readerGrant.incarnationId);
-              expect((yield* headOf(reader)).status).toBe(403);
+              observeOutcome(ctx, 'HEAD after the revoke', 403, (yield* headOf(reader)).status);
               yield* world.grant(reader, readerCapabilities);
 
               // Another size at the provider: never a successful HEAD. HEAD reads no byte, so it proves nothing and
               // leaves the asset ready; the full GET is what proves the corruption and closes it.
               yield* world.replaceStoredObject(id, patternBytes(2047));
-              expect((yield* headOf(reader)).status).toBe(503);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(422);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('failed');
-              expect((yield* headOf(reader)).status).toBe(409);
+              observeOutcome(ctx, 'HEAD of another size at the provider', 503, (yield* headOf(reader)).status);
+              observeOutcome(ctx, 'row after that HEAD', 'ready', yield* rowStateOf(world, id));
+              observeOutcome(
+                ctx,
+                'download of another size at the provider',
+                422,
+                (yield* downloadOf(edge, reader, id)).status,
+              );
+              observeOutcome(ctx, 'row after that download', 'failed', yield* rowStateOf(world, id));
+              observeOutcome(ctx, 'HEAD of a failed asset', 409, (yield* headOf(reader)).status);
             }),
           ),
         ),
@@ -445,7 +614,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 .pipe(Effect.orDie);
 
               const download = yield* downloadOf(edge, reader, id);
-              expect(download.status).toBe(410);
+              observeOutcome(ctx, 'disposed asset download', 410, download.status);
               // The problem, and none of the file's bytes.
               expect(new TextDecoder().decode(download.bytes)).toContain('https://ontos.dev/problems/content-erased');
               const head = yield* edge.request({
@@ -453,9 +622,14 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 method: 'HEAD',
                 path: `/core/media/assets/${id}/content`,
               });
-              expect(head.status).toBe(410);
-              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(410);
-              expect((yield* confirmOverHttp(edge, uploader, id, 'confirm-disposed')).status).toBe(410);
+              observeOutcome(ctx, 'disposed asset head', 410, head.status);
+              observeOutcome(ctx, 'disposed asset upload', 410, (yield* putBytes(edge, uploader, id, bytes)).status);
+              observeOutcome(
+                ctx,
+                'disposed asset confirm',
+                410,
+                (yield* confirmOverHttp(edge, uploader, id, 'confirm-disposed')).status,
+              );
               // Whoever the asset is absent for learns nothing of the disposal.
               expect((yield* putBytes(edge, stranger, id, bytes)).status).toBe(404);
 
@@ -495,7 +669,9 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 .pipe(Effect.orDie);
 
               const metadata = yield* metadataOf(edge, reader, id);
-              expect(metadata.status).toBe(200);
+              observeOutcome(ctx, 'metadata of a scanning asset', 200, metadata.status);
+              observeOutcome(ctx, 'scanning content verified', false, fieldOf(metadata.json, 'contentVerified'));
+              observeOutcome(ctx, 'scanning state reported', 'scanning', fieldOf(metadata.json, 'processingStatus'));
               // Exactly these fields: no size and no digest, because nothing has been proven about the content.
               expect(metadata.json).toEqual({
                 contentVerified: false,
@@ -506,13 +682,25 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 processingStatus: 'scanning',
               });
               // The engine decides: uploading the file gives no right to read about it, and neither does nothing.
-              expect((yield* metadataOf(edge, uploader, id)).status).toBe(403);
-              expect((yield* metadataOf(edge, outsider, id)).status).toBe(403);
+              observeOutcome(ctx, 'metadata by the uploader', 403, (yield* metadataOf(edge, uploader, id)).status);
+              observeOutcome(ctx, 'metadata by an outsider', 403, (yield* metadataOf(edge, outsider, id)).status);
 
               // Not usable: no bytes leave, and a confirm with the right bytes stored is unavailable, never success.
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(409);
-              expect((yield* confirmOverHttp(edge, uploader, id, 'confirm-scanning')).status).toBe(503);
-              expect(yield* rowOf(world, id)).toMatchObject({ processing_status: 'scanning', sealed_at: null });
+              observeOutcome(ctx, 'download of a scanning asset', 409, (yield* downloadOf(edge, reader, id)).status);
+              observeOutcome(
+                ctx,
+                'confirm of a scanning asset',
+                503,
+                (yield* confirmOverHttp(edge, uploader, id, 'confirm-scanning')).status,
+              );
+              const row = yield* rowOf(world, id);
+              observeOutcome(ctx, 'row of the scanning asset', 'scanning', row?.processing_status ?? 'MISSING');
+              observeOutcome(
+                ctx,
+                'scanning asset is sealed',
+                false,
+                row === undefined ? 'MISSING' : row.sealed_at !== null,
+              );
             }),
           ),
         ),

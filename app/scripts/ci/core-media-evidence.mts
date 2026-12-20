@@ -20,11 +20,20 @@ import {
 import { Command, Flag } from 'effect/cli';
 
 import { runQualityCli } from '../quality-cli-lifecycle.mts';
+import { ContentFingerprintSchema, ObservationSchema } from './core-media-observation-schema.mts';
+import type { Observation } from './core-media-observation-schema.mts';
 
 const ReportSchema = Schema.Struct({
   files: Schema.Array(
     Schema.Struct({
-      results: Schema.Array(Schema.Struct({ fullName: Schema.String, status: Schema.String })),
+      results: Schema.Array(
+        Schema.Struct({
+          fullName: Schema.String,
+          // Decoded per case below: one unusable observation fails that file, not the reading of the whole report.
+          meta: Schema.optionalKey(Schema.Struct({ coreMediaEvidence: Schema.optionalKey(Schema.Json) })),
+          status: Schema.String,
+        }),
+      ),
       status: Schema.String,
       testPath: Schema.String,
     }),
@@ -65,6 +74,24 @@ const fingerprintOf = (settings: typeof SettingsSchema.Type) =>
     )
     .digest('hex');
 
+const isSameContent = Schema.toEquivalence(ContentFingerprintSchema);
+
+/** The observations of one case, each with whether the answer was the expected one; none when it kept an unusable one. */
+const observationsOf = (raw: typeof Schema.Json.Type | undefined) =>
+  raw === undefined
+    ? Option.some([])
+    : Schema.decodeUnknownOption(Schema.Array(ObservationSchema))(raw).pipe(
+        Option.map((observations) =>
+          observations.map((observation) => ({
+            ...observation,
+            match:
+              observation.kind === 'content'
+                ? isSameContent(observation.expected, observation.observed)
+                : observation.expected === observation.observed,
+          })),
+        ),
+      );
+
 const fileRecord = (run: RunInput, file: string) => {
   const reported = run.report.pipe(
     Option.flatMap((report) =>
@@ -81,15 +108,25 @@ const fileRecord = (run: RunInput, file: string) => {
     // Anything Rstest neither passed nor failed did not run.
     skipped: tests.length - count('pass') - count('fail'),
   };
-  // A file can fail with every case green, for example in a suite hook.
-  const broken = totals.failed > 0 || Option.exists(reported, ({ status }) => status === 'fail');
+  const cases = tests.map(({ fullName, meta, status: result }) => {
+    const observations = observationsOf(meta?.coreMediaEvidence);
+    return Option.match(observations, {
+      onNone: () => ({ evidence: [], fullName, rejectedEvidence: true, result }),
+      onSome: (evidence) => ({ evidence, fullName, rejectedEvidence: false, result }),
+    });
+  });
+  // A file can fail with every case green, for example in a suite hook, or on what its cases observed.
+  const broken =
+    totals.failed > 0 ||
+    Option.exists(reported, ({ status }) => status === 'fail') ||
+    cases.some(({ evidence, rejectedEvidence }) => rejectedEvidence || evidence.some(({ match }) => !match));
   let status: Verdict = PASS;
   if (broken) {
     status = FAIL;
   } else if (totals.skipped > 0 || totals.passed === 0) {
     status = NOT_VERIFIED;
   }
-  return { file, status, ...totals, tests: tests.map(({ fullName, status: result }) => ({ fullName, result })) };
+  return { file, status, ...totals, tests: cases };
 };
 
 const runRecord = (run: RunInput) => {
@@ -110,11 +147,57 @@ export const coreMediaEvidence = (runs: readonly RunInput[]) => {
   const records = runs.map(runRecord);
   const files = records.flatMap((record) => record.files);
   const total = (key: 'failed' | 'passed' | 'skipped') => files.reduce((sum, file) => sum + file[key], 0);
+  const observations = files.flatMap((file) => file.tests.flatMap((test) => test.evidence));
+  const observed = (kind: Observation['kind']) => observations.filter((entry) => entry.kind === kind).length;
   return {
     runs: records,
     status: verdictOf(records.map(({ status }) => status)),
-    totals: { failed: total('failed'), files: files.length, passed: total('passed'), skipped: total('skipped') },
+    totals: {
+      contentObservations: observed('content'),
+      failed: total('failed'),
+      files: files.length,
+      outcomeObservations: observed('outcome'),
+      passed: total('passed'),
+      skipped: total('skipped'),
+    },
   };
+};
+
+/* The files whose cases keep what they expected and observed. A new suite that records observations is added here. */
+const OBSERVING_FILES: ReadonlySet<string> = new Set([
+  'apps/shell-super-app/tests/integration/core-media-e2e-acceptance-1-3.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-acceptance-4-5.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-catalog-handoff.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-current.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-digest-step-guard.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-disposal.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-document-download.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-hosted-current.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-http-routes.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-integrity-enrolment.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-machine-ingest.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-recovery-faults.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-restore-hold.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-restore.test.ts',
+  'packages/core-runtime/tests/integration/core-media-recovery-s3.test.ts',
+  'packages/core-runtime/tests/integration/core-media-restore-verification-s3.test.ts',
+  'packages/core-runtime/tests/integration/core-media-s3-erase.test.ts',
+  'packages/core-runtime/tests/integration/core-media-s3-storage.test.ts',
+  'packages/core-runtime/tests/integration/core-media-upload-edge.test.ts',
+  'scripts/integration/core-media-catalog-handoff.test.mts',
+]);
+
+/**
+ * Every case in a designated file must keep observations, and the complete run needs both fingerprints and outcomes.
+ * Content reuses the generic verdicts of coreMediaEvidence; its suites promise no Core Media observations.
+ */
+export const observedCoreMediaEvidence = (runs: readonly RunInput[]) => {
+  const evidence = coreMediaEvidence(runs);
+  const silent = evidence.runs
+    .flatMap((run) => run.files)
+    .some(({ file, tests }) => OBSERVING_FILES.has(file) && tests.some((test) => test.evidence.length === 0));
+  const unread = silent || evidence.totals.contentObservations === 0 || evidence.totals.outcomeObservations === 0;
+  return unread ? { ...evidence, status: verdictOf([evidence.status, NOT_VERIFIED]) } : evidence;
 };
 
 const optional = (name: string) => Config.option(Config.String(name)).pipe(Effect.map(Option.getOrNull));
@@ -182,7 +265,7 @@ const cli = Command.make(
   ({ output, runs }) =>
     Effect.gen(function* writeEvidence() {
       const fs = yield* FileSystem.FileSystem;
-      const evidence = coreMediaEvidence(yield* readRuns(runs));
+      const evidence = observedCoreMediaEvidence(yield* readRuns(runs));
       const record = {
         environment: {
           objectStore: 'S3-compatible emulator (MinIO) on the runner. NOT Cloudflare R2 or any hosted provider.',

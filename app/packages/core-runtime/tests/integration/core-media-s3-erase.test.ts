@@ -13,6 +13,7 @@ import { makeS3ObjectStorage } from '../../src/media/s3-object-storage.ts';
 import { signS3Request } from '../../src/media/s3-signing.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import type { MediaStorageKey } from '../../src/media/storage-key.ts';
+import { observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { S3ProviderUnderTest, s3ProviderConfig, s3Providers } from '../support/s3-provider-under-test.ts';
 
 /*
@@ -196,10 +197,10 @@ for (const provider of emulator) {
           ]);
           // The marker hides the versions from a stat, not from the probe the restore verification uses.
           expect(Option.isNone(yield* storage.stat(key).pipe(Effect.option))).toBe(true);
-          expect(yield* storage.holds(key)).toBe(true);
+          observeOutcome(ctx, 'held before erase', true, yield* storage.holds(key));
 
-          expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
-          expect(yield* storage.holds(key)).toBe(false);
+          observeOutcome(ctx, 'erase of every version', 'erased', (yield* storage.erase(key)).kind);
+          observeOutcome(ctx, 'held after erase', false, yield* storage.holds(key));
 
           const after = yield* versionsOf(settings, key);
           expect(after.map((version) => version.key)).toStrictEqual([longer, longer]);
@@ -218,8 +219,8 @@ for (const provider of emulator) {
           yield* versioning(settings, 'Suspended');
           yield* store(settings, key, 'null version');
           expect((yield* versionsOf(settings, key)).map(({ id }) => id)).toContain('null');
-          expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
-          expect(yield* versionsOf(settings, key)).toHaveLength(0);
+          observeOutcome(ctx, 'erase of the null version', 'erased', (yield* storage.erase(key)).kind);
+          observeOutcome(ctx, 'versions left', 0, (yield* versionsOf(settings, key)).length);
 
           // A delete by key alone leaves a delete marker as the null version over an earlier version.
           yield* versioning(settings, 'Enabled');
@@ -250,8 +251,8 @@ for (const provider of emulator) {
             const page = yield* succeeding(settings, { method: 'GET', query: { prefix: key, versions: '' } });
             expect(page.text).toContain('<IsTruncated>true</IsTruncated>');
 
-            expect(yield* storage.erase(key)).toStrictEqual({ kind: 'erased' });
-            expect(yield* versionsOf(settings, key)).toHaveLength(0);
+            observeOutcome(ctx, 'erase past one page', 'erased', (yield* storage.erase(key)).kind);
+            observeOutcome(ctx, 'versions left', 0, (yield* versionsOf(settings, key)).length);
           }),
         { timeout: 180_000 },
       );
@@ -271,7 +272,7 @@ for (const provider of emulator) {
           });
           yield* store(settings, key, 'not locked');
 
-          expect(yield* storage.erase(key)).toStrictEqual({ kind: 'blocked' });
+          observeOutcome(ctx, 'erase under retention', 'blocked', (yield* storage.erase(key)).kind);
 
           // Everything that could be removed is gone, the locked version stays and no delete marker hides it.
           expect(yield* versionsOf(settings, key)).toStrictEqual([{ id: locked.versionId, key, marker: false }]);
@@ -303,7 +304,7 @@ for (const provider of emulator) {
             });
           yield* hold('ON');
 
-          expect(yield* storage.erase(key)).toStrictEqual({ kind: 'blocked' });
+          observeOutcome(ctx, 'erase under legal hold', 'blocked', (yield* storage.erase(key)).kind);
           expect((yield* storage.stat(key)).byteSize).toBe(encoder.encode('held').byteLength);
 
           yield* hold('OFF');

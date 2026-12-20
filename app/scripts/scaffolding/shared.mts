@@ -203,6 +203,8 @@ export interface CoreActionHttpScaffoldConfig {
    */
   readonly hostLayer?: string | undefined;
   readonly module: string;
+  /** Optional host-owned authentication resolver; default remains the Shell session. */
+  readonly principalResolver?: string | undefined;
   /**
    * `./file.ts#exportName` under `apps/shell-super-app/api`: an owner-written provider of the request-scoped
    * service the Action needs and no host layer can supply (for example verification evidence).
@@ -288,6 +290,8 @@ export interface CoreReadScaffoldConfig extends ReadAccessScaffoldConfig {
   readonly core: true;
   readonly module: string;
   readonly name: string;
+  /** Optional host-owned authentication resolver; default remains the Shell session. */
+  readonly principalResolver?: string | undefined;
 }
 
 /** The search descriptor decides its provider by the declaration key of its governed search read. */
@@ -1426,6 +1430,55 @@ const ownerSource = (source: string): OwnerSource => {
   const parsed = parseSync('owner.ts', source, { astType: 'ts', lang: 'ts', sourceType: 'module' });
   return { program: parsed.program, source, valid: parsed.errors.length === 0 };
 };
+
+/** Runtime declarations at module scope only; comments and nested declarations cannot define a host hook. */
+export const definesModuleValue = (source: string, name: string): boolean => {
+  const parsed = ownerSource(source);
+  return (
+    parsed.valid &&
+    parsed.program.body.some((statement) => {
+      const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+      if (declaration?.type === 'FunctionDeclaration') {
+        return declaration.id?.name === name && declaration.body !== null;
+      }
+      return (
+        declaration?.type === 'VariableDeclaration' &&
+        declaration.kind === 'const' &&
+        declaration.declarations.some(
+          (entry) => entry.id.type === 'Identifier' && entry.id.name === name && entry.init !== null,
+        )
+      );
+    })
+  );
+};
+
+/**
+ * `--principal-resolver` names the host's own request authentication: a function `api/index.ts` declares that no
+ * binding of the generated handler shadows.
+ */
+export const requirePrincipalResolver = Effect.fn('Scaffold.requirePrincipalResolver')(function* requireResolver(
+  workspaceRoot: string,
+  principalResolver: string,
+  handlerBindings: readonly string[],
+) {
+  if (!/^[A-Za-z][A-Za-z0-9]*$/u.test(principalResolver)) {
+    return yield* scaffoldFailure('--principal-resolver must name a host-owned function');
+  }
+  if (handlerBindings.includes(principalResolver)) {
+    return yield* scaffoldFailure('--principal-resolver must not shadow a generated handler binding');
+  }
+  const path = yield* tryScaffold('invalid host root path', () =>
+    resolveContainedPath(workspaceRoot, 'apps', 'shell-super-app', 'api', 'index.ts'),
+  );
+  const fs = yield* FileSystem.FileSystem;
+  const source = yield* fs
+    .readFileString(path)
+    .pipe(Effect.mapError((cause) => scaffoldFailure(`failed to read host root ${path}`, cause)));
+  if (!definesModuleValue(source, principalResolver)) {
+    return yield* scaffoldFailure(`api/index.ts does not define ${principalResolver}`);
+  }
+  return principalResolver;
+});
 
 const ownerImport = (source: OwnerSource, binding: string, specifier: string, allowTypeOnly = false): boolean =>
   source.program.body.filter(

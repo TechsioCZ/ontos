@@ -303,6 +303,11 @@ export interface RunActionInput<
   /** Trusted receiving deployment audience for per-operation admission. */
   readonly audience?: string;
   /**
+   * The tag of the failure this caller runs the attempt to get, when an allowed attempt is meant to end with it: an
+   * attempt that fails with only that is not logged as a failed request. Nothing else about the attempt changes.
+   */
+  readonly expectedFailureTag?: DomainErrorSchema['Type']['_tag'] | undefined;
+  /**
    * Runs once, just before the request answers, when the answer is the saved reply of an invocation
    * that already committed (its result, or its committed domain rejection) instead of a commit made
    * by this request; only for a request that asks for the saved reply. A transport whose answer is
@@ -3568,8 +3573,14 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       }
       return yield* exit;
     });
+    const { expectedFailureTag } = input;
     const recordFailure = <Failure>(cause: Cause.Cause<Failure>) =>
-      recordFailedActionRequest(cause, attempt.invocationId);
+      expectedFailureTag !== undefined &&
+      cause.reasons.every(
+        (reason) => Cause.isFailReason(reason) && Predicate.isTagged(reason.error, expectedFailureTag),
+      )
+        ? Effect.void
+        : recordFailedActionRequest(cause, attempt.invocationId);
     if (postAttemptHook === undefined) {
       return yield* Effect.exit(executeAttempt()).pipe(
         Effect.map(answerSavedReply),

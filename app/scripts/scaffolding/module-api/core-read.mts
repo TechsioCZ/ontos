@@ -7,6 +7,7 @@ import {
   ensureUniqueMutationPaths,
   requireCanonicalSlug,
   requireCoreModuleKey,
+  requirePrincipalResolver,
   raiseScaffoldFailure,
   renderAccessDeclaration,
   renderAccessTarget,
@@ -192,17 +193,22 @@ const renderApiGroup = (name: string, type: string) => `  .add(
 const renderServerGroup = (
   type: string,
   value: string,
+  principalResolver?: string,
 ) => `const coreRead${type}GroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'coreRead${type}', (handlers) =>
   handlers.handle('execute${type}', ({ payload, request }) =>
     Effect.gen(function* execute${type}CoreRead() {
-      const authentication = yield* AuthenticationService;
+${
+  principalResolver === undefined
+    ? `      const authentication = yield* AuthenticationService;
       const resolved = yield* authentication.resolveTenantContext(requestHeaders(request.headers)).pipe(
         Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)),
       );
       yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
       if (resolved.state !== 'authenticated') {
         return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-      }
+      }`
+    : `      const resolved = yield* ${principalResolver}(request);`
+}
       const runtime = yield* ReadRuntime;
       return yield* runtime.runRead({
         input: payload,
@@ -261,6 +267,18 @@ export const planCoreReadScaffold = Effect.fn('CoreReadScaffold.plan')(function*
   }
   const type = toPascalCase(name);
   const value = toCamelCase(name);
+  const { principalResolver } = config;
+  if (principalResolver !== undefined) {
+    yield* requirePrincipalResolver(workspaceRoot, principalResolver, [
+      'handlers',
+      'payload',
+      'request',
+      'resolved',
+      'runtime',
+      `execute${type}CoreRead`,
+      `coreRead${type}GroupLive`,
+    ]);
+  }
   const coreRoot = yield* tryScaffold('invalid Core path', () =>
     resolveContainedPath(workspaceRoot, 'packages', 'core-runtime'),
   );
@@ -309,7 +327,7 @@ export const planCoreReadScaffold = Effect.fn('CoreReadScaffold.plan')(function*
       serverRoot,
       [
         [markers.serverImports, name, `// ${value}Read uses the canonical @app/core-runtime import`],
-        [markers.serverGroups, name, renderServerGroup(type, value)],
+        [markers.serverGroups, name, renderServerGroup(type, value, principalResolver)],
         [markers.serverLayers, name, `coreRead${type}GroupLive,`],
       ],
       `${value}Read`,

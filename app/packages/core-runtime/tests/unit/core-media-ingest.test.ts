@@ -10,8 +10,9 @@ import {
   MediaIntegrityFailed,
   mediaContentErased,
   mediaUnavailable,
+  MediaUnavailable,
 } from '../../src/media/errors.ts';
-import type { MediaContentErased, MediaUnavailable } from '../../src/media/errors.ts';
+import type { MediaContentErased } from '../../src/media/errors.ts';
 import { confirmAssetRequest, ingestMediaBytes, parseContentLength } from '../../src/media/ingest.ts';
 import { TenantMediaAssetKeySchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
@@ -130,6 +131,8 @@ const setup = Effect.fn('IngestTest.setup')(function* setup() {
       readonly sealedDecision?: Effect.Effect<ConfirmResult, MediaForbidden>;
       readonly selectedLegalEntityId?: string | undefined;
       readonly storageOverride?: typeof storage.service;
+      /** The decision for an `uploaded` row when it is not "allowed": a refusal, or the row sealed meanwhile. */
+      readonly uploadedDecision?: Effect.Effect<ConfirmResult, MediaForbidden>;
     } = {},
   ) => {
     const sealedAnswer: Effect.Effect<ConfirmResult, MediaForbidden | MediaIntegrityFailed | MediaUnavailable> =
@@ -146,9 +149,11 @@ const setup = Effect.fn('IngestTest.setup')(function* setup() {
         if (options.lateWriteRefused === true && verification.outcome === 'late_write_left') {
           return Effect.fail(new MediaForbidden({ code: 'media_forbidden', reason: 'revoked' }));
         }
-        return (options.asset?.processingStatus ?? 'uploaded') === 'uploaded'
+        return (options.asset?.processingStatus ?? 'uploaded') === 'uploaded' && options.uploadedDecision === undefined
           ? confirm(verification)
-          : Ref.update(confirms, (all) => [...all, verification.outcome]).pipe(Effect.andThen(sealedAnswer));
+          : Ref.update(confirms, (all) => [...all, verification.outcome]).pipe(
+              Effect.andThen(options.uploadedDecision ?? sealedAnswer),
+            );
       },
       contentDisposed: options.contentDisposed ?? Effect.succeed(false),
       contentLength: lengthOf(options.contentLength),
@@ -181,7 +186,63 @@ it.effect('stores the body, reads it back, confirms it and answers only the seal
     });
     expect(Option.getOrUndefined(yield* storage.peek(storageKey))).toEqual(content);
     expect(yield* callsOf).toEqual(['put', 'get', 'stat']);
-    expect(yield* confirms).toEqual(['verified']);
+    // The caller was decided on no evidence before the body moved, and the stored object was judged after it.
+    expect(yield* confirms).toEqual(['unverifiable', 'verified']);
+  }),
+);
+
+it.effect('writes nothing for a caller the confirm decision refuses: no body byte is read, no provider call', () =>
+  Effect.gen(function* refusedUpload() {
+    const { callsOf, confirms, ingest } = yield* setup();
+    const pulled = yield* Ref.make(0);
+    const exit = yield* Effect.exit(
+      ingest({
+        body: pieces(content).pipe(Stream.tap(() => Ref.update(pulled, (count) => count + 1))),
+        // A refused caller learns nothing of the reserved size either.
+        contentLength: 1,
+        uploadedDecision: Effect.fail(new MediaForbidden({ code: 'media_forbidden', reason: 'revoked' })),
+      }),
+    );
+    expect(failureTag(exit)).toBe('MediaForbidden');
+    expect(yield* Ref.get(pulled)).toBe(0);
+    expect(yield* callsOf).toEqual([]);
+    expect(yield* confirms).toEqual(['unverifiable']);
+  }),
+);
+
+it.effect('only compares the bytes of an asset another request sealed after the row was read', () =>
+  Effect.gen(function* sealedMeanwhile() {
+    const { callsOf, confirms, ingest } = yield* setup();
+    expect(yield* ingest({ uploadedDecision: followsSealedRow })).toMatchObject({ processingStatus: 'ready' });
+    const other = encoder.encode('R'.repeat(content.byteLength));
+    const conflicting = ingest({ body: pieces(other), uploadedDecision: followsSealedRow });
+    expect(failureTag(yield* Effect.exit(conflicting))).toBe('MediaContentConflict');
+    expect(yield* callsOf).toEqual([]);
+    expect(yield* confirms).toEqual(['unverifiable', 'unverifiable']);
+  }),
+);
+
+it.effect('answers erased when a disposal was accepted while it compared with a sealed asset', () =>
+  Effect.gen(function* disposedWhileCompared() {
+    const { callsOf, ingest } = yield* setup();
+    const exit = yield* Effect.exit(
+      ingest({ contentDisposed: Effect.succeed(true), uploadedDecision: followsSealedRow }),
+    );
+    expect(failureTag(exit)).toBe('MediaContentErased');
+    expect(yield* callsOf).toEqual([]);
+  }),
+);
+
+it.effect('does not answer ready when the disposal of a compared asset cannot be read and no marker is there', () =>
+  Effect.gen(function* disposalUnreadWhileCompared() {
+    const { ingest } = yield* setup();
+    const exit = yield* Effect.exit(
+      ingest({
+        contentDisposed: Effect.fail(new MediaUnavailable({ code: 'media_unavailable', reason: 'unread' })),
+        uploadedDecision: followsSealedRow,
+      }),
+    );
+    expect(failureTag(exit)).toBe('MediaIngestUncertain');
   }),
 );
 
@@ -279,8 +340,8 @@ it.effect('is uncertain, never ready, when the body ends in a dropped connection
     const exit = yield* Effect.exit(ingest({ body }));
     expect(failureTag(exit)).toBe('MediaIngestUncertain');
     expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
-    // The unprovable stored object was judged once and stayed unconfirmed.
-    expect(yield* confirms).toEqual(['unverifiable']);
+    // The decision before the body, then the unprovable stored object judged once: it stayed unconfirmed.
+    expect(yield* confirms).toEqual(['unverifiable', 'unverifiable']);
   }),
 );
 

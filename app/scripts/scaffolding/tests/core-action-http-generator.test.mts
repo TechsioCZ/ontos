@@ -28,6 +28,7 @@ const DOMAIN_ERROR_KIND = '--domain-error-kind';
 const NOT_READY_KIND = 'MediaNotReady=conflict';
 const UNCERTAIN_KIND = 'MediaIngestUncertain=unavailable';
 const REQUEST_SERVICES = '--request-services';
+const PRINCIPAL_RESOLVER = '--principal-resolver';
 const HOST_LAYER = '--host-layer';
 const SAVED_REPLY = "savedReply: 'answer',";
 const HOST_LAYER_NAME = 'coreMediaObjectStorageLive';
@@ -235,8 +236,8 @@ it.effect('Core ACTION mode calls an owner-written provider of the request-scope
       yield* run(root, [...confirmFlags, REQUEST_SERVICES, './fixture-evidence.ts#provideFixtureEvidence']);
       const server = yield* read(root, SERVER);
       expect(server).toContain("import { provideFixtureEvidence } from './fixture-evidence.ts';");
-      expect(server).toContain(
-        'provideFixtureEvidence({ payload, principal: resolved.principal, transport: { correlationId } })(',
+      expect(server).toMatch(
+        /provideFixtureEvidence\(\{\s*payload,\s*principal: resolved\.principal,\s*transport: \{ correlationId, idempotencyKey \},?\s*\}\)\(/u,
       );
       // A provider the host does not have is refused before anything is written.
       const before = yield* readAll(root, roots);
@@ -320,8 +321,14 @@ it.effect('Core ACTION mode refuses a developer-edited contract and a hand-edite
       const serverPath = path.join(root, SERVER);
       const server = yield* read(root, SERVER);
       expect(server).toContain(SAVED_REPLY);
+      // Only the generated entry: the host's own handlers may state a saved reply above the slot.
+      const groups = server.indexOf('// @ontos-codesmith-core-action-server-groups:start');
+      const slot = server.indexOf('// @ontos-core-action upload-asset', groups);
       yield* Effect.promise(() =>
-        writeFile(serverPath, server.replace("savedReply: 'answer',", 'savedReply: undefined,')),
+        writeFile(
+          serverPath,
+          server.slice(0, slot) + server.slice(slot).replace(SAVED_REPLY, 'savedReply: undefined,'),
+        ),
       );
       const edited = yield* readAll(root, roots);
       expect(yield* refusalOf(root, coreFlags)).toMatch(/slot drift/u);
@@ -382,3 +389,70 @@ it('resolves one Shell problem kind per domain error tag and refuses what it can
     /twice/u,
   );
 });
+
+it.effect('Core ACTION authentication resolver is opt-in and keeps the governed runtime and idempotency', () =>
+  fixture((root) =>
+    Effect.gen(function* customAuthentication() {
+      yield* run(root, [...coreFlags, PRINCIPAL_RESOLVER, 'resolveCoreMediaIngressPrincipal']);
+      const server = yield* read(root, SERVER);
+      // Read inside the generated Action: the host's metadata Read already calls the same resolver.
+      const groups = server.indexOf('// @ontos-codesmith-core-action-server-groups:start');
+      const entry = server.slice(server.indexOf('// @ontos-core-action upload-asset', groups));
+      expect(entry).toContain('const resolved = yield* resolveCoreMediaIngressPrincipal(request);');
+      expect(server).toContain('principal: resolved.principal,');
+      expect(server).toContain('registration: uploadAssetAction,');
+      expect(server).toContain(SAVED_REPLY);
+      const before = yield* readAll(root, roots);
+      yield* run(root, [...coreFlags, PRINCIPAL_RESOLVER, 'resolveCoreMediaIngressPrincipal']);
+      expect(yield* readAll(root, roots)).toEqual(before);
+    }),
+  ),
+);
+it.effect('Core ACTION authentication resolver refuses missing and injected host names before writing', () =>
+  fixture((root) =>
+    Effect.gen(function* invalidAuthentication() {
+      const before = yield* readAll(root, roots);
+      expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, 'missingResolver'])).toMatch(/does not define/u);
+      expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, '../escape'])).toMatch(/host-owned function/u);
+      expect(yield* readAll(root, roots)).toEqual(before);
+    }),
+  ),
+);
+
+it.effect('Core ACTION resolvers reject generated local names, nested declarations and comments without writes', () =>
+  fixture((root) =>
+    Effect.gen(function* resolverDeclarations() {
+      const serverPath = path.join(root, SERVER);
+      const original = yield* read(root, SERVER);
+      yield* Effect.promise(() =>
+        writeFile(
+          serverPath,
+          `${
+            original
+          }\n// const commentResolver = () => undefined;\nfunction resolverContainer() { const nestedResolver = () => undefined; }\n`,
+        ),
+      );
+      const before = yield* readAll(root, roots);
+      for (const name of [
+        'resolved',
+        'request',
+        'payload',
+        'headers',
+        'runtime',
+        'idempotencyKey',
+        'correlationId',
+        'handlers',
+        'executeUploadAssetCoreAction',
+        'coreActionUploadAssetGroupLive',
+        'coreActionUploadAssetProblem',
+        'coreActionUploadAssetHandlersLive',
+      ]) {
+        expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, name])).toMatch(/generated handler binding/u);
+      }
+      for (const name of ['nestedResolver', 'commentResolver']) {
+        expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, name])).toMatch(/does not define/u);
+      }
+      expect(yield* readAll(root, roots)).toEqual(before);
+    }),
+  ),
+);

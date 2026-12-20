@@ -489,6 +489,7 @@
         "./verticals/channel-publication",
         "root:scripts/integration/channel-publication-catalog-source.test.mts",
         "root:scripts/integration/channel-publication-owner-admission.test.mts",
+        "root:scripts/integration/core-media-integration-cli.test.mts",
         "./verticals/pricing#1/4",
         "./verticals/privacy#1/8",
         "whole:privacy",

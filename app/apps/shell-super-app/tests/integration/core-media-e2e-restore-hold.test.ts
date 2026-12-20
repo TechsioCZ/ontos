@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { Effect, Schema } from 'effect';
 import { expect, it, rs } from 'effect-rstest';
 
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
@@ -90,35 +93,82 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               const before = yield* world.shell;
               const ready = yield* reservedOver(before, owner, bytes, 'hold-ready');
-              expect((yield* putBytes(before, owner, ready, bytes)).status).toBe(200);
+              observeOutcome(
+                ctx,
+                'byte upload before the hold',
+                200,
+                (yield* putBytes(before, owner, ready, bytes)).status,
+              );
               const reserved = yield* reservedOver(before, owner, pending, 'hold-reserved');
-              expect((yield* downloadOf(before, owner, ready)).bytes).toEqual(bytes);
+              observeContent(ctx, 'download before the hold', bytes, (yield* downloadOf(before, owner, ready)).bytes);
               const recorded = [yield* rowOf(world, ready), yield* rowOf(world, reserved)];
 
               const held = yield* shellBootedWith(world, JSON.stringify([{ tenantId: world.tenantId }]));
               const download = yield* downloadOf(held, owner, ready);
-              expect(download.status).toBe(503);
-              expect(download.bytes).not.toEqual(bytes);
-              expect((yield* headOf(held, owner, ready)).status).toBe(503);
-              expect((yield* metadataOf(held, owner, ready)).status).toBe(503);
-              expect((yield* putBytes(held, owner, reserved, pending)).status).toBe(503);
-              expect((yield* renameOverHttp(held, owner, ready, 'Renamed.pdf', 'hold-rename')).status).toBe(503);
+              observeOutcome(ctx, 'download while held', 503, download.status);
+              observeOutcome(
+                ctx,
+                'the held answer carries the stored bytes',
+                false,
+                isDeepStrictEqual(download.bytes, bytes),
+              );
+              observeOutcome(ctx, 'HEAD while held', 503, (yield* headOf(held, owner, ready)).status);
+              observeOutcome(ctx, 'metadata while held', 503, (yield* metadataOf(held, owner, ready)).status);
+              observeOutcome(
+                ctx,
+                'byte upload while held',
+                503,
+                (yield* putBytes(held, owner, reserved, pending)).status,
+              );
+              observeOutcome(
+                ctx,
+                'rename while held',
+                503,
+                (yield* renameOverHttp(held, owner, ready, 'Renamed.pdf', 'hold-rename')).status,
+              );
               // The hold withholds and changes nothing.
-              expect([yield* rowOf(world, ready), yield* rowOf(world, reserved)]).toEqual(recorded);
+              const afterHold = [yield* rowOf(world, ready), yield* rowOf(world, reserved)];
+              observeOutcome(ctx, 'rows unchanged by the hold', true, isDeepStrictEqual(afterHold, recorded));
+              expect(afterHold).toEqual(recorded);
 
               // Another tenant on the same held host is served as usual.
               const other = bytesOf('another tenant');
               const foreign = yield* reservedOver(held, foreignOwner, other, 'hold-foreign');
-              expect((yield* putBytes(held, foreignOwner, foreign, other)).status).toBe(200);
-              expect((yield* downloadOf(held, foreignOwner, foreign)).bytes).toEqual(other);
+              observeOutcome(
+                ctx,
+                'other tenant byte upload on the held host',
+                200,
+                (yield* putBytes(held, foreignOwner, foreign, other)).status,
+              );
+              observeContent(
+                ctx,
+                'other tenant download on the held host',
+                other,
+                (yield* downloadOf(held, foreignOwner, foreign)).bytes,
+              );
 
               const lifted = yield* shellBootedWith(
                 world,
                 JSON.stringify([{ reconciliationRef: 'restore-e2e-1', tenantId: world.tenantId }]),
               );
-              expect((yield* downloadOf(lifted, owner, ready)).bytes).toEqual(bytes);
-              expect((yield* metadataOf(lifted, owner, ready)).status).toBe(200);
-              expect((yield* putBytes(lifted, owner, reserved, pending)).status).toBe(200);
+              observeContent(
+                ctx,
+                'download once the hold is lifted',
+                bytes,
+                (yield* downloadOf(lifted, owner, ready)).bytes,
+              );
+              observeOutcome(
+                ctx,
+                'metadata once the hold is lifted',
+                200,
+                (yield* metadataOf(lifted, owner, ready)).status,
+              );
+              observeOutcome(
+                ctx,
+                'byte upload once the hold is lifted',
+                200,
+                (yield* putBytes(lifted, owner, reserved, pending)).status,
+              );
             }),
           ),
         ),
