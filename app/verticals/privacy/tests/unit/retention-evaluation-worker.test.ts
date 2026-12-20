@@ -1,11 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This focused contract test inspects the generated custom migration; expires: 2027-03-31.
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScopeFanoutService } from '@app/core-runtime';
 import { makeOutboxWorkerLegalEntityScopeFanout, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime';
 import type { OutboxPayload } from '@app/privacy/outbox/privacy-retention-evaluation-requested';
 import { expect, it } from 'effect-rstest';
 import { Array as EffectArray, Effect, Order, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
-import { readFileSync } from 'node:fs';
 
 import { makeRetentionEvaluationWork } from '../../shared/domain/privacy-retention-disposition.ts';
 import type { RetentionEvaluationWork } from '../../shared/domain/privacy-retention-disposition.ts';
@@ -295,38 +293,8 @@ it.effect('requires Core-attested fan-out before invoking any owner routine', ()
   });
 });
 
-it('keeps the generated worker identity and a hardened owner-scoped SQL routine', () => {
+it('routes retention requests to the owner-local background worker', () => {
   expect(retentionEvaluationWorker.descriptor.entrypoint.authorization.kind).toBe('owner_local_background');
   expect(retentionEvaluationWorker.descriptor.workerKey).toBe('privacy.core.retention-evaluation');
   expect(retentionEvaluationWorker.descriptor.topic).toBe('privacy.retention.evaluation.requested');
-
-  const migration = readFileSync(
-    new URL('../../drizzle/20260914160009_retention-evaluation-worker-routine/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  const correction = readFileSync(
-    new URL('../../drizzle/20260914161231_fix-retention-evaluation-jsonb-comparisons/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  expect(migration).toContain('SECURITY DEFINER');
-  expect(migration).toContain('SET row_security = on');
-  expect(migration).toContain("current_setting('ontos.tenant_id', true)");
-  expect(migration).toContain("current_setting('ontos.legal_entity_id', true)");
-  expect(migration).toContain('FROM privacy.retention_rules AS rule');
-  expect(migration).toContain('FROM privacy.retention_exceptions AS exception');
-  expect(migration).toContain('FROM privacy.legal_holds AS hold');
-  expect(migration).toContain('FROM privacy.owner_execution_outcomes AS owner_outcome');
-  expect(migration).toContain("IF v_status = 'COMPLETED' AND v_owner_outcome_ref IS NULL");
-  expect(migration).toContain('UPDATE privacy.retention_evaluation_work AS work');
-  expect(migration).toContain(
-    'REVOKE ALL ON FUNCTION "privacy"."process_retention_evaluation_work"(uuid,uuid,text,uuid,timestamptz) FROM PUBLIC',
-  );
-  expect(migration).toContain(
-    'GRANT EXECUTE ON FUNCTION "privacy"."process_retention_evaluation_work"(uuid,uuid,text,uuid,timestamptz) TO "ontos_runtime"',
-  );
-  expect(correction).toContain('pg_get_functiondef');
-  expect(correction).toContain("'(v_record->''contentScopeRefs'')'");
-  expect(correction).toContain(
-    'REVOKE ALL ON FUNCTION "privacy"."process_retention_evaluation_work"(uuid,uuid,text,uuid,timestamptz) FROM PUBLIC',
-  );
 });

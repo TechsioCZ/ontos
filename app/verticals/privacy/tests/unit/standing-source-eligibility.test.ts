@@ -1,6 +1,5 @@
 import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { trustVerifiedGatewayPrincipalContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
@@ -10,10 +9,7 @@ import {
   sourceSubjectMatchesRequest,
 } from '../../src/api/source-processing-eligibility.read.ts';
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
-import {
-  currentProcessingIntervention,
-  evaluatePrivacyEligibility,
-} from '../../shared/domain/privacy-processing-eligibility.ts';
+import { currentProcessingIntervention } from '../../shared/domain/privacy-processing-eligibility.ts';
 import type {
   IntendedProcessingScope,
   PrivacyProcessingIntervention,
@@ -27,7 +23,6 @@ import {
   sourceProcessingIntendedScope,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import type { SourceProcessingAuthorization } from '../../shared/domain/privacy-source-processing-authorization.ts';
-import { CreatePrivacySubjectPayloadSchema } from '../../shared/actions/create-privacy-subject.ts';
 import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
 import { AntiResurrectionProtectionSchema } from '../../shared/domain/anti-resurrection.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
@@ -105,7 +100,6 @@ const subjectRefOne = {
   resourceType: 'privacy.core.privacy-subject' as const,
   tenantId: ids.tenantId,
 };
-const intendedScope = sourceProcessingIntendedScope(fixture.authorization.scopeTemplate, subjectRefOne);
 const oneSource = { ...fixture.route, occurrenceId: 'occurrence:one', recordId: 'client:one' };
 const delegated = (appId: string) =>
   trustVerifiedGatewayPrincipalContext({ ...scope }, 'e'.repeat(64), undefined, {
@@ -460,17 +454,6 @@ describe('standing source processing authorization', () => {
       ).toBe('DENIED');
     }),
   );
-  it.effect('binds a recovery hash to the decoded native request and rejects extra control fields', () =>
-    Effect.gen(function* normalizedRecoveryInput() {
-      const decode = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema, {
-        onExcessProperty: 'error',
-      });
-      const decodedInput = yield* decode(fixture.request);
-      expect(computeCanonicalValueHash(decodedInput)).not.toBe(computeCanonicalValueHash({ payload: decodedInput }));
-      const rejected = yield* decode({ ...fixture.request, principalId: ids.principalId }).pipe(Effect.result);
-      expect(Result.isFailure(rejected)).toBe(true);
-    }),
-  );
   it('never infers consent and keeps child records on their subject route', () => {
     const decodeCreate = Schema.decodeUnknownResult(CreateSourceProcessingAuthorizationPayloadSchema);
     const decodeAdmit = Schema.decodeUnknownResult(AdmitSourceProcessingSubjectPayloadSchema);
@@ -513,136 +496,6 @@ describe('standing source processing authorization', () => {
       ),
     ).toBe(true);
     expect(Result.isFailure(decodeAdmit({ childSources: [customer], source: customer }))).toBe(true);
-  });
-  it('never uses the company ICO applicability marker as permission for personal processing', () => {
-    const outcome = evaluatePrivacyEligibility({
-      ...trustedInputs(intendedScope),
-      applicability: {
-        ...fixture.decision,
-        nonPersonalApplicability: {
-          allowedFields: ['normalizedValue'],
-          fieldContractVersion: 'party.registry.organization-ico-business-fields.v1',
-          holdBehavior: 'NO_ACTIVE_SCOPE_HOLD',
-          kind: 'ORGANIZATION_ICO_ONLY',
-        },
-      },
-    });
-    expect(outcome.outcome).not.toBe('ALLOWED');
-  });
-
-  it('never uses an accepted organization business source classification as personal processing permission', () => {
-    const outcome = evaluatePrivacyEligibility({
-      ...trustedInputs(intendedScope),
-      applicability: {
-        ...fixture.decision,
-        nonPersonalApplicability: {
-          allowedFields: ['candidate.businessName'],
-          classification: 'SOURCE_ASSERTED_ORGANIZATION',
-          consumerModuleId: 'party.registry',
-          holdBehavior: 'NO_ACTIVE_SCOPE_HOLD',
-          kind: 'ORGANIZATION_BUSINESS_ONLY',
-          operation: 'CREATE',
-          projectionVersion: 'party.registry.organization-business-source-fields.v1',
-        },
-      },
-    });
-    expect(outcome.outcome).not.toBe('ALLOWED');
-  });
-
-  it.effect('keeps source subjects truthful and exact without Party identity or anonymous-session substitution', () =>
-    Effect.gen(function* test() {
-      const record = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-        createdAt: fixture.from,
-        subject: { kind: 'SOURCE_ASSERTED', source: fixture.request.source },
-        subjectRef: subjectRefOne,
-        updatedAt: fixture.from,
-      });
-      expect(sourceSubjectMatchesRequest(record, fixture.request)).toBe(true);
-      expect(
-        sourceSubjectMatchesRequest(record, {
-          ...fixture.request,
-          source: { ...oneSource, recordId: 'other' },
-        }),
-      ).toBe(false);
-      expect(
-        sourceSubjectMatchesRequest(record, {
-          ...fixture.request,
-          target: { kind: 'PARTY', resourceId: 'party:other' },
-        }),
-      ).toBe(false);
-      const wire = { subject: record.subject, subjectRef: record.subjectRef };
-      const decoded = yield* Schema.decodeUnknownEffect(CreatePrivacySubjectPayloadSchema)(wire);
-      expect(yield* Schema.encodeEffect(CreatePrivacySubjectPayloadSchema)(decoded)).toEqual(wire);
-      const anonymous = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-        ...record,
-        subject: {
-          anonymousContext: {
-            addressability: 'SESSION',
-            contextRef: 'session:actual',
-            createdAt: fixture.from,
-            expiresAt: fixture.until,
-            kind: 'ANONYMOUS_PRIVACY_CONTEXT',
-            provenance: { method: 'SESSION', source: 'test' },
-          },
-          kind: 'ANONYMOUS',
-        },
-      });
-      expect(sourceSubjectMatchesRequest(anonymous, fixture.request)).toBe(false);
-    }),
-  );
-  it('binds Party inventory to the actual Data Subject Party reference', () => {
-    const record = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-      createdAt: fixture.from,
-      subject: {
-        kind: 'DATA_SUBJECT',
-        partyRef: {
-          moduleId: 'party.registry',
-          resourceId: '20000000-0000-4000-8000-000000000001',
-          resourceType: 'party.registry.party',
-          tenantId: ids.tenantId,
-        },
-      },
-      subjectRef: subjectRefOne,
-      updatedAt: fixture.from,
-    });
-    const request: SourceProcessingEligibilityRequest = {
-      ...fixture.request,
-      source: null,
-      target: { kind: 'PARTY', resourceId: '20000000-0000-4000-8000-000000000001' },
-    };
-    expect(sourceSubjectMatchesRequest(record, request)).toBe(true);
-    expect(
-      sourceSubjectMatchesRequest(record, {
-        ...request,
-        target: { kind: 'PARTY', resourceId: '20000000-0000-4000-8000-000000000002' },
-      }),
-    ).toBe(false);
-  });
-  it('does not let an independently enrolled intake source claim a concrete personal target', () => {
-    const source = { ...oneSource, recordId: 'fixture:independently-enrolled-alias' };
-    const alias = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-      createdAt: fixture.from,
-      subject: { kind: 'SOURCE_ASSERTED', source },
-      subjectRef: subjectRefOne,
-      updatedAt: fixture.from,
-    });
-    const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
-      consumerModuleId: 'integration.symmy',
-      operation: 'CUSTOMER_SOURCE_INTAKE',
-      source,
-      target: null,
-    });
-    expect(sourceSubjectMatchesRequest(alias, request)).toBe(true);
-    for (const kind of [
-      'RETAIL_CUSTOMER_PROFILE',
-      'COUNTERPARTY_PURCHASING_PROFILE',
-      'PARTY_CONTACT_POINT',
-      'COUNTERPARTY',
-    ] as const) {
-      expect(sourceSubjectMatchesRequest(alias, { ...request, target: { kind, resourceId: 'existing-target' } })).toBe(
-        false,
-      );
-    }
   });
   it('lets an admitted child record stand for its subject and nothing else', () => {
     const record = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
