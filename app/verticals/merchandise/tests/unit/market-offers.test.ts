@@ -64,6 +64,9 @@ it('converts gross CZK into market minor units, rounded half-up to the rounding 
   // 289 Kč × 0.17 = 49.13 zł → 49 zł
   expect(convertGrossMinor(28_900, pln)).toBe(4900);
   expect(convertGrossMinor(0, eur)).toBe(0);
+  // A positive catalogue price never becomes zero in the market currency: one minor step is the floor.
+  expect(convertGrossMinor(11, { exchangeRate: '0.04', roundingMinor: 1 })).toBe(1);
+  expect(convertGrossMinor(1, { exchangeRate: '0.04', roundingMinor: 10 })).toBe(10);
   // 1 290 Kč × 0.92 = 1 186.80 Kč → 1 187 Kč (B2B price list in CZK)
   expect(convertGrossMinor(129_000, { exchangeRate: '0.92', roundingMinor: 100 })).toBe(118_700);
   // exact decimal math, no binary floating point drift: 0.041 has no exact double

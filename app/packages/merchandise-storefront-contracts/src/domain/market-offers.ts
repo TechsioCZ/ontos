@@ -128,15 +128,22 @@ const rateParts = (rate: string) => {
 const floorDiv = (a: bigint, b: bigint): bigint => (a >= 0n ? a / b : -((-a + b - 1n) / b));
 const ceilDiv = (a: bigint, b: bigint): bigint => -floorDiv(-a, b);
 
-/** Gross CZK minor → market currency minor, rounded half-up to `roundingMinor`. CZK × 1 / 1 is the identity. */
+/**
+ * Gross CZK minor → market currency minor, rounded half-up to `roundingMinor`. CZK × 1 / 1 is the identity.
+ * A positive catalogue price never rounds to zero in a market currency: the smallest positive step is the floor,
+ * so a cheap item stays sellable (e.g. 0.11 Kč at 0.04 and 1 minor step is 0.01 €, not 0.00 €).
+ */
 export const convertGrossMinor = (grossCzkMinor: number, pricing: Omit<MarketPricing, 'currency'>): number => {
+  if (grossCzkMinor <= 0) {
+    return 0;
+  }
   const { denominator, numerator } = rateParts(pricing.exchangeRate);
   const step = BigInt(pricing.roundingMinor);
   const scaled = BigInt(grossCzkMinor) * numerator;
   const unit = denominator * step;
   // round_half_up(scaled / unit) = floor((2 × scaled + unit) / (2 × unit))
   const steps = floorDiv(2n * scaled + unit, 2n * unit);
-  return Number(steps * step);
+  return Number(steps === 0n ? step : steps * step);
 };
 
 /**
@@ -213,11 +220,22 @@ export const czkBoundsForMarket = (
   // convert(g) >= min ⟺ round(x) >= k, k = ceil(min / r) ⟺ x >= k - ½ ⟺ g >= (2k - 1) × d × r / (2n)
   // convert(g) <= max ⟺ round(x) <= m, m = floor(max / r) ⟺ x < m + ½ ⟺ g < (2m + 1) × d × r / (2n)
   const lower = (minMinor: number) => {
+    if (minMinor <= 0) {
+      return 0;
+    }
+    // Positive CZK prices below one rounding step clamp up to the step, so any positive gross satisfies min <= step.
+    if (BigInt(minMinor) <= step) {
+      return 1;
+    }
     const k = ceilDiv(BigInt(minMinor), step);
     const minimum = ceilDiv((2n * k - 1n) * denominator * step, 2n * numerator);
     return Number(minimum < 0n ? 0n : minimum);
   };
   const upper = (maxMinor: number) => {
+    // Zero gross is the only price below one rounding step after conversion; positive prices start at the step.
+    if (BigInt(maxMinor) < step) {
+      return 0;
+    }
     const m = floorDiv(BigInt(maxMinor), step);
     return Number(ceilDiv((2n * m + 1n) * denominator * step, 2n * numerator) - 1n);
   };
