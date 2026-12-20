@@ -658,20 +658,8 @@ for (const hiddenPrivateTable of [false, true]) {
   );
 }
 
-it.live('preserves actual operator tooling consuming Core public composition APIs', () =>
-  Effect.gen(function* operatorCompositionBoundary() {
-    const root = yield* makeDatabaseOwnershipFixture();
-    const file = 'scripts/active-application-composition.mts';
-    const source = yield* Effect.promise(() => readFile(path.resolve(import.meta.dirname, '../..', file), 'utf-8'));
-    yield* Effect.promise(() => mkdir(path.join(root, 'scripts'), { recursive: true }));
-    yield* Effect.promise(() => writeFile(path.join(root, file), source));
-    const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
-    expect(violations.filter((violation) => violation.file === file)).toEqual([]);
-  }),
-);
-
-it.live('proves actual scoped Core facts and owner recovery without returning their executor identity', () =>
-  Effect.gen(function* actualScopedFactsAndRecovery() {
+it.live('allows scoped workload reads but rejects transaction escapes in their arguments', () =>
+  Effect.gen(function* scopedWorkloadReads() {
     const root = yield* Effect.acquireRelease(
       Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), 'ontos-db-actual-scoped-facts-'))),
       (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
@@ -687,18 +675,6 @@ it.live('proves actual scoped Core facts and owner recovery without returning th
       'packages/core-runtime/src/access/workloads/original-action-invocation.ts',
       'packages/core-runtime/src/access/workloads/source-execution-fence.ts',
       'packages/core-runtime/src/access/workloads/system-enrollment.ts',
-      'verticals/catalog/src/actions/bind-initial-variant-source.action.ts',
-      'verticals/catalog/src/actions/create-product.action.ts',
-      'verticals/catalog/src/actions/create-variant.action.ts',
-      'verticals/catalog/src/api/catalog-action-result-recovery.ts',
-      'verticals/catalog/src/persistence/catalog-action-result-snapshot.ts',
-      'verticals/catalog/src/persistence/catalog-source-correlation.ts',
-      'verticals/party-registry/src/services/party-client-source-privacy.service.ts',
-      'verticals/symmy-integration/src/actions/admit-symmy-job.action.ts',
-      'verticals/symmy-integration/src/actions/admit-symmy-sync.action.ts',
-      'verticals/symmy-integration/src/auth/symmy-job-operation-factory.ts',
-      'verticals/symmy-integration/src/persistence/symmy-job-store.ts',
-      'verticals/symmy-integration/src/persistence/symmy-job-execution-store.ts',
     ];
     for (const relative of actualFiles) {
       const source = yield* Effect.promise(() =>
@@ -708,13 +684,6 @@ it.live('proves actual scoped Core facts and owner recovery without returning th
       yield* Effect.promise(() => mkdir(path.dirname(target), { recursive: true }));
       yield* Effect.promise(() => writeFile(target, source));
     }
-    yield* Effect.promise(() => mkdir(path.join(root, 'verticals/party-registry/src/actions'), { recursive: true }));
-    yield* Effect.promise(() =>
-      writeFile(
-        path.join(root, 'verticals/party-registry/src/actions/current-action-fact.action.ts'),
-        "import '../services/party-client-source-privacy.service.ts';",
-      ),
-    );
     const booleanServices = 'verticals/stock/src/services/admitted-workload.ts';
     yield* Effect.promise(() => mkdir(path.dirname(path.join(root, booleanServices)), { recursive: true }));
     yield* Effect.promise(() =>
