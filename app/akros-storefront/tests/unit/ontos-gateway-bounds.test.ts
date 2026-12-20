@@ -58,7 +58,8 @@ const serveGateway = async () => {
       json(response, 200, JSON.stringify({ access_token: "bounds-token", expires_in: 3600 }));
     } else {
       respond(
-        text.includes('"path":"/reads/') || request.url.endsWith("/merchandise/records"),
+        text.includes('"path":"/reads/') ||
+          request.url.endsWith("/currency-aware/merchandise/records"),
         response,
       );
     }
@@ -125,12 +126,12 @@ it("saturation admits no extra owner work, then recovers permits after body abor
   const controllers = Array.from({ length: REQUEST_LIMIT }, () => new AbortController());
   const pending = controllers.map(async (caller) => {
     await expect(
-      storefrontRead("/merchandise/records", {}, { signal: caller.signal }),
+      storefrontRead("/currency-aware/merchandise/records", {}, { signal: caller.signal }),
     ).rejects.toMatchObject({ kind: "cancelled" });
   });
   await started.promise;
   const before = credentials;
-  await expect(storefrontRead("/merchandise/records", {})).rejects.toMatchObject({
+  await expect(storefrontRead("/currency-aware/merchandise/records", {})).rejects.toMatchObject({
     kind: "overloaded",
   });
   expect(credentials - before).toBe(0);
@@ -141,7 +142,9 @@ it("saturation admits no extra owner work, then recovers permits after body abor
   respond = (_, response) => {
     relayed(response, 200, JSON.stringify({ recovered: true }));
   };
-  await expect(storefrontRead("/merchandise/records", {})).resolves.toEqual({ recovered: true });
+  await expect(storefrontRead("/currency-aware/merchandise/records", {})).resolves.toEqual({
+    recovered: true,
+  });
 });
 
 it("keeps the total deadline after headers and counts streamed error bodies", async () => {
@@ -151,7 +154,9 @@ it("keeps the total deadline after headers and counts streamed error bodies", as
   };
   const operation = await network.runtime.runPromise(createOperation({ timeoutMs: 150 }));
   try {
-    await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
+    await expect(
+      storefrontRead("/currency-aware/merchandise/records", {}, { operation }),
+    ).rejects.toMatchObject({
       kind: "deadline",
     });
   } finally {
@@ -162,13 +167,13 @@ it("keeps the total deadline after headers and counts streamed error bodies", as
     response.write("x".repeat(ERROR_BYTES));
     response.end("ž");
   };
-  await expect(storefrontRead("/merchandise/records", {})).rejects.toMatchObject({
+  await expect(storefrontRead("/currency-aware/merchandise/records", {})).rejects.toMatchObject({
     kind: "body_oversize",
   });
 });
 
 it("never replays a mutation or one-time verification GET", async () => {
-  await expect(storefrontAction("/orders", {}, "stable-key")).rejects.toMatchObject({
+  await expect(storefrontAction("/currency-aware/orders", {}, "stable-key")).rejects.toMatchObject({
     status: 503,
   });
   expect(credentials).toBe(1);
@@ -199,7 +204,9 @@ it.each([400, 403])("does not replay arbitrary %s responses", async (status: num
     attempts += 1;
     relayed(response, status, JSON.stringify({ code: "terminal" }));
   };
-  await expect(storefrontRead("/merchandise/records", {})).rejects.toMatchObject({ status });
+  await expect(storefrontRead("/currency-aware/merchandise/records", {})).rejects.toMatchObject({
+    status,
+  });
   expect(attempts).toBe(1);
 });
 
@@ -261,7 +268,7 @@ it("charges one request for concurrent derived reads and queues excess fanout wi
   };
   const reads = Array.from({ length: REQUEST_LIMIT + 1 }, () =>
     storefrontRead(
-      "/merchandise/records",
+      "/currency-aware/merchandise/records",
       {},
       { operation: request, signal: new AbortController().signal },
     ),

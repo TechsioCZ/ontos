@@ -20,7 +20,7 @@ export const zboziItem = (item: FeedItem, context: FeedContext): string =>
     element("DESCRIPTION", item.description?.slice(0, 1024)),
     element("URL", pageUrl(item, context)),
     element("IMGURL", imageUrl(item, context)),
-    element("PRICE_VAT", amount(item.priceMinor)),
+    element("PRICE_VAT", amount(item)),
     element("MANUFACTURER", item.brand),
     element("CATEGORYTEXT", item.categoryTrail.join(" | ")),
     element("DELIVERY_DATE", item.inStock ? "0" : "-1"),

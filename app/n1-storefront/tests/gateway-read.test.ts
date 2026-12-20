@@ -247,7 +247,7 @@ describe("governed read timing log", () => {
       const fiber = yield* Effect.forkChild(
         readStorefront(
           config,
-          "/merchandise/records",
+          "/currency-aware/merchandise/records",
           { at: "2026-11-03T00:00:00Z" },
           Schema.Struct({ message: Schema.String }),
           { operation },
@@ -270,7 +270,7 @@ describe("governed read timing log", () => {
       expect(logs[0]?.annotations).toMatchObject({
         attempt: 1,
         durationMs: 50,
-        route: "/merchandise/records",
+        route: "/currency-aware/merchandise/records",
         serverTiming: "none",
         status: "transport",
       });

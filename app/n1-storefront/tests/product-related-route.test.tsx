@@ -82,7 +82,7 @@ beforeAll(() => {
       if (read.readName === "current-market-catalog") {
         return window.Response.json(marketCatalog);
       }
-      expect(read.readName).toBe("/merchandise/records");
+      expect(read.readName).toBe("/currency-aware/merchandise/records");
       const query = read.query.view?.storefrontCatalog;
       if (query === undefined) {
         throw new Error("Expected a storefront catalog query");

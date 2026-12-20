@@ -345,7 +345,7 @@ const MarketDetailBody = ({ context, routeParams }: MarketDetailPageProps) => {
     onNone: () => <StatusText status="error">{text(NOT_FOUND)}</StatusText>,
     onSome: (value) => (
       <MarketDetailContent
-        key={`${value.legalEntityId}|${value.marketId}`}
+        key={`${value.tenantId}|${value.legalEntityId}|${value.marketId}`}
         legalEntityId={value.legalEntityId}
         marketId={value.marketId}
         tenantId={value.tenantId}

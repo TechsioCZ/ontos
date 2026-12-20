@@ -18,7 +18,7 @@ import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { edgeTest, publicAction } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import { storefrontProblemSchemas } from './problems.ts';
-import { PORTAL_CUSTOMER_ACCOUNT } from './storefront-merchandise.ts';
+import { PORTAL_CUSTOMER_ACCOUNT, V1MarketSchema } from './storefront-merchandise.ts';
 
 /** Merchandise's storefront order Action. */
 export const PLACE_STOREFRONT_ORDER = 'demo.merchandise.place-storefront-order';
@@ -52,6 +52,22 @@ const placeCodes = [
   'STOREFRONT_NOT_PERMITTED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+export const V1OrderResultSchema = Schema.Struct({
+  ...StorefrontOrderResultSchema.fields,
+  market: Schema.optionalKey(V1MarketSchema),
+});
+
+const placeFacts = publicAction({
+  audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
+  errorCodes: placeCodes,
+  negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
+  ownerOperations: [PORTAL_CUSTOMER_ACCOUNT, PLACE_STOREFRONT_ORDER],
+  permission: `${PLACE_STOREFRONT_ORDER}; ${PERMISSION_RELAY}`,
+  positive: [edgeTest(TEST_FILE, 'ACT-01')],
+  purpose:
+    'Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; an outcome for an order staff cancelled meanwhile is refused (`ORDER_NOT_PAYABLE`) and records nothing. It opens an online payment of a placed order again (`StartStorefrontPayment`, outcome `PAYMENT_STARTED`, nothing written) only for its own shopper: the guest naming the order’s secret `clientRequestId`, or the customer whose `customerAccountId` the portal session proves; another shopper’s order is `NOT_FOUND`, a cancelled one `ORDER_NOT_PAYABLE` and a paid one `ORDER_ALREADY_PAID`. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.',
+});
+
 const storefrontOrdersEndpoints = [
   HttpApiEndpoint.post('save-carts', '/storefront/v1/merchandise/customer-carts', {
     error: storefrontProblemSchemas,
@@ -59,6 +75,11 @@ const storefrontOrdersEndpoints = [
     success: Schema.Struct({ revision: Schema.Int }),
   }),
   HttpApiEndpoint.post('place', '/storefront/v1/orders', {
+    error: storefrontProblemSchemas,
+    payload: PlaceStorefrontOrderPayloadSchema,
+    success: V1OrderResultSchema,
+  }),
+  HttpApiEndpoint.post('place-currency', '/storefront/v1/currency-aware/orders', {
     error: storefrontProblemSchemas,
     payload: PlaceStorefrontOrderPayloadSchema,
     success: StorefrontOrderResultSchema,
@@ -71,16 +92,8 @@ export const StorefrontOrdersChannelApi = HttpApi.make('StorefrontOrdersChannelA
     .middleware(StorefrontChannelBoundary)
     .annotateMerge(
       storefrontEndpoints(storefrontOrdersEndpoints, {
-        place: publicAction({
-          audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
-          errorCodes: placeCodes,
-          negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
-          ownerOperations: [PORTAL_CUSTOMER_ACCOUNT, PLACE_STOREFRONT_ORDER],
-          permission: `${PLACE_STOREFRONT_ORDER}; ${PERMISSION_RELAY}`,
-          positive: [edgeTest(TEST_FILE, 'ACT-01')],
-          purpose:
-            'Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; an outcome for an order staff cancelled meanwhile is refused (`ORDER_NOT_PAYABLE`) and records nothing. It opens an online payment of a placed order again (`StartStorefrontPayment`, outcome `PAYMENT_STARTED`, nothing written) only for its own shopper: the guest naming the order’s secret `clientRequestId`, or the customer whose `customerAccountId` the portal session proves; another shopper’s order is `NOT_FOUND`, a cancelled one `ORDER_NOT_PAYABLE` and a paid one `ORDER_ALREADY_PAID`. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.',
-        }),
+        place: placeFacts,
+        'place-currency': placeFacts,
         'save-carts': publicAction({
           audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
           errorCodes: placeCodes,

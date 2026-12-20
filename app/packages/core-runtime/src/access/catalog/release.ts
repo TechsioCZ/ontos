@@ -159,11 +159,13 @@ export const verifiedRelease = (release: StoredRelease, previous?: CatalogSnapsh
 
 /**
  * Whether these declarations produced a release published before releases recorded `fields`. Its digest
- * covers everything about an entry except those paths, so the declarations have to reproduce all of it.
+ * covers everything about an entry except those paths, so the declarations have to reproduce all of it. The
+ * demo trunk retired capabilities before releases carried fields; such a release's own retirements are part
+ * of its digest, as `verifiedRelease` reads them, and the declarations still have to reproduce every entry.
  */
 export const publishedBeforeFields = (release: StoredRelease, declared: readonly CatalogSnapshotEntry[]): boolean => {
   const entries = publishedEntriesOf(release);
-  if ((release.retired?.length ?? 0) > 0 || entries.some((entry) => entry.fields !== undefined)) {
+  if (entries.some((entry) => entry.fields !== undefined)) {
     return false;
   }
   const moduleKeys = new Set<string>(entries.map(({ moduleKey }) => moduleKey));
@@ -171,7 +173,10 @@ export const publishedBeforeFields = (release: StoredRelease, declared: readonly
   const asPublished = declared.flatMap(({ admitsAdminSurface: _page, searchAliasesRecorded: _alias, ...entry }) =>
     moduleKeys.has(entry.moduleKey) ? [entry] : [],
   );
-  return digestOfLines(encodedLines(asPublished, 'beforeFields')) === release.digest;
+  return (
+    digestOfLines([...encodedLines(asPublished, 'beforeFields'), ...retirementLines(release.retired ?? [])]) ===
+    release.digest
+  );
 };
 
 const publishedInputs = (input: BuildAccessCatalogReleaseInput): readonly PublishedDescriptorInput[] => {

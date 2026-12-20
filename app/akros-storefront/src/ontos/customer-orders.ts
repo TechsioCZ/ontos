@@ -151,7 +151,7 @@ export const customerOrderPage = (
 
 /**
  * The orders of the customer the presented portal session proves: the edge asks the portal realm for the account and
- * reads only its orders (`GET /storefront/v1/merchandise/customer-orders`); the storefront never names the customer.
+ * reads only its orders (`GET /storefront/v1/currency-aware/merchandise/customer-orders`); the storefront never names the customer.
  */
 export const readCustomerOrders = async (
   account: CustomerAccount,
@@ -164,10 +164,14 @@ export const readCustomerOrders = async (
     query.set("orderId", orderId);
   }
   const { cookie, origin } = await requestPortal();
-  const body = await storefrontRead(`/merchandise/customer-orders?${query.toString()}`, undefined, {
-    ...options,
-    shopper: { cookie: portalCookie(cookie), origin },
-  });
+  const body = await storefrontRead(
+    `/currency-aware/merchandise/customer-orders?${query.toString()}`,
+    undefined,
+    {
+      ...options,
+      shopper: { cookie: portalCookie(cookie), origin },
+    },
+  );
   if (!isCustomerOrders(body)) {
     throw new Error("OntOS customer order response is malformed");
   }

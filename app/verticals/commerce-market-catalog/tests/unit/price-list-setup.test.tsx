@@ -1,4 +1,5 @@
 // @rstest-environment happy-dom
+import { HttpRouter, HttpServerResponse } from 'effect/http';
 // The real i18n/router and merchandise client drive the confirmation. The Shell gateway and the owner's
 // Action endpoint answer in process, recording the commands the browser actually sends.
 import { acted, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
@@ -66,7 +67,20 @@ const copy = {
 const commands: (typeof ManageMarketsPayloadSchema.Encoded)[] = [];
 const result = Schema.decodeUnknownSync(ApplyCommandResultSchema)({ entityIds: [], marketRevision: 1, revision: 4 });
 const OwnerApi = ManageMarketsActionApi.prefix('/merchandise-api');
+let availability: 'ready' | 'empty' | 'error' = 'ready';
 const network = browserNetwork(
+  HttpRouter.add(
+    'POST',
+    '/shell-super-app-api/market-currency/eligible',
+    Effect.sync(() => {
+      if (availability === 'error') {
+        return HttpServerResponse.empty({ status: 503 });
+      }
+      return availability === 'empty'
+        ? HttpServerResponse.jsonUnsafe({ additions: [], currencies: [], retained: [] })
+        : HttpServerResponse.jsonUnsafe({ additions: [], currencies: ['CZK'], defaultCurrency: 'CZK', retained: [] });
+    }),
+  ),
   shellGatewayIssuer({ merchandise: '/merchandise-api' }).application,
   serveApi(
     OwnerApi,
@@ -97,16 +111,37 @@ const click = (button: HTMLButtonElement | null | undefined) =>
   });
 
 beforeEach(() => {
+  availability = 'ready';
   commands.length = 0;
 });
 
 afterEach(unmountAll);
 
 describe('setting up the price list of a market', () => {
+  it.live('distinguishes an owner failure from an empty result and never invents a currency', () =>
+    Effect.gen(function* empty() {
+      availability = 'error';
+      yield* pinTestDocument;
+      yield* mount();
+      yield* waitUntil(() => document.body.textContent.includes(czech('commerce-market-catalog.form.currencyError')));
+      expect(setupButton()?.disabled).toBe(true);
+      availability = 'empty';
+      yield* click(
+        [...document.querySelectorAll('button')].find(
+          (button) => button.textContent === czech('commerce-market-catalog.form.currencyRetry'),
+        ),
+      );
+      yield* waitUntil(() => document.body.textContent.includes(czech('commerce-market-catalog.form.currencyEmpty')));
+      expect(setupButton()?.disabled).toBe(true);
+      expect(commands).toHaveLength(0);
+    }).pipe(Effect.provide(network)),
+  );
+
   it.live('asks first, naming the market and the currency, and sends nothing until confirmed', () =>
     Effect.gen(function* asksFirst() {
       yield* pinTestDocument;
       yield* mount();
+      yield* waitUntil(() => setupButton()?.disabled === false);
       yield* click(setupButton());
       yield* networkIdle;
       yield* settle;
@@ -124,6 +159,7 @@ describe('setting up the price list of a market', () => {
       yield* mount((message) => {
         done.push(message);
       });
+      yield* waitUntil(() => setupButton()?.disabled === false);
       yield* click(setupButton());
       yield* settle;
       yield* click(confirmButton());

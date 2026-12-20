@@ -51,6 +51,30 @@ const owners: Owners = ({ pathname }) => {
 };
 
 describe('Storefront Merchandise reads (demo)', () => {
+  it.live('RD-01 RD-06 preserves market currency and account proof on currency-aware reads', () =>
+    Effect.gen(function* currencyReads() {
+      const market = { configured: true, currency: 'GBP', marketId: '11111111-1111-4111-8111-111111111111' };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (call) =>
+        call.pathname === RECORDS_PATH ? json(200, { ...page, market, staffOnly: true }) : owners(call),
+      );
+      const view = { storefront: true, storefrontCatalog: { fields: 'card', page: 1 } };
+      const catalog = yield* wire.send(ask('/currency-aware/merchandise/records', { view }));
+      expect(decodeJson(catalog.text)).toStrictEqual({ ...page, market });
+      const path = '/currency-aware/merchandise/customer-orders';
+      const refused = yield* wire.send({ ...customerOrders('', { 'ontos-customer-session': null }), path });
+      expect(refused.status).toBe(401);
+      expect(wire.calls).toHaveLength(1);
+      const answer = yield* wire.send({ ...customerOrders('', { 'ontos-customer-session': SESSION }), path });
+      expect(decodeJson(answer.text)).toStrictEqual({ ...page, market });
+      expect(wire.calls.at(-1)?.body).toMatchObject({
+        view: { storefrontCustomerOrders: { customerAccountId: accountId } },
+      });
+      const legacy = yield* wire.send(customerOrders('', { 'ontos-customer-session': SESSION }));
+      expect(legacy.status).toBe(503);
+      expect(decodeJson(legacy.text)).toMatchObject({ code: 'PRODUCT_DATA_UNAVAILABLE' });
+    }),
+  );
+
   it.live('RD-01 answers a catalog page of the records read with only its storefront fields', () =>
     Effect.gen(function* catalogPage() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
@@ -61,6 +85,21 @@ describe('Storefront Merchandise reads (demo)', () => {
       expect(wire.calls.map(({ body, pathname }) => ({ body, pathname }))).toStrictEqual([
         { body: { view }, pathname: RECORDS_PATH },
       ]);
+    }),
+  );
+
+  it.live('answers published currencies unchanged and refuses a fourth currency without repricing', () =>
+    Effect.gen(function* marketCurrency() {
+      for (const currency of ['CZK', 'EUR', 'PLN', 'USD']) {
+        const market = { configured: true, currency, marketId: '50000000-0000-4000-8000-000000000001' };
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, () => json(200, { ...page, market }));
+        const view = { storefront: true, storefrontCatalog: { fields: 'card', page: 1 } };
+        const answer = yield* wire.send(ask('/merchandise/records', { view }));
+        expect(answer.status).toBe(currency === 'USD' ? 503 : 200);
+        expect(decodeJson(answer.text)).toMatchObject(
+          currency === 'USD' ? { code: 'PRODUCT_DATA_UNAVAILABLE' } : { market },
+        );
+      }
     }),
   );
 

@@ -325,7 +325,7 @@ export const marketSettings = merchandiseSchema.table.withRLS(
   (table) => [
     primaryKey({ columns: [table.tenantId, table.legalEntityId, table.marketId] }),
     check('demo_merchandise_market_offer_mode', sql`${table.offerMode} in ('WHOLE_CATALOGUE', 'SELECTED_PRODUCTS')`),
-    check('demo_merchandise_market_currency', sql`${table.currency} in ('CZK', 'EUR', 'PLN')`),
+    check('demo_merchandise_market_currency', sql`${table.currency} ~ '^[A-Z]{3}$'`),
     check('demo_merchandise_market_rate_positive', sql`${table.exchangeRate} > 0`),
     check('demo_merchandise_market_rounding_positive', sql`${table.roundingMinor} >= 1`),
     check('demo_merchandise_market_revision_positive', sql`${table.revision} >= 1`),

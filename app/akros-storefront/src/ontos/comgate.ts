@@ -17,20 +17,24 @@ export const COMGATE_BASE_URL = "https://payments.comgate.cz";
 /** The plain-text acknowledgement Comgate's push expects (HTTP 2xx is the success; this is its documented body). */
 export const COMGATE_NOTIFY_ACKNOWLEDGED = "code=0&message=OK";
 
+const ComgateCurrencySchema = Schema.Literals(["CZK", "EUR", "PLN"]);
+type ComgateCurrency = typeof ComgateCurrencySchema.Type;
+export const isComgateCurrency = Schema.is(ComgateCurrencySchema);
+
 /** Official Comgate create limits per currency in minor units (https://apidoc.comgate.cz/en/api/rest/). */
 const COMGATE_PRICE_RANGES = {
   CZK: { max: 100_000_000, min: 100 },
   EUR: { max: 4_000_000, min: 10 },
   PLN: { max: 17_000_000, min: 100 },
 } as const satisfies Readonly<
-  Record<MarketCurrency, { readonly max: number; readonly min: number }>
+  Record<ComgateCurrency, { readonly max: number; readonly min: number }>
 >;
 /** Comgate asks for the country matching the currency (CZ+CZK, SK+EUR, PL+PLN). */
 const COMGATE_COUNTRY = {
   CZK: "CZ",
   EUR: "SK",
   PLN: "PL",
-} as const satisfies Record<MarketCurrency, string>;
+} as const satisfies Record<ComgateCurrency, string>;
 /** Merchant label the payer sees on the Comgate page (1..16 characters). */
 const COMGATE_LABEL = "AKROS";
 const TRANS_ID = /^[A-Za-z0-9._~-]{1,64}$/u;
@@ -219,6 +223,9 @@ export const createComgatePayment = async (
   },
   baseUrl: string = COMGATE_BASE_URL,
 ): Promise<ComgateCreateAnswer> => {
+  if (!isComgateCurrency(input.currency)) {
+    return { _tag: "REFUSED", code: -1, message: "unsupported Comgate currency" };
+  }
   const range = COMGATE_PRICE_RANGES[input.currency];
   if (
     !Number.isInteger(input.amountMinor) ||
@@ -338,6 +345,9 @@ export const verifyComgateStatus = (
   }
   if (isTestFlag(payment.test) !== config.test) {
     return { _tag: "MISMATCH", reason: "ENVIRONMENT" };
+  }
+  if (!isComgateCurrency(expected.currency)) {
+    return { _tag: "MISMATCH", reason: "AMOUNT" };
   }
   const outcome = mapComgateStatus(payment.status);
   if (

@@ -19,7 +19,7 @@ export const heurekaItem = (item: FeedItem, context: FeedContext): string =>
     element("DESCRIPTION", item.description),
     element("URL", pageUrl(item, context)),
     element("IMGURL", imageUrl(item, context)),
-    element("PRICE_VAT", amount(item.priceMinor)),
+    element("PRICE_VAT", amount(item)),
     element("MANUFACTURER", item.brand),
     element("CATEGORYTEXT", item.categoryTrail.join(" | ")),
     item.inStock ? "<DELIVERY_DATE>0</DELIVERY_DATE>" : "<DELIVERY_DATE></DELIVERY_DATE>",

@@ -1,7 +1,11 @@
 import { Effect, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
-import { CurrencyConflict, CurrencyResponse } from '@app/commerce-market-catalog/currency-save';
-import type { CurrencyConflictReason, CurrencyRequest } from '@app/commerce-market-catalog/currency-save';
+import { CurrencyConflict, CurrencyResponse, EligibleCurrencies } from '@app/commerce-market-catalog/currency-save';
+import type {
+  CurrencyConflictReason,
+  CurrencyRequest,
+  EligibilityRequest,
+} from '@app/commerce-market-catalog/currency-save';
 
 export type CurrencySaveFailure = 'forbidden' | 'unavailable' | CurrencyConflictReason;
 
@@ -39,4 +43,19 @@ export const currencyPolicyAuthority = Effect.gen(function* currencyPolicyAuthor
 }).pipe(
   Effect.timeout('10 seconds'),
   Effect.orElseSucceed(() => false),
+);
+
+export const eligibleCurrencies = Effect.fn('CurrencyPolicyOwner.eligibleCurrencies')(
+  function* eligibleCurrencies(query: typeof EligibilityRequest.Encoded) {
+    const client = yield* HttpClient.HttpClient;
+    const response = yield* client.execute(
+      yield* HttpClientRequest.bodyJson(HttpClientRequest.post('/shell-super-app-api/market-currency/eligible'), query),
+    );
+    if (response.status !== 200) {
+      return yield* Effect.fail(response.status === 403 ? ('forbidden' as const) : ('unavailable' as const));
+    }
+    return yield* Schema.decodeUnknownEffect(EligibleCurrencies)(yield* response.json);
+  },
+  Effect.timeout('10 seconds'),
+  Effect.mapError((failure) => (failure === 'forbidden' ? failure : ('unavailable' as const))),
 );

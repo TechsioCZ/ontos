@@ -1,4 +1,5 @@
 "use client";
+import { formatMarketAmount } from "./price-props";
 
 import { useEffect, useRef, useState } from "react";
 import NextLink from "next/link";
@@ -42,9 +43,6 @@ import type { QuantityDraft, QuantityDrafts } from "./cart-validation";
 
 const issueText = (code: string, d: Dictionary) =>
   cartIssueText(code, d.shopping.issues, d.shopping.rejected);
-const money = (amount: number, locale: string, currency = "CZK") =>
-  new Intl.NumberFormat(locale, { currency, style: "currency" }).format(amount / 100);
-
 const EMPTY_CART_ENTRIES: readonly CartEntry[] = [];
 
 const quantityErrorText = (
@@ -84,6 +82,10 @@ const CartRow = ({
 }) => {
   const cart = useCart();
   const [saveError, setSaveError] = useState(false);
+  const currency = cart?.scope?.currency;
+  if (currency === undefined) {
+    return null;
+  }
   const value = draft?.value ?? String(entry.quantity);
   const quantity = Number(value);
   const maximum = cartQuantityMaximum(entry.stockQuantity, entry.packageQuantity);
@@ -125,7 +127,7 @@ const CartRow = ({
             {priceConfirmed ? (
               <PriceBlock
                 amountLabel={d.priceExcludingVat.replace("{amount}", () =>
-                  money(entry.expectedUnitPriceMinor, locale, cart?.scope?.currency),
+                  formatMarketAmount(entry.expectedUnitPriceMinor, locale, currency, "fixed"),
                 )}
                 state="known"
               />
@@ -219,7 +221,7 @@ const CartRow = ({
             severity="secondary"
             size="md"
           >
-            {d.shopping.acceptPrice}: {money(changedPrice, locale, cart?.scope?.currency)}
+            {d.shopping.acceptPrice}: {formatMarketAmount(changedPrice, locale, currency, "fixed")}
           </Button>
         )}
       </LineItem.Body>

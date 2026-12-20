@@ -81,45 +81,45 @@
     {
       "name": "Typecheck and OntOS API Boundary Rules",
       "typescript-build": true,
-      "commands": "pnpm typecheck\npnpm lint:effect-diagnostics\npnpm lint:effect-diagnostics:demo\npnpm api:check:ontos\npnpm handler-services:check\npnpm --filter ./packages/shared-contracts test:types\npnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts\npnpm --filter ./n1-storefront run test run\n"
+      "commands": "pnpm typecheck\npnpm lint:effect-diagnostics\npnpm lint:effect-diagnostics:demo\npnpm api:check:ontos\npnpm handler-services:check\npnpm --filter ./packages/shared-contracts test:types\npnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts\npnpm --filter ./n1-storefront run test run --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Repository Tooling Tests (1/3)",
-      "commands": "bash scripts/ci/rstest-weighted-shard.sh 1/3 scripts --pool.maxWorkers 2\n"
+      "commands": "bash scripts/ci/rstest-weighted-shard.sh 1/3 scripts --pool.maxWorkers 2 --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Repository Tooling Tests (2/3)",
-      "commands": "bash scripts/ci/rstest-weighted-shard.sh 2/3 scripts --pool.maxWorkers 2\n"
+      "commands": "bash scripts/ci/rstest-weighted-shard.sh 2/3 scripts --pool.maxWorkers 2 --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Repository Tooling Tests (3/3)",
-      "commands": "bash scripts/ci/rstest-weighted-shard.sh 3/3 scripts --pool.maxWorkers 2\n"
+      "commands": "bash scripts/ci/rstest-weighted-shard.sh 3/3 scripts --pool.maxWorkers 2 --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Module Entrypoint and Codesmith Generation Tests",
-      "commands": "pnpm module-entrypoints:check\npnpm test:generation\n"
+      "commands": "pnpm module-entrypoints:check\npnpm test:generation --config \"$PWD/scripts/ci/gate.mts\"\n"
     }
   ],
   "unit": [
     {
       "name": "Unit Tests (Shell 1/2)",
       "node-artifacts": true,
-      "commands": "pnpm --filter ./apps/shell-super-app exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 1/2 unit\n"
+      "commands": "pnpm --filter ./apps/shell-super-app exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 1/2 unit --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Unit Tests (Shell 2/2)",
       "node-artifacts": true,
-      "commands": "pnpm --filter ./apps/shell-super-app exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 2/2 unit\n"
+      "commands": "pnpm --filter ./apps/shell-super-app exec bash \"$PWD/scripts/ci/rstest-weighted-shard.sh\" 2/2 unit --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Unit and Component Tests (Catalog, Commerce Customer Context, and Inventory)",
       "node-artifacts": true,
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:unit\npnpm -r --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:component\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-sort --if-present --filter ./verticals/catalog --filter ./verticals/commerce-customer-context --filter ./verticals/inventory run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     },
     {
       "name": "Unit and Component Tests (Pricing, Market Catalog, Privacy, and Symmy)",
       "node-artifacts": true,
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:unit\npnpm -r --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:component\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:unit --config \"$PWD/scripts/ci/gate.mts\"\npnpm -r --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:component --config \"$PWD/scripts/ci/gate.mts\"\n"
     }
   ],
   "integration": [

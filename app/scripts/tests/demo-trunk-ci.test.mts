@@ -82,8 +82,9 @@ const withoutLineComment = (line: string): string => {
 /** A file's text without comments, so that prose naming a file is not taken for a read. */
 const code = (file: string) => {
   const text = readFileSync(path.join(repository, file), 'utf-8');
+  const source = file.endsWith('.sql.ts') ? text.replaceAll(/^[ \t]*--[^\n]*/gmu, '') : text;
   return /\.(?:[cm]?[jt]sx?)$/u.test(file)
-    ? withoutBlockComments(text).split('\n').map(withoutLineComment).join('\n')
+    ? withoutBlockComments(source).split('\n').map(withoutLineComment).join('\n')
     : text
         .split('\n')
         .map((line) => (line.trimStart().startsWith('#') ? '' : line))
@@ -477,7 +478,10 @@ const PACKAGES = 'packages/';
 const VERTICALS = 'verticals/';
 const WORKSPACE = ['apps/', PACKAGES, VERTICALS, 'topology/'];
 const skippedCommandInputs = new Map<string, readonly string[]>([
-  ['pnpm --filter ./n1-storefront run test run', ['n1-storefront/']],
+  [
+    'pnpm --filter ./n1-storefront run test run --config "$PWD/scripts/ci/gate.mts"',
+    ['n1-storefront/', 'scripts/ci/gate.mts'],
+  ],
   ['pnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts', ['akros-storefront/']],
   ['pnpm --filter ./packages/shared-contracts test:types', ['packages/shared-contracts/']],
   ['pnpm api:check:ontos', [...WORKSPACE, 'package.json']],
@@ -495,7 +499,10 @@ const skippedCommandInputs = new Map<string, readonly string[]>([
     ),
   ],
   ['pnpm module-entrypoints:check', [...WORKSPACE, 'scripts/zerops/module-credential-callers.generated.mts']],
-  ['pnpm test:generation', ['scripts/scaffolding/', ...WORKSPACE]],
+  [
+    'pnpm test:generation --config "$PWD/scripts/ci/gate.mts"',
+    ['scripts/ci/gate.mts', 'scripts/scaffolding/', ...WORKSPACE],
+  ],
   ['pnpm typecheck', programInputs('tsconfig.json')],
 ]);
 /** Whether a repository path lies in an app-relative input. */

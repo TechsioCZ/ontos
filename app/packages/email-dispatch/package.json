@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@app/email-delivery": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@effect/sql-pg": "4.1.4",
     "effect": "4.1.4"

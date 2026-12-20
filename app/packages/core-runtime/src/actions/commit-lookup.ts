@@ -24,6 +24,7 @@ import { computeActionRequestHash } from './canonical-value-hash.ts';
 import { ActionRepository } from './repository.ts';
 import type { ActionInvocationScopeExecutor } from './repository.ts';
 import {
+  actionReplayPayload,
   commitStateOf,
   invocationNotFound,
   logInvocationPersistenceFailure,
@@ -45,6 +46,7 @@ export interface ResolveActionCommitByKeyInput {
     readonly actionKey: string;
     readonly owningModuleKey: string;
     readonly payloadSchema: Schema.ConstraintDecoder<unknown>;
+    readonly responseConstraintKey?: string;
     readonly schemaVersion: string;
   };
   readonly idempotencyKey: unknown;
@@ -148,7 +150,7 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
         try: () =>
           computeActionRequestHash({
             actionKey: action.actionKey,
-            normalizedPayload,
+            normalizedPayload: actionReplayPayload(normalizedPayload, action.responseConstraintKey),
             owningModuleKey: action.owningModuleKey,
             principal: trusted,
             schemaVersion: action.schemaVersion,

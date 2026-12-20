@@ -1,9 +1,11 @@
+import { activeMarketCatalog } from "../support/active-market-catalog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CartLine } from "@/features/cart/cart-state";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { quoteCart } from "@/ontos/quote";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
+import { testMarket } from "../support/market-fixture";
 import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const variant = (id: string, sku: string) => ({
@@ -78,10 +80,18 @@ beforeEach(async () => {
         owner.owner === "commerce-market-catalog" &&
         owner.readName === "current-market-catalog"
       ) {
-        return Response.json({ associations: [], markets: [] });
+        return Response.json(activeMarketCatalog);
       }
       if (owner.owner === "merchandise" && owner.readName === "records") {
-        return Response.json({ products: [group, solo], revision: 1 });
+        return Response.json({
+          market: {
+            configured: true,
+            currency: testMarket.currency,
+            marketId: testMarket.marketId,
+          },
+          products: [group, solo],
+          revision: 1,
+        });
       }
       if (owner.owner === "merchandise" && owner.path === actionPath) {
         return Response.json({

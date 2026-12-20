@@ -175,7 +175,8 @@ test('adding per-tenant commerce credentials preserves generated authentication 
     pricing: { ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET: 'original-signing' },
   });
   const addition = JSON.stringify({ 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: '{"tenant":{}}' } });
-  const merged = JSON.parse(mergeOwnerSecrets(original, addition));
+  const merged = JSON.parse(mergeOwnerSecrets(original, addition, { addOnly: true }));
+  assert.throws(() => mergeOwnerSecrets(JSON.stringify(merged), addition, { addOnly: true }), /refusing to rotate/u);
   assert.deepEqual(merged['shell-super-app'], JSON.parse(original)['shell-super-app']);
   assert.deepEqual(merged.pricing, JSON.parse(original).pricing);
   assert.equal(merged['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, '{"tenant":{}}');

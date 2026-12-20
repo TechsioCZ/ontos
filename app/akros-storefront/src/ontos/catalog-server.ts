@@ -126,7 +126,7 @@ export const readCatalog = async (
   // Merchandise applies the company's saved listing policy for this e-shop.
   const query = { ...storefrontCatalog, storefrontAppId: getConfig(await requestChannel()).appId };
   const body = await storefrontRead(
-    "/merchandise/records",
+    "/currency-aware/merchandise/records",
     {
       view: {
         storefront: true,

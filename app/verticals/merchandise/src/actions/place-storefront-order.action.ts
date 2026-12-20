@@ -49,6 +49,7 @@ export const placeStorefrontOrderAction = defineAction(
     owningModuleKey: 'demo.merchandise',
     payloadSchema: PlaceStorefrontOrderPayloadSchema,
     policies: [],
+    responseConstraintKey: 'acceptedCurrencies',
     resultSchema: ApplyCommandResultSchema,
     schemaVersion: '1',
   },

@@ -5608,7 +5608,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       /** Write rights resolved before the Action's SQL transaction opened; writes never check remotely from here. */
       readonly prepared?: {
         readonly actionInvocationId: string;
-        readonly payload: MerchandiseCommandPayload;
+        readonly payload: MerchandiseCommandPayload & { readonly acceptedCurrencies?: readonly string[] };
         /** What Tax answered before the transaction opened; absent when Tax could not be read. */
         readonly tax: PreparedTax;
         readonly vies?: MerchandiseCommandInput['vies'];
@@ -5799,6 +5799,30 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const outcome = next === working.state ? ('unchanged' as const) : ('applied' as const);
       return { entityIds, erpDocument: { file, outcome }, revision };
     });
+    const admitCurrency = (currency: string | undefined) => {
+      const accepted = prepared?.payload.acceptedCurrencies;
+      return accepted !== undefined && currency !== undefined && !accepted.includes(currency)
+        ? unavailable()
+        : Effect.void;
+    };
+    const admittedOrderMarket = Effect.fn('Merchandise.admittedOrderMarket')(function* admittedOrderMarket(
+      command: Exclude<MerchandiseCommand, AiCommand>,
+    ) {
+      const market =
+        Predicate.isTagged(command, 'PlaceStorefrontOrder') && command.marketId !== undefined
+          ? yield* loadOrderMarketContext(
+              transaction,
+              store,
+              command.marketId,
+              command.lines.map((line) => line.productId),
+            ).pipe(Effect.mapError(unavailable))
+          : undefined;
+      // Use the locked market for both admission and pricing, before syncTax can write.
+      if (market !== undefined && Option.isSome(market.market)) {
+        yield* admitCurrency(market.market.value.currency);
+      }
+      return market;
+    });
     const preparedVies = prepared?.vies;
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand>,
@@ -5813,6 +5837,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (!ownRevisionGuard(command) && !revisionMatches(locked, expectedRevision)) {
         return yield* revisionConflict();
       }
+      const market = yield* admittedOrderMarket(command);
       const { head, synced, tax } = yield* syncTax(locked, command);
       /** The revision of a command that writes no catalog rows itself: advanced once when the sync changed rates. */
       const revisionAfterSync = Effect.fn('Merchandise.revisionAfterSync')(function* revisionAfterSync() {
@@ -5877,15 +5902,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           ? { entityIds: [...gallery.entityIds], image: uploaded, revision, ...version }
           : { entityIds: [...gallery.entityIds], revision, ...version };
       }
-      const market =
-        Predicate.isTagged(command, 'PlaceStorefrontOrder') && command.marketId !== undefined
-          ? yield* loadOrderMarketContext(
-              transaction,
-              store,
-              command.marketId,
-              command.lines.map((line) => line.productId),
-            ).pipe(Effect.mapError(unavailable))
-          : undefined;
       const storefrontBrand = storefrontBrandOf(legalEntityId);
       const cutting = yield* cutConfiguration(command);
       const demoCardGateway = yield* demoCardGatewayEnabled;
@@ -5902,6 +5918,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const commandInput: MerchandiseCommandInput =
         storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };
       const change = yield* evolveMerchandiseState(working.state, command, commandInput);
+      // A replay can name a historical market snapshot rather than today's market.
+      yield* admitCurrency(change.storefrontOrder?.market?.currency);
       const revision = yield* persist(working, change.state, now, tax, synced);
       if (change.sourceUpsert !== undefined) {
         return { entityIds: [...change.entityIds], revision, sourceUpsert: change.sourceUpsert };

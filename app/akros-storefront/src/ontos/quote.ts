@@ -306,7 +306,7 @@ const ownerDryRun = async (
   }
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
   const result = await storefrontAction(
-    "/orders",
+    "/currency-aware/orders",
     { command, expectedRevision: revision },
     // Dry runs save nothing; OntOS refuses reused keys, so every check needs a fresh key.
     `sf-quote-${randomUUID()}`,

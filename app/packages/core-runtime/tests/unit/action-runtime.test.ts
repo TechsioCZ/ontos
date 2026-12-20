@@ -928,8 +928,8 @@ it('repository cause readers reject foreign objects carrying the former cause pr
     }),
     { [formerCauseProperty]: cause },
   );
-  expect(getActionTransactionFailureCause(transactionFailure)).toBe(undefined);
-  expect(getActionInvocationPersistenceFailureCause(persistenceFailure)).toBe(undefined);
+  expect(getActionTransactionFailureCause(transactionFailure)).toBeUndefined();
+  expect(getActionInvocationPersistenceFailureCause(persistenceFailure)).toBeUndefined();
 });
 
 const registration = () =>
@@ -1153,7 +1153,7 @@ it.effect(
       transactionCount: 1,
       transitionCount: 1,
     });
-    expect(harness.flushed.length).toBe(1);
+    expect(harness.flushed).toHaveLength(1);
     expect(harness.flushed[0]?.evidence.dataAccessEvents.length).toBe(1);
     expect(harness.flushed[0]?.evidence.domainEvents.length).toBe(1);
     expect(harness.flushed[0]?.evidence.outboxMessages.length).toBe(1);
@@ -1688,6 +1688,47 @@ it.effect('keeps owner-neutral Actions available without an owner adapter', () =
 );
 
 it.effect(
+  'keeps response constraints in execution but hashes the original command in either retry direction',
+  Effect.fn(function* responseConstraintReplay() {
+    const action = defineAction(
+      {
+        ...registration().descriptor,
+        payloadSchema: Schema.Struct({
+          amount: Schema.Finite,
+          formats: Schema.optionalKey(Schema.Array(Schema.String)),
+        }),
+        responseConstraintKey: 'formats',
+      },
+      (payload) => Effect.succeed({ total: payload.formats === undefined ? 0 : payload.formats.length }),
+    );
+    const guarded = { amount: 3, formats: ['text'] };
+    const plain = { amount: 3 };
+    const original = yield* makeHarness();
+    yield* original.runtime.runAction({
+      payload: plain,
+      principal,
+      registration: registration(),
+      transport: transport('response'),
+    });
+    for (const payload of [guarded, plain, guarded, { ...guarded, amount: 4 }]) {
+      const harness = yield* makeHarness();
+      const result = yield* harness.runtime.runAction({
+        payload,
+        principal,
+        registration: action,
+        transport: transport('response'),
+      });
+      expect(result.total).toBe('formats' in payload ? 1 : 0);
+      if (payload.amount === 3) {
+        expect(harness.requestHashes).toEqual(original.requestHashes);
+      } else {
+        expect(harness.requestHashes).not.toEqual(original.requestHashes);
+      }
+    }
+  }),
+);
+
+it.effect(
   'hashes the encoded representation of decoded DateTime and Option values',
   Effect.fn(function* testProgram5() {
     const occurredAt = '2026-09-07T10:30:00.000Z';
@@ -1818,7 +1859,7 @@ it.effect(
         .pipe(providePrincipalManagementRepository),
     );
     expect(Predicate.isTagged(deniedStart, 'ActionPermissionDenied')).toBe(true);
-    expect(harness.accessQuestions().length).toBe(1);
+    expect(harness.accessQuestions()).toHaveLength(1);
     expect(harness.permissionCounts()).toEqual({ permissionCheckCount: 0, rejectionCount: 1 });
 
     const wrongCheckpoint = yield* Effect.flip(
@@ -2333,7 +2374,7 @@ it.effect(
     );
     expect(Predicate.isTagged(unavailableFailure, 'ActionPermissionCheckError')).toBe(true);
 
-    expect(unavailable.rejections.length).toBe(0);
+    expect(unavailable.rejections).toHaveLength(0);
     expect(unavailable.counts().transactionCount).toBe(0);
     expect(unavailable.stages.includes('permission_checked')).toBe(false);
 
@@ -2479,7 +2520,7 @@ it.effect(
     );
     expect(Predicate.isTagged(unavailableFailure, 'ActionPermissionCheckError')).toBe(true);
 
-    expect(unavailable.rejections.length).toBe(0);
+    expect(unavailable.rejections).toHaveLength(0);
     expect(unavailable.counts().transactionCount).toBe(0);
   }),
 );
@@ -4101,7 +4142,7 @@ it.effect(
       reasonCode: 'counter_locked',
       transport: transport('policy-denied'),
     });
-    expect(harness.flushed.length).toBe(0);
+    expect(harness.flushed).toHaveLength(0);
   }),
 );
 
@@ -4166,7 +4207,7 @@ it.effect(
 
         expect(error.reason.includes('secret')).toBe(false);
         expect(handlerExecutions).toBe(0);
-        expect(harness.finalized.length).toBe(0);
+        expect(harness.finalized).toHaveLength(0);
         expect(harness.counts()).toEqual({
           createCount: 1,
           lockCount: 0,
@@ -4234,7 +4275,7 @@ it.effect(
     expect(Predicate.isTagged(error, 'ActionInvocationPersistenceError')).toBe(true);
 
     expect(handlerExecutions).toBe(0);
-    expect(harness.finalized.length).toBe(0);
+    expect(harness.finalized).toHaveLength(0);
     expect(harness.counts().transactionCount).toBe(0);
   }),
 );
@@ -4258,7 +4299,7 @@ it.effect(
       }),
     );
 
-    expect(harness.flushed.length).toBe(2);
+    expect(harness.flushed).toHaveLength(2);
     expect(harness.flushed.map((item) => item.evidence.domainEvents.length)).toEqual([1, 1]);
     expect(harness.flushed[0]?.evidence).not.toBe(harness.flushed[1]?.evidence);
   }),
@@ -4458,7 +4499,7 @@ it.effect(
 
     expect(error.reason).toBe('counter_locked');
     expect(policyEvaluations).toBe(1);
-    expect(harness.flushed.length).toBe(0);
+    expect(harness.flushed).toHaveLength(0);
   }),
 );
 
@@ -4730,8 +4771,8 @@ it.effect(
     expect(defect.reason.includes('secret')).toBe(false);
     expect(Predicate.isTagged(resultError, 'ActionResultValidationError')).toBe(true);
 
-    expect(defectHarness.flushed.length).toBe(0);
-    expect(resultHarness.flushed.length).toBe(0);
+    expect(defectHarness.flushed).toHaveLength(0);
+    expect(resultHarness.flushed).toHaveLength(0);
   }),
 );
 
@@ -4795,7 +4836,7 @@ it.effect(
     expect(Predicate.isTagged(error, 'ActionHandlerExecutionError')).toBe(true);
 
     expect(error.reason.includes('secret')).toBe(false);
-    expect(harness.flushed.length).toBe(0);
+    expect(harness.flushed).toHaveLength(0);
   }),
 );
 
@@ -4901,8 +4942,8 @@ it.effect(
 
     expect(Predicate.isTagged(uncertainError, 'ActionCommitIndeterminate')).toBe(true);
 
-    expect(uncertain.flushed.length).toBe(1);
-    expect(acknowledgementErrors.length).toBe(acknowledgementFailureCodes.length);
+    expect(uncertain.flushed).toHaveLength(1);
+    expect(acknowledgementErrors).toHaveLength(acknowledgementFailureCodes.length);
     for (const error of acknowledgementErrors) {
       expect(Predicate.isTagged(error, 'ActionCommitIndeterminate')).toBe(true);
     }
@@ -4941,7 +4982,7 @@ it.effect(
       throw new Error('Expected typed test outcome');
     }
     expect(Cause.hasInterrupts(exit.cause)).toBe(true);
-    expect(harness.flushed.length).toBe(1);
+    expect(harness.flushed).toHaveLength(1);
   }),
 );
 

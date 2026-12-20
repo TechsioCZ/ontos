@@ -1,4 +1,5 @@
 "use client";
+import { formatMarketAmount } from "./price-props";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import NextLink from "next/link";
@@ -7,9 +8,6 @@ import type { Dictionary } from "@/i18n";
 import type { CartQuote } from "@/ontos/cart-quote";
 import { CartQuoteFeedback } from "./cart-quote-feedback";
 import type { useCartQuote } from "./use-cart-quote";
-
-const formatMoney = (amount: number, locale: string, currency: string) =>
-  new Intl.NumberFormat(locale, { currency, style: "currency" }).format(amount / 100);
 
 export const CartSummary = ({
   currency,
@@ -28,7 +26,7 @@ export const CartSummary = ({
   onRefreshMarket?: () => void;
   quote: ReturnType<typeof useCartQuote>;
 }) => {
-  const money = (amount: number) => formatMoney(amount, locale, currency);
+  const money = (amount: number) => formatMarketAmount(amount, locale, currency, "fixed");
   const canContinue = displayed !== null && !invalid && quote.state === "ready";
   let net = d.shopping.unresolved;
   let vat = d.shopping.unresolved;

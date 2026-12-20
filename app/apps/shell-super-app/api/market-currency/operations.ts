@@ -4,7 +4,7 @@ import { executeCurrentMarketCatalogWithAuthorization } from '@app/commerce-mark
 import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
 import type { CurrencySaveIntent } from './currency-save.ts';
 import { SecureRandom } from 'effect/crypto';
-import { marketConflict, verifyCurrencySave } from './currency-save.ts';
+import { linkedSettings, marketConflict, verifyCurrencySave } from './currency-save.ts';
 import { conflict, configureIfChanged, CurrencyConflictError, saveWithCurrencyPolicy } from './currency-save-flow.ts';
 import { executeManageMarketsWithAuthorization } from '@app/merchandise/apis/manage-markets-action/client';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
@@ -14,7 +14,10 @@ import { executeRecordsWithAuthorization } from '@app/merchandise/apis/records/c
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { commerceCustomerContextApi } from '@app/commerce-customer-context/api';
 import { PurchaseCurrencyPolicyAdministrationPayloadSchema } from '@app/commerce-customer-context/api/administer-purchase-currency-policy-action';
-import { observeCurrencyPolicy } from './currency-plan.ts';
+import { choices } from './choices.ts';
+import { EligibleCurrencies } from '@app/commerce-market-catalog/currency-save';
+import type { EligibilityRequest } from '@app/commerce-market-catalog/currency-save';
+import { observeCurrencyPolicy, policyGeneration } from './currency-plan.ts';
 import { executeCurrentSupportedCurrenciesWithAuthorization } from '@app/pricing-contracts/current-supported-currencies/client';
 import { CurrentSupportedCurrenciesRequestSchema } from '@app/pricing-contracts/current-supported-currencies';
 import { executeSetSupportedCurrenciesWithAuthorization } from '@app/pricing/api/client';
@@ -27,36 +30,37 @@ const { legalEntityId, storefrontId, tenantId } = currencyTarget;
 const uuid = Effect.sync(() => SecureRandom.uuidV4Unsafe());
 const review = (reason: 'pricing' | 'purchase-policy') => () => new CurrencyConflictError({ reason });
 
-const verifiedCatalog = Effect.fn('Operations.verifiedCatalog')(function* verifiedCatalog(
-  session: Session,
-  intent: CurrencySaveIntent,
-) {
+const currentCatalog = Effect.fn('Operations.currentCatalog')(function* currentCatalog(session: Session) {
   const catalogGrant = yield* session.gateway('commerce-market-catalog');
-  const catalog = yield* executeCurrentMarketCatalogWithAuthorization(
+  return yield* executeCurrentMarketCatalogWithAuthorization(
     { at: yield* DateTime.now },
     Redacted.value(catalogGrant.credential),
     yield* uuid,
     catalogGrant.options,
   );
+});
+const verifiedCatalog = Effect.fn('Operations.verifiedCatalog')(function* verifiedCatalog(
+  session: Session,
+  intent: CurrencySaveIntent,
+) {
+  const catalog = yield* currentCatalog(session);
   const reason = marketConflict(intent, catalog);
   if (reason !== undefined) {
     return yield* conflict(reason);
   }
   return catalog;
 });
-const snapshot = Effect.fn('Operations.snapshot')(function* snapshot(session: Session, intent: CurrencySaveIntent) {
-  const catalog = yield* verifiedCatalog(session, intent);
-  const { command, marketId } = intent;
+const settings = Effect.fn('Operations.settings')(function* settings(session: Session) {
   const grant = yield* session.gateway('merchandise');
   const request = yield* Schema.decodeEffect(RecordsRequestSchema)({
     view: { limit: 0, markets: true, ordersLimit: 0, summary: true },
   });
-  const records = yield* executeRecordsWithAuthorization(
-    request,
-    Redacted.value(grant.credential),
-    yield* uuid,
-    grant.options,
-  );
+  return yield* executeRecordsWithAuthorization(request, Redacted.value(grant.credential), yield* uuid, grant.options);
+});
+const snapshot = Effect.fn('Operations.snapshot')(function* snapshot(session: Session, intent: CurrencySaveIntent) {
+  const catalog = yield* verifiedCatalog(session, intent);
+  const { command, marketId } = intent;
+  const records = yield* settings(session);
   const rows = records.markets?.filter((m) => m.marketId === marketId) ?? [];
   const [row] = rows;
   if (
@@ -90,13 +94,7 @@ const support = Effect.fn('Operations.support')(function* support(session: Sessi
   return yield* pricingObservation(raw, effectiveAt).pipe(Effect.mapError(review('pricing')));
 });
 const sellerApiPrefix = '/commerce-customer-context-api';
-const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSeller(
-  session: Session,
-  { command: { currency, marketId } }: CurrencySaveIntent,
-) {
-  const markets = [
-    { channelId: 'B2C', commerceMarketId: marketId, currency, sellingLegalEntityId: legalEntityId, storefrontId },
-  ];
+const sellerPolicy = Effect.fn('Operations.sellerPolicy')(function* sellerPolicy(session: Session) {
   const grant = yield* session.gateway('commerce-customer-context');
   const at = DateTime.formatIso(yield* DateTime.now);
   const client = yield* makeGovernedEffectBffClient(
@@ -109,11 +107,42 @@ const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSel
     grant.options,
   );
   const current = yield* client.purchaseCurrencyPolicyCurrent.execute({ payload: { at } });
+  return { at, current };
+});
+const isConflict = Schema.is(CurrencyConflictError);
+const saveError = <E>(error: E) => (isConflict(error) ? error : ('unavailable' as const));
+export const readEligibleCurrencies: (
+  session: Session,
+  query: typeof EligibilityRequest.Type,
+) => Effect.Effect<typeof EligibleCurrencies.Type, CurrencyConflictError | 'unavailable'> = Effect.fn(
+  'Operations.readEligibleCurrencies',
+)(function* readEligibleCurrencies(session: Session, query: typeof EligibilityRequest.Type) {
+  const records = yield* settings(session);
+  if (records.canManageMarkets !== true || records.markets === undefined) {
+    return yield* conflict('changed');
+  }
+  const catalog = yield* currentCatalog(session);
+  const linked = linkedSettings(records.markets, catalog, { legalEntityId, tenantId }, query.marketId);
+  if (linked === null) {
+    return yield* conflict('changed');
+  }
+  const { at, current } = yield* sellerPolicy(session);
+  yield* policyGeneration(current, at);
+  return yield* Schema.decodeUnknownEffect(EligibleCurrencies)(
+    yield* choices(query, linked, current.candidates, yield* support(session)),
+  );
+}, Effect.mapError(saveError));
+const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSeller(
+  session: Session,
+  { command: { currency, marketId } }: CurrencySaveIntent,
+) {
+  const markets = [
+    { channelId: 'B2C', commerceMarketId: marketId, currency, sellingLegalEntityId: legalEntityId, storefrontId },
+  ];
+  const { at, current } = yield* sellerPolicy(session);
   return yield* observeCurrencyPolicy(current, markets, at).pipe(Effect.mapError(review('purchase-policy')));
 });
 
-const isConflict = Schema.is(CurrencyConflictError);
-const saveError = <E>(error: E) => (isConflict(error) ? error : ('unavailable' as const));
 type Support = Effect.Success<ReturnType<typeof support>>;
 // Observation timestamps and proofs rotate on every read. Pin the owner state, including no-op plans.
 const pricingState = (current: Support) =>
@@ -293,6 +322,6 @@ export const saveCurrency = (session: Session, intent: CurrencySaveIntent) =>
         Effect.mapError(saveError),
         Effect.flatMap((evidence) => (evidence === undefined ? conflict('changed') : Effect.succeed(evidence))),
       ),
-    reconcileAndVerify: (prepared, { settings }) =>
-      reconcile(session, intent, settings.revision, prepared).pipe(Effect.mapError(saveError)),
+    reconcileAndVerify: (prepared, { settings: saved }) =>
+      reconcile(session, intent, saved.revision, prepared).pipe(Effect.mapError(saveError)),
   });

@@ -22,12 +22,17 @@ export const requireCurrency = (currency: string): StoreCurrency => {
   return currency;
 };
 
-export const formatPrice = (priceMinor: number, money: MoneyFormat) =>
-  new Intl.NumberFormat(money.locale, {
+export const formatPrice = (priceMinor: number, money: MoneyFormat) => {
+  const formatter = new Intl.NumberFormat(money.locale, {
     currency: requireCurrency(money.currency),
-    minimumFractionDigits: 2,
     style: "currency",
-  }).format(priceMinor / 100);
+  });
+  const digits = formatter.resolvedOptions().maximumFractionDigits;
+  if (digits === undefined) {
+    throw new RangeError(`Missing minor unit for ${money.currency}`);
+  }
+  return formatter.format(priceMinor / 10 ** digits);
+};
 
 /** Narrow currency symbol of a market (`Kč`, `€`, `zł`) for labels such as „Cena od (Kč)“. */
 export const currencySymbol = (money: MoneyFormat) =>

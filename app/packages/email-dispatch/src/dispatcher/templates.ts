@@ -28,18 +28,26 @@ export const escapeHtml = (value: string): string =>
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 
-const currencySymbols = { CZK: 'Kč', EUR: '€', PLN: 'zł' } as const;
-
-/**
- * Amounts of one order in the currency of the Market it was placed in (CZK for orders without a Market), written as
- * the e-mail's language writes numbers.
- */
-export const formatOrderMoney =
-  (order: AkrosOrderInput, numberLocale: string) =>
-  (minor: number): string =>
-    `${(minor / 100).toLocaleString(numberLocale, { maximumFractionDigits: 2, minimumFractionDigits: 2 })} ${
-      currencySymbols[order.market?.currency ?? 'CZK']
-    }`;
+/** Orders without a market are denominated in CZK. */
+export const formatOrderMoney = (order: AkrosOrderInput, numberLocale: string) => {
+  const currency = order.market?.currency ?? 'CZK';
+  const formatter = new Intl.NumberFormat(numberLocale, {
+    currency,
+    currencyDisplay: currency === 'PLN' ? 'narrowSymbol' : 'symbol',
+    style: 'currency',
+  });
+  const digits = formatter.formatToParts(0).find(({ type }) => type === 'fraction')?.value.length ?? 0;
+  const scale = 10n ** BigInt(digits);
+  return (minor: number): string => {
+    const whole = BigInt(minor) / scale;
+    const fraction = (BigInt(Math.abs(minor)) % scale).toString().padStart(digits, '0');
+    return formatter
+      .formatToParts(minor < 0 && whole === 0n ? -0 : whole)
+      .map(({ type, value }) => (type === 'fraction' ? fraction : value))
+      .join('')
+      .replaceAll('\u00A0', ' ');
+  };
+};
 
 /** The lines' grosses as the order shows them: the lines, the shipping tariff and the fee add up to the order's total. */
 export const lineGrossesMinor = (order: AkrosOrderInput): readonly number[] =>

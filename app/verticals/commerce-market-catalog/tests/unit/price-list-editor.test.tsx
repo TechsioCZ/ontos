@@ -1,4 +1,5 @@
 // @rstest-environment happy-dom
+import { HttpRouter, HttpServerResponse } from 'effect/http';
 // The price list editor runs with its real i18n, router and merchandise Action client.
 import { acted, buttons, settle, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
@@ -76,6 +77,13 @@ const commands: (typeof ManageMarketsPayloadSchema.Encoded)[] = [];
 let answer: Effect.Effect<typeof saved | typeof ActionProposalAcceptedSchema.Type> = Effect.succeed(saved);
 const OwnerActionApi = ManageMarketsActionApi.prefix('/merchandise-api');
 const network = browserNetwork(
+  HttpRouter.add(
+    'POST',
+    '/shell-super-app-api/market-currency/eligible',
+    Effect.sync(() =>
+      HttpServerResponse.jsonUnsafe({ additions: [], currencies: ['CZK'], defaultCurrency: 'CZK', retained: [] }),
+    ),
+  ),
   shellGatewayIssuer({ merchandise: '/merchandise-api' }).application,
   serveApi(
     OwnerActionApi,
@@ -132,6 +140,8 @@ describe('price list editor', () => {
     Effect.gen(function* toggleCurrencyConsent() {
       yield* pinTestDocument;
       yield* mount(constVoid, 'consent');
+      yield* networkIdle;
+      yield* settle;
       const consent = Option.getOrThrow(
         Option.fromNullOr(document.querySelector<HTMLElement>('#market-pricing-consent')),
       );

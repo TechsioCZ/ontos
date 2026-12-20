@@ -1209,6 +1209,12 @@ const policyEvidence = <Payload, Owner extends string>(policy: ActionPolicy<Payl
         scope: policy.scope,
       };
 
+// Only replay identity drops the owner-declared response constraint. Approval and execution use the full payload.
+export const actionReplayPayload = <Payload>(payload: Payload, responseConstraintKey: string | undefined) =>
+  responseConstraintKey !== undefined && Predicate.isObject(payload) && Object.hasOwn(payload, responseConstraintKey)
+    ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== responseConstraintKey))
+    : payload;
+
 /** The canonical encoded form of a decoded payload: the one its request hash is built from. */
 export const normalizeActionPayload = <PayloadSchema extends Schema.ConstraintDecoder<unknown>>(
   schema: PayloadSchema,
@@ -2184,7 +2190,10 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           try: () =>
             computeActionRequestHash({
               actionKey: input.registration.descriptor.actionKey,
-              normalizedPayload,
+              normalizedPayload: actionReplayPayload(
+                normalizedPayload,
+                input.registration.descriptor.responseConstraintKey,
+              ),
               owningModuleKey: input.registration.descriptor.owningModuleKey,
               principal,
               schemaVersion: input.registration.descriptor.schemaVersion,

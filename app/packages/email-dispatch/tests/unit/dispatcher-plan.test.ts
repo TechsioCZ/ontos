@@ -262,6 +262,31 @@ describe('ŠroubShop order e-mail planning', () => {
     expect(formatOrderMoney(baseOrder, 'cs-CZ')(54_000).replaceAll(/\s/gu, ' ')).toBe('540,00 Kč');
   });
 
+  test('uses the market currency’s minor units for yen and Kuwaiti dinars', () => {
+    const market = { marketCode: 'shop', marketId: 'market' };
+    const money = (currency: string) => formatOrderMoney({ ...baseOrder, market: { ...market, currency } }, 'en-US');
+    expect(money('JPY')(123)).toBe('¥123');
+    expect(money('KWD')(123)).toContain('0.123');
+  });
+
+  for (const [currency, totalMinor, expected] of [
+    ['JPY', 123, '123 JP¥'],
+    ['KWD', Number.MAX_SAFE_INTEGER, '9 007 199 254 740,991 KWD'],
+    ['USD', 123, '1,23 US$'],
+    ['CAD', 123, '1,23 CA$'],
+    ['CZK', 123, '1,23 Kč'],
+    ['EUR', 123, '1,23 €'],
+    ['PLN', 123, '1,23 zł'],
+  ] as const) {
+    test(`renders the exact ${currency} total in Czech HTML and plain text`, () => {
+      const market = { currency, marketCode: 'shop', marketId: 'market' };
+      const order = { ...baseOrder, market, totalMinor, totalVatMinor: 0 };
+      const { html, text } = akrosOrderEmail(order, 'ORDER_CREATED', planOptions);
+      expect(html).toContain(`Celkem vč. DPH: <strong>${expected}</strong>`);
+      expect(text).toContain(`Celkem vč. DPH: ${expected}\n`);
+    });
+  }
+
   test('an order placed in a euro Market is e-mailed in euros', () => {
     const order = { ...baseOrder, market: { currency: 'EUR' as const, marketCode: 'AKROS-SK', marketId: 'sk' } };
     expect(formatOrderMoney(order, 'cs-CZ')(1160).replaceAll(/\s/gu, ' ')).toBe('11,60 €');

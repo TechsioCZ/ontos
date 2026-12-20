@@ -363,6 +363,8 @@ export interface ActionDescriptor<
   readonly policies: readonly ActionPolicy<PayloadSchema['Type'], NoInfer<Owner>>[];
   /** Declares an additional Resource permission resolved from decoded input and trusted scope. */
   readonly resourcePermission?: ActionResourcePermissionDeclaration<PayloadSchema['Type']>;
+  /** Response admission only; never part of the business command or its replay identity. */
+  readonly responseConstraintKey?: string;
   readonly resultSchema: ResultSchema;
   readonly schemaVersion: string;
   /**
@@ -557,6 +559,7 @@ export interface AnyActionRegistration {
       | 'accessFieldGroups'
       | 'accessWorkload'
       | 'actionKey'
+      | 'responseConstraintKey'
       | 'auditProfile'
       | 'entrypoint'
       | 'idempotency'

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "effect-rstest";
 import type { ProductCardModel } from "../src/ontos/catalog-model";
-import { priceProps } from "../src/features/price-props";
+import { formatMarketAmount, priceProps } from "../src/features/price-props";
 
 const product: ProductCardModel = {
   currency: "CZK",
@@ -66,4 +66,12 @@ describe("owner price labels", () => {
       state: "known",
     });
   });
+});
+
+it("formats market minor units without rounding away significant digits", () => {
+  expect(formatMarketAmount(1234, "en", "JPY")).toContain("1,234");
+  expect(formatMarketAmount(1234, "en", "KWD")).toContain("1.234");
+  expect(formatMarketAmount(Number.MAX_SAFE_INTEGER, "en", "USD")).toContain(
+    "90,071,992,547,409.91",
+  );
 });

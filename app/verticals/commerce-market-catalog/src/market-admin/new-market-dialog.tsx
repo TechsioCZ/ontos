@@ -8,6 +8,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import { useState } from 'react';
 import { CreateMarketPayloadSchema } from '../../shared/actions/create-market.ts';
 import { executeCreateMarket } from '../api/create-market-action-client.ts';
+import { CurrencyPicker, useCurrencies } from './currency-picker.tsx';
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { newUuid } from './browser-crypto.ts';
 import { FormDialogFrame } from './dialog-frame.tsx';
@@ -25,7 +26,6 @@ import {
   MarketPricingFormSchema,
   configureMarketCommand,
   createMarketInput,
-  defaultPricingForm,
   emptyDefinitionForm,
   normalizeMarketCode,
 } from './market-form.ts';
@@ -80,7 +80,14 @@ type NewMarketValues = typeof newMarketForm.schema.Encoded;
 const isComplete = Schema.is(newMarketForm.schema);
 
 /** A new market starts empty, with the default price list, and launches at once. */
-const opened: NewMarketValues = { ...emptyDefinitionForm(), ...defaultPricingForm(), launchNow: true };
+const opened: NewMarketValues = {
+  ...emptyDefinitionForm(),
+  currency: '',
+  exchangeRate: '1',
+  launchNow: true,
+  offerMode: 'WHOLE_CATALOGUE',
+  roundingMinor: '1',
+};
 
 interface CreateRequest {
   readonly form: MarketDefinitionForm;
@@ -107,6 +114,10 @@ export const NewMarketDialog = ({
 }: NewMarketDialogProps) => {
   const { text } = useMarketText();
   const { ready, values } = useOpenedValues(newMarketForm.values, opened);
+  const currencies = useCurrencies(undefined, canConfigurePricing);
+  const currency = values.currency === '' ? (currencies.preferred ?? '') : values.currency;
+  const [accepted, setAccepted] = useState('');
+  const addition = currencies.data?.additions.includes(currency) === true;
   const setValues = useAtomSet(newMarketForm.setValues);
   const [failure, setFailure] = useState<WriteFailure | null>(null);
   /**
@@ -148,11 +159,14 @@ export const NewMarketDialog = ({
       Effect.map((configured) => finish(pricingOf(configured))),
     );
   };
-  // The price-list fields hold valid defaults until someone who may configure the price list changes them.
+  const readyToPrice = !canConfigurePricing || (currencies.allows(currency) && (!addition || accepted === currency));
   const record = useDraftSave<NewMarketValues, never>({
-    isValid: isComplete,
+    isValid: (value) => isComplete(value) && readyToPrice,
     runtime: browserRuntime,
     save: (value) => {
+      if (!readyToPrice) {
+        return Effect.succeed('failed' as const);
+      }
       const code = normalizeMarketCode(value.code);
       return marketActionEffect(
         createPayload({
@@ -163,7 +177,7 @@ export const NewMarketDialog = ({
           tenantId,
         }),
         executeCreateMarket,
-      ).pipe(Effect.flatMap((outcome) => afterCreate(outcome, value, code)));
+      ).pipe(Effect.flatMap((outcome) => afterCreate(outcome, { ...value, currency }, code)));
     },
     value: values,
   });
@@ -202,7 +216,21 @@ export const NewMarketDialog = ({
         {canConfigurePricing && (
           <section className="flex flex-col gap-150">
             <h3 className="font-semibold text-sm">{text('form.pricingTitle')}</h3>
-            <PricingFields form={newMarketForm} prefix="new-market" />
+            <PricingFields
+              form={newMarketForm}
+              picker={
+                <CurrencyPicker
+                  currencies={currencies}
+                  onChange={(code) => {
+                    setAccepted('');
+                    setValues({ ...values, currency: code });
+                  }}
+                  onConsent={setAccepted}
+                  value={currency}
+                />
+              }
+              prefix="new-market"
+            />
           </section>
         )}
       </FormRoot>

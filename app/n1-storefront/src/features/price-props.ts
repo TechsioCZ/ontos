@@ -2,34 +2,27 @@ import type { PriceBlockProps } from "@techsio/ui-kit/molecules/price-block";
 import type { Dictionary } from "@/i18n";
 import type { ProductCardModel } from "@/ontos/catalog-model";
 
-const formatters = {
-  cs: {
-    CZK: new Intl.NumberFormat("cs-CZ", {
-      currency: "CZK",
-      maximumFractionDigits: 2,
-      minimumFractionDigits: 0,
-      style: "currency",
-    }),
-    EUR: new Intl.NumberFormat("cs-CZ", { currency: "EUR", style: "currency" }),
-    PLN: new Intl.NumberFormat("cs-CZ", { currency: "PLN", style: "currency" }),
-  },
-  en: {
-    CZK: new Intl.NumberFormat("en-GB", {
-      currency: "CZK",
-      maximumFractionDigits: 2,
-      minimumFractionDigits: 0,
-      style: "currency",
-    }),
-    EUR: new Intl.NumberFormat("en-GB", { currency: "EUR", style: "currency" }),
-    PLN: new Intl.NumberFormat("en-GB", { currency: "PLN", style: "currency" }),
-  },
-};
+const isDecimalAmount = (value: string): value is `${number}` => /^-?\d+e-\d+$/u.test(value);
 
 export const formatMarketAmount = (
   amountMinor: number,
   locale: string,
   currency: ProductCardModel["currency"],
-) => formatters[locale === "en" ? "en" : "cs"][currency].format(amountMinor / 100);
+  display: "compact" | "fixed" = "compact",
+) => {
+  const formatter = new Intl.NumberFormat(locale === "en" ? "en-GB" : "cs-CZ", {
+    currency,
+    minimumFractionDigits: display === "compact" && currency === "CZK" ? 0 : undefined,
+    style: "currency",
+  });
+  const digits = formatter.resolvedOptions().maximumFractionDigits;
+  // Intl accepts exact decimal strings; dividing a large safe integer can lose a minor unit.
+  const amount = `${amountMinor}e-${digits}`;
+  if (!isDecimalAmount(amount)) {
+    throw new RangeError("Invalid market amount");
+  }
+  return formatter.format(amount);
+};
 
 /** Display the owner amount in the Figma price slot; variant count is not proof of a price range. */
 export const priceProps = (

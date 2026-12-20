@@ -237,11 +237,16 @@ const sortedOwnerJson = (owners) => JSON.stringify(Object.fromEntries(
 ));
 
 /** Extending an owner never discards another owner's settings or an existing auth secret. */
-export const mergeOwnerSecrets = (previous, desired, { provisionStorefrontKeys = false } = {}) => {
+export const mergeOwnerSecrets = (previous, desired, { addOnly = false, provisionStorefrontKeys = false } = {}) => {
   const existing = previous === undefined ? {} : ownerRecord(previous);
   const additions = ownerRecord(desired);
   const merged = Object.fromEntries(Object.entries(existing).map(([owner, values]) => [owner, { ...values }]));
-  for (const [owner, values] of Object.entries(additions)) merged[owner] = { ...merged[owner], ...values };
+  for (const [owner, values] of Object.entries(additions)) {
+    if (addOnly && Object.keys(values).some((key) => Object.hasOwn(existing[owner] ?? {}, key))) {
+      throw new Error('Owner secret appeared during provisioning; refusing to rotate it');
+    }
+    merged[owner] = { ...merged[owner], ...values };
+  }
   if (provisionStorefrontKeys) ensureStorefrontKeys(merged);
   return sortedOwnerJson(merged);
 };
@@ -255,6 +260,7 @@ export async function applySecrets({
   env = process.env,
   store,
   confirmRotation = false,
+  addOnly = false,
   provisionStorefrontKeys = false,
 }) {
   validateSecretBundle(bundle, config);
@@ -279,7 +285,7 @@ export async function applySecrets({
     if (matches.length > 1) throw new Error(`Multiple live entries for ${entry.service}.${entry.key}; resolve explicitly`);
     const previous = matches[0];
     const content = entry.key === 'ONTOS_OWNER_SECRETS_JSON'
-      ? mergeOwnerSecrets(previous?.content, entry.content, { provisionStorefrontKeys: provisionStorefrontKeys && entry.service === 'app' }) : entry.content;
+      ? mergeOwnerSecrets(previous?.content, entry.content, { addOnly, provisionStorefrontKeys: provisionStorefrontKeys && entry.service === 'app' }) : entry.content;
     const previousContent = previous && entry.key === 'ONTOS_OWNER_SECRETS_JSON'
       ? sortedOwnerJson(ownerRecord(previous.content)) : previous?.content;
     const action = previous === undefined ? 'create' : previousContent === content ? 'unchanged' : 'replace';

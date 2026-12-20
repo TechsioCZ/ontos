@@ -59,7 +59,7 @@ export const POST = async (request: Request) => {
   try {
     const revision = await readMockPaymentRevision();
     const answer = await storefrontAction(
-      "/orders",
+      "/currency-aware/orders",
       {
         command: {
           _tag: "RecordStorefrontPayment" as const,

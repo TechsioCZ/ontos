@@ -27,7 +27,7 @@ const allowed = async (request: Request, feed: FeedName, marketId: string | unde
     mode: "categories",
     storefrontAppId: getConfig().appId,
   };
-  const answer = await storefrontRead("/merchandise/records", {
+  const answer = await storefrontRead("/currency-aware/merchandise/records", {
     view: {
       storefront: true,
       storefrontCatalog: marketId === undefined ? query : { ...query, marketId },

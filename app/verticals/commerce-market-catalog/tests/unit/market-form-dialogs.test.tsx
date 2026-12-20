@@ -11,6 +11,7 @@ import {
 import { StorefrontApplicationSummarySchema } from '@app/storefront-registry/api/storefront-applications';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Schema } from 'effect';
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { constVoid } from 'effect/Function';
 import { afterEach, beforeEach, describe, expect, it } from 'effect-rstest';
 import { associateStorefrontActionSchemaErrorLive } from '../../api/associate-storefront-action-problems.ts';
@@ -133,7 +134,16 @@ const associations: (typeof AssociateStorefrontPayloadSchema.Encoded)[] = [];
 const RevisionApi = ReviseMarketDefinitionActionApi.prefix('/commerce-market-catalog-api');
 const CreationApi = CreateMarketActionApi.prefix('/commerce-market-catalog-api');
 const AssociationApi = AssociateStorefrontActionApi.prefix('/commerce-market-catalog-api');
+const eligibility: unknown[] = [];
 const network = browserNetwork(
+  HttpRouter.add(
+    'POST',
+    '/shell-super-app-api/market-currency/eligible',
+    Effect.gen(function* first() {
+      eligibility.push(yield* (yield* HttpServerRequest.HttpServerRequest).json.pipe(Effect.orDie));
+      return HttpServerResponse.jsonUnsafe({ additions: [], currencies: ['USD'], retained: [] });
+    }),
+  ),
   shellGatewayIssuer({ 'commerce-market-catalog': '/commerce-market-catalog-api' }).application,
   serveApi(
     RevisionApi,
@@ -315,6 +325,25 @@ describe('suspend market dialog', () => {
 });
 
 describe('new market dialog', () => {
+  it.live('asks without a market id and never infers a default from the only choice', () =>
+    Effect.gen(function* firstMarket() {
+      yield* pinTestDocument;
+      yield* mountInRoute(
+        <NewMarketDialog
+          canConfigurePricing
+          legalEntityId="33333333-3333-4333-8333-333333333333"
+          merchandiseRevision={3}
+          onClose={constVoid}
+          onCreated={constVoid}
+          tenantId={tenantId}
+        />,
+      );
+      yield* waitUntil(() => document.querySelector('option[value="USD"]') !== null);
+      expect(eligibility).toEqual([{}]);
+      expect(document.querySelector('option[value="USD"]')?.closest('select')?.value).toBe('');
+    }).pipe(Effect.provide(network)),
+  );
+
   it.live('typing changes only the draft; Save creates the market once', () =>
     Effect.gen(function* newMarketTypingSendsNothing() {
       yield* pinTestDocument;

@@ -1,6 +1,7 @@
 // Platform after-commit e-mail receipts. Shell staff reads are scoped to the authenticated company;
 // storefront buyer reads require both the order number and its recipient. No content or address is exposed.
 
+import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { CalendarDateSchema } from '@app/shared-contracts';
 import { Schema } from 'effect';
@@ -266,7 +267,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
   /** The Commerce Market the storefront order was placed in; its prices and totals are in this currency. */
   market: Schema.optionalKey(
     Schema.Struct({
-      currency: Schema.Literals(['CZK', 'EUR', 'PLN']),
+      currency: PricingCurrencyCodeSchema,
       marketCode: Schema.String,
       marketId: EmailMarketIdSchema,
     }),

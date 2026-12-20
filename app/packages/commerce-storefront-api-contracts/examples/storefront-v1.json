@@ -6646,6 +6646,54 @@
         }
       ]
     },
+    "storefront-merchandise.customer-orders-currency": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/currency-aware/merchandise/customer-orders",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "orders": [],
+              "products": [],
+              "revision": 7,
+              "totalOrders": 0
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/currency-aware/merchandise/customer-orders",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "storefront-merchandise.media": {
       "availability": "PUBLISHED",
       "exchanges": [
@@ -6833,6 +6881,76 @@
         }
       ]
     },
+    "storefront-merchandise.records-currency": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/currency-aware/merchandise/records",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "view": {
+                "storefront": true,
+                "storefrontCatalog": {
+                  "fields": "card",
+                  "page": 1,
+                  "pageSize": 24
+                }
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "orders": [],
+              "products": [],
+              "revision": 7,
+              "total": 0,
+              "page": 1,
+              "pageSize": 24
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/currency-aware/merchandise/records",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "view": {
+                "storefront": true,
+                "storefrontCatalog": {
+                  "fields": "card",
+                  "page": 1,
+                  "pageSize": 24
+                }
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "storefront-orders.place": {
       "availability": "PUBLISHED",
       "exchanges": [
@@ -6876,6 +6994,88 @@
           "request": {
             "method": "POST",
             "path": "/storefront/v1/orders",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "command": {
+                "_tag": "PlaceStorefrontOrder",
+                "clientRequestId": "sf-order-12345678",
+                "lines": [
+                  {
+                    "expectedUnitPriceMinor": 10000,
+                    "productId": "product-1",
+                    "quantity": 2
+                  }
+                ],
+                "shippingMethod": "PPL",
+                "customerAccountId": "customer-account-2"
+              },
+              "expectedRevision": 3
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "storefront-orders.place-currency": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/currency-aware/orders",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "command": {
+                "_tag": "PlaceStorefrontOrder",
+                "clientRequestId": "sf-order-12345678",
+                "lines": [
+                  {
+                    "expectedUnitPriceMinor": 10000,
+                    "productId": "product-1",
+                    "quantity": 2
+                  }
+                ],
+                "shippingMethod": "PPL"
+              },
+              "expectedRevision": 3
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "issues": [],
+              "lines": [],
+              "orderId": "order-1",
+              "orderNumber": "2026-0001",
+              "outcome": "PLACED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/currency-aware/orders",
             "headers": {
               "ontos-channel": "B2C",
               "x-correlation-id": "example-correlation-1",

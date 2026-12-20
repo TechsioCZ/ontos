@@ -74,7 +74,7 @@ export const readOrderStatus = async (
   options: OperationOptions = {},
 ): Promise<LiveOrderStatus | null> => {
   const raw = await storefrontRead(
-    "/merchandise/records",
+    "/currency-aware/merchandise/records",
     {
       view: { storefront: true, storefrontOrderStatus: request },
     },

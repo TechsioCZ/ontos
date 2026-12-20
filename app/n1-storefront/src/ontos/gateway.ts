@@ -72,8 +72,8 @@ export class StorefrontReadUnavailable extends Schema.TaggedError<StorefrontRead
 export type StorefrontReadRoute =
   | "/catalog-reads/market-catalog"
   | "/merchandise/media"
-  | "/merchandise/records"
-  | `/merchandise/customer-orders?${string}`;
+  | "/currency-aware/merchandise/records"
+  | `/currency-aware/merchandise/customer-orders?${string}`;
 
 /** The gateway's phase timings are short `name;dur=` entries; bound the value so a log line stays one line. */
 const SERVER_TIMING_LOG_LIMIT = 512;

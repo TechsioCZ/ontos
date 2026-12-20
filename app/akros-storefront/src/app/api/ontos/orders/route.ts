@@ -245,7 +245,7 @@ export const POST = async (request: Request) => {
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
     // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
     const result = await storefrontAction(
-      "/orders",
+      "/currency-aware/orders",
       payload,
       `sf-${clientRequestId}-${digest}`,
       // A signed-in order names the admitted customer: the edge admits it only for this session.

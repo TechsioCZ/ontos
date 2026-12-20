@@ -800,11 +800,10 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
     Effect.gen(function* olderTrustlessSchema() {
       const sourceConnections = yield* loadDatabaseConnectionPair();
       const legacy = yield* makeIsolatedNativeDatabaseFixture({
-        mode: 'empty',
-        purpose: 'stabilization-1281-party-legacy',
+        mode: 'schema-only',
+        purpose: 'implementation-1290-preproposal-native-source',
         sourceConnections,
       });
-      yield* legacy.migrateCoreSchema();
       const admin = yield* makeTestPgClient(legacy.connections.admin.connectionString);
       yield* admin`drop schema trust cascade`;
       const fixture = yield* makeIsolatedNativeDatabaseFixture({

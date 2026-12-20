@@ -68,7 +68,7 @@ const packages: readonly CiWorkspacePackage[] = [
 const plan = (...changedPaths: readonly string[]) =>
   planCiChecks({ applyAffected: true, changedPaths, packages, templates });
 const names = (entries: readonly { readonly name: string }[]) => entries.map(({ name }) => name);
-const N1_TEST_COMMAND = 'pnpm --filter ./n1-storefront run test run';
+const N1_TEST_COMMAND = 'pnpm --filter ./n1-storefront run test run --config "$PWD/scripts/ci/gate.mts"';
 const EVERY_OTHER_PACKAGE = 'Unit and Component Tests (every other package)';
 /** The typecheck row, which also typechecks the storefronts. */
 const TYPECHECK = 'Typecheck and OntOS API Boundary Rules';
@@ -125,9 +125,11 @@ it('runs only the storefront scope for a change confined to the storefronts', ()
   expect(both.mode).toBe('scoped');
   expect(both.affectedPackages).toEqual([AKROS, N1]);
   expect(both.source.find(({ name }) => name === TYPECHECK)?.commands).toContain(N1_TEST_COMMAND);
-  expect(both.unit.find(({ name }) => name === EVERY_OTHER_PACKAGE)?.commands).toContain(
-    `--filter ./${AKROS} --filter ./${N1} run test:unit`,
-  );
+  const commands = both.unit.find(({ name }) => name === EVERY_OTHER_PACKAGE)?.commands.split('\n');
+  for (const suite of ['unit', 'component']) {
+    expect(commands).toContain(`pnpm --filter ./${AKROS} run test:${suite}`);
+    expect(commands).toContainEqual(expect.stringContaining(`--filter ./${N1} run test:${suite} --config`));
+  }
   // The generated catalogue a Merchandise script reads is outside the scope.
   expect(plan(`app/${AKROS}/src/catalog-import/generated/catalog.generated.json`).mode).toBe('affected');
 });

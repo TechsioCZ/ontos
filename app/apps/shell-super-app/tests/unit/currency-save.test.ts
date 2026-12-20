@@ -1,6 +1,11 @@
 import { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-catalog/api/current-market-catalog';
 import { describe, expect, it } from 'effect-rstest';
-import { marketConflict, verifyCurrencySave, decodeCurrencyRequest } from '../../api/market-currency/currency-save.ts';
+import {
+  linkedSettings,
+  marketConflict,
+  verifyCurrencySave,
+  decodeCurrencyRequest,
+} from '../../api/market-currency/currency-save.ts';
 import type { CurrencySaveIntent } from '../../api/market-currency/currency-save.ts';
 import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
 import { MarketIdSchema, MarketSettingsSchema } from '@app/merchandise-storefront-contracts/market-offers';
@@ -246,6 +251,28 @@ describe('a currency conflict names the market state to put right', () => {
   const withMarket = (changes: Partial<typeof market>) => ({
     ...linked,
     markets: [{ ...market, ...changes }],
+  });
+  it('distinguishes first creation from unknown, stale, inactive, unlinked or duplicate settings', () => {
+    expect(linkedSettings([], catalog, intent)).toEqual([]);
+    expect(linkedSettings([row], linked, intent, marketId)).toEqual([row]);
+    expect(linkedSettings([], linked, intent, marketId)).toEqual([]);
+    for (const source of [
+      catalog,
+      { ...linked, markets: [] },
+      withMarket({ lifecycle: 'SUSPENDED' }),
+      { ...linked, markets: [...linked.markets, ...linked.markets] },
+    ]) {
+      expect(linkedSettings([], source, intent, marketId)).toBeNull();
+    }
+    expect(linkedSettings([row, row], linked, intent, marketId)).toBeNull();
+    for (const source of [
+      catalog,
+      { ...linked, markets: [] },
+      withMarket({ lifecycle: 'SUSPENDED' }),
+      withMarket({ marketCode: 'OTHER' }),
+    ]) {
+      expect(linkedSettings([row], source, intent, marketId)).toBeNull();
+    }
   });
   it('lets an active market the e-shop sells in B2C through', () => {
     expect(marketConflict(intent, linked)).toBeUndefined();

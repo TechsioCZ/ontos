@@ -40,6 +40,16 @@ const variant: FeedItem = {
 };
 
 describe("feed serializers", () => {
+  it.each([
+    ["JPY", "12345"],
+    ["USD", "123.45"],
+    ["KWD", "12.345"],
+  ] as const)("writes Google prices in %s minor units", (currency, price) => {
+    expect(googleItem({ ...variant, currency }, { ...context, currency })).toContain(
+      `<g:price>${price} ${currency}</g:price>`,
+    );
+  });
+
   it("escapes XML text and drops characters XML cannot carry", () => {
     expect(xmlText(`a<b>&"c'\u0001d`)).toBe("a&lt;b&gt;&amp;&quot;c&apos;d");
   });

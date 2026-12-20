@@ -67,7 +67,7 @@ export const loadCatalog = (locale: string, query: CatalogQuery) =>
       }
       const body = yield* readStorefront(
         config,
-        "/merchandise/records",
+        "/currency-aware/merchandise/records",
         {
           view: {
             storefront: true,
@@ -145,7 +145,7 @@ const loadRevision = async (operation: Operation) =>
         const config = yield* readConfiguration(process.env);
         const body = yield* readStorefront(
           config,
-          "/merchandise/records",
+          "/currency-aware/merchandise/records",
           {
             view: {
               storefront: true,

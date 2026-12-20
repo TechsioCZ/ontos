@@ -77,7 +77,7 @@ export const readCheckoutContext = (config: StorefrontConfiguration, locale: str
       }
       const snapshot = yield* readStorefront(
         config,
-        "/merchandise/records",
+        "/currency-aware/merchandise/records",
         {
           view: {
             storefront: true,

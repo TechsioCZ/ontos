@@ -2,6 +2,7 @@
 // commerce market reference (`marketId`) and a code snapshot; the market itself is owned by commerce.market-catalog.
 // Prices are net first: a market charges the market net of the CZK net (`marketNetMinor`), and shows that net plus VAT.
 // Every conversion is exact decimal arithmetic in the market currency's minor units.
+import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
 import { grossUnitPriceMinor } from '@app/shared-contracts/order-line-amounts';
 import { Option, Schema } from 'effect';
 
@@ -16,7 +17,7 @@ export const MarketCodeSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.
 export const MarketOfferModeSchema = Schema.Literals(['WHOLE_CATALOGUE', 'SELECTED_PRODUCTS']);
 export type MarketOfferMode = typeof MarketOfferModeSchema.Type;
 
-export const MarketCurrencySchema = Schema.Literals(['CZK', 'EUR', 'PLN']);
+export const MarketCurrencySchema = PricingCurrencyCodeSchema;
 export type MarketCurrency = typeof MarketCurrencySchema.Type;
 
 const EXCHANGE_RATE_PATTERN = /^\d{1,6}(?:\.\d{1,8})?$/u;
@@ -94,11 +95,24 @@ export type OrderMarket = typeof OrderMarketSchema.Type;
 export const currencyOf = (market: Pick<OrderMarket, 'currency'> | undefined): MarketCurrency =>
   market?.currency ?? 'CZK';
 
-const currencySymbols = { CZK: 'Kč', EUR: '€', PLN: 'zł' } satisfies Readonly<Record<MarketCurrency, string>>;
+const currencyDigits = (formatter: Intl.NumberFormat) =>
+  formatter.formatToParts(0).find(({ type }) => type === 'fraction')?.value.length ?? 0;
 
 /** Czech text of an amount (order history, storefront issue messages): `1 290 Kč`, `5,20 €`. */
-export const formatMarketMoney = (minor: number, currency: MarketCurrency = 'CZK'): string =>
-  `${(minor / 100).toLocaleString('cs-CZ', { maximumFractionDigits: 2, minimumFractionDigits: minor % 100 === 0 ? 0 : 2 })} ${currencySymbols[currency]}`;
+export const formatMarketMoney = (minor: number, currency: MarketCurrency = 'CZK'): string => {
+  const formatter = new Intl.NumberFormat('cs-CZ', { currency, currencyDisplay: 'narrowSymbol', style: 'currency' });
+  const digits = currencyDigits(formatter);
+  const scale = 10 ** digits;
+  return formatter
+    .formatToParts(minor / scale)
+    .map(({ type, value }) => {
+      if (minor % scale === 0 && (type === 'decimal' || type === 'fraction')) {
+        return '';
+      }
+      return type === 'literal' ? ' ' : value;
+    })
+    .join('');
+};
 
 /** The price list part of a market: everything a price conversion needs. */
 export interface MarketPricing {
@@ -118,10 +132,14 @@ export const isOfferedInMarket = (mode: MarketOfferMode, exception: Option.Optio
 export const isMarketException = (mode: MarketOfferMode, offered: boolean): boolean =>
   offered !== offeredByDefault(mode);
 
-/** `rate = numerator / 10^scale` as exact integers. */
-const rateParts = (rate: string) => {
+/** Convert the major-unit rate to target minor units per CZK haléř. */
+const rateParts = ({ currency, exchangeRate: rate }: MarketPricing) => {
+  const digits = currencyDigits(new Intl.NumberFormat('cs-CZ', { currency, style: 'currency' }));
   const [whole = '0', fraction = ''] = rate.split('.');
-  return { denominator: 10n ** BigInt(fraction.length), numerator: BigInt(`${whole}${fraction}`) };
+  return {
+    denominator: 10n ** BigInt(fraction.length + 2),
+    numerator: BigInt(`${whole}${fraction}`) * 10n ** BigInt(digits),
+  };
 };
 
 /** floor(a / b) for b > 0 and any a. */
@@ -133,11 +151,11 @@ const ceilDiv = (a: bigint, b: bigint): bigint => -floorDiv(-a, b);
  * A positive catalogue price never rounds to zero in a market currency: the smallest positive step is the floor,
  * so a cheap item stays sellable (e.g. 0.11 Kč at 0.04 and 1 minor step is 0.01 €, not 0.00 €).
  */
-export const convertGrossMinor = (grossCzkMinor: number, pricing: Omit<MarketPricing, 'currency'>): number => {
+export const convertGrossMinor = (grossCzkMinor: number, pricing: MarketPricing): number => {
   if (grossCzkMinor <= 0) {
     return 0;
   }
-  const { denominator, numerator } = rateParts(pricing.exchangeRate);
+  const { denominator, numerator } = rateParts(pricing);
   const step = BigInt(pricing.roundingMinor);
   const scaled = BigInt(grossCzkMinor) * numerator;
   const unit = denominator * step;
@@ -160,15 +178,11 @@ export const convertGrossMinor = (grossCzkMinor: number, pricing: Omit<MarketPri
  * Examples at 21 % VAT: ŠroubShop EUR (rate 0.04, step 10): 1,20 Kč → net 0,08 € (gross 0,10 €); 100 Kč → net 3,97 €
  * (gross 4,80 €). AKROS EUR (rate 0.04, step 1): 100 Kč → net 4,00 € (gross 4,84 €).
  */
-export const marketNetMinor = (
-  netCzkMinor: number,
-  pricing: Omit<MarketPricing, 'currency'>,
-  vatRate: number,
-): number => {
+export const marketNetMinor = (netCzkMinor: number, pricing: MarketPricing, vatRate: number): number => {
   if (netCzkMinor <= 0) {
     return netCzkMinor;
   }
-  const { denominator, numerator } = rateParts(pricing.exchangeRate);
+  const { denominator, numerator } = rateParts(pricing);
   const step = BigInt(pricing.roundingMinor);
   // VAT in hundredths of a percent, so the exact gross stays an integer ratio.
   const vat = BigInt(Math.round(vatRate * 100));
@@ -190,11 +204,7 @@ export const marketNetMinor = (
 };
 
 /** The gross a market shows and charges per unit for a CZK net unit price: its market net plus VAT. */
-export const marketGrossMinor = (
-  netCzkMinor: number,
-  pricing: Omit<MarketPricing, 'currency'>,
-  vatRate: number,
-): number => {
+export const marketGrossMinor = (netCzkMinor: number, pricing: MarketPricing, vatRate: number): number => {
   const net = marketNetMinor(netCzkMinor, pricing, vatRate);
   return net <= 0 ? net : grossUnitPriceMinor(net, vatRate);
 };
@@ -210,11 +220,8 @@ type WritablePriceBounds = { -readonly [Key in keyof MarketPriceBounds]: MarketP
  * CZK gross bounds equivalent to market-currency price bounds, so storefront filters stay on the indexed CZK column.
  * `convertGrossMinor` is non-decreasing, so `convert(g) >= min ⟺ g >= minimum` and `convert(g) <= max ⟺ g <= maximum`.
  */
-export const czkBoundsForMarket = (
-  bounds: MarketPriceBounds,
-  pricing: Omit<MarketPricing, 'currency'>,
-): MarketPriceBounds => {
-  const { denominator, numerator } = rateParts(pricing.exchangeRate);
+export const czkBoundsForMarket = (bounds: MarketPriceBounds, pricing: MarketPricing): MarketPriceBounds => {
+  const { denominator, numerator } = rateParts(pricing);
   const step = BigInt(pricing.roundingMinor);
   // convert(g) = round_half_up(g × n / (d × r)) × r; with x = g × n / (d × r):
   // convert(g) >= min ⟺ round(x) >= k, k = ceil(min / r) ⟺ x >= k - ½ ⟺ g >= (2k - 1) × d × r / (2n)

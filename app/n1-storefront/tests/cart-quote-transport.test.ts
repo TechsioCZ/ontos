@@ -944,7 +944,7 @@ const quoteDiagnostics = (logs: readonly CapturedQuoteLog[]) => {
   const reads = logs.filter((log) => log.message === "N1 gateway read");
   expect(reads.map((log) => log.annotations.route)).toEqual([
     "/catalog-reads/market-catalog",
-    "/merchandise/records",
+    "/currency-aware/merchandise/records",
   ]);
   return logs.filter((log) => log.message !== "N1 gateway read");
 };

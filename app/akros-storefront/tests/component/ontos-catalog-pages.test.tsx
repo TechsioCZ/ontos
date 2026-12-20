@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
 import type { ReactNode } from "react";
@@ -89,7 +90,7 @@ beforeEach(async () => {
         await Response.json({ audience: owner.owner, query: owner.query }).json();
       const result = (() => {
         if (body.audience === "commerce-market-catalog") {
-          return { associations: [], markets: [] };
+          return activeMarketCatalog;
         }
         assert.equal(body.audience, "merchandise");
         const query = body.query.view?.storefrontCatalog;
@@ -108,7 +109,9 @@ beforeEach(async () => {
         listingQueries.push(query);
         return answerListing(query);
       })();
-      return Response.json(result);
+      return Response.json(
+        body.audience === "merchandise" ? { ...result, market: catalogMarket } : result,
+      );
     }),
   );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
@@ -173,6 +176,7 @@ describe("OntOS category and search pages", () => {
       categorySlug: "srouby",
       fields: "card",
       includeCategories: false,
+      marketId: catalogMarket.marketId,
       page: 2,
       pageSize: 24,
       q: "DIN",
@@ -234,6 +238,7 @@ describe("OntOS category and search pages", () => {
     expect(listingQueries).toContainEqual({
       fields: "card",
       includeCategories: false,
+      marketId: catalogMarket.marketId,
       page: 2,
       pageSize: 24,
       q: "šroub",

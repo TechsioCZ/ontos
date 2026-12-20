@@ -259,7 +259,7 @@ test('the access modes are dispatch-only DEV jobs in the delivery queue, with on
   assert.equal(checkout.with['persist-credentials'], false);
 });
 
-test('access-check only checks, access-release applies, and both phases run even when the publication fails', () => {
+test('access-check only checks, access-release applies, field paths come first, and failed history stops publication', () => {
   const step = workflow.jobs.access.steps.find((candidate) => shell(candidate).includes('access-history'));
   assert.ok(step, 'the step that checks or publishes the access catalog');
 
@@ -267,8 +267,10 @@ test('access-check only checks, access-release applies, and both phases run even
   assert.equal(check.status, 0, check.stderr);
   const checkLines = check.nodeCalls.trim().split('\n');
   assert.equal(checkLines.length, 2);
-  assert.equal(checkLines[0], 'ops/zerops-stable/gha-bootstrap.mjs access-release --config /cfg.json');
-  assert.match(checkLines[1], /^ops\/zerops-stable\/gha-bootstrap\.mjs access-history --config \/cfg\.json --catalogs \S+\/runner\/catalogs$/u);
+  // The field paths of earlier releases first: until they are recorded every read with field groups of their
+  // parents answers 503, and the publication compares the earlier releases as reviewed.
+  assert.match(checkLines[0], /^ops\/zerops-stable\/gha-bootstrap\.mjs access-history --config \/cfg\.json --catalogs \S+\/runner\/catalogs$/u);
+  assert.equal(checkLines[1], 'ops/zerops-stable/gha-bootstrap.mjs access-release --config /cfg.json');
   for (const line of checkLines) assert.ok(!line.includes('--apply'), line);
 
   const apply = runStep(step, { MODE: 'access-release', STABLE_CONFIG: '/cfg.json' });
@@ -277,14 +279,52 @@ test('access-check only checks, access-release applies, and both phases run even
   assert.equal(applyLines.length, 2);
   for (const line of applyLines) assert.ok(line.endsWith(' --apply'), line);
 
-  const failing = runStep(step, { MODE: 'access-release', STABLE_CONFIG: '/cfg.json' }, {
-    setup: (directory) => {
-      writeFileSync(join(directory, 'bin', 'node'), `#!/bin/sh\necho "$@" >>"${directory}/node-calls"\n[ "$2" = access-release ] && exit 3\nexit 0\n`);
-      chmodSync(join(directory, 'bin', 'node'), 0o755);
-    },
-  });
-  assert.notEqual(failing.status, 0);
-  assert.equal(failing.nodeCalls.trim().split('\n').length, 2);
+  for (const phase of ['access-history', 'access-release']) {
+    const failing = runStep(step, { MODE: 'access-release', STABLE_CONFIG: '/cfg.json' }, {
+      setup: (directory) => {
+        writeFileSync(join(directory, 'bin', 'node'), `#!/bin/sh\necho "$@" >>"${directory}/node-calls"\n[ "$2" = ${phase} ] && exit 3\nexit 0\n`);
+        chmodSync(join(directory, 'bin', 'node'), 0o755);
+      },
+    });
+    assert.notEqual(failing.status, 0, phase);
+    assert.deepEqual(failing.nodeCalls.trim().split('\n').map((line) => line.split(' ')[1]),
+      phase === 'access-history' ? ['access-history'] : ['access-history', 'access-release']);
+  }
+});
+
+test('a delivery runs the access catalog step first once DEV serves the release, before any step that calls a governed API', () => {
+  const deploy = workflow.jobs.deploy.steps;
+  const at = (predicate, what) => {
+    const index = deploy.findIndex(predicate);
+    assert.ok(index >= 0, what);
+    return index;
+  };
+  const served = at((step) => shell(step).includes('deploy.mjs verify'), 'the first verify that DEV serves the release');
+  const catalogs = at((step) => shell(step).includes("'refs/tags/sales-stable/'"), 'the release catalog collection');
+  const access = at((step) => shell(step).includes('access-history') && shell(step).includes('access-release'), 'the access catalog step');
+  // The same step the access modes repeat on the serving release, applied.
+  assert.equal(deploy[access].run, workflow.jobs.access.steps.find((step) => shell(step).includes('access-history')).run);
+  assert.equal(deploy[access].env.MODE, 'access-release');
+  assert.equal(deploy[access].if, undefined);
+  assert.ok(served < catalogs && catalogs < access, 'verify, catalogs, access step');
+  // Nothing between the proof that DEV serves the release and the access step.
+  assert.equal(access - served, 2);
+  // Every step that calls a governed API of the release comes after it.
+  const governed = deploy.flatMap((step, index) =>
+    /commerce-portal|address-reader|after-app/u.test(shell(step)) ? [[step.name, index]] : [],
+  );
+  assert.deepEqual(
+    governed.filter(([name]) => !name.startsWith('Bootstrap the project after')).map(([name, index]) => [name, index > access]),
+    [
+      ['Reconcile the Commerce portal', true],
+      ['Add the missing Search address reader key', true],
+    ],
+  );
+  const run = runStep(deploy[access], { ...deploy[access].env, STABLE_CONFIG: '/cfg.json' });
+  assert.equal(run.status, 0, run.stderr);
+  const calls = run.nodeCalls.trim().split('\n');
+  assert.match(calls[0], /access-history --config \/cfg\.json --catalogs \S+ --apply$/u);
+  assert.equal(calls[1], 'ops/zerops-stable/gha-bootstrap.mjs access-release --config /cfg.json --apply');
 });
 
 test('the build refuses release packages that contain credential files or the config itself', () => {
@@ -445,4 +485,39 @@ test('the dead-delivery mode runs exactly the audited tool wrapper for the one d
     result.nodeCalls.trim(),
     'ops/zerops-dev/outbox-dead-delivery.mjs --config /cfg.json --action release --tenant-id 3f3bacd0-8dc8-4228-820a-5b245f15c8c0 --message-id 510a39db-7124-4bda-8e18-b26fb8c1c982 --worker-key commerce.search.run-search-projection-work --operator github:dispatcher --reason Search continuation killed by the install migrations',
   );
+});
+
+test('resume only runs the existing delivery tail for the exact serving DEV tag', () => {
+  const { pin, resume, deploy } = workflow.jobs;
+  assert.equal(resume.needs, 'pin');
+  assert.match(pin.if, /inputs.mode == 'resume'/u);
+  const branch = runStep(pin.steps.find((step) => step.id === 'pin'), { MODE: 'resume', REF: 'demo/sales-crm' });
+  assert.notEqual(branch.status, 0);
+  assert.match(branch.stdout, /pinned release/u);
+  const [checkout, install, config, verify, catalog, vpn, collect, history, portal, reader, ...tail] = resume.steps;
+  assert.equal(checkout.with.ref, '${{ github.sha }}');
+  assert.equal(install.uses, './.github/actions/install-app');
+  const stable = runStep(config, { STABLE_CONFIG_JSON: JSON.stringify({ schemaVersion: 1, projectId: STABLE_PROJECT, origins }) });
+  assert.notEqual(stable.status, 0);
+  assert.equal(stable.nodeCalls, '');
+  const SHA = 'a'.repeat(40);
+  const tag = 'sales-stable/2026-11-27';
+  for (const [commit, liveTag, status] of [[SHA, tag, 0], ['b'.repeat(40), tag, 1], [SHA, `${tag}-2`, 1]]) {
+    const result = runStep(verify, { SHA, STABLE_CONFIG: '/cfg.json' }, {
+      setup(directory) {
+        writeFileSync(join(directory, 'bin/node'), `#!/bin/sh\necho '{"commit":"${commit}","tag":"${liveTag}"}'\n`);
+      },
+    });
+    assert.equal(result.status, status, result.stderr);
+  }
+  assert.equal(resume.env.DEV_RESUME, 'apply');
+  assert.equal(catalog.env.SHA, '${{ needs.pin.outputs.sha }}');
+  assert.match(shell(catalog), /git cat-file blob "\$SHA:app\/topology\/authorization-catalog.json"/u);
+  assert.match(shell(history), /access-history/u);
+  for (const check of [history, portal, reader]) assert.doesNotMatch(shell(check), /--apply/u);
+  for (const check of [portal, reader]) assert.match(shell(check), /^DEV_RESUME=check /u);
+  assert.equal(vpn.id, 'vpn');
+  const start = deploy.steps.findIndex((step) => shell(step).includes('git for-each-ref'));
+  assert.deepEqual([collect, ...tail].map(shell), deploy.steps.slice(start).map(shell));
+  assert.equal(tail[0].env.MODE, 'access-release');
 });

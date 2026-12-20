@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Schema } from "effect";
 import { Window } from "happy-dom";
 import type { Document } from "happy-dom";
@@ -139,7 +140,7 @@ const renderCategory = async (compact: boolean) => {
     ownerDouble(async (owner) => {
       const body = readGateway(owner);
       if (body.audience === "commerce-market-catalog") {
-        return Response.json({ associations: [], markets: [] }, { headers });
+        return Response.json(activeMarketCatalog, { headers });
       }
       const query = body.query?.view?.storefrontCatalog;
       if (query === undefined) {
@@ -157,6 +158,7 @@ const renderCategory = async (compact: boolean) => {
       return Response.json(
         {
           homepageFeaturedProductIds: [],
+          market: catalogMarket,
           page: 1,
           pageSize: 24,
           products: [],
@@ -175,6 +177,7 @@ const renderCategory = async (compact: boolean) => {
   const browser = new Window();
   const navigationQuery = {
     includeCategories: true,
+    marketId: catalogMarket.marketId,
     mode: "categories",
     storefrontAppId: "akros-storefront",
   };

@@ -71,7 +71,7 @@ const decodePayload = Schema.decodeUnknownSync(SetSupportedCurrenciesV2PayloadSc
 
 describe('Pricing Currency Support contracts', () => {
   it('accepts recognized generalized currency codes without activating them', () => {
-    for (const code of ['CZK', 'EUR', 'USD']) {
+    for (const code of ['CZK', 'EUR', 'USD', 'JPY', 'KWD']) {
       expect(Schema.decodeSync(PricingCurrencyCodeSchema)(code)).toBe(code);
     }
     for (const code of ['ZZZ', 'czk', 'EURO']) {

@@ -17,8 +17,8 @@ const session = {
   orderNumber: "OBJ-2026-0042",
   totalMinor: 13_425,
 };
-const recordsPath = "/commerce-storefront-api-api/storefront/v1/merchandise/records";
-const ordersPath = "/commerce-storefront-api-api/storefront/v1/orders";
+const recordsPath = "/commerce-storefront-api-api/storefront/v1/currency-aware/merchandise/records";
+const ordersPath = "/commerce-storefront-api-api/storefront/v1/currency-aware/orders";
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let orderRequests: { body: unknown; idempotencyKey: string | null; method: string }[];

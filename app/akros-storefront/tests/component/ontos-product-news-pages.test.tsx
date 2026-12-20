@@ -1,8 +1,9 @@
 // @vitest-environment node
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import type { ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server.edge";
 import { within } from "@testing-library/react";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { Window } from "happy-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -49,6 +50,7 @@ const CatalogRead = Schema.Struct({
   fields: Schema.optional(Schema.Literals(["card", "full"])),
   includeCategories: Schema.Boolean,
   label: Schema.optional(Schema.Literals(["new", "action", "sale"])),
+  marketId: Schema.optional(Schema.Literal(catalogMarket.marketId)),
   mode: Schema.optional(Schema.Literal("categories")),
   pageSize: Schema.optional(Schema.Number),
   slug: Schema.optional(Schema.String),
@@ -58,6 +60,16 @@ const GatewayRead = Schema.Struct({
   audience: Schema.String,
   query: Schema.Unknown,
   readName: Schema.String,
+});
+const MarketOfferRead = Schema.Struct({
+  view: Schema.Struct({
+    storefront: Schema.Literal(true),
+    storefrontCatalog: Schema.Struct({
+      includeCategories: Schema.Literal(false),
+      marketId: Schema.Literal(catalogMarket.marketId),
+      mode: Schema.Literal("categories"),
+    }),
+  }),
 });
 const MerchandiseRead = Schema.Struct({
   view: Schema.Struct({ storefront: Schema.Literal(true), storefrontCatalog: CatalogRead }),
@@ -86,10 +98,17 @@ const setup = async () => {
         body.audience === "commerce-market-catalog" &&
         body.readName === "current-market-catalog"
       ) {
-        return Response.json({ associations: [], markets: [] }, { headers });
+        return Response.json(activeMarketCatalog, { headers });
       }
       if (body.audience !== "merchandise" || body.readName !== "records") {
         return new Response("Unexpected owner read", { status: 404 });
+      }
+      if (
+        Option.isSome(
+          Schema.decodeUnknownOption(MarketOfferRead, { onExcessProperty: "error" })(body.query),
+        )
+      ) {
+        return Response.json({ market: catalogMarket, products: [] }, { headers });
       }
       const query = Schema.decodeUnknownSync(MerchandiseRead, { onExcessProperty: "error" })(
         body.query,
@@ -108,6 +127,7 @@ const setup = async () => {
         {
           categories: query.includeCategories ? fixtureCategories : [],
           homepageFeaturedProductIds: [],
+          market: catalogMarket,
           page: 1,
           pageSize: query.pageSize ?? products.length,
           products: products.map((candidate) =>
@@ -222,6 +242,7 @@ describe("OntOS product and news pages", () => {
     const detailQuery = {
       fields: "full",
       includeCategories: false,
+      marketId: catalogMarket.marketId,
       pageSize: 1,
       slug: product.slug,
       storefrontAppId: "akros-storefront",
@@ -252,6 +273,7 @@ describe("OntOS product and news pages", () => {
         fields: "card",
         includeCategories: false,
         label,
+        marketId: catalogMarket.marketId,
         pageSize: 48,
         storefrontAppId: "akros-storefront",
       })),

@@ -23,7 +23,9 @@ export interface CurrencySaveEvidence {
 
 /** Why the AKROS e-shop cannot take this market's currency now; undefined while it sells the market in B2C. */
 export const marketConflict = (
-  intent: CurrencySaveIntent,
+  intent: Pick<CurrencySaveIntent, 'tenantId' | 'legalEntityId' | 'marketId'> & {
+    readonly command: Pick<CurrencySaveIntent['command'], 'marketCode'>;
+  },
   catalog: CurrentMarketCatalogResponse,
 ): CurrencyConflictReason | undefined => {
   const { command, legalEntityId, marketId, tenantId } = intent;
@@ -98,4 +100,33 @@ export const verifyCurrencySave = (
     return undefined;
   }
   return { catalog, intent, settings };
+};
+
+export const linkedSettings = (
+  markets: readonly MarketSettings[],
+  catalog: CurrentMarketCatalogResponse,
+  owner: Pick<CurrencySaveIntent, 'legalEntityId' | 'tenantId'>,
+  requested?: string,
+) => {
+  if (new Set(markets.map((row) => row.marketId)).size !== markets.length) {
+    return null;
+  }
+  const linked = markets.filter(
+    (row) =>
+      marketConflict(
+        { command: row, legalEntityId: owner.legalEntityId, marketId: row.marketId, tenantId: owner.tenantId },
+        catalog,
+      ) === undefined,
+  );
+  if (requested !== undefined && !linked.some((row) => row.marketId === requested)) {
+    const definition = catalog.markets.find((market) => market.marketRef.resourceId === requested);
+    if (
+      markets.some((row) => row.marketId === requested) ||
+      definition === undefined ||
+      marketConflict({ ...owner, command: definition, marketId: requested }, catalog) !== undefined
+    ) {
+      return null;
+    }
+  }
+  return linked;
 };

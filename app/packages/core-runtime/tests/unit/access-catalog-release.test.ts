@@ -15,7 +15,11 @@ import {
   publishedBeforeFields,
   verifiedRelease,
 } from '../../src/access/catalog/release.ts';
-import { PRE_FIELDS_DECLARATIONS, PRE_FIELDS_RELEASE } from '../fixtures/pre-fields-release.ts';
+import {
+  PRE_FIELDS_DECLARATIONS,
+  PRE_FIELDS_RELEASE,
+  PRE_FIELDS_RETIRING_RELEASE,
+} from '../fixtures/pre-fields-release.ts';
 import { projectPublishedCatalog } from '../../src/access/changes/publication.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
@@ -582,5 +586,25 @@ it.effect('recognises a release published before fields only from the declaratio
     expect(publishedBeforeFields(release, declared.slice(1))).toBe(false);
     // A release that carries its paths takes none from anywhere else.
     expect(publishedBeforeFields({ ...release, entries: declared }, declared)).toBe(false);
+  }),
+);
+
+it.effect('recognises a release the demo trunk published with retirements before fields', () =>
+  Effect.gen(function* retiringPreFieldsDeclarations() {
+    const release = yield* Schema.decodeUnknownEffect(
+      StoredCatalogSnapshotSchema,
+      ACCESS_MODEL_PARSE_OPTIONS,
+    )({ ...PRE_FIELDS_RETIRING_RELEASE, publishedAt });
+    const modules = yield* Schema.decodeUnknownEffect(AccessCatalogModulesSchema)(PRE_FIELDS_DECLARATIONS);
+    const declared = Result.getOrThrow(buildAccessCatalogRelease({ modules, publishedAt })).entries;
+
+    expect(verifiedRelease(release)).toBe(true);
+    // Its retirements are part of its identity: the same declarations reproduce it, so its paths can be recorded.
+    expect(publishedBeforeFields(release, declared)).toBe(true);
+    // A retirement it did not publish, or none, is another release.
+    const otherReason = (release.retired ?? []).map((retirement) => ({ ...retirement, reason: 'Another reason.' }));
+    expect(otherReason).toHaveLength(1);
+    expect(publishedBeforeFields({ ...release, retired: otherReason }, declared)).toBe(false);
+    expect(publishedBeforeFields({ ...release, retired: [] }, declared)).toBe(false);
   }),
 );

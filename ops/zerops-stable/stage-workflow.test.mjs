@@ -173,3 +173,65 @@ test('the tool step passes each value as one inert argument, the dispatcher as o
   assert.ok(names.indexOf('Join the STABLE project VPN') < names.indexOf(run.name));
   assert.equal(mode.steps.at(-1).if, "always() && steps.vpn.outputs.state-directory != ''");
 });
+
+const deliver = workflow.jobs.deliver;
+const deliverAt = (name) => {
+  const index = deliver.steps.findIndex((step) => step.name === name);
+  assert.ok(index >= 0, name);
+  return index;
+};
+
+test('a release records earlier field paths and publishes its access catalog first once STABLE serves it, before the Commerce portal', () => {
+  const served = deliverAt('Deliver and verify stage');
+  const catalogs = deliverAt('Collect the access catalog of every release');
+  const vpn = deliver.steps.findIndex((step) => step.id === 'portal-vpn');
+  const access = deliverAt('Record earlier field paths and publish the access catalog');
+  const portal = deliverAt('Reconcile the Commerce portal');
+  const markets = deliverAt('Verify the B2C markets response for each STABLE storefront');
+  assert.deepEqual([served, catalogs, vpn, access, portal], [served, served + 1, served + 2, served + 3, served + 4]);
+  assert.ok(access < markets);
+  const step = deliver.steps[access];
+  assert.equal(step.run, 'mise exec -- node ops/zerops-stable/stage-access-release.mjs --catalogs "$RUNNER_TEMP/catalogs"');
+  for (const index of [catalogs, access]) {
+    assert.equal(deliver.steps[index].if, "steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'");
+    assert.ok(!deliver.steps[index]['continue-on-error']);
+  }
+  assert.deepEqual(Object.keys(step.env), ['ZEROPS_TOKEN']);
+  // Nothing that calls a governed API of the release runs before it.
+  for (const earlier of deliver.steps.slice(0, access)) {
+    assert.ok(!/stage-commerce-portal|stage-markets|access-release/u.test(String(earlier.run ?? '')), earlier.name);
+  }
+});
+
+test('the release collects each distinct sales-stable catalog once, oldest first, through the API', () => {
+  const step = deliver.steps[deliverAt('Collect the access catalog of every release')];
+  assert.equal(step.env.GH_TOKEN, '${{ github.token }}');
+  // Tags as the API lists them (by name), three of them with the same catalog.
+  const blobs = {
+    'sales-stable/2026-12-17': 'b1',
+    'sales-stable/2026-12-17-2': 'b2',
+    'sales-stable/2026-12-17-10': 'b3',
+    'sales-stable/2026-12-18': 'b3',
+    'sales-stable/2026-12-19-3': 'b2',
+  };
+  const gh = [
+    'echo "gh $*" >>"$SCRATCH/calls"',
+    'case "$*" in',
+    `  *matching-refs*) printf '%s\\n' ${Object.keys(blobs).map((tag) => `refs/tags/${tag}`).join(' ')} ;;`,
+    ...Object.entries(blobs).map(([tag, blob]) => `  *contents/app/topology?ref=${tag}\\ *) echo ${blob} ;;`),
+    '  *git/blobs/*) echo "{\\"blob\\":\\"${4##*/}\\"}" ;;',
+    '  *) exit 9 ;;',
+    'esac',
+  ].join('\n');
+  const result = runStep(step, { GITHUB_REPOSITORY: 'owner/repo', GH_TOKEN: 'token' }, { gh });
+  assert.equal(result.status, 0, result.stderr);
+  const fetched = result.calls.split('\n').filter((line) => line.includes('git/blobs/'));
+  // 2026-12-17, -2, -10 in version order; 2026-12-18 and 2026-12-19-3 repeat a catalog.
+  assert.deepEqual(
+    fetched.map((line) => line.split('/').at(-1)),
+    ['b1', 'b2', 'b3'],
+  );
+  assert.match(result.summary, /Distinct release catalogs: 3/u);
+  const none = runStep(step, { GITHUB_REPOSITORY: 'owner/repo', GH_TOKEN: 'token' }, { gh: 'exit 0' });
+  assert.notEqual(none.status, 0);
+});

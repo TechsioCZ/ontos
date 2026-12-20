@@ -11,7 +11,7 @@ type SeedProduct = (typeof rawCatalog.products)[number];
 const withVariantSummary = (product: SeedProduct): CatalogProduct => {
   const { currency } = product;
   if (!isStoreCurrency(currency)) {
-    throw new Error(`Unsupported seed product currency: ${currency}`);
+    throw new Error(`Unsupported currency for seed product ${product.slug}`);
   }
   const priced = product.detail.variants.filter((variant) => variant.priceMinor > 0);
   return {

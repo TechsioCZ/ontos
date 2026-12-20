@@ -28,7 +28,7 @@
     "dev": "node ../../scripts/prepare-dev-module-contract.mts finance-billing && modern dev",
     "serve": "modern serve",
     "test:integration": "rstest --config rstest.config.ts --project integration",
-    "test:unit": "rstest --config rstest.config.ts --project unit",
+    "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
     "worker:start": "node --experimental-strip-types ./src/worker-host/main.ts"
   },

@@ -992,7 +992,7 @@ describe("checkout address book transport", () => {
           ],
         });
       }
-      if (pathname === `${ownerBase}/merchandise/records`) {
+      if (pathname === `${ownerBase}/currency-aware/merchandise/records`) {
         return Response.json({
           market: { configured: true, currency: "EUR", marketId: slovakMarketId },
           products: [],

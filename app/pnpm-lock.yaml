@@ -1720,6 +1720,9 @@ importers:
       '@app/email-delivery':
         specifier: workspace:*
         version: link:../email-delivery
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../pricing-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -1779,6 +1782,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../pricing-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts
@@ -2952,6 +2958,9 @@ importers:
       '@app/merchandise-storefront-contracts':
         specifier: workspace:*
         version: link:../../packages/merchandise-storefront-contracts
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../../packages/pricing-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

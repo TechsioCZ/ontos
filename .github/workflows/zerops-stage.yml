@@ -397,11 +397,46 @@ jobs:
           zerops-shared-ipv4: ${{ vars.ZEROPS_SHARED_IPV4 }}
           upload-warmup: ${{ inputs.upload_warmup && 'true' || 'false' }}
 
-      # A tenant whose Commerce portal is still a legacy principal of an earlier release is refused by Core on every
+      # The access catalog step of a promotion (#2249), the first step once the delivery verified that STABLE serves
+      # the release: the app's start only checks, and the steps below call governed APIs of the release (the Commerce
+      # portal lists the tenants' managed API keys, a read with field groups). It records the field paths of earlier
+      # releases first (until then every read with field groups of their parents answers 503), from the catalog of
+      # every sales-stable tag, then publishes the build's catalog
+      # (stage-access-release.mjs). A failure stops the release here, before the Commerce portal.
+      - name: Collect the access catalog of every release
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          catalogs="$RUNNER_TEMP/catalogs"
+          mkdir -p "$catalogs"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/sales-stable/" --jq '.[].ref' |
+            sort -V >"$RUNNER_TEMP/release-tags.txt"
+          declare -A seen=()
+          n=0
+          while read -r ref; do
+            blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/app/topology?ref=${ref#refs/tags/}" \
+              --jq '.[] | select(.name == "authorization-catalog.json") | .sha')"
+            [[ -n "$blob" && -z "${seen[$blob]:-}" ]] || continue
+            seen[$blob]=1
+            n=$((n + 1))
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/$blob" \
+              >"$catalogs/$(printf '%04d' "$n").json"
+          done <"$RUNNER_TEMP/release-tags.txt"
+          if [[ "$n" -eq 0 ]]; then
+            echo '::error::No sales-stable tag holds app/topology/authorization-catalog.json.'
+            exit 1
+          fi
+          printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
+
+      # The access catalog step and, after it, the Commerce portal need the project VPN again (the app container over
+      # ssh). A tenant whose Commerce portal is still a legacy principal of an earlier release is refused by Core on every
       # binding read, so its customers' enrollments end FAILED. Each delivery converges every storefront tenant's portal
       # (stage-commerce-portal.mjs): idempotent, restarts the app only on a change, and the release's owner-map sync keeps
-      # the result. It needs the project VPN again (the app container over ssh) and the bundle's spec and accounts.
-      - name: Join the STABLE project VPN for the Commerce portal
+      # the result. It needs the bundle's spec and accounts.
+      - name: Join the STABLE project VPN for the access catalog and the Commerce portal
         id: portal-vpn
         if: steps.head.outputs.current == 'true'
         env:
@@ -427,6 +462,12 @@ jobs:
           done
           echo '::error::the STABLE project VPN is up, but db18 did not resolve within 30 s' >&2
           exit 1
+
+      - name: Record earlier field paths and publish the access catalog
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: mise exec -- node ops/zerops-stable/stage-access-release.mjs --catalogs "$RUNNER_TEMP/catalogs"
 
       - name: Reconcile the Commerce portal
         if: steps.head.outputs.current == 'true'

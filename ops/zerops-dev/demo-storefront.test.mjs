@@ -112,6 +112,11 @@ test('the workload registration names only the reader in the selling company', a
 
 test('a reader left with an unstored key by an unfinished run is rotated; a foreign Principal of that name is refused', async () => {
   const leftover = { displayName: DEMO_ADDRESS_READER_NAME, key: { authBindingId: 'old' }, kind: 'service', principalId: READER, principalStatus: 'active' };
+  for (const apply of [false, true]) {
+    const orphan = fakes({ managed: [leftover] });
+    await assert.rejects(addressReader({ resume: true, apply, demo, deps: orphan.deps, log: orphan.log }), /cannot rotate/u);
+    assert.deepEqual(orphan.calls, []);
+  }
   const run = fakes({ managed: [leftover] });
   await addressReader({ apply: true, demo, deps: run.deps, log: run.log });
   assert.ok(!run.calls.some(([kind]) => kind === 'create'));
