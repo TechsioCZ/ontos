@@ -13,13 +13,13 @@ import { executeBuyerInvoicesWithAuthorization } from '../../packages/commerce-o
 import { BuyerInvoicesResponseSchema } from '../../packages/commerce-order-contracts/src/apis/buyer-invoices.ts';
 import { ORDER_BUYER_PORTAL_ROLE } from '../../packages/commerce-order-contracts/src/portal-roles.ts';
 import { CheckoutPurchaseProposalSchema } from '../../verticals/commerce-customer-context/shared/domain/purchasing-approval.ts';
-import { OrderAcceptanceBundleSchema } from '../../verticals/commerce-order/shared/domain/order-commitment.ts';
 import {
-  gatewayBuyerPrincipalId,
+  makeAcceptedOrderBundle,
+  seedAcceptedOrder,
+} from '../../verticals/commerce-order/tests/support/accepted-order-rows.ts';
+import {
   gatewayConfirmation,
-  gatewayLegalEntityId,
   gatewayQuotation,
-  gatewayTenantId,
   makeGatewayConsumptionState,
 } from '../../verticals/commerce-order/tests/support/order-approval-gateway-state.ts';
 import { prepareEnrolledSymmyTenant } from './support/symmy-c14-enrolled-tenant.mts';
@@ -74,9 +74,6 @@ const StoredInvoicesSchema = Schema.Array(
     source_issuer_id: Schema.String,
   }),
 );
-const JsonRecordSchema = Schema.Record(Schema.String, Schema.Json);
-const decodeRecord = Schema.decodeUnknownEffect(JsonRecordSchema);
-const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const operation = (moduleId: string, entrypointKey: string) => ({ entrypointKey, moduleId, schemaVersion: '1' });
 const enrollmentSource = (entityKind: string) => ({
   entityKind,
@@ -119,38 +116,13 @@ const orderInstructions = {
   customerOrderNumber: 'PO-2026-0042',
   note: 'Volat před dodáním',
 };
+/** Commerce Order's own Acceptance Bundle fixture, which every seeded Order restates for this Tenant. */
+const gatewayBundle = makeGatewayConsumptionState(gatewayQuotation, gatewayConfirmation).bundle;
 const firstOrder = { committedAt: '2026-11-01T10:00:00.000Z', orderNumber: '0000000001' };
 const secondOrder = { committedAt: '2026-11-02T10:00:00.000Z', orderNumber: '0000000002' };
 const unknownOrderNumber = '0000000099';
 const accepted = 'accepted';
 const currency = 'CZK';
-
-/** A committed Order with the Bundle and Attempt it hangs on, written as Commerce Order's own rows. */
-const seedAcceptedOrder = Effect.fn('SymmyC14Orders.seedAcceptedOrder')(function* seedAcceptedOrder(
-  admin: PgClient.PgClient,
-  order: {
-    readonly bundle: typeof JsonRecordSchema.Type;
-    readonly buyerPrincipalId: string;
-    readonly committedAt: string;
-    readonly legalEntityId: string;
-    readonly orderNumber: string;
-    readonly tenantId: string;
-  },
-) {
-  const { buyerPrincipalId, committedAt, legalEntityId, orderNumber, tenantId } = order;
-  const hash = 'a'.repeat(64);
-  const snapshot = yield* encodeJson(order.bundle);
-  const times = yield* encodeJson({ acceptedAt: committedAt, committedAt });
-  const [bundleId, attemptId, orderId, requestId] = ['bundle', 'attempt', 'order', 'request'].map(
-    (kind) => `${kind}-${orderNumber}`,
-  );
-  yield* admin`insert into commerce_order.acceptance_bundles(tenant_id,legal_entity_id,bundle_id,buyer_principal_id,approval_request_id,bundle_hash,snapshot)
-    values(${tenantId},${legalEntityId},${bundleId},${buyerPrincipalId},${requestId},${hash},${snapshot}::jsonb)`;
-  yield* admin`insert into commerce_order.commitment_attempts(tenant_id,legal_entity_id,attempt_id,bundle_id,bundle_hash,buyer_principal_id,commitment_correlation_id,created_at,updated_at,revision,status)
-    values(${tenantId},${legalEntityId},${attemptId},${bundleId},${hash},${buyerPrincipalId},${attemptId},now(),now(),1,'READY')`;
-  yield* admin`insert into commerce_order.committed_orders(tenant_id,legal_entity_id,order_id,attempt_id,approval_request_id,snapshot,order_number,committed_at)
-    values(${tenantId},${legalEntityId},${orderId},${attemptId},${requestId},${times}::jsonb,${orderNumber},${committedAt}::timestamptz)`;
-});
 
 /** The order as the ERP reads it. Exact: no `customerId` and no `ico` for a buyer the ERP does not know. */
 const expectedOrder = ({ committedAt, orderNumber }: typeof firstOrder) => ({
@@ -381,9 +353,6 @@ it.live(
 
         // The accepted Orders: the Bundle is the module's own fixture, re-homed to this Tenant, with the addresses and
         // instructions of a proposal the checkout rule accepts and a line that selects the imported Variant.
-        const fixtureBundle = yield* Schema.encodeEffect(Schema.fromJsonString(OrderAcceptanceBundleSchema))(
-          makeGatewayConsumptionState(gatewayQuotation, gatewayConfirmation).bundle,
-        );
         const catalogRef = (resourceType: string, resourceId: string) => ({
           moduleId: catalogModule,
           resourceId,
@@ -391,46 +360,34 @@ it.live(
           tenantId,
         });
         const productRef = catalogRef('commerce.catalog.product', variant.product_id);
-        const variantRef = catalogRef('commerce.catalog.variant', variant.variant_id);
-        const bundleFor = Effect.fn('SymmyC14Orders.bundleFor')(function* bundleFor(buyerPrincipalId: string) {
-          const rehomed = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(JsonRecordSchema))(
-            fixtureBundle
-              .replaceAll(gatewayTenantId, tenantId)
-              .replaceAll(gatewayLegalEntityId, legalEntityId)
-              .replaceAll(gatewayBuyerPrincipalId, buyerPrincipalId),
-          );
-          const stated = yield* decodeRecord(rehomed['proposal']);
-          const lines = yield* Schema.decodeUnknownEffect(Schema.Array(JsonRecordSchema))(stated['lines']);
-          const proposal = {
-            ...stated,
-            deliveryDestination: {
-              ...(yield* decodeRecord(stated['deliveryDestination'])),
-              address: delivery.address,
-              method: delivery.carrier,
-            },
-            invoiceRecipient: { ...(yield* decodeRecord(stated['invoiceRecipient'])), address: billingAddress },
-            lines: lines.map((line) => ({
-              ...line,
-              configuration: { productRef, variantRef },
+        const bundleFor = (buyerPrincipalId: string) =>
+          makeAcceptedOrderBundle(gatewayBundle, {
+            billingAddress,
+            buyerPrincipalId,
+            carrier: delivery.carrier,
+            deliveryAddress: delivery.address,
+            legalEntityId,
+            line: {
+              configuration: { productRef, variantRef: catalogRef('commerce.catalog.variant', variant.variant_id) },
               // The line id is the occurrence the accepted Tax decision of the Bundle rates.
               lineId: 'o1',
               productRef,
               quantity: 3,
-            })),
+            },
             orderInstructions,
-          };
-          // The stored proposal is one the checkout would have accepted.
-          yield* Schema.decodeUnknownEffect(CheckoutPurchaseProposalSchema)(proposal);
-          return { ...rehomed, proposal };
-        });
+            tenantId,
+          });
         const otherBuyer = yield* tenant.seedHuman();
         for (const [order, buyerPrincipalId] of [
           [firstOrder, tenant.administrator.principalId],
           [secondOrder, otherBuyer.principalId],
         ] as const) {
+          const bundle = yield* bundleFor(buyerPrincipalId);
+          // The stored proposal is one the checkout would have accepted.
+          yield* Schema.decodeUnknownEffect(CheckoutPurchaseProposalSchema)(bundle.proposal);
           yield* seedAcceptedOrder(admin, {
             ...order,
-            bundle: yield* bundleFor(buyerPrincipalId),
+            bundle,
             buyerPrincipalId,
             legalEntityId,
             tenantId,

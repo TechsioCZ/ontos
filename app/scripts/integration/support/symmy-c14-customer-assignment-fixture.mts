@@ -79,6 +79,7 @@ const profileReceiptSchema = Schema.Struct({
   profileRef: RetailCustomerProfileRefSchema,
 });
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
+type OwnerPrefix = Parameters<typeof startProductOwner>[0]['prefix'];
 const commerceApp = 'commerce-customer-context';
 const priceGroupApp = 'price-group-catalog';
 const priceGroupReadWorkload = 'pricing.price-group-catalog.source-read';
@@ -113,6 +114,8 @@ export interface SymmyC14CustomerFixtureScopeInput {
   readonly tenantId: string;
 }
 export interface SymmyC14CustomerFixtureOptions<Failure = never, Requirements = never> {
+  /** Further owners of the composition, each started as its own process beside the customer owners. */
+  readonly additionalOwners?: readonly (readonly [appId: string, prefix: OwnerPrefix])[];
   readonly allowedOwnerOperations?: readonly {
     readonly entrypointKey: string;
     readonly moduleId: string;
@@ -235,31 +238,58 @@ const verifyPausedCustomerIntake = Effect.fn('SymmyC14CustomerFixture.verifyPaus
   );
 });
 
-const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptions, 'initializeScopes'>) => ({
-  allowedOwnerOperations: [
-    ...customerRouteOperations,
-    ...(options.includePriceGroup === true
-      ? [{ entrypointKey: assignmentAction, moduleId: commerceModuleId, schemaVersion: '1' }]
-      : []),
-    ...(options.allowedOwnerOperations ?? []),
-  ],
-  appIds: [
+const ownerPrefixes = {
+  [commerceApp]: '/commerce-customer-context-api',
+  'party-registry': '/party-registry-api',
+  [priceGroupApp]: '/price-group-catalog-api',
+  privacy: '/privacy-api',
+  [symmyAppId]: '/symmy-integration-api',
+} as const;
+
+const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptions, 'initializeScopes'>) => {
+  // The owners that call through the Shell: each is a relay source with its own module credential.
+  const relayAppIds = [
     'party-registry',
     commerceApp,
     'privacy',
     ...(options.includePriceGroup === true ? ([priceGroupApp] as const) : []),
-    symmyAppId,
-  ] as const,
-  // The Party create, its name update (no owner call for a new Party) and the Retail profile. A person states no DIC.
-  expectedEffects: 3,
-  includePriceGroup: options.includePriceGroup === true,
-  workloads: [
-    ...customerFixtureWorkloads,
-    customerWorkerKey,
-    ...(options.includePriceGroup === true ? ['pricing.price-group-catalog.source-write', priceGroupReadWorkload] : []),
-    ...(options.workloads ?? []),
-  ],
-});
+  ] as const;
+  const additionalOwners = options.additionalOwners ?? [];
+  return {
+    additionalAppIds: additionalOwners.map(([appId]) => appId),
+    allowedOwnerOperations: [
+      ...customerRouteOperations,
+      ...(options.includePriceGroup === true
+        ? [{ entrypointKey: assignmentAction, moduleId: commerceModuleId, schemaVersion: '1' }]
+        : []),
+      ...(options.allowedOwnerOperations ?? []),
+    ],
+    // The Party create, its name update (no owner call for a new Party) and the Retail profile. A person states no DIC.
+    expectedEffects: 3,
+    includePriceGroup: options.includePriceGroup === true,
+    /**
+     * Every owner process. Each needs a module credential to start; an additional owner only answers reads here and
+     * calls nobody, so it is no relay source of the Shell: it is given Symmy's credential and never uses it.
+     */
+    owners: [
+      ...([...relayAppIds, symmyAppId] as const).map((appId) => ({
+        appId,
+        credentialAppId: appId,
+        prefix: ownerPrefixes[appId],
+      })),
+      ...additionalOwners.map(([appId, prefix]) => ({ appId, credentialAppId: symmyAppId, prefix })),
+    ],
+    relayAppIds,
+    workloads: [
+      ...customerFixtureWorkloads,
+      customerWorkerKey,
+      ...(options.includePriceGroup === true
+        ? ['pricing.price-group-catalog.source-write', priceGroupReadWorkload]
+        : []),
+      ...(options.workloads ?? []),
+    ],
+  };
+};
 
 // Mirror the operator's one-way provisioning from the disposable database to the Commerce receiver only.
 const ownerEnvironment = Effect.fn('SymmyC14CustomerFixture.ownerEnvironment')(function* ownerEnvironment(
@@ -285,10 +315,13 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
 ) =>
   Effect.fn('SymmyC14CustomerFixture.bootstrap')(function* bootstrapCustomerFixture() {
     const configuration = customerFixtureConfiguration(options);
-    const { appIds } = configuration;
+    const appIds = configuration.owners.map(({ appId }) => appId);
     const ports = yield* nativePorts(appIds);
     const { contracts, snapshot } = yield* productComposition(
       Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`])),
+      [],
+      [],
+      configuration.additionalAppIds,
     );
     const isolated = yield* makeIsolatedNativeDatabaseFixture({
       compositionSnapshot: snapshot,
@@ -297,9 +330,8 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     });
     const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
     yield* ensureApprovedTestCatalog(admin, contracts, snapshot);
-    const ownerAppIds = appIds.filter((appId) => appId !== symmyAppId);
     const shell = yield* makeApiKeyGatewayNativeFixture({
-      additionalRelaySources: ownerAppIds.map((sourceAppId) => ({ sourceAppId })),
+      additionalRelaySources: configuration.relayAppIds.map((sourceAppId) => ({ sourceAppId })),
       ownedDatabase: isolated,
       productionGate: true,
       relaySource: { sourceAppId: symmyAppId },
@@ -527,13 +559,6 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       PARTY_REGISTRY_DATABASE_URL: partyUrl.href,
       PARTY_REGISTRY_WORKER_DATABASE_URL: partyWorkerUrl.href,
     };
-    const prefixes = {
-      [commerceApp]: '/commerce-customer-context-api',
-      'party-registry': '/party-registry-api',
-      [priceGroupApp]: '/price-group-catalog-api',
-      privacy: '/privacy-api',
-      'symmy-integration': '/symmy-integration-api',
-    } as const;
     const ownerDiagnostics = new Map<string, Effect.Effect<string>>();
     const ownerRuntimes = new Map<
       string,
@@ -545,10 +570,10 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
         receiver: Effect.Success<ReturnType<typeof startProductOwner>>;
       }
     >();
-    for (const appId of appIds) {
+    for (const { appId, credentialAppId, prefix } of configuration.owners) {
       const contract = contracts.find(({ deployment }) => deployment.appId === appId);
       const port = ports.get(appId);
-      const moduleKey = moduleKeys.get(appId);
+      const moduleKey = moduleKeys.get(credentialAppId);
       assert.isOk(contract);
       assert.isTrue(port !== undefined);
       if (port === undefined) {
@@ -571,7 +596,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
           options.includeErpMembership,
         ),
         port,
-        prefix: prefixes[appId],
+        prefix,
       });
       ownerDiagnostics.set(appId, receiver.diagnostic);
       ownerRuntimes.set(appId, { artifacts, contract, moduleKey, port, receiver });
