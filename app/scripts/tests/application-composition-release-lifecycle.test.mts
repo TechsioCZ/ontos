@@ -1,3 +1,6 @@
+import { sql as statementSql } from 'drizzle-orm';
+import { testSqlConnection } from '../../packages/core-runtime/tests/support/sql-connection.ts';
+import { authorityTransaction, backend as publicationHolder } from '../application-composition-publication-backend.mts';
 import { NodeServices } from '@effect/platform-node';
 import { ConfigProvider, DateTime, Effect, Fiber, FileSystem, Layer, Option, Ref, Schema } from 'effect';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -24,6 +27,8 @@ import {
 } from '../active-application-composition.mts';
 import { createShellRuntimeContract } from '../generate-ontos-shell-runtime-contract.mts';
 import {
+  publishApplicationCompositionAuthoritySnapshot,
+  withApplicationCompositionRelease,
   resumeApplicationCompositionDurableWork,
   runApplicationCompositionMigration,
   ApplicationCompositionPublicationTimeout,
@@ -46,6 +51,7 @@ const INITIAL_NODE_ID = 'A'.repeat(22);
 const INITIAL_ACCOUNT_ID = 'a'.repeat(32);
 const INITIAL_NAMESPACE_ID = 'b'.repeat(32);
 const INITIAL_NAMESPACE_PATH = `/client/v4/accounts/${INITIAL_ACCOUNT_ID}/storage/kv/namespaces/${INITIAL_NAMESPACE_ID}`;
+const SESSION_LOCK = 'SESSION LOCK';
 const SESSION_UNLOCK = 'SESSION UNLOCK';
 const MIGRATION_EVENT = 'MIGRATION';
 const COMMITTED_DRAINING = 'COMMITTED draining';
@@ -151,17 +157,20 @@ interface MigrationFixtureOptions {
   readonly missingAuthority?: boolean;
   readonly ownerWorkPending?: boolean;
   readonly progressBlocks?: readonly boolean[];
+  readonly publicationHeld?: () => boolean;
   readonly resumeUnexpired?: boolean;
+  readonly retiringUntil?: Date;
   readonly schemaInitialized?: boolean;
   readonly sealOutboxPending?: boolean;
   readonly sealRevisionChanged?: boolean;
 }
 
 const migrationFixture = (options: MigrationFixtureOptions = {}) => {
+  const { publicationHeld = () => true } = options;
   const oldRevision = options.currentSnapshot?.composition.revision ?? OLD_REVISION;
   const validUntil =
     options.currentSnapshot === undefined
-      ? new Date('2026-10-03T16:00:00.000Z')
+      ? (options.retiringUntil ?? new Date('2026-10-03T16:00:00.000Z'))
       : DateTime.toDateUtc(options.currentSnapshot.validUntil);
   let phase = options.initialPhase ?? 'active';
   let admission = 'open';
@@ -292,12 +301,15 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
           if (legacyRows !== null) {
             return legacyRows;
           }
+          if (sql.includes('from pg_locks')) {
+            return [{ held: publicationHeld() }];
+          }
           if (sql.includes('pg_advisory_unlock(')) {
             events.push(SESSION_UNLOCK);
             return [{ unlocked: true }];
           }
           if (sql.includes('pg_advisory_lock(')) {
-            events.push('SESSION LOCK');
+            events.push(SESSION_LOCK);
             return [];
           }
           if (sql.includes('as initialized')) {
@@ -397,7 +409,7 @@ it.effect('commits draining and sealing before migration, then records completio
     expect(yield* Fiber.join(fiber)).toBe('native-migration-complete');
 
     expect(fixture.events).toEqual([
-      'SESSION LOCK',
+      SESSION_LOCK,
       COMMITTED_ADMISSION_CLOSED,
       DURABLE_COMPLETE,
       // No database-wide legacy transaction check before entering draining (4fce160ce6): the authority lock fences.
@@ -800,5 +812,123 @@ it.effect(
         }
         expect(fixture.statements.some((statement) => statement.startsWith('SAVEPOINT'))).toBe(false);
       }
+    }),
+);
+
+it.effect('keeps BEGIN, the authority statement and COMMIT on the lock holder across connection failures', () =>
+  Effect.gen(function* lostPublicationBackend() {
+    const missingLock = 'missing lock';
+    const pooled: string[] = [];
+    const executor = yield* makeTestDatabase((statement) =>
+      Effect.sync(() => {
+        pooled.push(statement);
+        return [];
+      }),
+    );
+    for (const loss of ['before begin', 'before write', 'before commit', missingLock, 'none']) {
+      const commands: string[] = [];
+      let committed = false;
+      const connection = testSqlConnection((statement) =>
+        Effect.gen(function* runPinnedStatement() {
+          commands.push(statement);
+          if (
+            (loss === 'before begin' && statement === 'BEGIN') ||
+            (loss === 'before write' && statement === 'select 42') ||
+            (loss === 'before commit' && statement === 'COMMIT')
+          ) {
+            return yield* new SqlError({
+              reason: new UnknownError({ cause: 'backend terminated', message: 'connection lost' }),
+            });
+          }
+          if (statement.includes('from pg_locks')) {
+            return [{ held: loss !== missingLock }];
+          }
+          if (statement === 'COMMIT') {
+            committed = true;
+          }
+          return [];
+        }),
+      );
+      const success = yield* authorityTransaction(executor, (transaction) =>
+        transaction.execute(statementSql`select 42`, 'objects'),
+      ).pipe(Effect.provideService(publicationHolder, { connection }), Effect.isSuccess);
+      expect(success).toBe(loss === 'none');
+      expect(committed).toBe(loss === 'none');
+      expect(commands[0]).toBe('BEGIN');
+      if (loss === missingLock) {
+        expect(commands).not.toContain('select 42');
+      }
+      if (loss === 'none') {
+        expect(commands.slice(-2)).toEqual(['select 42', 'COMMIT']);
+      }
+    }
+    expect(pooled).toEqual([]);
+  }),
+);
+
+it.effect('refuses a stale release token even when the pool reuses its connection and forbids lock reentry', () =>
+  Effect.gen(function* staleRelease() {
+    const fixture = migrationFixture();
+    const release = withApplicationCompositionRelease('same');
+    const reenter = release(() => Effect.void);
+    yield* Effect.gen(function* reuseConnection() {
+      const stale = yield* release((session) => Effect.succeed(session));
+      yield* release(() =>
+        Effect.gen(function* nextHolder() {
+          expect(yield* Effect.isFailure(reenter)).toBe(true);
+          const error = yield* runApplicationCompositionMigration(
+            Effect.void,
+            Effect.void,
+            CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+            {},
+            undefined,
+            stale,
+          ).pipe(Effect.flip);
+          expect(error).toMatchObject({ reason: 'The Application Composition release session ended' });
+        }),
+      );
+    }).pipe(Effect.provide(fixture.layer));
+    expect(fixture.events).toEqual([SESSION_LOCK, SESSION_UNLOCK, SESSION_LOCK, SESSION_UNLOCK]);
+  }),
+);
+
+it.effect(
+  'refuses promotion when a second migration leaves the same predecessor and subscriptions after lock loss',
+  () =>
+    Effect.gen(function* lostBetweenSteps() {
+      const snapshot = yield* completeSnapshot;
+      let held = true;
+      const fixture = migrationFixture({
+        publicationHeld: () => held,
+        retiringUntil: new Date('2026-10-03T15:00:00.000Z'),
+      });
+      const publish = Effect.sync(() => {
+        fixture.events.push('POINTER');
+      });
+      const attempt = withApplicationCompositionRelease(snapshot.composition.revision)((session) =>
+        Effect.gen(function* migrateThenLoseLock() {
+          yield* runApplicationCompositionMigration(
+            Effect.void,
+            Effect.void,
+            CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+            {},
+            undefined,
+            session,
+          );
+          expect(fixture.phase()).toBe('migrated');
+          // A replacement migrator leaves exactly this row; even the activation check still passes.
+          held = false;
+          const guard = Effect.sync(() => {
+            expect(fixture.phase()).toBe('migrated');
+          });
+          yield* guard;
+          return yield* publishApplicationCompositionAuthoritySnapshot(snapshot, publish, guard, session);
+        }),
+      );
+      const error = yield* attempt.pipe(Effect.provide(fixture.layer), Effect.flip);
+      expect(Schema.is(ApplicationCompositionAuthorityError)(error) && error.reason).toContain('publication lock lost');
+      expect(fixture.phase()).toBe('migrated');
+      expect(fixture.events).not.toContain('POINTER');
+      expect(fixture.events.filter((event) => event === SESSION_LOCK)).toHaveLength(1);
     }),
 );

@@ -1,3 +1,9 @@
+import {
+  backend,
+  authorityTransaction,
+  publicationBackend,
+  PUBLICATION_LOCK_KEY,
+} from './application-composition-publication-backend.mts';
 import { eq, sql } from 'drizzle-orm';
 import {
   Cause,
@@ -279,7 +285,10 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
     const database = yield* CoreDatabase;
     const client = database.executor.$client;
     const publicationContext = yield* Effect.context<Requirements>();
-    if (Option.isSome(Context.getOption(publicationContext, client.transactionService))) {
+    if (
+      Option.isSome(Context.getOption(publicationContext, backend)) ||
+      Option.isSome(Context.getOption(publicationContext, client.transactionService))
+    ) {
       return yield* unavailable('Application Composition publication must own its database transactions');
     }
     return yield* Effect.scoped(
@@ -322,7 +331,11 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
           );
         }
         acquired = true;
-        return yield* publication;
+        return yield* publication.pipe(
+          Effect.updateContext((context: Context.Context<Requirements>) =>
+            Context.add(context, backend, { connection }),
+          ),
+        );
       }),
     ).pipe(
       Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
@@ -332,8 +345,6 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
     );
   },
 );
-
-const PUBLICATION_LOCK_KEY = "hashtextextended('ontos.application-composition-publication', 0)";
 
 /**
  * Runs `operation` only if no publisher is alive: it takes the environment-wide publication lock without waiting, on
@@ -411,7 +422,9 @@ const liveFenceTransaction = <Value, Failure, Requirements>(
   operation: (transaction: CoreTransaction) => Effect.Effect<Value, Failure, Requirements>,
 ) =>
   withBoundedFenceLock(
-    executor.transaction((transaction) => boundFenceLockWait(transaction).pipe(Effect.andThen(operation(transaction)))),
+    authorityTransaction(executor, (transaction) =>
+      boundFenceLockWait(transaction).pipe(Effect.andThen(operation(transaction))),
+    ),
   );
 
 const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.withLegacyOwners')(
@@ -428,28 +441,26 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
           readonly context: Context.Context<never>;
           readonly owners: readonly LeasedLegacyCompletionOwner[];
         }>();
-        const core = yield* database.executor
-          .transaction((transaction) =>
-            Effect.gen(function* verifiedCoreTransition() {
-              if (boundedLockWait) {
-                yield* boundFenceLockWait(transaction);
-              }
-              // Runtime Actions acquire authority before touching owner tables. The publisher must
-              // follow the same order; an activity observation is not an admission fence.
-              yield* lockApplicationCompositionPublication(transaction);
-              yield* Deferred.succeed(authorityReady, true);
-              const leased = yield* Deferred.await(ownersReady);
-              // Native owner executors resolve their reserved transaction through Context. The
-              // Core fiber predates those leases, so merge their context with its own live Core
-              // transaction rather than accidentally borrowing from the owner's exhausted pool.
-              const context = Context.merge(leased.context, yield* Effect.context<Requirements>());
-              return yield* verifyLegacyCompletionPublication(transaction, expectedRevision, leased.owners).pipe(
-                Effect.andThen(transition(transaction)),
-                Effect.provideContext(context),
-              );
-            }),
-          )
-          .pipe(Effect.forkChild);
+        const core = yield* authorityTransaction(database.executor, (transaction) =>
+          Effect.gen(function* verifiedCoreTransition() {
+            if (boundedLockWait) {
+              yield* boundFenceLockWait(transaction);
+            }
+            // Runtime Actions acquire authority before touching owner tables. The publisher must
+            // follow the same order; an activity observation is not an admission fence.
+            yield* lockApplicationCompositionPublication(transaction);
+            yield* Deferred.succeed(authorityReady, true);
+            const leased = yield* Deferred.await(ownersReady);
+            // Native owner executors resolve their reserved transaction through Context. The
+            // Core fiber predates those leases, so merge their context with its own live Core
+            // transaction rather than accidentally borrowing from the owner's exhausted pool.
+            const context = Context.merge(leased.context, yield* Effect.context<Requirements>());
+            return yield* verifyLegacyCompletionPublication(transaction, expectedRevision, leased.owners).pipe(
+              Effect.andThen(transition(transaction)),
+              Effect.provideContext(context),
+            );
+          }),
+        ).pipe(Effect.forkChild);
         // A failed BEGIN/lock must also wake the waiting operator, preserving the original cause.
         yield* Deferred.await(authorityReady).pipe(Effect.raceFirst(Fiber.join(core).pipe(Effect.asVoid)));
         return yield* withLegacyCompletionOwnerLeases((owners) =>
@@ -743,9 +754,9 @@ const waitForMatchedMessages = Effect.gen(function* waitForMatchedMessagesEffect
 const reopenAfterRefusedDrain = Effect.fn('ApplicationCompositionAuthority.reopenAfterRefusedDrain')(
   function* reopenAfterRefusedDrain(revision: string, refusalReason: string) {
     const database = yield* CoreDatabase;
-    const reopened = yield* database.executor
-      .transaction((transaction) => resumeApplicationCompositionDurableAdmission(transaction, revision))
-      .pipe(Effect.exit);
+    const reopened = yield* authorityTransaction(database.executor, (transaction) =>
+      resumeApplicationCompositionDurableAdmission(transaction, revision),
+    ).pipe(Effect.exit);
     return yield* unavailable(
       [
         refusalReason,
@@ -855,57 +866,55 @@ const restoreFailed = (why: string): DrainRestoreOutcome => ({
 const restoreAfterFailedDrain = Effect.fn('ApplicationCompositionAuthority.restoreAfterFailedDrain')(
   function* restoreAfterFailedDrain(revision: string, reason: string) {
     const database = yield* CoreDatabase;
-    return yield* database.executor
-      .transaction((transaction) =>
-        Effect.gen(function* restoreHeldAuthority() {
-          // Bounded by the database, not by an Effect timeout: this also runs as an exit finalizer of an interrupted
-          // publication, where nothing can interrupt it. The transaction commits whole or rolls back.
-          yield* transaction.execute(sql`set local lock_timeout = '5s'`, 'objects');
-          yield* transaction.execute(sql`set local statement_timeout = '10s'`, 'objects');
-          yield* lockApplicationCompositionPublication(transaction);
-          const [row] = yield* transaction
-            .select({
-              durableWorkAdmission: applicationCompositionAuthority.durableWorkAdmission,
-              phase: applicationCompositionAuthority.phase,
-              revision: applicationCompositionAuthority.revision,
-            })
-            .from(applicationCompositionAuthority)
-            .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-          if (row === undefined || row.revision !== revision) {
-            return { authorityPhase: 'unknown', description: '' } satisfies DrainRestoreOutcome;
-          }
-          if (row.phase === 'draining') {
-            const recorded = yield* abandonApplicationCompositionDrain(transaction, {
-              initiatedBy: 'publisher',
-              operatorName: DRAIN_PUBLISHER,
-              reason: reason.slice(0, 2000),
-              revision,
-            });
-            return {
-              authorityPhase: 'active',
-              description: `The authority was returned to active with durable admission open (drain abandonment ${recorded.drainAbandonmentId}), so the running release serves reads and writes again.`,
-            } satisfies DrainRestoreOutcome;
-          }
-          if (row.phase === 'active' && row.durableWorkAdmission === 'closed') {
-            yield* resumeApplicationCompositionDurableAdmission(transaction, revision);
-            return {
-              authorityPhase: 'active',
-              description: 'Durable admission was reopened and the authority stays active.',
-            } satisfies DrainRestoreOutcome;
-          }
-          return { authorityPhase: row.phase, description: '' } satisfies DrainRestoreOutcome;
-        }),
-      )
-      .pipe(
-        // A SQL error can arrive as a defect; the restore must still retry or report instead of dying.
-        Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
-        // A lock held a moment too long is no reason to leave the release refusing reads: try the whole transaction
-        // again. Only a committed attempt reports `active`, and only it leaves a ledger row.
-        retryWhileLockNotAvailable,
-        Effect.catch((error) =>
-          Effect.succeed(restoreFailed(isSqlError(error) ? 'the database refused the restore' : failureReason(error))),
-        ),
-      );
+    return yield* authorityTransaction(database.executor, (transaction) =>
+      Effect.gen(function* restoreHeldAuthority() {
+        // Bounded by the database, not by an Effect timeout: this also runs as an exit finalizer of an interrupted
+        // publication, where nothing can interrupt it. The transaction commits whole or rolls back.
+        yield* transaction.execute(sql`set local lock_timeout = '5s'`, 'objects');
+        yield* transaction.execute(sql`set local statement_timeout = '10s'`, 'objects');
+        yield* lockApplicationCompositionPublication(transaction);
+        const [row] = yield* transaction
+          .select({
+            durableWorkAdmission: applicationCompositionAuthority.durableWorkAdmission,
+            phase: applicationCompositionAuthority.phase,
+            revision: applicationCompositionAuthority.revision,
+          })
+          .from(applicationCompositionAuthority)
+          .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+        if (row === undefined || row.revision !== revision) {
+          return { authorityPhase: 'unknown', description: '' } satisfies DrainRestoreOutcome;
+        }
+        if (row.phase === 'draining') {
+          const recorded = yield* abandonApplicationCompositionDrain(transaction, {
+            initiatedBy: 'publisher',
+            operatorName: DRAIN_PUBLISHER,
+            reason: reason.slice(0, 2000),
+            revision,
+          });
+          return {
+            authorityPhase: 'active',
+            description: `The authority was returned to active with durable admission open (drain abandonment ${recorded.drainAbandonmentId}), so the running release serves reads and writes again.`,
+          } satisfies DrainRestoreOutcome;
+        }
+        if (row.phase === 'active' && row.durableWorkAdmission === 'closed') {
+          yield* resumeApplicationCompositionDurableAdmission(transaction, revision);
+          return {
+            authorityPhase: 'active',
+            description: 'Durable admission was reopened and the authority stays active.',
+          } satisfies DrainRestoreOutcome;
+        }
+        return { authorityPhase: row.phase, description: '' } satisfies DrainRestoreOutcome;
+      }),
+    ).pipe(
+      // A SQL error can arrive as a defect; the restore must still retry or report instead of dying.
+      Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
+      // A lock held a moment too long is no reason to leave the release refusing reads: try the whole transaction
+      // again. Only a committed attempt reports `active`, and only it leaves a ledger row.
+      retryWhileLockNotAvailable,
+      Effect.catch((error) =>
+        Effect.succeed(restoreFailed(isSqlError(error) ? 'the database refused the restore' : failureReason(error))),
+      ),
+    );
   },
 );
 
@@ -1098,7 +1107,7 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
     return yield* waitUntilOutboxDrained(
       Effect.gen(function* pollOutboxDrain() {
         if (
-          yield* database.executor.transaction((transaction) =>
+          yield* authorityTransaction(database.executor, (transaction) =>
             isApplicationCompositionWorkDrained(transaction, revision, successor),
           )
         ) {
@@ -1327,7 +1336,7 @@ export const resumeApplicationCompositionDurableWork = Effect.fn('ApplicationCom
   function* resumeApplicationCompositionDurableWork(expectedRevision: string) {
     const database = yield* CoreDatabase;
     return yield* withApplicationCompositionPublicationLock(
-      database.executor.transaction((transaction) =>
+      authorityTransaction(database.executor, (transaction) =>
         resumeApplicationCompositionDurableAdmission(transaction, expectedRevision),
       ),
     );
@@ -1338,23 +1347,15 @@ export const resumeApplicationCompositionDurableWork = Effect.fn('ApplicationCom
 // another migrated successor can have the same predecessor, activation and subscriptions.
 const releaseSession = Symbol('ApplicationCompositionRelease');
 export interface ApplicationCompositionReleaseSession {
-  readonly [releaseSession]: () => boolean;
+  readonly [releaseSession]: Effect.Success<typeof publicationBackend>;
+  readonly revision: string;
 }
-export const withApplicationCompositionRelease = <A, E, R>(
-  operation: (session: ApplicationCompositionReleaseSession) => Effect.Effect<A, E, R>,
-) =>
-  withApplicationCompositionPublicationLock(
-    Effect.suspend(() => {
-      let held = true;
-      return operation({ [releaseSession]: () => held }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            held = false;
-          }),
-        ),
-      );
-    }),
-  );
+export const withApplicationCompositionRelease =
+  (revision: string) =>
+  <A, E, R>(operation: (session: ApplicationCompositionReleaseSession) => Effect.Effect<A, E, R>) =>
+    withApplicationCompositionPublicationLock(
+      publicationBackend.pipe(Effect.flatMap((holder) => operation({ [releaseSession]: holder, revision }))),
+    );
 
 const serializeReleaseStep = <A, E, R>(
   session: ApplicationCompositionReleaseSession | undefined,
@@ -1364,7 +1365,7 @@ const serializeReleaseStep = <A, E, R>(
     if (session === undefined) {
       return yield* withApplicationCompositionPublicationLock(operation);
     }
-    if (!session[releaseSession]()) {
+    if (session[releaseSession] !== (yield* publicationBackend)) {
       return yield* unavailable('The Application Composition release session ended');
     }
     return yield* operation;
@@ -1522,7 +1523,7 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
           // No re-drain retry here, and none is needed: the authority has been `sealed` since before the
           // migration, and `admitAuthority` refuses a sealed revision for every operation including `worker`, so
           // no claim can have created fresh Outbox work after the seal.
-          yield* database.executor.transaction((transaction) =>
+          yield* authorityTransaction(database.executor, (transaction) =>
             markApplicationCompositionMigrationComplete(transaction, current.revision, successor),
           );
           state.authorityPhase = 'migrated';
@@ -1582,7 +1583,9 @@ export const renewApplicationCompositionAuthoritySnapshot = Effect.fn('Applicati
       yield* publishProviderPointer;
       return yield* withApplicationCompositionPublicationProgress(
         'renew native authority',
-        database.executor.transaction((transaction) => publishApplicationCompositionAuthority(transaction, approved)),
+        authorityTransaction(database.executor, (transaction) =>
+          publishApplicationCompositionAuthority(transaction, approved),
+        ),
       );
     });
     return yield* withApplicationCompositionPublicationLock(renewal);
@@ -1601,6 +1604,9 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
   const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(
     Effect.mapError(() => unavailable('The complete Application Composition snapshot is invalid or expired')),
   );
+  if (session !== undefined && session.revision !== approved.composition.revision) {
+    return yield* unavailable('The Application Composition release successor changed');
+  }
   const database = yield* CoreDatabase;
   const publication = Effect.gen(function* publishIndependentTransactions() {
     const [current] = yield* database.executor
@@ -1618,7 +1624,9 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
       yield* publishProviderPointer;
       return yield* withApplicationCompositionPublicationProgress(
         'renew native authority',
-        database.executor.transaction((transaction) => publishApplicationCompositionAuthority(transaction, approved)),
+        authorityTransaction(database.executor, (transaction) =>
+          publishApplicationCompositionAuthority(transaction, approved),
+        ),
       );
     }
     const promoteAndPublish = (transaction: CoreTransaction) =>

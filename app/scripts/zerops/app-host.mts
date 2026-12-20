@@ -3054,7 +3054,11 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       );
       return { release, revision, takesOver };
     });
-    const committed = yield* hostReleaseOperation(migrateRelease, publishRelease, withApplicationCompositionRelease);
+    const committed = yield* hostReleaseOperation(
+      migrateRelease,
+      publishRelease,
+      withApplicationCompositionRelease(releaseSnapshot.composition.revision),
+    );
     const { release: servingRelease, revision: servingRevision, takesOver: takingOver } = committed;
     // From this commit on Core refuses the old release's governed requests, and the old host relays its public
     // traffic here until the balancer moved (supersede-drain.mts); this one serves at once. Readiness also requires a healthy Outbox,
