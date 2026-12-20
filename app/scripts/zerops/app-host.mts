@@ -2708,7 +2708,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         Console.error(
           `[app-host] composition publication failed: ${Option.match(decodeCompositionFailure(problem), {
             onNone: () =>
-              problem instanceof ApplicationCompositionPublicationTimeout
+              Schema.is(ApplicationCompositionPublicationTimeout)(problem)
                 ? `timeout phase=${problem.phase} authority=${problem.authorityPhase} budgetMs=${String(problem.budgetMs)}`
                 : 'unclassified',
             onSome: compositionFailureReasons,
@@ -2819,7 +2819,9 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       Effect.void,
     ).pipe(
       // The detailed reason includes delivery identifiers; expose only the gate's classification.
-      Effect.mapError((problem) => failure(problem.inventoryUnavailable ? OUTBOX_INVENTORY_FAILED : DEAD_OUTBOX_BLOCKED)),
+      Effect.mapError((problem) =>
+        failure(problem.inventoryUnavailable ? OUTBOX_INVENTORY_FAILED : DEAD_OUTBOX_BLOCKED),
+      ),
       timedBootStage('host.dead-outbox-gate'),
     );
     yield* Effect.all(
