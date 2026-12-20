@@ -44,6 +44,7 @@ import {
   LANE_SUCCESSOR_ROUTINE_SQL,
   LANE_WORK_MERCHANDISING_SQL,
   RECOVER_SELLER_SQL,
+  RUNNER_CLAIM_FENCE_SQL,
   runRoutines,
   SEAL_LANE_TRANSITION_SQL,
 } from '../../src/projection/run/routines.sql.ts';
@@ -375,6 +376,7 @@ describe('Commerce Search database contract', () => {
     const routineGrants = new Set(granting.filter((statement) => /^GRANT EXECUTE ON FUNCTION /iu.test(statement)));
     const expectedRoutines = [
       'acknowledge_requests(uuid, uuid, text, uuid[])',
+      'acquire_runner_lease(uuid, uuid, text, integer)',
       'claim_runner_lease(uuid, uuid, text, integer)',
       'claim_slice_run(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)',
       'configuration_group_units(uuid)',
@@ -984,7 +986,7 @@ describe('Commerce Search database contract', () => {
 
   it('creates the unlocked configuration lane snapshot once, after the group pointer generation, without schema changes', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(22);
+    expect(folders).toHaveLength(23);
     const index = folders.indexOf('20261218010000_configuration_lane_snapshot');
     expect(index).toBeGreaterThan(0);
     const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
@@ -1014,6 +1016,68 @@ describe('Commerce Search database contract', () => {
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  const fenceFolder = '20261220061543_runner_claim_fence';
+  const retiredClaimSignature = 'commerce_search.commerce_search_claim_runner_lease(uuid, uuid, text, integer)';
+  /**
+   * The sales-stable release whose install applied the claim fence on every environment (STABLE and DEV): whoever drops
+   * the retired claim names it here. Dropped in the release that fences it, the drop would commit in the same migrator
+   * batch as the fence wherever that release is the first to install it, and the previous release's runner, still
+   * serving, would call a routine that no longer exists on every turn until its delivery is dead.
+   */
+  const fenceInstalledEverywhereBy: string | null = null;
+
+  it('fences the retired runner claim after the lane work read, and claims through a routine of its own', () => {
+    const folders = migrationFolders();
+    const index = folders.indexOf(fenceFolder);
+    expect(folders.slice(index - 1, index + 1)).toEqual(['20261218020000_lane_work_merchandising', fenceFolder]);
+    expect(readFileSync(new URL(`${fenceFolder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${RUNNER_CLAIM_FENCE_SQL}\n`,
+    );
+    const statements = RUNNER_CLAIM_FENCE_SQL.split('--> statement-breakpoint').map((statement) => statement.trim());
+    // The retired claim keeps its signature, result and grants (replaced in place, never revoked or dropped here).
+    expect(
+      statements[0]?.startsWith(
+        `CREATE OR REPLACE FUNCTION ${retiredClaimSignature}\nRETURNS TABLE (applied boolean)\n`,
+      ),
+    ).toBe(true);
+    expect(statements.filter((statement) => statement.includes(retiredClaimSignature))).toHaveLength(1);
+    // This release claims through exactly the body the retired name held before the fence, under a new name.
+    const before = effectiveRoutines(
+      folders
+        .slice(0, index)
+        .flatMap((name) =>
+          readFileSync(new URL(`${name}/migration.sql`, migrationRoot), 'utf-8').split('--> statement-breakpoint'),
+        )
+        .map((statement) => statement.trim()),
+    );
+    const acquireSignature = 'commerce_search.commerce_search_acquire_runner_lease(uuid, uuid, text, integer)';
+    expect(before[acquireSignature]).toBeUndefined();
+    expect(before[retiredClaimSignature]?.definition).toContain('RETURNING true');
+    expect(statements[1]).toBe(
+      before[retiredClaimSignature]?.definition.replace(
+        'commerce_search_claim_runner_lease(',
+        'commerce_search_acquire_runner_lease(',
+      ),
+    );
+    // No lease a retiring turn left behind keeps this release's runner out: every lease is released with the fence.
+    expect(statements.at(-1)).toMatch(
+      /\nUPDATE commerce_search\.projection_runners SET lease_expires_at = '-infinity'::timestamptz\nWHERE lease_expires_at <> '-infinity'::timestamptz;$/u,
+    );
+    const predecessor = decodeSnapshot(snapshot(folders[index - 1]));
+    const current = decodeSnapshot(snapshot(fenceFolder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('drops the retired runner claim only in a release after the one that installed its fence everywhere', () => {
+    const dropped = migrationStatements().includes(`DROP FUNCTION ${retiredClaimSignature};`);
+    expect(
+      { dropped, fenceInstalledEverywhereBy },
+      'name the release that installed the claim fence on every environment before dropping claim_runner_lease',
+    ).not.toEqual({ dropped: true, fenceInstalledEverywhereBy: null });
+    expect(effectiveRoutines(migrationStatements())[retiredClaimSignature] === undefined).toBe(dropped);
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {

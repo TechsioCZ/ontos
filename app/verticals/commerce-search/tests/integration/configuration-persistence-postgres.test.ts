@@ -522,7 +522,7 @@ const sealCandidate = Effect.fn('CommerceSearch.sealCandidate')(function* sealCa
 ) {
   const run = crypto.randomUUID();
   expect(
-    yield* client`select * from commerce_search.commerce_search_claim_runner_lease(
+    yield* client`select * from commerce_search.commerce_search_acquire_runner_lease(
       ${tenantId}, ${seller}, ${runner}, 60000)`,
   ).toEqual([{ applied: true }]);
   expect(
@@ -688,7 +688,7 @@ it.live('requests, holds and points configuration group units and orders a hold 
       );
     expect(
       yield* inSellerSession(
-        runnerClient`select * from commerce_search.commerce_search_claim_runner_lease(
+        runnerClient`select * from commerce_search.commerce_search_acquire_runner_lease(
         ${tenantId}, ${seller}, ${runner}, 60000)`,
       ),
     ).toEqual([{ applied: true }]);
@@ -1026,7 +1026,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
     expect(
       yield* inSellerSession(
         seller,
-        sellerClient`select * from commerce_search.commerce_search_claim_runner_lease(
+        sellerClient`select * from commerce_search.commerce_search_acquire_runner_lease(
         ${tenantId}, ${seller}, ${runner}, 60000)`,
       ),
     ).toEqual([{ applied: true }]);

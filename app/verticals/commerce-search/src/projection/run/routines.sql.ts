@@ -223,9 +223,10 @@ export const runRoutines = {
   // A released lease passes only to a newer runner key (keys order by the delivery's message sequence), so
   // an older continuation that wakes after a newer delivery took the seller over completes instead of
   // deferring again: one seller keeps one continuation. A lease that merely expired, because its delivery
-  // stopped before releasing, may be taken by any delivery of the seller.
+  // stopped before releasing, may be taken by any delivery of the seller. This release's runner claims only
+  // here; `claim_runner_lease` is the retired runner's claim and never grants (RUNNER_CLAIM_FENCE_SQL).
   claimRunnerLease: routine(
-    'claim_runner_lease',
+    'acquire_runner_lease',
     [text, integer],
     applied,
     `
@@ -271,6 +272,16 @@ export const runRoutines = {
     RETURNING r.run_id`,
     // If the conflicting run finishes while we wait, the fresh insert must still get a full lease.
     `${lockRunner()}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
+  ),
+  // The claim the runner of every release before RUNNER_CLAIM_FENCE_SQL calls, kept under its signature and result so
+  // that runner still finds it while it retires, and answered with no row: the retiring runner reads that as a lease
+  // another delivery holds and completes its delivery without touching anything else. A later release drops it.
+  retiredRunnerLeaseClaim: routine(
+    'claim_runner_lease',
+    [text, integer],
+    applied,
+    `
+    SELECT true WHERE false`,
   ),
   // The governed action's durable admission, in the action transaction and without a lease. A missing
   // runner row starts with an already expired lease. A known request ID, pending or receipted, is kept as is.
@@ -1179,4 +1190,27 @@ export const LANE_RECLAMATION_FENCE_SQL = [
 FROM commerce_search.slice_lanes l, commerce_search.discovery_slices s
 WHERE r.status = 'RUNNING' AND l.tenant_id = r.tenant_id AND l.lane_id = r.lane_id
   AND s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id AND s.state = 'RETIRED';`,
+].join(statementBreakpoint);
+
+/**
+ * The hand-over from the runner of an earlier release (#1599 install compatibility). An install migrates while the
+ * previous release still serves, and that release's runner cannot decode this release's runner routines. Its claim is
+ * the first Search routine of every turn, and a claim that grants no lease completes the delivery, so the old claim
+ * answers no row from here on: the retiring runner stops cleanly at its next wake (no failure, no dead delivery), and
+ * this release claims through `acquire_runner_lease`. Every lease is released so that no turn the migration cut short
+ * keeps this release's runner out; a released lease passes only to a newer runner key, which every request this
+ * release publishes has.
+ */
+export const RUNNER_CLAIM_FENCE_SQL = [
+  renderRoutine(runRoutines.retiredRunnerLeaseClaim, replaceKeepAcl),
+  renderRoutine(runRoutines.claimRunnerLease),
+  `-- #1599: the previous release's Search runner retires here. claim_runner_lease never grants again, so a runner of a
+-- release before this migration completes its delivery at its next wake (no failure, no dead delivery), and this
+-- release claims through acquire_runner_lease. After go-live each seller's runner is restarted by one RECONCILE through
+-- request-search-projection-work (ops/zerops-stable/README.md, "Search runner hand-over").
+-- Drop claim_runner_lease only in a release installed after one that applied this migration on every environment.
+-- When main's next Commerce Search migration reaches demo, the chain has two leaves: join them with a snapshot-only
+-- migration whose prevIds are both heads (app/docs/architecture/MERGING.md, V27); never edit this folder.
+UPDATE commerce_search.projection_runners SET lease_expires_at = ${releasedLease}
+WHERE lease_expires_at <> ${releasedLease};`,
 ].join(statementBreakpoint);

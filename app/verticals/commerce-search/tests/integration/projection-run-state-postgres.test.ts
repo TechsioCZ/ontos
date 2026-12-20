@@ -131,7 +131,7 @@ const fixture = Effect.gen(function* projectionFixture() {
       client,
       tenant,
       seller,
-      client`select * from commerce_search.commerce_search_claim_runner_lease(
+      client`select * from commerce_search.commerce_search_acquire_runner_lease(
       ${tenant}, ${seller}, ${runnerId}, ${duration})`,
     );
   const claim = (
