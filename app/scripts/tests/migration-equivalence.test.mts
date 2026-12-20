@@ -1,6 +1,6 @@
 import { NodeCrypto, NodeFileSystem } from '@effect/platform-node';
 import type { MigrationMeta } from 'drizzle-orm/migrator';
-import { Cause, Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
+import { Cause, ConfigProvider, Effect, FileSystem, Layer, Predicate, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { assert, expect, it } from 'effect-rstest';
@@ -61,6 +61,7 @@ const historyIn = (text: string) =>
   manifests.find((manifest) => text.includes(`__drizzle_migrations_${manifest.history}`))?.history;
 
 interface FixtureOptions {
+  readonly admitted?: boolean;
   readonly failDdl?: boolean;
   readonly legacyColumns?: boolean;
   readonly unknownExistence?: boolean;
@@ -101,6 +102,12 @@ const nativeFixture = (journals: readonly JournalFixture[], options: FixtureOpti
   const execute = (text: string, params: readonly unknown[]) =>
     Effect.suspend<readonly object[], SqlError, never>(() => {
       events.push({ params, text });
+      if (text.includes('pg_try_advisory_xact_lock_shared')) {
+        return Effect.succeed([{ acquired: true }]);
+      }
+      if (text.includes('pg_catalog.pg_locks')) {
+        return Effect.succeed([{ verified: options.admitted === true }]);
+      }
       if (text === 'BEGIN') {
         transactionStart = new Map([...ledger].map(([history, rows]) => [history, [...rows]]));
       }
@@ -309,6 +316,50 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
         }),
     );
   }
+
+  suite.effect('release convergence verifies the attempt before locking or preparing owner histories', () =>
+    Effect.gen(function* releaseConvergence() {
+      const sources = yield* loadSources;
+      const token = '0123456789abcdef0123456789abcdef';
+      for (const [mode, attempt, admitted] of [
+        ['release', undefined, false],
+        ['release', 'invalid', false],
+        ['release', token, false],
+        ['independent', token, false],
+        ['release', token, true],
+      ] as const) {
+        const fixture = nativeFixture([], { admitted });
+        const prepare = Effect.sync(() => {
+          fixture.events.push({ params: [], text: 'prepare' });
+        });
+        const result = yield* convergeMigrationHistories(sources, prepare, mode).pipe(
+          Effect.provide(fixture.layer),
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown(attempt === undefined ? {} : { ONTOS_MIGRATION_ATTEMPT: attempt }),
+            ),
+          ),
+          Effect.result,
+        );
+        const statements = fixture.events.map(({ text }) => text);
+        expect(Result.isSuccess(result)).toBe(admitted);
+        expect(statements[0]).toBe('BEGIN');
+        if (attempt === token) {
+          expect(statements[1]).toContain('pg_try_advisory_xact_lock_shared');
+          expect(statements[2]).toContain('pg_catalog.pg_locks');
+        }
+        if (admitted) {
+          expect(statements[3]).toContain('ontos.exact-migration-equivalence');
+          expect(statements[4]).toBe('prepare');
+          expect(statements.at(-1)).toBe('COMMIT');
+        } else {
+          expect(statements).toHaveLength(attempt === token ? 4 : 2);
+          expect(statements.at(-1)).toBe('ROLLBACK');
+          expect(fixture.ledger.size).toBe(0);
+        }
+      }
+    }),
+  );
 
   suite.effect('fresh native migration executes only canonical identities and keeps all other migrations', () =>
     Effect.gen(function* nativeFresh() {

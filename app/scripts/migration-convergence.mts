@@ -235,7 +235,15 @@ export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(
       reason: 'Owner migration histories are missing or repeated',
     });
   }
-  const attempt = yield* Config.option(Config.String('ONTOS_MIGRATION_ATTEMPT'));
+  const attempt = yield* Config.option(Config.String('ONTOS_MIGRATION_ATTEMPT')).pipe(
+    Effect.mapError(
+      () =>
+        new MigrationEquivalenceError({
+          history: first.manifest.history,
+          reason: 'Migration attempt configuration unavailable',
+        }),
+    ),
+  );
   const work = Effect.gen(function* convergenceTransaction() {
     // Also serializes fresh journals, where LOCK TABLE cannot yet be used.
     yield* database.execute(
