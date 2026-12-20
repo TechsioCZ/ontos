@@ -22,7 +22,7 @@
     "db:verify": "node scripts/verify-db-schema.mts",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
     "@app/core-runtime": "workspace:*",
