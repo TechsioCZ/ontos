@@ -15,7 +15,19 @@
  */
 import { makeDatabaseConfigLive } from '@app/core-runtime';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Config, Console, Context, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
+import {
+  Config,
+  ConfigProvider,
+  Console,
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Redacted,
+  Schema,
+} from 'effect';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../database/identity-enrollment.ts';
 import { CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
@@ -49,6 +61,7 @@ import { OperationContextUnavailable } from '../packages/core-runtime/src/operat
 import { Command, Flag } from 'effect/cli';
 import { StaffTransactionGuard } from '../packages/core-runtime/src/search/foundation/staff-first-build.ts';
 import type { GuardStaffTransaction } from '../packages/core-runtime/src/search/foundation/staff-first-build.ts';
+import { activeTransactionConnection } from 'effect/sql/SqlClient';
 import { withMigrationWriter } from './application-migration-writer-fence.mts';
 
 const refused = () =>
@@ -71,10 +84,13 @@ export const staffReleaseGuard = (release: boolean, attempt?: string) =>
         if (Option.isNone(pin)) {
           return yield* refused();
         }
-        return yield* withMigrationWriter(pin.value[0], attempt, 'transaction', Effect.result(work), Effect.void).pipe(
-          Effect.mapError(refused),
-          Effect.flatMap(Effect.fromResult),
-        );
+        return yield* withMigrationWriter(
+          yield* activeTransactionConnection(pin.value).pipe(Effect.mapError(refused)),
+          attempt,
+          'transaction',
+          Effect.result(work),
+          Effect.void,
+        ).pipe(Effect.mapError(refused), Effect.flatMap(Effect.fromResult));
       });
     return guard;
   });
@@ -154,7 +170,9 @@ const command = Command.make(
   { release: Flag.Boolean('release').pipe(Flag.withDefault(false)) },
   ({ release }) =>
     Effect.gen(function* runStaffRelease() {
-      const token = yield* Config.option(Config.Redacted('ONTOS_MIGRATION_ATTEMPT'));
+      const token = yield* Config.option(Config.Redacted('ONTOS_MIGRATION_ATTEMPT')).parse(
+        ConfigProvider.fromEnv({ preserveEmptyStrings: true }),
+      );
       const guard = yield* staffReleaseGuard(release, Option.isSome(token) ? Redacted.value(token.value) : undefined);
       return yield* program.pipe(Effect.provideContext(Context.make(StaffTransactionGuard, guard)));
     }),

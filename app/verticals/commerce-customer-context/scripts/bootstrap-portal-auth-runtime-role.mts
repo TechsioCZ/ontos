@@ -3,7 +3,19 @@
 import { NodeServices } from '@effect/platform-node';
 import { Command, Flag } from 'effect/cli';
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Config, Console, Effect, Exit, Option, Order, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Config,
+  ConfigProvider,
+  Console,
+  Effect,
+  Exit,
+  Option,
+  Order,
+  Redacted,
+  Schema,
+} from 'effect';
+import { activeTransactionConnection } from 'effect/sql/SqlClient';
 import { withMigrationWriter } from '../../../scripts/application-migration-writer-fence.mts';
 import { Reactivity } from 'effect/reactivity';
 import { getTableName } from 'drizzle-orm';
@@ -137,18 +149,22 @@ export const portalReleaseGuard = (release: boolean, attempt?: string) =>
           return yield* failure('Missing portal writer transaction');
         }
         // Transaction locks end on rollback/commit. The enclosing makeClient scope closes the dedicated wire on failure.
-        return yield* withMigrationWriter(pin.value[0], attempt, 'transaction', work, Effect.void).pipe(
-          Effect.catchTag('MigrationFenceError', refused),
-        );
+        return yield* withMigrationWriter(
+          yield* activeTransactionConnection(pin.value).pipe(Effect.catch(refused)),
+          attempt,
+          'transaction',
+          work,
+          Effect.void,
+        ).pipe(Effect.catchTag('MigrationFenceError', refused));
       });
   });
 
 const main = (release: boolean) =>
   Effect.scoped(
     Effect.gen(function* bootstrapPortalAuthRuntimeRole() {
-      const token = yield* Config.option(Config.Redacted('ONTOS_MIGRATION_ATTEMPT')).pipe(
-        Effect.mapError(() => failure('Invalid migration attempt')),
-      );
+      const token = yield* Config.option(Config.Redacted('ONTOS_MIGRATION_ATTEMPT'))
+        .parse(ConfigProvider.fromEnv({ preserveEmptyStrings: true }))
+        .pipe(Effect.mapError(() => failure('Invalid migration attempt')));
       const guard = yield* portalReleaseGuard(release, Option.isSome(token) ? Redacted.value(token.value) : undefined);
       const configuration = yield* loadCommercePortalAuthDatabaseConfig();
       const client = yield* PgClient.makeClient({ url: configuration.admin.connectionString }).pipe(

@@ -1,6 +1,6 @@
 import { NodeCrypto, NodeFileSystem } from '@effect/platform-node';
 import type { MigrationMeta } from 'drizzle-orm/migrator';
-import { Cause, ConfigProvider, Effect, FileSystem, Layer, Predicate, Result, Schema } from 'effect';
+import { Cause, Effect, FileSystem, Layer, Predicate, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { assert, expect, it } from 'effect-rstest';
@@ -324,6 +324,8 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
       for (const [mode, attempt, admitted] of [
         ['release', undefined, false],
         ['release', 'invalid', false],
+        ['independent', '', false],
+        ['independent', 'invalid', false],
         ['release', token, false],
         ['independent', token, false],
         ['release', token, true],
@@ -332,15 +334,12 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
         const prepare = Effect.sync(() => {
           fixture.events.push({ params: [], text: 'prepare' });
         });
-        const result = yield* convergeMigrationHistories(sources, prepare, mode).pipe(
-          Effect.provide(fixture.layer),
-          Effect.provide(
-            ConfigProvider.layer(
-              ConfigProvider.fromUnknown(attempt === undefined ? {} : { ONTOS_MIGRATION_ATTEMPT: attempt }),
-            ),
-          ),
-          Effect.result,
-        );
+        const result = yield* convergeMigrationHistories(
+          sources,
+          prepare,
+          mode,
+          attempt === undefined ? {} : { ONTOS_MIGRATION_ATTEMPT: attempt },
+        ).pipe(Effect.provide(fixture.layer), Effect.result);
         const statements = fixture.events.map(({ text }) => text);
         expect(Result.isSuccess(result)).toBe(admitted);
         expect(statements[0]).toBe('BEGIN');

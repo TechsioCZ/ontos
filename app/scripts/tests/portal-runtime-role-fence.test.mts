@@ -1,6 +1,7 @@
-import { Effect, Exit } from 'effect';
+import { Effect, Exit, Option } from 'effect';
 import { TransactionConnection } from 'effect/sql/SqlClient';
 import { expect, it } from 'effect-rstest';
+import { makeTestDatabase } from '../../packages/core-runtime/tests/support/database.ts';
 import { testSqlConnection } from '../../packages/core-runtime/tests/support/sql-connection.ts';
 import { portalReleaseGuard } from '../../verticals/commerce-customer-context/scripts/bootstrap-portal-auth-runtime-role.mts';
 
@@ -48,5 +49,22 @@ it.effect('checks the actual transaction before provisioning, including supplied
         expect(events.splice(0)).toEqual(current ? ['lock', 'verify', 'write'] : ['lock', 'verify']);
       }
     }
+  }),
+);
+
+it.effect('refuses a completed portal transaction before any fence SQL', () =>
+  Effect.gen(function* ended() {
+    const events: string[] = [];
+    const { $client: client } = yield* makeTestDatabase((sql) => {
+      events.push(sql);
+      return Effect.succeed([]);
+    });
+    const pin = Option.getOrThrow(yield* client.withTransaction(Effect.serviceOption(client.transactionService)));
+    const guard = yield* portalReleaseGuard(false, '01'.repeat(16));
+    yield* guard(client.transactionService, Effect.void).pipe(
+      Effect.provideService(client.transactionService, pin),
+      Effect.flip,
+    );
+    expect(events).toEqual(['BEGIN', 'COMMIT']);
   }),
 );

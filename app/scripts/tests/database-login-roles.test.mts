@@ -1,5 +1,5 @@
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Effect, Exit, Order, Redacted, Stream } from 'effect';
+import { Array as EffectArray, Effect, Exit, Option, Order, Redacted, Stream } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient, Statement } from 'effect/sql';
 import type { SqlConnection } from 'effect/sql';
@@ -417,5 +417,24 @@ it.effect('rejects a stale role writer inside BEGIN before any grants', () =>
       expect.stringContaining('pg_locks'),
       'ROLLBACK',
     ]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.effect('rejects a completed role writer transaction before fence SQL or grants', () =>
+  Effect.gen(function* endedRoleWriter() {
+    const statements: string[] = [];
+    const client = yield* makeClient(statements, () => []);
+    const pin = Option.getOrThrow(yield* client.withTransaction(Effect.serviceOption(client.transactionService)));
+    const withTransaction: typeof client.withTransaction = (work) =>
+      work.pipe(Effect.provideService(client.transactionService, pin));
+    yield* bootstrapRuntimeRoles(
+      Object.assign(client, { withTransaction }),
+      connections,
+      passwords,
+      INITIALIZE_LOCAL,
+      undefined,
+      { attempt: 'a'.repeat(32) },
+    ).pipe(Effect.flip);
+    expect(statements).toEqual(['BEGIN', 'COMMIT']);
   }).pipe(Effect.provide(Reactivity.layer)),
 );

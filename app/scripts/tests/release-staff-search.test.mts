@@ -1,4 +1,4 @@
-import { Effect, Exit } from 'effect';
+import { Effect, Exit, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -87,6 +87,7 @@ it.effect(
     Effect.gen(function* rejected() {
       expect(Exit.isFailure(yield* Effect.exit(staffReleaseGuard(true)))).toBe(true);
       expect(Exit.isFailure(yield* Effect.exit(staffReleaseGuard(false, 'invalid')))).toBe(true);
+      expect(Exit.isFailure(yield* Effect.exit(staffReleaseGuard(false, '')))).toBe(true);
       const { events, executor, run } = yield* fixture(false);
       const guard = yield* staffReleaseGuard(false, token);
       yield* Effect.flip(
@@ -106,5 +107,19 @@ it.effect('keeps standalone staff provisioning independent when neither release 
     const guard = yield* staffReleaseGuard(false);
     yield* run.pipe(Effect.provideService(StaffTransactionGuard, guard));
     expect(events).toEqual(['BEGIN', 'scope', 'reconcile', 'COMMIT', 'BEGIN', 'scope', 'write', 'COMMIT']);
+  }),
+);
+
+it.effect('refuses a completed transaction before attempting the staff fence', () =>
+  Effect.gen(function* ended() {
+    const { events, executor } = yield* fixture(true);
+    const client = executor.$client;
+    const pin = Option.getOrThrow(yield* client.withTransaction(Effect.serviceOption(client.transactionService)));
+    const guard = yield* staffReleaseGuard(false, token);
+    yield* guard(
+      executor,
+      Effect.sync(() => events.push('write')),
+    ).pipe(Effect.provideService(client.transactionService, pin), Effect.flip);
+    expect(events).toEqual(['BEGIN', 'COMMIT']);
   }),
 );

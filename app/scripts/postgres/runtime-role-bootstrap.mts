@@ -3,6 +3,7 @@ import { DATABASE_IDENTITIES } from '../../database/identity-enrollment.ts';
 
 import { PgClient } from '@effect/sql-pg';
 import { Array as EffectArray, Effect, Option, Order, Predicate, Redacted, Schema } from 'effect';
+import { activeTransactionConnection } from 'effect/sql/SqlClient';
 import { withMigrationWriter } from '../application-migration-writer-fence.mts';
 import type { Reactivity } from 'effect/reactivity';
 
@@ -1052,7 +1053,7 @@ const applyRuntimeRoleBootstrap = (
               return yield* bootstrapFailure('Missing role bootstrap transaction');
             }
             return yield* withMigrationWriter(
-              transaction.value[0],
+              yield* activeTransactionConnection(transaction.value),
               writer.attempt,
               'transaction',
               work,

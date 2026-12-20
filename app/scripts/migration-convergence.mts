@@ -5,7 +5,7 @@ import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import type { MigrationMeta } from 'drizzle-orm/migrator';
 import { migrate } from 'drizzle-orm/pg-core/effect/session';
-import { Cause, Config, Duration, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
+import { Cause, Config, ConfigProvider, Duration, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
 import { activeTransactionConnection } from 'effect/sql/SqlClient';
 import { MigrationFenceError, withMigrationWriter } from './application-migration-writer-fence.mts';
@@ -225,6 +225,7 @@ export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(
   sources: readonly ConvergentMigrationSource[],
   preparation: Effect.Effect<void, MigrationEquivalenceError, PgClient.PgClient> = Effect.void,
   mode: 'release' | 'independent' = 'independent',
+  env?: Record<string, string>,
 ) {
   const client = yield* PgClient.PgClient;
   const database = yield* makeWithDefaults();
@@ -235,15 +236,17 @@ export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(
       reason: 'Owner migration histories are missing or repeated',
     });
   }
-  const attempt = yield* Config.option(Config.String('ONTOS_MIGRATION_ATTEMPT')).pipe(
-    Effect.mapError(
-      () =>
-        new MigrationEquivalenceError({
-          history: first.manifest.history,
-          reason: 'Migration attempt configuration unavailable',
-        }),
-    ),
-  );
+  const attempt = yield* Config.option(Config.String('ONTOS_MIGRATION_ATTEMPT'))
+    .parse(ConfigProvider.fromEnv({ env, preserveEmptyStrings: true }))
+    .pipe(
+      Effect.mapError(
+        () =>
+          new MigrationEquivalenceError({
+            history: first.manifest.history,
+            reason: 'Migration attempt configuration unavailable',
+          }),
+      ),
+    );
   const work = Effect.gen(function* convergenceTransaction() {
     // Also serializes fresh journals, where LOCK TABLE cannot yet be used.
     yield* database.execute(
