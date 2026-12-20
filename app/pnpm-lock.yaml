@@ -1779,6 +1779,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../pricing-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../shared-contracts

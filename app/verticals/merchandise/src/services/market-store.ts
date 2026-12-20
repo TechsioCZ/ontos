@@ -22,8 +22,8 @@ import type {
   OrderMarket,
 } from '@app/merchandise-storefront-contracts/market-offers';
 import { marketProductOffers, marketSettings, products } from '../database/schema.ts';
-import { query, storedDocumentUndecodable, whereScope } from './merchandise-store.ts';
-import type { MerchandiseDb, MerchandiseStoreFailure, StoreScope } from './merchandise-store.ts';
+import { MerchandiseStoreFailure, query, storedDocumentUndecodable, whereScope } from './merchandise-store.ts';
+import type { MerchandiseDb, StoreScope } from './merchandise-store.ts';
 import type { OrderMarketContext } from './market-pricing.ts';
 
 /** A market's settings without its exception counts. */
@@ -336,6 +336,9 @@ export const writeMarketSettings = (
   value: MarketSettingsWrite,
   now: DateTime.Utc,
 ) => {
+  if (!Schema.is(MarketCurrencySchema)(value.currency)) {
+    return Effect.fail(new MerchandiseStoreFailure({ reason: 'Unrecognized market currency' }));
+  }
   const set = {
     currency: value.currency,
     exchangeRate: normalizeExchangeRate(value.exchangeRate),

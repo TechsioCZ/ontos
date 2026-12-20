@@ -2,7 +2,7 @@
 // a fresh company scope, then the bounded SQL reads are asserted.
 import { randomUUID } from 'node:crypto';
 
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -41,6 +41,7 @@ import {
 import {
   catalogHeads,
   categories as categoryTable,
+  marketSettings,
   merchandiseRelations,
   priceTiers,
   productVariants,
@@ -56,6 +57,7 @@ import {
   loadOrderMarketContext,
   marketExceptionPage,
   productMarketRows,
+  writeMarketSettings,
 } from '../../src/services/market-store.ts';
 import {
   loadHead,
@@ -1850,6 +1852,33 @@ it.live('a card, a search offer and the product page show one „from“ price a
     }),
   );
 });
+
+it.live('round-trips USD and rejects malformed market currency codes in storage', () =>
+  onCatalog((fixture) =>
+    Effect.gen(function* marketCurrency() {
+      yield* runMarketCommand(fixture, { ...halfPriceMarket, currency: 'USD', expectedRevision: 0 });
+      const stored = yield* loadMarket(fixture.db, fixture.scope, MARKET_ID);
+      expect(Option.getOrThrow(stored).currency).toBe('USD');
+      expect(() => decodeMarketCommand({ ...halfPriceMarket, currency: 'ZZZ' })).toThrow();
+      const rejected = yield* writeMarketSettings(
+        fixture.db,
+        fixture.scope,
+        { ...halfPriceMarket, currency: 'ZZZ', revision: 2 },
+        marketNow,
+      ).pipe(Effect.flip);
+      expect(rejected.reason).toBe('Unrecognized market currency');
+      const failure = yield* fixture.db
+        .update(marketSettings)
+        .set({ currency: 'usd' })
+        .where(whereScope(marketSettings, fixture.scope))
+        .pipe(Effect.flip);
+      expect(findPostgresFailure(failure, ({ code }) => code === '23514')).toEqual(
+        Option.some({ code: '23514', constraint: 'demo_merchandise_market_currency' }),
+      );
+      expect(Option.getOrThrow(yield* loadMarket(fixture.db, fixture.scope, MARKET_ID)).currency).toBe('USD');
+    }),
+  ),
+);
 
 it.live('lists only the products a market offers, with every price in the market currency', () =>
   onCatalog((fixture) =>

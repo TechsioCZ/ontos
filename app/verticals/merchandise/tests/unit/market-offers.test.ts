@@ -54,7 +54,30 @@ const orderMarket: OrderMarket = {
   roundingMinor: 10,
 };
 
+it('maps major-unit rates to the same half-step boundaries across currency precisions', () => {
+  // Each rate gives 5 target minor units per Kč, so 1.50 Kč and 2.50 Kč are exact ties.
+  for (const pricing of [
+    { currency: 'JPY', exchangeRate: '5', roundingMinor: 5 },
+    { currency: 'EUR', exchangeRate: '0.05', roundingMinor: 5 },
+    { currency: 'KWD', exchangeRate: '0.005', roundingMinor: 5 },
+  ]) {
+    expect([0, 1, 149, 150, 249, 250].map((gross) => convertGrossMinor(gross, pricing))).toEqual([0, 5, 5, 10, 10, 15]);
+    expect(czkBoundsForMarket({ maxMinor: 14, minMinor: 6 }, pricing)).toEqual({ maxMinor: 249, minMinor: 150 });
+    expect(czkBoundsForMarket({ maxMinor: 5, minMinor: 1 }, pricing)).toEqual({ maxMinor: 149, minMinor: 1 });
+    expect(marketNetMinor(1000, pricing, 20)).toBe(50);
+    expect(marketGrossMinor(1000, pricing, 20)).toBe(60);
+  }
+});
+
 it('converts gross CZK into market minor units, rounded half-up to the rounding step', () => {
+  const jpy = { currency: 'JPY', exchangeRate: '1', roundingMinor: 1 };
+  const kwd = { currency: 'KWD', exchangeRate: '1', roundingMinor: 1 };
+  expect(convertGrossMinor(100, jpy)).toBe(1);
+  expect(convertGrossMinor(100, kwd)).toBe(1000);
+  expect(marketNetMinor(100, jpy, 0)).toBe(1);
+  expect(marketNetMinor(100, kwd, 0)).toBe(1000);
+  expect(formatMarketMoney(123, 'JPY')).toBe('123 ¥');
+  expect(formatMarketMoney(123, 'KWD')).toBe('0,123 KWD');
   expect(convertGrossMinor(28_900, czk)).toBe(28_900);
   // 289 Kč × 0.04 = 11.56 € → 11.60 €
   expect(convertGrossMinor(28_900, eur)).toBe(1160);
@@ -65,18 +88,18 @@ it('converts gross CZK into market minor units, rounded half-up to the rounding 
   expect(convertGrossMinor(28_900, pln)).toBe(4900);
   expect(convertGrossMinor(0, eur)).toBe(0);
   // A positive catalogue price never becomes zero in the market currency: one minor step is the floor.
-  expect(convertGrossMinor(11, { exchangeRate: '0.04', roundingMinor: 1 })).toBe(1);
-  expect(convertGrossMinor(1, { exchangeRate: '0.04', roundingMinor: 10 })).toBe(10);
+  expect(convertGrossMinor(11, { currency: 'EUR', exchangeRate: '0.04', roundingMinor: 1 })).toBe(1);
+  expect(convertGrossMinor(1, { currency: 'EUR', exchangeRate: '0.04', roundingMinor: 10 })).toBe(10);
   // 1 290 Kč × 0.92 = 1 186.80 Kč → 1 187 Kč (B2B price list in CZK)
-  expect(convertGrossMinor(129_000, { exchangeRate: '0.92', roundingMinor: 100 })).toBe(118_700);
+  expect(convertGrossMinor(129_000, { currency: 'EUR', exchangeRate: '0.92', roundingMinor: 100 })).toBe(118_700);
   // exact decimal math, no binary floating point drift: 0.041 has no exact double
-  expect(convertGrossMinor(100_000, { exchangeRate: '0.041', roundingMinor: 1 })).toBe(4100);
+  expect(convertGrossMinor(100_000, { currency: 'EUR', exchangeRate: '0.041', roundingMinor: 1 })).toBe(4100);
 });
 
 it('roundingMinor is the step of the unit price with VAT: the market net is the net whose gross lands on it', () => {
-  const sroubShopEur = { exchangeRate: '0.04', roundingMinor: 10 };
-  const akrosEur = { exchangeRate: '0.04', roundingMinor: 1 };
-  const czkMarket = { exchangeRate: '1', roundingMinor: 1 };
+  const sroubShopEur = { currency: 'EUR', exchangeRate: '0.04', roundingMinor: 10 };
+  const akrosEur = { currency: 'EUR', exchangeRate: '0.04', roundingMinor: 1 };
+  const czkMarket = { currency: 'CZK', exchangeRate: '1', roundingMinor: 1 };
   // ŠroubShop EUR, 21 %: a 1,20 Kč net is 0,0581 € with VAT, below half a step: it sells at one step (net 0,08 € +
   // VAT 0,02 € = 0,10 €), never at 0,00 €.
   expect(marketNetMinor(120, sroubShopEur, 21)).toBe(8);
@@ -144,7 +167,7 @@ it('normalizes and validates the exchange rate as a positive decimal string', ()
 });
 
 it('translates market-currency price bounds into exact CZK bounds', () => {
-  for (const pricing of [eur, pln, czk, { exchangeRate: '0.92', roundingMinor: 100 }]) {
+  for (const pricing of [eur, pln, czk, { currency: 'EUR', exchangeRate: '0.92', roundingMinor: 100 }]) {
     for (const minMinor of [0, 1, 150, 1155, 1160, 4900]) {
       for (const maxMinor of [0, 1150, 1160, 4950, 30_000]) {
         const bounds = czkBoundsForMarket({ maxMinor, minMinor }, pricing);
@@ -239,7 +262,9 @@ it('decodes the market commands with their bounds', () => {
   expect(() => decodeCommand({ _tag: 'RemoveMarket', marketId: 'not-a-uuid' })).toThrow();
   expect(() => configure({ roundingMinor: 0 })).toThrow();
   expect(() => configure({ exchangeRate: '0' })).toThrow();
-  expect(() => decodeConfigure({ ...configureBase, currency: 'USD' })).toThrow();
+  expect(decodeConfigure({ ...configureBase, currency: 'USD' }).currency).toBe('USD');
+  expect(() => decodeConfigure({ ...configureBase, currency: 'ZZZ' })).toThrow();
+  expect(() => decodeConfigure({ ...configureBase, currency: 'usd' })).toThrow();
   expect(configure().exchangeRate).toBe('0.0400');
   expect(
     isMarketCommand(
@@ -537,7 +562,8 @@ it('validates compact single/multiple/known-empty branches and never uses count 
   expect(valid({ kind: 'unattributed' })).toBe(true);
   expect(valid({ count: 1, kind: 'multiple' })).toBe(false);
   expect(valid({ kind: 'single' })).toBe(false);
-  expect(valid({ kind: 'single', variant: { ...variant, currency: 'USD' } })).toBe(false);
+  expect(valid({ kind: 'single', variant: { ...variant, currency: 'USD' } })).toBe(true);
+  expect(valid({ kind: 'single', variant: { ...variant, currency: 'ZZZ' } })).toBe(false);
 });
 
 it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the market currency', () =>

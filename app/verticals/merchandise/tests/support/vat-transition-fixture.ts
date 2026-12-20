@@ -157,7 +157,7 @@ export const expectMarketNetFirst = (responses: Readonly<Record<string, Schema.J
       }
     }
     const bookIt = products.find(({ id }) => id === 'book-it');
-    const bookItNet = marketNetMinor(49_000, { exchangeRate: '0.04', roundingMinor: 10 }, bookItRate);
+    const bookItNet = marketNetMinor(49_000, { currency: 'EUR', exchangeRate: '0.04', roundingMinor: 10 }, bookItRate);
     expect(bookIt?.grossPriceMinor).toBe(grossUnitPriceMinor(bookItNet, bookItRate));
   }
 };
