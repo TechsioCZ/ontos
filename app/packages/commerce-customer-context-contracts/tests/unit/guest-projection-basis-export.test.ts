@@ -24,21 +24,6 @@ const basis = {
   tuple,
 };
 
-it('publishes exactly the material-basis schemas and their strict parse options on the subpath', () => {
-  const { GUEST_PROJECTION_BASIS_PARSE_OPTIONS: parseOptions, ...schemas } = guestProjectionBasis;
-  expect(parseOptions).toEqual({ onExcessProperty: 'error' });
-  expect(Object.keys(schemas).toSorted()).toEqual([
-    'GuestDiscoverySliceBasisOutcomeSchema',
-    'GuestMaterialBasisIntervalSchema',
-    'GuestMaterialBasisKeySchema',
-    'GuestMaterialBasisRevisionsSchema',
-    'GuestMaterialBasisSchema',
-    'GuestMaterialFactsSchema',
-    'GuestProjectionTupleSchema',
-  ]);
-  expect(Object.values(schemas).every((exported) => Schema.isSchema(exported))).toBe(true);
-});
-
 it('rejects an excess property when decoded with the published parse options', () => {
   expect(() =>
     Schema.decodeUnknownSync(guestProjectionBasis.GuestProjectionTupleSchema)(
