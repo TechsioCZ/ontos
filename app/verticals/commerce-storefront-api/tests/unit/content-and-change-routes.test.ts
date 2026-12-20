@@ -413,11 +413,30 @@ describe('Content routes', () => {
       expect(calls[0]?.body).toStrictEqual({
         context: {},
         language: 'cs-CZ',
-        mediaPublicUse: {},
         use: { useKey: 'about-us' },
       });
       expect(calls[1]?.body).toStrictEqual({ productIds: expect.arrayContaining([shownProduct, hiddenProduct]) });
       expect('answer' in result && JSON.stringify(result.answer)).not.toContain(hiddenProduct);
+    }),
+  );
+
+  it.effect('asks for public media ids only as the application the Registry confirmed, never unscoped', () =>
+    Effect.gen(function* asksAsApplication() {
+      const storefrontApplicationId = '6f1c2b1e-5d0a-4f43-9a52-2a3f2c8d9b10';
+      const owners = {
+        [productListing]: () =>
+          Response.json({
+            channel: 'B2C',
+            disclosableProductIds: [shownProduct],
+            marketId: tenantId,
+            outcome: 'EVALUATED',
+          }),
+        [publishedRead]: () => Response.json(publishedOf()),
+      };
+      const confirmed = yield* run((channel) => read({ ...channel, storefrontApplicationId }), owners);
+      expect(confirmed.calls[0]?.body).toMatchObject({ mediaPublicUse: { storefrontApplicationId } });
+      const unconfirmed = yield* run(read, owners);
+      expect(unconfirmed.calls[0]?.body).not.toHaveProperty('mediaPublicUse');
     }),
   );
 
