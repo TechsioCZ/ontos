@@ -718,7 +718,7 @@ const replacedStart = (key) =>
  * failure never leaves an issued key unstored. Returns the credentials map, the portal workloads and whether anything
  * is left to apply.
  */
-export const ensureCommercePortal = async ({ bundle, config, log, persist, shellClient, store }) => {
+export const ensureCommercePortal = async ({ resume = false, bundle, config, log, persist, shellClient, store }) => {
   const owners = await readOwnerSecrets(store, config);
   const credentials = parseTenantCredentials(
     owners['commerce-customer-context']?.COMMERCE_TENANT_CREDENTIALS,
@@ -738,6 +738,10 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
     }
     const current = found[0]?.key ?? null;
     const stored = storedCredentialOf(credentials, written.tenantId, tenant.slug);
+    if (resume && (current?.bindingStatus !== 'active' || !stored || !storedIsKey(stored, current) ||
+      stored.coreIdentityApiKey !== stored.gatewayApiKey)) {
+      fail(`resume requires an existing matching portal credential for ${tenant.slug}; repair or rotate it separately`);
+    }
     if (current !== null && stored === undefined) {
       fail(`${COMMERCE_PORTAL_PRINCIPAL} of ${tenant.slug} has a key that COMMERCE_TENANT_CREDENTIALS lacks; rotate it deliberately`);
     }
@@ -754,6 +758,7 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
         principalId !== found[0]?.principalId &&
         (current === null ? stored !== undefined && storedIsKey(stored, key) : replaced !== undefined && key.start === replaced),
     );
+    if (resume && legacy.length) fail(`resume cannot retire a legacy portal key for ${tenant.slug}; rotate it separately`);
     // Stored credentials that no listed key is are dead (the Shell lists every active and disabled key): a fresh key
     // replaces them. Only a key the Shell names no prefix for could still be that credential, and is never guessed at.
     if (current === null && stored !== undefined && legacy.length === 0) {
@@ -888,8 +893,8 @@ export const ensureOwnerKeys = async ({ apply, config, deps, log }) => {
 };
 
 // A deployed CLI predating the read-only flags must never get a chance to ignore them.
-const verifyAccessCommands = () => {
-  const checksums = ['scripts/authorization-catalog-publish.mts', 'scripts/demo/erp-editor-grants.mts'].map((file) => {
+const verifyAccessCommands = (resume = false) => {
+  const checksums = ['scripts/authorization-catalog-publish.mts', 'scripts/demo/erp-editor-grants.mts', ...(resume ? ['scripts/demo/register-stage-workloads.mts'] : [])].map((file) => {
     const source = readFileSync(new URL(`../../app/${file}`, import.meta.url));
     return `${createHash('sha256').update(source).digest('hex')}  ${file}`;
   });
@@ -950,7 +955,7 @@ export const publishAccessRelease = async ({ apply, config, deps, log }) => {
  * summary line, or 'no release reproduced' when the file matched no release; it never prints the per-path lines or the
  * file itself, so nothing reaches the logs but the summary.
  */
-export const accessHistoryScript = (catalogText, apply) =>
+export const accessHistoryScript = (catalogText, apply, resume = false) =>
   [
     'set -eu',
     'umask 077',
@@ -959,7 +964,7 @@ export const accessHistoryScript = (catalogText, apply) =>
     `export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`,
     // Finite commands own their pools, as the app host runs its one-shot children (finiteProcessEnvironment).
     'export ONTOS_DATABASE_POOL_SHARED=false',
-    ...(apply ? [] : verifyAccessCommands()),
+    ...(apply && !resume ? [] : verifyAccessCommands(resume)),
     'private="$(mktemp -d /tmp/ontos-stable-bootstrap.XXXXXX)"',
     'trap \'rm -rf "$private"\' EXIT',
     'base64 -d >"$private/catalog.json" <<\'CATALOG\'',
@@ -984,7 +989,7 @@ export const accessHistoryScript = (catalogText, apply) =>
  * nothing, so every run reports the same lacking set, and a release is covered once any file matched it. Fails while a
  * release still has no field paths after every catalog was read.
  */
-export const recordAccessHistory = async ({ apply, catalogs, config, deps, log }) => {
+export const recordAccessHistory = async ({ resume = false, apply, catalogs, config, deps, log }) => {
   if (catalogs.length === 0) fail('no release catalog to read');
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail('the app must be active before historical field paths are recorded');
@@ -993,7 +998,7 @@ export const recordAccessHistory = async ({ apply, catalogs, config, deps, log }
   let lacking;
   const matchedFiles = [];
   for (const { name, text } of catalogs) {
-    const out = String(deps.remote(accessHistoryScript(text, apply)) ?? '').trim();
+    const out = String(deps.remote(accessHistoryScript(text, apply, resume)) ?? '').trim();
     if (out === 'no release reproduced') {
       log(`${name}: reproduces no release without field paths`);
       continue;
@@ -1042,7 +1047,7 @@ export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 *
  * auth secrets and every other setting stay. Returns ensureCommercePortal's answer, `changed` also when only the
  * derived secrets changed.
  */
-const storeCommercePortal = async ({ bundle, config, deps, log }) => {
+const storeCommercePortal = async ({ resume, bundle, config, deps, log }) => {
   const storeOwnerSecrets = (owners, provisionStorefrontKeys = false) =>
     deps.applySecrets({
       apply: true,
@@ -1052,6 +1057,7 @@ const storeCommercePortal = async ({ bundle, config, deps, log }) => {
       config,
     });
   const portal = await ensureCommercePortal({
+    resume,
     bundle,
     config,
     log,
@@ -1061,10 +1067,10 @@ const storeCommercePortal = async ({ bundle, config, deps, log }) => {
     store: deps.store,
   });
   // Plan against the live map in the same guarded write that determines whether to restart.
-  const stored = await storeOwnerSecrets(
-    portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads)),
-    true,
-  );
+  const owners = portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads));
+  if (resume === 'check') return portal;
+  if (resume) delete owners['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS;
+  const stored = await storeOwnerSecrets(owners, !resume);
   return { ...portal, changed: portal.changed || stored.changes.some(({ action }) => action !== 'unchanged') };
 };
 
@@ -1075,10 +1081,11 @@ const storeCommercePortal = async ({ bundle, config, deps, log }) => {
  * project completes registrations again without an operator. The app restarts only when something changed, and the
  * legacy keys are revoked last.
  */
-export const commercePortal = async ({ bundle, config, deps, log }) => {
+export const commercePortal = async ({ resume, bundle, config, deps, log }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; deploy the app before the Commerce portal`);
-  const portal = await storeCommercePortal({ bundle, config, deps, log });
+  const portal = await storeCommercePortal({ resume, bundle, config, deps, log });
+  if (resume === 'check') return { changed: false };
   const registrations = {
     schemaVersion: 1,
     tenants: bundle.spec.tenants
@@ -1459,6 +1466,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   if (phase === 'access-history') {
     return recordAccessHistory({
       apply: values.apply,
+      resume: Boolean(env.DEV_RESUME),
       catalogs: readCatalogs(values.catalogs),
       config,
       deps: { assertServices, remote: (script) => runRemote(script, { capture: true }) },
@@ -1495,7 +1503,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     if (fulfilment && values.apply) await reconcileFulfilment({ accounts, origin: config.origins.shell, apply: true, log });
     return result;
   }
-  const catalog = loadCatalog();
+  const catalog = loadCatalog(env.RELEASE_CATALOG);
   const bundle =
     phase === 'commerce-portal'
       ? parsePortalBundle(env.STABLE_BOOTSTRAP_JSON, { catalog, config })
@@ -1519,8 +1527,8 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   }
   const deps = liveRunDependencies({ client, config, token: env.ZEROPS_TOKEN });
   if (phase === 'commerce-portal') {
-    if (!values.apply) fail('commerce-portal changes the running project; run it with --apply');
-    return commercePortal({ bundle, config, deps, log });
+    if (!values.apply && env.DEV_RESUME !== 'check') fail('commerce-portal changes the running project; run it with --apply');
+    return commercePortal({ resume: env.DEV_RESUME, bundle, config, deps, log });
   }
   return afterApp({ apply: values.apply, bundle, config, deps, log });
 };

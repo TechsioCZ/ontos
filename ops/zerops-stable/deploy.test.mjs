@@ -244,9 +244,16 @@ test('an install pushes in order and a failed push stops it, naming what was pus
 test('verify passes only when every workload is ACTIVE on the tag and every origin answers', async () => {
   const r = await release();
   const { commit } = r.release;
+  // Resume runs trusted helpers from a newer workflow commit, not the serving release.
+  run(r.repo, 'commit', '--allow-empty', '-m', 'workflow helpers');
+  const head = run(r.repo, 'rev-parse', 'HEAD');
+  assert.notEqual(head, commit);
   const all = { app: commit, storefront: commit, shop: commit, n1: commit };
   const verify = (z) => verifyDeployment({ repoRoot: r.repo, configPath: r.configPath, tag: r.tag, token: 't', client: z.client, fetchImpl: z.fetchImpl });
   const live = await verify(stable(r.config, all, { origins: (url) => ({ status: url.includes('ontos.') ? 302 : 200 }) }));
+  assert.equal(live.tag, r.tag);
+  assert.equal(live.commit, commit);
+  await assert.rejects(verify(stable(r.config, { ...all, app: head })), /app runs/u);
   assert.deepEqual(live.versions, all);
   assert.deepEqual(Object.values(live.origins), [302, 200, 200, 200]);
   await assert.rejects(verify(stable(r.config, { ...all, shop: 'e'.repeat(40) })), /shop runs e{40}, not/u);

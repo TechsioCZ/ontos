@@ -632,20 +632,22 @@ const runAddressReaderLauncher = (input) => {
  * value was never stored). The key goes straight into the owner secrets; no value is printed. Once the key is stored the
  * app is restarted and the run waits until the Shell answers again, so the app serves with the new key.
  */
-export const addressReader = async ({ apply, demo, deps, log }) => {
+export const addressReader = async ({ resume = false, apply, demo, deps, log }) => {
   const stored = (await deps.readOwnerSecrets())[SEARCH_OWNER]?.[ADDRESS_CONSUMER_CREDENTIALS];
   if (stored !== undefined) {
     log(`${SEARCH_OWNER}.${ADDRESS_CONSUMER_CREDENTIALS}: stored`);
     return { added: false, applied: false };
   }
   log(`${SEARCH_OWNER}.${ADDRESS_CONSUMER_CREDENTIALS}: ${apply ? 'create' : 'missing, would create'} (value withheld)`);
-  if (!apply) return { added: false, applied: false };
+  if (!apply && !resume) return { added: false, applied: false };
   const cookie = await deps.shell.signIn(demo.owner.email, demo.owner.password);
   const found = (await deps.shell.listManaged(cookie)).filter(({ displayName }) => displayName === DEMO_ADDRESS_READER_NAME);
   if (found.length > 1) fail(`${DEMO_TENANT_SLUG} has ${found.length} principals named ${DEMO_ADDRESS_READER_NAME}`);
   if (found[0] !== undefined && (found[0].kind !== 'service' || found[0].principalStatus !== 'active')) {
     fail(`${DEMO_ADDRESS_READER_NAME} is not an active service principal`);
   }
+  if (resume && found[0]?.key != null) fail('resume cannot rotate an unstored address reader key; repair or rotate it separately');
+  if (!apply) return { added: false, applied: false };
   const principalId =
     found[0]?.principalId ??
     (await deps.shell.createServicePrincipal(cookie, DEMO_ADDRESS_READER_NAME, `dev-demo-address-reader-${demo.tenantId}`));
@@ -791,6 +793,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     const store = createSecretStore({ token: env.ZEROPS_TOKEN });
     const origin = config.origins.shell;
     return addressReader({
+      resume: Boolean(env.DEV_RESUME),
       apply: values.apply,
       demo,
       deps: {
@@ -816,6 +819,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
             bundle: { projectId: config.projectId, schemaVersion: 1, services: { app: { ONTOS_OWNER_SECRETS_JSON: JSON.stringify(additions) } } },
             config,
             confirmRotation: true,
+            addOnly: Boolean(env.DEV_RESUME),
             store,
           }),
         waitForShell: () => waitForShell(origin),

@@ -380,6 +380,13 @@ esac
   const history = accessHistoryScript('{}', false).replace('cd /var/www/app', 'cd .');
   assert.match(history, /sha256sum -c -/u);
   assert.equal(run(0, 0, history.split('private=')[0]).stdout, '');
+  const resume = accessHistoryScript('{}', true, true).replace('cd /var/www/app', 'cd .');
+  const incompatible = resume.replace(/^[a-f0-9]{64}(?=  scripts\/demo\/register-stage-workloads)/mu, '0'.repeat(64));
+  assert.notEqual(incompatible, resume);
+  const refused = run(0, 0, incompatible);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /sha256sum/u);
+  assert.equal(refused.stdout, '');
   const staleHistory = run(0, 0, history.replace(/^[a-f0-9]{64}/mu, '0'.repeat(64)));
   assert.notEqual(staleHistory.status, 0);
   assert.match(staleHistory.stderr, /sha256sum/u);
@@ -429,6 +436,8 @@ test('the historical recording sends the catalog on stdin, prints only its summa
   const refused = run();
   assert.equal(refused.status, 0);
   assert.equal(refused.stdout, 'no release reproduced\n');
+  writeFileSync(`${bin}/node`, '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: invalid history" >&2\nexit 1\n');
+  assert.equal(run().status, 1);
   writeFileSync(`${bin}/node`, '#!/bin/sh\necho "Access catalog publication failed: database unavailable" >&2\nexit 3\n', {
     mode: 0o755,
   });
@@ -629,6 +638,10 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   const store = { list: async () => [{ content: JSON.stringify(owners), id: 'o', key: 'ONTOS_OWNER_SECRETS_JSON' }] };
   const persisted = [];
   const persist = async (credentials) => persisted.push(Object.keys(credentials).length);
+  const resume = () => ensureCommercePortal({ resume: true, bundle, config, log: () => {}, persist, shellClient, store });
+  await assert.rejects(resume(), /repair or rotate/u);
+  assert.equal(principals.size, 0);
+  assert.deepEqual(persisted, []);
   const first = await ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store });
   assert.equal(issued.length, 3);
   assert.deepEqual(persisted, [1, 2, 3], 'each key is stored as soon as it is issued');
@@ -638,6 +651,7 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   });
   const secrets = portalOwnerSecrets(first.credentials, { deployment: { d: 1 }, verification: { v: 1 } });
   owners = { ...owners, ...secrets };
+  assert.equal((await resume()).changed, false);
   const again = await ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store });
   assert.equal(issued.length, 3);
   assert.deepEqual(persisted, [1, 2, 3]);
@@ -654,6 +668,9 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   clients.pop();
   await assert.rejects(reconcile(), /does not identify the active akros-b2b-client/u);
   owners = { 'shell-super-app': { BETTER_AUTH_SECRET: 'auth' } };
+  await assert.rejects(resume(), /repair or rotate/u);
+  assert.equal(issued.length, 3);
+  assert.deepEqual(persisted, [1, 2, 3]);
   await assert.rejects(ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store }), /rotate it deliberately/u);
   const registrations = withPortalWorkloads(
     { schemaVersion: 1, tenants: [{ ownerPrincipalId: 'o', tenantId: accounts.tenants[0].tenantId, workloads: [] }] },
