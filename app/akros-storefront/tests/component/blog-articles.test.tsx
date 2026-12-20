@@ -192,7 +192,9 @@ describe("blog articles from OntOS Content", () => {
     const { container, screen } = await runtime.renderPage(
       <BlogPage searchParams={Promise.resolve({})} />,
     );
-    const titles = screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent);
+    const titles = within(screen.getByRole("main"))
+      .getAllByRole("heading", { level: 2 })
+      .map((node) => node.textContent);
     expect(titles).toEqual([outdoor.title, torque.title]);
     expect(screen.getByText("Utahovací momenty pro závity M4 až M20.")).toBeTruthy();
     const links = [...container.querySelectorAll(".sf-blog-card a")].map((link) =>
@@ -218,7 +220,9 @@ describe("blog articles from OntOS Content", () => {
       const { container, screen } = await runtime.renderPage(
         <BlogPage searchParams={Promise.resolve({ page: String(page) })} />,
       );
-      const titles = screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent);
+      const titles = within(screen.getByRole("main"))
+        .getAllByRole("heading", { level: 2 })
+        .map((node) => node.textContent);
       expect(titles).toEqual(
         published.slice((page - 1) * 24, page * 24).map((content) => content.title),
       );
@@ -234,7 +238,7 @@ describe("blog articles from OntOS Content", () => {
     const BlogPage = runtime.listPage.default;
     const { screen } = await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
     expect(screen.getByText("Zatím zde nejsou žádné články.")).toBeTruthy();
-    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+    expect(within(screen.getByRole("main")).queryByRole("heading", { level: 2 })).toBeNull();
   });
 
   it("shows the standard outage message with a retry when Content cannot be read, never an empty blog", async () => {
@@ -256,9 +260,11 @@ describe("blog articles from OntOS Content", () => {
       <BlogPage searchParams={Promise.resolve({})} />,
     );
     expect(container.querySelector(".sf-blog-outage")).toBeNull();
-    expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
-      torque.title,
-    ]);
+    expect(
+      within(screen.getByRole("main"))
+        .getAllByRole("heading", { level: 2 })
+        .map((node) => node.textContent),
+    ).toEqual([torque.title]);
   });
 
   it("shows the same outage message on an article page when Content cannot be read", async () => {

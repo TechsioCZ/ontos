@@ -124,17 +124,21 @@ const ArticlePage = async ({ params }: ArticlePageProps) => {
           { label: article.title },
         ]}
       />
-      <article className="sf-content-page sf-article" lang={article.language}>
+      <article className="sf-content-page sf-article sf-blog-detail" lang={article.language}>
         <header className="sf-content-page__heading">
           <h1>{article.title}</h1>
-          <ArticleDate date={article.updatedOn} />
-          {article.lead && (
-            <p className="sf-article__perex">
-              <Spans owner="lead" spans={article.lead} />
-            </p>
-          )}
+          <div className="sf-blog-detail__intro">
+            {article.coverImage && <ArticleImage image={article.coverImage} />}
+            <div>
+              <ArticleDate date={article.updatedOn} />
+              {article.lead && (
+                <p className="sf-article__perex">
+                  <Spans owner="lead" spans={article.lead} />
+                </p>
+              )}
+            </div>
+          </div>
         </header>
-        {article.coverImage && <ArticleImage image={article.coverImage} />}
         <ContentBlocks blocks={article.blocks} />
         <ContentLink
           appearance="ghost"

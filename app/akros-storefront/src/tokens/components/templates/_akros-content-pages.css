@@ -45,10 +45,3 @@
 .sf-anchor-nav a:focus-visible {
   --color-button-border-secondary: var(--color-primary);
 }
-
-.sf-blog-card {
-  --font-weight-button: var(--font-weight-normal);
-  --color-button-fg-secondary-borderless: var(--color-link);
-  --color-button-bg-borderless-hover: var(--color-transparent);
-  --color-button-bg-borderless-active: var(--color-transparent);
-}
