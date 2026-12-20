@@ -291,7 +291,9 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
     ) {
       return yield* unavailable('Application Composition publication must own its database transactions');
     }
-    return yield* Effect.scoped(
+    // A dying finalizer promotes typed failures to defects. Keep the two outcomes separate.
+    let unlockFailure: ApplicationCompositionAuthorityError | undefined;
+    const result = yield* Effect.scoped(
       Effect.gen(function* serializePublication() {
         // Reserve one native session without BEGIN. Incompatible ALTER statements must not wait
         // on a table lock retained by the publication serialization transaction itself.
@@ -307,11 +309,10 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
                 : Effect.fail(unavailable('Application Composition publication lock was not released')),
             ),
             // Never return a live session with an advisory lock to its pool.
-            Effect.catch((error) =>
-              connection
-                .executeValues('select pg_terminate_backend(pg_backend_pid())', [])
-                .pipe(Effect.ignore, Effect.andThen(Effect.die(error))),
-            ),
+            Effect.catch((error) => {
+              unlockFailure = unavailable('Application Composition publication lock release failed', error);
+              return connection.executeValues('select pg_terminate_backend(pg_backend_pid())', []).pipe(Effect.ignore);
+            }),
           ),
         );
         if (lock.mode === 'try') {
@@ -337,10 +338,26 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
           ),
         );
       }),
+    ).pipe(Effect.exit);
+    if (Exit.isSuccess(result)) {
+      return unlockFailure === undefined ? result.value : yield* unlockFailure;
+    }
+    const primary = result.cause;
+    if (unlockFailure !== undefined && !Cause.hasInterrupts(primary)) {
+      return yield* unavailable(
+        'Application Composition publication failed and lock release failed; verify publication state',
+        {
+          cleanup: unlockFailure,
+          primary,
+        },
+      );
+    }
+    return yield* Effect.failCause(
+      unlockFailure === undefined ? primary : Cause.combine(primary, Cause.fail(unlockFailure)),
     ).pipe(
       Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
-      Effect.catchIf(isSqlError, () =>
-        Effect.fail(unavailable('Application Composition database publication lock is unavailable')),
+      Effect.catchIf(isSqlError, (failure) =>
+        Effect.fail(unavailable('Application Composition database publication lock is unavailable', failure)),
       ),
     );
   },

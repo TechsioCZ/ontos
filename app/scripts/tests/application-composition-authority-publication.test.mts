@@ -1,3 +1,7 @@
+import { SqlError, UnknownError } from 'effect/sql/SqlError';
+import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { makeTestDatabase } from '../../packages/core-runtime/tests/support/database.ts';
+import { authorityTransaction } from '../application-composition-publication-backend.mts';
 import { fileURLToPath } from 'node:url';
 import { NodeServices } from '@effect/platform-node';
 import { FileSystem, ConfigProvider, Deferred, Effect, Fiber, Layer, Logger, Schema } from 'effect';
@@ -10,6 +14,7 @@ import { ApplicationCompositionAuthorityError } from '../../packages/core-runtim
 import {
   ApplicationCompositionAuthorityAdminDatabaseLive,
   withApplicationCompositionPublicationProgress,
+  withApplicationCompositionPublicationLock,
   withApplicationCompositionReadinessDeadline,
 } from '../application-composition-authority-publication.mts';
 
@@ -159,3 +164,54 @@ const expectWorkloadOnlyActions = Effect.gen(function* readsWorkloadOnlyCarriers
 it.effect('admits the published workload-only actions without a role grant', () =>
   expectWorkloadOnlyActions.pipe(Effect.provide(NodeServices.layer)),
 );
+
+for (const outcome of ['rollback', 'uncertain commit', 'successful commit'] as const) {
+  it.effect(`retains the ${outcome} outcome when publication unlock fails`, () =>
+    Effect.gen(function* publicationUnlockFailure() {
+      const statements: string[] = [];
+      const unlock = new SqlError({ reason: new UnknownError({ cause: adminUrl }) });
+      const commit = new SqlError({ reason: new UnknownError({ cause: runtimeUrl }) });
+      const rejected = new ApplicationCompositionAuthorityError({
+        code: 'application_composition_authority_unavailable',
+        reason: 'rejected',
+      });
+      const executor = yield* makeTestDatabase((sql) => {
+        if (sql.includes('from pg_locks')) {
+          return Effect.succeed([{ held: true }]);
+        }
+        if (sql.includes('pg_advisory_unlock')) {
+          statements.push('unlock');
+          return Effect.fail(unlock);
+        }
+        if (sql.includes('pg_terminate_backend')) {
+          statements.push('terminate');
+        }
+        if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) {
+          statements.push(sql);
+        }
+        if (sql === 'COMMIT' && outcome === 'uncertain commit') {
+          return Effect.fail(commit);
+        }
+        return Effect.succeed([]);
+      });
+      const failure = yield* withApplicationCompositionPublicationLock(
+        authorityTransaction(executor, () => (outcome === 'rollback' ? Effect.fail(rejected) : Effect.void)),
+      ).pipe(Effect.provideService(CoreDatabase, { executor }), Effect.flip);
+      expect(statements).toEqual(['BEGIN', outcome === 'rollback' ? 'ROLLBACK' : 'COMMIT', 'unlock', 'terminate']);
+      expect(failure).toBeInstanceOf(ApplicationCompositionAuthorityError);
+      if (!Schema.is(ApplicationCompositionAuthorityError)(failure)) {
+        return;
+      }
+      expect(failure.reason).not.toContain('test-secret');
+      if (outcome === 'successful commit') {
+        expect(failure.cause).toBe(unlock);
+        expect(failure.reason).not.toContain('publication failed');
+      } else {
+        expect(failure.cause).toMatchObject({
+          cleanup: { cause: unlock },
+          primary: { reasons: [outcome === 'rollback' ? { error: rejected } : { error: commit }] },
+        });
+      }
+    }),
+  );
+}
