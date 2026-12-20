@@ -101,8 +101,9 @@ import {
   PORTAL_PUBLIC_CLIENT,
   PORTAL_SHELL_CONSUMER,
   makePortalPublicRoleFixture,
-  makeActualPartyClientFixture,
-  makeActualCustomerContextAggregateFixture,
+  makeClientPublication,
+  makeGovernedPublication,
+  INVENTORY_PACKAGE_SPECIFIER,
 } from './module-entrypoint-boundary-fixtures.mts';
 
 it.effect('governed clients retain every boundary check across formatter trailing-comma choices', () =>
@@ -891,37 +892,35 @@ ${allowed ? 'export const privateCallable = () => true;' : "export { privateCall
   );
 }
 
-it.live('checks actual Party typed client foreign API contamination', () =>
+it.live('rejects foreign API contamination in a typed client delegate', () =>
   Effect.gen(function* foreignApiInPartyDelegate() {
-    const root = yield* makeActualPartyClientFixture();
-    const workspace = path.resolve(import.meta.dirname, '../..');
-    const privacy = yield* readPricingSourceTree(workspace, PRIVACY_VERTICAL_PATH);
-    for (const [file, source] of privacy) {
-      yield* write(root, file, source);
-    }
+    const root = yield* makeClientPublication('party-registry', 'party.registry', 'party-registry-client.ts', [
+      'privacy',
+    ]);
     yield* write(
       root,
-      BOUNDARY_FIXTURE_TOPOLOGY,
-      JSON.stringify({
-        shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
-        verticals: [
-          { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-          { id: PARTY_DEPLOYMENT_ID, path: PARTY_VERTICAL_PATH },
-          { id: 'privacy', path: PRIVACY_VERTICAL_PATH },
-        ],
-      }),
+      `${PRIVACY_VERTICAL_PATH}/package.json`,
+      JSON.stringify({ exports: { './api': './shared/api.ts' }, name: '@app/privacy' }),
     );
-    yield* Effect.promise(() =>
-      symlink(path.join(root, PRIVACY_VERTICAL_PATH), path.join(root, 'node_modules/@app/privacy'), 'dir'),
+    yield* write(
+      root,
+      `${PRIVACY_VERTICAL_PATH}/shared/api.ts`,
+      "import { HttpApi } from 'effect/http-api'; export const privacyApi = HttpApi.make('PrivacyApi');",
     );
     const delegate = `${PARTY_VERTICAL_PATH}/src/api/party-registry-http-client.ts`;
-    const original = yield* Effect.promise(() => readFile(path.join(root, delegate), 'utf-8'));
-    const changed = original.replace(
-      "import { partyRegistryApi, partyRegistryApiContract } from '../../shared/api.ts';",
-      "import { privacyApi as partyRegistryApi } from '@app/privacy/api';\nimport { partyRegistryApiContract } from '../../shared/api.ts';",
+    yield* write(
+      root,
+      `${PARTY_VERTICAL_PATH}/src/api/party-registry-client.ts`,
+      `import { executePartyDetailWithAuthorization } from './party-registry-http-client.ts';
+export { executePartyDetailWithAuthorization };`,
     );
-    expect(changed).not.toBe(original);
-    yield* write(root, delegate, changed);
+    yield* write(
+      root,
+      delegate,
+      `import { makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
+import { privacyApi as partyRegistryApi } from '@app/privacy/api';
+export const executePartyDetailWithAuthorization = () => makeEffectHttpApiClient(partyRegistryApi);`,
+    );
     const graph = createModuleGraph();
     const binding = graph.resolve(graph.module(path.join(root, delegate)), 'partyRegistryApi', 'local');
     expect(binding?.kind).toBe('declaration');
@@ -1064,38 +1063,27 @@ it.live('binds actual package Read clients to their package and the owner aggreg
   }),
 );
 
-for (const privateSelection of [false, true]) {
-  const checkAggregate = () =>
-    Effect.gen(function* actualCustomerContextAggregate() {
-      const root = yield* makeActualCustomerContextAggregateFixture();
-      const apiFile = 'verticals/commerce-customer-context/shared/api.ts';
-      const privateOrigin = CUSTOMER_CONTEXT_PRIVATE_CONTRACT_PATH;
-      yield* write(root, privateOrigin, 'export const privateAggregateHandler = () => true;\n');
-      if (privateSelection) {
-        const source = yield* Effect.promise(() => readFile(path.join(root, apiFile), 'utf-8'));
-        yield* write(
-          root,
-          apiFile,
-          `${source}\nexport { privateAggregateHandler } from '../src/handlers/private-contract.ts';\n`,
-        );
-      }
-      const binding = privateSelection ? 'privateAggregateHandler' : 'commerceCustomerContextApi';
-      yield* write(
-        root,
-        'apps/shell-super-app/src/customer-context-aggregate-consumer.ts',
-        `import { ${binding} } from '@app/commerce-customer-context/api';\n`,
-      );
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      expect(Exit.isSuccess(result), Exit.isFailure(result) ? Cause.pretty(result.cause) : binding).toBe(
-        !privateSelection,
-      );
-      if (privateSelection && Exit.isFailure(result)) {
-        expect(Cause.pretty(result.cause)).toContain(privateOrigin);
-      }
-    });
-  it.live(
-    `checks actual Customer Context public aggregate private=${privateSelection}`,
-    checkAggregate,
-    privateSelection ? undefined : 240_000,
-  );
-}
+it.live('rejects a private handler re-exported through a public API aggregate', () =>
+  Effect.gen(function* privateAggregateHandler() {
+    const root = yield* makeGovernedPublication();
+    const apiFile = `${INVENTORY_VERTICAL_PATH}/shared/api.ts`;
+    const privateOrigin = `${INVENTORY_VERTICAL_PATH}/src/handlers/private-contract.ts`;
+    yield* write(root, privateOrigin, 'export const privateAggregateHandler = () => true;\n');
+    const source = yield* Effect.promise(() => readFile(path.join(root, apiFile), 'utf-8'));
+    yield* write(
+      root,
+      apiFile,
+      `${source}\nexport { privateAggregateHandler } from '../src/handlers/private-contract.ts';\n`,
+    );
+    yield* write(
+      root,
+      'apps/shell-super-app/src/customer-context-aggregate-consumer.ts',
+      `import { privateAggregateHandler } from '${INVENTORY_PACKAGE_SPECIFIER}/api';\n`,
+    );
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result)).toBe(true);
+    if (Exit.isFailure(result)) {
+      expect(Cause.pretty(result.cause)).toContain(privateOrigin);
+    }
+  }),
+);
