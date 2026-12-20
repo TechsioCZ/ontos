@@ -12,7 +12,8 @@
  * - A unit (block, table row or column, attribution, SEO entry) that names a Product the storefront's public
  *   visibility does not show is withheld whole, and nothing tells that or how many were withheld. A text whose subject
  *   or title names one is not answered at all. A Variant is shown only as a Variant of the Product the route names.
- * - A media placement names an asset and its words; it is no download right and no address of a file.
+ * - A media placement names an asset and its words; it is no download right and no address of a file. `publicId` names
+ *   a current public-use grant of the asset and is the only thing its file may be addressed by.
  * - No fallback: another language, variant or context never answers instead.
  */
 import { Schema } from 'effect';
@@ -63,6 +64,8 @@ export const StorefrontContentSchema = Schema.Struct({
   kind: ContentKindSchema,
   language: ContentLanguageSchema,
   legal,
+  /** `UNAVAILABLE`: whether the media are public is not known, so no placement carries a `publicId`. */
+  mediaPublicUse: Schema.optionalKey(Schema.Literals(['ANSWERED', 'UNAVAILABLE'])),
   revisionId: contentId,
   seo,
   subject: Schema.optionalKey(StorefrontContentSubjectSchema),

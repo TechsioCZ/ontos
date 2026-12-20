@@ -194,6 +194,18 @@ describe('public projection', () => {
     expect(encode(decode(published))).toEqual(published);
   });
 
+  it('carries a public id on a media placement only as a lowercase UUID, and says whether Core Media answered', () => {
+    const placed = (publicId: string) => ({
+      ...published,
+      blocks: [{ assetRef: assetRef(), blockId: 'image', publicId, subjects: [], type: 'mediaPlacement' }],
+      mediaPublicUse: 'ANSWERED',
+    });
+    const publicId = uuid(11);
+    expect(encode(decode(placed(publicId)))).toEqual(placed(publicId));
+    expect(rejects(placed('not-an-id'))).toBe(true);
+    expect(rejects({ ...published, mediaPublicUse: 'REFUSED' })).toBe(true);
+  });
+
   it('always says that no Catalog reference in it was verified, and can say nothing else about one', () => {
     const { catalogVerification, ...unstated } = published;
     expect(catalogVerification).toBe('NOT_VERIFIED_BY_CONTENT');
