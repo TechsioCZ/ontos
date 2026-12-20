@@ -1074,13 +1074,18 @@ it.effect(
     }),
 );
 
-it.effect('a blank amount previews a delegation without an amount limit', () =>
+it.effect('confirming a blank amount submits a delegation without an amount limit', () =>
   Effect.gen(function* blankAmount() {
-    renderPeople();
+    const view = renderPeople();
     const { submit } = yield* fillDelegation();
     fireEvent.click(submit);
     const dialog = yield* Effect.promise(() => screen.findByRole('dialog'));
-    expect(within(dialog).getByText(translate('shell.accessAdmin.people.noAmountLimit'))).toBeTruthy();
+    expect(within(dialog).getByText(capability)).toBeTruthy();
+    fireEvent.click(dialogAction(dialog, 'confirm'));
+    expect(view.onCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ amountMinor: '', kind: 'delegate', scopeId: companyId }),
+      revision,
+    );
   }),
 );
 

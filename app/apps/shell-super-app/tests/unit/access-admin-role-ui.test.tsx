@@ -273,7 +273,7 @@ it.effect('dangerous effects have distinct accessible names and cannot save with
     confirm.focus();
     const user = userEvent.setup();
     yield* Effect.promise(() => user.keyboard(' '));
-    expect(screen.getByRole('checkbox', { name: /Cancel committed orders/u })).toHaveProperty('checked', true);
+    expect(confirm).toHaveProperty('checked', true);
     expect(saveButton().hasAttribute('disabled')).toBe(true);
     yield* Effect.promise(() => user.click(screen.getByRole('checkbox', { name: /Approve payments/u })));
     yield* Effect.promise(() => user.click(saveButton()));
@@ -303,8 +303,9 @@ it.effect('unavailable writer never advertises a working save and expiry stays a
     renderCopy(<RoleEditorView {...props()} preview={preview} writesAvailable={false} />);
     const user = userEvent.setup();
     yield* Effect.promise(() => user.click(screen.getByRole('checkbox', { name: /Cancel committed orders/u })));
-    yield* Effect.promise(() => user.click(screen.getByRole('checkbox', { name: /Approve payments/u })));
-    expect(screen.getByRole('checkbox', { name: /Approve payments/u })).toHaveProperty('checked', true);
+    const approve = screen.getByRole('checkbox', { name: /Approve payments/u });
+    yield* Effect.promise(() => user.click(approve));
+    expect(approve).toHaveProperty('checked', true);
     expect(saveButton().hasAttribute('disabled')).toBe(true);
 
     expect(screen.queryByLabelText('shell.accessAdmin.role.expiry')).toBeNull();
