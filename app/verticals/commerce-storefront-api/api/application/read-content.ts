@@ -196,15 +196,19 @@ const readText = Effect.fnUntraced(function* readText(
           resourceType: 'commerce.content.content',
           tenantId: channel.tenantId,
         };
-  const mediaPublicUse = withField({}, 'storefrontApplicationId', channel.storefrontApplicationId);
+  // Without the application the Registry confirmed, nothing may ask for public ids: an unscoped question would be
+  // answered with the Tenant-wide ones (ADR-0038), so the text goes out alone and no image is delivered.
+  const base = withField(
+    { context: target.context, language: query.language, use },
+    'expectedContentRef',
+    expectedContentRef,
+  );
   const payload = yield* contentRequest(
     channel,
     PublishedContentRequestSchema,
-    withField(
-      withField({ context: target.context, language: query.language, use }, 'mediaPublicUse', mediaPublicUse),
-      'expectedContentRef',
-      expectedContentRef,
-    ),
+    channel.storefrontApplicationId === undefined
+      ? base
+      : { ...base, mediaPublicUse: { storefrontApplicationId: channel.storefrontApplicationId } },
   );
   const [credential, options] = ownerCall(yield* contentCredential(channel, target));
   const answer = yield* callStorefrontOwner(
