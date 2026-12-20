@@ -29,7 +29,6 @@ on:
           - access-check
           - access-release
           - inspect
-          - inspect-system-workloads
           - outbox-dead-delivery
       include_datastores:
         description: Also stop DEV database and authorization services (stop only; preserves data)
@@ -389,6 +388,22 @@ jobs:
           done
           echo '::error::the DEV project VPN is up, but db18 did not resolve within 30 s' >&2
           exit 1
+      - name: Require zero DEV system actors missing a workload key
+        env:
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: |
+          set -euo pipefail
+          url="$(jq -er '.databaseAdminUrl | strings | select(length > 0)' <<<"$STABLE_BOOTSTRAP_JSON" 2>/dev/null)"
+          if ! PGOPTIONS='-c default_transaction_read_only=on' psql "$url" --no-psqlrc --no-password \
+            --set ON_ERROR_STOP=1 --quiet --tuples-only --no-align 2>/dev/null <<'SQL' | cmp -s - <(printf '0\n'); then
+          BEGIN READ ONLY;
+          SELECT count(*) FROM core.principals WHERE kind='system' AND system_workload_key IS NULL;
+          ROLLBACK;
+          SQL
+            echo '::error::Could not confirm zero DEV system actors missing a workload key' >&2
+            exit 1
+          fi
+          echo 'DEV system actors missing a workload key: 0'
       # The app's start only reconciles explicit logins; a login the release adds is created here, its password a new
       # app secret. A fresh project gets all of them from the bootstrap below instead.
       - name: Ensure the release's explicit database logins
@@ -705,7 +720,7 @@ jobs:
   # Workflow logs are public, so the SQL selects identifiers, states and timestamps only.
   inspect:
     name: Inspect DEV durable work
-    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'inspect' || inputs.mode == 'inspect-system-workloads')
+    if: github.ref == 'refs/heads/demo/sales-crm' && github.event_name == 'workflow_dispatch' && inputs.mode == 'inspect'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
@@ -730,25 +745,7 @@ jobs:
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: *vpn-up
-      - name: Count DEV system actors missing a workload key before migration 20261218221150
-        if: inputs.mode == 'inspect-system-workloads'
-        env:
-          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
-        run: |
-          set -euo pipefail
-          url="$(jq -er '.databaseAdminUrl | strings | select(length > 0)' <<<"$STABLE_BOOTSTRAP_JSON" 2>/dev/null)"
-          count="$(PGOPTIONS='-c default_transaction_read_only=on' psql "$url" --no-psqlrc --no-password \
-            --set ON_ERROR_STOP=1 --quiet --tuples-only --no-align 2>/dev/null <<'SQL'
-          BEGIN READ ONLY;
-          SELECT count(*) FROM core.principals WHERE kind='system' AND system_workload_key IS NULL;
-          ROLLBACK;
-          SQL
-          )"
-          [[ "$count" =~ ^[0-9]+$ ]] || exit 1
-          printf 'DEV system actors missing a workload key: %s\n' "$count"
-          [[ "$count" == 0 ]]
       - name: Read DEV durable work
-        if: inputs.mode == 'inspect'
         env:
           STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
         run: |
