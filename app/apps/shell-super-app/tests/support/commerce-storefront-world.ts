@@ -25,6 +25,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { COMMERCE_PORTAL_AUTH_VERIFY_PATH } from '@app/commerce-customer-context/portal-auth/verification';
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
+import { STOREFRONT_CLIENT_WORKLOAD_KEY } from '@app/shared-contracts';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
 import {
@@ -865,24 +866,42 @@ const makePrincipals = Effect.fn(function* makePrincipals(
     );
     return { principalId, providerKeyId: created.id, secret: created.key, tenantId };
   });
-  const principal = Effect.fn(function* principal(tenantId: string, workload: 'module' | 'storefront') {
+  /**
+   * A service Principal: a module's, or a Storefront Client selling for one company. Demo admits a workload as a module
+   * call's subject only in the company registered for its active binding (D6, O73), so the client's Storefront Client
+   * binding is registered for its selling company together with the binding, as an operator's register-stage-workloads
+   * and the local initialization register it.
+   */
+  const principal = Effect.fn(function* principal(
+    tenantId: string,
+    workload: 'module' | { readonly sellingLegalEntityId: string },
+  ) {
     const principalId = yield* uuid;
     yield* sql(
       `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
        values ('${principalId}', '${tenantId}', 'service', 'D24 fixture', 'active')`,
     );
-    if (workload === 'storefront') {
+    if (workload !== 'module') {
       // The second key lets Shell read the customer's Principal Auth Binding while it admits that customer; the
       // third lets the client read its own binding at Storefront Registry.
       for (const key of [
-        'commerce.storefront-client',
+        STOREFRONT_CLIENT_WORKLOAD_KEY,
         'commerce.storefront-registry.storefront-client',
         'core.identity-provider',
       ]) {
+        const bindingId = yield* uuid;
         yield* sql(
           `insert into core.access_workload_bindings (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
-           values ('${yield* uuid}', '${yield* uuid}', '${tenantId}', '${principalId}', '${key}', 'active')`,
+           values ('${bindingId}', '${yield* uuid}', '${tenantId}', '${principalId}', '${key}', 'active')`,
         );
+        if (key === STOREFRONT_CLIENT_WORKLOAD_KEY) {
+          yield* sql(
+            `insert into core.access_workload_company_bindings
+               (company_binding_id, incarnation, tenant_id, workload_binding_id, legal_entity_id, status)
+             values ('${yield* uuid}', '${yield* uuid}', '${tenantId}', '${bindingId}',
+                     '${workload.sellingLegalEntityId}', 'active')`,
+          );
+        }
       }
     }
     return yield* bindKey(principalId, tenantId);
@@ -1009,14 +1028,22 @@ export const seedMarket = Effect.fn(function* seedMarket(
   return marketId;
 });
 
-/** One Principal of its own for each further configured storefront. */
+/**
+ * One Principal of its own for each further configured storefront, registered for the company it sells for. Demo
+ * registers one company per Storefront Client binding (D6): a storefront configured for several sells as its first.
+ */
 const makeStorefrontClients = <Client extends object, Failure, Requirements>(
-  principal: Effect.Effect<Client, Failure, Requirements>,
+  principal: (sellingLegalEntityId: string) => Effect.Effect<Client, Failure, Requirements>,
   { additionalStorefronts = [] }: WorldOptions,
 ) =>
   Effect.forEach(
     additionalStorefronts,
-    (configured) => principal.pipe(Effect.map((client) => ({ ...client, ...configured }))),
+    (configured) => {
+      const [seller] = configured.sellingLegalEntityIds;
+      return seller === undefined
+        ? Effect.die(new ComposedFixtureFailure({ reason: `${configured.storefrontAppId} sells for no company` }))
+        : principal(seller).pipe(Effect.map((client) => ({ ...client, ...configured })));
+    },
     { concurrency: 1 },
   );
 
@@ -1062,10 +1089,14 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const companyB = foreign?.legal_entity_id ?? '';
   const [companyA = '', siblingCompany = ''] = accessCase.companies;
   const { authDatabase, bindKey, principal } = yield* makePrincipals(accessCase, composed.makeAuthDatabase);
-  const storefront = yield* principal(tenantA, 'storefront');
-  const unregistered = yield* principal(tenantA, 'storefront');
-  const foreignStorefront = yield* principal(tenantB, 'storefront');
-  const additionalStorefronts = yield* makeStorefrontClients(principal(tenantA, 'storefront'), worldOptions);
+  // Each client is registered for the company seedStorefront binds it to at the Registry below.
+  const storefront = yield* principal(tenantA, { sellingLegalEntityId: companyA });
+  const unregistered = yield* principal(tenantA, { sellingLegalEntityId: companyA });
+  const foreignStorefront = yield* principal(tenantB, { sellingLegalEntityId: companyB });
+  const additionalStorefronts = yield* makeStorefrontClients(
+    (sellingLegalEntityId) => principal(tenantA, { sellingLegalEntityId }),
+    worldOptions,
+  );
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const delegation = withInvitations(
@@ -1126,7 +1157,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   });
   const marketId = yield* seedMarket(accessCase, { sellingLegalEntityId: companyA, tenantId: tenantA });
   // A second Tenant with its own Current storefront: the customer of Tenant A has no Principal there.
-  const foreignShop = yield* principal(tenantB, 'storefront');
+  const foreignShop = yield* principal(tenantB, { sellingLegalEntityId: companyB });
   yield* seedStorefront(accessCase, {
     allowedChannels: '["B2C"]',
     appId: foreignAppId,

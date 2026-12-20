@@ -340,6 +340,24 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
   const storefrontModule = yield* keys.principal(tenantA, 'service', 'bound');
   // Registry records whatever Selling Legal Entity ids the operator names; this client's is another Tenant's company.
   const foreignCompany = yield* keys.principal(tenantA, 'service', 'bound');
+  // Demo admits a workload as a module call's subject only in the company registered for its active binding (D6, O73),
+  // as an operator registers a Storefront Client's selling company. The clients the Registry below binds to one company
+  // of their own Tenant are registered for it; the others are refused before any exchange.
+  for (const [client, legalEntityId] of [
+    [storefrontA1, companyA1],
+    [storefrontB, companyB],
+  ] as const) {
+    yield* accessCase.admin
+      .unsafe(
+        `insert into core.access_workload_company_bindings
+           (company_binding_id, incarnation, tenant_id, workload_binding_id, legal_entity_id, status)
+         select gen_random_uuid(), gen_random_uuid(), tenant_id, binding_id, '${legalEntityId}', 'active'
+           from core.access_workload_bindings
+          where tenant_id = '${client.tenantId}' and principal_id = '${client.principalId}'
+            and workload_key = '${workloadKey}' and status = 'active'`,
+      )
+      .pipe(Effect.orDie);
+  }
 
   const registry = yield* startNativeHttpServer(
     registryStandIn(
