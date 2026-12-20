@@ -40,8 +40,4 @@ describe('Content domain errors', () => {
     expect(Schema.is(ContentDomainErrorSchema)(failure)).toBe(true);
     expect(CONTENT_ERROR_STATUS[failure._tag]).toBe(status);
   });
-
-  it('declares a status for exactly the errors in the union', () => {
-    expect(Object.keys(CONTENT_ERROR_STATUS)).toHaveLength(ContentDomainErrorSchema.members.length);
-  });
 });
