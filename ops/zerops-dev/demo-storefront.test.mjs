@@ -15,6 +15,7 @@ import {
   main,
   openSealed,
   sealFor,
+  writeSealedProjectionKey,
 } from './demo-storefront.mjs';
 
 const demo = {
@@ -182,6 +183,27 @@ test('open-sealed writes the client file once with mode 600, without config, and
     await assert.rejects(main(['open-sealed', '--key', key, '--input', sealed, '--output', out], { env: {} }), { code: 'EEXIST' });
     assert.equal(readFileSync(out, 'utf8'), before);
     await assert.rejects(main(['open-sealed', '--key', key], { env: {} }), /Usage/u);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test('the Search projection key leaves only sealed, mode 600, and open-sealed gives the DEV proof its {apiKey} file', async () => {
+  const { privateKey, publicKey } = keyPair();
+  const dir = mkdtempSync(path.join(tmpdir(), 'ontos-projection-key-'));
+  try {
+    const sealed = path.join(dir, 'search-projection-key.sealed.json');
+    const key = path.join(dir, 'key.pem');
+    const out = path.join(dir, 'search-projection-key.json');
+    writeSealedProjectionKey({ output: sealed, recipient: publicKey }, 'projection-key-value');
+    assert.equal(statSync(sealed).mode & 0o777, 0o600);
+    assert.ok(!readFileSync(sealed, 'utf8').includes('projection-key-value'));
+    writeFileSync(key, privateKey);
+    const lines = [];
+    const result = await main(['open-sealed', '--key', key, '--input', sealed, '--output', out], { env: {}, log: (line) => lines.push(line) });
+    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { apiKey: 'projection-key-value' });
+    assert.equal(statSync(out).mode & 0o777, 0o600);
+    assert.ok(!`${JSON.stringify(result)}${lines.join('\n')}`.includes('projection-key-value'));
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }

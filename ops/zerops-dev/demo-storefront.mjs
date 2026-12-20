@@ -2,8 +2,11 @@
 // DEV-only setup of the OntOS Demo tenant (ontos-demo) for the Commerce search proof, run by zerops-dev.yml over the
 // project VPN. Its owner (demo-owner, from DEV_EXTRA_ACCOUNTS_JSON) does everything through the governed paths:
 //
-//   node ops/zerops-dev/demo-storefront.mjs modules --config DEV.json --modules key,key,…
-//     activates the modules tenant-wide (activate-tenant-modules.mts on the app container: plan, then apply).
+//   node ops/zerops-dev/demo-storefront.mjs modules --config DEV.json --modules key,key,… [--recipient-file PUBLIC.pem --output FILE]
+//     activates the modules tenant-wide (activate-tenant-modules.mts on the app container: plan, then apply). With
+//     commerce.search it issues or rotates the Search projection integration key; with --recipient-file it writes that
+//     key to FILE encrypted to the recipient's RSA public key ({apiKey}: the DEV proof's --projection-key once
+//     unsealed), else the key never leaves the run.
 //   node ops/zerops-dev/demo-storefront.mjs storefront-client --config DEV.json --recipient-file PUBLIC.pem --output FILE
 //     registers the ACTIVE B2C Storefront application and its Czech market, creates the Storefront Client service
 //     Principal, registers it (pnpm storefront:client register on the app container: Registry Action as demo-owner, Core
@@ -312,6 +315,13 @@ export const openSealed = (privateKeyPem, sealed) => {
   return JSON.parse(Buffer.concat([decipher.update(Buffer.from(sealed.data, 'base64')), decipher.final()]).toString('utf8'));
 };
 
+/**
+ * The Search projection integration key, sealed to the operator who asked for it (the DEV proof's --projection-key
+ * once unsealed). Written as soon as the key is issued, so a later failed step still delivers the rotated key.
+ */
+export const writeSealedProjectionKey = ({ output, recipient }, apiKey) =>
+  writeFileSync(output, `${JSON.stringify(sealFor(recipient, { apiKey }))}\n`, { mode: 0o600 });
+
 export const storefrontClient = async ({ config, demo, log, output, recipient, remote = runRemote }) => {
   const origin = config.origins.shell;
   const marketId = demoId(demo.tenantId, `market:${DEMO_MARKET_CODE}`);
@@ -472,9 +482,10 @@ const runSearchLauncher = (input) => {
 
 /**
  * Commerce Search on the Demo storefront: the integration Principal bound to the discovery projection workload for the
- * selling company, its managed key (a rerun rotates it; the value never leaves this process), then the search steps.
+ * selling company, its managed key (a rerun rotates it; it leaves this process only sealed to the `handoff`
+ * recipient, when one is given), then the search steps.
  */
-export const enableDemoSearch = async ({ config, demo, log, redrive = false, remote = runRemote, search = runSearchLauncher }) => {
+export const enableDemoSearch = async ({ config, demo, handoff, log, redrive = false, remote = runRemote, search = runSearchLauncher }) => {
   const origin = config.origins.shell;
   const shell = makeShellIdentityClient({ origin });
   const cookie = await shell.signIn(demo.owner.email, demo.owner.password);
@@ -541,6 +552,10 @@ export const enableDemoSearch = async ({ config, demo, log, redrive = false, rem
         );
   const apiKey = secretOf(issued, DEMO_PROJECTION_NAME);
   log(`projection key ${existing ? 'rotated' : 'issued'} (value withheld)`);
+  if (handoff !== undefined) {
+    writeSealedProjectionKey(handoff, apiKey);
+    log('projection key sealed for the recipient');
+  }
   await fetch(`${origin}${SHELL_AUTH}/sign-out`, { body: '{}', headers: { 'content-type': 'application/json', cookie, origin }, method: 'POST' }).catch(() => undefined);
   const marketId = demoId(demo.tenantId, `market:${DEMO_MARKET_CODE}`);
   const answer = search({
@@ -685,19 +700,19 @@ export const addressReader = async ({ apply, demo, deps, log }) => {
   return { added: true, applied: true, principalId };
 };
 
-export const activateModules = async ({ config, demo, log, moduleKeys, redrive = false, remote = runRemote }) => {
+export const activateModules = async ({ config, demo, handoff, log, moduleKeys, redrive = false, remote = runRemote }) => {
   const input = { email: demo.owner.email, moduleKeys, password: demo.owner.password, tenantId: demo.tenantId };
   log(`modules ${DEMO_TENANT_SLUG}: plan ${moduleKeys.join(', ')}`);
   remote(modulesScript(input, false));
   log(`modules ${DEMO_TENANT_SLUG}: apply`);
   remote(modulesScript(input, true));
   // Commerce Search serves the Demo storefront once it is active there.
-  const search = moduleKeys.includes('commerce.search') ? await enableDemoSearch({ config, demo, log, redrive, remote }) : undefined;
+  const search = moduleKeys.includes('commerce.search') ? await enableDemoSearch({ config, demo, handoff, log, redrive, remote }) : undefined;
   return { moduleKeys, search, tenantId: demo.tenantId };
 };
 
 const USAGE =
-  'Usage: demo-storefront.mjs modules --config DEV.json --modules key,… | storefront-client --config DEV.json --recipient-file PEM --output FILE | open-sealed --key PRIVATE.pem --input SEALED.json --output FILE | address-reader --config DEV.json [--apply]';
+  'Usage: demo-storefront.mjs modules --config DEV.json --modules key,… [--recipient-file PEM --output FILE] | storefront-client --config DEV.json --recipient-file PEM --output FILE | open-sealed --key PRIVATE.pem --input SEALED.json --output FILE | address-reader --config DEV.json [--apply]';
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
@@ -731,6 +746,14 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     const moduleKeys = (values.modules ?? '').split(',').map((key) => key.trim()).filter((key) => key.length > 0);
     if (moduleKeys.length === 0) fail(USAGE);
     if (values['redrive-search'] && !moduleKeys.includes('commerce.search')) fail('--redrive-search requires commerce.search');
+    const sealing = values['recipient-file'] !== undefined || values.output !== undefined;
+    if (
+      sealing &&
+      (!values['recipient-file'] || !values.output || !moduleKeys.includes('commerce.search') ||
+        values['release-title-rebuild'] || values['release-project-refresh'])
+    ) {
+      fail('--recipient-file and --output seal the Search projection key: both, with commerce.search activation only');
+    }
     if (values['release-title-rebuild']) {
       const messageId = values['release-title-rebuild'];
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(messageId) || values['redrive-search'] || values['release-project-refresh']) {
@@ -751,7 +774,10 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       runRemote(releaseProjectRefreshScript(demo.tenantId, messageIds));
       return { released: messageIds, tenantId: demo.tenantId };
     }
-    return activateModules({ config, demo, log, moduleKeys, redrive: values['redrive-search'] });
+    const handoff = sealing
+      ? { output: path.resolve(values.output), recipient: readFileSync(values['recipient-file'], 'utf8') }
+      : undefined;
+    return activateModules({ config, demo, handoff, log, moduleKeys, redrive: values['redrive-search'] });
   }
   if (phase === 'storefront-client') {
     if (!values['recipient-file'] || !values.output) fail(USAGE);

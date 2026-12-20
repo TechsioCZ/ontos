@@ -87,3 +87,19 @@ test('the request comes from the dispatch input when given, else from the file, 
   const notJson = run('not json', '{}');
   assert.notEqual(notJson.status, 0);
 });
+
+test('a demo-modules run with a recipient seals the Search projection key and uploads only that file, for one day', () => {
+  const setup = steps.find((candidate) => candidate.name === 'Run the OntOS Demo setup');
+  assert.ok(setup, 'the setup step exists');
+  assert.ok(
+    setup.run.includes(
+      'args+=(--recipient-file "$RUNNER_TEMP/demo/recipient.pem" --output "$RUNNER_TEMP/demo/search-projection-key.sealed.json")',
+    ),
+  );
+  const upload = steps.find((candidate) => candidate.name === 'Upload the sealed Search projection key');
+  assert.ok(upload, 'the upload step exists');
+  assert.equal(upload.if, "always() && steps.request.outputs.mode == 'demo-modules' && steps.request.outputs.recipient != ''");
+  assert.equal(upload.with.name, 'search-projection-key-sealed');
+  assert.equal(upload.with.path, '${{ runner.temp }}/demo/search-projection-key.sealed.json');
+  assert.equal(upload.with['retention-days'], 1);
+});

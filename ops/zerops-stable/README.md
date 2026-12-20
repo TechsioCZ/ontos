@@ -154,6 +154,9 @@ The run refuses an email used twice, a reused identifier, a replaced password, a
 - `zerops-dev-demo.yml` can be dispatched with `-f request='<the JSON of ops/zerops-dev/demo-setup.request>'`.
   Empty uses the file.
 - `node ops/zerops-dev/demo-storefront.mjs open-sealed --key PRIVATE.pem --input storefront-search-client.sealed.json --output ~/.config/ontos-dev/storefront-search-client.json` unseals the downloaded `storefront-search-client-sealed` artifact locally (mode 600, never overwrites).
+- A `demo-modules` request for `commerce.search` with `recipient` (the base64 of an RSA public key PEM, one line) also uploads the `search-projection-key-sealed` artifact for one day.
+  `node ops/zerops-dev/demo-storefront.mjs open-sealed --key PRIVATE.pem --input search-projection-key.sealed.json --output ~/.config/ontos-dev/search-projection-key.json` writes the DEV search proof's `--projection-key` file.
+  Every `commerce.search` demo-modules run rotates that key, so only the newest artifact opens a working key.
 
 ```bash
 gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=access-check

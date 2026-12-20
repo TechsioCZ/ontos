@@ -39,6 +39,18 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
 | `--drill-timeout-seconds`     | 600                                                 | How long each index drill may take until the storefront serves again.                                                |
 | `--zcli`                      | `~/.config/ontos-zerops/zcli`                       | The zcli wrapper with its own Zerops session; reads DEV's logs (`services` app, storefront, db18 of `--dev-config`). |
 
+`--projection-key` comes from DEV only sealed. Dispatch Zerops Dev Demo Setup (`zerops-dev-demo.yml`) with a
+`demo-modules` request for `commerce.search` whose `recipient` is the base64 of your RSA public key (PEM), download
+its `search-projection-key-sealed` artifact (kept one day) and unseal it once:
+
+```sh
+node ops/zerops-dev/demo-storefront.mjs open-sealed --key PRIVATE.pem --input search-projection-key.sealed.json \
+  --output ~/.config/ontos-dev/search-projection-key.json
+```
+
+Every `commerce.search` demo-modules run rotates the key and saves the Demo storefront's search configuration again,
+so only the newest artifact holds a working key.
+
 ## What one run proves
 
 1. **Sign-in** (`staff.mts`): demo-owner, demo-sales, demo-finance, demo-warehouse, demo-norole and superadmin (the

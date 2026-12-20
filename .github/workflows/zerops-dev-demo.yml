@@ -25,7 +25,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   # The OntOS Demo tenant's search proof setup, by its owner through the governed paths (ops/zerops-dev/demo-storefront.mjs):
-  # demo-modules activates modules; demo-storefront-client registers the storefront, its market and its Storefront
+  # demo-modules activates modules (with commerce.search and a recipient it uploads the rotated Search projection key
+  # only sealed to that public key); demo-storefront-client registers the storefront, its market and its Storefront
   # Client, and uploads the client credentials only sealed to the requester's public key (logs are public).
   demo:
     name: Set up the OntOS Demo storefront
@@ -153,6 +154,10 @@ jobs:
           if [[ "$MODE" == demo-modules ]]; then
             args=(modules --config "$STABLE_CONFIG" --modules "$MODULES")
             if [[ "$REDRIVE_SEARCH" == true ]]; then args+=(--redrive-search); fi
+            if [[ -n "$RECIPIENT" ]]; then
+              base64 -d <<<"$RECIPIENT" >"$RUNNER_TEMP/demo/recipient.pem"
+              args+=(--recipient-file "$RUNNER_TEMP/demo/recipient.pem" --output "$RUNNER_TEMP/demo/search-projection-key.sealed.json")
+            fi
             if [[ -n "$RELEASE_PROJECT_REFRESH" ]]; then args+=(--release-project-refresh "$RELEASE_PROJECT_REFRESH"); fi
             if [[ -n "$RELEASE_TITLE_REBUILD" ]]; then args+=(--release-title-rebuild "$RELEASE_TITLE_REBUILD"); fi
             node ops/zerops-dev/demo-storefront.mjs "${args[@]}" >"$RUNNER_TEMP/demo/result.json"
@@ -170,6 +175,15 @@ jobs:
         with:
           name: storefront-search-client-sealed
           path: ${{ runner.temp }}/demo/storefront-search-client.sealed.json
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Upload the sealed Search projection key
+        # Also after a failed search step: the key this run issued or rotated is only ever delivered here.
+        if: always() && steps.request.outputs.mode == 'demo-modules' && steps.request.outputs.recipient != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: search-projection-key-sealed
+          path: ${{ runner.temp }}/demo/search-projection-key.sealed.json
           if-no-files-found: ignore
           retention-days: 1
       - name: Clear this runner's VPN key and configuration
