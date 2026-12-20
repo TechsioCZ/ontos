@@ -2,7 +2,7 @@ import type { executeCurrentSupportedCurrenciesWithAuthorization } from '@app/pr
 import type { executeSetSupportedCurrenciesWithAuthorization } from '@app/pricing/api/client';
 import { digest } from './digest.ts';
 import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
-import { MarketCurrencySchema, MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import { CurrencyRequest } from '@app/commerce-market-catalog/currency-save';
 
 import { Data, DateTime, Effect, Schema } from 'effect';
 import {
@@ -15,6 +15,7 @@ import {
   SetSupportedCurrenciesV2ResultSchema,
 } from '@app/pricing-contracts/domain/currency-support';
 
+const { currency: MarketCurrencySchema, marketId: MarketIdSchema } = CurrencyRequest.fields.command.fields;
 const akros = currencyTarget.tenantId;
 const decodeRead = Schema.decodeUnknownEffect(
   Schema.Union([CurrentSupportedCurrenciesSuccessSchema, CurrentSupportedCurrenciesUnavailableSchema]),

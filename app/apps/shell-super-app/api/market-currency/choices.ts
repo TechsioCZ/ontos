@@ -1,6 +1,5 @@
 import { Effect, Schema } from 'effect';
 import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
-import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { PricingCurrencyCodeSetSchema } from '@app/pricing-contracts/current-supported-currencies';
 import { currencyPlan, matchingPolicies } from './currency-plan.ts';
 import { mergedCurrencies } from './pricing-plan.ts';
@@ -28,11 +27,7 @@ export const choices = Effect.fn('Currency.choices')(function* choices(
     return yield* Effect.fail('inconsistent-owner-state' as const);
   }
   const inspect = (id: string | undefined, currency: string) => {
-    if (
-      !Schema.is(MarketCurrencySchema)(currency) ||
-      !Schema.is(PricingCurrencyCodeSetSchema)([currency]) ||
-      mergedCurrencies(enabled, [currency]) === undefined
-    ) {
+    if (!Schema.is(PricingCurrencyCodeSetSchema)([currency]) || mergedCurrencies(enabled, [currency]) === undefined) {
       return null;
     }
     // A new market has no UUID and cannot match any existing market-specific rule.

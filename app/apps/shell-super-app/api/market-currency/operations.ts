@@ -109,10 +109,14 @@ const sellerPolicy = Effect.fn('Operations.sellerPolicy')(function* sellerPolicy
   const current = yield* client.purchaseCurrencyPolicyCurrent.execute({ payload: { at } });
   return { at, current };
 });
-export const readEligibleCurrencies = Effect.fn('Operations.readEligibleCurrencies')(function* readEligibleCurrencies(
+const isConflict = Schema.is(CurrencyConflictError);
+const saveError = <E>(error: E) => (isConflict(error) ? error : ('unavailable' as const));
+export const readEligibleCurrencies: (
   session: Session,
   query: typeof EligibilityRequest.Type,
-) {
+) => Effect.Effect<typeof EligibleCurrencies.Type, CurrencyConflictError | 'unavailable'> = Effect.fn(
+  'Operations.readEligibleCurrencies',
+)(function* readEligibleCurrencies(session: Session, query: typeof EligibilityRequest.Type) {
   const records = yield* settings(session);
   if (records.canManageMarkets !== true || records.markets === undefined) {
     return yield* conflict('changed');
@@ -127,7 +131,7 @@ export const readEligibleCurrencies = Effect.fn('Operations.readEligibleCurrenci
   return yield* Schema.decodeUnknownEffect(EligibleCurrencies)(
     yield* choices(query, linked, current.candidates, yield* support(session)),
   );
-});
+}, Effect.mapError(saveError));
 const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSeller(
   session: Session,
   { command: { currency, marketId } }: CurrencySaveIntent,
@@ -139,8 +143,6 @@ const observeSeller = Effect.fn('Operations.observeSeller')(function* observeSel
   return yield* observeCurrencyPolicy(current, markets, at).pipe(Effect.mapError(review('purchase-policy')));
 });
 
-const isConflict = Schema.is(CurrencyConflictError);
-const saveError = <E>(error: E) => (isConflict(error) ? error : ('unavailable' as const));
 type Support = Effect.Success<ReturnType<typeof support>>;
 // Observation timestamps and proofs rotate on every read. Pin the owner state, including no-op plans.
 const pricingState = (current: Support) =>
