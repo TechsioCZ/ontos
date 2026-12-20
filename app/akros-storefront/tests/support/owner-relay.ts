@@ -269,7 +269,7 @@ const governedRoutes = new Map<string, GovernedRoute>([
     },
   ],
   [
-    `${STOREFRONT_API_PATH}/merchandise/records`,
+    `${STOREFRONT_API_PATH}/currency-aware/merchandise/records`,
     async (request, ask) => {
       const body = await jsonOf(request);
       // This storefront's own key in the AKROS company, as Merchandise admits it before any owner data (records.read.ts):
@@ -321,7 +321,7 @@ const governedRoutes = new Map<string, GovernedRoute>([
       ),
   ],
   [
-    `${STOREFRONT_API_PATH}/merchandise/customer-orders`,
+    `${STOREFRONT_API_PATH}/currency-aware/merchandise/customer-orders`,
     async (request, ask) => {
       const shopper = await shopperAccount(request, ask);
       if (Result.isFailure(shopper)) {
@@ -348,7 +348,7 @@ const governedRoutes = new Map<string, GovernedRoute>([
     },
   ],
   [
-    `${STOREFRONT_API_PATH}/orders`,
+    `${STOREFRONT_API_PATH}/currency-aware/orders`,
     async (request, ask) => {
       const body = await jsonOf(request);
       const { command } = Option.getOrElse(

@@ -66,7 +66,7 @@ const render = async (
         import { randomUUID } from 'node:crypto';
         import { renderToReadableStream } from 'next/dist/compiled/react-server-dom-webpack/server.node';
         import { nextRequest } from './tests/support/next-request';
-        const read = (query = {}) => gateway.storefrontRead('/merchandise/records', query);
+        const read = (query = {}) => gateway.storefrontRead('/currency-aware/merchandise/records', query);
         const cached = React.cache(randomUUID);
         const checkpoint = (value) => new Promise(resolve => {
           process.once('message', resolve);
@@ -212,7 +212,7 @@ const ownerOf = async (request: Request) => {
   return {
     body:
       text === "" ? undefined : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(text),
-    readName: pathname.endsWith("/merchandise/records") ? "records" : undefined,
+    readName: pathname.endsWith("/currency-aware/merchandise/records") ? "records" : undefined,
   };
 };
 
@@ -272,9 +272,9 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 const read = (query: Schema.JsonObject = {}, options: OperationOptions = {}) =>
-  context.run(() => storefrontRead("/merchandise/records", query, options));
+  context.run(() => storefrontRead("/currency-aware/merchandise/records", query, options));
 const action = async (payload: Schema.JsonObject, idempotencyKey: string) =>
-  await context.run(() => storefrontAction("/orders", payload, idempotencyKey));
+  await context.run(() => storefrontAction("/currency-aware/orders", payload, idempotencyKey));
 /** The requests that reached the edge relay; the token request is the Shell's, not an owner's. */
 const relays = () =>
   network.requests.filter(({ url }) => {
@@ -313,7 +313,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
   it("keeps JSON.stringify omission and array-null behavior in the relayed body", async () => {
     const optional: OptionalValue = {};
     await context.run(() =>
-      storefrontRead("/merchandise/records", {
+      storefrontRead("/currency-aware/merchandise/records", {
         items: [optional.value, { omitted: optional.value }],
         nested: { omitted: optional.value, retained: "yes" },
         optional: optional.value,
@@ -360,7 +360,9 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     });
     await network.idle();
     const request = relayAt(0);
-    expect(request.url).toBe(`${network.origin}${STOREFRONT_API_PATH}/merchandise/records`);
+    expect(request.url).toBe(
+      `${network.origin}${STOREFRONT_API_PATH}/currency-aware/merchandise/records`,
+    );
     expect(request.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
     expect(request.headers.get("ontos-channel")).toBe("B2C");
     expect(request.headers.get("x-api-key")).toBeNull();
@@ -427,7 +429,7 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     await action({ command: {} }, "one");
     await network.idle();
     const request = relayAt(0);
-    expect(request.url).toBe(`${network.origin}${STOREFRONT_API_PATH}/orders`);
+    expect(request.url).toBe(`${network.origin}${STOREFRONT_API_PATH}/currency-aware/orders`);
     expect(request.headers.get("idempotency-key")).toBe("one");
     expect(await request.json()).toEqual({ command: {} });
   });

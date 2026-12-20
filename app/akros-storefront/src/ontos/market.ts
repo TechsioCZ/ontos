@@ -250,7 +250,7 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
 const loadMarketOffer = async (marketId: string, options: OperationOptions): Promise<MarketOffer> =>
   marketOfferOf(
     await storefrontRead(
-      "/merchandise/records",
+      "/currency-aware/merchandise/records",
       {
         view: {
           storefront: true,

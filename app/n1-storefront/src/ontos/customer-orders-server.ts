@@ -149,7 +149,7 @@ const readCustomerOrdersSnapshot = (
       // The edge proves the account itself, from the portal session, and reads only its orders.
       const snapshot = yield* readStorefront(
         config,
-        `/merchandise/customer-orders?${selectors.toString()}`,
+        `/currency-aware/merchandise/customer-orders?${selectors.toString()}`,
         undefined,
         snapshotSchema,
         // The edge reads this customer's orders only for the portal session that admits them.

@@ -203,7 +203,7 @@ export const startOnlinePayment = async (
           orderId,
         };
   const answer = await storefrontAction(
-    "/orders",
+    "/currency-aware/orders",
     { command, expectedRevision: 0 },
     `sf-pay-start-${randomUUID()}`,
     "shopper" in proof ? { ...options, shopper: proof.shopper } : options,
@@ -242,7 +242,7 @@ const decodeRevision = Schema.decodeUnknownOption(revisionSchema);
 /** The aggregate revision is read fresh; payment recording is order-scoped and never conflicts with it. */
 export const readMockPaymentRevision = async (options: OperationOptions = {}): Promise<number> => {
   const raw = await storefrontRead(
-    "/merchandise/records",
+    "/currency-aware/merchandise/records",
     { view: { storefront: true, storefrontCheckout: true } },
     options,
   );

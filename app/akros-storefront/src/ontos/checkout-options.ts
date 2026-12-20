@@ -119,7 +119,11 @@ export const readCheckoutOptions = async (
                   };
             const body = Option.getOrUndefined(
               decodeCheckoutOptions(
-                await storefrontRead("/merchandise/records", { view }, { operation }),
+                await storefrontRead(
+                  "/currency-aware/merchandise/records",
+                  { view },
+                  { operation },
+                ),
               ),
             );
             if (body === undefined || body.market?.marketId !== marketId) {

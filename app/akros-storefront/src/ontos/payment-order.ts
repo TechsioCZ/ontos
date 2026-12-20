@@ -38,7 +38,7 @@ export const readPaymentOrderByNumber = async (
   options: OperationOptions = {},
 ): Promise<PaymentOrder | null> => {
   const raw = await storefrontRead(
-    "/merchandise/records",
+    "/currency-aware/merchandise/records",
     { view: { storefront: true, storefrontPaymentOrder: { orderNumber } } },
     options,
   );
@@ -79,7 +79,7 @@ export const recordStorefrontPayment = async (
   options: OperationOptions = {},
 ): Promise<{ readonly recorded: true } | { readonly refused: PaymentRefusal }> => {
   const answer = await storefrontAction(
-    "/orders",
+    "/currency-aware/orders",
     { command: { _tag: "RecordStorefrontPayment" as const, ...command }, expectedRevision: 0 },
     invocationKey,
     options,

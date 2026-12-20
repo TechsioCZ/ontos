@@ -134,15 +134,15 @@ it.each(["read", "action", "owner-request"])(
     failAt =
       (
         {
-          action: "/storefront/v1/orders",
+          action: "/storefront/v1/currency-aware/orders",
           "owner-request": "/storefront/v1/email-verifications",
-          read: "/storefront/v1/merchandise/records",
+          read: "/storefront/v1/currency-aware/merchandise/records",
         } as const
       )[kind] ?? OWNER_DOUBLE_PATH;
     const dispatch = () => {
       switch (kind) {
         case "read": {
-          return storefrontRead("/merchandise/records", { secret }, { operation });
+          return storefrontRead("/currency-aware/merchandise/records", { secret }, { operation });
         }
         case "owner-request": {
           return portalRoute(
@@ -158,7 +158,7 @@ it.each(["read", "action", "owner-request"])(
           );
         }
         default: {
-          return storefrontAction("/orders", { secret }, secret, { operation });
+          return storefrontAction("/currency-aware/orders", { secret }, secret, { operation });
         }
       }
     };
@@ -178,7 +178,9 @@ it.each(["read", "action", "owner-request"])(
 
 it("records a native connection refusal, not an upstream HTTP 503", async () => {
   await network.close();
-  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
+  await expect(
+    storefrontRead("/currency-aware/merchandise/records", {}, { operation }),
+  ).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
   });
@@ -203,7 +205,7 @@ it.each([
       new TypeError(secret, { cause: Object.assign(new Error(secret), { code }) }),
     );
   await expect(
-    storefrontRead("/merchandise/records", { secret }, { operation }),
+    storefrontRead("/currency-aware/merchandise/records", { secret }, { operation }),
   ).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
@@ -221,7 +223,9 @@ it("does not let malformed error properties replace the original API error", asy
   const fetch = vi
     .spyOn(await import("@/ontos/shell-fetch"), "shellFetch")
     .mockRejectedValue(error);
-  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
+  await expect(
+    storefrontRead("/currency-aware/merchandise/records", {}, { operation }),
+  ).rejects.toMatchObject({
     code: "backend_unreachable",
     status: 503,
   });
@@ -232,9 +236,13 @@ it("does not let malformed error properties replace the original API error", asy
 it.each(["cancelled", "deadline"] satisfies Parameters<Operation["abort"]>[0][])(
   "keeps %s precedence and never replays an in-flight native fetch",
   async (kind: Parameters<Operation["abort"]>[0]) => {
-    failAt = "/storefront/v1/merchandise/records";
+    failAt = "/storefront/v1/currency-aware/merchandise/records";
     hold = true;
-    const pending = storefrontRead("/merchandise/records", { secret }, { operation });
+    const pending = storefrontRead(
+      "/currency-aware/merchandise/records",
+      { secret },
+      { operation },
+    );
     const abortStarted = async () => {
       await started.promise;
       operation.abort(kind);
@@ -253,7 +261,7 @@ it("keeps an already-cancelled caller's arbitrary abort reason private and dispa
   const caller = new AbortController();
   caller.abort(new Error(secret, { cause: { code: secret } }));
   await expect(
-    storefrontRead("/merchandise/records", {}, { operation, signal: caller.signal }),
+    storefrontRead("/currency-aware/merchandise/records", {}, { operation, signal: caller.signal }),
   ).rejects.toBeInstanceOf(OperationError);
   expect(paths).toHaveLength(0);
   expect(entries).toHaveLength(0);
@@ -262,7 +270,9 @@ it("keeps an already-cancelled caller's arbitrary abort reason private and dispa
 it("does not diagnose HTTP responses as native fetch failures", async () => {
   failAt = "never";
   responseStatus = 503;
-  await expect(storefrontRead("/merchandise/records", {}, { operation })).rejects.toMatchObject({
+  await expect(
+    storefrontRead("/currency-aware/merchandise/records", {}, { operation }),
+  ).rejects.toMatchObject({
     code: expect.toSatisfy(Schema.is(Schema.Undefined)),
     status: 503,
   });

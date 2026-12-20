@@ -24,7 +24,7 @@ export const readFulfillment = (config: StorefrontConfiguration, locale: string)
       const market = yield* selectMarket(catalog, config, locale, now);
       const snapshot = yield* readStorefront(
         config,
-        "/merchandise/records",
+        "/currency-aware/merchandise/records",
         {
           view: {
             storefront: true,

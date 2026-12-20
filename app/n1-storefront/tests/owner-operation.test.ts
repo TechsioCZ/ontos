@@ -23,7 +23,7 @@ const headers = ownerHead();
 const read = (operation?: Operation) =>
   readStorefront(
     config,
-    "/merchandise/records",
+    "/currency-aware/merchandise/records",
     { at: "2026-01-01" },
     Schema.Struct({ ok: Schema.Boolean }),
     { operation },

@@ -49,7 +49,7 @@ const readQuoteContext = (config: StorefrontConfiguration, locale: string) =>
     const market = yield* selectMarket(markets, config, locale, now);
     const snapshot = yield* readStorefront(
       config,
-      "/merchandise/records",
+      "/currency-aware/merchandise/records",
       {
         view: {
           storefront: true,
@@ -106,7 +106,7 @@ const readCartStocks = (config: StorefrontConfiguration, request: CartQuoteReque
       const requestedIds = new Set<string>(chunk);
       const body = yield* readStorefront(
         config,
-        "/merchandise/records",
+        "/currency-aware/merchandise/records",
         {
           view: {
             storefront: true,
@@ -307,7 +307,7 @@ export const quoteCart = (input: CartQuoteRequest) =>
           correlationId,
           idempotencyKey: requestId,
           method: "POST",
-          path: "/orders",
+          path: "/currency-aware/orders",
         },
         StorefrontOrderResultSchema,
         (client) => boundOwnerClient(client),

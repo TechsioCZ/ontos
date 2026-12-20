@@ -629,7 +629,7 @@ const governedRoutes = new Map<string, GovernedRoute>([
     },
   ],
   [
-    `${STOREFRONT_API_PATH}/merchandise/records`,
+    `${STOREFRONT_API_PATH}/currency-aware/merchandise/records`,
     async (request, ask) =>
       await readAnswer(notPermitted)(
         await ask(
@@ -656,8 +656,8 @@ const governedRoutes = new Map<string, GovernedRoute>([
         ),
       ),
   ],
-  [`${STOREFRONT_API_PATH}/merchandise/customer-orders`, customerOrders],
-  [`${STOREFRONT_API_PATH}/orders`, placeOrder],
+  [`${STOREFRONT_API_PATH}/currency-aware/merchandise/customer-orders`, customerOrders],
+  [`${STOREFRONT_API_PATH}/currency-aware/orders`, placeOrder],
   [
     `${STOREFRONT_API_PATH}/catalog-reads/market-catalog`,
     async (request, ask) =>

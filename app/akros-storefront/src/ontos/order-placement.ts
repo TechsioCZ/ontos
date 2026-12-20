@@ -56,7 +56,7 @@ export const settleSubmission = async (
   // settling is idempotent under the owner's lock, and a stored first answer (or a key reused with another account)
   // must never replace the current one.
   const answer = await storefrontAction(
-    "/orders",
+    "/currency-aware/orders",
     { command, expectedRevision: 0 },
     `sf-${clientRequestId}-settle-${randomUUID()}`,
     {

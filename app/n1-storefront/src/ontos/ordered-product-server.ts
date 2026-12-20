@@ -27,7 +27,7 @@ export const readOrderedProducts = (
       const requestedIds = new Set<string>(chunk);
       const body = yield* readStorefront(
         config,
-        "/merchandise/records",
+        "/currency-aware/merchandise/records",
         {
           view: {
             storefront: true,

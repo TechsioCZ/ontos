@@ -216,7 +216,7 @@ const readCheckoutReceipt = (
   Effect.gen(function* readGuestReceiptProgram() {
     const snapshot = yield* readStorefront(
       config,
-      "/merchandise/records",
+      "/currency-aware/merchandise/records",
       {
         view: {
           includeCategories: false,
@@ -430,7 +430,7 @@ export const submitCheckoutWithConfiguration = (
             idempotencyKey:
               request.mode === "place" ? `n1-checkout-place-${request.clientRequestId}` : quoteId,
             method: "POST",
-            path: "/orders",
+            path: "/currency-aware/orders",
             shopper: portal ?? {},
           },
           StorefrontOrderResultSchema,

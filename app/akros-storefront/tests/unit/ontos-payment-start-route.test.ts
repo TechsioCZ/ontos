@@ -558,7 +558,7 @@ describe("opening the demo gateway again for a placed order", () => {
   it("a deployed storefront's key cannot read a guest receipt at all", async () => {
     const { storefrontRead } = await import("@/ontos/gateway");
     await expect(
-      storefrontRead("/merchandise/records", {
+      storefrontRead("/currency-aware/merchandise/records", {
         view: {
           includeCategories: false,
           limit: 0,
