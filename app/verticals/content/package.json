@@ -28,7 +28,7 @@
     "serve": "ultramodern serve",
     "test:integration": "node ../../scripts/generate-ontos-module-contract.mts --vertical content --target dist && rstest --project integration",
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
     "@app/content-contracts": "workspace:*",

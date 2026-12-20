@@ -12,7 +12,7 @@
     "./verify-promotion-proof/client": "./src/api/verify-promotion-proof-client.ts"
   },
   "scripts": {
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
     "@app/core-runtime": "workspace:*",

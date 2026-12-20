@@ -14,7 +14,7 @@
     "cloudflare:preview": "pnpm run cloudflare:build && wrangler dev --config .output/wrangler.json",
     "cloudflare:proof": "ultramodern-create ultramodern cloudflare-proof --app commerce-storefront-api",
     "serve": "ultramodern serve",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json",
     "test:unit": "rstest --project unit"
   },
   "dependencies": {
