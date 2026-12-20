@@ -153,7 +153,7 @@ export const PublishedDependenciesSchema = Schema.Struct({
  *
  * A media placement names a Core Media asset and carries the words written for it. No member here says that the asset
  * exists or is usable or grants a download. `publicId` is present only while Core Media answered a current public-use
- * grant for this storefront, and `mediaPublicUse` says whether it answered. The words stay readable whatever becomes
+ * grant for this storefront; the text's `mediaPublicUse` (on `StorefrontContent`) says whether Core Media answered. The words stay readable whatever becomes
  * of the file. A placement naming a data block is about that block's products too.
  */
 export const PublishedContentSchema = Schema.Struct({
