@@ -15,6 +15,7 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Console, DateTime, Effect, Layer, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
+import { authorityTransaction } from './application-composition-publication-backend.mts';
 import { CoreDatabase } from '../packages/core-runtime/src/db/client.ts';
 import { abandonApplicationCompositionDrain } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
@@ -60,7 +61,7 @@ export const abandonDrainAsOperator = Effect.fn('CompositionAbandonDrain.run')(f
   const input = yield* decodeCompositionAbandonDrainArguments(flags);
   const database = yield* CoreDatabase;
   return yield* withApplicationCompositionPublicationTryLock(
-    database.executor.transaction((transaction) =>
+    authorityTransaction(database.executor, (transaction) =>
       abandonApplicationCompositionDrain(transaction, {
         initiatedBy: 'operator',
         operatorName: input.operator,
