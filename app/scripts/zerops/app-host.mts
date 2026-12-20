@@ -242,6 +242,8 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
 
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
 const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; composition not published';
+const OUTBOX_INVENTORY_FAILED = 'Unable to read the dead Outbox inventory before migrations';
+const DEAD_OUTBOX_BLOCKED = 'Dead Outbox deliveries block migrations; inspect with pnpm outbox:dead-delivery';
 const HOST_SUPERSEDED = 'this host was superseded and never writes the authority again';
 
 const CUSTOMER_ENROLLMENT_PREFIX = 'AKROS customer workload enrollment failed reason=';
@@ -268,6 +270,8 @@ const PUBLICATION_RETRY_WINDOW = Duration.minutes(9);
 /** Dynamic host reasons can include configuration names or downstream details; only these literals may be logged. */
 const SAFE_HOST_STOP_REASONS: ReadonlySet<string> = new Set([
   ...CUSTOMER_DISCOVERY_REASONS.values(),
+  OUTBOX_INVENTORY_FAILED,
+  DEAD_OUTBOX_BLOCKED,
   CUSTOMER_DISCOVERY_FAILED,
   'ONTOS_OWNER_SECRETS_JSON must be an owner record of string secrets',
   'Unable to verify the Core bootstrap catalog before owner migrations',
@@ -2810,7 +2814,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       startupDeadOutboxInventory(coreSchemaExists, listDeadOutboxDeliveries(database.executor, { limit: 10 })),
       Effect.void,
     ).pipe(
-      Effect.mapError((problem) => failure(problem.reason)),
+      // The detailed reason includes delivery identifiers; expose only the gate's classification.
+      Effect.mapError((problem) => failure(problem.inventoryUnavailable ? OUTBOX_INVENTORY_FAILED : DEAD_OUTBOX_BLOCKED)),
       timedBootStage('host.dead-outbox-gate'),
     );
     yield* Effect.all(

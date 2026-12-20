@@ -5,7 +5,7 @@ import type { DeadOutboxDelivery } from '../../packages/core-runtime/src/outbox/
 
 export class OutboxDeadStartupBlocked extends Schema.TaggedError<OutboxDeadStartupBlocked>()(
   'OutboxDeadStartupBlocked',
-  { reason: Schema.String },
+  { inventoryUnavailable: Schema.Boolean, reason: Schema.String },
 ) {}
 
 /** Only explicit catalog absence permits a first install. An inventory error never means absence. */
@@ -28,6 +28,7 @@ export const withOutboxDeadStartupGate = <Value, StartupError, Requirements, Lis
     Effect.mapError(
       () =>
         new OutboxDeadStartupBlocked({
+          inventoryUnavailable: true,
           reason:
             'Unable to verify the all-tenant dead Outbox inventory; owner migrations and authority publication were not started',
         }),
@@ -37,6 +38,7 @@ export const withOutboxDeadStartupGate = <Value, StartupError, Requirements, Lis
         ? startup
         : Effect.fail(
             new OutboxDeadStartupBlocked({
+              inventoryUnavailable: false,
               reason: `Dead Outbox deliveries block this startup before owner migrations or authority publication. The existing authority was not changed. Resolve each through the audited outbox:dead-delivery CLI; no automatic retry or release. 'pnpm outbox:dead-delivery redrive --tenant-id … --message-id … --worker-key … --operator … --reason …' returns it to the running release with a fresh budget (if it fails again and backs off, it carries over to the next release instead of blocking it); 'release' ends it once its effect is settled by hand: ${describeDeadOutboxDeliveries(dead)}`,
             }),
           ),
