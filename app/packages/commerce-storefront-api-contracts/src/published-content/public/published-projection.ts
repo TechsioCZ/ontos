@@ -151,9 +151,10 @@ export const PublishedDependenciesSchema = Schema.Struct({
  * other Catalog reference here is the stored identity only: `catalogVerification` says Content never asked Catalog, so
  * none of them is a statement that the thing exists, is current, visible or offered.
  *
- * A media placement names a Core Media asset and carries the words written for it. The published reads ask Core Media
- * nothing: no member here says that the asset exists or is usable, grants a download or is an address of one, and the
- * words stay readable whatever becomes of the file. A placement naming a data block is about that block's products too.
+ * A media placement names a Core Media asset and carries the words written for it. No member here says that the asset
+ * exists or is usable or grants a download. `publicId` is present only while Core Media answered a current public-use
+ * grant for this storefront, and `mediaPublicUse` says whether it answered. The words stay readable whatever becomes
+ * of the file. A placement naming a data block is about that block's products too.
  */
 export const PublishedContentSchema = Schema.Struct({
   attribution: Schema.optionalKey(publishedAttribution),

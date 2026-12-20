@@ -1320,6 +1320,13 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
   data block. The title unit cannot be left out, so a text whose title names a hidden Product is not answered. The
   Products a text names are asked of Assortment in batches within a fixed budget; one beyond the budget is not
   shown. Nothing tells that or how many units were withheld. Product Categories are not decided here and stay.
+- **Images.** A published text read states `mediaPublicUse`: `ANSWERED` when Core Media answered, or `UNAVAILABLE`
+  when it gave no answer and the text carries no public id. A media placement whose asset has a current public-use
+  grant for the storefront's registered application, or for every application, also carries `publicId`. The image is
+  `GET /core/media/public/<publicId>` on the Shell's API base and needs no credential
+  ([Core Media](CORE_MEDIA.md#public-use-and-the-anonymous-route)). Without a `publicId` show the placement's text
+  alternative; never build an address from `assetRef`. A revoked address answers `404` at once, so take the id from a
+  fresh read. A withheld placement leaves the answer with its id.
 - **Variant uses are not listed.** No owner states the Product of a Variant, so the edge cannot decide whether a
   Variant use is one the storefront shows; the list and the change feed leave every use about a Variant out (a Variant
   text is read through `contents.variant-read`, where the Product is in the path). A traversal that left such a use
