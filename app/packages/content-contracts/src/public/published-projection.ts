@@ -1,3 +1,4 @@
+import { PublicMediaIdSchema } from '@app/core-runtime/media/public-use-contract';
 import { Schema } from 'effect';
 
 import { attributionFields } from '../document/attribution.ts';
@@ -96,7 +97,7 @@ const generalBlocks = [
   block(comparisonTableFields(spans, column, row)),
   spans.pipe(questionAnswerFields, block),
   block(testResultFields(spans, source)),
-  spans.pipe(mediaPlacementFields, block),
+  spans.pipe(mediaPlacementFields, (fields) => block({ ...fields, publicId: Schema.optionalKey(PublicMediaIdSchema) })),
 ] as const;
 
 const publishedAttribution = Schema.Struct({ ...attributionFields(source), subjects });
@@ -152,9 +153,11 @@ export type PublishedDependencies = typeof PublishedDependenciesSchema.Type;
  * other Catalog reference here is the stored identity only: `catalogVerification` says Content never asked Catalog, so
  * none of them is a statement that the thing exists, is current, visible or offered.
  *
- * A media placement names a Core Media asset and carries the words written for it. The published reads ask Core Media
- * nothing: no member here says that the asset exists or is usable, grants a download or is an address of one, and the
- * words stay readable whatever becomes of the file. A placement naming a data block is about that block's products too.
+ * A media placement names a Core Media asset and carries the words written for it; the words stay readable whatever
+ * becomes of the file. A published read asks Core Media nothing unless its request states `mediaPublicUse`: then
+ * `publicId` is on a placement exactly while Core Media answered that the asset has a current public-use grant, and
+ * `mediaPublicUse` says whether it answered. No other member says that the asset exists or is usable, grants a download
+ * or is an address of one. A placement naming a data block is about that block's products too.
  */
 export const PublishedContentSchema = Schema.Struct({
   attribution: Schema.optionalKey(publishedAttribution),
@@ -167,6 +170,8 @@ export const PublishedContentSchema = Schema.Struct({
   language: ContentLanguageSchema,
   legal: Schema.optionalKey(LegalContextSchema),
   matchedTarget: ContentScopeSchema,
+  /** `UNAVAILABLE`: Core Media gave no answer, so no placement carries a `publicId`; the text is complete. */
+  mediaPublicUse: Schema.optionalKey(Schema.Literals(['ANSWERED', 'UNAVAILABLE'])),
   revisionRef: ContentRevisionRefSchema,
   scope: ContentScopeSchema,
   seo: Schema.optionalKey(

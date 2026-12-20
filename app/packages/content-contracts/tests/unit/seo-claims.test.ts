@@ -130,6 +130,8 @@ describe('what the Content contracts never hold', () => {
       'context',
       'expectedContentRef',
       'language',
+      // Asks for the public ids of the placed media (#2293); it names an application, never a visitor.
+      'mediaPublicUse',
       // The publication Channel Publication's builder reads for (D27); it names an application, never a visitor.
       'publication',
       'storefrontAppId',

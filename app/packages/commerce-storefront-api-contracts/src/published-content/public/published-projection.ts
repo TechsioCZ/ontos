@@ -48,6 +48,8 @@ import { ContentRefSchema } from '../resources/content.ts';
 /** Content stores a Catalog reference without asking Catalog, and says so. */
 const unverified = Schema.Literal('NOT_VERIFIED_BY_CONTENT');
 const subjects = Schema.Array(ProductSubjectSchema);
+/** The id of a Core Media public-use grant; the file it names is read from Core Media, never from this API. */
+const publicMediaId = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 
 /**
  * A link as judged at this read. An unusable one carries, in its place in the text, neither the address nor the target
@@ -95,7 +97,7 @@ const generalBlocks = [
   block(comparisonTableFields(spans, column, row)),
   spans.pipe(questionAnswerFields, block),
   block(testResultFields(spans, source)),
-  spans.pipe(mediaPlacementFields, block),
+  spans.pipe(mediaPlacementFields, (fields) => block({ ...fields, publicId: Schema.optionalKey(publicMediaId) })),
 ] as const;
 
 const publishedAttribution = Schema.Struct({ ...attributionFields(source), subjects });
