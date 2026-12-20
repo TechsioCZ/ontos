@@ -81,7 +81,8 @@ runs:
         if [ "$PUSH_N1" = true ]; then : "${ONTOS_N1_STOREFRONT_API_KEY:?the n1 push needs ONTOS_N1_STOREFRONT_API_KEY}"; fi
         if [ "$PUSH_APP" = true ]; then
           sync=app/scripts/zerops/sync-service-secret.sh
-          bash "$sync" "$ZEROPS_APP_SERVICE_ID" ONTOS_OWNER_SECRETS_JSON OWNER_SECRETS
+          # Every owner setting but the Commerce portal's, which the release's portal reconcile owns on STABLE.
+          node ops/zerops-stable/stage-owner-secrets.mjs
           bash "$sync" "$ZEROPS_APP_SERVICE_ID" SMTP_PASSWORD SMTP_PASSWORD
         fi
 

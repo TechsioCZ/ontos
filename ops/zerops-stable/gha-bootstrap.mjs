@@ -1186,6 +1186,31 @@ export const reconcileAccounts = async ({ activations = [], shares = [], apply, 
   return { applied: true, backup, created: plan.created, kept: verified.kept.length };
 };
 
+/**
+ * What a run against the live project needs: the Zerops secret store, the Shell's identity client, the app container
+ * over the project VPN, and the app's restart. The Commerce portal reconcile of every project (the DEV install and the
+ * STABLE release) and the first install's after-app run through these.
+ */
+export const liveRunDependencies = ({ client, config, token }) => {
+  const store = createSecretStore({ token });
+  const assertServices = (stable) => assertProjectServices(stable, { client });
+  return {
+    applySecrets: (input) => applySecrets({ ...input, assertServices, store }),
+    assertServices,
+    portalDeployment: (workloads) => runPortalDeployment(workloads),
+    restartApp: async () => {
+      await client.stopService(config.services.app);
+      await client.startService(config.services.app);
+    },
+    waitForShell: () => waitForShell(config.origins.shell),
+    remote: (script) => runRemote(script),
+    salesData: (input) => runSalesData(input),
+    shellClient: makeShellIdentityClient({ origin: config.origins.shell }),
+    store,
+    taxBaseline: (input) => runTaxBaseline(input),
+  };
+};
+
 const USAGE =
   'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access|commerce-portal --config DEV.json [--apply]';
 const UNTAGGED_PHASES = ['accounts', 'accounts-access', 'commerce-portal'];
@@ -1255,22 +1280,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
       tag: values.tag,
     });
   }
-  const store = createSecretStore({ token: env.ZEROPS_TOKEN });
-  const deps = {
-    applySecrets: (input) => applySecrets({ ...input, assertServices, store }),
-    assertServices,
-    portalDeployment: (workloads) => runPortalDeployment(workloads),
-    restartApp: async () => {
-      await client.stopService(config.services.app);
-      await client.startService(config.services.app);
-    },
-    waitForShell: () => waitForShell(config.origins.shell),
-    remote: (script) => runRemote(script),
-    salesData: (input) => runSalesData(input),
-    shellClient: makeShellIdentityClient({ origin: config.origins.shell }),
-    store,
-    taxBaseline: (input) => runTaxBaseline(input),
-  };
+  const deps = liveRunDependencies({ client, config, token: env.ZEROPS_TOKEN });
   if (phase === 'commerce-portal') {
     if (!values.apply) fail('commerce-portal changes the running project; run it with --apply');
     return commercePortal({ bundle, config, deps, log });

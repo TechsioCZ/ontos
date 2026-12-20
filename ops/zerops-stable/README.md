@@ -27,6 +27,23 @@ B2C markets as each storefront, including an active, priced AKROS market. This s
 uses no browser Origin and does not check or change CORS grants.
 A green website or legacy catalog relay alone is not proof. No accounts, bindings or orders are created by this check.
 
+## Preserved STABLE: the Commerce portal converges on every release
+
+A customer's enrollment that ends FAILED right after a successful sign-in can mean Core refused the portal's binding
+read (HTTP 403) because the tenant's portal key belongs to the token-only `commerce-portal` principal of an earlier
+release. `zerops-stage.yml` therefore runs `stage-commerce-portal.mjs` after every delivery, the same reconcile DEV's
+install runs (`gha-bootstrap.mjs commerce-portal`): per storefront tenant a `commerce-identity-provider` principal,
+its key, the workload registration and the deployment secrets; the app restarts only on a change, and the old key is
+revoked last. Rerunning changes nothing.
+
+The release's owner-map sync (`stage-owner-secrets.mjs`) writes `DEMO_IMMUTABLE_RELEASE_SECRETS` to the app except the
+settings that reconcile writes (`COMMERCE_TENANT_CREDENTIALS`, the portal verification grants and the Shell's external
+identity deployment): the app's own values stay. Do not edit them in the GitHub map.
+
+The `stage-edge` environment needs the secret `STABLE_BOOTSTRAP_JSON`: the bundle DEV reads (kind
+`ontos.stable.bootstrap`, `projectId` STABLE's), holding only the `spec` and `accounts` of STABLE's tenants with their
+owners' sign-ins. Without it the release fails at "Reconcile the Commerce portal", after the delivery.
+
 ## DEV delivery
 
 `zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.
