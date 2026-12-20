@@ -84,12 +84,12 @@ export const rememberingEnvironment =
 
 /**
  * The world with every storefront call remembered: the credentials it sent and any refusal it was answered. The
- * portal password, the module keys and the clients of the world are remembered at once.
+ * portal password, every module key the host hands over and the clients of the world are remembered at once.
  */
 export const recordingWorld = (world: World, ledger: Ledger): World => {
   remember(ledger, 'portal password', PORTAL_PASSWORD);
-  for (const client of [world.edgeModule, world.customerModule]) {
-    remember(ledger, 'module key', client.secret);
+  for (const secret of world.moduleSecrets) {
+    remember(ledger, 'module key', secret);
   }
   for (const client of [world.storefront, ...world.additionalStorefronts]) {
     rememberClient(ledger, client);

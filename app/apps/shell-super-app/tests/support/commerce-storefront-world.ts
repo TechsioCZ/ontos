@@ -1601,6 +1601,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     intercept,
     markerOf,
     marketId,
+    /** Every module key the host hands over to an owner process, which no log of the world may repeat. */
+    moduleSecrets: [...moduleCredentials.values()].map(({ key }) => key.secret),
     otherCompanyProfile,
     otherProfile,
     portal,
