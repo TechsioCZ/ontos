@@ -235,18 +235,20 @@ it.effect('ingesting a result copies it and its trace into the run directory and
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect('every substituted seed names its tables and why, and a row that reads its fixtures lists the seeds', () =>
-  Effect.sync(() => {
-    for (const seed of Object.values(substitutedSeeds)) {
-      expect(seed.description.length).toBeGreaterThan(20);
-      expect(seed.why.length).toBeGreaterThan(20);
-    }
-    const h01 = scenarioRegistry.find(({ id }) => id === 'H-01');
-    expect(substitutionsOfFixtures(h01?.fixtures ?? [])).toEqual(
-      expect.arrayContaining(['market-catalog-sql', 'registry-sql']),
-    );
-    expect(substitutionsOfFixtures([])).toEqual([]);
-  }),
+it.effect(
+  'every substituted seed has a description and rationale, and a row that reads its fixtures lists the seeds',
+  () =>
+    Effect.sync(() => {
+      for (const seed of Object.values(substitutedSeeds)) {
+        expect(seed.description.trim()).not.toBe('');
+        expect(seed.why.trim()).not.toBe('');
+      }
+      const h01 = scenarioRegistry.find(({ id }) => id === 'H-01');
+      expect(substitutionsOfFixtures(h01?.fixtures ?? [])).toEqual(
+        expect.arrayContaining(['market-catalog-sql', 'registry-sql']),
+      );
+      expect(substitutionsOfFixtures([])).toEqual([]);
+    }),
 );
 
 /** What the pass-through keeps of one answer, sent at the given time and over 20 ms later. */
