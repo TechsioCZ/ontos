@@ -35,6 +35,7 @@ import {
   publishApplicationCompositionAuthoritySnapshot,
   runApplicationCompositionMigration,
 } from '../application-composition-authority-publication.mts';
+import { publicationBackend, PUBLICATION_LOCK_KEY } from '../application-composition-publication-backend.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
 import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 
@@ -145,12 +146,85 @@ it.live('lane15 preserves the fence across cancellation, seal failure, retry and
 
       // Positive control for the marker contract only. This is not a fabricated owner readback.
       yield* track(workId, false);
+      // The first observation precedes enter-draining; the next precedes seal. Neither
+      // runs inside a fence transaction. A retry already in draining only observes at seal.
+      const pausePublisher = (observation: number, afterSeal = migration) =>
+        Effect.gen(function* pauseAtCommittedFence() {
+          const reached = yield* Deferred.make<{ pid: number; started: string }>();
+          const proceed = yield* Deferred.make<boolean>();
+          let calls = 0;
+          const observe = Effect.gen(function* observePublisher() {
+            calls += 1;
+            if (calls !== observation) {
+              return;
+            }
+            const { connection } = yield* publicationBackend;
+            const [identity] = yield* connection.executeValues(
+              'select pid, backend_start::text from pg_stat_activity where pid = pg_backend_pid()',
+              [],
+            );
+            const [pid, started] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Int, Schema.String]))(
+              identity,
+            );
+            yield* Deferred.succeed(reached, { pid, started });
+            yield* Deferred.await(proceed);
+          });
+          const fiber = yield* runApplicationCompositionMigration(
+            afterSeal,
+            observe,
+            CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+          ).pipe(Effect.exit, Effect.forkChild);
+          const holder = yield* Deferred.await(reached).pipe(Effect.timeout('5 seconds'));
+          return { fiber, holder, proceed };
+        });
+      const loseSocket = (holder: { pid: number; started: string }, phase: 'active' | 'draining') =>
+        Effect.gen(function* terminateOnlyReservedPublisher() {
+          const fence = { durableWorkAdmission: 'closed', phase, revision: originalRevision };
+          expect((yield* authority)[0]).toMatchObject(fence);
+          const key = sql.raw(PUBLICATION_LOCK_KEY);
+          const result = yield* database.executor.execute<{ terminated: boolean }>(
+            sql`
+            select pg_terminate_backend(a.pid, 2000) as terminated
+            from pg_stat_activity a
+            where a.pid = ${holder.pid} and a.pid <> pg_backend_pid()
+              and a.backend_start = ${holder.started}::timestamptz
+              and a.datname = current_database() and a.usename = current_user
+              and exists (select 1 from pg_locks l where l.pid = a.pid
+                and l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock' and l.objsubid = 1
+                and l.classid::bigint = ((${key} >> 32) & 4294967295)
+                and l.objid::bigint = (${key} & 4294967295))`,
+            'objects',
+          );
+          expect(result).toEqual([{ terminated: true }]);
+          expect((yield* authority)[0]).toMatchObject(fence);
+        });
+      const closed = yield* pausePublisher(1);
+      yield* loseSocket(closed.holder, 'active');
+      const drained = yield* pausePublisher(2);
+      yield* loseSocket(drained.holder, 'draining');
+      // A legitimate retry owns the lock and can abandon its drain on cancellation.
+      const retry = yield* pausePublisher(1);
+      expect((yield* authority)[0]).toMatchObject({ durableWorkAdmission: 'closed', phase: 'draining' });
+      yield* Fiber.interrupt(retry.fiber).pipe(Effect.timeout('5 seconds'));
+      expect((yield* authority)[0]).toMatchObject({
+        durableWorkAdmission: 'open',
+        phase: 'active',
+        revision: originalRevision,
+      });
       const enteredAfterSeal = yield* Deferred.make<boolean>();
-      const interrupted = yield* runApplicationCompositionMigration(
+      const redrain = yield* pausePublisher(
+        2,
         Deferred.succeed(enteredAfterSeal, true).pipe(Effect.andThen(Effect.never)),
-        retiredExecutablesAbsent,
-        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-      ).pipe(Effect.forkChild);
+      );
+      const interrupted = redrain.fiber;
+      yield* Fiber.interrupt(drained.fiber).pipe(Effect.timeout('5 seconds'));
+      expect((yield* authority)[0]).toMatchObject({
+        durableWorkAdmission: 'closed',
+        phase: 'draining',
+        revision: originalRevision,
+      });
+      expect(yield* Ref.get(migrationCalls)).toBe(0);
+      yield* Deferred.succeed(redrain.proceed, true);
       yield* Deferred.await(enteredAfterSeal).pipe(Effect.timeout('5 seconds'));
       expect((yield* authority)[0]).toMatchObject({
         durableWorkAdmission: 'closed',
@@ -231,6 +305,7 @@ it.live('lane15 preserves the fence across cancellation, seal failure, retry and
         Ref.update(pointerCalls, (calls) => calls + 1),
         retiredExecutablesAbsent,
       ).pipe(Effect.timeout('5 seconds'));
+      yield* Fiber.interrupt(closed.fiber).pipe(Effect.timeout('5 seconds'));
       expect(yield* Ref.get(pointerCalls)).toBe(1);
       expect((yield* authority)[0]).toMatchObject({
         durableWorkAdmission: 'open',
