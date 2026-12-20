@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem } from 'effect';
+import { Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -87,6 +87,18 @@ const otherPackageReads = [
   'counterparty-invitation-release',
 ];
 
+const PackageManifestSchema = Schema.fromJsonString(
+  Schema.StructWithRest(
+    Schema.Struct({
+      exports: Schema.Record(Schema.String, Schema.String),
+      ontosContractOwner: Schema.optionalKey(Schema.Json),
+    }),
+    [Schema.Record(Schema.String, Schema.Json)],
+  ),
+);
+const decodePackageManifest = Schema.decodeUnknownSync(PackageManifestSchema);
+const encodePackageManifest = Schema.encodeSync(PackageManifestSchema);
+
 const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): ReadonlyMap<string, string> => {
   const manifestApiStart = '// <generated-module-manifest-apis>';
   const kept = ['payment-term-affected-use-assessment', ...otherPackageReads];
@@ -99,8 +111,20 @@ const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): R
       ([file]) => !file.startsWith(`${customerVerticalPath}/shared/apis/`) || file.endsWith('-action.ts'),
     ),
   );
-  // This companion publishes only reads outside the focused seam.
-  focused.delete('packages/commerce-customer-context-contracts/package.json');
+  // This companion publishes only reads outside the focused seam. Its domain types stay, since owner code imports them.
+  const companion = 'packages/commerce-customer-context-contracts/package.json';
+  const {
+    exports: published,
+    ontosContractOwner: _owner,
+    ...manifestFields
+  } = decodePackageManifest(focused.get(companion) ?? '');
+  focused.set(
+    companion,
+    encodePackageManifest({
+      ...manifestFields,
+      exports: Object.fromEntries(Object.entries(published).filter(([key]) => key.startsWith('./domain/'))),
+    }),
+  );
   // The client files of the reads that leave go with them.
   for (const [file, source] of focused) {
     const contracts = [...source.matchAll(/'\.\.\/\.\.\/shared\/(?<contract>apis\/[^']+)'/gu)].map(
