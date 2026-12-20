@@ -242,6 +242,7 @@ Nothing is public without a grant (D27 #1710: #1722, #1730; [Accepted amendment 
 - **Boundary.** `publicMediaViolations` (`scripts/public-document-boundary.mts`, run by `check-ontos-api-boundaries.mts`) allows this one anonymous route and fails on any change of its methods, path or imports.
 - **For modules.** `core.media.api.asset-public-use` is a governed `authenticated_principal` Read in the trusted Tenant (`legalEntityScope: 'forbidden'`). It has no separate Permission. It answers up to 100 references in request order and supplies a public id only for a `ready` asset with a matching current grant. This lookup checks neither the object store nor the restore hold. Only the anonymous byte route verifies public delivery.
 - **Change revision.** The Read also returns a Tenant `revision`. Request an empty reference list for the revision alone. It reflects grant and revocation counts and the number of active grants on ready assets. Consumers compare revisions as described in [Channel Publication](CHANNEL_PUBLICATION.md). Core emits no public-use event.
+- **Published Content.** `commerce.content` asks this Read for a `published-content` request that states `mediaPublicUse` (#2293, [Content](CONTENT.md#known-gaps)). The call runs in process without the caller's company and storefront, because the Read forbids a company.
 
 ## Current V1, Shell-hosted receiver and Catalog binding
 
