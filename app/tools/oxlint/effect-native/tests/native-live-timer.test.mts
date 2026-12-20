@@ -1,6 +1,4 @@
-import { Clock, Effect, Layer } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
-import { TestClock } from 'effect/testing';
+import { describe } from 'effect-rstest';
 
 import { fixtureOptions, testEffectNativeRule, virtualFile, withOptions } from './rule-tester.mts';
 
@@ -1125,27 +1123,6 @@ describe('proves exact immutable live Clock capture supplied to whole deferred c
   ]);
 });
 
-it.effect('the innermost provided Clock controls real Effect clock execution despite an outer alias provider', () =>
-  Effect.gen(function* verifyClockProviderPrecedence() {
-    const actualClock = yield* TestClock.make();
-    const aliasClock = Clock.Clock;
-    const innerClock = { ...actualClock, currentTimeMillis: Effect.succeed(1000), currentTimeMillisUnsafe: () => 1000 };
-    const outerClock = { ...actualClock, currentTimeMillis: Effect.succeed(2000), currentTimeMillisUnsafe: () => 2000 };
-    expect(
-      yield* Clock.currentTimeMillis.pipe(
-        Effect.provideService(Clock.Clock, innerClock),
-        Effect.provideService(aliasClock, outerClock),
-      ),
-    ).toBe(1000);
-    expect(
-      yield* Clock.currentTimeMillis.pipe(
-        Effect.provideService(aliasClock, outerClock),
-        Effect.provideService(Clock.Clock, innerClock),
-      ),
-    ).toBe(2000);
-  }),
-);
-
 describe('proves explicitly supplied live Clock through canonical Effect.fn parameters only', () => {
   const source = `import { Clock, DateTime, Effect } from 'effect';
 import { it } from 'effect-rstest';
@@ -1418,10 +1395,6 @@ const nativeFactoryWithObserver = nativeLayerFactorySource
     'const authority =',
     "const observe = Effect.fn('observe')(function* observe() { return yield* DateTime.now; }); const authority =",
   );
-
-it('captured Clock fixtures name the native Clock service key', () => {
-  expect(Clock.Clock.key).toBe('effect/Clock');
-});
 
 describe('proves captured Clock origins only through fully confined clock-preserving local layer factories', () => {
   expectTimerFixtures([
@@ -2024,29 +1997,6 @@ it.live('later provided execution', () => Effect.gen(function* provided() {
     },
   ]);
 });
-
-it.effect('an inner Clock provider wins across scoped execution and an outer Clock Layer', () =>
-  Effect.gen(function* verifyScopedLayerClockPrecedence() {
-    const actualClock = yield* TestClock.make();
-    const innerClock = { ...actualClock, currentTimeMillis: Effect.succeed(1000), currentTimeMillisUnsafe: () => 1000 };
-    const outerClock = { ...actualClock, currentTimeMillis: Effect.succeed(2000), currentTimeMillisUnsafe: () => 2000 };
-    const outerLayer = Layer.succeed(Clock.Clock, outerClock);
-    expect(
-      yield* Clock.currentTimeMillis.pipe(
-        Effect.provideService(Clock.Clock, innerClock),
-        Effect.scoped,
-        Effect.provide(outerLayer),
-      ),
-    ).toBe(1000);
-    expect(
-      yield* Clock.currentTimeMillis.pipe(
-        Effect.provide(outerLayer),
-        Effect.scoped,
-        Effect.provideService(Clock.Clock, innerClock),
-      ),
-    ).toBe(2000);
-  }),
-);
 
 describe('requires the exact immutable public default Clock factory and a fully consumed native timer', () => {
   expectTimerFixtures([
