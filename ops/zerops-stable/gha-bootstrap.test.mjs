@@ -430,12 +430,12 @@ test('the historical recording sends the catalog on stdin, prints only its summa
   assert.equal(readFileSync(`${dir}/catalog.json`, 'utf8'), text);
   writeFileSync(
     `${bin}/node`,
-    '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: These declarations did not produce any release that lacks field paths; nothing was recorded" >&2\nexit 1\n',
+    '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: These declarations did not produce any release that lacks field paths; nothing was recorded. Releases still without paths: none." >&2\nexit 1\n',
     { mode: 0o755 },
   );
   const refused = run();
   assert.equal(refused.status, 0);
-  assert.equal(refused.stdout, 'no release reproduced\n');
+  assert.equal(refused.stdout, 'No match. Releases still without paths: none.\n');
   writeFileSync(`${bin}/node`, '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: invalid history" >&2\nexit 1\n');
   assert.equal(run().status, 1);
   writeFileSync(`${bin}/node`, '#!/bin/sh\necho "Access catalog publication failed: database unavailable" >&2\nexit 3\n', {
@@ -464,7 +464,7 @@ test('historical recording covers a release once any catalog matched it and fail
     { name: '0003.json', text: '{"catalog":"third"}' },
   ];
   outputs.push(
-    'no release reproduced',
+    'No match. Releases still without paths: none.',
     'Recorded 2 field path(s) for release(s) r1. Releases still without paths: r2.',
     'Recorded 1 field path(s) for release(s) r2. Releases still without paths: none.',
   );
@@ -487,9 +487,11 @@ test('historical recording covers a release once any catalog matched it and fail
   );
   outputs.push('Would record 1 field path(s) for release(s) r1. Releases still without paths: r2.');
   await assert.rejects(recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 1), config, deps, log }), /r2/u);
+  outputs.push('No match. Releases still without paths: r2.', 'No match. Releases still without paths: none.');
+  await assert.rejects(recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 2), config, deps, log }), /r2/u);
   outputs.push('garbage');
   await assert.rejects(recordAccessHistory({ apply: true, catalogs: catalogs.slice(0, 1), config, deps, log }), /printed no summary/u);
-  outputs.push('no release reproduced', 'no release reproduced');
+  outputs.push('No match. Releases still without paths: none.', 'No match. Releases still without paths: none.');
   assert.deepEqual(
     (await recordAccessHistory({ apply: true, catalogs: catalogs.slice(0, 2), config, deps, log })).matchedFiles,
     [],

@@ -4,6 +4,7 @@ import { Config, Effect, FileSystem, Schema } from 'effect';
 import path from 'node:path';
 
 import { scaffoldingRuntime as runtime } from '../scaffolding-runtime.mts';
+import { integrationReporter } from './integration-reporter.mts';
 
 const encode = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Struct({ command: Schema.String, file: Schema.String })),
@@ -14,10 +15,17 @@ const gate = Effect.gen(function* loadGate() {
   );
   const output = yield* Config.String('GATE_FAILURE_FILE').pipe(Config.withDefault(''));
   const workspace = yield* Config.String('GITHUB_WORKSPACE').pipe(Config.withDefault(''));
-  return { content, output, workspace };
+  const events = yield* Config.String('ONTOS_INTEGRATION_EVENTS').pipe(Config.withDefault(''));
+  return { content, events, output, workspace };
 });
-const { content, output, workspace } = await Effect.runPromise(gate);
+const { content, events, output, workspace } = await Effect.runPromise(gate);
 const config = () => {
+  if (events !== '' && workspace !== '') {
+    return defineConfig({
+      ...content,
+      reporters: ['default', 'github-actions', integrationReporter(events, path.join(workspace, 'app'))],
+    });
+  }
   if (output === '' || workspace === '') {
     return content;
   }

@@ -701,10 +701,14 @@ export const recordHistoricalFieldPaths = Effect.fn('AccessReleasePublication.re
     }
     const declared = built.success.entries;
     const matched = lacking.filter((release) => publishedBeforeFields(release, declared));
+    const matchedReleases = new Set(matched.map(({ id }) => id));
+    const unrecordedReleases = lacking.flatMap((release) =>
+      matchedReleases.has(release.id) || fieldEntriesWithoutPaths(release).length === 0 ? [] : [release.id],
+    );
     if (matched.length === 0) {
       return yield* releaseRefusal(
         'access_catalog_release_declarations_refused',
-        'These declarations did not produce any release that lacks field paths; nothing was recorded',
+        `These declarations did not produce any release that lacks field paths; nothing was recorded. Releases still without paths: ${unrecordedReleases.join(', ') || 'none'}.`,
       );
     }
     const declaredPaths = new Map(declared.map(({ fields, key }) => [key, fields ?? []]));
@@ -720,13 +724,10 @@ export const recordHistoricalFieldPaths = Effect.fn('AccessReleasePublication.re
     if (!input.check) {
       yield* publication.recordFieldPaths(paths).pipe(Effect.mapError(storeRefusal));
     }
-    const matchedReleases = new Set(matched.map(({ id }) => id));
     return {
       matchedReleases: [...matchedReleases],
       paths,
-      unrecordedReleases: lacking.flatMap((release) =>
-        matchedReleases.has(release.id) || fieldEntriesWithoutPaths(release).length === 0 ? [] : [release.id],
-      ),
+      unrecordedReleases,
     } satisfies HistoricalFieldPathReport;
   },
 );

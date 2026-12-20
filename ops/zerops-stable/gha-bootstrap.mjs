@@ -952,7 +952,7 @@ export const publishAccessRelease = async ({ apply, config, deps, log }) => {
 /**
  * The historical field path recording on the app container: one run per sales-stable release catalog. The catalog goes
  * in through a quoted heredoc, not an argument (an argument cannot exceed 128 KiB). The remote script prints only the
- * summary line, or 'no release reproduced' when the file matched no release; it never prints the per-path lines or the
+ * summary line, including outstanding releases even when nothing matched; it never prints the per-path lines or the
  * file itself, so nothing reaches the logs but the summary.
  */
 export const accessHistoryScript = (catalogText, apply, resume = false) =>
@@ -972,9 +972,9 @@ export const accessHistoryScript = (catalogText, apply, resume = false) =>
     'CATALOG',
     'status=0',
     `node scripts/authorization-catalog-publish.mts --historical-declarations "$private/catalog.json"${apply ? '' : ' --check'} >"$private/out.txt" 2>&1 || status=$?`,
-    // Invalid catalogs share this refusal code. Only the CLI's entire, unambiguous no-match response is benign.
-    `if [ "$status" -eq 1 ] && echo 'Access catalog publication failed: access_catalog_release_declarations_refused: These declarations did not produce any release that lacks field paths; nothing was recorded' | cmp -s - "$private/out.txt"; then`,
-    "  echo 'no release reproduced'",
+    // Only the exact single-line no-match refusal carries usable coverage. Older refusals lack that evidence.
+    `if [ "$status" -eq 1 ] && grep -Eq '^Access catalog publication failed: access_catalog_release_declarations_refused: These declarations did not produce any release that lacks field paths; nothing was recorded[.] Releases still without paths: (none|[a-f0-9-]+(, [a-f0-9-]+)*)[.]$' "$private/out.txt" && [ "$(awk 'END {print NR}' "$private/out.txt")" -eq 1 ]; then`,
+    `  sed 's/^.*; nothing was recorded[.] /No match. /' "$private/out.txt"`,
     '  exit 0',
     'fi',
     `if [ "$status" -eq 0 ] && grep -q '^Access catalog publication failed:' "$private/out.txt"; then status=1; fi`,
@@ -995,26 +995,21 @@ export const recordAccessHistory = async ({ resume = false, apply, catalogs, con
   if (services.app.status !== 'ACTIVE') fail('the app must be active before historical field paths are recorded');
   log(`access history: ${apply ? 'record' : 'check'} ${catalogs.length} release catalog(s)`);
   const matched = new Set();
-  let lacking;
+  const lacking = new Set();
   const matchedFiles = [];
   for (const { name, text } of catalogs) {
     const out = String(deps.remote(accessHistoryScript(text, apply, resume)) ?? '').trim();
-    if (out === 'no release reproduced') {
-      log(`${name}: reproduces no release without field paths`);
-      continue;
-    }
-    const m = /^(?:Recorded|Would record) \d+ field path\(s\) for release\(s\) (.*)\. Releases still without paths: (.*)\.$/u.exec(out);
+    const m = /^(?:No match|(?:Recorded|Would record) \d+ field path\(s\) for release\(s\) (.+))\. Releases still without paths: (.+)\.$/u.exec(out);
     if (m === null) fail(`${name}: the historical recording printed no summary`);
-    const releases = m[1].split(', ').filter(Boolean);
+    const releases = m[1]?.split(', ') ?? [];
     const still = m[2] === 'none' ? [] : m[2].split(', ');
     for (const id of releases) matched.add(id);
-    lacking = new Set([...releases, ...still]);
-    matchedFiles.push(name);
+    for (const id of still) lacking.add(id);
+    if (releases.length > 0) matchedFiles.push(name);
     log(`${name}: ${out}`);
   }
-  const remaining = lacking === undefined ? [] : [...lacking].filter((id) => !matched.has(id));
-  if (lacking === undefined) log('access history: no catalog reproduced a release without field paths');
-  else log(`access history: releases still without field paths: ${remaining.join(', ') || 'none'}`);
+  const remaining = [...lacking].filter((id) => !matched.has(id));
+  log(`access history: releases still without field paths: ${remaining.join(', ') || 'none'}`);
   if (remaining.length > 0) fail(`releases still without field paths: ${remaining.join(', ')}`);
   return { applied: apply, files: catalogs.length, matchedFiles, releasesWithoutPaths: remaining };
 };

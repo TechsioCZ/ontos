@@ -114,8 +114,10 @@ for (const provider of s3Providers) {
           Effect.scoped(
             withProxy(ctx, (proxy, base) =>
               Effect.gen(function* outages() {
-                const storage = yield* makeS3ObjectStorage({
-                  ...pointAt(base, proxy.origin),
+                const config = pointAt(base, proxy.origin);
+                const storage = yield* makeS3ObjectStorage(config);
+                const hangStorage = yield* makeS3ObjectStorage({
+                  ...config,
                   requestTimeoutMillis: Option.some(400),
                 });
                 const key = yield* freshKey;
@@ -138,8 +140,10 @@ for (const provider of s3Providers) {
                   [{ kind: 'reset-before' }, 'HEAD'],
                 ] as const;
                 for (const [fault, method] of faults) {
+                  const before = proxy.injected().length;
                   proxy.setRules([{ fault, method }]);
-                  const outcome = yield* verify(storage, row);
+                  const outcome = yield* verify(fault.kind === 'hang' ? hangStorage : storage, row);
+                  expect(proxy.injected().slice(before)).toMatchObject([{ method }]);
                   expect(outcome.outcome, `${fault.kind} on ${method}`).toBe('unavailable');
                   // A spent fault leaves the same bytes verified: the outage promoted nothing and changed nothing.
                   expect(yield* verify(storage, row)).toMatchObject({ contentSha256, outcome: 'verified' });
@@ -156,12 +160,14 @@ for (const provider of s3Providers) {
           Effect.scoped(
             withProxy(ctx, (proxy, base) =>
               Effect.gen(function* currentStat() {
-                const storage = yield* makeS3ObjectStorage({
-                  ...pointAt(base, proxy.origin),
+                const config = pointAt(base, proxy.origin);
+                const storage = yield* makeS3ObjectStorage(config);
+                const hangStorage = yield* makeS3ObjectStorage({
+                  ...config,
                   requestTimeoutMillis: Option.some(400),
                 });
-                const stat = (row: MediaVerifiableAsset) =>
-                  statReadyMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
+                const stat = (row: MediaVerifiableAsset, client = storage) =>
+                  statReadyMediaAsset(row).pipe(Effect.provideService(ObjectStorage, client));
                 const key = yield* freshKey;
                 const content = encoder.encode('the confirmed bytes');
                 const row = readyRow(storage, key, { byteSize: content.byteLength, contentSha256: digestOf(content) });
@@ -178,8 +184,11 @@ for (const provider of s3Providers) {
                   { kind: 'reset-before' },
                   { kind: 'hang' },
                 ] as const) {
+                  const before = proxy.injected().length;
                   proxy.setRules([{ fault, method: 'HEAD' }]);
-                  expect((yield* stat(row)).outcome, fault.kind).toBe('unavailable');
+                  const outcome = yield* stat(row, fault.kind === 'hang' ? hangStorage : storage);
+                  expect(proxy.injected().slice(before)).toMatchObject([{ method: 'HEAD' }]);
+                  expect(outcome.outcome, fault.kind).toBe('unavailable');
                   expect((yield* stat(row)).outcome, `${fault.kind} spent`).toBe('present');
                 }
                 // Another recorded length: inconsistent with the stored object, and nothing claims corruption.

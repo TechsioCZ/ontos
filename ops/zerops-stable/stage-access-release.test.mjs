@@ -15,7 +15,7 @@ const env = {
 };
 
 /** A catalogs directory as the workflow writes it, and the app container as a recorder of what ran there. */
-const world = ({ failHistory = false, failPublication = false } = {}) => {
+const world = ({ summaries, failHistory = false, failPublication = false } = {}) => {
   const directory = mkdtempSync(join(tmpdir(), 'ontos-stage-access-'));
   writeFileSync(join(directory, '0001.json'), '{"modules":[]}');
   writeFileSync(join(directory, '0002.json'), '{"modules":[]}');
@@ -29,7 +29,7 @@ const world = ({ failHistory = false, failPublication = false } = {}) => {
       if (script.includes('--historical-declarations')) {
         ran.push(`history${options?.capture === true ? ' (captured)' : ''}`);
         if (failHistory) throw new Error('the historical field path recording failed');
-        return 'Recorded 3 field path(s) for release(s) r1. Releases still without paths: none.';
+        return summaries?.shift() ?? 'Recorded 3 field path(s) for release(s) r1. Releases still without paths: none.';
       }
       assert.doesNotMatch(script, /erp-editor-grants/u);
       ran.push(script.includes('--keep-superseded --application-live') ? 'publish' : `other: ${script}`);
@@ -103,9 +103,14 @@ test('only an unrelated catalog may be skipped before STABLE publication', async
       };
       return stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} });
     };
-    await run(unrelated);
+    const noMatch = `${unrelated}. Releases still without paths: `;
+    await run(`${noMatch}none.`);
     assert.deepEqual(ran, ['history', 'history', 'publish']);
+    await assert.rejects(run(`${noMatch}abc-123.`), /still without field paths: abc-123/u);
+    assert.deepEqual(ran, ['history', 'history']);
     for (const [output, status] of [
+      [unrelated, 1],
+      [`${noMatch}none.\n${invalid}`, 1],
       [invalid, 1],
       [refusal, 1],
       [`${unrelated}.`, 1],
@@ -120,5 +125,23 @@ test('only an unrelated catalog may be skipped before STABLE publication', async
     }
   } finally {
     cleanup();
+  }
+});
+
+test('publication waits for all catalogs and stops if even one historical release remains uncovered', async () => {
+  const partial = 'Recorded 1 field path(s) for release(s) r1. Releases still without paths: r2.';
+  for (const complete of [false, true]) {
+    const last = complete
+      ? 'Recorded 1 field path(s) for release(s) r2. Releases still without paths: none.'
+      : 'No match. Releases still without paths: r2.';
+    const { cleanup, deps, directory, ran } = world({ summaries: [partial, last] });
+    try {
+      const result = stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} });
+      if (complete) await result;
+      else await assert.rejects(result, /still without field paths: r2/u);
+      assert.deepEqual(ran, ['history (captured)', 'history (captured)', ...(complete ? ['publish'] : [])]);
+    } finally {
+      cleanup();
+    }
   }
 });
