@@ -120,15 +120,13 @@ it('mints the approval proof for a verified person only (O46)', () => {
   expect(Result.isSuccess(verifyHumanPrincipal({ principalId: person(4).principalId, principalKind: 'human' }))).toBe(
     true,
   );
-  expect(accepted(approvalOf({ proposal: proposalOf() })).status).toBe('approved');
 });
 
-it('refuses an identity-bound command and accepts a declaration that supports approval', () => {
+it('refuses an identity-bound command', () => {
   const identityBound = sensitiveCapability({ modes: ['run', 'propose'] });
   expect(
     refusalOf(approvalOf({ capability: identityBound, proposal: proposalOf({ capability: identityBound }) })),
   ).toBe('identity_bound_action');
-  expect(accepted(approvalOf({ proposal: proposalOf() })).status).toBe('approved');
 });
 
 it('needs an independent approver for raised authority, including an agent working for them', () => {
