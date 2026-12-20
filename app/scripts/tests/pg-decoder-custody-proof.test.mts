@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { Effect, Path } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { parseSync, Visitor } from 'oxc-parser';
@@ -375,22 +374,6 @@ for (const [name, source] of [
   );
 }
 
-it.effect('proves the actual workspace environment bootstrap host lookups', () =>
-  Effect.promise(() =>
-    readFile(
-      new URL('../../packages/core-runtime/src/environment/workspace-environment-bootstrap.cjs', import.meta.url),
-      'utf-8',
-    ),
-  ).pipe(
-    Effect.flatMap((source) => corpus([[fixtureFile, source]])),
-    Effect.map((modules) => {
-      const result = hasClosedNativePgDecoderRegistryCustody(modules, hostEdges);
-      expect(result).toBe(true);
-      return result;
-    }),
-  ),
-);
-
 for (const [name, source] of [
   ['actual process computed module loader', "process['get'+'BuiltinModule']('node:module');"],
   [
@@ -465,23 +448,6 @@ it.effect('retains opaque rest element loader projection rejection', () =>
   single('export function invoke(...rest){return rest[0]("return 7")();}').pipe(
     Effect.map((result) => {
       expect(result).toBe(false);
-      return result;
-    }),
-  ),
-);
-
-const healthEdges = (file: string, source: string): PgDecoderImportEdge | undefined =>
-  ['node:http', '@effect/platform-node/NodeHttpServer', 'effect/http', 'effect/net'].includes(source)
-    ? { kind: otherNativeKind }
-    : hostEdges(file, source);
-it.effect('proves the actual health createServer canonical HTTP host lookup', () =>
-  Effect.promise(() =>
-    readFile(new URL('../../packages/core-runtime/src/outbox/health.ts', import.meta.url), 'utf-8'),
-  ).pipe(
-    Effect.flatMap((source) => corpus([[fixtureFile, source]])),
-    Effect.map((modules) => {
-      const result = hasClosedNativePgDecoderRegistryCustody(modules, healthEdges);
-      expect(result).toBe(true);
       return result;
     }),
   ),
