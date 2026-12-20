@@ -14,21 +14,8 @@ import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-j
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect, it } from 'effect-rstest';
-import {
-  Array as EffectArray,
-  Config,
-  Duration,
-  Effect,
-  FileSystem,
-  Layer,
-  Match,
-  Order,
-  Redacted,
-  Schema,
-  Stream,
-} from 'effect';
+import { Array as EffectArray, Config, Duration, Effect, Layer, Match, Order, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
-import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 
 import {
@@ -41,13 +28,13 @@ import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
   buildProductWorker,
-  c14AppRoot,
   encodeProductComposition,
   nativePortList,
   productComposition,
   startProductOwner,
   startProductWorker,
 } from './support/symmy-c14-product-runtime.mts';
+import { runRouteEnrollmentCommand } from './support/symmy-c14-route-enrollment-command.mts';
 
 const workerKey = 'integration.symmy.execute-symmy-job';
 const enrollmentCapability = 'core.identity.system-workload-enrollment.change';
@@ -61,13 +48,6 @@ const services = NodeChildProcessSpawner.layer.pipe(
 );
 const RouteIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SymmyEnrolledRouteId'));
 const JobIdSchema = SymmyJobStatusResponseSchema.members[0].fields.jobId;
-const ReceiptSchema = Schema.fromJsonString(
-  Schema.Struct({
-    changeToken: Schema.Int,
-    outcome: Schema.Literals(['enrolled', 'unchanged']),
-    routeId: RouteIdSchema,
-  }),
-);
 const AcceptedSchema = Schema.Struct({ jobId: JobIdSchema, status: Schema.Literal('queued') });
 const JobSchema = Schema.Struct({ jobId: JobIdSchema, status: Schema.String });
 const RecordsSchema = Schema.Array(
@@ -101,55 +81,6 @@ const bindAuth = (
 ) =>
   admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)
     values(${randomUUID()},${principal.tenantId},${principal.principalId},${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth',${subjectType},${providerSubjectId},'active')`;
-
-/** Runs the operator command exactly as an operator does, and returns its receipt or its refusals. */
-const runEnrollmentCommand = Effect.fn('SymmyC14RouteEnrollment.command')(function* runCommand(
-  environment: Readonly<Record<string, string>>,
-  request: Schema.Json,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'INTERNAL_C14_ROUTE_ENROLLMENT_' });
-  const requestPath = `${directory}/route.json`;
-  yield* fs.writeFileString(requestPath, JSON.stringify(request));
-  const child = yield* ChildProcess.make(
-    'mise',
-    [
-      'exec',
-      '--',
-      'pnpm',
-      '--silent',
-      'run',
-      'ops:route-enrollment',
-      'apply',
-      '--request',
-      requestPath,
-      '--operator',
-      operatorRef,
-      '--reason',
-      'INTERNAL_C14 enrolls the products routes of a fresh Tenant',
-    ],
-    {
-      cwd: `${c14AppRoot}/verticals/symmy-integration`,
-      env: environment,
-      extendEnv: true,
-      stderr: 'pipe',
-      stdout: 'pipe',
-    },
-  );
-  const [exit, output, errors] = yield* Effect.all(
-    [
-      child.exitCode,
-      child.stdout.pipe(Stream.decodeText(), Stream.runCollect),
-      child.stderr.pipe(Stream.decodeText(), Stream.runCollect),
-    ],
-    { concurrency: 3 },
-  );
-  const receipt = output.join('').trim().split('\n').at(-1) ?? '';
-  if (Number(exit) !== 0) {
-    return yield* new SymmyC14ProductFixtureUnavailable({ message: `Route enrollment refused: ${errors.join('')}` });
-  }
-  return yield* Schema.decodeUnknownEffect(ReceiptSchema)(receipt);
-});
 
 it.live(
   'INTERNAL_C14 a fresh Tenant enrolled through the operator command imports one Product through the Shell and reads it back',
@@ -400,14 +331,14 @@ it.live(
           routeId: productsReadRouteId,
           routeKey: 'adminProducts',
         };
-        const enrolled = yield* runEnrollmentCommand(environment, productsRoute);
+        const enrolled = yield* runRouteEnrollmentCommand(environment, productsRoute);
         expect(enrolled).toMatchObject({ outcome: 'enrolled', routeId: productsRouteId });
-        expect(yield* runEnrollmentCommand(environment, readRoute)).toMatchObject({
+        expect(yield* runRouteEnrollmentCommand(environment, readRoute)).toMatchObject({
           outcome: 'enrolled',
           routeId: productsReadRouteId,
         });
         // The replay names the token the enrollment reported, as the route has not changed since.
-        expect(yield* runEnrollmentCommand(environment, productsRoute)).toEqual({
+        expect(yield* runRouteEnrollmentCommand(environment, productsRoute)).toEqual({
           changeToken: enrolled.changeToken,
           outcome: 'unchanged',
           routeId: productsRouteId,

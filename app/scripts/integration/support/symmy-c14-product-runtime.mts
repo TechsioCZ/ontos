@@ -378,6 +378,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   readonly prefix:
     | '/catalog-api'
     | '/commerce-search-api'
+    | '/commerce-order-api'
     | '/symmy-integration-api'
     | '/pricing-api'
     | '/party-registry-api'
