@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -272,6 +272,17 @@ it('launches package and root suites with the assigned lane and propagates failu
         stdio: 'pipe',
       }),
     ).toThrow();
+    const failures = path.join(directory, 'failures');
+    const runLane = (task: string, status: string) =>
+      spawnSync('/bin/bash', [script, '--task', task], {
+        cwd: path.resolve(path.dirname(script), '../..'),
+        env: { ...launchEnvironment, INTEGRATION_FAILURES: failures, LAUNCH_STATUS: status },
+      }).status;
+    expect(runLane('./verticals/privacy#2/8', '0')).toBe(0);
+    expect(runLane('./verticals/not-in-matrix', '9')).toBe(9);
+    expect(existsSync(failures)).toBe(false);
+    expect(runLane('./verticals/privacy#2/8', '9')).toBe(9);
+    expect(readFileSync(failures, 'utf-8')).toBe('task=./verticals/privacy#2/8 slot=2 status=9\n');
     expect(() =>
       execFileSync('/bin/bash', [script, '--task', pricingSelector], {
         env: { ...launchEnvironment, ONTOS_CI_WORKER_SLOT: '5' },

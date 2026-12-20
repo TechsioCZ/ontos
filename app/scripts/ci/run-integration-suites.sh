@@ -34,6 +34,15 @@ if [[ "${1:-}" == --task ]]; then
   task="${2:?}"
   [[ "${ONTOS_CI_WORKER_SLOT:?}" =~ ^[0-3]$ ]] || exit 2
   export ONTOS_CI_WORKER_SLOT="$((ONTOS_CI_WORKER_SLOT + 1))"
+  # Record the lane exit before xargs collapses failures to 123, including failures during reset.
+  report_failure() {
+    local code=$?
+    if [[ "$code" != 0 && -n "${INTEGRATION_FAILURES:-}" && "$task" =~ ^[a-z0-9./:#-]+$ ]] &&
+      jq -e --arg task "$task" 'any(.integration[].tasks[]?; . == $task)' scripts/ci-matrices.json >/dev/null; then
+      printf 'task=%s slot=%s status=%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" >>"$INTEGRATION_FAILURES"
+    fi
+  }
+  trap report_failure EXIT
   if [[ -n "${ONTOS_CI_ISOLATED_WORKERS:-}" ]]; then
     bash scripts/ci/reset-integration-database.sh "$ONTOS_CI_WORKER_SLOT"
   fi
