@@ -1322,7 +1322,9 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
   shown. Nothing tells that or how many units were withheld. Product Categories are not decided here and stay.
 - **Images.** A published text read states `mediaPublicUse`: `ANSWERED` when Core Media answered, or `UNAVAILABLE`
   when it gave no answer and the text carries no public id. A media placement whose asset has a current public-use
-  grant for the storefront's registered application, or for every application, also carries `publicId`. The image is
+  grant for the storefront's registered application, or for every application, also carries `publicId`. Core is asked
+  about at most 100 distinct assets of one text, in placement order, so a placement beyond them carries none while the
+  text still says `ANSWERED`. When the edge cannot establish the application it asks for no id at all. The image is
   `GET /core/media/public/<publicId>` on the Shell's API base and needs no credential
   ([Core Media](CORE_MEDIA.md#public-use-and-the-anonymous-route)). Without a `publicId` show the placement's text
   alternative; never build an address from `assetRef`. A revoked address answers `404` at once, so take the id from a
