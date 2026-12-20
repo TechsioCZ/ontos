@@ -14,7 +14,6 @@ import {
   PaymentCodDeliveryOfferBindingSchema,
 } from '../../shared/domain/payment-execution-binding.ts';
 import { PaymentIntentViewSchema } from '../../shared/domain/lifecycle-views.ts';
-import type { PaymentMethod } from '../../shared/domain/payment-vocabulary.ts';
 import { PAYMENT_METHODS } from '../../shared/domain/payment-vocabulary.ts';
 import { evaluatePaymentMethodApplicability } from '../../src/domain/applicability-evaluation.ts';
 import type { PaymentTermUseEvidence } from '../../src/ports/payment-term-evidence-port.ts';
@@ -480,14 +479,18 @@ describe('#1147 Payment method applicability — branch rules', () => {
     Effect.gen(function* allLaunchMethods() {
       const { branches } = yield* evaluate([
         { method: 'ONLINE_GATEWAY', selectedBinding: GOPAY_PRODUCTION },
-        { method: 'BANK_TRANSFER_ADVANCE' },
-        { deliveryOfferRef: 'offer-ppl-parcel', method: 'CASH_ON_DELIVERY' },
         { method: 'DEFERRED_INVOICE' },
+        { deliveryOfferRef: 'offer-ppl-parcel', method: 'CASH_ON_DELIVERY' },
+        { method: 'BANK_TRANSFER_ADVANCE' },
         { method: 'PAY_ON_PICKUP_OR_ON_SITE', pickupCapabilityRef: 'pickup-prague' },
       ]);
-      expect(branches.map(({ method, outcome }) => `${method}:${outcome}`)).toEqual(
-        PAYMENT_METHODS.map((method: PaymentMethod) => `${method}:AVAILABLE`),
-      );
+      expect(branches.map(({ method, outcome }) => `${method}:${outcome}`)).toEqual([
+        'ONLINE_GATEWAY:AVAILABLE',
+        'DEFERRED_INVOICE:AVAILABLE',
+        'CASH_ON_DELIVERY:AVAILABLE',
+        'BANK_TRANSFER_ADVANCE:AVAILABLE',
+        'PAY_ON_PICKUP_OR_ON_SITE:AVAILABLE',
+      ]);
     }),
   );
 });
