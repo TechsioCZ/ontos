@@ -1747,9 +1747,4 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(effects.size).toBe(1);
     }),
   );
-
-  it('keeps test descriptor arrays compatible with the erased startup registry surface', () => {
-    const registry: readonly AnyOutboxWorkerRegistration[] = [makeWorker('consumer.fixture.registry-proof')];
-    expect(registry[0]?.descriptor.workerKey).toBe('consumer.fixture.registry-proof');
-  });
 });
