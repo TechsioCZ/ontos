@@ -65,6 +65,7 @@ const OPERATOR_EMAIL = 'obchod@demo.ontos';
 /** One Tenant's Commerce portal workload: a principal of the tenant and the key it transports (O73). */
 export interface CommercePortalWorkload {
   readonly apiKeyName: string;
+  readonly channelPrincipalIds?: readonly string[];
   readonly displayName: string;
   readonly legalEntityId: string;
   readonly principalId: string;
@@ -92,7 +93,7 @@ export const commercePortalExternalIdentityDeployment = (
   return {
     attesterPrincipalId: attester.principalId,
     authenticationNamespaceId: COMMERCE_PORTAL_NAMESPACE,
-    grants: workloads.flatMap(({ principalId, tenantId }) => {
+    grants: workloads.flatMap(({ channelPrincipalIds = [], principalId, tenantId }) => {
       const workload = {
         receivingAudience: SHELL_AUDIENCE,
         targetAuthenticationNamespaceId: COMMERCE_PORTAL_NAMESPACE,
@@ -102,11 +103,15 @@ export const commercePortalExternalIdentityDeployment = (
       };
       return [
         ...BINDING_OPERATIONS.map((operation) => ({ ...workload, operation })),
-        ...GATEWAY_CONTEXT_AUDIENCES.map((targetAudience) => ({
-          ...workload,
-          operation: 'gateway-context' as const,
-          targetAudience,
-        })),
+        // Channel clients can attest an existing session, never reserve or activate a binding.
+        ...[principalId, ...channelPrincipalIds].flatMap((workloadPrincipalId) =>
+          GATEWAY_CONTEXT_AUDIENCES.map((targetAudience) => ({
+            ...workload,
+            operation: 'gateway-context' as const,
+            targetAudience,
+            workloadPrincipalId,
+          })),
+        ),
       ];
     }),
     providerEndpointAudience: SHELL_AUDIENCE,

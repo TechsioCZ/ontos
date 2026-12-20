@@ -583,6 +583,17 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   assert.equal(issued.length, 3);
   assert.deepEqual(persisted, [1, 2, 3]);
   assert.deepEqual(again.credentials, first.credentials);
+  const akros = accounts.tenants.find(({ slug }) => slug === 'akros');
+  const id = newId();
+  const clients = principals.get(akros.accounts.find(({ grants }) => grants.owner).email);
+  clients.push({ displayName: 'akros-b2b-client', principalId: id, kind: 'service', principalStatus: 'active', key: { bindingStatus: 'active' } });
+  const channelStore = { list: (service) => service === config.services.storefront ? [{ key: 'AKROS_B2B_CLIENT_ID', content: id }] : store.list(service) };
+  const reconcile = () => ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store: channelStore });
+  const channel = await reconcile();
+  const enrolled = withPortalWorkloads({ tenants: accounts.tenants.map(({ tenantId }) => ({ tenantId, workloads: [] })) }, channel.workloads);
+  assert.deepEqual(enrolled.tenants.flatMap(({ tenantId, workloads }) => workloads.filter(({ principalId }) => principalId === id).map(({ workloadKey }) => [tenantId, workloadKey])), [[akros.tenantId, 'core.identity-provider']]);
+  clients.pop();
+  await assert.rejects(reconcile(), /does not identify the active akros-b2b-client/u);
   owners = { 'shell-super-app': { BETTER_AUTH_SECRET: 'auth' } };
   await assert.rejects(ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store }), /rotate it deliberately/u);
   const registrations = withPortalWorkloads(
