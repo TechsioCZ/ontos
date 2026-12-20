@@ -20,7 +20,6 @@ import {
   MarketDefinitionInputSchema,
   MarketPricingInputSchema,
   marketChannels,
-  marketCurrencies,
   offerModes,
 } from './market-form.ts';
 import { useMarketText } from './market-ui.tsx';
@@ -197,32 +196,18 @@ export const DefinitionFields = ({ codeEditable, form, prefix }: DefinitionField
 };
 
 interface PricingFieldsProps {
-  /** Shown under a read-only currency: who may change it instead. */
-  readonly currencyHint?: string | undefined;
   readonly form: Controls<typeof pricingControls>;
+  readonly picker: React.ReactNode;
   readonly prefix: string;
   /** The new-market dialog keeps md; the market detail section uses sm. */
   readonly size?: 'sm' | 'md';
 }
 
-export const PricingFields = ({ currencyHint, form, prefix, size = 'md' }: PricingFieldsProps) => {
+export const PricingFields = ({ form, picker, prefix, size = 'md' }: PricingFieldsProps) => {
   const { text } = useMarketText();
-  const hintId = `${prefix}-currency-hint`;
   return (
     <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
-      <div className="flex flex-col gap-50">
-        <form.currency
-          describedBy={currencyHint === undefined ? undefined : hintId}
-          disabled={currencyHint !== undefined}
-          items={marketCurrencies.map((currency) => choice(currency, currency))}
-          label={text('form.currency')}
-        />
-        {currencyHint !== undefined && (
-          <p className="text-fg-secondary text-sm" id={hintId}>
-            {currencyHint}
-          </p>
-        )}
-      </div>
+      {picker}
       <form.offerMode
         items={offerModes.map((mode) => choice(mode, text(`form.offerMode${mode}`)))}
         label={text('form.offerMode')}

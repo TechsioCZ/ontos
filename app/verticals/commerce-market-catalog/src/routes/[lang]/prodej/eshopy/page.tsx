@@ -366,7 +366,7 @@ export const EshopsPage = ({ context }: Partial<Pick<ModulePageProps, 'context'>
     supportedLanguages={['en', 'cs']}
   >
     <UltramodernRouteHead />
-    <EshopsPageContent context={context} />
+    <EshopsPageContent context={context} key={`${context?.tenantId}:${legalEntityOf(context)}`} />
   </FederatedI18nBoundary>
 );
 

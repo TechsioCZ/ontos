@@ -25,6 +25,7 @@ import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Effect, Fiber, Option, Predicate, Schema } from 'effect';
 import type { HttpClient } from 'effect/http';
 import { useEffect, useRef, useState } from 'react';
+import { CurrencyPicker, useCurrencies } from './currency-picker.tsx';
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { commandOutcome, offerCommand, sameSectionDraft, saveSectionEffect } from './assortment-save.ts';
 import type { SectionDraft, SectionSteps } from './assortment-save.ts';
@@ -172,6 +173,8 @@ export const PriceListEditor = ({
   // The offer of each product as the server has it; a changed product is compared with it on Save.
   const serverOffers = useRef(new Map<string, boolean>());
   const marketId = market.marketRef.resourceId;
+  const currencies = useCurrencies(marketId, canManage && currencyAccess !== OWNER_ONLY);
+  const setPricing = useAtomSet(priceListForm.setValues);
   // Why the last command of a save was refused; the save bar names it while the save is failed. A currency review is an
   // owner state the currency save named: a reload does not cure it, so the save bar says what to put right.
   const [failure, setFailure] = useState<WriteFailure | CurrencyReview | null>(null);
@@ -232,6 +235,7 @@ export const PriceListEditor = ({
               revision: result.revision,
             };
           }
+          currencies.type('');
           return result.revision;
         },
       }),
@@ -265,10 +269,20 @@ export const PriceListEditor = ({
         onDone?.(text('detail.assortment.saved', { code: market.marketCode }));
       }
     });
+  const eligibleDraft = (value: SectionDraft, confirmed: SectionDraft) =>
+    (value.pricing.currency === confirmed.pricing.currency &&
+      currencies.candidate === '' &&
+      Boolean(value.currencyRequest) === Boolean(confirmed.currencyRequest)) ||
+    (currencies.allows(value.pricing.currency) &&
+      currencyAccess !== OWNER_ONLY &&
+      (currencyAccess === CONSENT
+        ? Boolean(value.currencyRequest) !== Boolean(confirmed.currencyRequest)
+        : currencies.data?.additions.includes(value.pricing.currency) === false));
   const record = useRecordDraft<SectionDraft, HttpClient.HttpClient>({
     equals: sameSectionDraft,
     isValid: (value, confirmed) =>
       pricingIssues(value.pricing).length === 0 &&
+      eligibleDraft(value, confirmed) &&
       (Boolean(value.currencyRequest) === Boolean(confirmed.currencyRequest) || Object.keys(value.offers).length === 0),
     // "Načíst aktuální verzi" re-reads the offers too, so a conflict shows the other person's offer change and the next
     // switch is checked against it.
@@ -276,16 +290,28 @@ export const PriceListEditor = ({
       exceptions === undefined ? refresh : Effect.andThen(refresh, marketExceptionsData.refresh(exceptions.input)),
     revision: settings.revision,
     runtime: browserRuntime,
-    save: (value, expectedRevision, confirmed) =>
-      (Boolean(value.currencyRequest) === Boolean(confirmed.currencyRequest)
-        ? saveSectionEffect(stepsOf(serverOffers.current), value, confirmed, expectedRevision)
-        : saveCurrencies(value, confirmed, expectedRevision)
-      ).pipe(Effect.tap(announce)),
+    save: (value, expectedRevision, confirmed) => {
+      if (!eligibleDraft(value, confirmed)) {
+        return Effect.succeed('failed' as const).pipe(Effect.tap(announce));
+      }
+      const save =
+        Boolean(value.currencyRequest) === Boolean(confirmed.currencyRequest)
+          ? saveSectionEffect(stepsOf(serverOffers.current), value, confirmed, expectedRevision)
+          : saveCurrencies(value, confirmed, expectedRevision);
+      return save.pipe(Effect.tap(announce));
+    },
     server: { offers: {}, pricing: pricingFormOf(settings) },
   });
   // Leaving the detail page with unsaved changes asks first; the dialog is the one question for this form.
   const blocker = useBlocker({ enableBeforeUnload: false, shouldBlockFn: () => record.dirty, withResolver: true });
-  const guard = useUnsavedChangesGuard({ draft: record, navigation: blocker, onDiscard: record.discard });
+  const guard = useUnsavedChangesGuard({
+    draft: record,
+    navigation: blocker,
+    onDiscard: () => {
+      currencies.type('');
+      record.discard();
+    },
+  });
   const labels = saveLabelsFor(language);
   // A switch or a search result changes the draft only; the section's Save sends it.
   const setOffer: SetOffer = (productId, name, offered, currentlyOffered) => {
@@ -364,8 +390,16 @@ export const PriceListEditor = ({
         {/* An invalid price list names its fields at once. */}
         <LiveChecks checking form={priceListForm} />
         <PricingFields
-          currencyHint={currencyAccess === OWNER_ONLY ? text('detail.assortment.currencyOwnerOnly') : undefined}
           form={priceListForm}
+          picker={
+            <CurrencyPicker
+              currencies={currencies}
+              disabled={record.status === 'saving' || requested}
+              hint={currencyAccess === OWNER_ONLY ? text('detail.assortment.currencyOwnerOnly') : undefined}
+              onChange={(currency) => setPricing({ ...record.draft.pricing, consent: false, currency })}
+              value={record.draft.pricing.currency}
+            />
+          }
           prefix="market-pricing"
           size="sm"
         />
@@ -374,7 +408,8 @@ export const PriceListEditor = ({
             disabled={
               record.status === 'saving' ||
               record.status === 'proposed' ||
-              (!requested && Object.keys(record.draft.offers).length > 0)
+              (!requested &&
+                (!currencies.allows(record.draft.pricing.currency) || Object.keys(record.draft.offers).length > 0))
             }
             id="market-pricing-consent"
             label={text('detail.assortment.currencyConsent', {

@@ -255,7 +255,15 @@ describe('a currency conflict names the market state to put right', () => {
   it('distinguishes first creation from unknown, stale, inactive, unlinked or duplicate settings', () => {
     expect(linkedSettings([], catalog, intent)).toEqual([]);
     expect(linkedSettings([row], linked, intent, marketId)).toEqual([row]);
-    expect(linkedSettings([], linked, intent, marketId)).toBeNull();
+    expect(linkedSettings([], linked, intent, marketId)).toEqual([]);
+    for (const source of [
+      catalog,
+      { ...linked, markets: [] },
+      withMarket({ lifecycle: 'SUSPENDED' }),
+      { ...linked, markets: [...linked.markets, ...linked.markets] },
+    ]) {
+      expect(linkedSettings([], source, intent, marketId)).toBeNull();
+    }
     expect(linkedSettings([row, row], linked, intent, marketId)).toBeNull();
     for (const source of [
       catalog,

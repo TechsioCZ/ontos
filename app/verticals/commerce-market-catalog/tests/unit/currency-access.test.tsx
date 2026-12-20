@@ -13,9 +13,9 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Option, Schema } from 'effect';
+import { Deferred, Effect, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
-import { HttpRouter, HttpServerResponse } from 'effect/http';
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, beforeEach, describe, expect, it } from 'effect-rstest';
 import { MarketDefinitionSchema } from '../../shared/market-contracts.ts';
 import { AssortmentSection } from '../../src/market-admin/assortment-section.tsx';
@@ -81,12 +81,44 @@ const records = Schema.decodeUnknownSync(RecordsResponseSchema)({
   revision: 3,
 });
 
+let pause: Effect.Effect<void> = Effect.void;
+const queries: unknown[] = [];
+const payloads: unknown[] = [];
 const asked = { authority: 0, saves: 0 };
 let authorityStatus = 204;
 let saveAnswer: () => HttpServerResponse.HttpServerResponse;
 
 const OwnerRecordsApi = RecordsApi.prefix('/merchandise-api');
 const network = browserNetwork(
+  HttpRouter.add(
+    'POST',
+    '/shell-super-app-api/market-currency/eligible',
+    Effect.gen(function* eligibility() {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const query = yield* request.json.pipe(Effect.orDie);
+      queries.push(query);
+      const { candidate } = Schema.decodeUnknownSync(Schema.Struct({ candidate: Schema.optionalKey(Schema.String) }))(
+        query,
+      );
+      const supported = candidate === 'USD';
+      if (supported) {
+        yield* pause;
+      }
+      const answer = {
+        additions: supported ? ['USD'] : [],
+        currencies: supported ? ['CZK', 'EUR', 'PLN', 'USD'] : ['CZK', 'EUR', 'PLN'],
+        defaultCurrency: 'CZK',
+        retained: [{ currency: 'PLN', eligible: true, marketId }],
+      };
+      if (candidate === undefined) {
+        return HttpServerResponse.jsonUnsafe(answer);
+      }
+      return HttpServerResponse.jsonUnsafe({
+        ...answer,
+        candidate: { code: candidate, status: supported ? 'consent-required' : 'ineligible' },
+      });
+    }),
+  ),
   shellGatewayIssuer({ merchandise: '/merchandise-api' }).application,
   serveApi(
     OwnerRecordsApi,
@@ -103,7 +135,8 @@ const network = browserNetwork(
   HttpRouter.add(
     'POST',
     '/shell-super-app-api/market-currency/save',
-    Effect.sync(() => {
+    Effect.gen(function* save() {
+      payloads.push(yield* (yield* HttpServerRequest.HttpServerRequest).json.pipe(Effect.orDie));
       asked.saves += 1;
       return saveAnswer();
     }),
@@ -137,13 +170,78 @@ const ownerOnly = () => document.querySelector('#market-pricing-currency-hint');
 beforeEach(() => {
   asked.authority = 0;
   asked.saves = 0;
+  pause = Effect.void;
+  queries.length = 0;
+  payloads.length = 0;
   authorityStatus = 204;
   saveAnswer = () => HttpServerResponse.empty({ status: 500 });
 });
 
 afterEach(unmountAll);
 
+const typeCurrency = (code: string) =>
+  acted(() => {
+    const field = Option.getOrThrow(
+      Option.fromNullOr(document.querySelector<HTMLInputElement>('input[maxlength="3"]')),
+    );
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, code);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 describe('market currency access', () => {
+  it.live('a superseded candidate cannot be selected when its owner response arrives late', () =>
+    Effect.gen(function* stale() {
+      const gate = yield* Deferred.make<boolean>();
+      pause = Effect.asVoid(Deferred.await(gate));
+      yield* mount;
+      yield* typeCurrency('USD');
+      yield* waitUntil(() => queries.length === 2);
+      expect(document.body.textContent).toContain(czech('commerce-market-catalog.form.currencyLoading'));
+      yield* typeCurrency('ZZZ');
+      yield* Deferred.succeed(gate, true);
+      yield* networkIdle;
+      yield* settle;
+      expect(buttons('Použít USD')).toHaveLength(0);
+      expect(document.querySelector('option[value="USD"]')).toBeNull();
+      expect(consent()?.disabled).toBe(true);
+    }).pipe(Effect.provide(network)),
+  );
+
+  it.live('keeps AKROS pricing, rejects unsupported input and retries only the consented fourth currency', () =>
+    Effect.gen(function* fourth() {
+      yield* mount;
+      expect(queries).toEqual([{ marketId }]);
+      expect(document.querySelector('select')?.value).toBe('PLN');
+      yield* typeCurrency('zzz');
+      yield* waitUntil(() =>
+        document.body.textContent.includes(czech('commerce-market-catalog.form.currencyUnsupported')),
+      );
+      expect(consent()?.disabled).toBe(true);
+      expect(asked.saves).toBe(0);
+      yield* typeCurrency('usd');
+      yield* waitUntil(() => buttons('Použít USD').length > 0);
+      expect(queries.at(-1)).toEqual({ candidate: 'USD', marketId });
+      yield* acted(() => buttons('Použít USD')[0]?.click());
+      yield* settle;
+      expect(buttons('Uložit')[0]?.disabled).toBe(true);
+      yield* acted(() => consent()?.click());
+      saveAnswer = () => HttpServerResponse.jsonUnsafe({ revision: 3, status: 'incomplete' });
+      yield* acted(() => buttons('Uložit')[0]?.click());
+      yield* waitUntil(() => asked.saves === 1);
+      yield* networkIdle;
+      yield* settle;
+      saveAnswer = () => HttpServerResponse.jsonUnsafe({ revision: 4, status: 'verified' });
+      yield* acted(() => buttons('Uložit')[0]?.click());
+      yield* waitUntil(() => asked.saves === 2);
+      yield* networkIdle;
+      expect(payloads).toMatchObject(
+        [2, 3].map((expectedRevision) => ({
+          command: { currency: 'USD', expectedRevision, marketId },
+          consent: 'extend-tenant-support-and-reconcile-seller',
+        })),
+      );
+    }).pipe(Effect.provide(network)),
+  );
+
   it.live('a person the save would refuse sees the currency read-only, who may change it, and no consent', () =>
     Effect.gen(function* refused() {
       for (const status of [403, 503]) {

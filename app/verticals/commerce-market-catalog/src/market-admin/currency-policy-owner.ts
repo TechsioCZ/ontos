@@ -46,7 +46,7 @@ export const currencyPolicyAuthority = Effect.gen(function* currencyPolicyAuthor
 );
 
 export const eligibleCurrencies = Effect.fn('CurrencyPolicyOwner.eligibleCurrencies')(
-  function* eligibleCurrencies(query: typeof EligibilityRequest.Encoded = {}) {
+  function* eligibleCurrencies(query: typeof EligibilityRequest.Encoded) {
     const client = yield* HttpClient.HttpClient;
     const response = yield* client.execute(
       yield* HttpClientRequest.bodyJson(HttpClientRequest.post('/shell-super-app-api/market-currency/eligible'), query),

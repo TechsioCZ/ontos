@@ -4,6 +4,7 @@ import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-prop
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Schema } from 'effect';
 import { useState } from 'react';
+import { CurrencyPicker, useCurrencies } from './currency-picker.tsx';
 import { DialogFrame } from './dialog-frame.tsx';
 import type { CurrentMarket } from './eshops-model.ts';
 import { configureMarketCommand, defaultPricingForm } from './market-form.ts';
@@ -29,14 +30,22 @@ export const PriceListSetup = ({ editable, market, onAwaitingApproval, onDone, r
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<WriteFailure | null>(null);
-  const pricing = defaultPricingForm();
+  const currencies = useCurrencies(market.marketRef.resourceId, editable);
+  const [selection, setSelection] = useState<string>();
+  const currency = selection ?? currencies.preferred ?? '';
+  const [accepted, setAccepted] = useState('');
+  const addition = currencies.data?.additions.includes(currency) === true;
+  const ready = currencies.allows(currency) && (!addition || accepted === currency);
   const configure = () => {
+    if (!ready || busy) {
+      return;
+    }
     setBusy(true);
     setFailure(null);
     runMerchandiseCommand(
       configureMarketCommand({
         expectedRevision: 0,
-        form: pricing,
+        form: defaultPricingForm(currency),
         marketCode: market.marketCode,
         marketId: market.marketRef.resourceId,
       }),
@@ -70,11 +79,30 @@ export const PriceListSetup = ({ editable, market, onAwaitingApproval, onDone, r
       <div className="flex flex-wrap items-center justify-between gap-150">
         <p className="text-sm">{text('detail.assortment.notConfigured')}</p>
         {editable && (
-          <Button data-testid="market-price-list-setup" onClick={handleAsk} severity="secondary" size="sm">
+          <Button
+            data-testid="market-price-list-setup"
+            disabled={!ready}
+            onClick={handleAsk}
+            severity="secondary"
+            size="sm"
+          >
             {text('detail.assortment.configure')}
           </Button>
         )}
       </div>
+      {editable && (
+        <CurrencyPicker
+          currencies={currencies}
+          disabled={asking}
+          onChange={(code) => {
+            setAccepted('');
+            setSelection(code);
+          }}
+          onConsent={setAccepted}
+          value={currency}
+        />
+      )}
+
       {asking && (
         <DialogFrame
           busy={busy}
@@ -82,7 +110,7 @@ export const PriceListSetup = ({ editable, market, onAwaitingApproval, onDone, r
           confirmVariant="primary"
           description={text('detail.assortment.configureDescription', {
             code: market.marketCode,
-            currency: pricing.currency,
+            currency,
           })}
           failure={failure}
           onClose={handleClose}

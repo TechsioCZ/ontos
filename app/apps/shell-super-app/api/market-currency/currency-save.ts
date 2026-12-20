@@ -119,7 +119,14 @@ export const linkedSettings = (
       ) === undefined,
   );
   if (requested !== undefined && !linked.some((row) => row.marketId === requested)) {
-    return null;
+    const definition = catalog.markets.find((market) => market.marketRef.resourceId === requested);
+    if (
+      markets.some((row) => row.marketId === requested) ||
+      definition === undefined ||
+      marketConflict({ ...owner, command: definition, marketId: requested }, catalog) !== undefined
+    ) {
+      return null;
+    }
   }
   return linked;
 };
