@@ -4,11 +4,12 @@ import {
   PublishedContentRequestSchema,
   PublishedContentResponseSchema,
 } from '@app/content-contracts/published-content';
-import type { PublishedContentRequest } from '@app/content-contracts/published-content';
+import type { PublishedContentRequest, PublishedContentResponse } from '@app/content-contracts/published-content';
 import { SubjectKeySchema, subjectKeyOf, subjectOfKey } from '@app/content-contracts/subject';
 import { foreignReferencePaths } from '@app/content-contracts/tenant-references';
-import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ReadPermissionDenied, ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
+import { coreOperations } from '@app/core-runtime/sdk/core';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -21,6 +22,7 @@ import {
   publishedDependencies,
   referencedTargets,
 } from '../domain/public-projection.ts';
+import { answerPublicUse } from '../integrations/core-media-public-use.ts';
 import { expectedContent, resolveUse } from '../domain/resolution.ts';
 import {
   PUBLICATION_WORKLOAD,
@@ -36,8 +38,12 @@ import { answerableOrUnavailable, contentReadUnavailable, readableResponse } fro
 
 const OWNER = 'commerce.content';
 
-/** The one owner call this read makes, for a Storefront context only: whether its owner confirms it now. */
+/**
+ * The calls this read makes, each with no transaction open: the Storefront owner for a Storefront context, and Core
+ * Media only for a request that asks for public ids.
+ */
 export const publishedContentCalls = {
+  publicUse: declaredCall(coreOperations.assetPublicUse, 'commerce.content.requirement.core-media-public-use'),
   storefrontCurrent: declaredCall(
     currentStorefrontApplicationOperation,
     'commerce.content.requirement.published-content-storefront-current',
@@ -78,6 +84,8 @@ const resolved = Effect.fnUntraced(function* resolved(
   const languages = yield* answerableOrUnavailable(services.languages([resourceId], subjectKey, target));
   return resolveUse({ ...stated, expected: expectedContent(resourceId, languages) });
 });
+
+type RunContext = ReadRunContext<PublishedContentQueries, typeof publishedContentCalls, NoAccessQuestions>;
 
 /** The page, its placed blocks and every judgement of its links, all read now. */
 const publishedText = Effect.fnUntraced(function* publishedText(
@@ -203,9 +211,31 @@ export const answerPublishedContent = (asked: Asked, services: PublishedContentQ
     (position) => answerAt(asked, services, position),
   );
 
+/**
+ * A published text with the public ids of its media, asked after the Content's own transaction closed. Core Media
+ * that gives no answer costs the ids only, never the text.
+ */
+const withMediaPublicUse = Effect.fnUntraced(function* withMediaPublicUse(
+  answer: PublishedContentResponse,
+  input: PublishedContentRequest,
+  context: RunContext,
+) {
+  if (input.mediaPublicUse === undefined || answer.outcome !== 'PUBLISHED') {
+    return answer;
+  }
+  const used = yield* answerPublicUse(answer.blocks, input.mediaPublicUse.storefrontApplicationId, (request) =>
+    context.call('publicUse', request),
+  );
+  const marked = yield* readable({ ...answer, ...used });
+  if (answeredBytes(marked) > PUBLISHED_ANSWER_MAX_BYTES) {
+    return yield* publishedContentTooLarge();
+  }
+  return marked;
+});
+
 const runPublishedContent = Effect.fn('PublishedContentRead.run')(function* run(
   input: PublishedContentRequest,
-  context: ReadRunContext<PublishedContentQueries, typeof publishedContentCalls, NoAccessQuestions>,
+  context: RunContext,
 ) {
   const admitted = yield* admittedContext(
     input.context,
@@ -218,9 +248,21 @@ const runPublishedContent = Effect.fn('PublishedContentRead.run')(function* run(
   if (foreignReferencePaths(references, tenantId).length > 0) {
     return yield* publicReadRefused('foreign_tenant_reference', 422, 'A reference names another Tenant');
   }
-  const result = yield* context.transaction((services) =>
+  const stated = input.mediaPublicUse?.storefrontApplicationId;
+  if (
+    stated !== undefined &&
+    admitted.storefrontApplicationId !== undefined &&
+    admitted.storefrontApplicationId !== stated
+  ) {
+    return yield* new ReadPermissionDenied({
+      code: 'read_permission_denied',
+      reason: 'Media is answered for the confirmed registration of this Storefront only',
+    });
+  }
+  const text = yield* context.transaction((services) =>
     answerPublishedContent({ ...admitted, input, tenantId }, services),
   );
+  const result = yield* withMediaPublicUse(text, input, context);
   return readAnswer(result, { resultCount: result.outcome === 'PUBLISHED' ? 1 : 0 });
 });
 

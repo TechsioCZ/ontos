@@ -103,7 +103,7 @@ describe('Content owner dependency guard', () => {
     expect(catalogStatements.map(({ file }) => file)).toEqual([]);
   });
 
-  it('limits Core requirements to current assets for a person in subject scope', () => {
+  it('limits Core requirements to current assets for a person in subject scope and to public use of published media', () => {
     const { provider } = coreOperations.assetCurrent;
     const mediaImports = importedPackages.filter((specifier) => /media-asset|asset-current/u.test(specifier));
     expect(mediaImports.filter((specifier) => specifier !== '@app/core-runtime/resources/media-asset')).toEqual([]);
@@ -116,6 +116,10 @@ describe('Content owner dependency guard', () => {
         asked: { ...provider },
         callers: [{ kind: 'person', legalEntityScope: 'subject' }],
         key: 'commerce.content.requirement.core-media-current',
+      },
+      {
+        asked: { ...coreOperations.assetPublicUse.provider },
+        key: 'commerce.content.requirement.core-media-public-use',
       },
     ]);
     expect(contentManifest.publicSurface.shellContributions.mediaAttachments).toEqual([]);

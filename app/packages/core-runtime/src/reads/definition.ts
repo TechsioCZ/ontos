@@ -853,7 +853,7 @@ export interface AnyReadRegistration {
   readonly descriptor: Readonly<
     Pick<
       ReadDescriptor<Schema.ConstraintDecoder<unknown>, Schema.ConstraintDecoder<unknown>, string>,
-      'entrypoint' | 'owningModuleKey' | 'readKey' | 'schemaVersion'
+      'entrypoint' | 'legalEntityScope' | 'owningModuleKey' | 'readKey' | 'schemaVersion'
     >
   >;
   readonly [registrationMarker]: true;
