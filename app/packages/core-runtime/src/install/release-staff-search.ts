@@ -2,12 +2,10 @@ import { asc, eq } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 
 import { CoreDatabase } from '../db/client.ts';
-import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
 import { tenantModuleStates, tenants } from '../db/schema.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
 import { reconcileTenantStaffSearch } from '../modules/tenant-module-state-service.ts';
 import type { TenantStaffSearchComposition } from '../modules/tenant-module-state-service.ts';
-import { staffFirstBuildScope } from '../search/foundation/staff-first-build.ts';
+import { staffFirstBuildScope, staffFirstBuildTransaction } from '../search/foundation/staff-first-build.ts';
 
 /*
  * The release step of OntOS Search staff units (F-8). A deploy that adds or changes a module's staff search
@@ -65,13 +63,9 @@ const reconcileTenant = Effect.fn('ReleaseStaffSearch.tenant')(function* reconci
   composition: TenantStaffSearchComposition,
   tenantId: string,
 ) {
-  const database = yield* CoreDatabase;
   const scope = yield* staffFirstBuildScope('core.release', RELEASE_STAFF_SEARCH_PRINCIPAL, tenantId);
-  const enrollment = yield* DatabaseIdentityEnrollmentContext;
-  const unbuilt = yield* database.executor.transaction((transaction) =>
-    installOperationalScope(transaction, scope, enrollment).pipe(
-      Effect.flatMap((scoped) => reconcileTenantStaffSearch(scoped, { composition, tenantId })),
-    ),
+  const unbuilt = yield* staffFirstBuildTransaction(scope, (scoped) =>
+    reconcileTenantStaffSearch(scoped, { composition, tenantId }),
   );
   const reconciled: ReleaseStaffSearchTenant = {
     built: [],

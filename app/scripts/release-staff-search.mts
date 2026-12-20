@@ -15,7 +15,7 @@
  */
 import { makeDatabaseConfigLive } from '@app/core-runtime';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Console, Effect, FileSystem, Layer, Path, Schema } from 'effect';
+import { Config, Console, Context, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../database/identity-enrollment.ts';
 import { CoreDatabaseLive } from '../packages/core-runtime/src/db/client.ts';
@@ -44,6 +44,40 @@ import {
   firstBuildAssortmentStaffSearch,
 } from '../verticals/assortment/src/services/assortment-staff-index.service.ts';
 import type { TenantStaffSearchComposition } from '../packages/core-runtime/src/modules/tenant-module-state-service.ts';
+
+import { OperationContextUnavailable } from '../packages/core-runtime/src/operations/operation-context-unavailable.ts';
+import { Command, Flag } from 'effect/cli';
+import { StaffTransactionGuard } from '../packages/core-runtime/src/search/foundation/staff-first-build.ts';
+import type { GuardStaffTransaction } from '../packages/core-runtime/src/search/foundation/staff-first-build.ts';
+import { withMigrationWriter } from './application-migration-writer-fence.mts';
+
+const refused = () =>
+  new OperationContextUnavailable({
+    code: 'operation_context_unavailable',
+    reason: 'Staff search migration writer refused',
+  });
+
+export const staffReleaseGuard = (release: boolean, attempt?: string) =>
+  Effect.gen(function* selectGuard() {
+    if (!release && attempt === undefined) {
+      return yield* StaffTransactionGuard;
+    }
+    if (attempt === undefined || !/^[0-9a-f]{32}$/u.test(attempt)) {
+      return yield* refused();
+    }
+    const guard: GuardStaffTransaction = (executor, work) =>
+      Effect.gen(function* fencedTransaction() {
+        const pin = yield* Effect.serviceOption(executor.$client.transactionService);
+        if (Option.isNone(pin)) {
+          return yield* refused();
+        }
+        return yield* withMigrationWriter(pin.value[0], attempt, 'transaction', Effect.result(work), Effect.void).pipe(
+          Effect.mapError(refused),
+          Effect.flatMap(Effect.fromResult),
+        );
+      });
+    return guard;
+  });
 
 /** The staff search composition this artifact ships (`topology/staff-search-composition.json`). */
 const releaseStaffSearchComposition = Effect.fn('ReleaseStaffSearch.composition')(function* composition(
@@ -115,6 +149,17 @@ const program = Effect.gen(function* releaseStaffSearch() {
   return yield* Console.log(`[release-staff-search] ${String(report.length)} Tenant(s) reconciled`);
 });
 
+const command = Command.make(
+  'release-staff-search',
+  { release: Flag.Boolean('release').pipe(Flag.withDefault(false)) },
+  ({ release }) =>
+    Effect.gen(function* runStaffRelease() {
+      const token = yield* Config.option(Config.Redacted('ONTOS_MIGRATION_ATTEMPT'));
+      const guard = yield* staffReleaseGuard(release, Option.isSome(token) ? Redacted.value(token.value) : undefined);
+      return yield* program.pipe(Effect.provideContext(Context.make(StaffTransactionGuard, guard)));
+    }),
+);
+
 if (import.meta.main) {
-  NodeRuntime.runMain(program.pipe(Effect.provide(NodeServices.layer)));
+  NodeRuntime.runMain(Command.run(command, { version: '1.0.0' }).pipe(Effect.provide(NodeServices.layer)));
 }

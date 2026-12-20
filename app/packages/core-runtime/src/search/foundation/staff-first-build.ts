@@ -3,6 +3,7 @@ import { Context, Duration, Effect, Layer, Schedule, Schema } from 'effect';
 import type { SqlError } from 'effect/sql/SqlError';
 
 import { TrustedPrincipalContextSchema } from '../../actions/principal-context.ts';
+import type { CoreDatabaseExecutor } from '../../db/types.ts';
 import { CoreDatabase } from '../../db/client.ts';
 import { legalEntities, tenantModuleStates } from '../../db/schema.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
@@ -58,6 +59,17 @@ export type StaffFirstBuildTransactionError = SqlError | OperationContextUnavail
 /** What a first-build transaction requires: the owner process's own Core database and its enrolled identities. */
 export type StaffFirstBuildTransactionRequirements = CoreDatabase | DatabaseIdentityEnrollmentContext;
 
+/** Release scripts fence each short transaction; runtime owner sweeps run independently. */
+export type GuardStaffTransaction = <A, E, R>(
+  executor: CoreDatabaseExecutor,
+  work: Effect.Effect<A, E, R>,
+) => Effect.Effect<A, E | OperationContextUnavailable, R>;
+
+export const StaffTransactionGuard = Context.Reference<GuardStaffTransaction>(
+  '@app/core-runtime/search/StaffTransactionGuard',
+  { defaultValue: () => (_executor, work) => work },
+);
+
 /** One short owner transaction of a first build in `scope`, on the process's own Core database identity. */
 export const staffFirstBuildTransaction = Effect.fn('CoreSearchStaffFirstBuild.transaction')(
   function* firstBuildTransaction<Value, Failure, Requirements>(
@@ -70,8 +82,9 @@ export const staffFirstBuildTransaction = Effect.fn('CoreSearchStaffFirstBuild.t
   > {
     const database = yield* CoreDatabase;
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
+    const guard = yield* StaffTransactionGuard;
     return yield* database.executor.transaction((transaction) =>
-      installOperationalScope(transaction, scope, enrollment).pipe(Effect.flatMap(body)),
+      guard(database.executor, installOperationalScope(transaction, scope, enrollment).pipe(Effect.flatMap(body))),
     );
   },
 );
