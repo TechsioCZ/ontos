@@ -689,6 +689,35 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
       });
       return { status: response.status, text };
     }),
+    /** One Core Media Action of the Shell in the person's session. */
+    act: <Input,>(action: string, input: Input) =>
+      sessionPost(`/core/actions/${action}`, input, { 'idempotency-key': randomUUID() }).pipe(
+        Effect.flatMap((response) => response.text.pipe(Effect.map((text) => ({ status: response.status, text })))),
+        Effect.tap(({ status, text }) =>
+          record({
+            actor: 'browser',
+            application: 'shell',
+            path: `/core/actions/${action}`,
+            request: input,
+            response: text.slice(0, 600),
+            status,
+          }),
+        ),
+      ),
+    /** The public address of an image, asked as any visitor asks it: no session, token or cookie. */
+    publicImage: Effect.fn('ContentAcceptance.publicImage')(function* publicImage(publicId: string) {
+      const path = `/core/media/public/${publicId}`;
+      const response = yield* client.get(`${shellApi}${path}`);
+      const bytes = new Uint8Array(yield* response.arrayBuffer);
+      yield* record({
+        actor: 'nobody',
+        application: 'shell',
+        path,
+        response: bytes.byteLength,
+        status: response.status,
+      });
+      return { bytes, contentType: response.headers['content-type'], status: response.status };
+    }),
     /** Sends the reserved bytes: Core Media verifies and seals them, and only then is the asset usable. */
     reserve: <Input,>(input: Input) =>
       sessionPost('/core/actions/upload-asset', input, { 'idempotency-key': randomUUID() }).pipe(

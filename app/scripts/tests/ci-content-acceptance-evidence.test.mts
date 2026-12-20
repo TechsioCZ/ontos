@@ -24,6 +24,7 @@ const CASES = [
   'C4-08b ',
   'C4-08c ',
   'C4-09 ',
+  '#2293 ',
   'C4-10 and C4-11 ',
   'Published clients: ',
   'Outage: ',
