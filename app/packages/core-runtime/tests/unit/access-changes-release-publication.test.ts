@@ -11,7 +11,7 @@ import { AccessChangesStore } from '../../src/access/changes/persistence/store.t
 import { owedItemsOf, publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
 import type { PublishAccessReleaseInput } from '../../src/access/changes/release-publication.ts';
 import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
-import { AccessChangeItemIdSchema } from '../../src/access/ids.ts';
+import { AccessChangeItemIdSchema, CapabilityKeySchema, ModuleKeySchema } from '../../src/access/ids.ts';
 import { RoleRevisionSchema } from '../../src/access/model.ts';
 import type { AccessChangeItem, CatalogSnapshot } from '../../src/access/model.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
@@ -126,13 +126,81 @@ const storesOver = (history: CatalogSnapshot[]) =>
 const publishOver = Effect.fnUntraced(function* publishOverHistory(
   history: CatalogSnapshot[],
   modules: readonly AccessCatalogModule[],
-  options: Pick<PublishAccessReleaseInput, 'check' | 'superseded'> = {},
+  options: Pick<PublishAccessReleaseInput, 'approvedCompositionRevision' | 'check' | 'retired' | 'superseded'> = {},
 ) {
   const stores = yield* Layer.build(storesOver(history));
   return yield* publishAccessCatalogRelease({ ...options, modules }).pipe(Effect.provideContext(stores));
 }, Effect.scoped);
 
 const history = () => [storedWithoutFacts(FIRST, 1), storedWithoutFacts(SECOND, 2)];
+
+it.effect('reports exact omissions separately from unpublished additions without changing the keep verdict', () =>
+  Effect.gen(function* missingDeclarations() {
+    const predecessor = releaseAt(FIRST, 1);
+    const releases = [predecessor];
+    const reviewed = yield* publishOver(releases, [invoices('routine')], { check: true });
+    expect(reviewed.candidateCheck).toEqual({
+      frozenCount: 0,
+      predecessorDigest: predecessor.digest,
+      predecessorId: predecessor.id,
+    });
+    const replacement = `${AGENTS}-new`;
+    for (const check of [true, false]) {
+      const options = { check, superseded: 'keep' } as const;
+      const held = yield* publishOver(releases, [invoices('routine')], options);
+      expect(held.candidateCheck).toBeUndefined();
+      expect(held).toMatchObject({
+        missingFromBuild: [AGENTS],
+        outcome: 'kept_current',
+        unpublished: [],
+      });
+      expect(
+        yield* publishOver(releases, [shell({ key: replacement, lineage: { renamedFrom: [AGENTS] } })], options),
+      ).toMatchObject({
+        missingFromBuild: [LIST, `${LIST}.margins`],
+        outcome: 'kept_current',
+        unpublished: [replacement],
+      });
+    }
+    expect(releases).toHaveLength(1);
+  }),
+);
+
+it.effect('allows approved successors with lineage or explicit retirement and checks without writing', () =>
+  Effect.gen(function* coveredDeclarations() {
+    for (const lineage of [{ renamedFrom: [AGENTS] }, { splitFrom: AGENTS }] as const) {
+      const releases = [releaseAt(FIRST, 1)];
+      const modules = [invoices('routine'), shell({ key: `${AGENTS}-new`, lineage })];
+      const options = { approvedCompositionRevision: 'approved', superseded: 'keep' } as const;
+      expect(yield* publishOver(releases, modules, { ...options, check: true })).toMatchObject({
+        missingFromBuild: [],
+        outcome: 'publication_required',
+      });
+      expect(releases).toHaveLength(1);
+      expect(yield* publishOver(releases, modules, options)).toMatchObject({
+        missingFromBuild: [],
+        outcome: 'published',
+      });
+      expect(yield* publishOver(releases, modules, options)).toMatchObject({
+        missingFromBuild: [],
+        outcome: 'unchanged',
+      });
+    }
+    expect(
+      yield* publishOver([releaseAt(FIRST, 1)], [invoices('routine')], {
+        retired: [
+          {
+            key: CapabilityKeySchema.make(AGENTS),
+            moduleKey: ModuleKeySchema.make('shell-super-app'),
+            reason: 'Removed',
+            retiredIn: 'v2',
+          },
+        ],
+        superseded: 'keep',
+      }),
+    ).toMatchObject({ missingFromBuild: [], outcome: 'published' });
+  }),
+);
 
 it.effect('guards declarations superseded by releases stored before the facts', () =>
   Effect.gen(function* supersededWithoutFacts() {

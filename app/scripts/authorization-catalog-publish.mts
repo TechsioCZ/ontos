@@ -239,6 +239,35 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
   Effect.scoped,
 );
 
+export const candidateCheckSummary = (
+  report: Pick<AccessReleaseReport, 'outcome' | 'candidateCheck'>,
+  revision: string,
+): string | undefined => {
+  if (report.outcome === 'kept_current') {
+    return 'Current release held; candidate not evaluated.';
+  }
+  if (report.outcome !== 'publication_required' || !report.candidateCheck) {
+    return undefined;
+  }
+  const { frozenCount, predecessorDigest, predecessorId } = report.candidateCheck;
+  return `Candidate check: predecessorId=${predecessorId} predecessorDigest=${predecessorDigest} approvedRevision=${revision} frozen=${frozenCount}`;
+};
+
+const logCatalogDiagnostics = (report: AccessReleaseReport, revision: string, check: boolean) =>
+  Effect.gen(function* catalogDiagnostics() {
+    if (check) {
+      const summary = candidateCheckSummary(report, revision);
+      if (summary !== undefined) {
+        yield* Console.log(summary);
+      }
+    }
+    if (report.missingFromBuild.length > 0) {
+      yield* Console.log(
+        `Released capabilities missing from this build (${report.missingFromBuild.length}): ${report.missingFromBuild.join(', ')}.`,
+      );
+    }
+  });
+
 /** What the run established about the approved revision it read; a kept release is never called a match. */
 const verdictOf = (report: AccessReleaseReport, revision: string): string => {
   const composition = `approved Composition ${revision}`;
@@ -337,6 +366,7 @@ const command = Command.make(
         `Access catalog publication${check ? ' (check)' : ''}: ${report.outcome} release=${report.catalogSnapshotId ?? 'none'} attempt=${attempt} composition=${revision} tenants=${report.tenants} newItems=${report.recordedItems}`,
       );
       yield* Console.log(verdictOf(report, revision));
+      yield* logCatalogDiagnostics(report, revision, check);
       for (const { admits, key } of report.adminAdmissionChanges) {
         yield* Console.log(
           `Administration admission change: ${key} ${admits ? 'now admits' : 'no longer admits'} a company administrator to the tenant administration surface in this build.`,

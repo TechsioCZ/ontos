@@ -76,6 +76,12 @@ export interface AccessReleaseReport {
    * offered an item. An entry the current release recorded no admission for is not listed.
    */
   readonly adminAdmissionChanges: readonly AdminAdmissionChange[];
+  /** Only a successor check plans every tenant against the candidate, including non-followers. */
+  readonly candidateCheck?: {
+    readonly frozenCount: number;
+    readonly predecessorDigest: CatalogSnapshot['digest'];
+    readonly predecessorId: CatalogSnapshotId;
+  };
   /** The current release after the run; absent while no tenant has been bootstrapped. */
   readonly catalogSnapshotId?: CatalogSnapshotId;
   /**
@@ -90,6 +96,8 @@ export interface AccessReleaseReport {
    */
   readonly heldAtCurrent: readonly string[];
   readonly incompleteTenants: readonly string[];
+  /** Current keys the build neither declares, succeeds by lineage, nor explicitly retires. */
+  readonly missingFromBuild: readonly string[];
   /** `publication_required` is only reported by a check: the build differs from the current release. */
   readonly outcome: 'kept_current' | 'no_release_yet' | 'publication_required' | 'published' | 'unchanged';
   /** Items this run recorded; a repeated run records none. */
@@ -113,18 +121,13 @@ const changesRefusal = (error: { readonly code: string; readonly reason: string 
 const successorInstant = (millis: number, current: CatalogSnapshot): Date =>
   DateTime.toDateUtc(DateTime.makeUnsafe(Math.max(millis, current.publishedAt.getTime() + 1)));
 
-/**
- * Whether a build still declares every capability of a release, directly or as the named successor of
- * a rename or split, or explicitly retires it. A build that silently drops something may be older; only a
- * person's explicit run publishes that.
- */
-const declaresEverythingOf = (current: CatalogSnapshot, built: CatalogSnapshot): boolean => {
+const uncoveredKeys = (current: CatalogSnapshot, built: CatalogSnapshot): readonly string[] => {
   const covered = new Set<string>([
     ...built.entries.map(({ key }) => key),
     ...built.entries.flatMap(lineageParents),
     ...retiredKeysOf(built),
   ]);
-  return current.entries.every(({ key }) => covered.has(key));
+  return current.entries.flatMap(({ key }) => (covered.has(key) ? [] : [key])).toSorted();
 };
 
 /**
@@ -229,13 +232,20 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   }
   const content = contentDigest(built.success);
   if (contentDigest(current) === content) {
-    return { adminAdmissionChanges: [], heldAtCurrent: [], outcome: 'unchanged', unpublished: [] } as const;
+    return {
+      adminAdmissionChanges: [],
+      heldAtCurrent: [],
+      missingFromBuild: [],
+      outcome: 'unchanged',
+      unpublished: [],
+    } as const;
   }
   const admissions = adminAdmissionChanges(current, built.success);
+  const missingFromBuild = uncoveredKeys(current, built.success);
   // A run that keeps what is released never takes a capability away, so a build that lacks something
   // released is not published; what it declares differently is reported, because it reaches no tenant this way.
-  if (input.superseded === 'keep' && !declaresEverythingOf(current, built.success)) {
-    return { ...keptRelease(releases, current, built.success), adminAdmissionChanges: admissions };
+  if (input.superseded === 'keep' && missingFromBuild.length > 0) {
+    return { ...keptRelease(releases, current, built.success), adminAdmissionChanges: admissions, missingFromBuild };
   }
   // A build that only records facts the current release lacks supersedes nothing earlier.
   const superseded =
@@ -246,7 +256,7 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
     );
   if (superseded && input.superseded !== 'publish') {
     return input.superseded === 'keep'
-      ? { ...keptRelease(releases, current, built.success), adminAdmissionChanges: admissions }
+      ? { ...keptRelease(releases, current, built.success), adminAdmissionChanges: admissions, missingFromBuild }
       : yield* releaseRefusal(
           'access_catalog_release_superseded',
           `these declarations equal a release that ${current.id} superseded; publish them again explicitly`,
@@ -266,6 +276,7 @@ const planSuccessor = Effect.fn('AccessReleasePublication.planSuccessor')(functi
   return {
     adminAdmissionChanges: admissions,
     heldAtCurrent: [],
+    missingFromBuild,
     outcome: 'published',
     successor,
     unpublished: [],
@@ -426,6 +437,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
         frozen: [],
         heldAtCurrent: [],
         incompleteTenants: [],
+        missingFromBuild: [],
         outcome: 'no_release_yet',
         recordedItems: 0,
         tenants: 0,
@@ -475,12 +487,19 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
           const result = pending[index];
           return result === undefined || Result.isFailure(result);
         }),
+        missingFromBuild: planned.missingFromBuild,
         outcome: planned.outcome === 'published' ? 'publication_required' : planned.outcome,
         recordedItems: 0,
         tenants: tenantIds.length,
         unpublished: planned.unpublished,
       };
-      return checked;
+      if (successor === undefined) {
+        return checked;
+      }
+      return {
+        ...checked,
+        candidateCheck: { frozenCount: frozen.length, predecessorDigest: current.digest, predecessorId: current.id },
+      };
     }
     if (frozen.length > 0) {
       return yield* releaseRefusal(
@@ -545,6 +564,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
         const result = recorded[index];
         return result === undefined || Result.isFailure(result);
       }),
+      missingFromBuild: planned.missingFromBuild,
       outcome: planned.outcome,
       recordedItems: recorded.reduce((total, result) => total + (Result.isSuccess(result) ? result.success : 0), 0),
       tenants: recipients.length,
