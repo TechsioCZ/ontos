@@ -4,6 +4,8 @@ import { Effect, Schema, Struct } from 'effect';
 import { Hex } from 'effect/encoding';
 import { expect, it, rstest } from 'effect-rstest';
 
+import { bindableWorkloadOwner } from '../../src/access/workloads/integration-workload-registration.ts';
+import { resolveSessionSubjectRead } from '../../src/auth/external-identity/session-subject.ts';
 import { moduleReleaseWorkerName } from '../../src/http/module-release-identity.ts';
 import { buildApplicationCompositionCatalog } from '../../src/modules/application-composition-catalog.ts';
 import {
@@ -149,6 +151,19 @@ const browserModule = (
     },
   };
 };
+
+it.effect('publishes only the Core session receiver for integration enrollment independently of verticals', () =>
+  Effect.gen(function* coreSessionReceiver() {
+    expect(resolveSessionSubjectRead.descriptor.accessWorkload?.workloads).toEqual(['core.identity-resolver']);
+    for (const input of [composition(), composition([moduleFromContract(contract())])]) {
+      const { contracts } = yield* buildApplicationCompositionCatalog(input);
+      expect(bindableWorkloadOwner(contracts, 'core.identity-resolver')).toBe('core.identity');
+      expect(bindableWorkloadOwner(contracts, 'core.identity-provider')).toBeUndefined();
+      expect(bindableWorkloadOwner(contracts, 'core.media.integrity')).toBeUndefined();
+      expect(bindableWorkloadOwner(contracts, 'core.identity-resolver.other')).toBeUndefined();
+    }
+  }),
+);
 
 it.effect('accepts an intentionally empty approved inventory', () =>
   Effect.gen(function* emptyInventory() {

@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { Effect, Match } from 'effect';
 
+import { resolveSessionSubjectRead } from '../../auth/external-identity/session-subject.ts';
 import {
   IdentityLifecycleConflictError,
   IdentityPersistenceUnavailableError,
@@ -14,7 +15,7 @@ import type { AccessIntentError } from '../intent/errors.ts';
 /*
  * The workloads a Tenant administrator binds to one of the Tenant's integration Principals (a connector partner such as
  * Symmy) and registers for the selected company: `core.identity.register-integration-workloads`. A workload is
- * bindable when an installed, active module publishes it as a receiver workload of one of its Actions or operations.
+ * bindable when an active module publishes it through an installed contract or the built-in Core session Read.
  * A module's system workload (`systemWorkloads`, the Tenant's enrolled system Principal) and its internal workload
  * (`internalWorkloads`, held by the platform's own Principal) are never bound to an integration.
  */
@@ -46,7 +47,7 @@ export const integrationWorkloadStoreFailure = (failure: AccessIntentError) =>
   );
 
 /**
- * Which installed module publishes the workload as a receiver, unless it is that module's system workload or one of
+ * Which module publishes the workload as a receiver, unless it is that module's system workload or one of
  * its internal workloads, held in a Tenant or not.
  */
 export interface WorkloadPublishingManifest {
@@ -77,6 +78,12 @@ export const bindableWorkloadOwner = (
     )
   ) {
     return undefined;
+  }
+  // Core runs in the Shell, not a deployment contract. Publish just this workload-only receiver;
+  // adding another carrier to the Read must not silently expand integration enrollment.
+  const { accessWorkload, owningModuleKey } = resolveSessionSubjectRead.descriptor;
+  if (accessWorkload?.workloads.length === 1 && accessWorkload.workloads[0] === workloadKey) {
+    return owningModuleKey;
   }
   return contracts.find(({ manifest }) => {
     if (!workloadKeyBelongsToModule(workloadKey, manifest.module.id)) {

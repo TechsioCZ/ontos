@@ -1480,3 +1480,29 @@ it.effect("never shares a scope read through a caller's transaction across a pag
     expect(scopeReads.count).toBe(page.length + 1);
   }),
 );
+
+it.effect(
+  'separates exact session resolution from provider binding reads and writes for direct and batched decisions',
+  () =>
+    Effect.gen(function* identityWorkloads() {
+      const resolver = WorkloadKeySchema.make('core.identity-resolver');
+      const provider = WorkloadKeySchema.make('core.identity-provider');
+      for (const workloadKeys of [[resolver], [provider], [resolver, provider, BOUND_WORKLOAD]]) {
+        const { gate } = harness({ kinds: kindSource('integration'), workloadKeys });
+        const inputs = [resolver, provider, BOUND_WORKLOAD].map((key) =>
+          gateOf({ carrier: workloadCarrier('identity separation', [key]) }),
+        );
+        const expected =
+          workloadKeys.length === 1
+            ? [
+                workloadKeys.includes(resolver) ? 'ALLOWED' : 'DENIED',
+                workloadKeys.includes(provider) ? 'ALLOWED' : 'DENIED',
+                'DENIED',
+              ]
+            : ['DENIED', 'DENIED', 'ALLOWED'];
+        const decisions = yield* Effect.all(inputs.map((input) => gate.decide(input)));
+        expect(decisions.map((answer) => answer.outcome)).toEqual(expected);
+        expect((yield* gate.decideMany(inputs)).map((answer) => answer.outcome)).toEqual(expected);
+      }
+    }),
+);

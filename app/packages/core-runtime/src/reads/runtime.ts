@@ -1,3 +1,5 @@
+import { resolveSessionSubjectRead, SessionSubjectVerifier } from '../auth/external-identity/session-subject.ts';
+import type { SessionSubjectVerifierService } from '../auth/external-identity/session-subject.ts';
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
 import {
   CoreReadReceiverBindings,
@@ -246,6 +248,7 @@ export interface ReadRuntimeOptions {
    * deployed descriptor's paths only.
    */
   readonly releasedFieldPaths?: ReleasedFieldPathsService;
+  readonly sessionSubjectVerifier?: SessionSubjectVerifierService | undefined;
   readonly shellSystemReads?: ShellSystemReadRegistrations;
 }
 
@@ -1468,6 +1471,7 @@ const readRuntimeFromDependencies = <
   // oxlint-disable-next-line effect-native/no-dependency-parameters -- Runtime construction keeps the owner seams injectable for Core unit and integration harnesses.
   options: ReadRuntimeOptions,
 ) => {
+  const { sessionSubjectVerifier } = options;
   const shellSystemReads = captureShellSystemReadRegistrations(options.shellSystemReads);
   const receiverBindings = captureCoreReadReceiverBindings(options.receiverBindings);
   const withReadExecution: typeof withModuleOperationExecution = (input, effect) =>
@@ -2536,6 +2540,9 @@ const readRuntimeFromDependencies = <
             admittedCompositionRevision,
             gateAuthorization.listAccess,
             shellAccess,
+            Object.is(registration, resolveSessionSubjectRead) && sessionSubjectVerifier !== undefined
+              ? { principal, verifier: sessionSubjectVerifier }
+              : undefined,
           );
           // Owner `load` (scoped database reads only) runs inside this transaction and returns the
           // after-commit `finish`; the connection is back in the pool before `finish` runs.
@@ -2797,6 +2804,7 @@ const readRuntimeDependencies = Effect.gen(function* readRuntimeDependencies() {
         governByRelease(transaction ?? database.executor, parentKey, groups),
     } satisfies ReleasedFieldPathsService,
     scopeResolver,
+    sessionSubjectVerifier: Option.getOrUndefined(yield* Effect.serviceOption(SessionSubjectVerifier)),
   };
 });
 
@@ -2817,6 +2825,7 @@ export const ReadRuntimeLive = Layer.effect(
         receiverBindings,
         releasedFieldPaths,
         scopeResolver,
+        sessionSubjectVerifier,
       }) =>
         readRuntimeFromDependencies(
           database,
@@ -2831,6 +2840,7 @@ export const ReadRuntimeLive = Layer.effect(
               principalKinds,
               receiverBindings,
               releasedFieldPaths,
+              sessionSubjectVerifier,
             },
             'moduleCallRoute',
             Option.getOrUndefined(moduleCallRoute),
@@ -2865,6 +2875,7 @@ export const makeReadRuntimeLive = (
         receiverBindings,
         releasedFieldPaths,
         scopeResolver,
+        sessionSubjectVerifier,
       } = yield* readRuntimeDependencies;
       const shellSystemReads =
         hosting !== undefined && 'shellSystemReads' in hosting ? hosting.shellSystemReads : undefined;
@@ -2878,6 +2889,7 @@ export const makeReadRuntimeLive = (
           principalKinds,
           receiverBindings,
           releasedFieldPaths,
+          sessionSubjectVerifier,
         },
         'moduleCallRoute',
         Option.getOrUndefined(moduleCallRoute),

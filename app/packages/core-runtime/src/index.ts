@@ -1290,6 +1290,11 @@ export { coreActionCatalog, coreActionMcpCatalog } from './modules/actions/catal
 export type { CoreActionDescriptor } from './modules/actions/catalog.ts';
 export { ONTOS_SPICEDB_SCHEMA } from './permissions/schema.ts';
 
+export { resolveSessionSubjectRead, SessionSubjectVerifier } from './auth/external-identity/session-subject.ts';
+export type {
+  SessionSubjectVerification,
+  SessionSubjectVerifierService,
+} from './auth/external-identity/session-subject.ts';
 export { bindingSubjectRead, readPrincipalBinding, resolveExternalSubjectRead } from './auth/external-identity/read.ts';
 export { GrantedProvisioningNamespaces } from './auth/external-identity/namespace-authority.ts';
 export type { GrantedProvisioningNamespacesService } from './auth/external-identity/namespace-authority.ts';

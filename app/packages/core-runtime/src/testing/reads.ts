@@ -50,7 +50,7 @@ export interface ReadTestOwnerQuery {
 
 export interface ReadTestHarnessOptions extends Pick<
   ReadRuntimeOptions,
-  'accessDecision' | 'applicationComposition' | 'expectedDeployment' | 'shellSystemReads'
+  'accessDecision' | 'applicationComposition' | 'expectedDeployment' | 'sessionSubjectVerifier' | 'shellSystemReads'
 > {
   /** The access gate's scripted answer for every protected Read (a v2 carrier decides here). */
   readonly access?: TestAccessOutcome | Readonly<Record<string, TestAccessOutcome>>;
@@ -541,6 +541,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
   if (options.expectedDeployment !== undefined) {
     runtimeOptions = { ...runtimeOptions, expectedDeployment: options.expectedDeployment };
   }
+  runtimeOptions = { ...runtimeOptions, sessionSubjectVerifier: options.sessionSubjectVerifier };
   if (options.shellSystemReads !== undefined) {
     runtimeOptions = { ...runtimeOptions, shellSystemReads: options.shellSystemReads };
   }
