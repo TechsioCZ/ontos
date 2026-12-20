@@ -103,7 +103,7 @@ const backend = (options: BackendOptions = {}) => {
           ? orders.map((value) => ({
               ...value,
               market: {
-                currency: "USD",
+                currency: "ZZZ",
                 exchangeRate: "1",
                 marketCode: "invalid",
                 marketId: "71000000-0000-4000-8000-000000000093",

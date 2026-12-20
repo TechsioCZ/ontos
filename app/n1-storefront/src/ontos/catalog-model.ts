@@ -1,3 +1,4 @@
+import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { Option, Schema, Struct, flow } from "effect";
 import { categoryForestIssue } from "@app/merchandise/domain/category-forest";
 import { isStorefrontMediaPath, productMediaPath } from "./media-path";
@@ -59,7 +60,6 @@ const filled = flow(
   Option.filter((value) => value.length > 0),
   Option.getOrUndefined,
 );
-const StoreCurrencySchema = Schema.Literals(["CZK", "EUR", "PLN"]);
 const VariantPreviewItemsSchema = Schema.Array(
   Schema.Struct({ id: Schema.String, name: Schema.String }),
 ).check(Schema.isMaxLength(3));
@@ -96,7 +96,7 @@ export const CatalogResponseSchema = Schema.Struct({
   ),
   market: Schema.Struct({
     configured: Schema.Boolean,
-    currency: StoreCurrencySchema,
+    currency: MarketCurrencySchema,
     marketId: Schema.String,
   }),
   page: optionalNumber,
@@ -181,7 +181,7 @@ export const CatalogResponseSchema = Schema.Struct({
 });
 
 export const ProductCardModelSchema = Schema.Struct({
-  currency: StoreCurrencySchema,
+  currency: MarketCurrencySchema,
   description: Schema.String,
   id: Schema.String,
   image: Schema.NullOr(Schema.String),

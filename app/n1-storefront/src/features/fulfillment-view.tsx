@@ -1,4 +1,5 @@
 "use client";
+import { formatMarketAmount } from "./price-props";
 
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
@@ -6,21 +7,6 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { Link } from "@/features/plain-link";
 import type { Dictionary } from "@/i18n";
 import type { FulfillmentResult } from "@/ontos/fulfillment-model";
-
-const priceFormatters = {
-  CZK: {
-    cs: new Intl.NumberFormat("cs", { currency: "CZK", style: "currency" }),
-    en: new Intl.NumberFormat("en", { currency: "CZK", style: "currency" }),
-  },
-  EUR: {
-    cs: new Intl.NumberFormat("cs", { currency: "EUR", style: "currency" }),
-    en: new Intl.NumberFormat("en", { currency: "EUR", style: "currency" }),
-  },
-  PLN: {
-    cs: new Intl.NumberFormat("cs", { currency: "PLN", style: "currency" }),
-    en: new Intl.NumberFormat("en", { currency: "PLN", style: "currency" }),
-  },
-};
 
 /** Owner-backed information in the Figma article composition, never a checkout selector. */
 export const FulfillmentView = ({
@@ -58,9 +44,7 @@ export const FulfillmentView = ({
           <section className="flex min-w-0 flex-col gap-4" key={method.id}>
             <h2 className="text-lg font-semibold">{method.title}</h2>
             <p className="text-lg font-bold">
-              {priceFormatters[result.info.currency][locale === "en" ? "en" : "cs"].format(
-                method.priceMinor / 100,
-              )}
+              {formatMarketAmount(method.priceMinor, locale, result.info.currency, "fixed")}
             </p>
             <p className="text-fg-secondary">{d.fulfillment.shippingDescriptions[method.id]}</p>
           </section>

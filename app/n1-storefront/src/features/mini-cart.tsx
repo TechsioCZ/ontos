@@ -1,4 +1,5 @@
 "use client";
+import { formatMarketAmount } from "./price-props";
 
 import { useEffect, useRef, useState } from "react";
 import NextImage from "next/image";
@@ -83,9 +84,6 @@ const MiniCartTrigger = ({
     </span>
   </Popover.Trigger>
 );
-const formatMoney = (amount: number, currency: string, locale: string) =>
-  new Intl.NumberFormat(locale, { currency, style: "currency" }).format(amount / 100);
-
 const remainingStock = (entry: CartEntry, dictionary: Dictionary, locale: string) => {
   const quantity = entry.stockQuantity;
   if (quantity === undefined || quantity === null || quantity <= 0 || quantity >= 5) {
@@ -118,6 +116,10 @@ const MiniCartLine = ({
   priceConfirmed: boolean;
 }) => {
   const cart = useCart();
+  const currency = cart?.scope?.currency;
+  if (currency === undefined) {
+    return null;
+  }
   const value = draft?.value ?? String(entry.quantity);
   const stockLabel = remainingStock(entry, d, locale);
   const maximum = cartQuantityMaximum(entry.stockQuantity, entry.packageQuantity);
@@ -157,7 +159,7 @@ const MiniCartLine = ({
           {priceConfirmed ? (
             <PriceBlock
               amountLabel={d.priceExcludingVat.replace("{amount}", () =>
-                formatMoney(entry.expectedUnitPriceMinor, cart?.scope?.currency ?? "CZK", locale),
+                formatMarketAmount(entry.expectedUnitPriceMinor, locale, currency, "fixed"),
               )}
               className="n1-mini-cart-price"
               state="known"
@@ -271,9 +273,14 @@ const MiniCartTotals = ({
   let vat = d.shopping.unresolved;
   let total = d.shopping.unresolved;
   if (displayed !== null && displayed.totalMinor !== null && displayed.totalVatMinor !== null) {
-    total = formatMoney(displayed.totalMinor, currency, locale);
-    net = formatMoney(displayed.totalMinor - displayed.totalVatMinor, currency, locale);
-    vat = formatMoney(displayed.totalVatMinor, currency, locale);
+    total = formatMarketAmount(displayed.totalMinor, locale, currency, "fixed");
+    net = formatMarketAmount(
+      displayed.totalMinor - displayed.totalVatMinor,
+      locale,
+      currency,
+      "fixed",
+    );
+    vat = formatMarketAmount(displayed.totalVatMinor, locale, currency, "fixed");
   }
   return (
     <TotalsSummary

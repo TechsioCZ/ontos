@@ -1,3 +1,4 @@
+import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
 import { ShippingMethodSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { makeProblemDetailsSchema } from "@app/shared-contracts/problem-details";
 import { Schema } from "effect";
@@ -8,7 +9,7 @@ const nonnegativeMinor = Schema.Int.check(
   Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 }),
 );
 export const CartScopeSchema = Schema.Struct({
-  currency: Schema.Literals(["CZK", "EUR", "PLN"]),
+  currency: MarketCurrencySchema,
   legalEntityId: Schema.String.check(Schema.isUUID()),
   marketId: id,
   tenantId: Schema.String.check(Schema.isUUID()),
