@@ -25,7 +25,6 @@ export {
   CommercePortalAuthMfaTotpUriResultSchema,
   CommercePortalAuthMfaVerificationResultSchema,
   CommercePortalAuthMfaVerifyBackupCodeBodySchema,
-  CommercePortalAuthMfaVerifyTotpBodySchema,
 } from '../../../../shared/portal-auth/mfa-api.ts';
 export type {
   CommercePortalAuthMfaBackupCodesResult,
