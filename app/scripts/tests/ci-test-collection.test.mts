@@ -152,6 +152,7 @@ const artifactUnitJob = 'workspace-unit-artifacts';
 const browserJob = 'browser-integration';
 const playwrightTestCommand = 'playwright test';
 const weightedShardScript = 'scripts/ci/rstest-weighted-shard.sh';
+const gateConfig = '$PWD/scripts/ci/gate.mts';
 const absoluteWeightedShardScript = `$PWD/${weightedShardScript}`;
 const integrationShellSource = `\${BASH_SOURCE[0]}`;
 const contractGenerators = new Set(
@@ -670,6 +671,7 @@ const understoodAndLists = new Set([
 const supportedDoubleQuote = (literal: string, terminalExec: boolean) =>
   !/[`\\]/u.test(literal) &&
   (!literal.includes('$') ||
+    literal === gateConfig ||
     literal === absoluteWeightedShardScript ||
     (terminalExec && literal === integrationShellSource));
 const supportedQuote = (quote: string, literal: string, terminalExec: boolean) =>
@@ -847,7 +849,7 @@ const runnerOption = (selection: RunnerSelection, option: string, value: string)
     Match.when('--exclude', () => ({ ...selection, excludes: [...selection.excludes, value] })),
     Match.whenOr('-t', '--testNamePattern', () => ({ ...selection, namePattern: value })),
     Match.when('--config', () => {
-      expect(value, 'Unsupported runner config selector').toBe(rstestConfig);
+      expect([rstestConfig, gateConfig], 'Unsupported runner config selector').toContain(value);
       return selection;
     }),
     Match.when('--shard', () => {

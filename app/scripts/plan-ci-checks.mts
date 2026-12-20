@@ -449,18 +449,25 @@ export const planCiChecks = (input: PlanInput) => {
   // affected plan. So the unit matrix stays complete for it and the integration matrix narrows to the root shards.
   const rootOnly = affected.length > 0 && affected.every(({ directory }) => directory === '.');
   const narrowedUnit = templates.unit.flatMap((entry) => {
-    const filters = entry.commands.split('\n')[0] ?? '';
-    const selected = matchingPackages(filters, affected);
-    if (selected.length === 0) {
-      return [];
-    }
-    // A row whose every package is affected runs exactly as planned, including a weighted shard of one package.
-    if (selected.length === matchingPackages(filters, packages).length) {
-      return [entry];
-    }
-    // Only the package list narrows: the row's own commands, scripts and worker flags run as authored.
-    const selectedFilters = selected.map(({ directory }) => `--filter ./${directory}`).join(' ');
-    return [{ ...entry, commands: entry.commands.replaceAll(/(?:--filter\s+\S+\s*)+/gu, `${selectedFilters} `) }];
+    // A row can mix runners with disjoint package lists. Narrow each command independently.
+    const commands = entry.commands
+      .split('\n')
+      .flatMap((command) => {
+        if (command.trim() === '') {
+          return [command];
+        }
+        const selected = matchingPackages(command, affected);
+        if (selected.length === 0) {
+          return [];
+        }
+        if (selected.length === matchingPackages(command, packages).length) {
+          return [command];
+        }
+        const filters = selected.map(({ directory }) => `--filter ./${directory}`).join(' ');
+        return [command.replaceAll(/(?:--filter\s+\S+\s*)+/gu, `${filters} `)];
+      })
+      .join('\n');
+    return commands.trim() === '' ? [] : [{ ...entry, commands }];
   });
   const selectedUnit = rootOnly ? templates.unit : narrowedUnit;
   const scopes = selectedScopes(input, narrowedUnit);
