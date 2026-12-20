@@ -35,10 +35,6 @@ const reserved =
       Effect.mapError(() => new MigrationFenceError()),
     );
 const requireTrue = (result: boolean) => (result ? Effect.void : Effect.fail(new MigrationFenceError()));
-const trySessionLock = (query: Query, sql: string, params: number[]) =>
-  query(sql, params).pipe(
-    Effect.tapError(() => query('select pg_terminate_backend(pg_backend_pid())', []).pipe(Effect.ignore)),
-  );
 const acquire = (query: Query, kind: 'exclusive' | 'session' | 'transaction') =>
   Effect.gen(function* acquireGate() {
     const fn = {
@@ -48,71 +44,72 @@ const acquire = (query: Query, kind: 'exclusive' | 'session' | 'transaction') =>
     }[kind];
     for (let retry = 0; retry < 300; retry += 1) {
       const sql = `select ${fn}(${gate})`;
-      if (yield* kind === 'transaction' ? query(sql, []) : trySessionLock(query, sql, [])) {
+      if (yield* query(sql, [])) {
         return yield* Effect.void;
       }
       yield* Effect.sleep('100 millis');
     }
     return yield* Effect.fail(new MigrationFenceError());
   });
-// An ambiguous unlock must never return a potentially locked session to a pool.
-const cleanup = (query: Query, release: Effect.Effect<void, MigrationFenceError>) =>
+// Must invalidate this physical lease (PgPool.invalidate on the reserved wire
+// connection), or close its dedicated owner scope / standalone pg Client.
+// SqlClient.reserve alone has no eviction API. Never just release a pooled pin.
+type Evict = Effect.Effect<void>;
+const cleanup = (evict: Evict, release: Effect.Effect<void, MigrationFenceError>) =>
   release.pipe(
-    Effect.catchTag('MigrationFenceError', (failure) =>
-      query('select pg_terminate_backend(pg_backend_pid())', []).pipe(
-        Effect.ignore,
-        Effect.andThen(Effect.die(failure)),
-      ),
-    ),
+    Effect.onError(() => evict),
+    Effect.orDie,
   );
 const unlock = (query: Query, shared: boolean) =>
   query(`select pg_advisory_unlock${shared ? '_shared' : ''}(${gate})`, []).pipe(Effect.flatMap(requireTrue));
+
+/** Run immediately after taking the publication lock, before any authority mutation. */
+export const drainMigrationWriters = (connection: Pick<Connection, 'executeValues'>, evict: Evict) => {
+  const query = reserved(connection);
+  return Effect.uninterruptible(
+    Effect.gen(function* drain() {
+      yield* acquire(query, 'exclusive');
+      yield* query(ownsPublication, []).pipe(Effect.flatMap(requireTrue));
+      yield* unlock(query, false);
+    }).pipe(Effect.onError(() => evict)),
+  );
+};
 
 /** On the reserved publisher, outside BEGIN. Returns only after all admitted writers drain and the attempt is revoked. */
 export const withMigrationAttempt = <A, E, R>(
   connection: Pick<Connection, 'executeValues'>,
   writers: (attempt: string) => Effect.Effect<A, E, R>,
+  evict: Evict,
 ) =>
   Effect.scoped(
     Effect.gen(function* publishAttempt() {
       const query = reserved(connection);
       const bytes = randomBytes(16);
-      let gated = false;
-      const installed: number[] = [];
-      yield* Effect.acquireRelease(Effect.void, () =>
-        cleanup(
-          query,
-          Effect.gen(function* revokeAttempt() {
-            if (installed.length > 0 && !gated) {
-              yield* acquire(query, 'exclusive');
-              gated = true;
-            }
-            for (const [i, word] of installed.entries()) {
-              yield* query(`select pg_advisory_unlock(${slots[i]}, $1::integer)`, [word]).pipe(
-                Effect.flatMap(requireTrue),
-              );
-            }
-            if (gated) {
-              yield* unlock(query, false);
-            }
-          }),
-        ),
-      );
-      yield* Effect.uninterruptible(
+      const words = slots.map((_, i) => bytes.readInt32BE(i * 4));
+      yield* Effect.acquireRelease(
         Effect.gen(function* installAttempt() {
           yield* acquire(query, 'exclusive');
-          gated = true;
           yield* query(ownsPublication, []).pipe(Effect.flatMap(requireTrue));
-          for (const [i, slot] of slots.entries()) {
-            const word = bytes.readInt32BE(i * 4);
-            yield* trySessionLock(query, `select pg_try_advisory_lock(${slot}, $1::integer)`, [word]).pipe(
+          for (const [i, word] of words.entries()) {
+            yield* query(`select pg_try_advisory_lock(${slots[i]}, $1::integer)`, [word]).pipe(
               Effect.flatMap(requireTrue),
             );
-            installed.push(word);
           }
           yield* unlock(query, false);
-          gated = false;
-        }),
+        }).pipe(Effect.onError(() => evict)),
+        () =>
+          cleanup(
+            evict,
+            Effect.gen(function* revokeAttempt() {
+              yield* acquire(query, 'exclusive');
+              for (const [i, word] of words.entries()) {
+                yield* query(`select pg_advisory_unlock(${slots[i]}, $1::integer)`, [word]).pipe(
+                  Effect.flatMap(requireTrue),
+                );
+              }
+              yield* unlock(query, false);
+            }),
+          ),
       );
       return yield* writers(bytes.toString('hex'));
     }),
@@ -124,6 +121,7 @@ const writer = <A, E, R>(
   attempt: string | undefined,
   mode: 'session' | 'transaction',
   work: Effect.Effect<A, E, R>,
+  evict: Evict,
 ) =>
   Effect.scoped(
     Effect.gen(function* admitWriter() {
@@ -132,7 +130,9 @@ const writer = <A, E, R>(
       }
       const bytes = Buffer.from(attempt, 'hex');
       yield* mode === 'session'
-        ? Effect.acquireRelease(acquire(query, mode), () => cleanup(query, unlock(query, true)))
+        ? Effect.acquireRelease(acquire(query, mode).pipe(Effect.onError(() => evict)), () =>
+            cleanup(evict, unlock(query, true)),
+          )
         : acquire(query, mode);
       yield* query(
         verify,
@@ -146,7 +146,8 @@ export const withMigrationWriter = <A, E, R>(
   attempt: string | undefined,
   mode: 'session' | 'transaction',
   work: Effect.Effect<A, E, R>,
-) => writer(reserved(connection), attempt, mode, work);
+  evict: Evict,
+) => writer(reserved(connection), attempt, mode, work, evict);
 
 /** A connected owner-resolved Client, never a Pool. */
 export const withPgMigrationWriter = <A, E, R>(
@@ -154,6 +155,7 @@ export const withPgMigrationWriter = <A, E, R>(
   attempt: string | undefined,
   mode: 'session' | 'transaction',
   work: Effect.Effect<A, E, R>,
+  evict: Evict,
 ) => {
   const query: Query = (sql, params) =>
     Effect.tryPromise({
@@ -163,5 +165,5 @@ export const withPgMigrationWriter = <A, E, R>(
         return Object.values(result.rows[0] ?? {})[0] === true;
       },
     });
-  return writer(query, attempt, mode, work);
+  return writer(query, attempt, mode, work, evict);
 };
