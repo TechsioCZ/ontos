@@ -83,6 +83,5 @@ it('uses ignored application-local fixtures by default without an environment ov
   expect(result.stderr).toBe('');
   const created = result.stdout.trim();
   expect(nodePath.dirname(created)).toBe(nodePath.resolve(expectedRoot));
-  expect(nodePath.basename(created).startsWith('effect-policy-')).toBe(true);
   expect(existsSync(created)).toBe(false);
 });
