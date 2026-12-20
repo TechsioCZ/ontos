@@ -607,6 +607,7 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   );
   const identity = createHash('sha256')
     .update(yield* fs.readFileString(workerChild))
+    .update(yield* fs.readFileString(`${c14AppRoot}/scripts/outbox-worker-host-proof-teardown.mts`))
     .update(contract.deployment.buildMarker)
     .digest('hex')
     .slice(0, 32);

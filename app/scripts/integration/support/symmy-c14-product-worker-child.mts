@@ -3,6 +3,7 @@ import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Duration, Effect, FileSystem, Layer, Option, Schedule, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
+import { hostProofTeardown } from '../../outbox-worker-host-proof-teardown.mts';
 import { holdC14ModuleCredential } from './symmy-c14-module-credential-channel.mts';
 
 // The bundle aliases the Symmy host name to the worker owner's own host; ONTOS_C14_WORKER_APP_ID names that owner.
@@ -34,4 +35,5 @@ const run = Effect.gen(function* runActualOwnerWorker() {
 });
 NodeRuntime.runMain(
   run.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer))),
+  { teardown: hostProofTeardown },
 );

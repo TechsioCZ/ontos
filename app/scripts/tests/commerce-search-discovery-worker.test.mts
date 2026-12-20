@@ -16,7 +16,7 @@ import {
   observeDiscoveryIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 import { waitForDiscoveryWorker } from '../integration/support/commerce-search-discovery-worker.mts';
-import { hostProofTeardown } from '../outbox-worker-host-proof-fixture.mts';
+import { hostProofTeardown } from '../outbox-worker-host-proof-teardown.mts';
 
 const admin = Statement.make(Effect.die('offline statement only'), PgClient.makeCompiler(), [], (rows) => rows);
 const tenantId = '00000000-0000-4000-8000-000000000002';

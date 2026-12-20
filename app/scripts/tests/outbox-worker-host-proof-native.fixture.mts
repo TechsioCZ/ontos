@@ -18,11 +18,11 @@ import {
   deriveHostProofSnapshot,
   HostProofTopologySchema,
   HostWorkerArtifactSchema,
-  hostProofTeardown,
   OutboxWorkerHostProofFixtureError,
   serveHostProofSource,
   verifyHostProofOwnerIdentities,
 } from '../outbox-worker-host-proof-fixture.mts';
+import { hostProofTeardown } from '../outbox-worker-host-proof-teardown.mts';
 
 const nativeHostAdmissionControl = Effect.gen(function* nativeHostAdmissionControls() {
   const workspaceRoot = process.cwd();

@@ -9,20 +9,7 @@ import {
   resolveUltramodernSourceRevision,
 } from '@modern-js/app-tools-extensions/release-identity';
 import { and, eq, sql } from 'drizzle-orm';
-import {
-  Cause,
-  Config,
-  DateTime,
-  Duration,
-  Effect,
-  Exit,
-  FileSystem,
-  Layer,
-  Redacted,
-  Ref,
-  Runtime,
-  Schema,
-} from 'effect';
+import { Config, DateTime, Duration, Effect, FileSystem, Layer, Redacted, Ref, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
@@ -66,20 +53,12 @@ import { deriveOntosModuleDeploymentContract } from './generate-ontos-module-con
 import { createShellRuntimeContract } from './generate-ontos-shell-runtime-contract.mts';
 import { readOutboxWorkerHost, renderOutboxWorkerHostEntry } from './generate-outbox-worker-deployment.mjs';
 import { OUTBOX_WORKER_BUNDLE, OUTBOX_WORKER_HOST } from './outbox-worker-delivery.mjs';
+import { hostProofTeardown } from './outbox-worker-host-proof-teardown.mts';
 
 export class OutboxWorkerHostProofFixtureError extends Schema.TaggedError<OutboxWorkerHostProofFixtureError>()(
   'OutboxWorkerHostProofFixtureError',
   { reason: Schema.String },
 ) {}
-
-/** Expected process shutdown succeeds only after every scoped finalizer has completed successfully. */
-export const hostProofTeardown: Runtime.Teardown = (exit, onExit) => {
-  if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
-    onExit(0);
-    return;
-  }
-  Runtime.defaultTeardown(exit, onExit);
-};
 
 const fail = (reason: string) => new OutboxWorkerHostProofFixtureError({ reason });
 const jsonBytes = (text: string) => new TextEncoder().encode(text);
