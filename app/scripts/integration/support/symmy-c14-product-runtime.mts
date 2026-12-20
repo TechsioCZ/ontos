@@ -192,6 +192,8 @@ export const productComposition = Effect.fn('SymmyC14ProductFixture.composition'
   backends: Readonly<Record<string, string>>,
   fixtureOwners: readonly C14PolicyFixtureOwner[] = [],
   omittedOwners: readonly ('commerce-customer-context' | 'party-registry')[] = [],
+  /** Further published owners of the composition, by app id. */
+  additionalOwners: readonly string[] = [],
 ) {
   const owners = [
     'symmy-integration',
@@ -205,6 +207,7 @@ export const productComposition = Effect.fn('SymmyC14ProductFixture.composition'
     'commerce-market-catalog',
     ...(fixtureOwners.includes('assortment') ? ['storefront-registry'] : []),
     ...fixtureOwners,
+    ...additionalOwners,
   ];
   const omitted = new Set<string>(omittedOwners);
   const contracts = yield* Effect.forEach(
