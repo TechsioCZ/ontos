@@ -12,6 +12,7 @@ import { ApplicationCompositionValidationError } from '../../packages/core-runti
 
 import {
   AppHostError,
+  admitLegacyExpansion,
   hostReleaseOperation,
   migrateHostRelease,
   requirePublishedRelease,
@@ -849,6 +850,20 @@ it.effect('checks initial cutover or seals the predecessor before SQL and verifi
       yield* migrateHostRelease(input);
       expect(events).toEqual([phase === 'migrated' ? 'old' : 'cutover', 'sql', 'verify', 'completed']);
     }
+  }),
+);
+
+it.effect('only a fresh replacement may install missing activation evidence', () =>
+  Effect.gen(function* test() {
+    const { events, record } = migrationFixture('active');
+    const expand = record('expand');
+    const fresh = Option.some({ firstBootMillis: 1, restart: false });
+    const restart = Option.some({ firstBootMillis: 1, restart: true });
+    expect(yield* Effect.isFailure(admitLegacyExpansion(restart, 'new', 'old', expand))).toBe(true);
+    expect(yield* Effect.isFailure(admitLegacyExpansion(fresh, 'new', 'new', expand))).toBe(true);
+    expect(events).toEqual([]);
+    yield* admitLegacyExpansion(fresh, 'new', 'old', expand);
+    expect(events).toEqual(['expand']);
   }),
 );
 

@@ -2233,6 +2233,19 @@ export const hostReleaseOperation = <Session, Guard, E, R, A, F, S, Locked>(
   lock: (operation: (session: Session) => Effect.Effect<A, E | F, R | S>) => Locked,
 ) => lock((session) => migrate(session).pipe(Effect.flatMap((guard) => publish(session, guard))));
 
+/** Legacy rows have no activation evidence. Only a fresh replacement may establish it. */
+export const admitLegacyExpansion = <E, R>(
+  boot: Parameters<typeof restartMayPublish>[0]['boot'],
+  ownRevision: string,
+  holderRevision: string,
+  expand: Effect.Effect<void, E, R>,
+) => {
+  if (holderRevision === ownRevision || Option.exists(boot, ({ restart }) => restart)) {
+    return Effect.fail(failure(HOST_SUPERSEDED));
+  }
+  return expand;
+};
+
 /** A renewal cannot replace a sealed revision. Only a different, observed release can finish that cutover. */
 export const migrateHostRelease = <E, R, F, S, V, W>(input: {
   readonly boot: Parameters<typeof restartMayPublish>[0]['boot'];
@@ -2955,22 +2968,34 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const migrateRelease = Effect.fn('AppHost.migrateRelease')(function* migrateRelease(
       session: ApplicationCompositionReleaseSession,
     ) {
-      const initialized = Effect.gen(function* inspectAuthority() {
-        const [catalog] = yield* database.executor.execute<{ initialized: boolean }>(
-          sql`select to_regclass('core.application_composition_authority') is not null as initialized`,
+      const read = Effect.gen(function* readMigrationHolder() {
+        const [catalog] = yield* database.executor.execute<{ activated: boolean; initialized: boolean }>(
+          sql`select to_regclass('core.application_composition_authority') is not null as initialized,
+            exists(select 1 from information_schema.columns where table_schema='core'
+              and table_name='application_composition_authority' and column_name='revision_activated_at') as activated`,
           'objects',
         );
         if (catalog === undefined) {
           return yield* failure('Unable to inspect the composition authority');
         }
-        return catalog.initialized;
-      });
-      // Use the journaled expansion, never a guessed activation derived from the lease or boot clock.
-      if (yield* initialized) {
-        yield* installApplicationCompositionCompletionSchema();
-      }
-      const read = Effect.gen(function* readMigrationHolder() {
-        return (yield* initialized) ? (yield* readAuthority)[0] : undefined;
+        if (!catalog.activated || !catalog.initialized) {
+          const [legacy] = catalog.initialized
+            ? yield* database.executor.execute<{ revision: string }>(
+                sql`select revision from core.application_composition_authority where authority_key = 'active'`,
+                'objects',
+              )
+            : [];
+          if (legacy === undefined) {
+            return legacy;
+          }
+          yield* admitLegacyExpansion(
+            boot,
+            releaseSnapshot.composition.revision,
+            legacy.revision,
+            installApplicationCompositionCompletionSchema(),
+          );
+        }
+        return (yield* readAuthority)[0];
       });
       return yield* migrateHostRelease({
         boot,

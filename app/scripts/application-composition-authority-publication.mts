@@ -1489,11 +1489,6 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
                 .where(eq(applicationCompositionAuthority.authorityKey, 'active')))[0]
             : undefined;
         state.authorityPhase = current?.phase ?? 'absent';
-        if (current !== undefined && current.phase !== 'migrated') {
-          // This opt-in additive Core expansion is safe for old writers. Install and journal it
-          // before the verifier selects its columns; incompatible owner DDL remains deferred.
-          yield* installApplicationCompositionCompletionSchema();
-        }
         if (resumeMigratedRevision !== undefined) {
           if (current?.phase !== 'migrated' || current.revision !== resumeMigratedRevision) {
             return yield* unavailable('The schema retry no longer identifies the exact migrated authority');
@@ -1514,6 +1509,7 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
             'The completed migration requires replacement publication before another migration',
           );
         } else if (current.phase !== 'sealed') {
+          yield* installApplicationCompositionCompletionSchema();
           const remainingDrainMs = Math.max(1, Math.min(drainMs, deadline - (yield* Clock.currentTimeMillis)));
           // From closing admission to the seal's commit, any early end returns this revision to active.
           yield* Effect.gen(function* drainAndSeal() {
@@ -1540,6 +1536,7 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
           // finishes and releases owner SHARE locks before incompatible owner DDL begins.
           yield* verifyInitialCutover;
           yield* requireNoLegacyRuntimeTransactions();
+          yield* installApplicationCompositionCompletionSchema();
           yield* withVerifiedLegacyTransition(current.revision, (transaction) =>
             transaction
               .select({

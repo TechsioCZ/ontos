@@ -5,6 +5,8 @@ import { Effect, FileSystem, Path } from 'effect';
 import { CoreDatabase } from '../packages/core-runtime/src/db/client.ts';
 import { ApplicationCompositionAuthorityError } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 
+import { authorityTransaction } from './application-composition-publication-backend.mts';
+
 // Compatible opt-in Core expansions, in journal order. The dead-delivery resolution ledger must exist while
 // the old release drains, because an operator may need it to redrive or release a dead tracked delivery. The drain
 // abandonment ledger must exist then too: it is what returns a draining authority to active when the drain fails.
@@ -70,7 +72,9 @@ export const installApplicationCompositionCompletionSchema = Effect.fn(
             migrationsTable: '__drizzle_migrations_core',
           }),
       });
-      yield* migration;
+      // Pin the entire migrator, including journal setup before Drizzle's nested transaction.
+      // Effect SQL resolves the executor's transaction service on the lock holder until commit.
+      yield* authorityTransaction(database.executor, () => migration);
     }),
   ).pipe(Effect.mapError(unavailable));
 });
