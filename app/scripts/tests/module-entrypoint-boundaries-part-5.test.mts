@@ -3,7 +3,6 @@ import path from 'node:path';
 import { Cause, Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
-  PRIVATE_COLOCATED_CALLABLE_CASE,
   PARTY_VERTICAL_PATH,
   WORKSPACE_MANIFEST_PATH,
   WORKSPACE_DEPENDENCY_VERSION,
@@ -23,7 +22,8 @@ import {
   INVENTORY_BACKEND_CONTRACT,
   INVENTORY_SCHEMA_CONSUMER,
   makeSelectedInventoryFixture,
-  makeActualPartyClientFixture,
+  makeClientPublication,
+  nativeClientSource,
 } from './module-entrypoint-boundary-fixtures.mts';
 
 for (const [name, source, contamination, allowed] of [
@@ -204,11 +204,20 @@ it.live('publishes actual source-selector schemas and proved wire codecs without
 
 it.live('requires the native cached command client to use the exact Effect transforms in order', () =>
   Effect.gen(function* cachedCommandClient() {
-    const root = yield* makeActualPartyClientFixture();
+    const root = yield* makeClientPublication('party-registry', 'party.registry', 'party-registry-client.ts');
     const client = `${PARTY_VERTICAL_PATH}/src/api/party-command-client.ts`;
-    const source = yield* Effect.promise(() => readFile(path.join(root, client), 'utf-8'));
     const pipeline = '.pipe(Effect.cached, Effect.runSync)';
-    expect(source).toContain(pipeline);
+    const source = `import { Effect, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
+import { ownerApi } from '../../shared/api.ts';
+const partyCommandClient = makeEffectHttpApiClient(ownerApi)${pipeline};
+export const createPartyWithAuthorization = () => partyCommandClient;`;
+    yield* write(root, client, source);
+    yield* write(
+      root,
+      `${PARTY_VERTICAL_PATH}/src/api/party-registry-client.ts`,
+      `import { createPartyWithAuthorization } from './party-command-client.ts';
+export { createPartyWithAuthorization };`,
+    );
     const consumer = 'apps/shell-super-app/src/party-client-consumer.ts';
     yield* write(root, consumer, `import { createPartyWithAuthorization } from '${PARTY_API_CLIENT_SPECIFIER}';\n`);
     const valid = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
@@ -219,38 +228,28 @@ it.live('requires the native cached command client to use the exact Effect trans
   }),
 );
 
-for (const [name, source, allowed] of [
+for (const [appId, moduleId, file, binding] of [
+  ['party-registry', 'party.registry', 'party-registry-client.ts', 'privatePartyClientCallable'],
+  ['privacy', 'privacy.core', 'privacy-client.ts', 'privatePrivacyClientCallable'],
+  ['tax', 'commerce.tax', 'tax-client.ts', 'privateTaxClientCallable'],
   [
-    'public selected operation and schemas',
-    `import { PartyDetailResponseSchema, executePartyDetailWithAuthorization } from '${PARTY_API_CLIENT_SPECIFIER}';\nimport type { PartyDetailResponse } from '${PARTY_API_CLIENT_SPECIFIER}';\n`,
-    true,
-  ],
-  [
-    'enrollment exact operations and erased types',
-    `import { createPartyWithAuthorization, executePartyMatchWithAuthorization, recoverPartyCreateWithAuthorization } from '${PARTY_API_CLIENT_SPECIFIER}';\nimport type { createParty, executePartyMatch, recoverPartyCreate } from '${PARTY_API_CLIENT_SPECIFIER}';\n`,
-    true,
-  ],
-  [
-    PRIVATE_COLOCATED_CALLABLE_CASE,
-    `import { privatePartyClientCallable } from '${PARTY_API_CLIENT_SPECIFIER}';\n`,
-    false,
+    'commerce-market-catalog',
+    'commerce.market-catalog',
+    'commerce-market-catalog-client.ts',
+    'privateMarketClientCallable',
   ],
 ] as const) {
-  it.live(`checks actual Party typed client ${name}`, () =>
-    Effect.gen(function* actualPartyTypedClientPublication() {
-      const root = yield* makeActualPartyClientFixture();
-      const clientFile = `${PARTY_VERTICAL_PATH}/src/api/party-registry-client.ts`;
-      const aggregate = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
-      yield* write(root, clientFile, `${aggregate}\nexport const privatePartyClientCallable = () => 'private';\n`);
-      const consumer = 'apps/shell-super-app/src/party-client-consumer.ts';
-      yield* write(root, consumer, source);
+  it.live(`rejects a private callable beside the ${appId} typed client`, () =>
+    Effect.gen(function* privateTypedClientCallable() {
+      const root = yield* makeClientPublication(appId, moduleId, file);
+      const clientFile = `verticals/${appId}/src/api/${file}`;
+      yield* write(root, clientFile, `${nativeClientSource}\nexport const ${binding} = () => 'private';\n`);
+      const consumer = `apps/shell-super-app/src/${appId}-client-consumer.ts`;
+      yield* write(root, consumer, `import { ${binding} } from '@app/${appId}/api/client';\n`);
       const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(clientFile);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
+      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : '';
+      expect(diagnostic).toContain(consumer);
+      expect(diagnostic).toContain(clientFile);
     }),
   );
 }

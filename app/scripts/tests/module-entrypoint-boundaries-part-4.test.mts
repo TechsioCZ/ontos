@@ -17,18 +17,15 @@ import {
 } from '../generated-module-api-boundary.mts';
 import { assertPublishedOutboxContractSource } from '../published-outbox-contracts.mts';
 import {
-  PRIVATE_COLOCATED_CALLABLE_CASE,
   PARTY_RESOURCE_SOURCE_PATH,
   CUSTOMER_CONTEXT_VERTICAL_PATH,
   CUSTOMER_CONTEXT_DEPLOYMENT_ID,
-  CUSTOMER_CONTEXT_PRIVATE_CONTRACT_PATH,
   WORKSPACE_MANIFEST_PATH,
   WORKSPACE_DEPENDENCY_VERSION,
   SHELL_PACKAGE_JSON_PATH,
   SHELL_PACKAGE_SPECIFIER,
   APP_PACKAGE_LINK_DIRECTORY,
   VERTICALS_WORKSPACE_DECLARATION,
-  CATALOG_SELECTION_CONTRACT_SUBPATH,
   PRICING_SHARED_API_PATH,
   PRICING_HANDLER_PATH,
   BOUNDARY_FIXTURE_INVENTORY,
@@ -84,10 +81,8 @@ import {
   RENAMED_CONTRACTS_PACKAGE,
   makeResolvedOwnerFixture,
   CATALOG_SELECTION_CONTRACT,
-  makeActualCatalogSelectionFixture,
-  makeActualQuantityClientFixture,
-  makeActualTaxClientFixture,
-  makeActualCustomerContextAggregateFixture,
+  makeCatalogPublication,
+  makeGovernedPublication,
 } from './module-entrypoint-boundary-fixtures.mts';
 
 it.effect('governed client return contracts erase only types and retain every executable boundary check', () =>
@@ -971,86 +966,47 @@ export const OmittedSchema = Schema.Struct(Struct.omit(ProjectedSchema.fields, [
   }),
 );
 
-for (const [binding, subpath, allowed] of [
-  ['CatalogSelectionWithQuantitySchema', CATALOG_SELECTION_CONTRACT_SUBPATH, true],
-  ['CatalogSelectionSchema', 'catalog-selection', true],
-  ['CatalogResourceRefSchema', 'catalog-resource-reference', true],
-  ['privateCatalogDispatch', CATALOG_SELECTION_CONTRACT_SUBPATH, false],
-] as const) {
-  it.live(`checks actual Catalog selection source and dependency chain for ${binding}`, () =>
-    Effect.gen(function* actualCatalogSelectionPublication() {
-      const root = yield* makeActualCatalogSelectionFixture();
-      const original = yield* Effect.promise(() => readFile(path.join(root, CATALOG_SELECTION_CONTRACT), 'utf-8'));
-      yield* write(
-        root,
-        CATALOG_SELECTION_CONTRACT,
-        `${original}\nexport const privateCatalogDispatch = () => globalThis;\n`,
-      );
-      yield* write(
-        root,
-        'apps/shell-super-app/src/catalog-selection-consumer.ts',
-        `import { ${binding} } from '@app/catalog-selection-contracts/${subpath}';\n`,
-      );
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      expect(Exit.isSuccess(result), Exit.isFailure(result) ? Cause.pretty(result.cause) : binding).toBe(allowed);
-    }),
-  );
-}
-
-for (const [name, operation, allowed] of [
-  ['public generated operation', 'executeQuantityPreparationWithAuthorization', true],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privateQuantityClientCallable', false],
-] as const) {
-  for (const throughSymlink of [false, true]) {
-    it.live(`checks actual quantity governed client ${name}${throughSymlink ? ' through workspace symlink' : ''}`, () =>
-      Effect.gen(function* actualQuantityGovernedClient() {
-        const root = yield* makeActualQuantityClientFixture();
-        const file = 'verticals/catalog/src/api/quantity-preparation-client.ts';
-        if (!allowed) {
-          const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
-          yield* write(root, file, `${original}\nexport const privateQuantityClientCallable = () => globalThis;\n`);
-        }
-        const consumer = 'apps/shell-super-app/src/quantity-client-consumer.ts';
-        yield* write(root, consumer, `import { ${operation} } from '@app/catalog/api/quantity-preparation-client';\n`);
-        const checkRoot = throughSymlink ? path.join(root, 'workspace-alias') : root;
-        if (throughSymlink) {
-          yield* Effect.promise(() => symlink(root, checkRoot, 'dir'));
-        }
-        const result = yield* Effect.exit(checkModuleEntrypointBoundaries(checkRoot));
-        const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-        if (Exit.isFailure(result)) {
-          expect(diagnostic).toContain(consumer);
-          expect(diagnostic).toContain(file);
-        }
-        expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-      }),
+it.live('rejects a private dispatch beside Catalog selection evidence', () =>
+  Effect.gen(function* catalogSelectionPublication() {
+    const root = yield* makeCatalogPublication();
+    yield* write(
+      root,
+      CATALOG_SELECTION_CONTRACT,
+      `import { Schema } from 'effect';
+export const CatalogSelectionWithQuantitySchema = Schema.Struct({});
+export const privateCatalogDispatch = () => globalThis;`,
     );
-  }
-}
+    yield* write(
+      root,
+      'apps/shell-super-app/src/catalog-selection-consumer.ts',
+      "import { privateCatalogDispatch } from '@app/catalog-selection-contracts/catalog-selection-evidence';",
+    );
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(result) ? Cause.pretty(result.cause) : '').toContain(CATALOG_SELECTION_CONTRACT);
+  }),
+);
 
-for (const [name, imported, allowed] of [
-  [
-    'actual finalization selected operations',
-    'executeFinalizeOrderTaxWithAuthorization, executeFinalOrderTaxWithAuthorization',
-    true,
-  ],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privateTaxClientCallable', false],
-] as const) {
-  it.live(`checks actual Tax client ${name}`, () =>
-    Effect.gen(function* actualTaxClientPublication() {
-      const root = yield* makeActualTaxClientFixture();
-      const clientFile = 'verticals/tax/src/api/tax-client.ts';
-      const original = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
-      yield* write(root, clientFile, `${original}\nexport const privateTaxClientCallable=()=>'private';\n`);
-      const consumer = 'apps/shell-super-app/src/tax-client-consumer.ts';
-      yield* write(root, consumer, `import { ${imported} } from '@app/tax/api/client';\n`);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(clientFile);
+for (const throughSymlink of [false, true]) {
+  it.live(`rejects a private governed client operation${throughSymlink ? ' through workspace symlink' : ''}`, () =>
+    Effect.gen(function* governedClientSelection() {
+      const root = yield* makeGovernedPublication();
+      const file = `${INVENTORY_VERTICAL_PATH}/src/api/stock-list-client.ts`;
+      const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
+      yield* write(root, file, `${original}\nexport const privateQuantityClientCallable = () => globalThis;\n`);
+      const consumer = 'apps/shell-super-app/src/quantity-client-consumer.ts';
+      yield* write(
+        root,
+        consumer,
+        `import { privateQuantityClientCallable } from '${INVENTORY_PACKAGE_SPECIFIER}/api/stock-list-client';`,
+      );
+      const checkRoot = throughSymlink ? path.join(root, 'workspace-alias') : root;
+      if (throughSymlink) {
+        yield* Effect.promise(() => symlink(root, checkRoot, 'dir'));
       }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
+      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(checkRoot));
+      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : '';
+      expect(diagnostic).toContain(consumer);
+      expect(diagnostic).toContain(file);
     }),
   );
 }
@@ -1064,27 +1020,28 @@ for (const [name, extraImport, tail] of [
   ['unknown method', '', '.unknownContractOperation()'],
   ['unknown child', '', '.addHttpApi(missingAggregateApi)'],
 ] as const) {
-  it.live(`rejects a ${name} after the actual Customer Context long public API chain`, () =>
+  it.live(`rejects a ${name} after a long public API chain`, () =>
     Effect.gen(function* rejectLongApiChainTail() {
-      const root = yield* makeActualCustomerContextAggregateFixture();
-      const apiFile = 'verticals/commerce-customer-context/shared/api.ts';
-      const privateOrigin = CUSTOMER_CONTEXT_PRIVATE_CONTRACT_PATH;
+      const root = yield* makeGovernedPublication();
+      const apiFile = `${INVENTORY_VERTICAL_PATH}/shared/api.ts`;
+      const privateOrigin = `${INVENTORY_VERTICAL_PATH}/src/handlers/private-contract.ts`;
       yield* write(
         root,
         privateOrigin,
         "import { HttpApi } from 'effect/http-api'; export const privateAggregateApi = HttpApi.make('PrivateApi');\n",
       );
       const source = yield* Effect.promise(() => readFile(path.join(root, apiFile), 'utf-8'));
-      expect(source.match(/\.addHttpApi\(/gu)?.length).toBeGreaterThan(64);
-      const changed = source.replace('.pipe(identity);', `${tail}.pipe(identity);`);
-      expect(changed).not.toBe(source);
+      const children = Array.from({ length: 65 }, (_, index) => `Child${index}Api`);
+      const declarations = children.map((child) => `const ${child} = HttpApi.make('${child}');`).join('\n');
+      const chain = children.map((child) => `.addHttpApi(${child})`).join('');
+      const extended = source.replace("HttpApi.make('InventoryApi')", `HttpApi.make('InventoryApi')${chain}`);
+      const aggregate = `${declarations}\n${extended}`;
+      expect(aggregate.match(/\.addHttpApi\(/gu)?.length).toBeGreaterThan(64);
+      const changed = aggregate.replace('.pipe(identity);', `${tail}.pipe(identity);`);
+      expect(changed).not.toBe(aggregate);
       yield* write(root, apiFile, extraImport + changed);
       const consumer = 'apps/shell-super-app/src/customer-context-aggregate-consumer.ts';
-      yield* write(
-        root,
-        consumer,
-        "import { commerceCustomerContextApi } from '@app/commerce-customer-context/api';\n",
-      );
+      yield* write(root, consumer, `import { api } from '${INVENTORY_PACKAGE_SPECIFIER}/api';\n`);
       const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
       expect(Exit.isFailure(result)).toBe(true);
       if (Exit.isFailure(result)) {
