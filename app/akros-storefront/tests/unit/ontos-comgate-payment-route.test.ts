@@ -1,7 +1,6 @@
-// @vitest-environment node
 import { inspect } from "node:util";
 import { Match, Option, Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { createComgatePayment, readComgateStatus } from "@/ontos/comgate";
 import { testMarket } from "../support/market-fixture";
 import { serveHttp } from "../support/http";
@@ -309,7 +308,7 @@ const notify = async (body: string, contentType = "application/json") =>
   });
 
 beforeEach(async () => {
-  vi.resetModules();
+  rstest.resetModules();
   held = {
     clientRequestId,
     contact: { email: "shopper@example.test", name: "Test Shopper" },
@@ -471,13 +470,13 @@ beforeEach(async () => {
     }
     return await shell(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  vi.stubEnv("AKROS_COMGATE_MERCHANT", merchant);
-  vi.stubEnv("AKROS_COMGATE_SECRET", secret);
-  vi.stubEnv("AKROS_COMGATE_TEST", "true");
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("AKROS_COMGATE_MERCHANT", merchant);
+  rstest.stubEnv("AKROS_COMGATE_SECRET", secret);
+  rstest.stubEnv("AKROS_COMGATE_TEST", "true");
 });
 
 afterEach(async () => {
@@ -485,7 +484,7 @@ afterEach(async () => {
     await network.idle();
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -495,7 +494,7 @@ describe("Comgate online card payment", () => {
     ["Access from unauthorized location [private detail]!", "Provider refused payment"],
   ] as const)("reports Comgate refusal safely: %s", async (message, diagnostic) => {
     createRefusal = message;
-    const warning = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warning = rstest.spyOn(console, "log").mockImplementation(() => {});
     try {
       const response = await start({ clientRequestId, orderId });
       expect(response.status).toBe(502);

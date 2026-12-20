@@ -1,5 +1,5 @@
 import { activeMarketCatalog } from "../support/active-market-catalog";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { CartLine } from "@/features/cart/cart-state";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { quoteCart } from "@/ontos/quote";
@@ -102,7 +102,7 @@ beforeEach(async () => {
     }),
   );
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   context = nextRequest(`${network.origin}/api/ontos/cart`, {
     headers: { [MARKET_LOCALE_HEADER]: "cs" },
@@ -116,7 +116,7 @@ afterEach(async () => {
     try {
       await network.close();
     } finally {
-      vi.unstubAllEnvs();
+      rstest.unstubAllEnvs();
     }
   }
 });

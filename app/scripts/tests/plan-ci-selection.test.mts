@@ -127,8 +127,11 @@ it('runs only the storefront scope for a change confined to the storefronts', ()
   expect(both.source.find(({ name }) => name === TYPECHECK)?.commands).toContain(N1_TEST_COMMAND);
   const commands = both.unit.find(({ name }) => name === EVERY_OTHER_PACKAGE)?.commands.split('\n');
   for (const suite of ['unit', 'component']) {
-    expect(commands).toContain(`pnpm --filter ./${AKROS} run test:${suite}`);
-    expect(commands).toContainEqual(expect.stringContaining(`--filter ./${N1} run test:${suite} --config`));
+    expect(commands).toContainEqual(
+      expect.stringContaining(
+        `--filter ./${AKROS} --filter ./${N1} run test:${suite} --config "$PWD/scripts/ci/gate.mts"`,
+      ),
+    );
   }
   // The generated catalogue a Merchandise script reads is outside the scope.
   expect(plan(`app/${AKROS}/src/catalog-import/generated/catalog.generated.json`).mode).toBe('affected');
@@ -248,7 +251,7 @@ it('keeps the manifest, config, schema and authority rules widening inside the s
   for (const file of [
     'package.json',
     'next.config.ts',
-    'vitest.config.ts',
+    'rstest.config.ts',
     'src/db/schema.ts',
     'src/auth/session.ts',
   ]) {

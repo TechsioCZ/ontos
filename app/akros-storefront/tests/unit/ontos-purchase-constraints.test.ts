@@ -3,7 +3,7 @@ import {
   isOrderQuantityValid,
   orderQuantityRules,
 } from "@app/merchandise-storefront-contracts/order-quantity";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect } from "@rstest/core";
 import { purchaseConstraints } from "@/ontos/purchase-constraints";
 import {
   cartReducer,

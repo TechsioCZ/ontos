@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { builtInBrands } from "@techsio/ui-kit/theme/built-in-brands";
 import {
   previewThemes,

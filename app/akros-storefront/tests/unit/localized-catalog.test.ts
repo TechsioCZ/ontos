@@ -1,5 +1,5 @@
 import type { LocalizedVariantNames } from "@app/merchandise-storefront-contracts/localized-names";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { createCatalog } from "@/ontos/catalog-model";
 import { projectCategories, projectProducts } from "@/ontos/catalog-projection";
 import { localizedHrefsFor, searchOf, shownSlugPath } from "@/ontos/localized-pages";

@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { nextRequest } from "../support/next-request";
 import { serveHttp } from "../support/http";
 import { TOKEN_PATH, tokenAnswer, stubStorefrontClient } from "../support/owner-relay";
@@ -17,10 +16,10 @@ const run = async (path: string, headers: Record<string, string> = {}) => {
   }
 };
 beforeEach(() => {
-  vi.stubEnv("AKROS_B2B_HOSTS", "partner.test, wholesale.test");
+  rstest.stubEnv("AKROS_B2B_HOSTS", "partner.test, wholesale.test");
 });
 afterEach(() => {
-  vi.unstubAllEnvs();
+  rstest.unstubAllEnvs();
 });
 
 it.each([
@@ -101,10 +100,10 @@ it("keeps retail public and rechecks the live company grant on every B2B request
     return Response.json({ counterparties: approved ? [subject] : [] });
   });
   try {
-    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
     stubStorefrontClient();
-    vi.stubEnv("AKROS_B2B_CLIENT_ID", "business");
-    vi.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
     const search = "/api/ontos/search";
     const retail = await run(search, { host: "retail.test", "x-forwarded-host": host });
     expect(retail.headers.get("x-middleware-next")).toBe("1");
@@ -131,7 +130,7 @@ it("keeps retail public and rechecks the live company grant on every B2B request
 });
 
 it("resolves simultaneous Czech requests with separate applications, tokens and directories", async () => {
-  vi.resetModules();
+  rstest.resetModules();
   const { createMarketReadOperation } = await import("@/ontos/market");
   const seller = crypto.randomUUID();
   const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
@@ -164,12 +163,12 @@ it("resolves simultaneous Czech requests with separate applications, tokens and 
     return Response.json({ associations, markets });
   });
   try {
-    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
+    rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+    rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
     stubStorefrontClient();
-    vi.stubEnv("AKROS_B2B_APP_ID", "business-cz");
-    vi.stubEnv("AKROS_B2B_CLIENT_ID", "business");
-    vi.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    rstest.stubEnv("AKROS_B2B_APP_ID", "business-cz");
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
     const directory = async (name: string) => {
       const context = nextRequest(`https://${name}/cs`, { headers: { host: name } });
       const operation = createMarketReadOperation();
@@ -276,9 +275,9 @@ it("reads only the current company’s active colleagues, never a selector in th
     headers: { cookie, host },
   });
   try {
-    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-    vi.stubEnv("AKROS_B2B_CLIENT_ID", "business");
-    vi.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
     const { readCompanies } = await import("@/ontos/company-account");
     expect(await context.run(readCompanies)).toEqual([
       { counterpartyId: company, users: [colleague] },

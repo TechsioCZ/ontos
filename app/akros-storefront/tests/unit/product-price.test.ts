@@ -1,6 +1,6 @@
 import { cs } from "@/i18n/cs";
 import { testMoney } from "../support/market-fixture";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { en } from "@/i18n/en";
 import { sk } from "@/i18n/sk";
 import { describeCatalogPrice, getCatalogPriceLabel } from "@/lib/product-price";

@@ -1,5 +1,5 @@
 import { testMoney } from "../support/market-fixture";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 
 import { cs } from "@/i18n/cs";
 import { describeOfferPrice, PRICE_UNAVAILABLE_LABEL } from "@/lib/format";

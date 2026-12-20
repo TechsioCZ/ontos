@@ -10,9 +10,9 @@
     "start": "next start",
     "check:browser-bundle": "node scripts/check-browser-bundle.mjs",
     "typecheck": "next typegen && pnpm --dir .. exec ultramodern-create ultramodern typecheck --project akros-storefront/tsconfig.json",
-    "test": "vitest run",
-    "test:unit": "vitest run tests/unit",
-    "test:component": "vitest run tests/component",
+    "test": "rstest run",
+    "test:unit": "rstest run tests/unit",
+    "test:component": "rstest run tests/component",
     "test:carousel": "node tests/browser/home-carousel.mjs",
     "test:favorites": "node tests/browser/favorites.mjs",
     "test:product-actions": "node tests/browser/product-actions.mjs",
@@ -46,6 +46,7 @@
   },
   "devDependencies": {
     "@iconify/tailwind4": "1.2.3",
+    "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@tailwindcss/postcss": "4.3.3",
     "@testing-library/react": "16.3.2",
     "@testing-library/user-event": "14.6.1",
@@ -59,11 +60,10 @@
     "playwright-core": "1.58.2",
     "saxes": "6.0.0",
     "tailwindcss": "4.3.3",
-    "typescript": "7.0.2",
-    "vitest": "5.1.2"
+    "typescript": "7.0.2"
   },
   "engines": {
     "node": ">=20.9.0"
   },
-  "packageManager": "pnpm@12.4.2"
+  "packageManager": "pnpm@12.21.0"
 }

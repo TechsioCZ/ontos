@@ -1,7 +1,6 @@
-// @vitest-environment jsdom
 // Happy DOM 21's DOMParser selects the preceding option when the last option has selected="".
 // JSDOM is the existing standards-based form environment; retain both SSR markup and FormData checks.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { getRequestTheme } from "@/theme-preview/request";
@@ -11,13 +10,15 @@ import { nextRequest } from "../support/next-request";
 
 const params = new URLSearchParams("q=bolt&filter=one&filter=two&filter=one&theme=akros");
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  rstest.unstubAllEnvs();
+});
 
 describe("real request-backed SSR preview controls", () => {
   it.each(["akros", "business", "n1"])(
     "renders %s with working native form values and no module replacements",
     async (selectedTheme) => {
-      vi.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "true");
+      rstest.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "true");
       const context = nextRequest(
         `https://ontos-akros.web-revolution.cz/cs/vyhledavani?${params}`,
         {
@@ -60,12 +61,12 @@ describe("real request-backed SSR preview controls", () => {
   );
 
   it("does not even access request headers when the deployment gate is disabled", async () => {
-    vi.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "false");
+    rstest.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "false");
     expect(await getRequestTheme()).toBeUndefined();
   });
 
   it("defaults an enabled request without a preference to AKROS", async () => {
-    vi.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "true");
+    rstest.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "true");
     const context = nextRequest();
     try {
       expect(await context.run(getRequestTheme)).toBe("akros");

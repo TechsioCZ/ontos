@@ -1,6 +1,5 @@
-// @vitest-environment node
 import type { Json } from "effect/Schema";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/order-status/route";
 import { serveHttp } from "../support/http";
 import {
@@ -56,9 +55,9 @@ beforeEach(async () => {
     }
     return await merchandise(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
 
 afterEach(async () => {
@@ -66,7 +65,7 @@ afterEach(async () => {
     await network.idle();
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

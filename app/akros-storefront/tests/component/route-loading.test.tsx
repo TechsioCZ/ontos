@@ -3,7 +3,7 @@ import { act } from "react";
 import type { ReactNode } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "@rstest/core";
 
 import { publicAppRouterInstance } from "next/dist/client/components/app-router-instance";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";

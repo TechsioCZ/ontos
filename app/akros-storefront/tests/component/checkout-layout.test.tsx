@@ -6,7 +6,7 @@ import { settleBrowser } from "../support/browser";
 import "next/dist/client/app-bootstrap";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { NextRouter } from "../support/router";
 import { browserAt, serveHttp } from "../support/http";

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { settleBrowser } from "../support/browser";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 import { PasswordRequestForm, PasswordResetForm } from "@/components/password-reset-form";

@@ -1,6 +1,6 @@
 import { akrosStorefrontKeyMayRead } from "@app/merchandise-storefront-contracts/storefront-records-access";
 import { Option, Result, Schema } from "effect";
-import { vi } from "vitest";
+import { rstest } from "@rstest/core";
 
 /**
  * The storefront's OntOS transport as tests see it: the Shell's token endpoint, the governed Storefront API routes
@@ -17,8 +17,8 @@ const CUSTOMER_SESSION_HEADER = "ontos-customer-session";
 
 /** The client credentials the storefront exchanges for its access token. */
 export const stubStorefrontClient = (clientId = "storefront-test-client") => {
-  vi.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", clientId);
-  vi.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", "storefront-test-secret");
+  rstest.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", clientId);
+  rstest.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", "storefront-test-secret");
 };
 
 export const tokenAnswer = (token = TEST_ACCESS_TOKEN) =>

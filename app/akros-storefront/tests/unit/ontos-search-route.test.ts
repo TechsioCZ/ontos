@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { toSearchGridItem } from "@/ontos/search-suggestions";
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
@@ -241,7 +240,7 @@ const returnedTotal = (sourceTotal: number, publicControl: boolean) => {
 
 beforeEach(async () => {
   // Fresh real module instances isolate the process caches without replacing any export.
-  vi.resetModules();
+  rstest.resetModules();
   revision = 1;
   unavailable = false;
   requests = [];
@@ -361,10 +360,10 @@ beforeEach(async () => {
       });
     }),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   server = await import("@/ontos/catalog-server");
   route = await import("@/app/api/ontos/search/route");
   const { nextRequest: requestContext } = await import("../support/next-request");
@@ -379,7 +378,7 @@ afterEach(async () => {
     await network.idle();
   } finally {
     await network.close();
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Schema } from "effect";
 import { Window } from "happy-dom";
@@ -7,7 +6,7 @@ import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import singletonRouter from "next/router";
-import { expect, it, vi } from "vitest";
+import { expect, it, rstest } from "@rstest/core";
 
 import type { CatalogCategory } from "@/ontos/catalog-types";
 import { serveHttp } from "../support/http";
@@ -109,7 +108,7 @@ const categoryInformation = (document: Document) => {
 
 const renderCategory = async (compact: boolean) => {
   // Each representation gets fresh real modules and the same native Next/React SSR runtime.
-  vi.resetModules();
+  rstest.resetModules();
   const [
     { default: CategoryPage },
     { getShellSnapshot },
@@ -169,7 +168,7 @@ const renderCategory = async (compact: boolean) => {
       );
     }),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   const request = nextRequest(`${network.origin}/cs/kategorie/srouby`, {
     headers: { "x-akros-market-locale": "cs" },
@@ -265,7 +264,7 @@ const renderCategory = async (compact: boolean) => {
     await request.close();
     await network.close();
     await browser.happyDOM.close();
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 };
 

@@ -1,7 +1,7 @@
 import { settleBrowser } from "../support/browser";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";

@@ -2,7 +2,7 @@ import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { setImmediate } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { shellFetch } from "@/ontos/shell-fetch";
 import { browserAt, serveHttp } from "../support/http";
 import { loopbackHttpLayer } from "../support/loopback-http";

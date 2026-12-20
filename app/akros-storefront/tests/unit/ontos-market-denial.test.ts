@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { Schema } from "effect";
 import type { resolveStorefrontMarket, storefrontMarketKind } from "@/ontos/market";
 import { browserAt, serveHttp } from "../support/http";
@@ -46,8 +46,8 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let request: ReturnType<typeof nextRequest>;
 let ownerResponse: OwnerResponse;
 beforeEach(async () => {
-  vi.resetModules();
-  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  rstest.resetModules();
+  rstest.useFakeTimers({ now: NOW, toFake: ["Date"] });
   ownerResponse = { body: emptyCatalog, status: 200 };
   network = await serveHttp(
     ownerDouble(async (owner) => {
@@ -80,10 +80,10 @@ beforeEach(async () => {
     }),
   );
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", identity.appId);
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", identity.legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", identity.appId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", identity.legalEntityId);
   request = nextRequest(`${network.origin}/cs`);
   market$ = await import("@/ontos/market");
 });
@@ -92,8 +92,8 @@ afterEach(async () => {
     await request.close();
   } finally {
     await network.close();
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
+    rstest.useRealTimers();
+    rstest.unstubAllEnvs();
   }
 });
 

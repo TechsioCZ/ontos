@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import {
   CATEGORY_FILTER_DEBOUNCE_MS,
@@ -7,7 +7,7 @@ import {
 } from "@/lib/category-filter-sync";
 
 const setup = (initialQuery = "") => {
-  const navigate = vi.fn<(query: string) => void>();
+  const navigate = rstest.fn<(query: string) => void>();
   const drafts: string[] = [];
   const sync = createCategoryFilterSync({ initialQuery, navigate, pathname: "/kategorie/srouby" });
   sync.subscribe(() => {
@@ -17,11 +17,11 @@ const setup = (initialQuery = "") => {
 };
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  rstest.useFakeTimers();
 });
 
 afterEach(() => {
-  vi.useRealTimers();
+  rstest.useRealTimers();
 });
 
 describe("category filter URL", () => {
@@ -37,13 +37,13 @@ describe("category filter debounce", () => {
   it("shows the typed text at once and asks for the list once, after the pause", () => {
     const { drafts, navigate, sync } = setup();
     sync.input("d");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS - 1);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS - 1);
     sync.input("di");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS - 1);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS - 1);
     sync.input("din");
     expect(drafts).toEqual(["d", "di", "din"]);
     expect(navigate).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith("din");
   });
@@ -56,7 +56,7 @@ describe("category filter debounce", () => {
     sync.input("din 933");
     sync.flush();
     expect(navigate).toHaveBeenCalledWith("din 933");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 
@@ -67,7 +67,7 @@ describe("category filter debounce", () => {
     expect(drafts.at(-1)).toBe("");
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith("");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 
@@ -75,7 +75,7 @@ describe("category filter debounce", () => {
     const { navigate, sync } = setup();
     sync.input("din");
     sync.dispose();
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS * 2);
     expect(navigate).not.toHaveBeenCalled();
   });
 });
@@ -84,9 +84,9 @@ describe("category filter answers", () => {
   it("never lets a stale answer overwrite what the shopper typed", () => {
     const { drafts, navigate, sync } = setup();
     sync.input("di");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
     sync.input("din");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
     expect(navigate.mock.calls).toEqual([["di"], ["din"]]);
     // The answer for "di" arrives after "din" was requested, then the answer for "din".
     sync.received("di");
@@ -98,7 +98,7 @@ describe("category filter answers", () => {
   it("ignores an answer for text the shopper is still typing past", () => {
     const { drafts, sync } = setup();
     sync.input("di");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
     sync.input("din");
     sync.received("di");
     expect(drafts).toEqual(["di", "din"]);
@@ -119,7 +119,7 @@ describe("category filter answers", () => {
   it("settles after its own answer, so a later URL change is adopted", () => {
     const { drafts, sync } = setup();
     sync.input("din");
-    vi.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
+    rstest.advanceTimersByTime(CATEGORY_FILTER_DEBOUNCE_MS);
     sync.received("din");
     sync.received("");
     expect(drafts).toEqual(["din", ""]);

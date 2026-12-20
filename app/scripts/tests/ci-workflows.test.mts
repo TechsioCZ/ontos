@@ -675,17 +675,9 @@ const WEIGHTED_UNIT_LINE =
 it('runs the root unit and component tests of every workspace package in exactly one shard', () => {
   const weighted = new Map<string, { components: number; shards: string[] }>();
   const shards = gateCommands().flatMap((commands) => {
-    // Akros uses Vitest, so its two commands run outside the recursive Rstest filters.
-    const akros = commands.filter((command) => command.startsWith('pnpm --filter ./akros-storefront run test:'));
-    if (akros.length > 0) {
-      expect(akros).toEqual([
-        'pnpm --filter ./akros-storefront run test:unit',
-        'pnpm --filter ./akros-storefront run test:component',
-      ]);
-    }
-    const [unit, component, ...rest] = commands
-      .filter((command) => !akros.includes(command))
-      .map((command) => command.replace(/ --config "\$PWD\/scripts\/ci\/gate\.mts"$/u, ''));
+    const [unit, component, ...rest] = commands.map((command) =>
+      command.replace(/ --config "\$PWD\/scripts\/ci\/gate\.mts"$/u, ''),
+    );
     const shard = WEIGHTED_UNIT_LINE.exec(unit ?? '')?.groups;
     if (shard !== undefined) {
       // A weighted shard of one package's unit project, optionally followed by that package's component tests.
@@ -710,7 +702,6 @@ it('runs the root unit and component tests of every workspace package in exactly
     expect(component).toBe(`pnpm -r --no-sort --if-present ${filters} run test:component`);
     expect(rest).toEqual([]);
     return [
-      ...(akros.length > 0 ? [['./akros-storefront']] : []),
       [...filters.matchAll(/--filter (?<filter>\S+)/gu)].map(
         ({ groups }) => groups?.['filter']?.replaceAll("'", '') ?? '',
       ),

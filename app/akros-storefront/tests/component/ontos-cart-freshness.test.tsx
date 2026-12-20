@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "@rstest/core";
 import { CartProvider } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
 import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-revalidation";

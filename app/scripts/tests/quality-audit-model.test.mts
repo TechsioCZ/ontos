@@ -14,7 +14,7 @@ import { runPinnedKnip } from './quality-audit-test-support.mts';
 const nativePlatformModule = '@effect/platform-node';
 const counterfeitModule = './counterfeit.mts';
 const nativeProgramMain = 'NodeRuntime.runMain(program);';
-const nativeVitestReason = 'Native Vitest';
+const nativeRstestReason = 'Native Rstest beforeEach';
 const fakeMtsImport = "from './counterfeit.mts'";
 const fakeTsImport = "from './counterfeit.ts'";
 const operatorFile = 'scripts/operator.mts';
@@ -2710,27 +2710,29 @@ it.live(
 );
 
 it.live(
-  'native Vitest importActual reads only explicit members through a proven URL alias and preserves neighboring exports',
-  Effect.fn(function* vitestNamespaceControls() {
+  'native Rstest importActual reads only explicit members through a proven URL alias and preserves neighboring exports',
+  Effect.fn(function* rstestNamespaceControls() {
     const root = yield* fixture();
     const owner = 'akros-storefront';
-    const config = `${owner}/vitest.config.ts`;
+    const config = `${owner}/rstest.config.ts`;
     const consumer = `${owner}/tests/unit/catalog.test.ts`;
     const producer = `${owner}/src/ontos/catalog-server.ts`;
     write(
       root,
       `${owner}/package.json`,
-      '{"name":"@fixture/storefront","type":"module","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"5.0.2"}}',
+      '{"name":"@fixture/storefront","type":"module","scripts":{"test":"rstest run"},"devDependencies":{"@rstest/core":"0.12.6"}}',
     );
     symlinkSync(path.join(appRoot, owner, 'node_modules'), path.join(root, owner, 'node_modules'), 'dir');
     const configuration = [
-      "import { fileURLToPath } from 'node:url'; import { defineConfig } from 'vitest/config';",
-      "export default defineConfig({ resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } }, test: { include: ['tests/unit/*.test.ts'] } });",
+      "import { fileURLToPath } from 'node:url'; import { defineConfig } from '@rstest/core';",
+      "export default defineConfig({ resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } }, include: ['tests/unit/*.test.ts'] });",
     ].join('\n');
     const source = [
-      "import { beforeEach, it, expect, vi } from 'vitest';",
+      "import { beforeEach, it, expect, rs } from '@rstest/core';",
+      // Keep the module reachable when the synthetic member reads are disconnected.
+      "import '../../src/ontos/catalog-server.ts';",
       "type Server = typeof import('@/ontos/catalog-server'); let server: Server;",
-      "beforeEach(async () => { server = await vi.importActual<Server>('@/ontos/catalog-server'); });",
+      "beforeEach(async () => { server = await rs.importActual<Server>('@/ontos/catalog-server'); });",
       "it('uses actual members', () => { expect(server.CATALOG_CACHE_MS + server.CATEGORY_CACHE_MS).toBe(3); server.getCategoryTree(); });",
     ].join('\n');
     write(root, config, configuration);
@@ -2746,7 +2748,7 @@ it.live(
     };
     const model = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
     const targets = EffectArray.sort(
-      model.evidence.filter((fact) => fact.reason.startsWith(nativeVitestReason)).map((fact) => fact.target),
+      model.evidence.filter((fact) => fact.reason.startsWith(nativeRstestReason)).map((fact) => fact.target),
       Order.String,
     );
     expect(targets).toEqual(
@@ -2777,30 +2779,30 @@ it.live(
       EffectArray.sort(['CATALOG_CACHE_MS', 'CATEGORY_CACHE_MS', 'getCategoryTree', unusedNeighborName], Order.String),
     );
     for (const invalid of [
-      source.replace("from 'vitest'", fakeTsImport),
+      source.replace("from '@rstest/core'", fakeTsImport),
       source.replace('beforeEach(async ()', 'unused(async ()'),
-      source.replace('server = await vi.importActual', 'const server = await vi.importActual'),
+      source.replace('server = await rs.importActual', 'const server = await rs.importActual'),
       source.replace("it('uses", "server = replacement; it('uses"),
-      source.replace('server = await vi.importActual', 'vi.importActual = replacement; server = await vi.importActual'),
+      source.replace('server = await rs.importActual', 'rs.importActual = replacement; server = await rs.importActual'),
       source
         .replace('server.CATALOG_CACHE_MS + server.CATEGORY_CACHE_MS', '0')
         .replace('server.getCategoryTree();', ''),
     ]) {
       write(root, consumer, invalid);
       const control = yield* buildKnipModel(root, base).pipe(Effect.provide(NodeServices.layer));
-      expect(control.evidence.some((fact) => fact.reason.startsWith(nativeVitestReason))).toBe(false);
+      expect(control.evidence.some((fact) => fact.reason.startsWith(nativeRstestReason))).toBe(false);
     }
     write(root, consumer, source);
     for (const invalid of [
       configuration.replace("from 'node:url'", fakeTsImport),
-      configuration.replace("from 'vitest/config'", fakeTsImport),
+      configuration.replace("from '@rstest/core'", fakeTsImport),
       configuration.replace("new URL('./src', import.meta.url)", "new URL('./src', unknownBase)"),
       configuration.replace('export default', 'const URL = replacement; export default'),
       configuration.replace("['tests/unit/*.test.ts']", "['tests/other/*.test.ts']"),
     ]) {
       write(root, config, invalid);
       const control = yield* buildKnipModel(root, base).pipe(Effect.provide(NodeServices.layer));
-      expect(control.evidence.some((fact) => fact.reason.startsWith(nativeVitestReason))).toBe(false);
+      expect(control.evidence.some((fact) => fact.reason.startsWith(nativeRstestReason))).toBe(false);
     }
   }),
 );

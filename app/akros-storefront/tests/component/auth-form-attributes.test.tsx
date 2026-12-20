@@ -1,7 +1,7 @@
 import { settleBrowser } from "../support/browser";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { Schema } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "@rstest/core";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 

@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { browserAt, serveHttp } from "../support/http";
 import { NextRouter, flightResponse } from "../support/router";

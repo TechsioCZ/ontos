@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import type { readProducts as ReadProducts } from "@/ontos/catalog-server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import type { nextRequest } from "../support/next-request";
@@ -80,7 +80,7 @@ const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
 beforeEach(async () => {
   inventoryReads = [];
   answerInventory = true;
-  vi.resetModules();
+  rstest.resetModules();
   network = await serveHttp(
     ownerDouble(async (owner) => {
       if (owner.owner === "commerce-market-catalog") {
@@ -182,11 +182,11 @@ beforeEach(async () => {
     }),
   );
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  vi.stubEnv(
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv(
     "ONTOS_STOREFRONT_ERP_OFFERS",
     JSON.stringify({ [legalEntityId]: { customerConfigurationId: "customer-config-1" } }),
   );
@@ -198,8 +198,8 @@ afterEach(async () => {
   try {
     await network.idle();
   } finally {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
+    rstest.restoreAllMocks();
+    rstest.unstubAllEnvs();
     await network.close();
   }
 });
@@ -229,7 +229,7 @@ describe("warehouse stock on a product detail read", () => {
   });
 
   it("keeps the product readable when Inventory refuses the warehouse read", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
+    rstest.spyOn(console, "error").mockImplementation(() => {});
     answerInventory = false;
     const page = await inRequest(() =>
       readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),

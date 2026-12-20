@@ -1,5 +1,5 @@
 import { Predicate, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 
 import { cs } from "@/i18n/cs";
 import { en } from "@/i18n/en";

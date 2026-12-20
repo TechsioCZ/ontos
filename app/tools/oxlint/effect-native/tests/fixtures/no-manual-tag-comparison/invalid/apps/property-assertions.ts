@@ -1,7 +1,7 @@
 // expect-count: 16
 import { expect } from 'effect-rstest';
 import * as rstest from '@rstest/core';
-import { expect as check } from 'vitest';
+import { expect as check } from 'effect-rstest';
 import jestExpect from 'expect';
 declare const error: unknown;
 declare const dynamicTag: string;

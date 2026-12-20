@@ -1,8 +1,8 @@
-import { fileURLToPath } from "node:url";
+const scopedTheme = `${import.meta.dirname}/scripts/scoped-default-theme.mts`;
 
 export default {
-  plugins: [
-    [fileURLToPath(new URL("scripts/scoped-default-theme.mts", import.meta.url)), {}],
+  plugins: Object.fromEntries([
+    [scopedTheme, {}],
     ["@tailwindcss/postcss", {}],
-  ],
+  ]),
 };

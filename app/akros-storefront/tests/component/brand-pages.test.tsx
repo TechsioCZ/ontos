@@ -1,7 +1,7 @@
 import "next/dist/client/app-bootstrap";
 import { constVoid } from "effect/Function";
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import ManufacturingPage, {
   generateMetadata as manufacturingMetadata,
 } from "@/app/kategorie/akroscz-vyroba/page";
@@ -25,12 +25,12 @@ const inRequest = async <T,>(operation: () => T): Promise<Awaited<T>> => {
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllEnvs();
+  rstest.unstubAllEnvs();
 });
 
 describe("brand pages", () => {
   it("answers 404 for the AKROS manufacturing page", async () => {
-    vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     await expect(inRequest(() => ManufacturingPage())).rejects.toThrow(
       "NEXT_HTTP_ERROR_FALLBACK;404",
     );

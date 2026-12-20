@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { createAddressSuggestionsHandler } from "@/app/api/address-suggestions/handler";
 import { GET } from "@/app/api/address-suggestions/route";
 import { serveHttp } from "../support/http";

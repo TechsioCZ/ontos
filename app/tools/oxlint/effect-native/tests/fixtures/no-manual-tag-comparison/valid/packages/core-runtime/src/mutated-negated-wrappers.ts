@@ -1,6 +1,6 @@
 import { expect } from 'effect-rstest';
 import { expect as changed } from '@rstest/core';
-import * as testing from 'vitest';
+import * as testing from 'effect-rstest';
 import { expect as deleted } from '@jest/globals';
 declare const error: unknown;
 const fake = (value: unknown) => value;

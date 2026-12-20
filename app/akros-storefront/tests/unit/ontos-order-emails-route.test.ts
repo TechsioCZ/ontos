@@ -1,6 +1,4 @@
-// @vitest-environment node
-
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { GET } from "@/app/api/ontos/order-emails/route";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -27,7 +25,7 @@ beforeEach(async () => {
     });
   dispatcher = await serveHttp(() => dispatcherReply());
   dispatcherClosed = false;
-  vi.stubEnv("ONTOS_SHELL_URL", dispatcher.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", dispatcher.origin);
   storefront = await serveHttp(async (request) => {
     const context = nextRequest(request.url, { headers: request.headers });
     try {
@@ -45,7 +43,7 @@ afterEach(async () => {
       await dispatcher.close();
     }
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -70,7 +68,7 @@ const disconnectDispatcher = async () => {
 
 describe("order e-mail status route", () => {
   it("returns only the allowed receipt fields from the dispatcher", async () => {
-    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "c0c78a3e-6e2a-57e0-9d0d-86253499fee7");
+    rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "c0c78a3e-6e2a-57e0-9d0d-86253499fee7");
     const response = await get("OBJ-2026-0026");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({

@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import type { Dictionary } from "@/i18n";
 import type { OwnerIssue } from "@/ontos/owner-issues";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, rstest } from "@rstest/core";
 import { quoteCart } from "@/ontos/quote";
 import { ownerIssueText } from "@/ontos/owner-issues";
 import { POST as orderRoute } from "@/app/api/ontos/orders/route";
@@ -310,8 +310,8 @@ describe("cart quote and order speak the market language for owner rejections", 
       ),
     );
     browserAt(network.origin);
-    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-    vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     stubStorefrontClient();
   });
 
@@ -319,7 +319,7 @@ describe("cart quote and order speak the market language for owner rejections", 
     try {
       await network.close();
     } finally {
-      vi.unstubAllEnvs();
+      rstest.unstubAllEnvs();
       browserAt(originalBrowserUrl);
     }
   });

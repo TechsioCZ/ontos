@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { aroundEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { proxy as storefrontProxy } from "@/proxy";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { THEME_COOKIE, THEME_HEADER } from "@/theme-preview/config";
@@ -43,21 +42,23 @@ const catalog = {
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let proxy: typeof storefrontProxy;
 
-aroundEach(async (runTest) => {
-  vi.resetModules();
-  vi.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", "1");
+beforeEach(async () => {
+  rstest.resetModules();
+  rstest.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", "1");
   network = await serveHttp(ownerDouble(() => Response.json(catalog)));
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  stubStorefrontClient();
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", appId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "true");
+  ({ proxy } = await import("@/proxy"));
+});
+
+afterEach(async () => {
   try {
-    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-    stubStorefrontClient();
-    vi.stubEnv("ONTOS_STOREFRONT_APP_ID", appId);
-    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-    vi.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "true");
-    ({ proxy } = await import("@/proxy"));
-    await runTest();
-  } finally {
     await network.close();
-    vi.unstubAllEnvs();
+  } finally {
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -139,7 +140,7 @@ describe("DEV theme routing on the real request and owner interfaces", () => {
   });
 
   it("keeps disabled deployments on their original rewrite, owner and cookie boundary", async () => {
-    vi.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "false");
+    rstest.stubEnv("STOREFRONT_THEME_PREVIEW_ENABLED", "false");
     const response = await run("/cs/vyhledavani?theme=unknown", "n1");
     expect(response.status).toBe(200);
     expect(forwarded(response, THEME_HEADER)).toBeNull();

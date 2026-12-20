@@ -448,13 +448,13 @@ it('flags overrides that match nothing, name a parent without that edge, or rest
 it('flags peer rules for absent or unresolved parent versions, range selectors, and restated peer ranges', () => {
   const workspace = `peerDependencyRules:
   allowedVersions:
-    '@effect/vitest>effect': 4.0.0
+    '@scope/absent>effect': 4.0.0
     optional-peer: 0.1.0
     '@scope/host@2.0.0>react': '>=19.0.0'
     '@scope/host@^1.0.0>react': '>=19.0.0'
 `;
   expect(findDeadDependencyPolicy(workspace, lockFixture, {})).toEqual([
-    'peerDependencyRules.allowedVersions.@effect/vitest>effect matches no peer in pnpm-lock.yaml; delete it',
+    'peerDependencyRules.allowedVersions.@scope/absent>effect matches no peer in pnpm-lock.yaml; delete it',
     'peerDependencyRules.allowedVersions.optional-peer only restates the declared peer range; delete it',
     'peerDependencyRules.allowedVersions.@scope/host@2.0.0>react matches no peer in pnpm-lock.yaml; delete it',
     'peerDependencyRules.allowedVersions.@scope/host@^1.0.0>react selects a version range this gate cannot evaluate; select an exact version or the bare name',

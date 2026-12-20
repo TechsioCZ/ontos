@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import {
   applyLiveFrame,
   followLiveChanges,
@@ -21,7 +20,9 @@ import {
 const ERP_OWNERS = ["catalog", "pricing", "inventory"] as const;
 
 beforeEach(() => resetLiveChanges());
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  rstest.unstubAllEnvs();
+});
 
 it("holds an answer read after the stream opened until one of its owners changes", () => {
   expect(isCurrent(1000, MERCHANDISE_OWNERS)).toBe(false);
@@ -54,9 +55,9 @@ it("follows the stream through the edge with the storefront token and owners, an
   const network = await serveHttp(
     withAccessToken(() => new Response(body, { headers: { "content-type": "text/event-stream" } })),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  const now = rstest.spyOn(Date, "now").mockReturnValue(1000);
   const connected = nextLiveChange(1000);
   const following = followLiveChanges([...MERCHANDISE_OWNERS, ...ERP_OWNERS]);
   let ended = false;
@@ -100,7 +101,7 @@ it("follows the stream through the edge with the storefront token and owners, an
 
 it("refuses a stream the Shell does not open", async () => {
   const network = await serveHttp(withAccessToken(() => new Response(null, { status: 401 })));
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   try {
     await expect(followLiveChanges(MERCHANDISE_OWNERS)).rejects.toThrow("HTTP 401");
@@ -111,25 +112,25 @@ it("refuses a stream the Shell does not open", async () => {
 });
 
 it("subscribes before returning and removes both notified and expired subscriptions", async () => {
-  vi.useFakeTimers();
+  rstest.useFakeTimers();
   try {
-    const timers = vi.getTimerCount();
+    const timers = rstest.getTimerCount();
     const changed = nextLiveChange(1000);
-    expect(vi.getTimerCount()).toBe(timers + 1);
+    expect(rstest.getTimerCount()).toBe(timers + 1);
     applyLiveFrame(": connected", 1000);
-    expect(vi.getTimerCount()).toBe(timers);
+    expect(rstest.getTimerCount()).toBe(timers);
     await changed;
 
     const expired = nextLiveChange(1000);
-    vi.advanceTimersByTime(999);
-    expect(vi.getTimerCount()).toBe(timers + 1);
-    vi.advanceTimersByTime(1);
-    expect(vi.getTimerCount()).toBe(timers);
+    rstest.advanceTimersByTime(999);
+    expect(rstest.getTimerCount()).toBe(timers + 1);
+    rstest.advanceTimersByTime(1);
+    expect(rstest.getTimerCount()).toBe(timers);
     await expired;
     applyLiveFrame("event: reset\ndata: all", 2000);
-    expect(vi.getTimerCount()).toBe(timers);
+    expect(rstest.getTimerCount()).toBe(timers);
   } finally {
-    vi.useRealTimers();
+    rstest.useRealTimers();
   }
 });
 
@@ -156,7 +157,7 @@ it("disconnects when an unfinished stream frame exceeds the size limit", async (
         }),
     ),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   try {
     await expect(followLiveChanges(MERCHANDISE_OWNERS)).rejects.toThrow("frame too large");

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { formatCartProductName } from "@/features/checkout/cart-product-name";
 
 describe("checkout product names", () => {

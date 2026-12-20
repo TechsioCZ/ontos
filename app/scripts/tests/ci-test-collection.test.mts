@@ -123,6 +123,7 @@ const browserMutationFailure = (mutation: string) => {
   return uncollectedBrowser;
 };
 const unsupportedShellCommands = new Map([
+  ['direct Vitest runner', 'vitest run'],
   ['exit before runner', 'exit 0; pnpm run test:unit'],
   ['short-circuited runner', 'false && pnpm run test:unit'],
   ['subshell runner', '(pnpm run test:unit)'],
@@ -400,19 +401,11 @@ const configProjects = (file: string, readInput = read) => {
     }
   }
   expect(projects.length, `${file}: no discovery config found`).toBeGreaterThan(0);
-  const discovery = projects.map((project) => initializer(project, 'test') ?? project);
-  return discovery.map((project) => {
-    expect(project.type, file).toBe('ObjectExpression');
-    if (project.type !== 'ObjectExpression') {
-      return expect.fail(`${file}: discovery is not an object`);
-    }
-    return {
-      exclude: [...defaultExclude, ...evaluate(initializer(project, 'exclude'))],
-      include:
-        initializer(project, 'include') === undefined ? defaultInclude : evaluate(initializer(project, 'include')),
-      name: evaluate(initializer(project, 'name'))[0] ?? 'default',
-    };
-  });
+  return projects.map((project) => ({
+    exclude: [...defaultExclude, ...evaluate(initializer(project, 'exclude'))],
+    include: initializer(project, 'include') === undefined ? defaultInclude : evaluate(initializer(project, 'include')),
+    name: evaluate(initializer(project, 'name'))[0] ?? 'default',
+  }));
 };
 
 // Every dispatch boundary is closed: credit only fully modelled keys, selectors and shell text; reject the
@@ -509,8 +502,13 @@ const integrationCommand = (executor: string, task: string) => {
   return expect.fail(`No executable CI branch for ${task}`);
 };
 
+const dependencies = Schema.optionalKey(Schema.Record(Schema.String, Schema.String));
 const PackageSchema = Schema.Struct({
+  dependencies,
+  devDependencies: dependencies,
   name: Schema.String,
+  optionalDependencies: dependencies,
+  peerDependencies: dependencies,
   scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 const ConditionSchema = Schema.Union([Schema.String, Schema.Boolean]);
@@ -656,7 +654,7 @@ const unwrapCommand = (input: readonly string[]) => {
 // Single-quoted words containing $ are rejected too, so literal paths cannot masquerade as expanded adapters.
 // Only "$PWD/scripts/ci/rstest-weighted-shard.sh" expands in ordinary commands; only the extracted integration
 // terminal command may additionally use "${BASH_SOURCE[0]}" and a leading exec (never a sequence).
-// Simple commands are pnpm, rstest, vitest, playwright, echo (no credit), the exact node/bash adapters below, and the
+// Simple commands are pnpm, rstest, playwright, echo (no credit), the exact node/bash adapters below, and the
 // shared-contracts typecheck. No other shell executable, expansion, control operator or redirection is accepted.
 // Other AND lists (including the root test:unit script, unused by today's matrices) fail with the complete input.
 // These exact package scripts are the only AND lists in the credited call graph today. They have a known
@@ -692,7 +690,7 @@ const nativeNodeTestFiles = (args: readonly string[]) => {
 const supportedShellCommand = (command: readonly string[]) => {
   const [executable = '', ...args] = unwrapCommand(command);
   return (
-    ['pnpm', 'rstest', 'vitest', 'playwright'].includes(executable) ||
+    ['pnpm', 'rstest', 'playwright'].includes(executable) ||
     creditlessCommand(executable, args) ||
     (executable === 'bash' && [weightedShardScript, absoluteWeightedShardScript].includes(args[0] ?? '')) ||
     (executable === 'node' &&
@@ -1246,6 +1244,9 @@ const missingExecutableTests = (
   for (const file of collected) {
     const source = parseSync(file, readInput(file));
     for (const dependency of source.module.staticImports) {
+      expect(dependency.moduleRequest.value, `${file}: direct Vitest import`).not.toMatch(
+        /^(?:vitest(?:\/|$)|@vitest\/)/u,
+      );
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), dependency.moduleRequest.value));
       if (
         dependency.moduleRequest.value.startsWith('.') &&
@@ -1289,14 +1290,25 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       ]),
   );
   const projects = new Map(
-    [...packages.keys()].map((directory) => {
+    [...packages].map(([directory, manifest]) => {
+      for (const group of [
+        manifest.dependencies,
+        manifest.devDependencies,
+        manifest.optionalDependencies,
+        manifest.peerDependencies,
+      ]) {
+        for (const [name, version] of Object.entries(group ?? {})) {
+          expect([name, version], `${directory}: direct Vitest dependency`).not.toContainEqual(
+            expect.stringMatching(/^(?:npm:)?(?:vitest|@vitest\/[^@]+)(?:@|$)/u),
+          );
+        }
+      }
+      for (const command of Object.values(manifest.scripts ?? {})) {
+        expect(command, `${directory}: direct Vitest command`).not.toMatch(/(?:^|[\s/;&|])vitest(?:$|[\s;&|])/u);
+      }
       const config = path.posix.join(directory, rstestConfig);
-      const vitest = path.posix.join(directory, 'vitest.config.ts');
       if (existsSync(path.join(root, config))) {
         return [directory, configProjects(config, readInput)];
-      }
-      if (existsSync(path.join(root, vitest))) {
-        return [directory, configProjects(vitest, readInput)];
       }
       return [directory, [{ exclude: defaultExclude, include: defaultInclude, name: 'unit' }]];
     }),
@@ -1414,7 +1426,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       const nativeFiles = executable === 'node' ? nativeNodeTestFiles(args) : null;
       if (executable === 'pnpm') {
         commands.runPnpm(directory, args, seen);
-      } else if (executable === 'rstest' || executable === 'vitest') {
+      } else if (executable === 'rstest') {
         commands.runRunner(directory, args);
       } else if (nativeFiles !== null) {
         for (const nativeFile of nativeFiles) {
@@ -1786,6 +1798,9 @@ const rootUnitScript =
 
 it.each([
   ...[...unsupportedShellCommands.keys()].map((mutation) => [mutation, unsupportedCiCommand]),
+  ['Vitest import', 'direct Vitest import'],
+  ['unused Vitest dependency', 'direct Vitest dependency'],
+  ['unused Vitest command', 'direct Vitest command'],
   [invalidPackageSelector, 'Unsupported pnpm filter: packages/example'],
   ['matrix step syntax-only shell', unsupportedDispatchShell],
   ['literal step syntax-only shell', unsupportedDispatchShell],
@@ -1881,6 +1896,18 @@ it.each([
       }
     };
     const changes = new Map<string, () => void>([
+      [
+        'Vitest import',
+        () => write('scripts/tests/dispatch.test.mts', "import { it } from 'vitest'; it('case', () => {});"),
+      ],
+      [
+        'unused Vitest dependency',
+        () => write(packageManifest, JSON.stringify({ devDependencies: { vitest: '1' }, name: 'scratch' })),
+      ],
+      [
+        'unused Vitest command',
+        () => write(packageManifest, JSON.stringify({ name: 'scratch', scripts: { local: 'pnpm exec vitest run' } })),
+      ],
       ...[...unsupportedShellCommands].map(([name, command]): [string, () => void] => [
         name,
         () => setCommands(command),
