@@ -8,9 +8,9 @@
 import { Schema } from 'effect';
 
 /**
- * What a Media owner can say about the file of one placed asset. `BLOCKED_UPSTREAM` is what is true until Core Media
- * publishes a delivery contract that proves a public use of the exact asset and revision: a reference, an alt text and a
- * caption are no address and no grant. Only an owner can give a `DELIVERED` address.
+ * What can be said about the file of one placed asset. `DELIVERED` is its address under a current public-use grant of
+ * Core Media; without one, or without a stated public base, it is `BLOCKED_UPSTREAM`: a reference, an alt text and a
+ * caption are no address and no grant.
  */
 export type MediaState = { readonly kind: 'BLOCKED_UPSTREAM' } | { readonly kind: 'DELIVERED'; readonly src: string };
 
@@ -84,7 +84,7 @@ export type RenderGeneralBlock =
       readonly decorative: boolean;
       readonly id: string;
       readonly kind: 'mediaPlacement';
-      /** Media bytes have no owner contract yet: until one proves a delivery only the words written are shown (#1428, #1422). */
+      /** An image without a delivered address is shown as the words written for it. */
       readonly media: MediaState;
       readonly summary?: RenderSpans | undefined;
       readonly transcript?: RenderSpans | undefined;

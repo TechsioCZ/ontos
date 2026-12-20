@@ -258,6 +258,13 @@ describe('safe headers', () => {
     expect(contentSecurityPolicy()).not.toContain("'unsafe-eval'");
   });
 
+  test('images load from the page’s own origin and from the origins stated, and from no other', () => {
+    expect(contentSecurityPolicy()).toContain("img-src 'self' data:;");
+    expect(contentSecurityPolicy({ imageSources: ['https://media.example.test'] })).toContain(
+      "img-src 'self' data: https://media.example.test;",
+    );
+  });
+
   test('revealing headers and validators are removed and the safe ones replace the framework’s', () => {
     const headers = applySafeHeaders(
       new Headers({

@@ -1,5 +1,7 @@
 import type { SecurityHeaderOptions } from '@app/storefront-foundation/bff';
-import { Config, Context, Duration, Effect, Layer } from 'effect';
+import { Config, Context, Duration, Effect, Layer, Option } from 'effect';
+
+import { coreMediaPublicBase } from './core-media-public.ts';
 
 /** The environment variable that turns off `includeSubDomains` of the HSTS policy, for a host whose subdomains are not all HTTPS. */
 export const HSTS_INCLUDE_SUBDOMAINS_ENV = 'ONTOS_STOREFRONT_HSTS_INCLUDE_SUBDOMAINS';
@@ -24,7 +26,12 @@ export class StorefrontSecurity extends Context.Service<
       const notFoundFloor = yield* Config.Duration(NOT_FOUND_FLOOR_ENV).pipe(
         Config.withDefault(DEFAULT_NOT_FOUND_FLOOR),
       );
-      return { hstsIncludeSubDomains, notFoundFloor };
+      const mediaBase = yield* coreMediaPublicBase;
+      const imageSources = mediaBase.pipe(
+        Option.map((base) => new URL(base).origin),
+        Option.toArray,
+      );
+      return { hstsIncludeSubDomains, imageSources, notFoundFloor };
     }),
   );
 }
