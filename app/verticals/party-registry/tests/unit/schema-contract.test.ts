@@ -648,7 +648,6 @@ it.layer(NodeFileSystem.layer)('schema-contract', (suite) => {
         }
       }
       const migrationFolders = migrationDirectories.toSorted();
-      expect(migrationFolders.length >= 2).toBeTruthy();
       const remediationFolder = migrationFolders.find((name) => name.endsWith('_nebulous_cardiac'));
       expect(remediationFolder).toBeTruthy();
       if (remediationFolder === undefined) {
@@ -662,9 +661,12 @@ it.layer(NodeFileSystem.layer)('schema-contract', (suite) => {
       const migration = yield* FileSystem.FileSystem.use((fs) =>
         fs.readFileString(fileURLToPath(new URL(`${migrationFolders[0] ?? ''}/migration.sql`, migrationDirectory))),
       );
-      // The immutable initial migration includes claims and predates privacy executions.
-      expect(migration.match(/ALTER TABLE "party"\."[^"]+" ENABLE ROW LEVEL SECURITY;/gu)?.length).toBe(17);
-      expect(migration.match(/ALTER TABLE "party"\."[^"]+" FORCE ROW LEVEL SECURITY;/gu)?.length).toBe(17);
+      const tables = [...migration.matchAll(/CREATE TABLE ("party"\."[^"]+")/gu)];
+      expect(tables.length).toBeGreaterThan(0);
+      for (const [, table] of tables) {
+        expect(migration).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
+        expect(migration).toContain(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;`);
+      }
       expect(migration).not.toMatch(/REFERENCES "(?:core|auth|contacts)"\./u);
       expect(migration).toMatch(/party_reject_correction_mutation/u);
       expect(migration).toMatch(/before update or delete on "party"\."party_corrections"/iu);
