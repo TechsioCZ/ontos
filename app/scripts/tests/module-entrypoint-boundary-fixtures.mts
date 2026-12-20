@@ -10,8 +10,6 @@ import { assertPublishedCrossMicroVerticalContractUsage } from '../published-out
 
 export const SHELL_TSCONFIG_PATH = 'apps/shell-super-app/tsconfig.json';
 
-export const SHARED_CONTRACTS_LINK_PATH = 'node_modules/@app/shared-contracts';
-
 export const PARTY_VERTICAL_PATH = 'verticals/party-registry';
 
 export const MARKET_DEPLOYMENT_ID = 'commerce-market-catalog';
@@ -494,8 +492,6 @@ export const STOCK_LIST_API_BINDING = '.addHttpApi(StockListApi)';
 export const ACTION_FILE = 'verticals/inventory-stock/src/actions/reserve.action.ts';
 
 export const WORKER_FILE = 'verticals/inventory-stock/src/workers/project.worker.ts';
-
-export const SHARED_CLIENT_RUNTIME_SOURCE_PATH = 'packages/shared-contracts/src/client-runtime.ts';
 
 export const PARTY_API_CLIENT_EXPORT = './api/client';
 
