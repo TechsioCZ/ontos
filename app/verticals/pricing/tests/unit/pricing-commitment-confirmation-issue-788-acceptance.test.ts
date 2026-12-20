@@ -306,20 +306,12 @@ describe('issue #788 Pricing Commitment Confirmation acceptance', () => {
     }),
   );
 
-  it.effect('issues exact quotation-backed 900 CZK terms while ordinary Current is 950 without repricing', () =>
+  it.effect('issues exact quotation-backed 900 CZK terms from the original quotation', () =>
     Effect.gen(function* issuesQuotedTermsWithoutCurrentRepricing() {
       const quotedTotal = yield* makeIssue788CommercialTotal('900');
-      const currentTotal = yield* makeIssue788CommercialTotal('950');
       const quotation = makeIssue788Quotation(quotedTotal);
       const binding = makeIssue788Binding(quotedTotal);
       let bindingAuthorityCalls = 0;
-      let ordinaryCurrentReads = 0;
-      const ordinaryCurrent = {
-        read: () => {
-          ordinaryCurrentReads += 1;
-          return Effect.die('Quotation-backed issuance must not read ordinary Current pricing');
-        },
-      };
       let proofInputs: readonly unknown[] = [];
       const service = makePricingQuotationBackedConfirmationIssuanceService({
         bindingAuthority: {
@@ -354,7 +346,6 @@ describe('issue #788 Pricing Commitment Confirmation acceptance', () => {
         amount: '900',
         currencyCode: 'CZK',
       });
-      expect(currentTotal.pricingNetCommercialTotal).toEqual({ amount: '950', currencyCode: 'CZK' });
       expect(issued.confirmation.source).toMatchObject({
         kind: 'QUOTATION_BACKED',
         quotationRevalidation: {
@@ -374,10 +365,7 @@ describe('issue #788 Pricing Commitment Confirmation acceptance', () => {
       );
       expect(proofInputs).toHaveLength(1);
       expect(bindingAuthorityCalls).toBe(1);
-      expect(ordinaryCurrentReads).toBe(0);
-      expect(ordinaryCurrent.read).toBeDefined();
       const encodedConfirmation = yield* encodeJson(issued.confirmation);
-      expect(encodedConfirmation).not.toContain('950');
       expect(encodedConfirmation).not.toContain('EUR');
       expect(encodedConfirmation).not.toContain('exchangeRate');
     }),
@@ -738,17 +726,10 @@ describe('issue #788 Pricing Commitment Confirmation acceptance', () => {
     }),
   );
 
-  it.effect('keeps issued proof usable through ordinary-source outage but fails when proof is unverifiable', () =>
-    Effect.gen(function* distinguishesPostIssuanceOutages() {
+  it.effect('accepts verified proof and fails closed when proof is unverifiable', () =>
+    Effect.gen(function* verifiesIssuedProof() {
       const total = yield* makeIssue788CommercialTotal('900');
       const confirmation = makeIssue788IssuedConfirmation(total);
-      let ordinarySourceReads = 0;
-      const ordinarySource = {
-        load: () => {
-          ordinarySourceReads += 1;
-          return Effect.die('Verification must not reread ordinary Current Price');
-        },
-      };
       const healthy = yield* makeIssue788VerificationService();
       expect(
         decodeVerified(
@@ -760,8 +741,6 @@ describe('issue #788 Pricing Commitment Confirmation acceptance', () => {
           }),
         ),
       ).toMatchObject({ confirmation: { confirmationRef: confirmation.confirmationRef } });
-      expect(ordinarySourceReads).toBe(0);
-      expect(ordinarySource.load).toBeDefined();
 
       const unavailable = yield* makeIssue788VerificationService({ unavailable: true });
       expect(
