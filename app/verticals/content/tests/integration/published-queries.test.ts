@@ -605,9 +605,9 @@ describe('the statements of the published reads', () => {
 
         const most = yield* model.queried((services) => answerPublishedContent(asked(model, page.contentId), services));
         // Position twice, determinations and the page; then languages, blocks, their texts, link determinations,
-        // link languages and hosts, each once however many there are.
+        // and link languages, each once however many there are.
         expect(least.statements).toBe(4);
-        expect(most.statements).toBe(10);
+        expect(most.statements).toBe(9);
         expect(most.value).toMatchObject({ outcome: 'PUBLISHED' });
 
         for (const [index, block] of blocks.slice(0, 5).entries()) {

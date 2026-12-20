@@ -11,7 +11,11 @@ export const ExternalUrlSchema = Schema.String.check(
       !/[\p{Cc}\\]/u.test(input) &&
       Option.exists(
         parseUrl(input),
-        (url) => ['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol) && url.href === input,
+        (url) =>
+          ['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol) &&
+          url.username === '' &&
+          url.password === '' &&
+          url.href === input,
       ),
   ),
 ).pipe(Schema.brand('ContentExternalUrl'));

@@ -55,7 +55,11 @@ const canonicalUrl = (input: string): Option.Option<string> =>
       /^(?:https?:\/\/[^/?#\s]|(?:mailto|tel):\S)/iu.test(value),
   ).pipe(
     Option.flatMap(parseUrl),
-    Option.filter((url) => ['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol)),
+    // A user name or password before the host only disguises where a link goes.
+    Option.filter(
+      (url) =>
+        ['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol) && url.username === '' && url.password === '',
+    ),
     Option.map((url) => {
       if (url.hostname.endsWith('.') && url.hostname.length > 1) {
         url.hostname = url.hostname.slice(0, -1);
