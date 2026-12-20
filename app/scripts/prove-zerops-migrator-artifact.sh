@@ -43,7 +43,7 @@ grep -v -e '^#' -e '^[[:space:]]*$' "$app_directory/scripts/zerops/app-runtime-e
   done
 
 log="$artifact/migrator.log"
-(cd "$artifact/app" && exec node scripts/run-zerops-migrator.mjs) >"$log" 2>&1 &
+(cd "$artifact/app" && exec node scripts/prove-zerops-migrator-artifact.mts) >"$log" 2>&1 &
 migrator=$!
 stop_migrator() {
   kill "$migrator" 2>/dev/null || true
