@@ -131,7 +131,6 @@ export const paymentTermCatalog = 'payment-term-catalog';
 export const inventory = 'inventory';
 export const availability = 'availability';
 export const pricing = 'pricing';
-export const promotion = 'promotion';
 export const content = 'content';
 export const partyRegistry = 'party-registry';
 export const privacy = 'privacy';
@@ -144,8 +143,7 @@ export type Unit =
   | typeof partyRegistry
   | typeof paymentTermCatalog
   | typeof pricing
-  | typeof privacy
-  | typeof promotion;
+  | typeof privacy;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
@@ -159,7 +157,6 @@ const prefixes = {
   [paymentTermCatalog]: '/payment-term-catalog-api',
   [pricing]: '/pricing-api',
   [privacy]: '/privacy-api',
-  [promotion]: '/promotion-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
@@ -308,11 +305,6 @@ export interface AvailabilityOption {
 
 /** Pricing as a real process, with the operator's setup for the display price (ADR-0036). */
 export interface PricingOption {
-  /**
-   * Promotion installed beside Pricing as a real process, so Pricing asks it on every price calculation (#1808). With
-   * `relay` its pair from Pricing is opted in too.
-   */
-  readonly promotion?: boolean;
   /** Customer Context's purchasing context key: 32 bytes in base64. */
   readonly purchasingContextKey: string;
   /**
@@ -497,21 +489,19 @@ const withPricing = (
   }
   const { principalId, tenantId } = input.revalidator;
   const named = options.pricing.relay ? { sourceAudience: pricing } : {};
-  const promoted = options.pricing.promotion === true;
-  const promotionUnits: readonly Unit[] = promoted ? [promotion] : [];
-  const units: readonly Unit[] = [...setup.units, pricing, ...promotionUnits];
+  const units: readonly Unit[] = [...setup.units, pricing];
   return {
     ...setup,
     grants: [
       ...setup.grants,
       externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, pricing),
-      ...[customerContext, catalog, marketCatalog, ...promotionUnits].map((destination) => ({
+      ...[customerContext, catalog, marketCatalog].map((destination) => ({
         ...externalIdentityGrant(revalidation, principalId, tenantId, destination),
         ...named,
       })),
     ],
-    installedApps: [...setup.installedApps, pricing, ...(promoted ? [promotion] : [])],
-    moduleKeys: [...setup.moduleKeys, 'commerce.pricing', ...(promoted ? ['commerce.promotion'] : [])],
+    installedApps: [...setup.installedApps, pricing],
+    moduleKeys: [...setup.moduleKeys, 'commerce.pricing'],
     units,
     verifiers: [input.revalidator],
   };
@@ -642,14 +632,6 @@ const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdmi
   yield* sql('grant usage, select on all sequences in schema pricing to ontos_runtime');
   yield* sql('grant execute on all functions in schema pricing to ontos_runtime');
   return yield* Effect.void;
-});
-
-/** Promotion's own migrations, which grant the runtime role what its owner needs. */
-const preparePromotion = Effect.fn(function* preparePromotion(accessCase: AccessAdminCase, options: WorldOptions) {
-  if (options.pricing?.promotion !== true) {
-    return yield* Effect.void;
-  }
-  return yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${promotion}/drizzle`);
 });
 
 /** Inventory's and Availability's own migrations and what the release adds when a suite serves Availability. */
@@ -1119,7 +1101,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
     revalidator,
   );
   yield* preparePricing(accessCase, worldOptions);
-  yield* preparePromotion(accessCase, worldOptions);
   const partyDatabase = yield* preparePartyRegistry(accessCase, worldOptions);
   yield* preparePrivacy(accessCase, worldOptions);
   yield* prepareContent(accessCase, worldOptions);

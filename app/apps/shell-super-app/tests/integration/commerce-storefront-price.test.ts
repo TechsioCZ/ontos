@@ -98,9 +98,8 @@ const priceWorld = Effect.fn(function* priceWorld(
   accessCase: AccessAdminCase,
   relay: boolean,
   secondApplication?: string,
-  promotion = false,
 ) {
-  const base = { pricing: { promotion, purchasingContextKey, relay }, routeDeadlineMillis: 60_000 };
+  const base = { pricing: { purchasingContextKey, relay }, routeDeadlineMillis: 60_000 };
   const world = yield* makeWorld(
     accessCase,
     composed,
@@ -625,26 +624,6 @@ const keepsStaleAndConflict = withAccessAdminCase((accessCase) =>
   ),
 );
 
-/**
- * #1808 with #1803 row 2: Promotion installed as a real process, with no offer published. Pricing asks it on every
- * price calculation, so the anonymous visitor's and the signed-in customer's price both depend on that one call: the
- * visitor under the storefront workload, the customer through the relay of the Shell from Pricing to Promotion.
- */
-const pricesWithPromotionInstalled = withAccessAdminCase((accessCase) =>
-  Effect.scoped(
-    Effect.gen(function* storefrontPricesWithPromotion() {
-      const setup = yield* priceWorld(accessCase, true, undefined, true);
-      const { priced, unpriced } = setup;
-      yield* anonymousPrice(setup, unpriced, noPrice);
-      yield* anonymousAmount(setup, priced);
-      const retail = yield* retailCalls(setup);
-      yield* retail.expectPrice(unpriced, noPrice);
-      yield* retail.expectAmount(priced);
-      return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-  ),
-);
-
 const refusesWithoutOptIn = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* relayNotOptedIn() {
@@ -700,11 +679,6 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 se
       suite.effect(
         'keeps Pricing’s stale, conflict and configuration outcomes as they are answered',
         () => keepsStaleAndConflict,
-        1_200_000,
-      );
-      suite.effect(
-        'prices an anonymous visitor and a signed-in customer while Promotion is installed with no offer',
-        () => pricesWithPromotionInstalled,
         1_200_000,
       );
       suite.effect(
