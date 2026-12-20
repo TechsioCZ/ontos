@@ -42,6 +42,7 @@ import type { ActionCommitOpen } from './runtime.ts';
 export interface ResolveActionCommitByKeyInput {
   /** The exact Action whose change is looked up; the owner pins it, never the caller. */
   readonly action: {
+    readonly acceptsResponseCurrencies?: true;
     readonly actionKey: string;
     readonly owningModuleKey: string;
     readonly payloadSchema: Schema.ConstraintDecoder<unknown>;
@@ -147,6 +148,7 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
         catch: (cause) => unnormalizablePayload(cause),
         try: () =>
           computeActionRequestHash({
+            acceptsResponseCurrencies: action.acceptsResponseCurrencies === true,
             actionKey: action.actionKey,
             normalizedPayload,
             owningModuleKey: action.owningModuleKey,

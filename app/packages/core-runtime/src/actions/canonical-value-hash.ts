@@ -10,6 +10,7 @@ import { Hex } from 'effect/encoding';
 import type { ActionTransportMetadata, TrustedPrincipalContext } from './context.ts';
 
 export interface ActionRequestHashInput {
+  readonly acceptsResponseCurrencies?: boolean;
   readonly actionKey: string;
   readonly normalizedPayload: unknown;
   readonly owningModuleKey: string;
@@ -124,10 +125,17 @@ const normalizeForHash = <Value>(value: Value, seen: WeakSet<object>): Canonical
 };
 
 export const computeActionRequestHash = (input: ActionRequestHashInput): string => {
+  // Keep the full payload for authorization, preparation and approval. Only replay identity
+  // ignores the response constraint, and only for Actions declaring that contract.
+  const payload = input.normalizedPayload;
+  const identity =
+    input.acceptsResponseCurrencies === true && Predicate.isObject(payload)
+      ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'acceptedCurrencies'))
+      : payload;
   const canonicalEnvelope = normalizeForHash(
     {
       actionKey: input.actionKey,
-      normalizedPayload: input.normalizedPayload,
+      normalizedPayload: identity,
       owningModuleKey: input.owningModuleKey,
       principal: {
         legalEntityId: input.principal.legalEntityId,

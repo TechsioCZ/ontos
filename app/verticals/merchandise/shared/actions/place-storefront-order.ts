@@ -9,6 +9,7 @@ import {
 
 // The module contract discovers the tagged commands under one shared revision envelope.
 export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
+  acceptedCurrencies: Schema.optionalKey(Schema.Array(Schema.String)),
   command: Schema.Union([OrderPayload.fields.command, SaveCustomerCartsPayloadSchema.fields.command]),
   expectedRevision: OrderPayload.fields.expectedRevision,
 });

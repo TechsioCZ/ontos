@@ -1,3 +1,5 @@
+import { v1Currencies } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
+import { V1OrderResultSchema } from '@app/commerce-storefront-api-contracts/storefront-orders';
 import type { StorefrontPublicChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
   AbandonStorefrontSubmissionCommandSchema,
@@ -109,13 +111,19 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
     request,
   }: { readonly payload: PlaceStorefrontOrderPayload; readonly request: HttpServerRequest.HttpServerRequest },
   channel: StorefrontPublicChangeChannelContext,
+  acceptedCurrencies?: readonly string[],
 ) {
   yield* admitCustomer(payload, request, channel);
   const answer = yield* forwardCustomerChange(
     channel,
     ownerJson(channel, {
       answer: Schema.Union([PlacedOrderAnswerSchema, ProposalAnswerSchema]),
-      body: payload,
+      body:
+        acceptedCurrencies !== undefined &&
+        Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(payload.command) &&
+        payload.command.marketId !== undefined
+          ? { ...payload, acceptedCurrencies }
+          : payload,
       idempotencyKey: channel.change.idempotencyKey,
       method: 'POST',
       owner: 'merchandise',
@@ -177,10 +185,27 @@ export const storefrontOrdersChannelIngressLive = HttpApiBuilder.group(
   (handlers) =>
     handlers
       .handle(
+        'place-currency',
+        publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.place-currency' }, placeOrder),
+      )
+      .handle(
         'save-carts',
         publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.save-carts' }, saveCarts),
       )
-      .handle('place', publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.place' }, placeOrder)),
+      .handle(
+        'place',
+        publicAction(
+          { channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.place' },
+          (input: Parameters<typeof placeOrder>[0], channel) =>
+            placeOrder(input, channel, v1Currencies).pipe(
+              Effect.flatMap((result) =>
+                Schema.is(V1OrderResultSchema)(result)
+                  ? Effect.succeed(result)
+                  : channel.refuse({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 }),
+              ),
+            ),
+        ),
+      ),
 ).pipe(
   Layer.provide(storefrontChannelBoundaryLive(storefrontOrdersChannelEntrypoint)),
   Layer.provide(FetchHttpClient.layer),

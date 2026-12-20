@@ -10,7 +10,12 @@ import { CartSnapshotSchema } from '@app/merchandise-storefront-contracts/storef
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { OrderIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { OrderMarketSchema, StorefrontMarketSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import {
+  OrderIdSchema,
+  SearchMatchSchema,
+  SearchVariantOfferSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   StorefrontOrderDocumentRequestSchema,
   StorefrontOrderDocumentSchema,
@@ -18,6 +23,7 @@ import {
   StorefrontProductMediaSchema,
 } from '@app/merchandise-storefront-contracts/storefront-media';
 import {
+  StorefrontPaymentOrderSchema,
   StorefrontPublicRecordsRequestSchema,
   StorefrontRecordsAnswerSchema,
 } from '@app/merchandise-storefront-contracts/storefront-records';
@@ -60,6 +66,35 @@ const customerOrdersCodes = [
   'CUSTOMER_SESSION_REQUIRED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+// The v1 response enum is frozen independently of the currencies Merchandise can price.
+export const v1Currencies = ['CZK', 'EUR', 'PLN'] as const;
+const currency = Schema.Literals(v1Currencies);
+export const V1MarketSchema = Schema.Struct({ ...StorefrontMarketSchema.fields, currency });
+const variant = Schema.Struct({ ...SearchVariantOfferSchema.fields, currency });
+const [single, multiple, product] = SearchMatchSchema.members;
+const searchMatch = Schema.Union([
+  Schema.Struct({ ...single.fields, variant }),
+  multiple,
+  Schema.Struct({ ...product.fields, onlyVariant: Schema.optionalKey(variant) }),
+]);
+const { fields } = StorefrontRecordsAnswerSchema;
+export const V1RecordsSchema = Schema.Struct({
+  ...fields,
+  market: Schema.optionalKey(V1MarketSchema),
+  orders: Schema.Array(
+    Schema.Struct({
+      ...fields.orders.value.fields,
+      market: Schema.optionalKey(Schema.Struct({ ...OrderMarketSchema.fields, currency })),
+    }),
+  ),
+  paymentOrder: Schema.optionalKey(
+    Schema.OptionFromNullOr(Schema.Struct({ ...StorefrontPaymentOrderSchema.fields, currency })),
+  ),
+  products: Schema.Array(
+    Schema.Struct({ ...fields.products.value.fields, searchMatch: Schema.optionalKey(searchMatch) }),
+  ),
+});
+
 const offset = Schema.NumberFromString.pipe(Schema.decodeTo(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))));
 
 /** A page of the signed-in customer's own orders (newest first), or one of them. */
@@ -69,8 +104,33 @@ export const StorefrontCustomerOrdersQuerySchema = Schema.Struct({
 });
 export type StorefrontCustomerOrdersQuery = typeof StorefrontCustomerOrdersQuerySchema.Type;
 
+const recordsFacts = publicRead({
+  audience,
+  errorCodes: readCodes,
+  negative: [edgeTest(TEST_FILE, 'ID-03', 'RD-08')],
+  ownerOperations: [MERCHANDISE_RECORDS],
+  positive: [edgeTest(TEST_FILE, 'RD-01')],
+  purpose:
+    'A storefront view of Merchandise’s records (`storefront: true`): a catalog page, the checkout options, a guest order’s status (its id and secret submission id) or receipt (its secret submission id). Any staff field of the view is refused, and the answer holds only the storefront fields: products, orders of the asked order, categories, the market every price is in, checkout options and the records revision.',
+});
+
+const customerOrdersFacts = publicRead({
+  audience,
+  errorCodes: customerOrdersCodes,
+  negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
+  ownerOperations: [PORTAL_CUSTOMER_ACCOUNT, MERCHANDISE_RECORDS],
+  positive: [edgeTest(TEST_FILE, 'RD-06')],
+  purpose:
+    'The signed-in customer’s own orders, newest first by `offset`, or one of them by `orderId`. The storefront presents the shopper’s portal session in `Ontos-Customer-Session`; the edge asks the Commerce Portal realm which account it proves and reads Merchandise’s orders of that account only (`401` `CUSTOMER_SESSION_REQUIRED` without a session, `CUSTOMER_SESSION_INVALID` for one the realm does not admit).',
+});
+
 const storefrontMerchandiseEndpoints = [
   HttpApiEndpoint.post('records', '/storefront/v1/merchandise/records', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontPublicRecordsRequestSchema,
+    success: V1RecordsSchema,
+  }),
+  HttpApiEndpoint.post('records-currency', '/storefront/v1/currency-aware/merchandise/records', {
     error: storefrontProblemSchemas,
     payload: StorefrontPublicRecordsRequestSchema,
     success: StorefrontRecordsAnswerSchema,
@@ -93,6 +153,11 @@ const storefrontMerchandiseEndpoints = [
   HttpApiEndpoint.get('customer-orders', '/storefront/v1/merchandise/customer-orders', {
     error: storefrontProblemSchemas,
     query: StorefrontCustomerOrdersQuerySchema,
+    success: V1RecordsSchema,
+  }),
+  HttpApiEndpoint.get('customer-orders-currency', '/storefront/v1/currency-aware/merchandise/customer-orders', {
+    error: storefrontProblemSchemas,
+    query: StorefrontCustomerOrdersQuerySchema,
     success: StorefrontRecordsAnswerSchema,
   }),
 ] as const;
@@ -112,15 +177,8 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
           purpose:
             'Reads only the portal session’s own named carts and active cart for this market. A new account has revision zero and no collection.',
         }),
-        'customer-orders': publicRead({
-          audience,
-          errorCodes: customerOrdersCodes,
-          negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
-          ownerOperations: [PORTAL_CUSTOMER_ACCOUNT, MERCHANDISE_RECORDS],
-          positive: [edgeTest(TEST_FILE, 'RD-06')],
-          purpose:
-            'The signed-in customer’s own orders, newest first by `offset`, or one of them by `orderId`. The storefront presents the shopper’s portal session in `Ontos-Customer-Session`; the edge asks the Commerce Portal realm which account it proves and reads Merchandise’s orders of that account only (`401` `CUSTOMER_SESSION_REQUIRED` without a session, `CUSTOMER_SESSION_INVALID` for one the realm does not admit).',
-        }),
+        'customer-orders': customerOrdersFacts,
+        'customer-orders-currency': customerOrdersFacts,
         media: publicRead({
           audience,
           errorCodes: [...readCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
@@ -139,15 +197,8 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
           purpose:
             'The PDF of one ERP document (invoice, deposit invoice, credit note, delivery note) of a storefront order, as base64 with its SHA-256, file name and media type, for the order’s own shopper only: the storefront names the order, its secret `clientRequestId` and the document by `kind` and `number`. Another order, a wrong `clientRequestId` or a document without a delivered PDF is `CONTENT_NOT_FOUND`. Merchandise records every delivery as access evidence of the exact asset.',
         }),
-        records: publicRead({
-          audience,
-          errorCodes: readCodes,
-          negative: [edgeTest(TEST_FILE, 'ID-03', 'RD-08')],
-          ownerOperations: [MERCHANDISE_RECORDS],
-          positive: [edgeTest(TEST_FILE, 'RD-01')],
-          purpose:
-            'A storefront view of Merchandise’s records (`storefront: true`): a catalog page, the checkout options, a guest order’s status (its id and secret submission id) or receipt (its secret submission id). Any staff field of the view is refused, and the answer holds only the storefront fields: products, orders of the asked order, categories, the market every price is in, checkout options and the records revision.',
-        }),
+        records: recordsFacts,
+        'records-currency': recordsFacts,
       }),
     ),
 );

@@ -1,4 +1,5 @@
 import { CartLookupSchema } from '@app/merchandise-storefront-contracts/storefront-order';
+import { V1RecordsSchema } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import type { StorefrontCustomerOrdersQuery } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
@@ -64,10 +65,15 @@ export const readStorefrontRecords = (channel: StorefrontChannelRequestContext, 
     readCause({ code: 'STOREFRONT_NOT_PERMITTED' }),
   );
 
+const isV1Records = Schema.is(V1RecordsSchema);
+
 const records = (
   { payload }: { readonly payload: StorefrontPublicRecordsRequest },
   channel: StorefrontChannelRequestContext,
-) => readStorefrontRecords(channel, payload);
+) =>
+  readStorefrontRecords(channel, payload).pipe(
+    Effect.flatMap((answer) => (isV1Records(answer) ? Effect.succeed(answer) : channel.refuse(unavailable))),
+  );
 
 const media = (
   { payload }: { readonly payload: StorefrontProductMediaRequest },
@@ -162,6 +168,20 @@ export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
   (handlers) =>
     handlers
       .handle(
+        'customer-orders-currency',
+        publicRead(
+          { channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-orders-currency' },
+          customerOrders,
+        ),
+      )
+      .handle(
+        'records-currency',
+        publicRead(
+          { channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.records-currency' },
+          ({ payload }: Parameters<typeof records>[0], channel) => readStorefrontRecords(channel, payload),
+        ),
+      )
+      .handle(
         'customer-carts',
         publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-carts' }, customerCarts),
       )
@@ -173,7 +193,13 @@ export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
       )
       .handle(
         'customer-orders',
-        publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-orders' }, customerOrders),
+        publicRead(
+          { channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-orders' },
+          (input: Parameters<typeof customerOrders>[0], channel) =>
+            customerOrders(input, channel).pipe(
+              Effect.flatMap((answer) => (isV1Records(answer) ? Effect.succeed(answer) : channel.refuse(unavailable))),
+            ),
+        ),
       ),
 ).pipe(
   Layer.provide(storefrontChannelBoundaryLive(storefrontMerchandiseChannelEntrypoint)),

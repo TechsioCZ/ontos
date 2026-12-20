@@ -54,6 +54,44 @@ const owners: Owners = ({ pathname }) => {
 };
 
 describe('Storefront orders (demo)', () => {
+  it.live('ACT-01 preserves market currency and the idempotency key on currency-aware orders', () =>
+    Effect.gen(function* currencyOrder() {
+      const market = { configured: true, currency: 'GBP', marketId: '11111111-1111-4111-8111-111111111111' };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === ACTION_PATH
+          ? json(200, { entityIds: ['order-1'], storefrontOrder: { ...placed, market } })
+          : undefined,
+      );
+      const path = '/currency-aware/orders';
+      const refused = yield* wire.send({
+        ...place({ customerAccountId: account.id }, { 'ontos-customer-session': null }),
+        path,
+      });
+      expect(refused.status).toBe(401);
+      expect(wire.calls).toHaveLength(0);
+      const answer = yield* wire.send({ ...place({}, {}), path });
+      expect(decodeJson(answer.text)).toStrictEqual({ ...placed, market });
+      expect(wire.calls).toHaveLength(1);
+      expect(wire.calls[0]?.headers).toMatchObject({ 'idempotency-key': 'order-1' });
+    }),
+  );
+
+  it.live('keeps the same order and key across both retry directions; only v1 constrains currency', () =>
+    Effect.gen(function* retryAcrossRoutes() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const body = { command: { ...command, marketId: '50000000-0000-4000-8000-000000000001' }, expectedRevision: 3 };
+      for (const path of ['/orders', '/currency-aware/orders', '/orders']) {
+        const answer = yield* wire.send({ ...place({}, {}), body, path });
+        expect(answer.status).toBe(200);
+      }
+      const guarded = { ...body, acceptedCurrencies: ['CZK', 'EUR', 'PLN'] };
+      expect(wire.calls.map((call) => call.body)).toStrictEqual([guarded, body, guarded]);
+      for (const call of wire.calls) {
+        expect(call.headers).toMatchObject({ 'idempotency-key': 'order-1' });
+      }
+    }),
+  );
+
   it.live('answers an order Merchandise parks for approval as not placed', () =>
     Effect.gen(function* parkedOrder() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
@@ -64,6 +102,20 @@ describe('Storefront orders (demo)', () => {
       const answer = yield* wire.send(place({}, {}));
       expect(answer.status).toBe(403);
       expect(decodeJson(answer.text)).toMatchObject({ code: 'ACTION_APPROVAL_REQUIRED' });
+    }),
+  );
+
+  it.live('does not present a fourth currency as a v1 order result', () =>
+    Effect.gen(function* unsupportedCurrency() {
+      const market = { configured: true, currency: 'USD', marketId: '50000000-0000-4000-8000-000000000001' };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === ACTION_PATH
+          ? json(200, { entityIds: ['order-1'], storefrontOrder: { ...placed, market } })
+          : undefined,
+      );
+      const answer = yield* wire.send(place({}, {}));
+      expect(answer.status).toBe(503);
+      expect(decodeJson(answer.text)).toMatchObject({ code: 'ACTION_SERVICE_UNAVAILABLE' });
     }),
   );
 

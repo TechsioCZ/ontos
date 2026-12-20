@@ -2183,6 +2183,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           catch: (cause) => unnormalizablePayload(cause),
           try: () =>
             computeActionRequestHash({
+              acceptsResponseCurrencies: input.registration.descriptor.acceptsResponseCurrencies === true,
               actionKey: input.registration.descriptor.actionKey,
               normalizedPayload,
               owningModuleKey: input.registration.descriptor.owningModuleKey,
