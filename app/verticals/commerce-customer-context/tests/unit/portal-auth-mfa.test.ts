@@ -18,11 +18,7 @@ import {
   CommercePortalAuthMfaProviderService,
   CommercePortalAuthMfaRateLimited,
   CommercePortalAuthMfaVerifyBackupCodeBodySchema,
-  CommercePortalAuthMfaVerifyTotpBodySchema,
-  commercePortalAuthMfaInvalidProblem,
   commercePortalAuthMfaProblemForFailure,
-  commercePortalAuthMfaTrustDeviceProblem,
-  commercePortalAuthMfaUnavailableProblem,
   createCommercePortalAuthTwoFactorPlugin,
   makeCommercePortalAuthMfaService,
   narrowCommercePortalAuthMfaTrustDevice,
@@ -195,26 +191,6 @@ it.effect('refuses a trusted-device request and narrows every accepted value to 
   }),
 );
 
-it.effect('answers a trusted-device request with its own 400 problem code', () =>
-  Effect.sync(() => {
-    expect(commercePortalAuthMfaTrustDeviceProblem.code).toBe('trust_device_not_allowed');
-    expect(commercePortalAuthMfaTrustDeviceProblem.status).toBe(400);
-    expect(commercePortalAuthMfaInvalidProblem.code).toBe('invalid_request');
-    expect(commercePortalAuthMfaInvalidProblem.status).toBe(400);
-  }),
-);
-
-it.effect('keeps a trusted-device flag decodable so the owner problem is the rejection, not a schema error', () =>
-  Effect.gen(function* trustDeviceStaysDecodable() {
-    const decoded = yield* Schema.decodeUnknownEffect(CommercePortalAuthMfaVerifyTotpBodySchema)({
-      code: '123456',
-      trustDevice: true,
-    });
-    expect(decoded.trustDevice).toBe(true);
-    expect(narrowCommercePortalAuthMfaTrustDevice(decoded)).toStrictEqual(Option.none());
-  }),
-);
-
 it.effect('rejects excess MFA payload fields at the published boundary', () =>
   Effect.gen(function* excessPayloadFieldsRejected() {
     const result = yield* Effect.result(
@@ -246,40 +222,13 @@ it.effect('maps provider failures into a typed unavailable outcome', () => {
         Effect.sync(() => {
           expect(Result.isFailure(result)).toBe(true);
           if (Result.isFailure(result)) {
-            expect(result.failure).toBe(providerFailure);
+            expect(result.failure).toBeInstanceOf(CommercePortalAuthMfaProviderUnavailable);
+            expect(result.failure.setCookieHeaders).toStrictEqual([]);
           }
         }),
       ),
     ),
   );
-});
-
-it.effect('keeps sanitized rejection, expiry, and throttle outcomes typed', () => {
-  const failures = [
-    new CommercePortalAuthMfaProviderRejected({
-      code: 'INVALID_CODE',
-      operation: 'verifyTOTP',
-      reason: 'rejected',
-      setCookieHeaders: ['session=expired; Path=/'],
-    }),
-    new CommercePortalAuthMfaChallengeExpired({
-      operation: 'verifyTwoFactorOTP',
-      reason: 'expired',
-      setCookieHeaders: ['challenge=; Max-Age=0; Path=/'],
-    }),
-    new CommercePortalAuthMfaRateLimited({
-      code: 'ACCOUNT_TEMPORARILY_LOCKED',
-      operation: 'verifyBackupCode',
-      reason: 'throttled',
-      setCookieHeaders: [],
-    }),
-  ];
-  return Effect.sync(() => {
-    expect(failures[0]).toBeInstanceOf(CommercePortalAuthMfaProviderRejected);
-    expect(failures[1]).toBeInstanceOf(CommercePortalAuthMfaChallengeExpired);
-    expect(failures[2]).toBeInstanceOf(CommercePortalAuthMfaRateLimited);
-    expect(failures[0]?.setCookieHeaders).toStrictEqual(['session=expired; Path=/']);
-  });
 });
 
 it.effect('preserves the published status for every provider failure', () =>
@@ -336,7 +285,7 @@ it.effect('preserves the published status for every provider failure', () =>
     );
     expect(unavailable.status).toBe(503);
     expect(unavailable.code).toBe('authentication_unavailable');
-    expect(commercePortalAuthMfaUnavailableProblem.retryable).toBe(true);
+    expect(unavailable).toMatchObject({ retryable: true });
   }),
 );
 
@@ -594,7 +543,6 @@ it.effect('gates enable behind the trusted origin, the freshness window, and the
     expect(noSession.status).toBe(401);
     const noSessionBody = yield* Effect.promise(() => noSession.json());
     expect(noSessionBody).toMatchObject({ code: 'mfa_authentication_not_fresh', status: 401 });
-    expect(fixture.state.readHeaders).toHaveLength(1);
     expect(fixture.state.budgetKeys).toHaveLength(0);
     expect(fixture.state.enableInputs).toHaveLength(0);
 

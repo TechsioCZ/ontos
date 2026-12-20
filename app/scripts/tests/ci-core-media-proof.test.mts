@@ -156,7 +156,14 @@ it('attaches observed values to the real runner context for the JSON report', (c
   const bytes = new TextEncoder().encode('synthetic media proof');
   observeContent(ctx, 'synthetic content', bytes, bytes);
   observeOutcome(ctx, 'synthetic permission', 403, 403);
-  expect(ctx.task.meta['coreMediaEvidence']).toHaveLength(2);
+  const digest = {
+    byteSize: bytes.length,
+    sha256: 'adebcccefc429c8b67eb6f48b500f5f1309f7819ab9a9f052de57880beb119b7',
+  };
+  expect(ctx.task.meta['coreMediaEvidence']).toEqual([
+    { expected: digest, kind: 'content', label: 'synthetic content', observed: digest },
+    { expected: '403', kind: 'outcome', label: 'synthetic permission', observed: '403' },
+  ]);
 });
 
 const fingerprint = (settings: RunInput['settings']) =>
@@ -276,7 +283,12 @@ it('requires every case, runs the digest guard with its own setting and records 
     const declared = readdirSync(runs)
       .filter((file) => file.endsWith('.files'))
       .flatMap((file) => readFileSync(path.join(runs, file), 'utf-8').split('\n').filter(Boolean));
-    expect(declared.length).toBeGreaterThan(shellFiles.length);
+    const expectedFiles = [
+      ...shellFiles.map((file) => `${SHELL}/${file}`),
+      ...providerSuites.map((file) => `packages/core-runtime/${file}`),
+      'scripts/integration/core-media-catalog-handoff.test.mts',
+    ];
+    expect(EffectArray.sort(declared, Order.String)).toEqual(EffectArray.sort(expectedFiles, Order.String));
     expect(
       declared.filter((file) => observedCoreMediaEvidence([run(['pass']), silentRun(file)]).status === 'PASS'),
     ).toEqual([]);

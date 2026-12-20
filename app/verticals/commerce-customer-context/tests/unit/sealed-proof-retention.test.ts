@@ -2,10 +2,7 @@ import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'effect-rstest';
 
 import { COMMERCE_CUSTOMER_CONTEXT_TABLES } from '../../src/database/schema.ts';
-import {
-  SEALED_PROOF_RETENTION_OBLIGATION,
-  SEALED_PROOF_RETENTION_PENDING_INPUTS,
-} from '../../src/database/sealed-proof-retention.ts';
+import { SEALED_PROOF_RETENTION_OBLIGATION } from '../../src/database/sealed-proof-retention.ts';
 
 describe('The retention handoff of sealed invitation proof material (AD-12)', () => {
   it('reports the obligation open, owned by this module and handed to the Privacy owner', () => {
@@ -16,7 +13,18 @@ describe('The retention handoff of sealed invitation proof material (AD-12)', ()
       statusAuthority: 'PRIVACY_EXTERNAL_OBLIGATION_LEDGER',
     });
     // every input is still pending: nothing is defaulted, so no period, purpose or disposition owner is chosen here
-    expect(SEALED_PROOF_RETENTION_OBLIGATION.pendingInputs).toStrictEqual(SEALED_PROOF_RETENTION_PENDING_INPUTS);
+    expect(new Set(SEALED_PROOF_RETENTION_OBLIGATION.pendingInputs)).toEqual(
+      new Set([
+        'PROCESSING_PURPOSE_VERSION',
+        'PROCESSING_SCOPE',
+        'DATA_CATEGORIES',
+        'CONTROLLER_AND_ROLE',
+        'RETENTION_RULE_IDENTITY_VERSION',
+        'BUSINESS_START_EVENT_CONFIRMATION',
+        'LEGAL_HOLD_APPLICABILITY',
+        'HUMAN_DISPOSITION_OWNER',
+      ]),
+    );
     expect(Object.keys(SEALED_PROOF_RETENTION_OBLIGATION)).not.toContain('retentionPeriod');
     // it states no status of its own: the ledger owns it
     expect(Object.keys(SEALED_PROOF_RETENTION_OBLIGATION)).not.toContain('state');

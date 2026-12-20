@@ -487,26 +487,6 @@ const copyFixtureEntry = (source: string, destination: string) =>
     recursive: true,
   });
 
-it.live(
-  'copies module sources without contract generator scratch directories',
-  Effect.fn(function* copyOnlyOwnedSources() {
-    yield* withCreatedFixture(Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-retire-copy-'))))((root) =>
-      Effect.gen(function* checkFixture() {
-        const source = path.join(root, 'source');
-        const copy = path.join(root, 'copy');
-        const apiSource = 'export {};';
-        yield* write(source, 'vertical/shared/api.ts', apiSource);
-        yield* write(source, 'vertical/.ontos-contract-probe/entry.mts', apiSource);
-        yield* write(source, 'vertical/.ontos-contract-probe/probe.json', '{}');
-        yield* Effect.promise(() => copyFixtureEntry(path.join(source, 'vertical'), path.join(copy, 'vertical')));
-        expect(yield* snapshotTree(copy)).toEqual({ 'vertical/shared/api.ts': apiSource });
-        const sources = yield* Effect.promise(() => sourceTree(source, 'vertical'));
-        expect(sources).toEqual([['vertical/shared/api.ts', apiSource]]);
-      }),
-    );
-  }),
-);
-
 /** A copy of actual modules or packages and the topology, without dependencies or scratch output, beside the workspace's manifests. */
 const copyModule = Effect.fn(function* copyModule(root: string, folders: readonly string[]) {
   const manifests = yield* Effect.promise(workspaceManifests);

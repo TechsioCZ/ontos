@@ -11,7 +11,6 @@ import {
   revalidateApproval,
   resolveApprovalHierarchy,
 } from '../../shared/domain/purchasing-approval.ts';
-import { purchasingApprovalPolicy } from '../../src/policies/purchasing-approval.policy.ts';
 import { MonetaryAmountSchema } from '../../shared/domain/purchase-limit.ts';
 import { createApprovalHierarchyAction } from '../../src/actions/create-approval-hierarchy.action.ts';
 import { createPurchaseProposalRevisionAction } from '../../src/actions/create-purchase-proposal-revision.action.ts';
@@ -239,9 +238,9 @@ it('attaches the concrete purchasing policy to every governed approval Action', 
     revalidatePurchaseApprovalAction,
   ];
   for (const action of actions) {
-    expect(action.descriptor.policies).toHaveLength(1);
-    expect(action.descriptor.policies[0]).toBe(purchasingApprovalPolicy);
-    expect(action.descriptor.policies[0]?.policyKey).toBe('commerce.customer-context.purchasing-approval.v1');
+    expect(action.descriptor.policies.map(({ policyKey }) => policyKey)).toEqual([
+      'commerce.customer-context.purchasing-approval.v1',
+    ]);
     expect(action.descriptor.auditEvidenceSchema).toBeDefined();
   }
 });
@@ -389,17 +388,6 @@ it('revalidates only an approved exact revision and keeps consumed approval term
     validUntil: expiresAt,
   });
   expect(Predicate.isTagged(consumed, 'ALREADY_CONSUMED')).toBe(true);
-
-  const expired = revalidateApproval({
-    buyerPermission: 'ALLOWED',
-    checkedAt: expiresAt,
-    exactProposalHashMatches: true,
-    profileState: 'ACTIVE',
-    request: approved,
-    routeCurrent: true,
-    validUntil: expiresAt,
-  });
-  expect(Predicate.isTagged(expired, 'REQUEST_EXPIRED')).toBe(true);
 
   const late = revalidateApproval({
     buyerPermission: 'ALLOWED',

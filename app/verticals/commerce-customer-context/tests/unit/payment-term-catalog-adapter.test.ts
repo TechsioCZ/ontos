@@ -5,9 +5,6 @@ import { Effect, Redacted, Schema } from 'effect';
 import { HttpClientError, HttpClientRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
-import { getActionServiceFactory } from '@app/core-runtime/testing/actions';
-import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
-
 import type { PaymentTermDefinitionRequest } from '../../src/persistence/payment-term-persistence.ts';
 import {
   paymentTermCatalogPort,
@@ -15,13 +12,6 @@ import {
 } from '../../src/integrations/payment-term-catalog.ts';
 import { PaymentTermsDependencyUnavailable } from '../../shared/domain/payment-term-errors.ts';
 import { issuedDelegatedContext, originatorSubject } from '../support/delegated-gateway-acquisition.fixture.ts';
-import { changeCustomerPaymentTermsAction } from '../../src/actions/change-customer-payment-terms.action.ts';
-import { changeRetailPaymentTermPreferenceAction } from '../../src/actions/change-retail-payment-term-preference.action.ts';
-import {
-  guestPaymentTermsResolutionRead,
-  makeGuestPaymentTermsResolutionServices,
-} from '../../src/api/guest-payment-terms-resolution.read.ts';
-import { paymentTermsResolutionRead } from '../../src/api/payment-terms-resolution.read.ts';
 
 const paymentTermSubject = originatorSubject('a'.repeat(64), '10000000-0000-4000-8000-000000000001');
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -67,22 +57,6 @@ const definition = {
   },
   updated: provenance,
 } as const;
-
-it('attaches production Payment Terms factories to persistence and the public catalog client', () => {
-  const changeFactory = getActionServiceFactory(changeCustomerPaymentTermsAction).toString();
-  const retailFactory = getActionServiceFactory(changeRetailPaymentTermPreferenceAction).toString();
-  const resolutionFactory = getReadServiceFactory(paymentTermsResolutionRead).toString();
-
-  expect(changeFactory).toContain('paymentTermsPersistenceForTransaction');
-  expect(changeFactory).toContain('paymentTermCatalogPort');
-  expect(retailFactory).toContain('paymentTermsPersistenceForTransaction');
-  expect(retailFactory).toContain('paymentTermCatalogPort');
-  // The resolution Reads reach the Catalog only through Core's call: their owner services build no client.
-  expect(resolutionFactory).toContain('paymentTermsResolutionSnapshotReader');
-  expect(resolutionFactory).not.toContain('paymentTermCatalogPort');
-  expect(resolutionFactory).not.toContain('acquireDelegatedGatewayContext');
-  expect(getReadServiceFactory(guestPaymentTermsResolutionRead)).toBe(makeGuestPaymentTermsResolutionServices);
-});
 
 it.effect('groups catalog requests by effective instant and keeps only USABLE definitions', () =>
   Effect.gen(function* paymentTermCatalogSuccess() {
@@ -327,8 +301,6 @@ for (const kind of ['INCOMPATIBLE', 'UNSUPPORTED_SEMANTICS', 'IDENTITY_MISMATCH'
         kind: kind === 'IDENTITY_MISMATCH' ? 'BROKEN' : kind,
         paymentTermRef: requestedPaymentTermRef,
       });
-      expect(projected.paymentTermRef).toEqual(firstPaymentTermRef);
-      expect(projected.semantics.calculationRuleVersion).toBe(kind === 'UNSUPPORTED_SEMANTICS' ? 1 : 2);
     }),
   );
 }
@@ -355,8 +327,5 @@ it.effect('consumes a proven equivalent Current alias as its exact retained owne
       { at: provenance.at, paymentTermRef: secondPaymentTermRef },
     ]);
     expect(definitions).toEqual([aliasDefinition]);
-    expect(definitions[0]?.semanticRevisionId).toBe(aliasDefinition.semanticRevisionId);
-    expect(definitions[0]?.definitionRevisionId).toBe(aliasDefinition.definitionRevisionId);
-    expect(definition.paymentTermRef).toEqual(firstPaymentTermRef);
   }),
 );

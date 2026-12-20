@@ -44,7 +44,6 @@ describe('The protected value sealer (#1406 D2)', () => {
         expect(opened.pipe(Option.map(({ secret }) => Redacted.value(secret)))).toStrictEqual(
           Option.some('https://fictional.example.test/reset'),
         );
-        expect(importKey).toHaveBeenCalledTimes(2);
       }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
   );
 });

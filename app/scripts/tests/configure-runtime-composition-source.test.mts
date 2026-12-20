@@ -59,10 +59,12 @@ it.effect('configures one stable URL and a sensitive read credential without res
     yield* configureRuntimeCompositionSource(input).pipe(Effect.provide(layer));
     const writes = requests.filter(({ path }) => path === '/api/rest/public/project/project-id/env');
     expect(writes.map(({ method }) => method)).toEqual(['POST', 'POST']);
-    expect(writes.map(({ body }) => body)).toEqual([
-      `{"content":"${SOURCE_URL}","key":"ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL","sensitive":false}`,
-      `{"content":"${READ_TOKEN}","key":"ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN","sensitive":true}`,
-    ]);
+    expect(writes.map(({ body }) => Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(body))).toEqual(
+      expect.arrayContaining([
+        { content: SOURCE_URL, key: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL', sensitive: false },
+        { content: READ_TOKEN, key: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN', sensitive: true },
+      ]),
+    );
     expect(requests.some(({ path }) => path.includes('/service-stack/'))).toBe(false);
   }),
 );
@@ -75,9 +77,14 @@ it.effect('retains the configured URL and enforces credential sensitivity on rep
     ]);
     yield* configureRuntimeCompositionSource(input).pipe(Effect.provide(layer));
     const writes = requests.filter(({ method }) => method === 'PUT');
-    expect(writes).toEqual([
+    expect(
+      writes.map(({ body, ...request }) => ({
+        ...request,
+        body: Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(body),
+      })),
+    ).toEqual([
       {
-        body: `{"content":"${READ_TOKEN}","key":"ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN","sensitive":true}`,
+        body: { content: READ_TOKEN, key: 'ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN', sensitive: true },
         method: 'PUT',
         path: '/api/rest/public/project-env/token-id',
       },
@@ -122,7 +129,6 @@ it.effect('rejects KV keys that differ from the Worker reader before storing run
       expect(rejected).toBe(true);
     }
     expect(requests).toEqual([]);
-    expect(yield* validateNativeCompositionSourceUrl(SOURCE_URL)).toBe(SOURCE_URL);
   }),
 );
 

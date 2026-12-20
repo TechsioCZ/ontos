@@ -179,7 +179,7 @@ it('uses exact safe schemas for every profile owner message', () => {
   }
 });
 
-it('builds eleven distinct owner messages without generic data envelopes', () => {
+it('builds distinct owner messages without generic data envelopes', () => {
   const messages = [
     createEnsureRetailCustomerProfileCommerceCustomerContextRetailCustomerProfileCreatedV1OutboxMessage(retailCreated),
     createCreateCounterpartyPurchasingProfileCommerceCustomerContextCounterpartyPurchasingProfileCreatedV1OutboxMessage(
@@ -207,7 +207,7 @@ it('builds eleven distinct owner messages without generic data envelopes', () =>
       guestAttributed,
     ),
   ];
-  expect(new Set(messages.map(({ topic }) => topic)).size).toBe(11);
+  expect(new Set(messages.map(({ topic }) => topic)).size).toBe(messages.length);
   for (const message of messages) {
     expect(message.producerModuleKey).toBe('commerce.customer-context');
     const payloadObject = Schema.decodeUnknownSync(JsonObjectSchema)(message.payloadJson);

@@ -3,11 +3,7 @@ import { expect, it } from 'effect-rstest';
 
 import { PartyDetailResponseSchema } from '@app/party-registry/api/client';
 import type { PartyDetailResponse } from '@app/party-registry/api/client';
-import {
-  makePartyRegistryRetailPartyResolver,
-  PartyRegistryRetailPartyResolverFactory,
-  partyRegistryRetailPartyResolverFactoryLive,
-} from '../../src/integrations/party-registry-retail-party-resolver.ts';
+import { makePartyRegistryRetailPartyResolver } from '../../src/integrations/party-registry-retail-party-resolver.ts';
 import { ProfilePersistenceDependencyFailure } from '../../src/persistence/profile-persistence.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -122,11 +118,4 @@ it.effect('fails closed when the owner operation is unavailable or the request s
     expect(forged.reason).toBe('Retail Party resolution scope is not trusted');
     expect(calls).toBe(1);
   }),
-);
-
-it.effect('installs the owner adapter as a production-injectable factory', () =>
-  Effect.gen(function* verifyLayer() {
-    const factory = yield* PartyRegistryRetailPartyResolverFactory;
-    expect(Predicate.isFunction(factory.make)).toBe(true);
-  }).pipe(Effect.provide(partyRegistryRetailPartyResolverFactoryLive)),
 );

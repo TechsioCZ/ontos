@@ -1,7 +1,7 @@
 import { NodeServices } from '@effect/platform-node';
 import { Effect, FileSystem } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { parseDocument } from 'yaml';
+import { isMap, isSeq, parseDocument } from 'yaml';
 
 import type { ApplicationMigrationPlan } from '../application-migration-plan.mts';
 import {
@@ -79,7 +79,6 @@ it.effect(
       );
       expect(document.getIn(['zerops', 1, 'run', 'start'])).toBe('unchanged-catalog-command');
       expect(document.getIn(['zerops', 0, 'run', 'start'])).toBe('cd app && node scripts/run-zerops-migrator.mjs');
-      expect(provider).not.toContain(MIGRATION_REQUIREMENTS_ENV);
       const migration = yield* materializeApplicationMigrationProvider(provider, { intentFile, verifyOnly: false });
       expect(parseDocument(migration).getIn(['zerops', 0, 'run', 'envVariables', MIGRATION_VERIFY_ONLY_ENV])).toBe(
         'false',
@@ -101,12 +100,26 @@ it.effect('rejects an unshipped custom reviewed intent and path escapes before d
   }),
 );
 
+const migrator = (yaml: string) => {
+  const setups = parseDocument(yaml).get('zerops');
+  if (!isSeq(setups)) {
+    throw new Error('Missing provider setups');
+  }
+  const setup = setups.items.find((item) => isMap(item) && item.get('setup') === 'migrator');
+  if (!isMap(setup)) {
+    throw new Error('Missing migrator setup');
+  }
+  return setup;
+};
+
 it.effect('accepts the actual generated provider artifact and preserves its native runner command', () =>
   Effect.gen(function* actualGeneratedProvider() {
     const fs = yield* FileSystem.FileSystem;
     const source = yield* fs.readFileString(new URL('../../zerops.yaml', import.meta.url).pathname);
     const generated = yield* materializeApplicationMigrationProvider(source, { intentFile, verifyOnly: true });
-    expect(generated).toContain(MIGRATION_REQUIREMENTS_ENV);
-    expect(generated).toContain(MIGRATION_VERIFY_ONLY_ENV);
+    const deployed = migrator(generated);
+    expect(deployed.getIn(['run', 'start'])).toBe(migrator(source).getIn(['run', 'start']));
+    expect(deployed.getIn(['run', 'envVariables', MIGRATION_REQUIREMENTS_ENV])).toBe(intentFile);
+    expect(deployed.getIn(['run', 'envVariables', MIGRATION_VERIFY_ONLY_ENV])).toBe('true');
   }).pipe(Effect.provide(NodeServices.layer)),
 );

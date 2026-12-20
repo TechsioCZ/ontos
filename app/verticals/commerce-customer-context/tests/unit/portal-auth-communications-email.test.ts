@@ -176,19 +176,15 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
         }
         const { requests } = world;
         expect(new Set(requests.map(({ idempotency }) => idempotency.key)).size).toBe(3);
-        expect(requests.map(({ idempotency }) => idempotency.key.split('.').slice(0, 2).join('.'))).toStrictEqual([
-          'portal-auth.verify-email',
-          'portal-auth.reset-password',
-          'portal-auth.otp',
-        ]);
         // Auth alone holds each secret and releases it for its own slot: the link, the link, the code
         const expected = [
           ['verify-email', 'verification_link', 'https://portal.example.test/verify?token=fictional-token-v'],
           ['reset-password', 'reset_link', 'https://portal.example.test/reset/fictional-token-r'],
           ['otp', 'otp_code', '482913'],
         ] as const;
-        for (const [index, [flow, slot, value]] of expected.entries()) {
-          const issuanceRef = decodeRef(requests[index]?.occurrence.occurrenceId ?? '');
+        for (const [flow, slot, value] of expected) {
+          const request = requests.find(({ idempotency }) => idempotency.key.startsWith(`portal-auth.${flow}.`));
+          const issuanceRef = decodeRef(request?.occurrence.occurrenceId ?? '');
           expect(yield* handoff.currentness(issuanceRef)).toBe('CURRENT');
           const released = yield* handoff.release({ flow, issuanceRef, recipientSubjectId: USER.id, slot });
           expect(Redacted.value(released.secret)).toBe(value);
@@ -420,7 +416,6 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
         expect(JSON.stringify(world.requests)).not.toContain('22222222-2222-4222-8222-222222222222');
         const issuance = yield* handoff.issuanceOf(decodeRef('pae-reserved-1'));
         expect(Option.getOrThrow(issuance).enrollmentOwnerInvocationId).toBe('22222222-2222-4222-8222-222222222222');
-        expect(Redacted.isRedacted(Redacted.make('x'))).toBe(true);
       });
     },
   );

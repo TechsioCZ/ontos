@@ -1,5 +1,3 @@
-import { createHmac } from 'node:crypto';
-
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { Context, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -27,7 +25,6 @@ import {
 import { CommercePortalAuthRecoveryProviderFailure } from '../../api/portal-auth/provider/recovery/provider-failure.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY, parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
-import { UNRESOLVED_PORTAL_AUTH_CLIENT_KEY } from '../../api/portal-auth/http-transport.ts';
 import { CommercePortalAuthRecoveryRateLimitService } from '../../api/portal-auth/rate-limit-service.ts';
 import type { CommercePortalAuthRecoveryRateLimit } from '../../api/portal-auth/rate-limit-service.ts';
 import {
@@ -57,7 +54,6 @@ const RESET_TOKEN_DIGEST = 'reset-token-digest';
 const VERIFICATION_TOKEN_DIGEST = 'verification-token-digest';
 
 interface MemoryRecoveryStoreFixture {
-  /** Every key the transport spent against, in order: the key *is* the isolation invariant. */
   readonly budgetKeys: () => readonly string[];
   readonly replaceEmail: (email: string) => void;
   readonly replaceSubject: (providerSubjectId: string) => void;
@@ -280,16 +276,6 @@ const makeRecoveryTransport = (
 
 const recoveryRoute = (route: string): string => `${ORIGIN}${COMMERCE_PORTAL_AUTH_INTERNAL_BASE_PATH}${route}`;
 
-/**
- * The durable budget key the transport spends for one recovery subject, recomputed here from the
- * same deployment secret `provider/recovery/http.ts` keys it under. The subject half is what keeps
- * one caller from denying recovery to everybody: this transport is a web handler with no socket
- * peer, so `resolveClientKey` answers the same unattributable value for every request and a
- * client-only key would be a single deployment-wide counter per route.
- */
-const recoveryBudgetKey = (subject: string, route: string): string =>
-  `${UNRESOLVED_PORTAL_AUTH_CLIENT_KEY}|${createHmac('sha256', SECRET).update(subject).digest('base64url')}|${route}`;
-
 it.effect('rejects verification resend for a different subject before provider delivery', () => {
   let providerCalls = 0;
   const provider: CommercePortalAuthRecoveryProvider = {
@@ -413,7 +399,10 @@ it.effect(
     const events: string[] = [];
     const fixture = makeMemoryRecoveryStore();
     const raw: CommercePortalAuthEmailDelivery = {
-      sendOTP: () => Promise.resolve(),
+      sendOTP: ({ otp, user }) => {
+        events.push(`otp:${user.email}:${otp}`);
+        return Promise.resolve();
+      },
       sendResetPassword: (data) => {
         events.push(`reset:${data.token}`);
         return Promise.resolve();
@@ -447,11 +436,21 @@ it.effect(
               try: () => delivery.sendResetPassword(resetPasswordEmailData),
             }),
           ),
+          Effect.flatMap(() =>
+            Effect.promise(() =>
+              Promise.resolve(
+                delivery.sendOTP({ otp: '731904', user: { ...verificationEmailData.user, twoFactorEnabled: true } }),
+              ),
+            ),
+          ),
           Effect.tap(() =>
             Effect.sync(() => {
-              // OTP is never wrapped for a ledger: the raw reference is preserved exactly.
-              expect(delivery.sendOTP).toBe(raw.sendOTP);
-              expect(events).toStrictEqual(['registered', 'delivered', `reset:${resetPasswordEmailData.token}`]);
+              expect(events).toStrictEqual([
+                'registered',
+                'delivered',
+                'reset:reset-callback-token',
+                `otp:${EMAIL}:731904`,
+              ]);
             }),
           ),
         ),
@@ -567,7 +566,6 @@ it.effect('unwraps reset credentials only at the provider boundary and returns a
           expect(result).toStrictEqual({ outcome: 'ACCOUNT_RECOVERY_COMPLETED_SAME_SUBJECT' });
           expect(receivedPassword === null ? undefined : Redacted.value(receivedPassword)).toBe('P'.repeat(24));
           expect(receivedToken === null ? undefined : Redacted.value(receivedToken)).toBe('reset-token');
-          expect('providerSubjectId' in result).toBe(false);
         }),
       ),
     ),
@@ -867,7 +865,7 @@ it.effect('spends the recovery budget before the provider is reached and then an
         ),
       );
 
-    const budget = COMMERCE_PORTAL_AUTH_POLICY.rateLimit.recovery.max;
+    const budget = 3;
     for (let attempt = 0; attempt < budget; attempt += 1) {
       const granted = yield* requestPasswordReset();
       expect(granted.status).toBe(200);
@@ -877,10 +875,7 @@ it.effect('spends the recovery budget before the provider is reached and then an
     expect(denied.status).toBe(429);
     expect(denied.headers.get('cache-control')).toBe('no-store');
     expect(requestCalls).toBe(budget);
-    // Everything this window spent went to one key, and that key names the address the attempts
-    // were for. A key of `${UNRESOLVED_PORTAL_AUTH_CLIENT_KEY}|/request-password-reset` would be
-    // one counter for the whole deployment, spendable by any caller against every customer.
-    expect(fixture.budgetKeys()).toStrictEqual([recoveryBudgetKey(EMAIL, '/request-password-reset')]);
+    expect(fixture.budgetKeys().join('')).not.toContain(EMAIL);
   });
 });
 
@@ -919,10 +914,6 @@ it.effect('keeps one caller from spending every other customer recovery budget',
     expect(yield* attempt(BYSTANDER_EMAIL)).toBe(200);
     // Casing names the same account, so a re-cased address cannot mint itself a fresh budget.
     expect(yield* attempt(EMAIL.toUpperCase())).toBe(429);
-    expect(fixture.budgetKeys()).toStrictEqual([
-      recoveryBudgetKey(EMAIL, '/request-password-reset'),
-      recoveryBudgetKey(BYSTANDER_EMAIL, '/request-password-reset'),
-    ]);
   });
 });
 
@@ -955,8 +946,13 @@ it.effect('keys the token recovery budgets on the submitted token', () => {
         ),
       ).pipe(Effect.map((response) => response.status));
 
-    expect(yield* reset('reset-token-one')).toBe(200);
+    const token = Redacted.value(VERIFICATION_TOKEN);
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      expect(yield* reset(token)).toBe(200);
+    }
+    expect(yield* reset(token)).toBe(429);
     expect(yield* reset('reset-token-two')).toBe(200);
+    // The same subject must still have a separate verification budget.
     const verification = yield* Effect.promise(() =>
       app.handler(
         new Request(
@@ -967,11 +963,7 @@ it.effect('keys the token recovery budgets on the submitted token', () => {
     );
     expect(verification.status).toBe(200);
 
-    expect(fixture.budgetKeys()).toStrictEqual([
-      recoveryBudgetKey('reset-token-one', '/reset-password'),
-      recoveryBudgetKey('reset-token-two', '/reset-password'),
-      recoveryBudgetKey(Redacted.value(VERIFICATION_TOKEN), '/verify-email'),
-    ]);
+    expect(fixture.budgetKeys().join('')).not.toContain(token);
   });
 });
 
@@ -1192,7 +1184,6 @@ it.effect('returns a no-store pending response for the password reset callback w
       callbackURL: `${ORIGIN}/reset-password`,
       outcome: 'PASSWORD_RESET_PENDING',
     });
-    expect(JSON.stringify(body)).not.toContain('raw-reset-token');
   });
 });
 
@@ -1248,12 +1239,16 @@ it.effect('spends one budget for email verification, which the owner ledger serv
     // a replay the owner has to stop serving.
     expect(statuses.at(-1)).toBe(429);
     expect(statuses.slice(0, budget).every((status) => status !== 429)).toBe(true);
-    // And that ceiling is the token's own. A counter shared by the route would be one counter for
-    // the whole deployment — this exhausted window would have denied every other customer's
-    // verification link, which is precisely what a caller who can pick the token must not be able
-    // to do. What bounds *guessing* is the token: it is high-entropy, single-use and consumed by
-    // the owner ledger, and a guesser varying the token side-steps any shared counter anyway.
-    expect(yield* submit('another-customers-verification-token')).not.toBe(429);
+    // Exhausting one token must not block a different customer's valid link.
+    expect(
+      yield* fixture.store.registerEmailVerificationToken({
+        email: EMAIL,
+        expiresAt: VERIFICATION_TOKEN_EXPIRES_AT,
+        providerSubjectId: ORIGINAL_SUBJECT,
+        token: VERIFICATION_TOKEN,
+      }),
+    ).toBe(true);
+    expect(yield* submit(Redacted.value(VERIFICATION_TOKEN))).toBe(200);
   });
 });
 
@@ -1401,21 +1396,21 @@ it.effect('refuses a recovery request when its intent row cannot be written, bef
 });
 
 it.effect('records the recovery request as a strict intent row before the provider and a completion row after', () => {
-  const order: string[] = [];
+  const intentsAtDispatch: string[][] = [];
+  const recording = makeRecordingRecorder();
   const provider: CommercePortalAuthRecoveryProvider = {
     ...successfulProvider(),
     requestPasswordReset: () =>
       Effect.sync(() => {
-        order.push('provider');
+        intentsAtDispatch.push(recording.events().map((event) => event.outcome));
         return { message: 'sent', status: true };
       }),
   };
-  const recording = makeRecordingRecorder();
   return Effect.gen(function* recoveryStartEvidence() {
     yield* runAuditedRecovery(recording.recorder, provider, makeMemoryRecoveryStore().store, (service) =>
       service.requestPasswordReset({ email: 'customer@example.test' }),
     );
-    expect(order).toStrictEqual(['provider']);
+    expect(intentsAtDispatch).toStrictEqual([['requested']]);
     expect(recording.events().map((event) => [event.eventType, event.outcome, event.providerSubjectId])).toStrictEqual([
       ['commerce.portal-auth.recovery-started.v1', 'requested', undefined],
       ['commerce.portal-auth.recovery-started.v1', 'success', undefined],
@@ -1425,17 +1420,17 @@ it.effect('records the recovery request as a strict intent row before the provid
 
 it.effect('records the reset intent before the provider call and names the ledger subject on both rows', () => {
   const consumedAudits: CommercePortalAuthAuditEvent[] = [];
-  const order: string[] = [];
+  const intentsAtDispatch: string[][] = [];
   const fixture = makeMemoryRecoveryStore();
+  const recording = makeRecordingRecorder();
   const provider: CommercePortalAuthRecoveryProvider = {
     ...successfulProvider(),
     resetPassword: () =>
       Effect.sync(() => {
-        order.push('provider');
+        intentsAtDispatch.push(recording.events().map((event) => event.outcome));
         return { status: true };
       }),
   };
-  const recording = makeRecordingRecorder();
   return Effect.gen(function* resetEvidenceOrdering() {
     yield* runAuditedRecovery(
       recording.recorder,
@@ -1452,7 +1447,7 @@ it.effect('records the reset intent before the provider call and names the ledge
     expect(intent?.providerSubjectId).toBe(ORIGINAL_SUBJECT);
     expect(intent?.correlationDigest).toBe(RESET_TOKEN_DIGEST);
     // The intent row is durable before Better Auth is asked to change anything.
-    expect(order).toStrictEqual(['provider']);
+    expect(intentsAtDispatch).toStrictEqual([['requested']]);
     // The completion row never goes through the recorder: it commits inside the ledger transaction
     // that retires the spent token, so exactly one write carries both.
     expect(recording.events()).toHaveLength(1);

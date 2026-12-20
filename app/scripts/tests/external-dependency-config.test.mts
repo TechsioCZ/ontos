@@ -80,12 +80,6 @@ it.effect('uses the same immutable PostgreSQL image for development, CI and data
       /\bpostgres(?:@sha256:|:[a-z0-9])/u,
       /^ *image:[ \t]*['"]?(?:[\w.-]+\/)*postgres['"]?[ \t]*$/mu,
     ];
-    for (const declared of ['image: postgres:18.5-alpine', 'image: postgres', "image: 'docker.io/library/postgres'"]) {
-      expect(workflowImages.some((pattern) => pattern.test(declared))).toBe(true);
-    }
-    expect(workflowImages.some((pattern) => pattern.test('postgresql://ontos_runtime@localhost:5433/ontos_ci'))).toBe(
-      false,
-    );
     const workflow = yield* fs.readFileString(path.join(root, '../.github/workflows/ultramodern-workspace-gates.yml'));
     expect(workflowImages.some((pattern) => pattern.test(workflow))).toBe(false);
     const images = yield* Effect.all(
@@ -106,7 +100,6 @@ it.effect('discovers external pins without removing release-age or major-update 
     const config = yield* fs
       .readFileString(path.join(root, '../.github/renovate.json'))
       .pipe(Effect.flatMap(Schema.decodeUnknownEffect(RenovateSchema)));
-    expect(yield* fs.exists(path.join(root, '.github/renovate.json'))).toBe(false);
     expect(config.ignoreUnstable).toBe(true);
     expect(config.minimumReleaseAge).toBe('1 day');
     expect(
@@ -156,13 +149,18 @@ it.effect('rejects a corrupt official Node archive and removes its temporary dir
     }
     yield* fs.writeFileString(
       path.join(bin, 'curl'),
-      '#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\nprintf corrupt > "$2"\n',
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$TMPDIR/../curl-args"
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = -o ]; then printf corrupt > "$2"; exit 0; fi
+  shift
+done
+exit 1
+`,
     );
     yield* fs.chmod(path.join(bin, 'curl'), 0o700);
     const mise = yield* fs.readFileString(path.join(root, '.mise.toml'));
     const node = /^node = "(?<version>\d+\.\d+\.\d+)"$/mu.exec(mise)?.groups?.['version'] ?? '';
-    const installer = yield* fs.readFileString(installerPath);
-    expect(installer).toContain(`${node}) node_checksum=`);
     const child = yield* spawner.spawn(
       ChildProcess.make('/bin/sh', [installerPath, node, workspacePackage.packageManager.slice('pnpm@'.length)], {
         env: { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin`, TMPDIR: temporary },
@@ -172,12 +170,15 @@ it.effect('rejects a corrupt official Node archive and removes its temporary dir
       [child.exitCode, child.stderr.pipe(Stream.decodeText(), Stream.mkString)],
       { concurrency: 'unbounded' },
     );
+    const args = (yield* fs.readFileString(path.join(fixture, 'curl-args'))).trim().split('\n');
+    expect(args).toContain(`https://nodejs.org/dist/v${node}/node-v${node}-linux-x64-musl.tar.gz`);
+    expect(args.some((arg) => arg.includes('unofficial-builds'))).toBe(false);
+    expect(args).toContain('--proto');
+    expect(args[args.indexOf('--proto') + 1]).toBe('=https');
+    expect(args).toContain('--tlsv1.2');
     expect(code).not.toBe(0);
     expect(stderr).toContain('checksum');
     expect(yield* fs.readDirectory(temporary)).toEqual([]);
     expect(yield* fs.readDirectory(home)).toEqual([]);
-    expect(installer).toContain('https://nodejs.org/dist/');
-    expect(installer).not.toContain('unofficial-builds');
-    expect(installer).toContain("--proto '=https' --tlsv1.2");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

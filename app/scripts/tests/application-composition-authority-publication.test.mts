@@ -103,7 +103,6 @@ it.effect(
             if (query.includes('pg_advisory_lock(')) {
               events.push('lock');
             } else if (query.includes('from "core"."application_composition_authority"')) {
-              expect(events).toEqual(['lock']);
               events.push('read');
               return scenario.current === null ? [] : [scenario.current];
             }

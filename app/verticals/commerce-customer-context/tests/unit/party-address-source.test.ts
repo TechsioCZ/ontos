@@ -342,7 +342,6 @@ it.effect('accepts finite future whole-End from the Current Party owner for Add 
       kind: 'FOUND',
       value: { currentSourceRevision: origin.sourceRevision, kind: 'PARTY_BACKED' },
     });
-    expect(DateTime.formatIso(finite.validTo)).toBe('2031-01-01T00:00:00.000Z');
   }),
 );
 

@@ -53,18 +53,13 @@ const scope = {
 it.effect('accepts evidence only from trusted owner verifiers and preserves conflicts as partial progress', () =>
   // @ts-expect-error -- This direct-handler test intentionally supplies owner verifier doubles instead of the production service Layers.
   Effect.gen(function* fabricatedOwnerEvidence() {
-    const [firstOwnerOutcome] = payload.ownerOutcomes;
-    expect(firstOwnerOutcome).toBeDefined();
-    if (firstOwnerOutcome !== undefined) {
-      expect('evidenceRef' in firstOwnerOutcome).toBe(false);
-    }
     const collector = createActionCollector(
       resolveProfileReconciliationAction.descriptor.domainEvents,
       'commerce.customer-context',
       resolveProfileReconciliationAction.descriptor.accessEvidencePolicy,
       resolveProfileReconciliationAction.descriptor.auditEvidenceSchema,
     );
-    const recordedOwners: string[] = [];
+    const recordedOutcomes: ReconciliationOwnerOutcome[] = [];
     const result = yield* getActionHandler(resolveProfileReconciliationAction)(payload, {
       actionInvocationId: '44444444-4444-4444-8444-444444444444',
       addDomainEvent: collector.addDomainEvent,
@@ -95,7 +90,7 @@ it.effect('accepts evidence only from trusted owner verifiers and preserves conf
               state: 'OPEN' as const,
             }),
           record: (request) => {
-            recordedOwners.push(request.durableOutcome.owner);
+            recordedOutcomes.push(request.durableOutcome);
             return Effect.succeed({
               caseRef: request.caseRef,
               lastProcessedEventVersion: request.expectedEventVersion,
@@ -130,15 +125,16 @@ it.effect('accepts evidence only from trusted owner verifiers and preserves conf
     });
 
     expect(Schema.is(ResolveProfileReconciliationResultSchema)(result)).toBe(true);
-    if (
-      Schema.is(ResolveProfileReconciliationResultSchema)(result) &&
-      result.outcome === 'RECONCILIATION_PROGRESS_RECORDED'
-    ) {
-      expect(result.conflictingOwners).toEqual(['PROFILE_LIFECYCLE']);
-      expect(result.state).toBe('BLOCKED');
+    expect(result).toMatchObject({
+      conflictingOwners: ['PROFILE_LIFECYCLE'],
+      outcome: 'RECONCILIATION_PROGRESS_RECORDED',
+      state: 'BLOCKED',
+    });
+    const verifiedOwners = RECONCILIATION_REQUIRED_OWNERS.filter((owner) => owner !== 'PROFILE_LIFECYCLE');
+    expect(recordedOutcomes).toHaveLength(verifiedOwners.length);
+    for (const owner of verifiedOwners) {
+      expect(recordedOutcomes).toContainEqual({ evidenceRef: `trusted-proof:${owner}`, owner, status: 'RESOLVED' });
     }
-    expect(recordedOwners).not.toContain('PROFILE_LIFECYCLE');
-    expect(recordedOwners).toHaveLength(RECONCILIATION_REQUIRED_OWNERS.length - 1);
     expect(collector.snapshot().domainEvents).toHaveLength(0);
     expect(collector.snapshot().outboxMessages).toHaveLength(0);
   }),
@@ -156,8 +152,8 @@ it.effect('resumes from durable terminal outcomes without replacing their attrib
     const verifiedOwners: string[] = [];
     const recordedOwners: string[] = [];
     let revision = payload.expectedRevision + 2;
-    let durableOwnerOutcomes: ReconciliationOwnerOutcome[] = pendingOwnerOutcomes.map((outcome, index) =>
-      index < 2
+    let durableOwnerOutcomes: ReconciliationOwnerOutcome[] = pendingOwnerOutcomes.map((outcome) =>
+      outcome.owner === 'PROFILE_LIFECYCLE' || outcome.owner === 'CUSTOMER_GROUP_MEMBERSHIP'
         ? {
             evidenceRef: `original-owner-proof:${outcome.owner}`,
             owner: outcome.owner,
@@ -234,15 +230,18 @@ it.effect('resumes from durable terminal outcomes without replacing their attrib
     });
 
     expect(Schema.is(ResolveProfileReconciliationResultSchema)(result)).toBe(true);
-    expect(verifiedOwners).not.toContain(RECONCILIATION_REQUIRED_OWNERS[0]);
-    expect(verifiedOwners).not.toContain(RECONCILIATION_REQUIRED_OWNERS[1]);
-    expect(recordedOwners).not.toContain(RECONCILIATION_REQUIRED_OWNERS[0]);
-    expect(recordedOwners).not.toContain(RECONCILIATION_REQUIRED_OWNERS[1]);
-    expect(durableOwnerOutcomes[0]).toMatchObject({
-      evidenceRef: `original-owner-proof:${RECONCILIATION_REQUIRED_OWNERS[0]}`,
+    expect(result).toMatchObject({
+      conflictingOwners: ['PRICE_GROUP_ASSIGNMENT'],
+      outcome: 'RECONCILIATION_PROGRESS_RECORDED',
     });
-    expect(durableOwnerOutcomes[1]).toMatchObject({
-      evidenceRef: `original-owner-proof:${RECONCILIATION_REQUIRED_OWNERS[1]}`,
-    });
+    for (const owner of ['PROFILE_LIFECYCLE', 'CUSTOMER_GROUP_MEMBERSHIP']) {
+      expect(verifiedOwners).not.toContain(owner);
+      expect(recordedOwners).not.toContain(owner);
+      expect(durableOwnerOutcomes).toContainEqual({
+        evidenceRef: `original-owner-proof:${owner}`,
+        owner,
+        status: 'RESOLVED',
+      });
+    }
   }),
 );

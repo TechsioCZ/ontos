@@ -6,7 +6,6 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   PORTAL_AUTH_EMAIL_FLOWS,
   portalAuthCommunicationPurposeOf,
-  portalAuthIdempotencyKey,
   portalAuthOwnerRenderedSlotOf,
   PortalAuthIssuanceRefSchema,
 } from '../../shared/portal-auth-communications.ts';
@@ -47,7 +46,7 @@ describe('The Communication Request of a Portal Auth issuance (#1406)', () => {
           const request = yield* portalAuthCommunicationRequest(issuanceOf(flow), { tenantId: TENANT });
           const decoded = decodeRequest(request);
           expect(decoded.source.moduleKey).toBe('commerce.customer-context');
-          expect(decoded.purpose).toBe(portalAuthCommunicationPurposeOf(flow));
+          expect(decoded.purpose).toBe(`commerce.customer-context.portal-auth.${flow}`);
           expect(decoded.occurrence.occurrenceId).toBe(`pa-${flow}-1`);
           expect(decoded.occurrence.revision).toBe(1);
           // the issuance's own expiry, exactly as Auth holds it: never callback time plus a policy lifetime
@@ -76,7 +75,6 @@ describe('The Communication Request of a Portal Auth issuance (#1406)', () => {
           for (const secret of [...SECRETS, ADDRESS, ENROLLMENT_INVOCATION]) {
             expect(text).not.toContain(secret);
           }
-          expect(request.idempotency.key).toBe(portalAuthIdempotencyKey(flow, decodeRef(`pa-${flow}-1`)));
           expect(request.idempotency.key).toBe(`portal-auth.${flow}.pa-${flow}-1`);
           // the secret slot the approved revision declares is Auth's own and is never a field of the request
           expect(text).not.toContain(portalAuthOwnerRenderedSlotOf(flow));

@@ -201,8 +201,6 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.read_current_commercial_fee_v1(uuid,uuid,jsonb)',
       'pricing.read_current_quantity_tier_v1(uuid,uuid,jsonb)',
       'pricing.read_current_supported_currencies(uuid,uuid,jsonb)',
-      'pricing.read_current_zero_floor_authorization_set_for_query_v1(uuid,uuid,jsonb)',
-      'pricing.read_current_zero_floor_authorization_set_v1(uuid,uuid,jsonb)',
       'pricing.read_current_price_definition_v1(uuid,uuid,uuid)',
       'pricing.read_price_group_source_prices_v1(uuid,uuid,jsonb)',
       'pricing.read_price_schedule_v1(uuid,uuid,jsonb)',
@@ -235,7 +233,6 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
     'pricing.advance_fee_set_generation_v1(uuid,uuid,uuid,uuid,text)',
     'pricing.advance_price_candidate_set_generation_v1(uuid,uuid,uuid,uuid,text)',
     'pricing.advance_zero_floor_set_v1(uuid,uuid,text,text)',
-    'pricing.ensure_zero_floor_set_v1(uuid,uuid,text)',
     'pricing.execute_price_fee_action_with_result_v1(uuid,uuid,jsonb,text)',
   ]) {
     expect(signatures).not.toContain(helper);
@@ -262,9 +259,10 @@ it('keeps the receipted ZERO_FLOOR Current-set read runtime-callable while its i
     expect(signatures).not.toContain(protectedRoutine);
   }
   // The migration lets only the receipted read's owner call the initializer; the runtime plan is bootstrap-owned.
-  expect(uninitializedScopeMigration).not.toMatch(/\bontos_runtime\b/u);
-  expect(uninitializedScopeMigration).toContain(
-    "EXECUTE format('GRANT EXECUTE ON FUNCTION pricing.ensure_zero_floor_set_v1(uuid,uuid,text) TO %I', current_user);",
+  const migration = uninitializedScopeMigration.replaceAll(/\s+/gu, ' ');
+  expect(migration).not.toMatch(/\bontos_runtime\b/u);
+  expect(migration).toMatch(
+    /EXECUTE format\('GRANT EXECUTE ON FUNCTION pricing\.ensure_zero_floor_set_v1\(uuid, *uuid, *text\) TO %I', *current_user\)/u,
   );
 });
 
@@ -341,7 +339,7 @@ it('follows the manifest when a schema is withheld from the shared runtime role'
   const withheld = { ...entry, revokedSchemas: ['catalog'] };
   expect(sharedRuntimeGrantedSchemas(withheld)).not.toContain('catalog');
   expect(sharedRuntimeGrantedSchemas(withheld)).toContain('core');
-  expect(sharedRuntimeSchemaRevokeStatements(withheld, 'catalog')[3]).toBe(
+  expect(sharedRuntimeSchemaRevokeStatements(withheld, 'catalog')).toContain(
     'revoke all on schema "catalog" from "ontos_runtime"',
   );
 });

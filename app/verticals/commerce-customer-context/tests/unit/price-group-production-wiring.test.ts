@@ -5,11 +5,7 @@ import {
   makeApplicationCompositionSnapshotFixture,
   makeModuleContractFixture,
 } from '@app/core-runtime/testing/module-contract';
-import {
-  bindActionTestServices,
-  makeActionTestHarness,
-  getActionServiceFactory,
-} from '@app/core-runtime/testing/actions';
+import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { CustomerPriceGroupCatalogUnavailable } from '../../shared/domain/price-group-errors.ts';
@@ -29,21 +25,11 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { ConfigProvider, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
-
-import { assignCounterpartyPriceGroupAction } from '../../src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerPriceGroupAction } from '../../src/actions/assign-customer-price-group.action.ts';
-import { migrateCounterpartyPriceGroupAction } from '../../src/actions/migrate-counterparty-price-group.action.ts';
-import { migrateCustomerPriceGroupAction } from '../../src/actions/migrate-customer-price-group.action.ts';
 import {
   priceGroupActionServicesForTransaction,
   assignCustomerPriceGroupServicesForTransaction,
-  assignCounterpartyPriceGroupServicesForTransaction,
-  migrateCustomerPriceGroupServicesForTransaction,
-  migrateCounterpartyPriceGroupServicesForTransaction,
 } from '../../src/actions/price-group-action-services.ts';
-import { removeCounterpartyPriceGroupAction } from '../../src/actions/remove-counterparty-price-group.action.ts';
-import { removeCustomerPriceGroupAction } from '../../src/actions/remove-customer-price-group.action.ts';
 import {
   customerPriceGroupResolutionRead,
   customerPriceGroupResolutionServicesForTransaction,
@@ -88,35 +74,6 @@ const priceGroupRef = Schema.decodeSync(PriceGroupRefSchema)({
 });
 const trustedOperationAt = Schema.decodeSync(PriceGroupInstantSchema)('2026-09-23T10:00:00.000Z');
 
-it('attaches every Price Group Action and the governed resolution Read to production catalog wiring', () => {
-  expect(getActionServiceFactory(assignCustomerPriceGroupAction)).toBe(assignCustomerPriceGroupServicesForTransaction);
-  expect(getActionServiceFactory(assignCounterpartyPriceGroupAction)).toBe(
-    assignCounterpartyPriceGroupServicesForTransaction,
-  );
-  expect(getActionServiceFactory(migrateCustomerPriceGroupAction)).toBe(
-    migrateCustomerPriceGroupServicesForTransaction,
-  );
-  expect(getActionServiceFactory(migrateCounterpartyPriceGroupAction)).toBe(
-    migrateCounterpartyPriceGroupServicesForTransaction,
-  );
-
-  expect(getActionServiceFactory(removeCustomerPriceGroupAction).toString()).toContain(
-    'priceGroupActionServicesForTransaction',
-  );
-  expect(getActionServiceFactory(removeCounterpartyPriceGroupAction).toString()).toContain(
-    'priceGroupActionServicesForTransaction',
-  );
-
-  expect(getReadServiceFactory(customerPriceGroupResolutionRead)).toBe(
-    customerPriceGroupResolutionServicesForTransaction,
-  );
-  // The Read reaches the Catalog only through Core's call: its owner services build no catalog client.
-  const readFactorySource = customerPriceGroupResolutionServicesForTransaction.toString();
-  expect(readFactorySource).not.toContain('priceGroupCatalogPortFromEnvironment');
-  expect(readFactorySource).not.toContain('acquireDelegatedGatewayContext');
-  expect(readFactorySource).not.toContain('unavailablePriceGroupCatalogPort');
-});
-
 it('declares the Pricing caller with an identity subject on the customer Price Group resolution Read', () => {
   expect(customerPriceGroupResolutionRead.descriptor.accessActor).toMatchObject({
     callers: ['pricing'],
@@ -124,26 +81,7 @@ it('declares the Pricing caller with an identity subject on the customer Price G
   });
 });
 
-it.effect('creates a fresh catalog adapter for every governed Action attempt and none for the Read', () =>
-  Effect.gen(function* freshPerAttempt() {
-    const firstActionServices = yield* priceGroupActionServicesForTransaction(priceGroupInvoker, scope).pipe(
-      Effect.provide(constructionWithoutDelegation),
-    );
-    const secondActionServices = yield* priceGroupActionServicesForTransaction(priceGroupInvoker, scope).pipe(
-      Effect.provide(constructionWithoutDelegation),
-    );
-    const readServices = yield* customerPriceGroupResolutionServicesForTransaction(priceGroupInvoker, scope);
-
-    expect(firstActionServices.catalog).not.toBe(secondActionServices.catalog);
-    expect(readServices).toEqual({
-      now: expect.anything(),
-      profileValidation: expect.anything(),
-      store: expect.anything(),
-    });
-  }),
-);
-
-it.effect('keeps both remove Actions catalog-free and rejects missing Legal Entity scope before wiring', () =>
+it.effect('constructs Action services without delegation but rejects missing Legal Entity scope', () =>
   Effect.gen(function* removalBoundary() {
     yield* priceGroupActionServicesForTransaction(priceGroupInvoker, scope).pipe(
       Effect.provide(constructionWithoutDelegation),

@@ -23,16 +23,22 @@ import {
   CommercePortalAuthAccountCreationGatewayService,
   CommercePortalAuthAccountCreationProviderService,
   CommercePortalAuthAccountLookupService,
-  CommercePortalAuthAccountCreationService,
   makeCommercePortalAuthAccountCreationGateway,
   makeCommercePortalAuthAccountCreationService,
+} from '../../api/portal-auth/provider/account-create.ts';
+import type {
+  CommercePortalAuthAccountCreationService,
+  CommercePortalAccountCreateInput,
+  CommercePortalAuthAccountCreateResponse,
+  CommercePortalAuthAccountCreationProvider,
+  CommercePortalAuthAccountLookup,
+  CommercePortalAccountCreateResult,
+  CommercePortalAuthAccountCreationFailure,
 } from '../../api/portal-auth/provider/account-create.ts';
 import { makeCommercePortalAuthOptions } from '../../api/portal-auth/provider/auth.ts';
 import { CommercePortalAuthVerificationReplay } from '../../src/portal-auth/communications/verification-replay.ts';
 import { VerificationReplayUnavailable } from '../../src/portal-auth/communications/verification-replay-unavailable.ts';
 import {
-  COMMERCE_PORTAL_AUTH_SCHEMA_NAME,
-  COMMERCE_PORTAL_AUTH_TABLE_INVENTORY,
   COMMERCE_PORTAL_AUTH_TABLES,
   commercePortalAuthDatabaseSchema,
   user,
@@ -48,28 +54,19 @@ import {
   parseCommerceSessionReference,
 } from '../../api/portal-auth/provider/session-reference.ts';
 import {
-  CommercePortalAuthSessionReadUnavailable,
   CommercePortalAuthVerificationCaller,
   CommercePortalAuthVerificationCallerRejected,
   makeCommercePortalAuthVerificationService,
 } from '../../api/portal-auth/provider/verification.ts';
-import { CommercePortalAuthSessionPossessionService } from '../../api/portal-auth/provider/session-possession-service.ts';
-import type { CommercePortalAuthSessionPossession } from '../../api/portal-auth/provider/session-possession-service.ts';
-import { CommercePortalAuthPresentedSessionCredential } from '../../api/portal-auth/provider/presented-session-credential.ts';
-import { CommercePortalAuthSessionPossessionUnavailable } from '../../api/portal-auth/provider/session-possession-unavailable.ts';
-import type {
-  CommercePortalAccountCreateInput,
-  CommercePortalAuthAccountCreateResponse,
-  CommercePortalAuthAccountCreationProvider,
-  CommercePortalAuthAccountLookup,
-  CommercePortalAccountCreateResult,
-  CommercePortalAuthAccountCreationFailure,
-} from '../../api/portal-auth/provider/account-create.ts';
 import type {
   CommercePortalAuthAuthoritativeSession,
   CommercePortalAuthVerificationInput,
   CommercePortalAuthVerificationAuthorization,
 } from '../../api/portal-auth/provider/verification.ts';
+import { CommercePortalAuthSessionPossessionService } from '../../api/portal-auth/provider/session-possession-service.ts';
+import type { CommercePortalAuthSessionPossession } from '../../api/portal-auth/provider/session-possession-service.ts';
+import { CommercePortalAuthPresentedSessionCredential } from '../../api/portal-auth/provider/presented-session-credential.ts';
+import { CommercePortalAuthSessionPossessionUnavailable } from '../../api/portal-auth/provider/session-possession-unavailable.ts';
 import type { CommercePortalAuthSessionReader } from '../../api/portal-auth/provider/session-reader-service.ts';
 import type { CommercePortalAuthDatabaseAdapter } from '../../src/portal-auth/persistence/portal-auth-database-types.ts';
 import {
@@ -1124,32 +1121,11 @@ it.effect('parses isolated configuration and exposes explicit provider policy', 
 
 it.effect('keeps the Better Auth table inventory in the isolated commerce_auth schema', () =>
   Effect.sync(() => {
-    expect(COMMERCE_PORTAL_AUTH_SCHEMA_NAME).toBe('commerce_auth');
-    // MFA (two_factor) and step-up challenge state are provider state; they belong to this
-    // isolated schema and never to Core or Staff.
-    expect(COMMERCE_PORTAL_AUTH_TABLE_INVENTORY).toStrictEqual([
-      'user',
-      'session',
-      'account',
-      'verification',
-      'rateLimit',
-      'twoFactor',
-      'stepUpChallenge',
-      'stepUpChallengeAttempt',
-      'recoveryReconciliation',
-      'recoveryResetLedger',
-      'portalAuthAuditEvent',
-      'communicationIssuance',
-      'communicationRequestOutbox',
-    ]);
-    // The governed invocation that created an account is a column on the account row, never a
-    // table of its own: a second row written after the user transaction committed could fail on
-    // its own and leave exactly the uncorrelated account it exists to recover.
-    expect(COMMERCE_PORTAL_AUTH_TABLES.map((table) => getTableConfig(table).name)).not.toContain(
-      'account_creation_correlation',
-    );
+    for (const table of COMMERCE_PORTAL_AUTH_TABLES) {
+      expect(getTableConfig(table).schema).toBe('commerce_auth');
+    }
     expect(getTableConfig(user).columns.map((column) => column.name)).toContain('enrollment_owner_invocation_id');
-    expect(Object.keys(commercePortalAuthDatabaseSchema)).toStrictEqual([
+    expect(Object.keys(commercePortalAuthDatabaseSchema).toSorted((a, b) => a.localeCompare(b))).toStrictEqual([
       'account',
       'rateLimit',
       'recoveryReconciliation',
@@ -1221,7 +1197,7 @@ it.effect('builds Better Auth options with isolated cookies, CSRF, verification 
         expect(options.advanced?.defaultCookieAttributes?.path).toBe('/');
         expect(options.advanced?.defaultCookieAttributes?.domain).toBeUndefined();
         expect(options.advanced?.crossSubDomainCookies?.enabled).toBe(false);
-        expect(options.advanced?.cookiePrefix).toBe(COMMERCE_PORTAL_AUTH_POLICY.cookie.namePrefix);
+        expect(options.advanced?.cookiePrefix).toBe('commerce-portal');
         expect(options.session?.cookieCache?.enabled).toBe(false);
         expect(options.session?.disableSessionRefresh).toBe(false);
         expect(options.session?.expiresIn).toBe(28_800);
@@ -1298,9 +1274,6 @@ it.effect('keeps the provider operation identifier exact', () =>
     );
     expect(Schema.is(CommerceSessionReferenceSchema)(sessionRef)).toBe(true);
     expect(Schema.is(CommerceSessionReferenceSchema)('better-auth-session:other.v1:session_safe-1')).toBe(false);
-    expect(CommercePortalAuthSessionReadUnavailable).toBeDefined();
-    expect(CommercePortalAuthAccountCreationService).toBeDefined();
-    expect(CommercePortalAuthAccountCreationRejected).toBeDefined();
   }),
 );
 

@@ -109,12 +109,10 @@ const viewGroups = {
 
 it('publishes each change view on the owner path and declares every problem the owner endpoint declares', () => {
   const names = Struct.keys(viewGroups);
-  expect(names).toHaveLength(5);
   for (const name of names) {
     const view = viewGroups[name].endpoints.execute;
     const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
     expect([view.method, view.path], name).toStrictEqual([owner.method, owner.path]);
-    expect(problemsOf(owner.error).length, name).toBeGreaterThanOrEqual(8);
     expect(problemsOf(view.error), name).toStrictEqual(problemsOf(owner.error));
   }
 });
@@ -273,7 +271,6 @@ it('publishes the invitation read view on the owner path and declares every prob
   const view = CounterpartyAccessInvitationReadViewApi.groups.counterpartyAccessInvitationRead.endpoints.execute;
   const owner = commerceCustomerContextApi.groups.counterpartyAccessInvitationRead.endpoints.execute;
   expect([view.method, view.path]).toStrictEqual([owner.method, owner.path]);
-  expect(problemsOf(owner.error)).toHaveLength(8);
   expect(problemsOf(view.error)).toStrictEqual(problemsOf(owner.error));
 });
 

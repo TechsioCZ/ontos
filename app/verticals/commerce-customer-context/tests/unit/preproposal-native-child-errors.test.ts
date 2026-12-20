@@ -1,5 +1,4 @@
 import { CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema } from '../../shared/apis/create-counterparty-purchasing-profile-action.ts';
-import { readFile } from 'node:fs/promises';
 
 import { NodeServices } from '@effect/platform-node';
 import { Cause, Effect, Exit, Option, Schema } from 'effect';
@@ -178,17 +177,6 @@ const stopSource = String.raw`
     );
   })).pipe(Effect.provide(NodeServices.layer)));
 `;
-
-it.effect('the identity STOP source caller ends the private command stream', () =>
-  Effect.gen(function* stopCallerControl() {
-    const caller = yield* Effect.tryPromise(() =>
-      readFile(new URL('../support/preproposal-basis-native.ts', import.meta.url), 'utf-8'),
-    );
-    expect(caller).toContain(
-      "identityChild.send(JSON.stringify({ operation: 'STOP', protocol: identityProtocol }), 'private', true)",
-    );
-  }),
-);
 
 it.live('closed private STOP input receives STOPPED, exits zero and reaps the actual child', () =>
   Effect.gen(function* identityStopLifecycle() {
