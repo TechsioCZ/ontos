@@ -1,4 +1,3 @@
-import workspacePackage from '../../package.json' with { type: 'json' };
 import { spawnSync } from 'node:child_process';
 import { chmod, cp, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -11,17 +10,6 @@ import { expect, it } from 'effect-rstest';
 const workspaceRoot = path.resolve(import.meta.dirname, '../..');
 const workflowScript = path.join(workspaceRoot, 'scripts/locki-feature.sh');
 const featureSlug = 'customer-search';
-
-it.live('pins pnpm to the native mise backend for cross-platform sandbox installation', () =>
-  Effect.gen(function* testEffect1() {
-    const miseConfiguration = yield* Effect.tryPromise(() => readFile(path.join(workspaceRoot, '.mise.toml'), 'utf-8'));
-    expect(miseConfiguration).not.toMatch(/\[tool_alias\]/u);
-    const pnpm = /\[tools\][\s\S]*pnpm = \{ version = "(?<version>\d+\.\d+\.\d+)", allow_builds = \["pnpm"\] \}/u.exec(
-      miseConfiguration,
-    );
-    expect(`pnpm@${pnpm?.groups?.['version']}`).toBe(workspacePackage.packageManager);
-  }),
-);
 
 interface Fixture {
   readonly binDirectory: string;

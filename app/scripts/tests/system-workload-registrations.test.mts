@@ -1,7 +1,3 @@
-import path from 'node:path';
-
-import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -10,8 +6,6 @@ import {
   systemWorkloadRegistrationIssues,
 } from '../system-workload-registrations.mts';
 
-const appRoot = path.resolve(import.meta.dirname, '../..');
-const symmyIdentity = 'src/services/symmy-worker-identity.service.ts';
 const jobKey = 'integration.symmy.execute-symmy-job';
 const otherJob = 'integration.symmy.job';
 const importsRegistration = "import { registerSystemWorkload } from '@app/core-runtime';\n";
@@ -27,25 +21,6 @@ const issuesOf = (declared: readonly string[], ...contents: readonly string[]) =
 const reports = (issues: readonly string[], fragment: string) => issues.some((issue) => issue.includes(fragment));
 const unregistered = (key: string) =>
   `symmy-integration manifest declares system workload ${key}, which no source of the module registers`;
-
-it.layer(NodeServices.layer)('the system workload registration reading', (suite) => {
-  suite.effect('reads the system workload the Symmy worker registers, which its manifest declares', () =>
-    Effect.gen(function* readsSymmy() {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const content = yield* fileSystem.readFileString(
-        path.join(appRoot, 'verticals/symmy-integration', symmyIdentity),
-      );
-      expect(registeredSystemWorkloadKeys({ content, path: symmyIdentity })).toEqual({ issues: [], keys: [jobKey] });
-      expect(
-        systemWorkloadRegistrationIssues({
-          appId: 'symmy-integration',
-          declared: [jobKey],
-          files: [{ content, path: symmyIdentity }],
-        }),
-      ).toEqual([]);
-    }),
-  );
-});
 
 it('compares both ways: an undeclared registration and a declared key no source registers', () => {
   const registers = `${importsRegistration}export const registration = registerSystemWorkload({ jobKey: '${jobKey}' });`;

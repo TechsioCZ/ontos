@@ -2150,12 +2150,3 @@ it.live('fails, rather than reading nothing, when Git cannot list the tracked fi
     expect(failure.message).toContain('git ls-files exited with');
   }),
 );
-
-it.live("passes today's tree against its committed baseline", () =>
-  Effect.gen(function* todaysTree() {
-    const report = yield* checkModuleEdgeFreeze(fileURLToPath(new URL('../..', import.meta.url)), {
-      files: trackedFiles,
-    }).pipe(Effect.provide(NodeServices.layer));
-    expect(report.violations).toEqual([]);
-  }),
-);

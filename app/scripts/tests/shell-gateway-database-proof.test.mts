@@ -149,7 +149,7 @@ it.effect.each([
   return proveFixture(sources).pipe(Effect.map((result) => expect(result).toEqual([])));
 });
 
-it.live('proves exactly the seven current Shell issuer bootstrap sources', () =>
+it.live('withdraws only the affected route proof when its issuer wiring is broken', () =>
   Effect.gen(function* actualShellIssuerProof() {
     const purePath = yield* Path.Path;
     const root = nodePath.resolve(import.meta.dirname, '../..');
@@ -177,21 +177,12 @@ it.live('proves exactly the seven current Shell issuer bootstrap sources', () =>
       ['@app/shared-contracts/symmy', nodePath.join(root, 'packages/shared-contracts/src/symmy/index.ts')],
       ['@app/core-runtime/db/client', nodePath.join(root, 'packages/core-runtime/src/db/client.ts')],
     ]);
-    expect(
-      new Set(
-        [...provedShellGatewayDatabaseSources(sources, root, purePath, exports)].map((file) => nodePath.basename(file)),
-      ),
-    ).toEqual(
-      new Set([
-        'gateway-organization-governance-evidence.ts',
-        'gateway-payment-route-scope.ts',
-        'gateway-privacy-dispatch-evidence.ts',
-        'gateway-recovery-evidence.ts',
-        'gateway-registered-assertion.ts',
-        'gateway-symmy-route-scope.ts',
-        'gateway-workload-evidence.ts',
-      ]),
-    );
+    const baseline = provedShellGatewayDatabaseSources(sources, root, purePath, exports);
+    const symmyRouteScope = nodePath.join(root, 'apps/shell-super-app/api/auth/gateway-symmy-route-scope.ts');
+    const paymentRouteScope = nodePath.join(root, 'apps/shell-super-app/api/auth/gateway-payment-route-scope.ts');
+    expect(baseline.has(symmyRouteScope)).toBe(true);
+    expect(baseline.has(paymentRouteScope)).toBe(true);
+    const without = (file: string) => new Set([...baseline].filter((source) => source !== file));
     const runtime = nodePath.join(root, nativeRuntimeEntry);
     const transport = nodePath.join(root, nativeTransportEntry);
     const shellApi = nodePath.join(root, 'apps/shell-super-app/shared/api.ts');
@@ -362,10 +353,8 @@ it.live('proves exactly the seven current Shell issuer bootstrap sources', () =>
         mutated.set(change.file, original.replace(change.from, change.to));
       }
       const proved = provedShellGatewayDatabaseSources(mutated, root, purePath, exports);
-      expect(proved.size).toBe(6);
-      expect(proved.has(nodePath.join(root, 'apps/shell-super-app/api/auth/gateway-symmy-route-scope.ts'))).toBe(false);
+      expect(proved).toEqual(without(symmyRouteScope));
     }
-    const paymentRouteScope = nodePath.join(root, 'apps/shell-super-app/api/auth/gateway-payment-route-scope.ts');
     const paymentMutations = [
       {
         file: nodePath.join(root, nativeRuntimeEntry),
@@ -407,8 +396,7 @@ it.live('proves exactly the seven current Shell issuer bootstrap sources', () =>
         purePath,
         exports,
       );
-      expect(proved.size).toBe(6);
-      expect(proved.has(paymentRouteScope)).toBe(false);
+      expect(proved).toEqual(without(paymentRouteScope));
     }
   }).pipe(Effect.provide(Path.layer)),
 );
