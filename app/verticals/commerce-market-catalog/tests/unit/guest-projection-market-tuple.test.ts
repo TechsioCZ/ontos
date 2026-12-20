@@ -1,4 +1,9 @@
-import { DateTime, Schema } from 'effect';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { callOkSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
+import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import { runStaffMarketEligibility, staffMarketEligibilityCalls } from '../../src/api/staff-market-eligibility.read.ts';
+import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -463,4 +468,98 @@ describe('Guest projection Market tuple contract', () => {
     expect(decodesTuple({ ...currentTuple, sellingLegalEntityRef: sellerRef(1, otherTenantId) })).toBe('None');
     expect(decodesTuple({ ...currentTuple, languageTag: 'cs_cz' })).toBe('None');
   });
+});
+
+const staff = (
+  facts: readonly Fact[],
+  appId = 'shop',
+  markets: 'allowed' | 'denied' = 'allowed',
+  suspended = false,
+) => {
+  const principalId = '33333333-3333-4333-8333-333333333333';
+  const scope = trustVerifiedGatewayPrincipalContext(
+    {
+      authBindingId: '19191919-1919-4191-8191-191919191919',
+      authContextRef: 'session:staff',
+      authMethod: 'session' as const,
+      correlationId: 'staff-eligibility',
+      legalEntityId: sellerRef(1).resourceId,
+      principalId,
+      tenantId,
+    },
+    'a'.repeat(64),
+    undefined,
+    { appId: 'commerce-search', buildMarker: 'search-build', principalId },
+  );
+  const execution = makeExecutionStandIn(staffMarketEligibilityCalls, {
+    answers: {
+      storefront: (input) =>
+        Effect.succeed(
+          callOkSchema(CurrentStorefrontApplicationResponseSchema).make({
+            value: Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(
+              suspended
+                ? { ...input, lifecycle: 'SUSPENDED', outcome: 'NOT_CURRENT', ownerRevision: 'two', reason: 'Inactive' }
+                : {
+                    ...input,
+                    allowedChannels: ['B2C'],
+                    allowedOrigins: [],
+                    effectiveInterval: { effectiveFrom: ownerInstant },
+                    lifecycle: 'ACTIVE',
+                    observedAt: ownerInstant,
+                    outcome: 'CURRENT',
+                    ownerRevision: 'one',
+                    storefrontAppId: appId,
+                  },
+            ),
+          }),
+        ),
+    },
+    operationAt: instant(ownerInstant),
+    services: () => ({ load: () => Effect.succeed(snapshot(facts)) }),
+  });
+  const readKey = 'commerce.market-catalog.api.staff-market-eligibility';
+  const context = {
+    access: { markets },
+    call: execution.call,
+    execution: {
+      compositionRevision: 'revision-1',
+      identity: RequestExecutionSchema.make({ via: 'person' }),
+      operationKey: readKey,
+      owningModuleKey: 'commerce.market-catalog',
+    },
+    readKey,
+    scope,
+    transaction: execution.transaction,
+  };
+  return { run: (input = request()) => runStaffMarketEligibility(input, context), steps: execution.steps };
+};
+describe('staff publication eligibility', () => {
+  it.effect('returns only the decision for the exact current Market and Registry application', () =>
+    Effect.gen(function* exactApplication() {
+      expect((yield* staff([active(1)]).run()).result).toEqual({ eligible: true });
+      expect((yield* staff([active(1)], 'other').run()).result).toEqual({ eligible: false });
+      expect((yield* staff([active(1)], 'shop', 'allowed', true).run()).result).toEqual({ eligible: false });
+    }),
+  );
+  it.effect('rejects a foreign seller or absent Market authority before any owner work', () =>
+    Effect.gen(function* refuseUnauthorized() {
+      const foreign = staff([active(1)]);
+      const denied = staff([active(1)], 'shop', 'denied');
+      expect(yield* Effect.flip(foreign.run(request({ sellingLegalEntityRef: sellerRef(2) })))).toMatchObject({
+        code: 'read_permission_denied',
+      });
+      expect(yield* Effect.flip(denied.run())).toMatchObject({ code: 'read_permission_denied' });
+      expect([...foreign.steps, ...denied.steps]).toEqual([]);
+    }),
+  );
+  it.effect('denies missing association, inactive Market and unsupported language without Registry discovery', () =>
+    Effect.gen(function* refuseIneligible() {
+      for (const facts of [[], [{ ...active(1), lifecycle: 'SUSPENDED' as const }], [active(1, { seller: 2 })]]) {
+        expect((yield* staff(facts).run()).result).toEqual({ eligible: false });
+      }
+      const unsupported = staff([active(1)]);
+      expect((yield* unsupported.run(request({ languageTag: 'de-DE' }))).result).toEqual({ eligible: false });
+      expect(unsupported.steps.some((step) => step.kind === 'call')).toBe(false);
+    }),
+  );
 });

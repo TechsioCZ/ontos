@@ -27,6 +27,7 @@ const expectedActionKeys = [
   'commerce.inventory.stock-receipt',
   'commerce.inventory.stock-issue',
   'commerce.inventory.correct-stock-position',
+  'commerce.inventory.record-opening-count',
   'commerce.inventory.establish-catalog-to-stock-binding',
   'commerce.inventory.correct-catalog-to-stock-binding',
   'commerce.inventory.end-catalog-to-stock-binding',
@@ -143,7 +144,7 @@ describe('Inventory public owner contracts', () => {
   it('exports the exact launch client pairs plus the #1038 governed Position-set read pair', () => {
     const actualOperationClientExports = Object.keys(inventoryPublicClient).filter((key) => key.startsWith('execute'));
 
-    expect(inventoryPublicActionContracts).toHaveLength(25);
+    expect(inventoryPublicActionContracts).toHaveLength(26);
     expect(inventoryGovernedReadContracts).toHaveLength(13);
     expect(new Set(actualOperationClientExports)).toEqual(new Set(expectedOperationClientExports));
     expect(inventoryPublicClient.executeCurrentRelevantStockPositionSet).toBe(executeCurrentRelevantStockPositionSet);

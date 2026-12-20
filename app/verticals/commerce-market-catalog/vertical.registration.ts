@@ -23,6 +23,8 @@ export const commerceMarketCatalogRegistration = defineVerticalRuntimeRegistrati
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'pricing-current-market-evidence': () => import('./src/api/pricing-current-market-evidence-client.ts'),
       'resolve-commerce-market': () => import('@app/commerce-market-catalog-contracts/resolve-commerce-market/client'),
+      'staff-market-eligibility': () =>
+        import('@app/commerce-market-catalog-contracts/staff-market-eligibility/client'),
       'verify-market-eligibility-v1': () => import('./src/api/verify-market-eligibility-v1-client.ts'),
       // </generated-module-registration-apis>
     },

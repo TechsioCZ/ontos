@@ -19,6 +19,13 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 
+import { recordOpeningCountActionApiLive } from '../../api/record-opening-count-action-server.ts';
+import {
+  RecordOpeningCountPayloadSchema,
+  RecordOpeningCountResultSchema,
+} from '../../shared/actions/record-opening-count.ts';
+import { recordOpeningCountAction } from '../../src/actions/record-opening-count.action.ts';
+import { executeRecordOpeningCountWithAuthorization } from '../../src/api/record-opening-count-action-client.ts';
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import { createStockLocationActionApiLive } from '../../api/create-stock-location-action-server.ts';
 import { establishExternalStockCorrelationActionApiLive } from '../../api/establish-external-stock-correlation-action-server.ts';
@@ -73,6 +80,9 @@ import { executeRegisterStockItemWithAuthorization } from '../../src/api/registe
 import { executeSelectInventoryBackendWithAuthorization } from '../../src/api/select-inventory-backend-action-client.ts';
 import {
   inventoryBackendConfigurations,
+  inventoryStockCorrections,
+  inventoryStockCorrectionSourceEvidence,
+  inventoryStockCorrectionSourceEvidenceCurrent,
   inventoryStockItems,
   inventoryStockPositions,
 } from '../../src/database/schema.ts';
@@ -120,6 +130,7 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
         access: 'allowed',
         actionKeys: [
           selectInventoryBackendAction.descriptor.actionKey,
+          recordOpeningCountAction.descriptor.actionKey,
           registerStockItemAction.descriptor.actionKey,
           createStockLocationAction.descriptor.actionKey,
           establishStockPositionAction.descriptor.actionKey,
@@ -189,6 +200,7 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
     });
     const api = HttpApi.make('InventoryApi')
       .add(inventoryApi.groups.selectInventoryBackendAction)
+      .add(inventoryApi.groups.recordOpeningCountAction)
       .add(inventoryApi.groups.registerStockItemAction)
       .add(inventoryApi.groups.createStockLocationAction)
       .add(inventoryApi.groups.establishStockPositionAction)
@@ -197,6 +209,7 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
       .add(inventoryApi.groups.inventorySourceImportReceipt);
     const handlers = Layer.mergeAll(
       selectInventoryBackendActionApiLive,
+      recordOpeningCountActionApiLive,
       registerStockItemActionApiLive,
       createStockLocationActionApiLive,
       establishStockPositionActionApiLive,
@@ -610,5 +623,109 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
     expect(new Set(positions.map(({ id }) => id))).toEqual(
       new Set([stockPosition.ref.resourceId, secondPosition.ref.resourceId]),
     );
+
+    // The WMS owns a separate configuration. Neither its counts nor ERP assertions may cross that cutover.
+    const wms = yield* run(
+      executeSelectInventoryBackendWithAuthorization(
+        yield* Schema.decodeUnknownEffect(SelectInventoryBackendPayloadSchema)({
+          authorizationTargetRef: {
+            moduleId: 'commerce.inventory',
+            resourceId: yield* nextId,
+            resourceType: 'commerce.inventory.inventory-backend-configuration',
+            tenantId,
+          },
+          customerConfigurationId: `opening-${yield* nextId}`,
+          selection: {
+            backend: 'ontos_wms',
+            backendId: 'warehouse',
+            exactReservationCapability: 'SUPPORTED',
+            stockCorrectionCapability: 'SUPPORTED',
+          },
+        }),
+        yield* authorization(),
+        yield* nextId,
+        yield* options(),
+      ),
+    );
+    assert('outcome' in wms && wms.outcome === 'SELECTED');
+    const { stockPosition: opening } = yield* run(
+      requireExecutionResult(
+        EstablishStockPositionResultSchema,
+        executeEstablishStockPositionWithAuthorization(
+          yield* Schema.decodeUnknownEffect(EstablishStockPositionPayloadSchema)({
+            ownerConfigurationRef: {
+              ...stockPosition.onHand.ownerConfigurationRef,
+              resourceId: wms.configuration.configurationId,
+            },
+            scope: { ...positionScope, customerConfigurationId: wms.configuration.customerConfigurationId, unitRef },
+          }),
+          yield* authorization(),
+          yield* nextId,
+          yield* options(),
+        ),
+      ),
+    );
+    const count = yield* Schema.decodeUnknownEffect(RecordOpeningCountPayloadSchema)({
+      ...positionScope,
+      countId: yield* nextId,
+      countReference: 'warehouse:opening:1',
+      customerConfigurationId: wms.configuration.customerConfigurationId,
+      expectedPositionRevision: 1,
+      observedAt: DateTime.formatIso(yield* DateTime.now),
+      positionRef: opening.ref,
+      quantity: { amount: '12', unitRef },
+    });
+    const record = Effect.fn('OpeningCountTest.record')(function* record(input: typeof count) {
+      return yield* run(
+        requireExecutionResult(
+          RecordOpeningCountResultSchema,
+          executeRecordOpeningCountWithAuthorization(input, yield* authorization(), yield* nextId, yield* options()),
+        ),
+      );
+    });
+    const inspectCount = () =>
+      fixture
+        .prepareOwner((transaction) =>
+          Effect.gen(function* readCountRows() {
+            const evidence = yield* transaction
+              .select()
+              .from(inventoryStockCorrectionSourceEvidence)
+              .where(eq(inventoryStockCorrectionSourceEvidence.positionId, opening.ref.resourceId));
+            const heads = yield* transaction
+              .select()
+              .from(inventoryStockCorrectionSourceEvidenceCurrent)
+              .where(eq(inventoryStockCorrectionSourceEvidenceCurrent.positionId, opening.ref.resourceId));
+            const corrections = yield* transaction
+              .select()
+              .from(inventoryStockCorrections)
+              .where(eq(inventoryStockCorrections.positionId, opening.ref.resourceId));
+            const [row] = yield* transaction
+              .select()
+              .from(inventoryStockPositions)
+              .where(eq(inventoryStockPositions.stockPositionId, opening.ref.resourceId));
+            return {
+              corrections: corrections.length,
+              evidence: evidence.length,
+              heads: heads.length,
+              revision: row?.revision,
+            };
+          }),
+        )
+        .pipe(Effect.provide(ownerRuntimeLayer));
+    expect(
+      yield* record({
+        ...count,
+        customerConfigurationId: configuration.customerConfigurationId,
+        positionRef: stockPosition.ref,
+      }).pipe(Effect.flip),
+    ).toMatchObject({ status: 422 });
+    fixture.faultNextTransaction('rollback');
+    yield* record(count).pipe(Effect.flip);
+    expect(yield* inspectCount()).toEqual({ corrections: 0, evidence: 0, heads: 0, revision: 1 });
+    const results = yield* Effect.all([record(count), record(count)], { concurrency: 2 });
+    expect(results.map((result) => result.outcome).toSorted()).toEqual(['APPLIED', 'EXACT_REPLAY']);
+    expect(results[0].correction).toEqual(results[1].correction);
+    expect(yield* record({ ...count, countReference: 'different' }).pipe(Effect.flip)).toMatchObject({ status: 409 });
+    expect(yield* inspectCount()).toEqual({ corrections: 1, evidence: 1, heads: 1, revision: 2 });
   }).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(NodeServices.layer)),
 );

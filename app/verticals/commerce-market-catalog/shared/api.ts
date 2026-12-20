@@ -16,17 +16,18 @@ import { B2bProjectionMarketTupleApi } from './apis/b2b-projection-market-tuple.
 import { CreateMarketActionApi } from './apis/create-market-action.ts';
 import { CurrentMarketCatalogApi } from './apis/current-market-catalog.ts';
 import { EligibleMarketTuplesApi } from './apis/eligible-market-tuples.ts';
-import { MarketAdministrationApi } from './apis/market-administration.ts';
 import { GuestProjectionMarketTupleApi } from './apis/guest-projection-market-tuple.ts';
 import { ListMarketsApi } from './apis/list-markets.ts';
+import { MarketAdministrationApi } from './apis/market-administration.ts';
 import { MarketHistoryApi } from './apis/market-history.ts';
+import { MarketRetirementEffectRecoveryApi } from './apis/market-retirement-effect-recovery.ts';
 import { PricingCurrentMarketEvidenceApi } from './apis/pricing-current-market-evidence.ts';
 import { RemoveStorefrontAssociationActionApi } from './apis/remove-storefront-association-action.ts';
-import { MarketRetirementEffectRecoveryApi } from './apis/market-retirement-effect-recovery.ts';
 import { ResolveCommerceMarketApi } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { RetireMarketActionApi } from './apis/retire-market-action.ts';
 import { ReviseMarketDefinitionActionApi } from './apis/revise-market-definition-action.ts';
 import { ReviseStorefrontAssociationActionApi } from './apis/revise-storefront-association-action.ts';
+import { StaffMarketEligibilityApi } from '@app/commerce-market-catalog-contracts/staff-market-eligibility';
 import { SuspendMarketActionApi } from './apis/suspend-market-action.ts';
 import { VerifyMarketEligibilityV1Api } from './apis/verify-market-eligibility-v1.ts';
 // </generated-governed-http-api-imports>
@@ -65,17 +66,18 @@ export const commerceMarketCatalogApi = HttpApi.make('CommerceMarketCatalogApi')
   .addHttpApi(CreateMarketActionApi)
   .addHttpApi(CurrentMarketCatalogApi)
   .addHttpApi(EligibleMarketTuplesApi)
-  .addHttpApi(MarketAdministrationApi)
   .addHttpApi(GuestProjectionMarketTupleApi)
   .addHttpApi(ListMarketsApi)
+  .addHttpApi(MarketAdministrationApi)
   .addHttpApi(MarketHistoryApi)
+  .addHttpApi(MarketRetirementEffectRecoveryApi)
   .addHttpApi(PricingCurrentMarketEvidenceApi)
   .addHttpApi(RemoveStorefrontAssociationActionApi)
-  .addHttpApi(MarketRetirementEffectRecoveryApi)
   .addHttpApi(ResolveCommerceMarketApi)
   .addHttpApi(RetireMarketActionApi)
   .addHttpApi(ReviseMarketDefinitionActionApi)
   .addHttpApi(ReviseStorefrontAssociationActionApi)
+  .addHttpApi(StaffMarketEligibilityApi)
   .addHttpApi(SuspendMarketActionApi)
   .addHttpApi(VerifyMarketEligibilityV1Api)
   // </generated-governed-http-api-additions>

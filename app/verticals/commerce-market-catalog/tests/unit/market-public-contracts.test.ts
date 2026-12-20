@@ -403,6 +403,7 @@ describe('Commerce Market public contracts', () => {
       'retire-market-action',
       'revise-market-definition-action',
       'revise-storefront-association-action',
+      'staff-market-eligibility',
       'suspend-market-action',
       'verify-market-eligibility-v1',
     ]);

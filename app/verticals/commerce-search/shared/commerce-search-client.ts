@@ -78,4 +78,9 @@ export {
   executeRequestSearchProjectionWorkWithAuthorization,
 } from '../src/api/request-search-projection-work-action-client.ts';
 export type { RequestSearchProjectionWorkActionClientOptions } from '../src/api/request-search-projection-work-action-client.ts';
+export {
+  executePublishStorefrontSearch,
+  executePublishStorefrontSearchWithAuthorization,
+} from '../src/api/publish-storefront-search-action-client.ts';
+export type { PublishStorefrontSearchActionClientOptions } from '../src/api/publish-storefront-search-action-client.ts';
 // </generated-action-http-client-exports>

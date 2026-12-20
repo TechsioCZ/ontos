@@ -16,6 +16,8 @@
     "./outbox/commerce-market-catalog-storefront-association-revised-v1": "./src/outbox/commerce-market-catalog-storefront-association-revised-v1.ts",
     "./resolve-commerce-market": "./src/apis/resolve-commerce-market.ts",
     "./resolve-commerce-market/client": "./src/api/resolve-commerce-market-client.ts",
+    "./staff-market-eligibility": "./src/apis/staff-market-eligibility.ts",
+    "./staff-market-eligibility/client": "./src/api/staff-market-eligibility-client.ts",
     "./resources/market": "./src/resources/market.ts",
     "./resources/market-definition-revision": "./src/resources/market-definition-revision.ts",
     "./resources/storefront-association": "./src/resources/storefront-association.ts"
@@ -37,7 +39,8 @@
   "ontosContractOwner": {
     "appId": "commerce-market-catalog",
     "moduleApis": [
-      "resolve-commerce-market"
+      "resolve-commerce-market",
+      "staff-market-eligibility"
     ],
     "moduleId": "commerce.market-catalog",
     "packageName": "@app/commerce-market-catalog"

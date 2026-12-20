@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { v1 } from '@authzed/authzed-node';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, inArray } from 'drizzle-orm';
-import { Context, Effect, Layer, Result, Schema, Stream } from 'effect';
+import { Context, DateTime, Effect, Layer, Result, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { assert, expect, it } from 'effect-rstest';
@@ -19,6 +19,7 @@ import {
 } from '../../../../packages/core-runtime/src/access/compiler/spice-db-compiler.ts';
 import {
   LegalEntityIdSchema,
+  ModuleKeySchema,
   RecordKeySchema,
   TenantIdSchema,
 } from '../../../../packages/core-runtime/src/access/ids.ts';
@@ -60,6 +61,7 @@ import {
 import {
   insertAssignment,
   insertMembership,
+  legalEntityScopeIdOf,
   insertRoleWithCells,
   scopeOf,
   seedTenantRows,
@@ -72,6 +74,7 @@ import {
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { saveStorefrontSearchConfigurationDraftAction } from '../../src/actions/save-storefront-search-configuration-draft.action.ts';
 import { saveTenantSearchConfigurationDraftAction } from '../../src/actions/save-tenant-search-configuration-draft.action.ts';
+import { publishStorefrontSearchAction } from '../../src/actions/publish-storefront-search.action.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { validateStorefrontSearchConfigurationAction } from '../../src/actions/validate-storefront-search-configuration.action.ts';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
@@ -173,12 +176,13 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
   holderIds: readonly string[],
 ) {
   const { admin, coreAdmin, database } = yield* searchDatabase;
+  const otherSeller = yield* randomUuid;
   const [ownerId, tenant, legalEntityId] = yield* Effect.all([randomUuid, randomUuid, randomUuid], {
     concurrency: 1,
   });
   const tenantId = TenantIdSchema.make(tenant);
   yield* seedTenantRows(admin, {
-    legalEntityIds: [legalEntityId],
+    legalEntityIds: [legalEntityId, otherSeller],
     moduleKeys: [moduleKey],
     principals: [ownerId, ...holderIds].map((principalId) => ({ kind: 'human', principalId })),
     tenantId,
@@ -186,7 +190,7 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
   const owner = yield* scopeOf({ principalId: ownerId, tenantId });
   const { accessDecision, bootstrap, writer } = yield* realSearchAuthorization(database);
   const { catalogSnapshotId } = yield* bootstrap.bootstrapTenantAccess({
-    legalEntityIds: [LegalEntityIdSchema.make(legalEntityId)],
+    legalEntityIds: [LegalEntityIdSchema.make(legalEntityId), LegalEntityIdSchema.make(otherSeller)],
     modules: [
       {
         descriptors: [
@@ -194,6 +198,7 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
           saveTenantSearchConfigurationDraftAction.descriptor,
           validateStorefrontSearchConfigurationAction.descriptor,
           activateStorefrontSearchConfigurationAction.descriptor,
+          publishStorefrontSearchAction.descriptor,
         ],
         moduleId: moduleKey,
       },
@@ -206,7 +211,9 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
     principalId: string,
     capabilityKeys: readonly string[],
     selector: NonNullable<Parameters<typeof insertRoleWithCells>[2]['selector']>,
+    seller?: string,
   ) {
+    const scopeId = seller === undefined ? tenantScopeId : yield* legalEntityScopeIdOf(admin, tenantId, seller);
     const [roleId, roleRevisionId, incarnationId] = yield* Effect.all([randomUuid, randomUuid, randomUuid], {
       concurrency: 1,
     });
@@ -214,24 +221,25 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
       kind: 'member',
       principalId,
       recordedBy: ownerId,
-      scopeId: tenantScopeId,
+      scopeId,
     });
-    yield* insertRoleWithCells(admin, tenantId, {
+    const role = {
       capabilityKeys,
       catalogSnapshotId,
       createdBy: ownerId,
       roleId,
       roleRevisionId,
-      scopeId: tenantScopeId,
+      scopeId,
       selector,
-    });
+    };
+    yield* insertRoleWithCells(admin, tenantId, seller === undefined ? role : { ...role, legalEntityId: seller });
     yield* insertAssignment(admin, tenantId, {
       assignedBy: ownerId,
       incarnationId,
       principalId,
       roleId,
       roleRevisionId,
-      scopeId: tenantScopeId,
+      scopeId,
     });
     return admin.unsafe(
       `update core.access_assignments set status = 'revoked' where tenant_id = $1 and incarnation_id = $2`,
@@ -365,12 +373,34 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
       }),
     );
   });
+  const publicationDecision = Effect.fn('StorefrontGrantGate.publicationDecision')(function* decide(
+    principalId: string,
+    seller: string,
+    shop: string,
+  ) {
+    const { descriptor } = publishStorefrontSearchAction;
+    const scope = yield* scopeOf({ legalEntityId: seller, principalId, tenantId });
+    const target = descriptor.accessTarget?.({ languageTag: 'cs-CZ', marketId: 'cz', storefrontAppId: shop }, scope);
+    assert(target !== undefined);
+    const decision = yield* accessDecision.decide({
+      carrier: descriptor,
+      legalEntityScope: descriptor.legalEntityScope,
+      now: yield* DateTime.nowAsDate,
+      scope,
+      target: { moduleKey: ModuleKeySchema.make(target.moduleKey), recordKey: RecordKeySchema.make(target.recordKey) },
+    });
+    return decision.outcome;
+  });
   return {
     activate,
     activeGeneration,
     auditOf,
     decisionsOf,
     grant,
+    legalEntityId,
+    otherSeller,
+    ownerId,
+    publicationDecision,
     reconcile,
     revisionCount,
     revisionIds,
@@ -588,6 +618,26 @@ it.live('revoking the shop grant after READY prevents activation and leaves the 
       assert(Result.isSuccess(activated));
       expect(activated.success).toMatchObject({ generation: 1, revisionId: validation.revisionId });
       expect(yield* scenario.activeGeneration()).toEqual([{ activeGeneration: 1 }]);
+    }),
+  ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment), Effect.provide(searchNodeLayer)),
+);
+
+it.live('publication needs its own shop grant in the selected seller; bootstrap owner has the release cells', () =>
+  Effect.scoped(
+    Effect.gen(function* publication() {
+      const publisher = yield* randomUuid;
+      const activator = yield* randomUuid;
+      const scenario = yield* searchGateScenario([publisher, activator]);
+      const { legalEntityId, otherSeller, ownerId, publicationDecision } = scenario;
+      const shopGrant = { _tag: 'targets', recordKeys: [RecordKeySchema.make('shop-a')] } as const;
+      yield* scenario.grant(publisher, ['commerce.search.storefront-search.publish'], shopGrant, legalEntityId);
+      yield* scenario.grant(activator, [activateKey], shopGrant, legalEntityId);
+      yield* scenario.reconcile;
+      expect(yield* publicationDecision(ownerId, legalEntityId, 'shop-a')).toBe('ALLOWED');
+      expect(yield* publicationDecision(publisher, legalEntityId, 'shop-a')).toBe('ALLOWED');
+      expect(yield* publicationDecision(publisher, legalEntityId, 'shop-b')).toBe('DENIED');
+      expect(yield* publicationDecision(publisher, otherSeller, 'shop-a')).toBe('DENIED');
+      expect(yield* publicationDecision(activator, legalEntityId, 'shop-a')).toBe('DENIED');
     }),
   ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment), Effect.provide(searchNodeLayer)),
 );

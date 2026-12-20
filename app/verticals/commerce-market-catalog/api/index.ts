@@ -118,9 +118,9 @@ import { b2bProjectionMarketTupleReadApiLive } from './b2b-projection-market-tup
 import { createMarketActionApiLive } from './create-market-action-server.ts';
 import { currentMarketCatalogReadApiLive } from './current-market-catalog-read-server.ts';
 import { eligibleMarketTuplesReadApiLive } from './eligible-market-tuples-read-server.ts';
-import { marketAdministrationReadApiLive } from './market-administration-read-server.ts';
 import { guestProjectionMarketTupleReadApiLive } from './guest-projection-market-tuple-read-server.ts';
 import { listMarketsReadApiLive } from './list-markets-read-server.ts';
+import { marketAdministrationReadApiLive } from './market-administration-read-server.ts';
 import { marketHistoryReadApiLive } from './market-history-read-server.ts';
 import { marketRetirementEffectRecoveryReadApiLive } from './market-retirement-effect-recovery-read-server.ts';
 import { pricingCurrentMarketEvidenceReadApiLive } from './pricing-current-market-evidence-read-server.ts';
@@ -129,6 +129,7 @@ import { resolveCommerceMarketReadApiLive } from './resolve-commerce-market-read
 import { retireMarketActionApiLive } from './retire-market-action-server.ts';
 import { reviseMarketDefinitionActionApiLive } from './revise-market-definition-action-server.ts';
 import { reviseStorefrontAssociationActionApiLive } from './revise-storefront-association-action-server.ts';
+import { staffMarketEligibilityReadApiLive } from './staff-market-eligibility-read-server.ts';
 import { suspendMarketActionApiLive } from './suspend-market-action-server.ts';
 import { verifyMarketEligibilityV1ReadApiLive } from './verify-market-eligibility-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
@@ -677,9 +678,9 @@ export const makeCommerceMarketCatalogApiRuntime = (
     createMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     currentMarketCatalogReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     eligibleMarketTuplesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    marketAdministrationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestProjectionMarketTupleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     listMarketsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    marketAdministrationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketRetirementEffectRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     pricingCurrentMarketEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -688,6 +689,7 @@ export const makeCommerceMarketCatalogApiRuntime = (
     retireMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseMarketDefinitionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseStorefrontAssociationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    staffMarketEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     suspendMarketActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     verifyMarketEligibilityV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>

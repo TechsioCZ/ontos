@@ -4,6 +4,7 @@
   "private": true,
   "exports": {
     "./actions/define-source-provisioning-policy": "./shared/actions/define-source-provisioning-policy.ts",
+    "./actions/record-opening-count": "./shared/actions/record-opening-count.ts",
     "./api": "./shared/api.ts",
     "./api/client": "./src/api/inventory-client.ts",
     "./api/catalog-variant-on-hand-page": "./shared/apis/catalog-variant-on-hand-page.ts",

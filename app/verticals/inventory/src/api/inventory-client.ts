@@ -34,6 +34,7 @@ export * from './establish-stock-sharing-eligibility-action-client.ts';
 export * from './grant-staff-stock-source-authority-action-client.ts';
 export * from './import-source-assertion-action-client.ts';
 export * from './provision-source-stock-item-action-client.ts';
+export * from './record-opening-count-action-client.ts';
 export * from './recover-inventory-effect-action-client.ts';
 export * from './register-stock-item-action-client.ts';
 export * from './release-inventory-reservation-action-client.ts';

@@ -39,6 +39,7 @@ import { InventoryReservationDetailApi } from './apis/inventory-reservation-deta
 import { InventorySourceConflictDetailApi } from './apis/inventory-source-conflict-detail.ts';
 import { InventorySourceImportReceiptApi } from './apis/inventory-source-import-receipt.ts';
 import { ProvisionSourceStockItemActionApi } from './apis/provision-source-stock-item-action.ts';
+import { RecordOpeningCountActionApi } from './apis/record-opening-count-action.ts';
 import { RecoverInventoryEffectActionApi } from './apis/recover-inventory-effect-action.ts';
 import { RegisterStockItemActionApi } from './apis/register-stock-item-action.ts';
 import { ReleaseInventoryReservationActionApi } from './apis/release-inventory-reservation-action.ts';
@@ -107,6 +108,7 @@ type InventoryApiGroups = GroupsOf<
   | typeof InventorySourceConflictDetailApi
   | typeof InventorySourceImportReceiptApi
   | typeof ProvisionSourceStockItemActionApi
+  | typeof RecordOpeningCountActionApi
   | typeof RecoverInventoryEffectActionApi
   | typeof RegisterStockItemActionApi
   | typeof ReleaseInventoryReservationActionApi
@@ -158,6 +160,7 @@ export const inventoryApi: InventoryApi = HttpApi.make('InventoryApi')
   .addHttpApi(InventorySourceConflictDetailApi)
   .addHttpApi(InventorySourceImportReceiptApi)
   .addHttpApi(ProvisionSourceStockItemActionApi)
+  .addHttpApi(RecordOpeningCountActionApi)
   .addHttpApi(RecoverInventoryEffectActionApi)
   .addHttpApi(RegisterStockItemActionApi)
   .addHttpApi(ReleaseInventoryReservationActionApi)

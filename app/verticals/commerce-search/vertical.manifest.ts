@@ -13,21 +13,24 @@ import {
 } from './src/projection/owner-sources/requirements.ts';
 import { discoveryProjectionSystemWorkload } from './src/projection/run/registration.ts';
 import { discoveryQueryRequirements } from './src/requirements/query-calls.ts';
+import { staffMarketEligibilityOperation } from '@app/commerce-market-catalog-contracts/staff-market-eligibility';
+import { publicationRequirement } from './src/integrations/publication-eligibility.ts';
 // <generated-module-manifest-imports>
 import { activateStorefrontSearchConfigurationAction } from './src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from './src/actions/activate-tenant-search-configuration.action.ts';
+import { GuestPreviewApi } from '@app/commerce-search-contracts/guest-preview';
+import { guestPreviewRead } from './src/api/guest-preview.read.ts';
+import { publishStorefrontSearchAction } from './src/actions/publish-storefront-search.action.ts';
 import {
   requestSearchProjectionWorkAction,
   requestSearchProjectionWorkActionKey,
 } from './src/actions/request-search-projection-work.action.ts';
 import { saveStorefrontSearchConfigurationDraftAction } from './src/actions/save-storefront-search-configuration-draft.action.ts';
 import { saveStorefrontSearchLexiconDraftAction } from './src/actions/save-storefront-search-lexicon-draft.action.ts';
+import { saveStorefrontSearchMerchandisingDraftAction } from './src/actions/save-storefront-search-merchandising-draft.action.ts';
 import { saveTenantSearchConfigurationDraftAction } from './src/actions/save-tenant-search-configuration-draft.action.ts';
 import { saveTenantSearchLexiconDraftAction } from './src/actions/save-tenant-search-lexicon-draft.action.ts';
-import { saveStorefrontSearchMerchandisingDraftAction } from './src/actions/save-storefront-search-merchandising-draft.action.ts';
 import { saveTenantSearchMerchandisingDraftAction } from './src/actions/save-tenant-search-merchandising-draft.action.ts';
-import { GuestPreviewApi } from '@app/commerce-search-contracts/guest-preview';
-import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { SearchConfigurationActivationStatusApi } from './shared/apis/search-configuration-activation-status.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
 import { SearchConfigurationCapabilitiesApi } from './shared/apis/search-configuration-capabilities.ts';
@@ -101,12 +104,13 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       // <generated-module-manifest-actions>
       activateStorefrontSearchConfigurationAction,
       activateTenantSearchConfigurationAction,
+      publishStorefrontSearchAction,
       requestSearchProjectionWorkAction,
       saveStorefrontSearchConfigurationDraftAction,
-      saveTenantSearchConfigurationDraftAction,
       saveStorefrontSearchLexiconDraftAction,
-      saveTenantSearchLexiconDraftAction,
       saveStorefrontSearchMerchandisingDraftAction,
+      saveTenantSearchConfigurationDraftAction,
+      saveTenantSearchLexiconDraftAction,
       saveTenantSearchMerchandisingDraftAction,
       validateStorefrontSearchConfigurationAction,
       validateTenantSearchConfigurationAction,
@@ -262,6 +266,14 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
     intrinsic: [],
     operations: [
       ...discoveryBuildOperationRequirements,
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'commerce.search.condition.publish-storefront-search',
+        entrypointKey: 'commerce.search.publish-storefront-search',
+        evidence: ['commerce.market-catalog.evidence.staff-market-eligibility'],
+        key: publicationRequirement,
+        provider: staffMarketEligibilityOperation.provider,
+      },
       ...discoveryQueryRequirements('commerce.search.api.guest-preview'),
       ...discoveryQueryRequirements('commerce.search.api.storefront-product-search'),
       ...discoveryQueryRequirements('commerce.search.api.storefront-search'),
