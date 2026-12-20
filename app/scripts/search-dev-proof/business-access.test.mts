@@ -1,3 +1,13 @@
+import { NodeFileSystem } from '@effect/platform-node';
+import {
+  account as edgeAccount,
+  accountPath as edgeAccountPath,
+  created as edgeCreated,
+  loginPath as edgeLoginPath,
+  logoutPath as edgeLogoutPath,
+  privateReceipt as edgePrivateReceipt,
+  revoked as edgeRevoked,
+} from './business-portal.fixture.mts';
 import type { JsonBody } from './http.mts';
 import { Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -169,29 +179,26 @@ const scenario = (mode: string) =>
       }
       return mutate(req, path, base, n);
     };
+    const subject = mode === 'subject' ? 'wrong' : 'administrator';
     const send: typeof fetch = async (input, init) => {
       const req = new Request(input, init);
       const path = new URL(req.url).pathname;
-      if (path.endsWith('/sign-in/email')) {
+      if (path === edgeLoginPath) {
         logins += 1;
       }
       const cookie = `__Secure-commerce-portal.session_token=admin${logins}`;
       const authenticationNamespaceId = 'ontos.commerce.portal.better-auth.v1';
-      const session = {
-        authenticationNamespaceId,
-        expiresAt: new Date(logins === 1 ? 690_000 : 990_000).toISOString(),
-        providerSubjectId: mode === 'subject' ? 'wrong' : 'administrator',
-        sessionRef: `better-auth-session:${authenticationNamespaceId}:${logins}`,
-        subjectType: 'user',
-      };
-      if (path.endsWith('/sign-in/email')) {
-        return Response.json(
-          { outcome: 'SESSION_CREATED', session },
-          { headers: { 'set-cookie': `${cookie}; Path=/; Secure; HttpOnly` } },
-        );
+
+      if (path === edgeLoginPath) {
+        return edgeCreated(cookie);
+      }
+      if (path === edgeAccountPath) {
+        return edgeAccount(subject, tenantId);
       }
       if (path.endsWith('/get-session')) {
-        return req.headers.get('cookie') === cookie ? json({ session, state: 'authenticated' }) : json({}, 403);
+        return req.headers.get('cookie') === cookie
+          ? edgePrivateReceipt(subject, new Date(logins === 1 ? 690_000 : 990_000).toISOString())
+          : json({}, 403);
       }
       if (req.url === 'https://shell.invalid/shell-super-app-api/auth/identity/external/resolve') {
         return json({
@@ -207,10 +214,10 @@ const scenario = (mode: string) =>
           tenantId,
         });
       }
-      if (path.endsWith('/sign-out')) {
-        closed.push(req.headers.get('cookie') ?? '');
+      if (path === edgeLogoutPath) {
+        closed.push(req.headers.get('ontos-customer-session') ?? '');
         out = true;
-        return json({ outcome: 'SESSION_REVOKED' });
+        return edgeRevoked();
       }
       if (
         req.headers.get('ontos-channel') !== 'B2B' ||
@@ -280,7 +287,11 @@ const scenario = (mode: string) =>
           Effect.andThen(mode === 'interrupt' ? Effect.interrupt : Effect.void),
           Effect.andThen(mode === 'failure' ? Effect.fail('stop') : Effect.void),
         ),
-      ).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send)),
+      ).pipe(
+        Effect.provide(NodeFileSystem.layer),
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, send),
+      ),
     );
     return {
       attempts,

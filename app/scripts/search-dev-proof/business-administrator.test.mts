@@ -1,3 +1,11 @@
+import {
+  account as edgeAccount,
+  accountPath as edgeAccountPath,
+  created as edgeCreated,
+  loginPath as edgeLoginPath,
+  logoutPath as edgeLogoutPath,
+  revoked as edgeRevoked,
+} from './business-portal.fixture.mts';
 import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -91,26 +99,19 @@ const exercise = (mode = 'ok') =>
     const receipts = new Map<string, Response>();
     const paths: string[] = [];
     const loginSubject = mode === 'subject' ? 'other' : 'administrator';
+    const logout = () => (mode === 'logout' ? new Response(null, { status: 503 }) : edgeRevoked());
     const send: typeof fetch = async (input, init) => {
       const req = new Request(input, init);
       const path = new URL(req.url).pathname;
       paths.push(path);
-      if (path.endsWith('/sign-in/email')) {
-        return Response.json(
-          {
-            outcome: 'SESSION_CREATED',
-            session: {
-              authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
-              providerSubjectId: loginSubject,
-              sessionRef: 'better-auth-session:ontos.commerce.portal.better-auth.v1:fixture',
-              subjectType: 'user',
-            },
-          },
-          { headers: { 'set-cookie': '__Secure-commerce-portal.session_token=admin; Path=/; Secure; HttpOnly' } },
-        );
+      if (path === edgeLoginPath) {
+        return edgeCreated('__Secure-commerce-portal.session_token=admin');
       }
-      if (path.endsWith('/sign-out')) {
-        return Response.json({ outcome: mode === 'logout' ? 'FAILED' : 'SESSION_REVOKED' });
+      if (path === edgeAccountPath) {
+        return edgeAccount(loginSubject, tenantId);
+      }
+      if (path === edgeLogoutPath) {
+        return logout();
       }
       const lifecycle = {
         authBindingId: id(9),
@@ -187,7 +188,13 @@ const exercise = (mode = 'ok') =>
             administratorSubject: Redacted.make('administrator'),
             companies: { companyA: company(5), companyB: company(6) },
             pair: [buyer(5), mode === 'overlap' ? { ...buyer(6), recipient } : buyer(6)],
-            portal: { authBaseUrl: 'https://portal.invalid', trustedOrigin: shellOrigin },
+            portal: {
+              authBaseUrl: `${shellOrigin}/commerce-customer-context-api/api/portal-auth`,
+              bearer: Redacted.make('business-client'),
+              channel: 'B2B',
+              tenantId,
+              trustedOrigin: shellOrigin,
+            },
             runId: id(10),
             sellingLegalEntityId,
             session: {
@@ -200,9 +207,7 @@ const exercise = (mode = 'ok') =>
             },
           },
           (login) =>
-            Option.isSome(login.sessionRef) &&
-            Redacted.value(login.sessionRef.value) ===
-              'better-auth-session:ontos.commerce.portal.better-auth.v1:fixture' &&
+            login.status === 201 &&
             Option.isSome(login.session) &&
             Option.isSome(login.subject) &&
             Redacted.value(login.session.value) === '__Secure-commerce-portal.session_token=admin' &&
@@ -265,8 +270,8 @@ it.effect('replays the committed first receipt after a second-company failure wi
     expect(keys).toHaveLength(4);
     expect(keys.slice(2)).toEqual(keys.slice(0, 2));
     expect(installed).toBe(2);
-    expect(paths.filter((p) => p.endsWith('/sign-in/email'))).toHaveLength(2);
-    expect(paths.filter((p) => p.endsWith('/sign-out'))).toHaveLength(2);
+    expect(paths.filter((p) => p === edgeLoginPath)).toHaveLength(2);
+    expect(paths.filter((p) => p === edgeLogoutPath)).toHaveLength(2);
     expect(paths.filter((p) => p.endsWith('/self/status'))).toHaveLength(2);
   }),
 );

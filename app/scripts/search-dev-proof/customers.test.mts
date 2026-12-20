@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Option } from 'effect';
+import { Effect, Layer, Option, Redacted } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -15,7 +15,14 @@ import {
   setupPortal,
 } from './customers.mts';
 import type { JsonBody } from './http.mts';
-import { signInPerson, signOutPerson, verifyEmail } from './portal.mts';
+import {
+  readPortalEnrollment,
+  signInPerson,
+  signOutPerson,
+  signedOut,
+  startPortalEnrollment,
+  verifyEmail,
+} from './portal.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
 /*
@@ -140,7 +147,12 @@ it.effect('only sends credentials to the configured DEV public portal and never 
         const { customers } = yield* load(write('destination.json', { ...retailOnly, portal }, 0o600));
         expect(Option.isSome(standalone)).toBe(Option.isSome(customers));
         if (Option.isSome(customers) && customers.value.retail !== undefined) {
-          const endpoint = portalEndpoint(customers.value);
+          const endpoint = {
+            ...portalEndpoint(customers.value),
+            bearer: Redacted.make('edge'),
+            channel: 'B2C' as const,
+            tenantId: 'demo',
+          };
           const { shopper } = customers.value.retail;
           yield* signInPerson(endpoint, shopper);
           yield* signOutPerson(endpoint, shopper.password);
@@ -173,12 +185,121 @@ it.effect('only sends credentials to the configured DEV public portal and never 
     expect(calls).toHaveLength(0);
     expect(Option.isSome(yield* attempt(retailOnly.portal))).toBe(true);
     expect(calls.map((request) => new URL(request.url).pathname)).toEqual(
-      ['/sign-in/email', '/sign-out', '/verify-email'].map((suffix) => new URL(authBaseUrl).pathname + suffix),
+      ['/portal-sessions', '/portal-sessions/current', '/email-verifications'].map(
+        (suffix) => `/commerce-storefront-api-api/storefront/v1${suffix}`,
+      ),
     );
     for (const request of calls) {
       expect(new URL(request.url).origin).toBe(shell);
       expect(request.headers.get('origin')).toBe(trustedOrigin);
       expect(request.redirect).toBe('error');
     }
+  }),
+);
+
+const subject = 'realm-subject';
+const keyHeader = 'idempotency-key';
+const accountPath = '/commerce-storefront-api-api/storefront/v1/portal-account';
+const cookie = '__Secure-commerce-portal.session_token=opaque%2Fvalue';
+const access = { ...retailOnly.portal, bearer: Redacted.make('edge'), channel: 'B2B' as const, tenantId: 'demo' };
+const person = { email: retailOnly.retail.shopper.email, password: Redacted.make(password) };
+const headers = { 'cache-control': 'no-store' };
+const loginResponse = (cookies: readonly string[]) =>
+  Response.json(
+    { outcome: 'SESSION_CREATED' },
+    {
+      headers: { ...headers, location: accountPath, 'ontos-portal-set-cookies': JSON.stringify(cookies) },
+      status: 201,
+    },
+  );
+const accountResponse = (tenantId: string) =>
+  Response.json(
+    {
+      account: { email: person.email, id: subject, name: 'buyer', partyId: 'party', tenantId },
+      state: 'authenticated',
+    },
+    { headers },
+  );
+it.effect('relays only the exact realm session and uses the authenticated account subject of this tenant', () =>
+  Effect.gen(function* authenticated() {
+    const calls: Request[] = [];
+    const send: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      calls.push(request);
+      if (request.method === 'POST') {
+        return loginResponse([`${cookie}; HttpOnly; Secure; Path=/`, 'commerce-portal.other=ignored']);
+      }
+      if (request.method === 'GET') {
+        return accountResponse('demo');
+      }
+      return new Response(null, { headers, status: 204 });
+    };
+    const login = yield* Effect.gen(function* journey() {
+      const result = yield* signInPerson(access, person);
+      const session = Option.getOrThrow(result.session);
+      expect(Redacted.value(session)).toBe(cookie);
+      expect(Redacted.value(Option.getOrThrow(result.subject))).toBe(subject);
+      expect(signedOut(yield* signOutPerson(access, session))).toBe(true);
+      return result;
+    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send));
+    expect(JSON.stringify(login)).not.toContain('opaque');
+    expect(JSON.stringify(login)).not.toContain(subject);
+    expect(calls.map((request) => request.method)).toEqual(['POST', 'GET', 'DELETE']);
+    expect(calls.map((request) => request.headers.get('ontos-customer-session'))).toEqual([null, cookie, cookie]);
+    expect(calls.map((request) => request.headers.get(keyHeader))).toEqual([
+      expect.any(String),
+      null,
+      expect.any(String),
+    ]);
+    expect(new Set(calls.map((request) => request.headers.get(keyHeader))).size).toBe(3);
+    for (const request of calls) {
+      expect(request.headers.get('authorization')).toBe('Bearer edge');
+      expect(request.headers.get('ontos-channel')).toBe('B2B');
+      expect(request.headers.get('origin')).toBe(shop);
+      expect(request.headers.get('cookie')).toBeNull();
+      expect(request.redirect).toBe('error');
+      expect(request.credentials).toBe('omit');
+    }
+  }),
+);
+it.effect('rejects duplicate cookies and withholds a foreign tenant subject while preserving cleanup', () =>
+  Effect.gen(function* refuse() {
+    const responses = [loginResponse([cookie, cookie]), loginResponse([cookie]), accountResponse('other')];
+    const send: typeof fetch = async () => responses.shift() ?? Response.error();
+    const login = signInPerson(access, person).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+    );
+    expect(Option.isNone((yield* login).session)).toBe(true);
+    const foreign = yield* login;
+    expect(Option.isSome(foreign.session)).toBe(true);
+    expect(Option.isNone(foreign.subject)).toBe(true);
+    expect(responses).toHaveLength(0);
+  }),
+);
+it.effect('only the B2C client starts enrollment with the supplied stable key', () =>
+  Effect.gen(function* enrollment() {
+    const calls: Request[] = [];
+    const send: typeof fetch = async (input, init) => {
+      calls.push(new Request(input, init));
+      return Response.json({}, { headers });
+    };
+    for (const channel of ['B2B', 'B2C'] as const) {
+      yield* startPortalEnrollment({ ...access, channel }, { ...person, displayName: 'Shopper' }, 'stable-key').pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, send),
+      );
+    }
+    const attemptId = 'eef78996-25d5-4e31-91f9-361a7c177f13';
+    yield* readPortalEnrollment({ ...access, channel: 'B2C' }, attemptId).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.url).toBe(`${calls[0]?.url}/${attemptId}`);
+    expect(calls[1]?.headers.get(keyHeader)).toBeNull();
+    expect(calls[0]?.headers.get(keyHeader)).toBe('stable-key');
+    expect(calls[0]?.headers.get('ontos-channel')).toBe('B2C');
+    expect(calls[0]?.url).toBe(`${shell}/commerce-storefront-api-api/storefront/v1/customer-enrollments`);
   }),
 );

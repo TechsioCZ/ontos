@@ -1,3 +1,13 @@
+import { NodeFileSystem } from '@effect/platform-node';
+import {
+  account as edgeAccount,
+  accountPath as edgeAccountPath,
+  created as edgeCreated,
+  loginPath as edgeLoginPath,
+  logoutPath as edgeLogoutPath,
+  privateReceipt as edgePrivateReceipt,
+  revoked as edgeRevoked,
+} from './business-portal.fixture.mts';
 import { Effect, Redacted, Result } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -7,6 +17,9 @@ import { verifyBusinessBuyer, resolveBusinessPeople } from './business-provision
 const id = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const portal = {
   authBaseUrl: 'https://shell.invalid/commerce-customer-context-api/api/portal-auth',
+  bearer: Redacted.make('business-client'),
+  channel: 'B2B' as const,
+  tenantId: id(1),
   trustedOrigin: 'https://shop.invalid',
 };
 const authority = {
@@ -25,28 +38,27 @@ const exercise = (mode: string) =>
     const send: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname;
-      if (path.endsWith('/sign-in/email')) {
+      if ([edgeLoginPath, edgeAccountPath, edgeLogoutPath].includes(path)) {
+        expect(request.headers.get('authorization')).toBe('Bearer business-client');
+        expect(request.headers.get('ontos-channel')).toBe('B2B');
+        expect(request.headers.has('x-api-key')).toBe(false);
+      }
+      if (path === edgeLoginPath) {
         index += 1;
       }
-      const session = {
-        authenticationNamespaceId,
-        expiresAt: '2099-01-01T00:00:00.000Z',
-        providerSubjectId: `private-${mode === 'subject' ? 1 : index}`,
-        sessionRef: `better-auth-session:${authenticationNamespaceId}:${index}`,
-        subjectType: 'user',
-      };
-      if (path.endsWith('/sign-in/email')) {
-        return Response.json(
-          { outcome: 'SESSION_CREATED', session },
-          { headers: { 'set-cookie': `__Secure-commerce-portal.session_token=${index}; Secure; HttpOnly; Path=/` } },
-        );
+      const subject = `private-${mode === 'subject' ? 1 : index}`;
+      if (path === edgeLoginPath) {
+        return edgeCreated(`__Secure-commerce-portal.session_token=${index}`);
+      }
+      if (path === edgeAccountPath) {
+        return edgeAccount(subject, mode === 'missing' ? id(99) : authority.tenantId);
       }
       if (path.endsWith('/get-session')) {
-        return Response.json({ session, state: 'authenticated' });
+        return edgePrivateReceipt(subject);
       }
-      if (path.endsWith('/sign-out')) {
-        closed.push(request.headers.get('cookie') ?? '');
-        return Response.json({ outcome: mode === 'logout' ? 'FAILED' : 'SESSION_REVOKED' });
+      if (path === edgeLogoutPath) {
+        closed.push(request.headers.get('ontos-customer-session') ?? '');
+        return mode === 'logout' ? new Response(null, { status: 503 }) : edgeRevoked();
       }
       if (mode === 'refusal' && index === 2) {
         return new Response(null, { status: 403 });
@@ -66,6 +78,7 @@ const exercise = (mode: string) =>
     };
     const result = yield* resolveBusinessPeople(authority, [person(1), person(2), person(3)], id(2), id(3)).pipe(
       Effect.result,
+      Effect.provide(NodeFileSystem.layer),
       Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.Fetch, send),
     );
@@ -74,6 +87,7 @@ const exercise = (mode: string) =>
       index = 1;
       const verified = yield* signInPerson(portal, person(2)).pipe(
         Effect.flatMap((login) => verifyBusinessBuyer(authority, buyerA, login)),
+        Effect.provide(NodeFileSystem.layer),
         Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, send),
       );
@@ -97,6 +111,7 @@ it.effect('fails closed on aliasing, refusal or unconfirmed logout without expos
       ['owner', 3],
       ['duplicate', 3],
       ['subject', 3],
+      ['missing', 1],
       ['refusal', 2],
       ['logout', 1],
     ] as const) {

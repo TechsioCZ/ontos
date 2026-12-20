@@ -33,6 +33,7 @@ import {
   signOutPerson,
   signedOut,
 } from './portal.mts';
+import { verifiedSessionExpiry } from './private-session.mts';
 import type { EdgeCaller } from './portal.mts';
 import { Outcome, classifyAnswer } from './outcomes.mts';
 import { liveProjectionOperator } from './projection.mts';
@@ -336,18 +337,28 @@ const ask = (
     });
   });
 
+const buyerPortal = (journey: Journey) =>
+  journey.bearer.pipe(
+    Effect.map((bearer) => ({
+      ...journey.portal,
+      bearer,
+      channel: 'B2B' as const,
+      tenantId: journey.config.demoTenant.tenantId,
+    })),
+  );
+
 const signIn = (journey: Journey, buyer: 'buyerA' | 'buyerB') =>
   Effect.uninterruptible(
     Effect.gen(function* signInOne() {
       const label = buyer === 'buyerA' ? 'buyer A' : 'buyer B';
-      const signedIn = yield* signInPerson(journey.portal, journey.b2b[buyer]);
+      const signedIn = yield* signInPerson(yield* buyerPortal(journey), journey.b2b[buyer]);
       yield* record(
         check(
           PHASE,
           `business: ${label} signs in at the Commerce Portal`,
-          Option.isSome(signedIn.session) ? 'PASS' : 'FAIL',
+          Option.isSome(signedIn.session) && Option.isSome(signedIn.subject) ? 'PASS' : 'FAIL',
           {
-            expected: 'HTTP 200 SESSION_CREATED with one portal session cookie',
+            expected: 'HTTP 201 SESSION_CREATED and authenticated portal account',
             ...httpStatusField(signedIn.status),
           },
         ),
@@ -364,9 +375,7 @@ const signIn = (journey: Journey, buyer: 'buyerA' | 'buyerB') =>
         );
         return Option.none();
       }
-      return Option.all({ session: signedIn.session, subject: signedIn.subject }).pipe(
-        Option.map((login) => ({ ...login, expiresAt: signedIn.expiresAt })),
-      );
+      return Option.all({ session: signedIn.session, subject: signedIn.subject });
     }),
   );
 
@@ -492,8 +501,11 @@ const verifyPair = (journey: Journey) =>
     }
     const {
       buyerA: { session: buyerA },
-      buyerB: { expiresAt: buyerBExpiresAt, session: buyerB },
+      buyerB: { session: buyerB, subject },
     } = sessions.value;
+    const buyerBExpiresAt = yield* verifiedSessionExpiry(buyerB, subject, journey.portal.trustedOrigin).pipe(
+      Effect.option,
+    );
     const caller = yield* callerOf(journey, Option.some(buyerA));
     const query = new URLSearchParams({ marketId: client.marketId, sellingLegalEntityId: client.sellingLegalEntityId });
     const context = yield* askEdge({ ...caller, session: Option.none() }, `/storefront/v1/context?${query.toString()}`);
@@ -750,10 +762,10 @@ const checkSignOut = (journey: Journey, seeded: Seeded) =>
       const answer = yield* ask(journey, Option.some(buyerB), route, journey.words.common, b.counterpartyId);
       controls.push({ control: judgeFinds(route, answer, shared.productId).verdict, route });
     }
-    const response = yield* signOutPerson(journey.portal, buyerB);
+    const response = yield* signOutPerson(yield* buyerPortal(journey), buyerB);
     yield* record(
       check('cleanup', 'business: buyer B signs out', verdictOf(signedOut(response)), {
-        expected: 'SESSION_REVOKED',
+        expected: 'HTTP 204 No Content',
         ...statusField(response),
       }),
     );
@@ -925,10 +937,10 @@ const cleanUp = (journey: Journey) =>
       );
     }
     for (const session of held.sessions) {
-      const answer = yield* signOutPerson(journey.portal, session);
+      const answer = yield* signOutPerson(yield* buyerPortal(journey), session);
       yield* record(
         check('cleanup', 'business: portal session signed out', verdictOf(signedOut(answer)), {
-          expected: 'HTTP 200 SESSION_REVOKED',
+          expected: 'HTTP 204 No Content',
           ...statusField(answer),
         }),
       );

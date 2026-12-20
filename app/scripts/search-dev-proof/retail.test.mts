@@ -1,3 +1,11 @@
+import { NodeFileSystem } from '@effect/platform-node';
+import {
+  account as edgeAccount,
+  accountPath as edgeAccountPath,
+  loginHeaders as edgeLoginHeaders,
+  logoutPath as edgeLogoutPath,
+  privateReceipt as edgePrivateReceipt,
+} from './business-portal.fixture.mts';
 import { exact, proveStock } from './retail-policy.mts';
 import { provePrices } from './retail-prices.mts';
 import { decodeListing } from './portal.mts';
@@ -65,7 +73,7 @@ const config: DevProofConfig = {
     sales: account('sales'),
     warehouse: account('warehouse'),
   },
-  demoTenant: { legalEntityId: 'unused', tenantId },
+  demoTenant: { legalEntityId: client.sellingLegalEntityId, tenantId },
   isolationClients: [],
   otherTenant: { legalEntityId: 'unused', tenantId: '2324e814-2274-41bc-92bf-10803cb30c8a' },
   shellOrigin: 'https://shell.invalid',
@@ -76,7 +84,10 @@ const password = 'shopper-secret-password';
 const shopperPrincipal = 'c2e1d3a6-55a0-4cf6-a6b3-6c1fbf8d0d0e';
 const retailProfileId = 'f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b';
 const customers = Schema.decodeUnknownSync(StorefrontCustomersFileSchema)({
-  portal: { authBaseUrl: 'https://portal.invalid/api/portal-auth', trustedOrigin: 'https://shop.invalid' },
+  portal: {
+    authBaseUrl: 'https://shell.invalid/commerce-customer-context-api/api/portal-auth',
+    trustedOrigin: 'https://shop.invalid',
+  },
   retail: {
     pricedQuery: 'orchidej',
     retailProfileId,
@@ -145,27 +156,43 @@ interface Reply {
   readonly advance?: boolean;
   readonly headers?: Readonly<Record<string, string>>;
   readonly json: JsonValue;
-  readonly setCookie?: string;
+  readonly privateExpiry?: string;
   readonly status: number;
+  readonly wrongTenant?: boolean;
 }
 const ok = (json: JsonValue): Reply => ({ json, status: 200 });
 const orders = [ok({ ...pricedPage(true), sort: 'PRICE_ASC' }), ok({ ...pricedPage(true), sort: 'PRICE_DESC' })];
 const problem = (status: number, code: string): Reply => ({ json: { code, status }, status });
-const token = ok({ access_token: 'machine', expires_in: GATEWAY_ASSERTION_TTL_SECONDS, token_type: 'Bearer' });
+const setupToken = (override: Record<string, string>) => {
+  const payload = {
+    aud: STOREFRONT_API_AUDIENCE,
+    principal: {
+      legalEntityId: client.sellingLegalEntityId,
+      principalId: client.clientId,
+      tenantId,
+      trustedStorefrontId: client.storefrontAppId,
+      trustedStorefrontResourceId: client.storefrontApplicationId,
+      ...override,
+    },
+    tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
+  };
+  return ok({
+    access_token: `header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`,
+    expires_in: GATEWAY_ASSERTION_TTL_SECONDS,
+    token_type: 'Bearer',
+  });
+};
+const token = setupToken({});
 const cookieValue = 'cookie-value';
 const cookie = '__Secure-commerce-portal.session_token=cookie-value';
-const signedIn: Reply = {
-  json: { outcome: 'SESSION_CREATED', session: { expiresAt: '2099-01-01T00:00:00.000Z' } },
-  setCookie: `${cookie}; Path=/; Secure; HttpOnly`,
-  status: 200,
-};
+const signedIn: Reply = { headers: edgeLoginHeaders(cookie), json: { outcome: 'SESSION_CREATED' }, status: 201 };
 const requiredReply = makeStorefrontProblem({ code: 'CUSTOMER_SESSION_REQUIRED' }, tenantId).pipe(
   Effect.map((json) => ({ json, status: 401 }) satisfies Reply),
 );
 const revokedReply = makeStorefrontProblem({ code: 'CUSTOMER_SESSION_INVALID' }, tenantId).pipe(
   Effect.map((json) => ({ json, status: 401 }) satisfies Reply),
 );
-const signedOut = ok({ outcome: 'SESSION_REVOKED' });
+const signedOut: Reply = { json: null, status: 204 };
 
 interface Sent {
   readonly body: string;
@@ -176,7 +203,21 @@ interface Sent {
 /** Answers each request with the next reply and records it; a request beyond the script fails the test. */
 const scriptedHttp = (replies: Reply[]) => {
   const sent: Sent[] = [];
+  let expiry: string | undefined;
+  let wrongTenant = false;
   const http = HttpClient.make((request, url) => {
+    if (url.pathname === edgeAccountPath || url.pathname.endsWith('/get-session')) {
+      const privateRead = url.pathname.endsWith('/get-session');
+      expect(request.headers[privateRead ? 'cookie' : 'ontos-customer-session']).toBe(cookie);
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          privateRead
+            ? edgePrivateReceipt('shopper', expiry)
+            : edgeAccount('shopper', wrongTenant ? 'foreign' : tenantId),
+        ),
+      );
+    }
     const body = Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : '';
     sent.push({
       body,
@@ -188,13 +229,18 @@ const scriptedHttp = (replies: Reply[]) => {
       return Effect.die(`Unexpected request to ${url.href}`);
     }
     const headers = new Headers({ 'x-correlation-id': tenantId });
-    if (reply.setCookie !== undefined) {
-      headers.append('set-cookie', reply.setCookie);
-    }
+    expiry = reply.privateExpiry;
+    wrongTenant = reply.wrongTenant === true;
+    headers.set('cache-control', 'no-store');
     for (const [name, value] of Object.entries(reply.headers ?? {})) {
-      headers.append(name, value);
+      headers.set(name, value);
     }
-    const response = HttpClientResponse.fromWeb(request, Response.json(reply.json, { headers, status: reply.status }));
+    const response = HttpClientResponse.fromWeb(
+      request,
+      reply.status === 204
+        ? new Response(null, { headers, status: 204 })
+        : Response.json(reply.json, { headers, status: reply.status }),
+    );
     return reply.advance === true ? TestClock.adjust('1 second').pipe(Effect.as(response)) : Effect.succeed(response);
   });
   return { http, sent };
@@ -205,6 +251,7 @@ const prove = (replies: Reply[]) =>
     const { http, sent } = scriptedHttp(replies);
     yield* runRetailProof({ config, customers: Option.some(customers) }).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
+      Effect.provide(NodeFileSystem.layer),
       Effect.provide(SecureRandom.layerWebCrypto),
     );
     const recorder = yield* ProofRecorder;
@@ -361,7 +408,16 @@ it.effect('signs the shopper out in cleanup when the in-journey sign-out was not
     ]);
     const paging = checks.find(({ step }) => step === 'retail: the signed-in listing continues to its next page');
     expect(paging?.verdict).toBe('BLOCKED');
-    expect(sent.filter(({ path }) => path.endsWith('/sign-out'))).toHaveLength(2);
+    expect(sent.filter(({ path }) => path.endsWith(edgeLogoutPath))).toHaveLength(2);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('fails and revokes a shopper cookie when the account belongs to another tenant', () =>
+  Effect.gen(function* foreignShopper() {
+    const { checks, sent } = yield* prove([token, yield* requiredReply, { ...signedIn, wrongTenant: true }, signedOut]);
+    expect(checks.map(({ verdict }) => verdict)).toEqual(['PASS', 'FAIL', 'PASS']);
+    expect(sent.at(-1)?.path.endsWith(edgeLogoutPath)).toBe(true);
+    expect(sent.at(-1)?.session).toBe(cookie);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -399,7 +455,7 @@ for (const position of [0, 1]) {
       const { checks } = yield* prove([
         token,
         yield* requiredReply,
-        { ...signedIn, json: { outcome: 'SESSION_CREATED', session: { expiresAt } } },
+        { ...signedIn, privateExpiry: expiresAt },
         ok(pricedPage(true)),
         ok(guestPage),
         ok(guestPage),
@@ -886,10 +942,12 @@ for (const reply of [problem(503, 'AUTHORIZATION_UNAVAILABLE'), ok({}), signedOu
     Effect.gen(function* cleanup() {
       for (const fail of [true, false]) {
         const { http, sent } = scriptedHttp([signedIn, reply]);
-        const result = yield* withSession({ portal: portalEndpoint(customers) }, setupPerson, () =>
-          fail ? Effect.fail('action failed') : Effect.void,
+        const result = yield* withSession(
+          { bearer: Effect.succeed(Redacted.make('setup-client')), config, portal: portalEndpoint(customers) },
+          setupPerson,
+          () => (fail ? Effect.fail('action failed') : Effect.void),
         ).pipe(Effect.provideService(HttpClient.HttpClient, http), Effect.result);
-        expect(sent.at(-1)?.path.endsWith('/sign-out')).toBe(true);
+        expect(sent.at(-1)?.path.endsWith(edgeLogoutPath)).toBe(true);
         expect(sent.at(-1)?.session).toBe(cookie);
         if (Result.isFailure(result)) {
           if (reply === signedOut) {
@@ -906,25 +964,6 @@ for (const reply of [problem(503, 'AUTHORIZATION_UNAVAILABLE'), ok({}), signedOu
 
 const binding = { demoClient: client.clientId, demoShop: client.storefrontAppId };
 const demoConfig = { ...config, demoTenant: { legalEntityId: client.sellingLegalEntityId, tenantId } };
-const setupToken = (override: Record<string, string>) => {
-  const payload = {
-    aud: STOREFRONT_API_AUDIENCE,
-    principal: {
-      legalEntityId: client.sellingLegalEntityId,
-      principalId: client.clientId,
-      tenantId,
-      trustedStorefrontId: client.storefrontAppId,
-      trustedStorefrontResourceId: client.storefrontApplicationId,
-      ...override,
-    },
-    tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
-  };
-  return ok({
-    access_token: `header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`,
-    expires_in: GATEWAY_ASSERTION_TTL_SECONDS,
-    token_type: 'Bearer',
-  });
-};
 it.effect('requires an edge-accepted Demo listing and rejects another valid client before setup writes', () =>
   Effect.gen(function* bindingChecks() {
     for (const expected of [

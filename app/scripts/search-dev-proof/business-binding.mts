@@ -1,16 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { Clock, Context, Effect, Option, Redacted, Schema } from 'effect';
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import type { FileSystem } from 'effect';
+import type { HttpClient } from 'effect/http';
+import { FetchHttpClient } from 'effect/http';
 import { resolveExternalSubject } from '../../packages/shared-contracts/src/external-identity-client.ts';
 import { ResolveExternalSubjectRequestSchema } from '../../packages/shared-contracts/src/external-identity.ts';
-import {
-  CommerceSessionReferenceSchema,
-  ExternalUserSubjectSchema,
-} from '../../verticals/commerce-customer-context/shared/portal-auth-contracts.ts';
 import { COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH } from '../../verticals/commerce-customer-context/shared/deployment-paths.ts';
 import { stepFailed } from '../search-local/outcomes.mts';
 import type { PortalEndpoint } from './customers.mts';
-import { exchange, SHELL_API } from './http.mts';
+import { readPrivateSession } from './private-session.mts';
+import { SHELL_API } from './http.mts';
 import type { PortalSignIn } from './portal.mts';
 
 interface Authority {
@@ -21,18 +20,6 @@ interface Authority {
   readonly shellOrigin: string;
   readonly tenantId: string;
 }
-const authenticated = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      session: Schema.Struct({
-        ...ExternalUserSubjectSchema.fields,
-        expiresAt: Schema.DateTimeUtcFromString,
-        sessionRef: CommerceSessionReferenceSchema,
-      }),
-      state: Schema.Literal('authenticated'),
-    }),
-  ),
-);
 const refused = () =>
   stepFailed(
     'storefront',
@@ -46,7 +33,7 @@ const origin = (value: string) =>
 
 const invalidAuthority = (
   { apiKey, compositionRevision, portal, shellOrigin, tenantId }: Authority,
-  login: PortalSignIn,
+  login: Pick<PortalSignIn, 'authBaseUrl' | 'session' | 'status' | 'subject'>,
 ) => {
   const { authBaseUrl, trustedOrigin } = portal;
   return (
@@ -60,53 +47,29 @@ const invalidAuthority = (
     !Schema.is(ResolveExternalSubjectRequestSchema.fields.compositionRevision)(compositionRevision)
   );
 };
-export const resolveBusinessBinding = (authority: Authority, login: PortalSignIn) =>
+export const resolveBusinessBinding = (
+  authority: Authority,
+  login: Pick<PortalSignIn, 'authBaseUrl' | 'session' | 'status' | 'subject'>,
+) =>
   Effect.gen(function* bind() {
     const {
       apiKey,
       compositionRevision,
-      portal: { authBaseUrl, trustedOrigin },
+      portal: { trustedOrigin },
       shellOrigin,
       tenantId,
     } = authority;
     if (
       invalidAuthority(authority, login) ||
-      login.status !== 200 ||
+      login.status !== 201 ||
       Option.isNone(login.session) ||
-      Option.isNone(login.subject) ||
-      Option.isNone(login.sessionRef) ||
-      Option.isNone(login.expiresAt)
+      Option.isNone(login.subject)
     ) {
       return yield* refused();
     }
-    const expires = Redacted.value(login.expiresAt.value);
-    const cookie = Redacted.value(login.session.value);
-    if (
-      expires <= (yield* Clock.currentTimeMillis) ||
-      !/^(?:__Secure-)?commerce-portal\.session_token=[^;,\s]+$/u.test(cookie)
-    ) {
-      return yield* refused();
-    }
-    const answer = yield* exchange(
-      yield* HttpClient.HttpClient,
-      HttpClientRequest.get(`${authBaseUrl}/get-session`).pipe(
-        HttpClientRequest.setHeaders({ cookie, origin: trustedOrigin }),
-      ),
-    );
-    const receipt = Option.getOrUndefined(authenticated(answer.body));
-    if (answer.status !== 200 || !receipt) {
-      return yield* refused();
-    }
-    const { authenticationNamespaceId, expiresAt, providerSubjectId, sessionRef, subjectType } = receipt.session;
-    if (
-      providerSubjectId !== Redacted.value(login.subject.value) ||
-      providerSubjectId.trim() === '' ||
-      sessionRef !== Redacted.value(login.sessionRef.value) ||
-      expiresAt.epochMilliseconds !== expires ||
-      expires <= (yield* Clock.currentTimeMillis)
-    ) {
-      return yield* refused();
-    }
+    const { authenticationNamespaceId, expiresAt, providerSubjectId, sessionRef, subjectType } =
+      yield* readPrivateSession(login.session.value, login.subject.value, trustedOrigin);
+    const expires = expiresAt.epochMilliseconds;
     // Only the cookie read proves possession. Shell resolves this exact subject, without echoing it.
     const payload = yield* Schema.decodeUnknownEffect(ResolveExternalSubjectRequestSchema)({
       authenticationNamespaceId,
@@ -131,7 +94,7 @@ export const resolveBusinessBinding = (authority: Authority, login: PortalSignIn
     return { recipient: { principalId: binding.principalId, tenantId }, subject: login.subject.value };
   }).pipe(
     Effect.mapError(refused),
-    Effect.updateContext((context: Context.Context<HttpClient.HttpClient>) =>
+    Effect.updateContext((context: Context.Context<HttpClient.HttpClient | FileSystem.FileSystem>) =>
       Context.add(context, FetchHttpClient.RequestInit, { cache: 'no-store', credentials: 'omit', redirect: 'error' }),
     ),
     Effect.withTracerEnabled(false),

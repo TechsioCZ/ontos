@@ -1,3 +1,11 @@
+import { NodeFileSystem } from '@effect/platform-node';
+import {
+  account as edgeAccount,
+  created as edgeCreated,
+  logoutPath as edgeLogoutPath,
+  privateReceipt as edgePrivateReceipt,
+  revoked as edgeRevoked,
+} from './business-portal.fixture.mts';
 import { Clock, Duration, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
@@ -219,6 +227,7 @@ it.effect('reports MISSING with what DEV lacks when no business buyers are provi
         HttpClient.HttpClient,
         HttpClient.make((_request, url) => Effect.die(`Unexpected request to ${url.href}`)),
       ),
+      Effect.provide(NodeFileSystem.layer),
       Effect.provide(SecureRandom.layerWebCrypto),
     );
     const recorder = yield* ProofRecorder;
@@ -361,6 +370,7 @@ it.effect('asks the reconcile with the projection key only: BLOCKED without it, 
         HttpClient.HttpClient,
         HttpClient.make((_request, url) => Effect.die(`Unexpected request to ${url.href}`)),
       ),
+      Effect.provide(NodeFileSystem.layer),
       Effect.provide(SecureRandom.layerWebCrypto),
     );
     const recorder = yield* ProofRecorder;
@@ -490,7 +500,10 @@ const provisionedClient = Schema.decodeUnknownSync(StorefrontClientFileSchema)({
 const buyerLogin = { email: 'a@example.invalid', password: Redacted.make('unused') };
 it.effect('names missing buyer B, companies and existing publication key before signing in', () =>
   Effect.gen(function* missingPair() {
-    const portal = { authBaseUrl: new URL('https://portal.invalid/'), trustedOrigin: new URL('https://shop.invalid/') };
+    const portal = {
+      authBaseUrl: new URL('https://shell.invalid/commerce-customer-context-api/api/portal-auth'),
+      trustedOrigin: new URL('https://shop.invalid/'),
+    };
     expect(
       Option.isNone(
         yield* previewBuyers(
@@ -658,15 +671,11 @@ for (const scenario of [
       };
       const replies: Response[] = [
         Response.json({ access_token: fixtureBearer, expires_in: 300, token_type: 'Bearer' }),
-        ...['one', 'two'].map((value) =>
-          Response.json(
-            {
-              outcome: 'SESSION_CREATED',
-              session: { providerSubjectId: scenario === sameSubject ? 'same' : value },
-            },
-            { headers: { 'set-cookie': `__Secure-commerce-portal.session_token=${value}; Path=/; Secure; HttpOnly` } },
-          ),
-        ),
+        ...['one', 'two'].flatMap((value) => [
+          edgeCreated(`__Secure-commerce-portal.session_token=${value}`),
+          edgeAccount(scenario === sameSubject ? 'same' : value, tenantId),
+        ]),
+        edgePrivateReceipt(scenario === sameSubject ? 'same' : 'two'),
         Response.json({
           channel: 'B2B',
           choices: [],
@@ -692,8 +701,8 @@ for (const scenario of [
             : Response.json({ code: 'PROFILE_ACCESS_DENIED' }, { status: 403 }),
         ),
         ...(scenario === unverifiedGrant ? [new Response(null, { status: 422 })] : []),
-        Response.json({ outcome: 'SESSION_REVOKED' }),
-        Response.json({ outcome: 'SESSION_REVOKED' }),
+        edgeRevoked(),
+        edgeRevoked(),
       ];
       const http = HttpClient.make((request, url) => {
         paths.push(`${request.method} ${url.pathname}`);
@@ -721,7 +730,10 @@ for (const scenario of [
         },
         customers: Option.some({
           b2b: proofPair,
-          portal: { authBaseUrl: new URL('https://portal.invalid/'), trustedOrigin: new URL('https://shop.invalid/') },
+          portal: {
+            authBaseUrl: new URL('https://shell.invalid/commerce-customer-context-api/api/portal-auth'),
+            trustedOrigin: new URL('https://shop.invalid/'),
+          },
           schemaVersion: 1,
         }),
         projectionKey: Option.none(),
@@ -730,17 +742,18 @@ for (const scenario of [
       }).pipe(
         Effect.provideService(FetchHttpClient.Fetch, send),
         Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeFileSystem.layer),
         Effect.provide(SecureRandom.layerWebCrypto),
       );
-      expect(paths.slice(3, 6)).toEqual([
+      expect(paths.slice(6, 9)).toEqual([
         'GET /storefront/v1/context',
         'GET /storefront/v1/me',
         'GET /storefront/v1/me',
       ]);
-      expect(paths.slice(-2)).toEqual(['POST /sign-out', 'POST /sign-out']);
+      expect(paths.slice(-2)).toEqual([`DELETE ${edgeLogoutPath}`, `DELETE ${edgeLogoutPath}`]);
       expect(replies).toHaveLength(0);
       expect(exchanges).toEqual(pairRejected || scenario === 'guest' ? [] : [exchangePath]);
-      const probes = paths.slice(6, scenario === unverifiedGrant ? -3 : -2);
+      const probes = paths.slice(9, scenario === unverifiedGrant ? -3 : -2);
       expect(probes).toHaveLength(pairRejected ? 0 : 12);
       for (const path of probes) {
         expect(path).toMatch(/^POST \/storefront\/v1\/(?:searches|product-searches|search-suggestions)$/u);

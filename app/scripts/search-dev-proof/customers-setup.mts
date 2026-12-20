@@ -38,14 +38,19 @@ import type { PortalEndpoint } from './customers.mts';
 import { exchange, problemOf } from './http.mts';
 import { awaitVerificationToken, createInbox, inboxDomain } from './mail-inbox.mts';
 import type { InboxLogin } from './mail-inbox.mts';
-import { askSearch, emailVerified, signInPerson, signOutPerson, signedOut, verifyEmail } from './portal.mts';
-import { ProofRecorderLive } from './report.mts';
-import { judgePricedListing } from './retail.mts';
-import { STOREFRONT_LOCALE } from './seed.mts';
 import {
-  STOREFRONT_ACCESS_TOKEN_USE,
-  STOREFRONT_API_AUDIENCE,
-} from '../../packages/shared-contracts/src/gateway-context.ts';
+  askSearch,
+  emailVerified,
+  startPortalEnrollment,
+  readPortalEnrollment,
+  signInPerson,
+  signOutPerson,
+  signedOut,
+  verifyEmail,
+} from './portal.mts';
+import { ProofRecorderLive } from './report.mts';
+import { judgePricedListing, matchesRetailClient } from './retail.mts';
+import { STOREFRONT_LOCALE } from './seed.mts';
 import { classifyAnswer, Outcome } from './outcomes.mts';
 import { edgeRequest, issueToken } from './storefront.mts';
 
@@ -63,7 +68,7 @@ import { edgeRequest, issueToken } from './storefront.mts';
 const SHOPPER: SetupRole = 'shopper';
 const CUSTOMERS = 'customers';
 const ADDRESS_PREFIX = 'ontos-search-proof-';
-const ENROLLMENTS = '/storefront/v1/customer-enrollments';
+
 const COMPLETE = 'COMPLETE';
 const ENDED: ReadonlySet<string> = new Set([COMPLETE, 'RECONCILIATION_REQUIRED', 'TERMINATED']);
 const ENROLLMENT_WAIT = Duration.minutes(2);
@@ -153,28 +158,7 @@ export const demoBearer = (config: DevProofConfig, client: StorefrontClient, bin
       return yield* scopeFailure();
     }
     const token = issued.token.value.access_token;
-    const parts = token.split('.');
-    const claims = Schema.decodeUnknownOption(
-      Schema.fromJsonString(
-        Schema.Struct({
-          aud: Schema.Literal(STOREFRONT_API_AUDIENCE),
-          principal: Schema.Struct({
-            legalEntityId: Schema.Literal(demo.legalEntityId),
-            principalId: Schema.Literal(client.clientId),
-            tenantId: Schema.Literal(demo.tenantId),
-            trustedStorefrontId: Schema.Literal(client.storefrontAppId),
-            trustedStorefrontResourceId: Schema.Literal(client.storefrontApplicationId),
-          }),
-          tokenUse: Schema.Literal(STOREFRONT_ACCESS_TOKEN_USE),
-        }),
-      ),
-    );
-    if (
-      parts.length !== 3 ||
-      !parts.every(Boolean) ||
-      parts[1] === undefined ||
-      Option.isNone(claims(Buffer.from(parts[1], 'base64url').toString('utf-8')))
-    ) {
+    if (!matchesRetailClient(token, client, demo.tenantId)) {
       return yield* scopeFailure();
     }
     const bearer = Redacted.make(token);
@@ -217,21 +201,25 @@ const newPerson = (role: SetupRole) =>
     return Option.some<SetupPerson>({ email, inboxPassword, password: yield* secret, role, verified: false });
   });
 
+const enrollmentAccess = (context: Pick<SetupContext, 'bearer' | 'portal' | 'config'>) =>
+  context.bearer.pipe(
+    Effect.map((bearer) => ({
+      ...context.portal,
+      bearer,
+      channel: 'B2C' as const,
+      tenantId: context.config.demoTenant.tenantId,
+    })),
+  );
 const startEnrollment = (context: SetupContext, person: SetupPerson) =>
   Effect.gen(function* start() {
-    const answer = yield* askAsClient(
-      context,
-      HttpClientRequest.post(`${context.config.storefrontApi}${ENROLLMENTS}`).pipe(
-        HttpClientRequest.setHeaders({
-          'idempotency-key': `${ADDRESS_PREFIX}${person.role}-${emailDigest(person.email).slice(0, 24)}`,
-          origin: context.portal.trustedOrigin,
-        }),
-        HttpClientRequest.bodyJsonUnsafe({
-          displayName: DISPLAY_NAMES[person.role],
-          email: person.email,
-          password: Redacted.value(person.password),
-        }),
-      ),
+    const answer = yield* startPortalEnrollment(
+      yield* enrollmentAccess(context),
+      {
+        displayName: DISPLAY_NAMES[person.role],
+        email: person.email,
+        password: person.password,
+      },
+      `${ADDRESS_PREFIX}${person.role}-${emailDigest(person.email).slice(0, 24)}`,
     );
     const started = decodeEnrollment(answer.status === 200 || answer.status === 201 ? answer.body : '');
     if (Option.isNone(started)) {
@@ -247,10 +235,8 @@ const startEnrollment = (context: SetupContext, person: SetupPerson) =>
   });
 
 const enrollmentState = (context: SetupContext, attemptId: string) =>
-  askAsClient(
-    context,
-    HttpClientRequest.get(`${context.config.storefrontApi}${ENROLLMENTS}/${encodeURIComponent(attemptId)}`),
-  ).pipe(
+  enrollmentAccess(context).pipe(
+    Effect.flatMap((access) => readPortalEnrollment(access, attemptId)),
     Effect.map((answer) =>
       decodeEnrollment(answer.status === 200 ? answer.body : '').pipe(
         Option.filter((enrollment) => enrollment.attemptId === attemptId),
@@ -275,25 +261,30 @@ const awaitEnrollment = (context: SetupContext, attemptId: string) =>
 
 /** Signs the person in, runs `act` with the session and signs it out on every path; none when the portal refused. */
 export const withSession = <A, E, R>(
-  context: Pick<SetupContext, 'portal'>,
+  context: Pick<SetupContext, 'portal' | 'config' | 'bearer'>,
   person: SetupPerson,
   act: (session: Redacted.Redacted) => Effect.Effect<A, E, R>,
 ) =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* session() {
-      const signedIn = yield* signInPerson(context.portal, person);
+      const access = yield* enrollmentAccess(context);
+      const signedIn = yield* signInPerson(access, person);
       if (Option.isNone(signedIn.session)) {
         return Option.none<A>();
       }
       const cookie = signedIn.session.value;
-      const result = yield* Effect.exit(restore(Effect.suspend(() => act(cookie))));
-      if (!signedOut(yield* signOutPerson(context.portal, cookie))) {
+      const result = yield* Effect.exit(
+        Option.isNone(signedIn.subject)
+          ? Effect.succeed(Option.none<A>())
+          : restore(Effect.suspend(() => act(cookie))).pipe(Effect.map(Option.some)),
+      );
+      if (!signedOut(yield* signOutPerson(access, cookie))) {
         return yield* new CustomersSetupFailed({ message: `FAIL: ${person.role} session revocation not confirmed.` });
       }
       if (Exit.isFailure(result)) {
         return yield* Effect.failCause(result.cause);
       }
-      return Option.some(result.value);
+      return result.value;
     }),
   );
 
@@ -309,7 +300,7 @@ const verifyInbox = (context: SetupContext, person: SetupPerson) =>
       yield* report('FAIL', person.role, `no verification e-mail arrived within ${seconds} s`);
       return false;
     }
-    const answer = yield* verifyEmail(context.portal, token.value);
+    const answer = yield* verifyEmail(yield* enrollmentAccess(context), token.value);
     const verified = emailVerified(answer);
     const problem = verified ? '' : ` ${problemOf(answer)}`;
     yield* report(

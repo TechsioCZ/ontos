@@ -16,7 +16,7 @@ import type { StaffSession } from '../search-local/session.mts';
 import type { withBusinessAccess } from './business-access.mts';
 import type { provisionBusinessCompanies } from './business-companies.mts';
 import { SHELL_API } from './http.mts';
-import type { PortalSignIn } from './portal.mts';
+import type { PortalAccess, PortalSignIn } from './portal.mts';
 import { signedOut, signInPerson, signOutPerson } from './portal.mts';
 import { idempotencyKey, reason } from './seed.mts';
 import { withOwnerApiKey } from './storefront.mts';
@@ -32,9 +32,10 @@ const failure = () =>
 const uuid = Schema.is(Schema.String.check(Schema.isUUID(), Schema.isLowercased()));
 type Setup = Pick<
   Parameters<typeof withBusinessAccess>[0],
-  'administrator' | 'administratorSubject' | 'pair' | 'portal' | 'runId'
+  'administrator' | 'administratorSubject' | 'pair' | 'runId'
 > & {
   readonly companies: Effect.Success<ReturnType<typeof provisionBusinessCompanies>>;
+  readonly portal: PortalAccess;
   readonly sellingLegalEntityId: string;
   readonly session: StaffSession;
 };

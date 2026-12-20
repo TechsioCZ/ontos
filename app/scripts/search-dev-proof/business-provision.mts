@@ -1,3 +1,4 @@
+import type { PortalAccess } from './portal.mts';
 import { randomUUID } from 'node:crypto';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { PrincipalRefSchema } from '../../verticals/commerce-customer-context/shared/domain/access-contract.ts';
@@ -17,7 +18,9 @@ import { issueToken } from './storefront.mts';
 const failed = (step: string) =>
   stepFailed('storefront', step, 'independent DEV authorities and dedicated companies', 'not confirmed');
 
-type Authority = Parameters<typeof resolveBusinessBinding>[0];
+type Authority = Parameters<typeof resolveBusinessBinding>[0] & {
+  readonly portal: PortalAccess;
+};
 type Login = BusinessCustomers['buyerA'];
 const identify = (authority: Authority, person: Login) =>
   Effect.uninterruptible(
@@ -157,12 +160,6 @@ export const withProvisionedBusiness = <R,>(
     if (current.state !== 'available' || current.compositionRevision !== compositionRevision) {
       return yield* failed('Shell composition');
     }
-    const portal = portalEndpoint(customers);
-    const authority = { apiKey: resolveKey, compositionRevision, portal, shellOrigin, tenantId };
-    const bindings = yield* resolveBusinessPeople(authority, people, session.principalId, client.clientId);
-    const principalId = yield* Schema.decodeUnknownEffect(PortalPersonSchema.fields.principalId)(
-      bindings.administrator.recipient.principalId,
-    ).pipe(Effect.mapError(() => failed('administrator binding')));
     const token = yield* issueToken(config, client);
     if (
       Option.isNone(token.token) ||
@@ -171,6 +168,17 @@ export const withProvisionedBusiness = <R,>(
     ) {
       return yield* failed('business storefront authority');
     }
+    const portal = {
+      ...portalEndpoint(customers),
+      bearer: Redacted.make(token.token.value.access_token),
+      channel: 'B2B',
+      tenantId,
+    } as const;
+    const authority = { apiKey: resolveKey, compositionRevision, portal, shellOrigin, tenantId };
+    const bindings = yield* resolveBusinessPeople(authority, people, session.principalId, client.clientId);
+    const principalId = yield* Schema.decodeUnknownEffect(PortalPersonSchema.fields.principalId)(
+      bindings.administrator.recipient.principalId,
+    ).pipe(Effect.mapError(() => failed('administrator binding')));
     const companies = yield* provisionBusinessCompanies({ runId, sellingLegalEntityId, session, validFrom });
     const { companyA, companyB } = companies;
     const pair = [

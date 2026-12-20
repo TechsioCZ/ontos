@@ -1,3 +1,7 @@
+import {
+  STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_API_AUDIENCE,
+} from '../../packages/shared-contracts/src/gateway-context.ts';
 import { runPolicies } from './retail-policy.mts';
 import type { SettingsInput } from './settings.mts';
 import { Clock, Effect, Option, Predicate, Redacted, Ref, Schema } from 'effect';
@@ -6,14 +10,15 @@ import { StorefrontProblemSchema } from '../../packages/commerce-storefront-api-
 import { provePrices } from './retail-prices.mts';
 import { signedPreview } from './preview.mts';
 import type { PreviewDraft } from './configuration.mts';
-import type { DevProofConfig } from './config.mts';
+import type { DevProofConfig, StorefrontClient } from './config.mts';
 import { RETAIL_CUSTOMER_NEED, portalEndpoint } from './customers.mts';
 import { leakedIn } from './disclosure.mts';
-import type { PortalEndpoint, RetailCustomer, StorefrontCustomers } from './customers.mts';
+import type { RetailCustomer, StorefrontCustomers } from './customers.mts';
 import { httpStatusField, problemOf, statusField } from './http.mts';
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import { askSearch, decodeFull, decodeListing, readSearch, signInPerson, signOutPerson, signedOut } from './portal.mts';
-import type { EdgeCaller } from './portal.mts';
+import { verifiedSessionExpiry } from './private-session.mts';
+import type { PortalAccess, EdgeCaller } from './portal.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
 import { STOREFRONT_LOCALE } from './seed.mts';
@@ -27,6 +32,30 @@ import { issueToken } from './storefront.mts';
  * run creates nothing: the shopper is provisioned on DEV, and the run's only change, its own session, ends in sign-out.
  */
 
+export const matchesRetailClient = (token: string, client: StorefrontClient, tenantId: string) => {
+  const parts = token.split('.');
+  const claims = Schema.decodeUnknownOption(
+    Schema.fromJsonString(
+      Schema.Struct({
+        aud: Schema.Literal(STOREFRONT_API_AUDIENCE),
+        principal: Schema.Struct({
+          legalEntityId: Schema.Literal(client.sellingLegalEntityId),
+          principalId: Schema.Literal(client.clientId),
+          tenantId: Schema.Literal(tenantId),
+          trustedStorefrontId: Schema.Literal(client.storefrontAppId),
+          trustedStorefrontResourceId: Schema.Literal(client.storefrontApplicationId),
+        }),
+        tokenUse: Schema.Literal(STOREFRONT_ACCESS_TOKEN_USE),
+      }),
+    ),
+  );
+  return (
+    parts.length === 3 &&
+    parts.every(Boolean) &&
+    parts[1] !== undefined &&
+    Option.isSome(claims(Buffer.from(parts[1], 'base64url').toString('utf-8')))
+  );
+};
 const PHASE = 'storefront';
 
 const decodeProblem = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontProblemSchema), {
@@ -181,13 +210,12 @@ const recordJudgement = (step: string, answer: Exchange, judgement: Judgement, e
   );
 
 interface RetailRun {
-  readonly bearer: Redacted.Redacted;
   readonly config: DevProofConfig;
   readonly draft: Option.Option<PreviewDraft>;
   readonly marketId: string;
   /** The settings owner the policy matrix activates with; none without demo-owner or the storefront reader. */
   readonly policy: SettingsInput | undefined;
-  readonly portal: PortalEndpoint;
+  readonly portal: PortalAccess;
   /** `--existing-query` words: one finding more than 24 Products, one the SKU of a dearer pricedQuery Variant. */
   readonly queries: readonly string[];
   readonly retail: RetailCustomer;
@@ -198,7 +226,7 @@ const retailSelector = (run: RetailRun) => ({ marketId: run.marketId, retailProf
 const pricedSelector = (run: RetailRun) => ({ ...retailSelector(run), pricing: 'one_unit' });
 
 const caller = (run: RetailRun, channelSession: Option.Option<Redacted.Redacted>): EdgeCaller => ({
-  bearer: run.bearer,
+  bearer: run.portal.bearer,
   channel: 'B2C',
   session: channelSession,
   storefrontApi: run.config.storefrontApi,
@@ -389,7 +417,7 @@ const signedInChecks = (
     yield* Ref.set(revoked, signedOut(signOut));
     yield* record(
       check(PHASE, 'retail: the shopper signs out (session revoked)', signedOut(signOut) ? 'PASS' : 'FAIL', {
-        expected: 'HTTP 200 SESSION_REVOKED',
+        expected: 'HTTP 204 No Content',
         ...statusField(signOut),
       }),
     );
@@ -430,6 +458,55 @@ const signedInChecks = (
     yield* disclosure();
   });
 
+const checkShopper = (run: RetailRun) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* shopperSession() {
+      const signIn = yield* signInPerson(run.portal, run.retail.shopper);
+      yield* record(
+        check(
+          PHASE,
+          'retail: the shopper signs in at the Commerce Portal',
+          Option.isSome(signIn.session) && Option.isSome(signIn.subject) ? 'PASS' : 'FAIL',
+          {
+            expected: 'HTTP 201 SESSION_CREATED and authenticated portal account',
+            ...httpStatusField(signIn.status),
+          },
+        ),
+      );
+      if (Option.isNone(signIn.session)) {
+        return;
+      }
+      const session = signIn.session.value;
+      const revoked = yield* Ref.make(false);
+      // The session is the run's only change: it is signed out on every path, also on a failure or interruption.
+      yield* restore(
+        Effect.gen(function* authenticated() {
+          if (Option.isNone(signIn.subject)) {
+            return;
+          }
+          const expiry = yield* verifiedSessionExpiry(session, signIn.subject.value, run.portal.trustedOrigin).pipe(
+            Effect.option,
+          );
+          yield* signedInChecks(run, session, expiry, revoked);
+        }),
+      ).pipe(
+        Effect.ensuring(
+          Effect.gen(function* signOutAlways() {
+            if (!(yield* Ref.get(revoked))) {
+              const answer = yield* signOutPerson(run.portal, session);
+              yield* record(
+                check('cleanup', 'retail: shopper session signed out', signedOut(answer) ? 'PASS' : 'FAIL', {
+                  expected: 'HTTP 204 No Content',
+                  ...statusField(answer),
+                }),
+              );
+            }
+          }),
+        ),
+      );
+    }),
+  );
+
 /** The signed-in Retail checks; MISSING or BLOCKED, never skipped, when DEV lacks what they need. */
 export const runRetailProof = (input: {
   readonly config: DevProofConfig;
@@ -452,7 +529,11 @@ export const runRetailProof = (input: {
     }
     const client = input.config.storefrontClient.value;
     const issued = yield* issueToken(input.config, client);
-    if (Option.isNone(issued.token)) {
+    if (
+      Option.isNone(issued.token) ||
+      client.sellingLegalEntityId !== input.config.demoTenant.legalEntityId ||
+      !matchesRetailClient(issued.token.value.access_token, client, input.config.demoTenant.tenantId)
+    ) {
       yield* record(
         check(PHASE, step, 'BLOCKED', {
           expected: 'a Storefront Client token',
@@ -463,12 +544,16 @@ export const runRetailProof = (input: {
       return;
     }
     const run: RetailRun = {
-      bearer: Redacted.make(issued.token.value.access_token),
       config: input.config,
       draft: input.draft ?? Option.none(),
       marketId: client.marketId,
       policy: input.policy,
-      portal: portalEndpoint(input.customers.value),
+      portal: {
+        ...portalEndpoint(input.customers.value),
+        bearer: Redacted.make(issued.token.value.access_token),
+        channel: 'B2C',
+        tenantId: input.config.demoTenant.tenantId,
+      },
       queries: input.queries ?? [],
       retail: retail.value,
     };
@@ -482,37 +567,5 @@ export const runRetailProof = (input: {
       anonymous,
       judgeSessionRequired(anonymous, run),
     );
-    const signIn = yield* signInPerson(run.portal, run.retail.shopper);
-    yield* record(
-      check(
-        PHASE,
-        'retail: the shopper signs in at the Commerce Portal',
-        Option.isSome(signIn.session) ? 'PASS' : 'FAIL',
-        {
-          expected: 'HTTP 200 SESSION_CREATED with one portal session cookie',
-          ...httpStatusField(signIn.status),
-        },
-      ),
-    );
-    if (Option.isNone(signIn.session)) {
-      return;
-    }
-    const session = signIn.session.value;
-    const revoked = yield* Ref.make(false);
-    // The session is the run's only change: it is signed out on every path, also on a failure or interruption.
-    yield* signedInChecks(run, session, signIn.expiresAt, revoked).pipe(
-      Effect.ensuring(
-        Effect.gen(function* signOutAlways() {
-          if (!(yield* Ref.get(revoked))) {
-            const answer = yield* signOutPerson(run.portal, session);
-            yield* record(
-              check('cleanup', 'retail: shopper session signed out', signedOut(answer) ? 'PASS' : 'FAIL', {
-                expected: 'HTTP 200 SESSION_REVOKED',
-                ...statusField(answer),
-              }),
-            );
-          }
-        }),
-      ),
-    );
+    yield* checkShopper(run);
   });

@@ -1,10 +1,24 @@
+import { CustomerEnrollmentDetailChannelApi } from '../../packages/commerce-storefront-api-contracts/src/customer-enrollment-detail.ts';
+import { randomUUID } from 'node:crypto';
+import { HttpApiClient } from 'effect/http-api';
+import type { HttpClientResponse } from 'effect/http';
+import { CustomerEnrollmentsChannelApi } from '../../packages/commerce-storefront-api-contracts/src/customer-enrollments.ts';
 import {
-  CommerceSessionReferenceSchema,
-  ExternalUserSubjectSchema,
-} from '../../verticals/commerce-customer-context/shared/portal-auth-contracts.ts';
-import { CommercePortalAuthProviderSubjectIdSchema } from '../../verticals/commerce-customer-context/api/portal-auth/session/contracts.ts';
-import { Context, Effect, Option, Redacted, Result, Schema } from 'effect';
-import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+  PortalAccountChannelApi,
+  StorefrontPortalAccountSchema,
+} from '../../packages/commerce-storefront-api-contracts/src/portal-account.ts';
+import {
+  PortalAccountChangesChannelApi,
+  StorefrontPortalSignedInSchema,
+  StorefrontPortalEmailVerifiedSchema,
+} from '../../packages/commerce-storefront-api-contracts/src/portal-account-changes.ts';
+import {
+  PORTAL_SET_COOKIES_HEADER,
+  PortalSetCookiesSchema,
+} from '../../packages/commerce-storefront-api-contracts/src/portal-realm.ts';
+import { COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH } from '../../verticals/commerce-customer-context/shared/deployment-paths.ts';
+import { Clock, Context, Effect, Option, Redacted, Schema } from 'effect';
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
 import {
   StorefrontProductSearchResultsSchema,
@@ -16,13 +30,6 @@ import { exchange } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import type { StorefrontRoute } from './storefront.mts';
 
-/*
- * A signed-in customer on DEV, as a storefront backend holds one: the Commerce Portal's own email sign-in issues the
- * session cookie, the backend relays it to the storefront edge as `Ontos-Customer-Session` next to its Storefront
- * Client token, and the portal's sign-out revokes it. Nothing here retries, and no cookie, password or token is ever
- * printed: a check only ever reports statuses, problem codes and Product IDs.
- */
-
 const noRedirect = (context: Context.Context<never>) =>
   Context.add(context, FetchHttpClient.RequestInit, { cache: 'no-store', credentials: 'omit', redirect: 'error' });
 const ROUTES = {
@@ -30,134 +37,194 @@ const ROUTES = {
   listing: '/storefront/v1/product-searches',
   suggestions: '/storefront/v1/search-suggestions',
 } as const satisfies Record<StorefrontRoute, string>;
-const SESSION_COOKIE = /^(?:__Secure-)?commerce-portal\.session_token$/u;
-const SignedInSchema = Schema.Struct({ outcome: Schema.Literal('SESSION_CREATED') });
-const LoginSubject = Schema.fromJsonString(
-  Schema.Struct({ session: Schema.Struct({ providerSubjectId: CommercePortalAuthProviderSubjectIdSchema }) }),
-);
-const loginReference = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      session: Schema.Struct({ ...ExternalUserSubjectSchema.fields, sessionRef: CommerceSessionReferenceSchema }),
-    }),
-  ),
-);
-const SignedOutSchema = Schema.Struct({ outcome: Schema.Literal('SESSION_REVOKED') });
-
-const expiryReceipt = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      session: Schema.Struct({ expiresAt: Schema.DateTimeUtcFromString }),
-    }),
-  ),
-);
-
+export interface PortalAccess extends PortalEndpoint {
+  readonly bearer: Redacted.Redacted;
+  readonly channel: 'B2B' | 'B2C';
+  readonly tenantId: string;
+}
 export interface PortalSignIn {
   readonly authBaseUrl: string;
-  readonly expiresAt: Option.Option<Redacted.Redacted<number>>;
-  /** The one portal session cookie as a `Cookie` header value, only for a created session. */
+  /** Keep the exact cookie for cleanup even when the account read fails. */
   readonly session: Option.Option<Redacted.Redacted>;
-  readonly sessionRef: Option.Option<Redacted.Redacted>;
-  /** The portal's HTTP status, or null when no answer arrived. */
   readonly status: number | null;
   readonly subject: Option.Option<Redacted.Redacted>;
 }
+const changes = 'portal-account-changes';
+const responseOnly = 'response-only';
+const unavailable: Exchange = { body: '', elapsedMs: 0, status: null };
+const basePath = '/commerce-storefront-api-api';
+const accountPath = `${basePath}/storefront/v1/portal-account`;
+const realmCookies = Schema.decodeUnknownOption(Schema.fromJsonString(PortalSetCookiesSchema));
+const sessionCookie = (value: string | undefined) => {
+  const cookies = Option.getOrElse(realmCookies(value), () => []).filter((line) =>
+    /^(?:__Secure-)?commerce-portal\.session_token=/u.test(line),
+  );
+  const [line] = cookies;
+  const pair = line?.split(';')[0];
+  return cookies.length === 1 &&
+    pair !== undefined &&
+    /^(?:__Secure-)?commerce-portal\.session_token=[\u0021\u0023-\u002B\u002D-\u003A\u003C-\u005B\u005D-\u007E]+$/u.test(
+      pair,
+    )
+    ? Option.some(Redacted.make(pair))
+    : Option.none<Redacted.Redacted>();
+};
 
-/** One Commerce Portal email sign-in. Tracing is off: a span of the request would carry the password. */
-export const signInPerson = (portal: PortalEndpoint, person: Pick<PortalPerson, 'email' | 'password'>) =>
-  Effect.gen(function* signIn() {
-    const http = yield* HttpClient.HttpClient;
-    const request = HttpClientRequest.post(`${portal.authBaseUrl}/sign-in/email`).pipe(
-      HttpClientRequest.setHeaders({ 'cache-control': 'no-store', origin: portal.trustedOrigin }),
-      HttpClientRequest.bodyJsonUnsafe({ email: person.email, password: Redacted.value(person.password) }),
-    );
-    const answered = yield* Effect.result(
-      http
-        .execute(request)
-        .pipe(Effect.flatMap((response) => response.text.pipe(Effect.map((body) => ({ body, response }))))),
-    ).pipe(Effect.withTracerEnabled(false), Effect.updateContext(noRedirect));
-    if (Result.isFailure(answered)) {
-      return {
-        authBaseUrl: portal.authBaseUrl,
-        expiresAt: Option.none(),
-        session: Option.none(),
-        sessionRef: Option.none(),
-        status: null,
-        subject: Option.none(),
-      } satisfies PortalSignIn;
+// DEV configuration pins the realm and approved storefront Origin before these operations.
+// Derive the edge from that same Shell, never from a Location, a cookie or an override.
+const send = <E,>(
+  access: PortalAccess,
+  operation: (options: {
+    baseUrl: string;
+    httpClient: HttpClient.HttpClient;
+  }) => Effect.Effect<HttpClientResponse.HttpClientResponse, E>,
+  session?: Redacted.Redacted,
+  key?: string,
+) =>
+  Effect.gen(function* dispatch() {
+    const { authBaseUrl, bearer, channel, trustedOrigin } = access;
+    if (
+      !URL.canParse(authBaseUrl) ||
+      !URL.canParse(trustedOrigin) ||
+      !authBaseUrl.startsWith('https://') ||
+      !trustedOrigin.startsWith('https://') ||
+      new URL(trustedOrigin).origin !== trustedOrigin ||
+      authBaseUrl !== `${new URL(authBaseUrl).origin}${COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH}`
+    ) {
+      return unavailable;
     }
-    const { body, response } = answered.success;
-    const [cookie, duplicate] = Object.values(response.cookies.cookies).filter(({ name }) => SESSION_COOKIE.test(name));
-    const created = Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(SignedInSchema))(body));
-    const session =
-      response.status === 200 &&
-      created &&
-      cookie !== undefined &&
-      cookie.valueEncoded !== '' &&
-      duplicate === undefined
-        ? Option.some(Redacted.make(Cookies.toCookieHeader(Cookies.fromIterable([cookie]))))
-        : Option.none<Redacted.Redacted>();
-    const expiresAt = session.pipe(
-      Option.flatMap(() => expiryReceipt(body)),
-      Option.map((receipt) => Redacted.make(receipt.session.expiresAt.epochMilliseconds)),
+    const httpClient = HttpClient.mapRequest(yield* HttpClient.HttpClient, (request) => {
+      const admitted = request.pipe(
+        HttpClientRequest.bearerToken(bearer),
+        HttpClientRequest.setHeaders({
+          'cache-control': 'no-store',
+          'ontos-channel': channel,
+          origin: trustedOrigin,
+        }),
+      );
+      const identified =
+        session === undefined
+          ? admitted
+          : HttpClientRequest.setHeader(admitted, 'ontos-customer-session', Redacted.value(session));
+      return request.method === 'GET'
+        ? identified
+        : HttpClientRequest.setHeader(identified, 'idempotency-key', key ?? randomUUID());
+    });
+    const started = yield* Clock.monotonicTimeNanos;
+    const response = yield* operation({ baseUrl: `${new URL(authBaseUrl).origin}${basePath}`, httpClient }).pipe(
+      Effect.updateContext(noRedirect),
     );
-    const subject = session.pipe(
-      Option.flatMap(() =>
-        Schema.decodeUnknownOption(LoginSubject)(body).pipe(
-          Option.map(({ session: receipt }) => Redacted.make(String(receipt.providerSubjectId))),
+    const body = yield* response.text;
+    if (response.headers['cache-control'] !== 'no-store' || response.headers['set-cookie'] !== undefined) {
+      return unavailable;
+    }
+    return {
+      body,
+      elapsedMs: Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000,
+      headers: Object.entries(response.headers),
+      status: response.status,
+    } satisfies Exchange;
+  }).pipe(
+    Effect.match({ onFailure: () => unavailable, onSuccess: (answer) => answer }),
+    Effect.withTracerEnabled(false),
+  );
+const header = (answer: Exchange, key: string) => answer.headers?.find(([name]) => name === key)?.[1];
+const created = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontPortalSignedInSchema));
+const readAccount = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontPortalAccountSchema));
+export const signInPerson = (access: PortalAccess, person: Pick<PortalPerson, 'email' | 'password'>) =>
+  Effect.gen(function* signIn() {
+    const answer = yield* send(access, (options) =>
+      HttpApiClient.makeWith(PortalAccountChangesChannelApi, options).pipe(
+        Effect.flatMap((client) =>
+          client[changes]['sign-in']({
+            payload: { email: person.email, password: person.password },
+            responseMode: responseOnly,
+          }),
         ),
       ),
     );
-    const sessionRef = session.pipe(
-      Option.flatMap(() => loginReference(body)),
-      Option.map(({ session: receipt }) => Redacted.make(receipt.sessionRef)),
-    );
-    return {
-      authBaseUrl: portal.authBaseUrl,
-      expiresAt,
+    const session =
+      answer.status === 201 &&
+      header(answer, 'location') === accountPath &&
+      Option.getOrUndefined(created(answer.body))?.outcome === 'SESSION_CREATED'
+        ? sessionCookie(header(answer, PORTAL_SET_COOKIES_HEADER))
+        : Option.none<Redacted.Redacted>();
+    const login: PortalSignIn = {
+      authBaseUrl: access.authBaseUrl,
       session,
-      sessionRef,
-      status: response.status,
-      subject,
-    } satisfies PortalSignIn;
+      status: answer.status,
+      subject: Option.none(),
+    };
+    if (Option.isNone(session)) {
+      return login;
+    }
+    const account = yield* send(
+      access,
+      (options) =>
+        HttpApiClient.makeWith(PortalAccountChannelApi, options).pipe(
+          Effect.flatMap((client) => client['portal-account'].session({ responseMode: responseOnly })),
+        ),
+      session.value,
+    );
+    const receipt = Option.getOrUndefined(readAccount(account.body));
+    return account.status === 200 && receipt?.state === 'authenticated' && receipt.account.tenantId === access.tenantId
+      ? { ...login, subject: Option.some(Redacted.make(receipt.account.id)) }
+      : login;
   });
-
-/** The portal's sign-out of this session: it revokes the session itself, not only the browser's cookie. */
-export const signOutPerson = (portal: PortalEndpoint, session: Redacted.Redacted) =>
-  Effect.gen(function* signOut() {
-    const http = yield* HttpClient.HttpClient;
-    return yield* exchange(
-      http,
-      HttpClientRequest.post(`${portal.authBaseUrl}/sign-out`).pipe(
-        HttpClientRequest.setHeaders({ cookie: Redacted.value(session), origin: portal.trustedOrigin }),
-        HttpClientRequest.bodyJsonUnsafe({}),
+export const signOutPerson = (access: PortalAccess, session: Redacted.Redacted) =>
+  send(
+    access,
+    (options) =>
+      HttpApiClient.makeWith(PortalAccountChangesChannelApi, options).pipe(
+        Effect.flatMap((client) => client[changes]['sign-out']({ responseMode: responseOnly })),
       ),
-    ).pipe(Effect.withTracerEnabled(false), Effect.updateContext(noRedirect));
-  });
-
-/** Whether the portal confirmed the revocation. */
-export const signedOut = (answer: Exchange) =>
+    session,
+  );
+export const signedOut = (answer: Exchange) => answer.status === 204 && answer.body === '';
+export const verifyEmail = (access: PortalAccess, token: Redacted.Redacted) =>
+  access.channel === 'B2C'
+    ? send(access, (options) =>
+        HttpApiClient.makeWith(PortalAccountChangesChannelApi, options).pipe(
+          Effect.flatMap((client) =>
+            client[changes]['email-verification']({
+              payload: { token },
+              responseMode: responseOnly,
+            }),
+          ),
+        ),
+      )
+    : Effect.succeed(unavailable);
+const verified = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontPortalEmailVerifiedSchema));
+export const emailVerified = (answer: Exchange) =>
   answer.status === 200 &&
-  Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(SignedOutSchema))(answer.body));
+  Option.getOrUndefined(verified(answer.body))?.outcome === 'EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT';
+export const startPortalEnrollment = (
+  access: PortalAccess,
+  payload: { readonly displayName: string; readonly email: string; readonly password: Redacted.Redacted },
+  key: string,
+) =>
+  access.channel === 'B2C'
+    ? send(
+        access,
+        (options) =>
+          HttpApiClient.makeWith(CustomerEnrollmentsChannelApi, options).pipe(
+            Effect.flatMap((client) => client['customer-enrollments'].start({ payload, responseMode: responseOnly })),
+          ),
+        undefined,
+        key,
+      )
+    : Effect.succeed(unavailable);
 
-/**
- * The portal's verification of an e-mail by the token of its verification e-mail (the realm's `verify-email`). Tracing
- * is off: the token is a credential.
- */
-export const verifyEmail = (portal: PortalEndpoint, token: Redacted.Redacted) =>
-  Effect.gen(function* verify() {
-    const http = yield* HttpClient.HttpClient;
-    return yield* exchange(
-      http,
-      HttpClientRequest.get(`${portal.authBaseUrl}/verify-email`).pipe(
-        HttpClientRequest.setUrlParam('token', Redacted.value(token)),
-        HttpClientRequest.setHeader('origin', portal.trustedOrigin),
-      ),
-    ).pipe(Effect.withTracerEnabled(false), Effect.updateContext(noRedirect));
-  });
-
-/** Whether the portal verified the e-mail. */
-export const emailVerified = (answer: Exchange) => answer.status === 200;
+export const readPortalEnrollment = (access: PortalAccess, attemptId: string) =>
+  access.channel === 'B2C'
+    ? send(access, (options) =>
+        HttpApiClient.makeWith(CustomerEnrollmentDetailChannelApi, options).pipe(
+          Effect.flatMap((client) =>
+            client['customer-enrollment-detail'].read({ params: { attemptId }, responseMode: responseOnly }),
+          ),
+        ),
+      )
+    : Effect.succeed(unavailable);
 
 /** Who asks the storefront edge: the Storefront Client's token, the Channel, and a customer session when signed in. */
 export interface EdgeCaller {

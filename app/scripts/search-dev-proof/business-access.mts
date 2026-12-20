@@ -249,7 +249,8 @@ const withAdministrator = (
       return yield* failure('buyer bindings');
     }
     const { administrator, administratorSubject, portal, storefrontApi } = access;
-    const login = yield* signInPerson(portal, administrator);
+    const accessPortal = { ...portal, bearer: issued.value, channel: 'B2B', tenantId: access.tenantId } as const;
+    const login = yield* signInPerson(accessPortal, administrator);
     if (Option.isNone(login.session)) {
       return yield* failure('administrator sign-in');
     }
@@ -273,7 +274,7 @@ const withAdministrator = (
         return yield* act(ops);
       }),
     );
-    if (!signedOut(yield* signOutPerson(portal, session))) {
+    if (!signedOut(yield* signOutPerson(accessPortal, session))) {
       return yield* failure('administrator sign-out');
     }
     return yield* result;
