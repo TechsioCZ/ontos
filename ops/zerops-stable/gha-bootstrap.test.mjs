@@ -329,7 +329,6 @@ test('the access release publishes on the app container, then writes the ERP edi
   assert.ok(publish > lines.indexOf(`export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`));
   assert.equal(lines[publish + 1], 'node scripts/demo/erp-editor-grants.mts');
   const checked = accessReleaseScript(false).split('\n');
-  assert.ok(checked.includes('node scripts/authorization-catalog-publish.mts --check --keep-superseded'));
   assert.ok(checked.includes('node scripts/demo/erp-editor-grants.mts --dry-run'));
   assert.ok(!checked.some((line) => line.includes('--application-live')));
   const bin = mkdtempSync(`${tmpdir()}/gha-node-`);
@@ -349,6 +348,44 @@ test('the access release publishes on the app container, then writes the ERP edi
   assert.deepEqual(ran, [applied]);
   await assert.rejects(publishAccessRelease({ apply: true, config, deps: live('STOPPED'), log: () => {} }), /must be active/u);
   assert.equal(ran.length, 1);
+});
+
+test('DEV checks both plans, preserves protected refusal and never runs an unverified CLI', (t) => {
+  const bin = mkdtempSync(`${tmpdir()}/gha-check-`);
+  t.after(() => rmSync(bin, { force: true, recursive: true }));
+  writeFileSync(`${bin}/node`, `#!/bin/sh
+echo "$*"
+case "$*" in
+  *--keep-superseded) echo refusal >&2; exit "$HELD" ;;
+  *--check) echo impact >&2; exit "$CANDIDATE" ;;
+esac
+`, { mode: 0o755 });
+  const script = accessReleaseScript(false).replace('cd /var/www/app', 'cd .');
+  const run = (held, candidate, input = script) => spawnSync('sh', [], {
+    cwd: new URL('../../app/', import.meta.url),
+    encoding: 'utf8',
+    env: { PATH: `${bin}:${process.env.PATH}`, HELD: String(held), CANDIDATE: String(candidate) },
+    input,
+  });
+  for (const [held, candidate] of [[4, 0], [4, 2], [0, 2], [0, 0]]) {
+    const result = run(held, candidate);
+    assert.equal(result.status, held || candidate);
+    assert.equal(result.stderr.trim(), 'refusal\nimpact');
+    assert.deepEqual(result.stdout.split('\n').filter((line) => line.startsWith('scripts/') && !line.endsWith(': OK')), [
+      'scripts/authorization-catalog-publish.mts --check --keep-superseded',
+      'scripts/authorization-catalog-publish.mts --check',
+      ...(held || candidate ? [] : ['scripts/demo/erp-editor-grants.mts --dry-run']),
+    ]);
+  }
+  const history = accessHistoryScript('{}', false).replace('cd /var/www/app', 'cd .');
+  assert.match(history, /sha256sum -c -/u);
+  assert.equal(run(0, 0, history.split('private=')[0]).stdout, '');
+  const staleHistory = run(0, 0, history.replace(/^[a-f0-9]{64}/mu, '0'.repeat(64)));
+  assert.notEqual(staleHistory.status, 0);
+  assert.match(staleHistory.stderr, /sha256sum/u);
+  const stale = run(0, 0, script.replace(/^[a-f0-9]{64}/mu, '0'.repeat(64)));
+  assert.notEqual(stale.status, 0);
+  assert.doesNotMatch(stale.stdout, /--check|--dry-run/u);
 });
 
 test('the historical recording sends the catalog on stdin, prints only its summary and skips a file that reproduces no release', () => {

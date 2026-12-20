@@ -887,6 +887,34 @@ export const ensureOwnerKeys = async ({ apply, config, deps, log }) => {
   return { added, applied: true };
 };
 
+// A deployed CLI predating the read-only flags must never get a chance to ignore them.
+const verifyAccessCommands = () => {
+  const checksums = ['scripts/authorization-catalog-publish.mts', 'scripts/demo/erp-editor-grants.mts'].map((file) => {
+    const source = readFileSync(new URL(`../../app/${file}`, import.meta.url));
+    return `${createHash('sha256').update(source).digest('hex')}  ${file}`;
+  });
+  return [
+    "sha256sum -c - >/dev/null <<'CHECKSUMS'",
+    ...checksums,
+    'CHECKSUMS',
+  ];
+};
+
+const accessCheckCommands = () => {
+  return [
+    ...verifyAccessCommands(),
+    "echo 'Protected catalog check (keep superseded)'",
+    'protected=0',
+    'node scripts/authorization-catalog-publish.mts --check --keep-superseded || protected=$?',
+    "echo 'Reviewed candidate impact (check only)'",
+    'candidate=0',
+    'node scripts/authorization-catalog-publish.mts --check || candidate=$?',
+    'if [ "$protected" -ne 0 ]; then exit "$protected"; fi',
+    'if [ "$candidate" -ne 0 ]; then exit "$candidate"; fi',
+    'node scripts/demo/erp-editor-grants.mts --dry-run',
+  ];
+};
+
 /**
  * The access catalog step on the app container, with the container's own administrative database identity and the
  * app host's active composition. Applied: the publication (`--application-live`: every workload already runs this
@@ -902,10 +930,9 @@ export const accessReleaseScript = (apply) =>
     `export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`,
     // Finite commands own their pools, as the app host runs its one-shot children (finiteProcessEnvironment).
     'export ONTOS_DATABASE_POOL_SHARED=false',
-    apply
-      ? 'node scripts/authorization-catalog-publish.mts --keep-superseded --application-live'
-      : 'node scripts/authorization-catalog-publish.mts --check --keep-superseded',
-    apply ? 'node scripts/demo/erp-editor-grants.mts' : 'node scripts/demo/erp-editor-grants.mts --dry-run',
+    ...(apply
+      ? ['node scripts/authorization-catalog-publish.mts --keep-superseded --application-live', 'node scripts/demo/erp-editor-grants.mts']
+      : accessCheckCommands()),
   ].join('\n');
 
 /** Proves the project and that the app runs, then the access catalog step on the app container. */
@@ -932,6 +959,7 @@ export const accessHistoryScript = (catalogText, apply) =>
     `export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`,
     // Finite commands own their pools, as the app host runs its one-shot children (finiteProcessEnvironment).
     'export ONTOS_DATABASE_POOL_SHARED=false',
+    ...(apply ? [] : verifyAccessCommands()),
     'private="$(mktemp -d /tmp/ontos-stable-bootstrap.XXXXXX)"',
     'trap \'rm -rf "$private"\' EXIT',
     'base64 -d >"$private/catalog.json" <<\'CATALOG\'',
