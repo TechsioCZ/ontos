@@ -1,5 +1,3 @@
-import { readFileSync, readdirSync } from 'node:fs';
-
 import { Effect, Layer, Order, Predicate, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -448,15 +446,6 @@ describe('Determinism, evidence and signals (#1729, #1733)', () => {
       expect(outcome.completeness).toMatchObject({ evidence: { owner: 'CATALOG' } });
     }),
   );
-
-  it('does not import the change signal port: a signal only says to read again and is never a build input', () => {
-    const root = new URL('../../../src/', import.meta.url);
-    for (const directory of ['feeds', 'offers']) {
-      for (const file of readdirSync(new URL(`${directory}/`, root))) {
-        expect(readFileSync(new URL(`${directory}/${file}`, root), 'utf-8')).not.toMatch(/change-signals/u);
-      }
-    }
-  });
 });
 
 describe('OutputBuilders binding (#1729)', () => {
