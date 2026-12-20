@@ -209,7 +209,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 se
                   }
                   continue;
                 }
-                expect(record, `${name} ${record?.['raw']}`).toMatchObject({
+                expect(record, `${name} ${record?.raw}`).toMatchObject({
                   failedOwner: outage.failedOwner,
                   outcomeClass: 'owner_unavailable',
                   status: '503',

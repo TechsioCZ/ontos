@@ -1864,7 +1864,7 @@ it.live(
       ),
     )(readFileSync(path.join(output, 'summary.json'), 'utf-8'));
     const result = summary.results.find((entry) => entry.name === 'knip');
-    expect(result !== undefined).toBe(true);
+    expect(result).toBeDefined();
     if (result === undefined) {
       throw new Error('Expected result to be present');
     }
@@ -1935,7 +1935,7 @@ it.live(
     const mismatch = differentCopies.evidence.find(
       (item) => item.kind === 'resolver-unproven' && item.target === 'target',
     );
-    expect(mismatch !== undefined).toBe(true);
+    expect(mismatch).toBeDefined();
     if (mismatch === undefined) {
       throw new Error('Expected mismatch to be present');
     }
@@ -2299,7 +2299,11 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
       };
       const consumerPath = path.join(root, auditConsumersFile);
       const model = yield* buildKnipModel(root, config, consumerPath);
-      const aliases = model.evidence.filter((fact) => fact.source === action || fact.source === message);
+      const actionPayload = `${action}#ChangeTenantModuleStatePayload`;
+      expect(model.evidence.some((fact) => fact.target === actionPayload)).toBe(true);
+      const aliases = model.evidence.filter(
+        (fact) => (fact.source === action || fact.source === message) && fact.target !== actionPayload,
+      );
       expect(aliases).toHaveLength(9);
       const run = yield* runPinnedKnip(root, consumerPath, model);
       const report = yield* Schema.decodeEffect(Schema.fromJsonString(ReportSchema))(run.stdout);
@@ -2634,7 +2638,15 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
       const noPublicComponent = yield* buildKnipModel(root, config, consumerPath);
       expect(noPublicComponent.evidence.some((fact) => fact.target === `${page}#default=RecordsPage`)).toBe(false);
       expectPageDuplicatePolicy(noPublicComponent, owner, false);
-      yield* runPinnedKnip(root, consumerPath, noPublicComponent);
+      write(
+        root,
+        manifestFile,
+        "import Page from './src/routes/[lang]/page.tsx'; Page(); export const manifest = { publicSurface: { components: {} } };",
+      );
+      const defaultOnly = yield* buildKnipModel(root, config, consumerPath);
+      expect(defaultOnly.evidence.some((fact) => fact.target === `${page}#default=RecordsPage`)).toBe(false);
+      expectPageDuplicatePolicy(defaultOnly, owner, false);
+      yield* runPinnedKnip(root, consumerPath, defaultOnly);
       const noComponentRun = yield* readKnipReport();
       expect(noComponentRun.status).toBe(1);
       expect(

@@ -118,10 +118,10 @@ test('explains one decision or offers retry when the engine is unavailable', asy
   const capability = page.locator('#why-capabilityKey');
   await capability.fill('shell-super-app.access-approvals.list');
   await page.locator('form').filter({ has: capability }).locator('button[type="submit"]').click();
-  const result = page.locator('section:has(#why-capabilityKey) > [aria-live="polite"][aria-busy="false"]');
-  const decision = result.locator(':scope > section[aria-label]:has(> dl):has(> ul[aria-label])');
+  const result = 'section:has(#why-capabilityKey) > [aria-live="polite"][aria-busy="false"]';
+  const decision = page.locator(`${result} > section[aria-label]:has(> dl):has(> ul[aria-label])`);
   // Only unavailability has both a status badge and a retry button; conflict has retry alone.
-  const unavailable = result.locator(':scope > div > button:nth-child(3)');
+  const unavailable = page.locator(`${result} > div > button:nth-child(3)`);
   await expect(decision.or(unavailable)).toBeVisible();
   await expect(page.locator('button[aria-describedby="why-request-unavailable"]')).toBeDisabled();
 });
