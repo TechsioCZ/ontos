@@ -24,6 +24,7 @@ import { computeActionRequestHash } from './canonical-value-hash.ts';
 import { ActionRepository } from './repository.ts';
 import type { ActionInvocationScopeExecutor } from './repository.ts';
 import {
+  actionReplayPayload,
   commitStateOf,
   invocationNotFound,
   logInvocationPersistenceFailure,
@@ -42,10 +43,10 @@ import type { ActionCommitOpen } from './runtime.ts';
 export interface ResolveActionCommitByKeyInput {
   /** The exact Action whose change is looked up; the owner pins it, never the caller. */
   readonly action: {
-    readonly acceptsResponseCurrencies?: true;
     readonly actionKey: string;
     readonly owningModuleKey: string;
     readonly payloadSchema: Schema.ConstraintDecoder<unknown>;
+    readonly responseConstraintKey?: string;
     readonly schemaVersion: string;
   };
   readonly idempotencyKey: unknown;
@@ -148,9 +149,8 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
         catch: (cause) => unnormalizablePayload(cause),
         try: () =>
           computeActionRequestHash({
-            acceptsResponseCurrencies: action.acceptsResponseCurrencies === true,
             actionKey: action.actionKey,
-            normalizedPayload,
+            normalizedPayload: actionReplayPayload(normalizedPayload, action.responseConstraintKey),
             owningModuleKey: action.owningModuleKey,
             principal: trusted,
             schemaVersion: action.schemaVersion,

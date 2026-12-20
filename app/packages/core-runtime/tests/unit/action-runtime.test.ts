@@ -1688,6 +1688,47 @@ it.effect('keeps owner-neutral Actions available without an owner adapter', () =
 );
 
 it.effect(
+  'keeps response constraints in execution but hashes the original command in either retry direction',
+  Effect.fn(function* responseConstraintReplay() {
+    const action = defineAction(
+      {
+        ...registration().descriptor,
+        payloadSchema: Schema.Struct({
+          amount: Schema.Finite,
+          formats: Schema.optionalKey(Schema.Array(Schema.String)),
+        }),
+        responseConstraintKey: 'formats',
+      },
+      (payload) => Effect.succeed({ total: payload.formats === undefined ? 0 : payload.formats.length }),
+    );
+    const guarded = { amount: 3, formats: ['text'] };
+    const plain = { amount: 3 };
+    const original = yield* makeHarness();
+    yield* original.runtime.runAction({
+      payload: plain,
+      principal,
+      registration: registration(),
+      transport: transport('response'),
+    });
+    for (const payload of [guarded, plain, guarded, { ...guarded, amount: 4 }]) {
+      const harness = yield* makeHarness();
+      const result = yield* harness.runtime.runAction({
+        payload,
+        principal,
+        registration: action,
+        transport: transport('response'),
+      });
+      expect(result.total).toBe('formats' in payload ? 1 : 0);
+      if (payload.amount === 3) {
+        expect(harness.requestHashes).toEqual(original.requestHashes);
+      } else {
+        expect(harness.requestHashes).not.toEqual(original.requestHashes);
+      }
+    }
+  }),
+);
+
+it.effect(
   'hashes the encoded representation of decoded DateTime and Option values',
   Effect.fn(function* testProgram5() {
     const occurredAt = '2026-09-07T10:30:00.000Z';

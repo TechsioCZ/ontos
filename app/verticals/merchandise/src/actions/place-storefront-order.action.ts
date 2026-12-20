@@ -11,7 +11,6 @@ import { persistenceService } from '../services/persistence.service.ts';
 export { prepareApplyCommandServices } from './command-execution.ts';
 export const placeStorefrontOrderAction = defineAction(
   {
-    acceptsResponseCurrencies: true,
     accessActor: {
       callers: ['commerce-storefront-api'],
       reason: 'The Storefront API edge relays a registered Storefront client within its selling company',
@@ -50,6 +49,7 @@ export const placeStorefrontOrderAction = defineAction(
     owningModuleKey: 'demo.merchandise',
     payloadSchema: PlaceStorefrontOrderPayloadSchema,
     policies: [],
+    responseConstraintKey: 'acceptedCurrencies',
     resultSchema: ApplyCommandResultSchema,
     schemaVersion: '1',
   },

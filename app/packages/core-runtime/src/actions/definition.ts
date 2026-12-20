@@ -292,8 +292,6 @@ export interface ActionDescriptor<
   Owner extends string,
   Carriers extends AuthoredActionAccessCarriers | DeclaredActionAccessCarriers = AuthoredActionAccessCarriers,
 > {
-  /** Response admission only; never part of the business command or its replay identity. */
-  readonly acceptsResponseCurrencies?: true;
   /** Module-to-module calls this Action receives; the calling module is the actor (D5). */
   readonly accessActor?: Carriers['accessActor'];
   /**
@@ -365,6 +363,8 @@ export interface ActionDescriptor<
   readonly policies: readonly ActionPolicy<PayloadSchema['Type'], NoInfer<Owner>>[];
   /** Declares an additional Resource permission resolved from decoded input and trusted scope. */
   readonly resourcePermission?: ActionResourcePermissionDeclaration<PayloadSchema['Type']>;
+  /** Response admission only; never part of the business command or its replay identity. */
+  readonly responseConstraintKey?: string;
   readonly resultSchema: ResultSchema;
   readonly schemaVersion: string;
   /**
@@ -559,7 +559,7 @@ export interface AnyActionRegistration {
       | 'accessFieldGroups'
       | 'accessWorkload'
       | 'actionKey'
-      | 'acceptsResponseCurrencies'
+      | 'responseConstraintKey'
       | 'auditProfile'
       | 'entrypoint'
       | 'idempotency'
