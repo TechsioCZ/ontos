@@ -225,7 +225,11 @@ test.describe('interactive search', () => {
     await page.getByRole('combobox').fill('   ');
     await page.clock.runFor(1000);
     await expect(page.getByRole('option')).toHaveCount(0);
-    await expect(page.locator('[data-mode=navigation] [role=status]:not(:empty), [role=alert]')).toHaveCount(0);
+    const statuses = page.locator('[data-mode=navigation] [role=status]:not(:empty)');
+    const alerts = page.locator(
+      '[role=alert]:not([data-mode=navigation] [data-live-announcer=true][aria-live=assertive]:empty)',
+    );
+    await expect(statuses.or(alerts)).toHaveCount(0);
     expect(asked).toEqual([]);
   });
   test('moves across groups and opens the chosen product', async ({ page }) => {
