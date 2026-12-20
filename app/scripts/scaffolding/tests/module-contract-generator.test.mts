@@ -582,7 +582,10 @@ it.live(
           vertical: APP_ID,
           workspaceRoot: root,
         }).pipe(Effect.provide(NodeServices.layer));
-        expect(finalEmission.bytes).toBeGreaterThan(before.bytes);
+        const emitted = yield* Effect.promise(() => readFile(finalEmission.path, 'utf-8'));
+        const document = yield* Schema.decodeUnknownEffect(VersionedOperationDocumentSchema)(JSON.parse(emitted));
+        const claims = document.manifest.publicSurface.operationContracts;
+        expect(claims.filter(({ operationKey }) => operationKey === 'currentSummary.execute')).toHaveLength(1);
         yield* checkOntosModuleContracts(root).pipe(Effect.provide(NodeServices.layer));
       }),
     );

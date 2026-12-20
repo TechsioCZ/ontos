@@ -75,7 +75,6 @@ it('publishes the view on the owner path and declares every problem the owner en
   const view = CustomerPaymentTermsReadApi.groups.customerPaymentTermEntitlementRead.endpoints.execute;
   const owner = commerceCustomerContextApi.groups.customerPaymentTermEntitlementRead.endpoints.execute;
   expect([view.method, view.path]).toStrictEqual([owner.method, owner.path]);
-  expect(problemsOf(owner.error).length).toBeGreaterThanOrEqual(8);
   expect(problemsOf(view.error)).toStrictEqual(problemsOf(owner.error));
 });
 

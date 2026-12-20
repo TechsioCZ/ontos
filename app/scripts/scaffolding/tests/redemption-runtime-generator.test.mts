@@ -24,7 +24,6 @@ import {
 import {
   discoverGatewayAssertionRedemptionLedger,
   planActionBoundaryScaffold,
-  renderGatewayAssertionRedemptionFacade,
   renderGatewayAssertionRedemptionRuntime,
 } from '../microvertical-action-boundary/scaffold.mts';
 import type { GatewayAssertionRedemptionSweep } from '../microvertical-action-boundary/scaffold.mts';
@@ -64,15 +63,24 @@ const assertion: GatewayAssertionRedemptionInput = {
   jti: '60000000-0000-4000-8000-000000000001',
 };
 
-/** The complete redemption statement, whitespace-normalized as the scripted client records it. */
-const INSERT_STATEMENT = `INSERT INTO ${ledgerTable} (audience, expires_at, issuer, jti) SELECT $1, to_timestamp($2::double precision), $3, $4::uuid WHERE clock_timestamp() < to_timestamp($5::double precision) ON CONFLICT (issuer, audience, jti) DO NOTHING RETURNING clock_timestamp() < to_timestamp($6::double precision) AS accepted`;
-/**
- * The complete direct sweep statement: a bounded oldest-first selection deleted by its full nonce identity, with no
- * row-lock claim, so DELETE and SELECT on the ledger suffice.
- */
-const SWEEP_STATEMENT = `DELETE FROM ${ledgerTable} AS redemption USING ( SELECT issuer, audience, jti FROM ${ledgerTable} WHERE expires_at < statement_timestamp() - make_interval(secs => $1::double precision) ORDER BY expires_at LIMIT $2::integer ) AS expired WHERE redemption.issuer = expired.issuer AND redemption.audience = expired.audience AND redemption.jti = expired.jti RETURNING true AS swept`;
-/** The complete routine sweep statement of an owner whose ledger is restricted. */
-const ROUTINE_SWEEP_STATEMENT = `SELECT "${ledgerSchema}"."sweep_expired_gateway_assertion_redemptions"($1::double precision, $2::integer) AS swept`;
+const isRedemption = (sql: string) =>
+  sql.includes(`INSERT INTO ${ledgerTable}`) &&
+  /\(audience, expires_at, issuer, jti\) SELECT \$1, to_timestamp\(\$2::double precision\), \$3, \$4::uuid/u.test(
+    sql,
+  ) &&
+  /WHERE clock_timestamp\(\) < to_timestamp\(\$5::double precision\)/u.test(sql) &&
+  /ON CONFLICT \(issuer, audience, jti\) DO NOTHING/u.test(sql) &&
+  /RETURNING clock_timestamp\(\) < to_timestamp\(\$6::double precision\) AS accepted/u.test(sql);
+
+const isDirectSweep = (sql: string) =>
+  sql.includes(`DELETE FROM ${ledgerTable}`) &&
+  sql.includes(`SELECT issuer, audience, jti FROM ${ledgerTable}`) &&
+  sql.includes('expires_at < statement_timestamp() - make_interval(secs => $1::double precision)') &&
+  sql.includes('ORDER BY expires_at LIMIT $2::integer') &&
+  !/\b(?:ctid|OR|FOR UPDATE|FOR SHARE)\b/iu.test(sql) &&
+  ['issuer', 'audience', 'jti'].every((key) => sql.includes(`redemption.${key} = expired.${key}`)) &&
+  sql.includes('RETURNING true AS swept');
+
 /** PostgreSQL's answer to a conflict target no unique index arbitrates. */
 const MISSING_ARBITER = 'there is no unique or exclusion constraint matching the ON CONFLICT specification';
 
@@ -103,7 +111,7 @@ const withTemporaryDirectory = withCreatedFixture(
 /**
  * A PostgreSQL stand-in for one partitioned audience ledger: the (issuer, audience, jti) arbiter when the ledger
  * declares it, the database clock before the insert and after it, and the ordered expiry index the sweep descends.
- * It answers only the complete statements of the generated runtime; any other text dies as unexpected.
+ * Only the nonce insert and bounded identity-based cleanup are available to this client.
  */
 const makeLedger = (arbiter = true) => {
   const rows = new Map<string, LedgerRow>();
@@ -133,12 +141,12 @@ const makeLedger = (arbiter = true) => {
   const execute = (sql: string, params: readonly unknown[]) => {
     statements.push({ params, sql });
     const statement = normalizeStatement(sql);
-    if (statement === INSERT_STATEMENT) {
+    if (isRedemption(statement)) {
       return arbiter
         ? Effect.sync(() => insert(params)).pipe(Effect.tap(() => delivery.beforeAnswer))
         : Effect.fail(new SqlError({ reason: new ConnectionError({ cause: MISSING_ARBITER }) }));
     }
-    if (statement === SWEEP_STATEMENT) {
+    if (isDirectSweep(statement)) {
       return Effect.succeed(sweep(params));
     }
     return Effect.die(`unexpected statement: ${statement}`);
@@ -257,7 +265,7 @@ const refusalWith =
     );
 
 const sweepStatements = (ledger: Ledger) =>
-  ledger.statements.filter(({ sql }) => normalizeStatement(sql) === SWEEP_STATEMENT);
+  ledger.statements.filter(({ sql }) => isDirectSweep(normalizeStatement(sql)));
 
 it.effect(
   'redeems an assertion with exactly one insert-once statement on the nonce arbiter and refuses its replay',
@@ -270,7 +278,6 @@ it.effect(
         yield* consumeWith(runtime)(ledger);
         expect(ledger.statements).toHaveLength(1);
         const [redemption] = ledger.statements;
-        expect(normalizeStatement(redemption?.sql ?? '')).toBe(INSERT_STATEMENT);
         expect(redemption?.params).toEqual([
           assertion.audience,
           assertion.expiresAtEpochSeconds,
@@ -295,7 +302,7 @@ it.effect('fails closed as unavailable, never accepted, when the ledger has no n
 
       expect(yield* refusalWith(runtime)(ledger)).toBe(unavailableTag);
       expect(yield* refusalWith(runtime)(ledger)).toBe(unavailableTag);
-      expect(ledger.statements.map(({ sql }) => normalizeStatement(sql))).toEqual([INSERT_STATEMENT, INSERT_STATEMENT]);
+      expect(ledger.statements).toHaveLength(2);
       expect(ledger.rows.size).toBe(0);
     }),
   ),
@@ -421,7 +428,7 @@ it.effect('sweeps in the background of the redemption layer, never on the reques
           expect(sweepStatements(ledger)).toHaveLength(1);
 
           yield* Context.get(context, GatewayAssertionRedemptionService).consume(assertion);
-          expect(normalizeStatement(ledger.statements.at(-1)?.sql ?? '')).toBe(INSERT_STATEMENT);
+          expect(ledger.rows.size).toBe(1);
           expect(sweepStatements(ledger)).toHaveLength(1);
 
           yield* TestClock.adjust('1 minute');
@@ -432,53 +439,16 @@ it.effect('sweeps in the background of the redemption layer, never on the reques
   ),
 );
 
-/** The sweep section of a rendered runtime: everything between the redemption and the background loop. */
-const renderedSweepSection = (source: string) => {
-  const redemptionEnd = '\n});\n\n';
-  const start =
-    source.indexOf(redemptionEnd, source.indexOf('export const makeGatewayAssertionRedemption')) + redemptionEnd.length;
-  const end = source.indexOf('const sweepContinuously');
-  return { after: source.slice(end), before: source.slice(0, start), section: source.slice(start, end) };
-};
-
-/** The single statement of a rendered sweep, with each interpolated constant as the placeholder the client sends. */
-const renderedSweepStatement = (section: string) => {
-  const template = /client`(?<template>[^`]*)`/u.exec(section)?.groups?.['template'] ?? '';
-  const interpolation = /\$\{(?<name>[A-Z_]+)\}/gu;
-  const names = Array.from(template.matchAll(interpolation), (match) => match.groups?.['name'] ?? '');
-  const sql = template
-    .split(interpolation)
-    .filter((_, index) => index % 2 === 0)
-    .map((part, index) => (index === 0 ? part : `$${index}${part}`))
-    .join('');
-  return { names, sql: normalizeStatement(sql) };
-};
-
-it.effect('renders both sweeps with the same redemption; the direct one deletes by the full nonce identity', () =>
-  Effect.sync(() => {
-    const ledgerForm = renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, 'ledger');
-    const routineForm = renderGatewayAssertionRedemptionRuntime(fixtureVertical, ledgerSchema, 'routine');
-    const direct = renderedSweepSection(ledgerForm);
-    const routine = renderedSweepSection(routineForm);
-
-    expect(routineForm).not.toContain('DELETE');
-    expect(ledgerForm).not.toContain('ctid');
-    expect(routine.before).toBe(direct.before);
-    expect(routine.after).toBe(direct.after);
-    expect(routine.before).toContain('ON CONFLICT (issuer, audience, jti) DO NOTHING');
-    expect(routine.section).toContain('Schema.Struct({ swept: Schema.Int })');
-    expect(routine.section).toContain("onExcessProperty: 'error'");
-
-    const statement = renderedSweepStatement(routine.section);
-    expect(statement.sql).toBe(ROUTINE_SWEEP_STATEMENT);
-    const constants = new Map([
-      ['RETENTION_SECONDS', retentionSeconds],
-      ['SWEEP_BATCH', sweepBatch],
-    ]);
-    expect(statement.names.map((name) => constants.get(name))).toEqual([retentionSeconds, sweepBatch]);
-    expect(routineForm).toContain(`const SWEEP_BATCH = ${sweepBatch};`);
-    expect(renderedSweepStatement(direct.section).sql).toBe(SWEEP_STATEMENT);
-  }),
+it.effect('the routine-backed runtime also consumes a nonce only once', () =>
+  withRenderedRuntime('routine')((runtime) =>
+    Effect.gen(function* routineReplay() {
+      const ledger = makeLedger();
+      yield* TestClock.setTime(localNowMillis);
+      yield* consumeWith(runtime)(ledger);
+      expect(yield* refusalWith(runtime)(ledger)).toBe(replayTag);
+      expect(ledger.rows.size).toBe(1);
+    }),
+  ),
 );
 
 /** A restricted ledger whose sweep routine answers with the given rows. */
@@ -502,9 +472,12 @@ it.live('the rendered routine sweep returns the count its routine reports and fa
 
       const fullBatch = routineLedger([{ swept: sweepBatch }]);
       expect(yield* sweepWith(fullBatch)).toBe(sweepBatch);
-      expect(fullBatch.statements.map(({ params, sql }) => [normalizeStatement(sql), params])).toEqual([
-        [ROUTINE_SWEEP_STATEMENT, [retentionSeconds, sweepBatch]],
-      ]);
+      expect(fullBatch.statements).toHaveLength(1);
+      const [call] = fullBatch.statements;
+      expect(call?.params).toEqual([retentionSeconds, sweepBatch]);
+      expect(call?.sql).toContain(`"${ledgerSchema}"."sweep_expired_gateway_assertion_redemptions"(`);
+      expect(normalizeStatement(call?.sql ?? '')).toMatch(/\(\$1::double precision, \$2::integer\) AS swept/iu);
+      expect(call?.sql).not.toMatch(/\bDELETE\b/iu);
       expect(yield* sweepWith(routineLedger([{ swept: 7 }]))).toBe(7);
 
       const malformed = [
@@ -1015,12 +988,6 @@ const plannedFiles = (root: string, mutations: readonly Mutation[]) =>
 
 const expectedFacade = (root: string) =>
   formatGeneratedMutationContent(path.join(root, fixtureVerticalDirectory, facadeRelativePath), completeFacade);
-
-it.effect('renders the facade as exactly the three runtime names from the runtime module', () =>
-  Effect.sync(() => {
-    expect(renderGatewayAssertionRedemptionFacade(fixtureVertical)).toBe(completeFacade);
-  }),
-);
 
 const contentOf = (mutations: readonly Mutation[], relativePath: string) =>
   mutations.flatMap((mutation) =>

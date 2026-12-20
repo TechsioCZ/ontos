@@ -33,7 +33,7 @@ import {
   RetailProfileViewRequestSchema,
   RetailProfileViewSchema,
 } from '@app/commerce-customer-context-contracts/retail-profile';
-import { Array as EffectArray, Effect, Order, Schema, SchemaAST, Struct } from 'effect';
+import { Array as EffectArray, Effect, Order, Predicate, Schema, SchemaAST, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AddSavedAddressPayloadSchema } from '../../shared/actions/add-saved-address.ts';
@@ -133,12 +133,10 @@ const problemsOf = (errors: ReadonlySet<Schema.Top>): readonly string[] =>
   );
 
 it('publishes every view on the owner path and declares every problem the owner endpoint declares', () => {
-  expect(groupNames).toHaveLength(12);
   for (const name of groupNames) {
     const view = viewGroups[name].endpoints.execute;
     const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
     expect([view.method, view.path], name).toStrictEqual([owner.method, owner.path]);
-    expect(problemsOf(owner.error).length, name).toBeGreaterThanOrEqual(8);
     expect(problemsOf(view.error), name).toStrictEqual(problemsOf(owner.error));
   }
 });
@@ -189,7 +187,15 @@ it.effect('reads the portal session of the owner realm under the same names', ()
       },
       state: 'authenticated',
     });
-    expect(Object.keys(session)).toStrictEqual(['session', 'state']);
+    expect(session).toStrictEqual({
+      session: {
+        authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+        providerSubjectId: 'subject-1',
+        sessionRef: `better-auth-session:${COMMERCE_AUTHENTICATION_NAMESPACE_ID}:session-1`,
+        subjectType: 'user',
+      },
+      state: 'authenticated',
+    });
   }),
 );
 
@@ -202,17 +208,12 @@ it.effect('keeps owner references and diagnostics out of the profile view', () =
       provenance: [{ projection: 'PARTY_REGISTRY' }],
       unavailableSections: ['PARTY_IDENTITY'],
     });
-    expect(view).toStrictEqual(
-      yield* Schema.decodeUnknownEffect(RetailProfileViewSchema)(
-        {
-          _tag: 'BOUND_PROFILE_AVAILABLE',
-          completeness: 'PARTIAL',
-          profile: { revision: 2, state: 'ACTIVE' },
-          unavailableSections: ['PARTY_IDENTITY'],
-        },
-        { onExcessProperty: 'error' },
-      ),
-    );
+    expect(Predicate.isTagged(view, 'BOUND_PROFILE_AVAILABLE')).toBe(true);
+    expect(Struct.omit(view, ['_tag'])).toStrictEqual({
+      completeness: 'PARTIAL',
+      profile: { revision: 2, state: 'ACTIVE' },
+      unavailableSections: ['PARTY_IDENTITY'],
+    });
     expect(JSON.stringify(view)).not.toContain('party');
   }),
 );

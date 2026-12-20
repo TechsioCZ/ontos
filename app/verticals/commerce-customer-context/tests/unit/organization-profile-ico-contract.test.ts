@@ -1,12 +1,17 @@
 import { normalizeOfficialIdentifier } from '@app/party-registry/domain/identifier-contracts';
 import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import {
   ChangeOrganizationCustomerProfileIcoPayloadSchema,
-  ORGANIZATION_PROFILE_ICO_FIELDS,
   OrganizationCustomerProfileIcoResponseSchema,
   OrganizationProfileIcoAssertionSchema,
 } from '../../shared/domain/organization-profile-ico.ts';
+import {
+  buildOrganizationProfileIcoPrivacyRequest,
+  CommerceOrganizationProfileIcoEligibility,
+  commerceOrganizationProfileIcoEligibilityLive,
+} from '../../src/integrations/organization-profile-ico-eligibility.ts';
 
 const tenantId = 'bc000000-0000-4000-8000-000000000001';
 const profileRef = {
@@ -95,8 +100,64 @@ it('requires the concrete Counterparty profile resource and bounded revisions', 
     Schema.is(ChangeOrganizationCustomerProfileIcoPayloadSchema)({ ...command, effectId: 'not-native-uuid' }),
   ).toBe(false);
 });
-it('exposes exactly the approved thirteen field paths, excluding raw actor, reason, and source', () => {
-  expect(ORGANIZATION_PROFILE_ICO_FIELDS).toHaveLength(13);
+it.effect('requests only the approved organization ICO projection from Privacy', () =>
+  Effect.gen(function* checkPrivacyRequest() {
+    const operations = [
+      'customer-profile-ico.write',
+      'customer-profile-ico.read',
+      'customer-profile-ico.migrate',
+    ] as const;
+    for (const operation of operations) {
+      const input = {
+        actor: 'private-actor',
+        operation,
+        profileRef,
+        reason: 'private-reason',
+        source: 'private-source',
+      };
+      const request = yield* buildOrganizationProfileIcoPrivacyRequest(input);
+      expect(request).toStrictEqual({
+        fields: [
+          'profileRef',
+          'partyRef',
+          'revision',
+          'normalizedValue',
+          'normalizerVersion',
+          'originalInput.kind',
+          'originalInput.digits',
+          'operation',
+          'effectiveAt',
+          'effectiveTo',
+          'isCurrent',
+          'recordedAt',
+          'provenance.ownerReceiptRef',
+        ],
+        operation,
+        profileRef,
+      });
+    }
+  }),
+);
+it.effect('denies ICO eligibility without an authorized module operation', () =>
+  Effect.gen(function* checkMissingAuthority() {
+    const eligibility = yield* CommerceOrganizationProfileIcoEligibility;
+    const failure = yield* Effect.flip(
+      eligibility.check(
+        {
+          authMethod: 'system',
+          correlationId: 'organization-ico-test',
+          legalEntityId: 'bc000000-0000-4000-8000-000000000006',
+          principalId: 'bc000000-0000-4000-8000-000000000007',
+          tenantId,
+        },
+        { operation: 'customer-profile-ico.write', profileRef },
+        'commerce.customer-context.requirement.organization-profile-ico-write-privacy',
+      ),
+    );
+    expect(failure.code).toBe('PRIVACY_DENIED');
+  }).pipe(Effect.provide(commerceOrganizationProfileIcoEligibilityLive), Effect.provide(SecureRandom.layerWebCrypto)),
+);
+it('rejects raw actor, reason, and source on the public assertion', () => {
   expect(Schema.is(OrganizationProfileIcoAssertionSchema)(assertion)).toBe(true);
   for (const extra of [
     { actor: { principalId: 'private-actor' } },
@@ -135,8 +196,7 @@ it('preserves unknown legacy input and a native owner receipt without inventing 
   expect(Schema.is(OrganizationCustomerProfileIcoResponseSchema)({ _tag: 'RECEIPT', assertion: legacy })).toBe(true);
 });
 it('allows END without supplying a fabricated replacement identifier', () => {
-  const { identifier, originalInput, ...base } = command;
-  expect(identifier.value).toBe(originalInput);
+  const { identifier: _identifier, originalInput: _originalInput, ...base } = command;
   expect(
     Schema.is(ChangeOrganizationCustomerProfileIcoPayloadSchema)({ ...base, expectedRevision: 1, operation: 'END' }),
   ).toBe(true);

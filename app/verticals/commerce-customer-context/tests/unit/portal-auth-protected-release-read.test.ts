@@ -313,7 +313,6 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
           ),
         );
         expect(tick.relayed).toBe(1);
-        expect(Option.getOrUndefined(yield* current.store.decisionOf(ref('pa-r')))).toBe('{"outcome":"RELAYED"}');
         const failure = yield* Effect.flip(releaseOf(handoff, { issuanceRef: 'pa-r' }));
         expect(Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(failure)).toBe(true);
         // the source worker reports Communications' decision: the same release is now served

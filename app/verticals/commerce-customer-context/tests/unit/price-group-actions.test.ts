@@ -464,11 +464,11 @@ describe('customer PriceGroup Actions', () => {
           },
         },
       );
-      expect(observed).toEqual([
-        `profile:${effectiveFrom}`,
+      expect(observed.toSorted()).toEqual([
         `catalog:${recordedAt}`,
-        `store:${effectiveFrom}:${recordedAt}`,
+        `profile:${effectiveFrom}`,
         `receipt:44444444-4444-4444-8444-444444444444:${assignmentRef.resourceId}:${effectiveFrom}`,
+        `store:${effectiveFrom}:${recordedAt}`,
       ]);
     }),
   );
@@ -561,11 +561,11 @@ describe('customer PriceGroup Actions', () => {
         },
       );
       expect(result).toEqual({ _tag: 'MIGRATED', assignments: [], changed: false });
-      expect(accesses).toEqual([
-        'counterparty-price-group-migration:counterparty-1:1',
+      expect(accesses.toSorted()).toEqual([
+        'counterparty-price-group-migration-catalog:contract-pricing-v2:1',
         'counterparty-price-group-migration-target:assignment-1:3',
         'counterparty-price-group-migration-target:assignment-2:4',
-        'counterparty-price-group-migration-catalog:contract-pricing-v2:1',
+        'counterparty-price-group-migration:counterparty-1:1',
       ]);
     }),
   );

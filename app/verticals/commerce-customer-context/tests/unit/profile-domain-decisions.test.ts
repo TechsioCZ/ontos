@@ -25,16 +25,18 @@ const retailProfile = {
 } as const;
 
 it('keeps the permission catalog exact and the launch baseline explicit', () => {
-  expect(RETAIL_PORTAL_PERMISSION_CATALOG.map(({ code }) => code)).toEqual(RETAIL_PORTAL_PERMISSION_CODES);
-  expect(RETAIL_PORTAL_SELF_SERVICE_BASELINE).toEqual([
-    'retail.profile.read',
-    'retail.address_book.use',
+  expect(RETAIL_PORTAL_PERMISSION_CATALOG.map(({ code }) => code).toSorted()).toEqual(
+    RETAIL_PORTAL_PERMISSION_CODES.toSorted(),
+  );
+  expect(RETAIL_PORTAL_SELF_SERVICE_BASELINE.toSorted()).toEqual([
     'retail.address_book.manage',
-    'retail.history.read',
-    'retail.repeat_order',
+    'retail.address_book.use',
     'retail.aftercare.read',
     'retail.claim.create',
     'retail.consent.manage',
+    'retail.history.read',
+    'retail.profile.read',
+    'retail.repeat_order',
   ]);
 });
 

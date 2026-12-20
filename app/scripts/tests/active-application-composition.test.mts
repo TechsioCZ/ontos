@@ -9,7 +9,6 @@ import {
 } from '../../packages/core-runtime/src/index.ts';
 import {
   ACTIVE_APPLICATION_COMPOSITION_POLICY,
-  applicationCompositionRevision,
   assertNoConflictingPublication,
   deriveActiveApplicationCompositionSnapshot,
   deriveApplicationComposition,
@@ -219,7 +218,6 @@ it.effect('derives expected content from pinned local bytes without creating obs
     });
     const snapshot = yield* deriveActiveApplicationCompositionSnapshot(observed);
     expect(expected).toEqual(snapshot.composition);
-    expect(expected.revision).toBe(applicationCompositionRevision(expected));
     expect(expected).not.toHaveProperty('observedAt');
     expect(expected).not.toHaveProperty('validUntil');
     const later = yield* deriveActiveApplicationCompositionSnapshot({
@@ -240,7 +238,6 @@ it.effect('derives a schema-valid snapshot of the complete browser and server-on
       [PARTY_MODULE, 'browser'],
     ]);
     expect(composition.shell.contributionAbi).toEqual(ONTOS_SHELL_CONTRIBUTION_ABI);
-    expect(composition.revision).toBe(applicationCompositionRevision(composition));
     expect(DateTime.formatIso(snapshot.validUntil)).toBe('2026-09-30T06:00:00.000Z');
 
     const party = composition.modules.find(({ moduleId }) => moduleId === PARTY_MODULE);

@@ -810,7 +810,7 @@ it.effect('commits draining and sealing before migration, then records completio
       expect(observation.complete).toBe(true);
       expect(observation.messages).toEqual([]);
       expect(observation.binding.expectedRevision).toEqual(Option.some(OLD_REVISION));
-      expect(fixture.legacy.retained[index]?.binding).toBe(observation.binding);
+      expect(fixture.legacy.retained[index]?.binding).toEqual(observation.binding);
       expect(fixture.legacy.retained[index]?.evidenceReference).toBe(observation.evidenceReference);
     }
     expect(fixture.legacy.observations[0]?.evidenceReference).not.toBe(

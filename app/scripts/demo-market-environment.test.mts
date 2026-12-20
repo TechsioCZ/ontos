@@ -34,7 +34,14 @@ it.effect('scopes MAIN market settings to released services and the hosted custo
       ]),
     );
     expect(plain).toEqual({ [customer]: context, [storefront]: edge, [worker]: context });
-    expect({ ...context, ...edge, ...withoutDemoMarketSettings }).toStrictEqual(withoutDemoMarketSettings);
+    expect(Object.keys(withoutDemoMarketSettings).toSorted()).toStrictEqual([
+      'ONTOS_PURCHASING_CONTEXT_KEY',
+      'ONTOS_STOREFRONT_CURSOR_KEY',
+      'ONTOS_STOREFRONT_ROUTE_LIMITS',
+    ]);
+    for (const value of Object.values(withoutDemoMarketSettings)) {
+      expect(value).toBeUndefined();
+    }
     expect([...(yield* resolve([customer], ['pricing'], context)).keys()]).toEqual([customer]);
     expect([...(yield* resolve([storefront], [storefront], edge)).keys()]).toEqual([storefront]);
     expect((yield* resolve(['commerce-market-catalog'], [], {})).size).toBe(0);

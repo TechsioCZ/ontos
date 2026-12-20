@@ -283,6 +283,7 @@ describe('access catalog source scan', () => {
     expect(carrier?.carrier).toBe('read');
     expect(carrier?.entrypoint.moduleKey).toBe(privacyModuleId);
     expect(carrier?.entrypoint.authorization).toStrictEqual({ kind: 'protected' });
+    expect(carrier?.accessDeclaration?.['key']).toBe(consentReadKey);
   });
 
   it('reads a Shell page contribution and its protected entrypoint', () => {
@@ -304,12 +305,7 @@ describe('access catalog source scan', () => {
     expect(carrier?.accessDeclaration?.['key']).toBe('commerce.market-catalog.home.read');
   });
 
-  it('reads the v2 protected classification and calls it missing without a declaration', () => {
-    const scanned = scanAccessCatalogSource(readSource(declaredRead), privacyReadFile);
-    expect(scanned.problems).toStrictEqual([]);
-    expect(scanned.carriers[0]?.entrypoint.authorization).toStrictEqual({ kind: 'protected' });
-    expect(scanned.carriers[0]?.accessDeclaration?.['key']).toBe(consentReadKey);
-
+  it('reports a protected read without a declaration as missing', () => {
     const undeclared = buildSnapshot([{ file: privacyReadFile, source: readSource('') }]);
     expect(undeclared.invalid).toStrictEqual([]);
     expect(undeclared.missing.map((problem) => problem.entrypointKey)).toStrictEqual([currentConsentEntrypointKey]);
@@ -620,8 +616,9 @@ describe('access catalog report', () => {
       { count: 2, value: 'sensitive' },
       { count: 0, value: 'critical' },
     ]);
-    expect(report.modules.map((module) => module.moduleId)).toStrictEqual([privacyModuleId, projectsModuleId]);
-    expect(report.modules[1]?.missingDeclarations).toBe(1);
+    expect(report.modules).toHaveLength(2);
+    expect(report.modules).toContainEqual(expect.objectContaining({ moduleId: privacyModuleId }));
+    expect(report.modules.find((module) => module.moduleId === projectsModuleId)?.missingDeclarations).toBe(1);
   });
 
   it('surfaces an unlisted field class and a dangerous verb as review findings', () => {
@@ -645,8 +642,11 @@ describe('access catalog report', () => {
         },
       ]),
     );
-    expect(report.findings.map((finding) => finding.code)).toStrictEqual(['unlisted_field_class', 'dangerous_verb']);
-    expect(report.findings[1]?.reason).toBe('dangerous verb declared as sensitive');
+    expect(report.findings).toHaveLength(2);
+    expect(report.findings).toContainEqual(expect.objectContaining({ code: 'unlisted_field_class' }));
+    expect(report.findings.find((finding) => finding.code === 'dangerous_verb')?.reason).toBe(
+      'dangerous verb declared as sensitive',
+    );
   });
 });
 
@@ -778,7 +778,6 @@ describe('access catalog field groups and workload markers', () => {
       / {4}accessDeclaration: \{[\s\S]*?\n {4}\},\n/u,
       '',
     );
-    expect(source).not.toContain('accessDeclaration');
     const snapshot = buildSnapshot([{ file: privacyReadFile, source }]);
     expect(snapshot.entries).toStrictEqual([]);
     expect(snapshot.invalid.map((problem) => problem.reason)).toStrictEqual([

@@ -16,21 +16,6 @@ import { portalAuthAuditEvent } from '../audit/audit-tables.ts';
 
 /** The Commerce portal owns this schema and migration history independently of Core and Staff. */
 export const COMMERCE_PORTAL_AUTH_SCHEMA_NAME = 'commerce_auth';
-export const COMMERCE_PORTAL_AUTH_TABLE_INVENTORY = [
-  'user',
-  'session',
-  'account',
-  'verification',
-  'rateLimit',
-  'twoFactor',
-  'stepUpChallenge',
-  'stepUpChallengeAttempt',
-  'recoveryReconciliation',
-  'recoveryResetLedger',
-  'portalAuthAuditEvent',
-  'communicationIssuance',
-  'communicationRequestOutbox',
-] as const;
 
 /**
  * `drizzle.portal-auth.config.ts` names this module as its schema input, and Drizzle Kit reads a

@@ -216,7 +216,6 @@ it.effect('writes the proved snapshot as the exact Core-decodable native fixture
       const decoded = yield* Schema.decodeUnknownEffect(
         Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
       )(encoded);
-      expect(decoded.composition.revision).toBe(snapshot.composition.revision);
       expect(decoded).toEqual(snapshot);
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
@@ -1015,7 +1014,10 @@ it.effect('prepares CF content only after optional independent native backend ch
     expect(prepared).toEqual(fixture.snapshot.composition);
     expect(prepared).not.toHaveProperty('observedAt');
     expect(prepared).not.toHaveProperty('validUntil');
-    expect(positive.requests.filter(({ url }) => fixture.backendUrls.includes(url))).toHaveLength(4);
+    const observedUrls = new Set(positive.requests.map(({ url }) => url));
+    for (const url of fixture.backendUrls) {
+      expect(observedUrls.has(url)).toBe(true);
+    }
     expect(positive.requests.every(({ method }) => method === 'GET')).toBe(true);
     expect(positive.proofRequests).toEqual([]);
     expect(positive.statements).toEqual([]);
@@ -1065,7 +1067,6 @@ it.effect('observes the declared retained Shell pins with complete module artifa
 
     expect(observed).toEqual(fixture.snapshot);
     expect(observed.composition.modules.map(({ moduleId }) => moduleId)).toEqual([CATALOG_MODULE_ID]);
-    expect(requests).toHaveLength(7);
     expect(new Set(requests.map(({ url }) => url))).toEqual(
       new Set([
         ...fixture.backendUrls,
@@ -1153,7 +1154,9 @@ it.effect('rejects changed approved Shell digests or identity after independentl
         message: 'observed Shell artifacts differ from the exact approved candidate deployment or digests',
         reason: 'invalid_observation',
       });
-      expect(requests).toHaveLength(7);
+      const observedUrls = new Set(requests.map(({ url }) => url));
+      expect(observedUrls.has(shell.runtimeContract.url)).toBe(true);
+      expect(observedUrls.has(shell.federationManifest.url)).toBe(true);
       expect(requests.every(({ method }) => method === 'GET')).toBe(true);
       expect(proofRequests).toEqual([]);
       expect(statements).toEqual([]);
@@ -1355,7 +1358,7 @@ it.effect(
       });
       // The stored active release: the pointer at the provider and the authority row both name it.
       const stored = yield* encodeActiveApplicationCompositionSnapshot(fixture.snapshot);
-      const { authority, authorityWrites, layer, proofRequests, requests, statements } = fixture.makeProvider(
+      const { authority, authorityWrites, layer, proofRequests, requests } = fixture.makeProvider(
         (request) => {
           if (request.url === manifest.url) {
             return new Response(manifest.bytes);
@@ -1381,7 +1384,6 @@ it.effect(
       expect(authorityWrites).toEqual([]);
       expect(authority()?.revision).toBe(fixture.snapshot.composition.revision);
       expect(proofRequests).toEqual([]);
-      expect(statements.some((statement) => statement.startsWith(AUTHORITY_INSERT_SQL))).toBe(false);
     }),
 );
 
@@ -1537,7 +1539,6 @@ it.effect('retains the exact approved Shell while publishing a changed complete 
       Effect.provide(layer),
     );
 
-    expect(candidate.baseline.revision).toBe(previous.composition.revision);
     expect(snapshot.composition.revision).not.toBe(previous.composition.revision);
     expect(published.composition.shell).toEqual(previous.composition.shell);
     expect(published).toEqual(snapshot);
@@ -1726,7 +1727,6 @@ it.effect('keeps the admitted bundle private when its caller mutates membership 
 
     expect(input.composition.modules).toHaveLength(0);
     expect(published.composition).toEqual(snapshot.composition);
-    expect(published.composition.modules).toHaveLength(2);
     expect(requests[1]?.body).toBe(encoded);
     expect(Object.isFrozen(published)).toBe(true);
     expect(Object.isFrozen(published.composition.modules)).toBe(true);

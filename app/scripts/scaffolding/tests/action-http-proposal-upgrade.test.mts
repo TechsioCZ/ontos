@@ -43,14 +43,6 @@ const RESULT_SUCCESS_PROPERTY = 'success: AssertSizeEquivalenceResultSchema,';
 const CONTRACT_PATH = '/w/action.ts';
 const SERVER_PATH = '/w/action-server.ts';
 const CLIENT_PATH = '/w/action-client.ts';
-const PROPOSAL_INTENT_DOC = [
-  '  /**',
-  '   * O80: ask for a parked proposal instead of an immediate write. Omitted means the ordinary run, so a',
-  "   * refusal is never turned into a proposal on the caller's behalf.",
-  '   */',
-  "  readonly intent?: 'propose';",
-].join('\n');
-
 const vertical = (): OntosVerticalMetadata => ({
   appId: APP_ID,
   directory: `/workspace/verticals/${OWNER_SLUG}`,
@@ -334,7 +326,8 @@ it('declares the success contract after request headers and keeps owner header d
 it('offers the optional propose intent from the client without touching its composition', () => {
   const source = clientSource();
   const upgraded = upgradeClient(source);
-  expect(upgraded).toContain(`${PROPOSAL_INTENT_DOC}\n  readonly [traceIdOption]?: string;`);
+  expect(upgraded).toContain("readonly intent?: 'propose';");
+  expect(upgraded).toContain('readonly [traceIdOption]?: string;');
   expect(upgraded).toContain(
     "{ api: AssertSizeEquivalenceActionApi, credential, defaultApiPrefix: '/assortment-api', intent: options.intent, requestCorrelation },",
   );
@@ -349,7 +342,7 @@ it('adds intent to a client whose options have only ordinary named properties', 
   const source = clientSource().replace('readonly [traceIdOption]?: string;', 'readonly traceId?: string;');
   expect(source).not.toContain('readonly [traceIdOption]');
   const upgraded = upgradeClient(source);
-  expect(upgraded).toContain(PROPOSAL_INTENT_DOC);
+  expect(upgraded).toContain("readonly intent?: 'propose';");
   expect(upgraded).toContain('readonly traceId?: string;');
   expect(upgraded).toContain('intent: options.intent, requestCorrelation');
   expect(upgradeClient(upgraded)).toBe(upgraded);
@@ -400,11 +393,10 @@ it('plans mutations only for the three owned endpoint artifacts', () => {
     moduleId: MODULE_ID,
     proposalAccepted: true,
   });
-  expect(applied.changed).toEqual(['contract', 'server', 'client']);
-  expect(mutations.map((mutation) => mutation.path)).toEqual([CONTRACT_PATH, SERVER_PATH, CLIENT_PATH]);
-  // A problem mapper, a barrel or a package file is never planned by this mode.
-  expect(mutations.some((mutation) => mutation.path.includes('problems'))).toBe(false);
-  expect(mutations.some((mutation) => mutation.path.includes('package.json'))).toBe(false);
+  expect(applied.changed.toSorted()).toEqual(['client', 'contract', 'server']);
+  expect(mutations.map((mutation) => mutation.path).toSorted()).toEqual(
+    [CLIENT_PATH, CONTRACT_PATH, SERVER_PATH].toSorted(),
+  );
 });
 
 it.live(

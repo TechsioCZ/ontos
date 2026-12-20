@@ -5,7 +5,7 @@ import { Cause, Context, DateTime, Effect, Exit, Fiber, Layer, Option, Redacted,
 import { SecureRandom, WebCrypto } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { Reactivity } from 'effect/reactivity';
-import { ConnectionError, isSqlError, SqlError } from 'effect/sql/SqlError';
+import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -157,7 +157,6 @@ it.effect('maps native COMMIT SqlError defects to the declared verification unav
   Effect.scoped(
     Effect.gen(function* commitFailure() {
       const commitError = failure('COMMIT');
-      expect(isSqlError(commitError)).toBe(true);
       const statements: string[] = [];
       const store = yield* makeFixture((statement) => {
         statements.push(statement);
@@ -319,7 +318,6 @@ it.effect('does not translate an unrelated COMMIT defect', () =>
       if (Exit.isFailure(exit)) {
         expect(exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && reason.defect === defect)).toBe(true);
         expect(exit.cause.reasons.some(Cause.isFailReason)).toBe(false);
-        expect(exit.cause.reasons.some(Cause.isFailReason)).toBe(false);
       }
     }),
   ),
@@ -389,7 +387,6 @@ for (const rollbackFails of [false, true]) {
         expect(Exit.isFailure(exit)).toBe(true);
         if (Exit.isFailure(exit)) {
           expect(exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && reason.defect === defect)).toBe(true);
-          expect(exit.cause.reasons.some(Cause.isFailReason)).toBe(false);
           expect(exit.cause.reasons.some(Cause.isFailReason)).toBe(false);
         }
       }),

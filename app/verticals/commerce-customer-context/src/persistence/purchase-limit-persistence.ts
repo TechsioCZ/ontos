@@ -1339,9 +1339,3 @@ export const purchaseLimitPersistenceLayer = Layer.mergeAll(
   purchaseLimitEvaluationSourceFactoryLayer,
   purchaseApprovalTriggerEvidenceSourceFactoryLayer,
 );
-
-export const purchaseLimitRoutineAllowlist = Object.freeze([
-  readCurrentPurchaseProposalRoutine,
-  readPurchaseLimitPoliciesRoutine,
-  changePurchaseLimitPolicyRoutine,
-]);

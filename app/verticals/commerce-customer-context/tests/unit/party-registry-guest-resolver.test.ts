@@ -1,12 +1,8 @@
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { GuestPartyResolutionResponse } from '@app/party-registry/api';
-import {
-  makePartyRegistryGuestResolver,
-  PartyRegistryGuestResolverFactory,
-  partyRegistryGuestResolverFactoryLive,
-} from '../../src/integrations/party-registry-guest-resolver.ts';
+import { makePartyRegistryGuestResolver } from '../../src/integrations/party-registry-guest-resolver.ts';
 import { ProfilePersistenceDependencyFailure } from '../../src/persistence/profile-persistence.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -114,13 +110,6 @@ it.effect('rejects owner Party references from another Tenant before CCC mutatio
       }),
     ),
   ),
-);
-
-it.effect('installs the live factory as the production-injectable owner seam', () =>
-  Effect.gen(function* verifyLayer() {
-    const factory = yield* PartyRegistryGuestResolverFactory;
-    expect(Predicate.isFunction(factory.make)).toBe(true);
-  }).pipe(Effect.provide(partyRegistryGuestResolverFactoryLive)),
 );
 
 it.effect('preserves insufficient Guest identity evidence without synthesizing Party attribution', () =>

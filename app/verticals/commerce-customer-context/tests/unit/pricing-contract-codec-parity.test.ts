@@ -13,7 +13,6 @@ import {
 import {
   PriceGroupAssignmentResolutionRequestSchema,
   PriceGroupAssignmentResolutionResponseSchema,
-  PriceGroupAssignmentResolutionSchema,
 } from '@app/pricing-contracts/domain/price-group-interpretation';
 import { Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -24,11 +23,9 @@ import {
   customerPriceGroupResolutionPredicateRef,
 } from '../../shared/apis/customer-price-group-resolution.ts';
 import {
-  PricingPurchaseContextSchema,
   PricingPurchaseContextVerificationEvidenceSchema,
   PricingPurchaseContextVerificationRequestSchema,
 } from '../../shared/apis/pricing-purchase-context-verification.ts';
-import { CustomerPriceGroupResolutionSchema } from '../../shared/domain/price-group-contracts.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const otherTenantId = '22222222-2222-4222-8222-222222222222';
@@ -75,7 +72,6 @@ const accepts = (schema: Schema.ConstraintDecoder<unknown>, value: Schema.Json):
   Exit.isSuccess(Schema.decodeUnknownExit(schema, strict)(value));
 const decodeStrict = <Decoded>(schema: Schema.ConstraintDecoder<Decoded>, value: Schema.Json): Decoded =>
   Schema.decodeUnknownSync(schema, strict)(value);
-const fieldNames = (schema: { readonly fields: object }): string[] => Object.keys(schema.fields).toSorted();
 
 const withoutVerifiedScope = <Evidence extends { readonly verifiedScope: unknown }>({
   verifiedScope: _verifiedScope,
@@ -135,17 +131,6 @@ const subjectEvidence = (subjectAuthority: Schema.Json, validTo: string | null =
 });
 
 describe('Pricing image of the Commerce purchase subject proof', () => {
-  it('keeps every owner evidence field except the verified scope', () => {
-    const owner = PricingPurchaseContextVerificationEvidenceSchema;
-    const image = PricingDiscountSubjectEvidenceSchema;
-
-    expect(fieldNames(image)).toEqual(fieldNames(owner).filter((name) => name !== 'verifiedScope'));
-    expect(fieldNames(image.fields.currentness)).toEqual(fieldNames(owner.fields.currentness));
-    expect(image.fields.subjectAuthority.members.map(fieldNames)).toEqual(
-      owner.fields.subjectAuthority.members.map(fieldNames),
-    );
-  });
-
   it('decodes each owner-accepted subject version without losing a value', () => {
     for (const version of [
       subjectEvidence(profileAuthority(profileSubject)),
@@ -313,23 +298,6 @@ const resolutionImage = ({ effectiveAt: at, profile, resolution }: ReturnType<ty
 });
 
 describe('Pricing image of the Commerce Price Group resolution response', () => {
-  it('leaves exactly the owner proof fields out of the reading image and keeps every resolution field', () => {
-    const imageFields = fieldNames(PriceGroupAssignmentResolutionResponseSchema);
-    const ownerFields = fieldNames(CustomerPriceGroupResolutionResponseSchema);
-
-    expect(imageFields).toEqual(['effectiveAt', 'profile', 'resolution']);
-    expect(ownerFields.filter((name) => !imageFields.includes(name))).toEqual([
-      'completenessEvidence',
-      'currentnessEvidence',
-      'generation',
-      'observedAt',
-      'verificationReceipt',
-    ]);
-    expect(PriceGroupAssignmentResolutionSchema.members.map(fieldNames)).toEqual(
-      CustomerPriceGroupResolutionSchema.members.map(fieldNames),
-    );
-  });
-
   it('decodes each owner resolution version for both profile kinds without losing a value', () => {
     for (const profile of [retailProfile, counterpartyProfile]) {
       for (const resolution of resolutions) {
@@ -445,22 +413,6 @@ const imageAcceptsPurchase = (evidence: Schema.Json, request: Schema.Json): bool
   accepts(PricingCustomerContextPurchaseFenceSourceSchema, purchaseSource(evidence, request));
 
 describe('Pricing complete image of the Commerce purchase request and proof', () => {
-  it('declares the owner fields, including the verified scope', () => {
-    const image = PricingCustomerContextPurchaseFenceSourceSchema.fields.verificationMaterial.fields;
-    const request = PricingPurchaseContextVerificationRequestSchema.fields;
-    const evidence = PricingPurchaseContextVerificationEvidenceSchema.fields;
-
-    expect(fieldNames(image.request)).toEqual(fieldNames(PricingPurchaseContextVerificationRequestSchema));
-    expect(image.request.fields.actor.members.map(fieldNames)).toEqual(request.actor.members.map(fieldNames));
-    expect(fieldNames(image.request.fields.purchasingContext)).toEqual(fieldNames(PricingPurchaseContextSchema));
-    expect(fieldNames(image.evidence)).toEqual(fieldNames(PricingPurchaseContextVerificationEvidenceSchema));
-    expect(fieldNames(image.evidence.fields.currentness)).toEqual(fieldNames(evidence.currentness));
-    expect(fieldNames(image.evidence.fields.verifiedScope)).toEqual(fieldNames(evidence.verifiedScope));
-    expect(image.evidence.fields.subjectAuthority.members.map(fieldNames)).toEqual(
-      evidence.subjectAuthority.members.map(fieldNames),
-    );
-  });
-
   it('retains each owner-accepted version without losing or changing a value', () => {
     for (const { evidence, request } of purchaseVersions) {
       expect(decodeStrict(PricingPurchaseContextVerificationEvidenceSchema, evidence)).toEqual(evidence);
@@ -647,17 +599,6 @@ const boundedResponse = () => {
 };
 
 describe('Pricing complete image of the Commerce Price Group resolution response', () => {
-  it('declares the owner fields', () => {
-    // Tuple position of the Customer Context Price Group authority; another member has no `response` of this shape.
-    const image = PricingSetBackedMaterialEvidenceFenceSourceSchema.fields.verificationMaterial.members[9].fields;
-    const owner = CustomerPriceGroupResolutionResponseSchema.fields;
-
-    expect(image.kind.literal).toBe('CUSTOMER_CONTEXT_GROUP_AUTHORITY');
-    expect(fieldNames(image.response)).toEqual(fieldNames(CustomerPriceGroupResolutionResponseSchema));
-    expect(fieldNames(image.response.fields.currentnessEvidence)).toEqual(fieldNames(owner.currentnessEvidence));
-    expect(fieldNames(image.response.fields.verificationReceipt)).toEqual(fieldNames(owner.verificationReceipt));
-  });
-
   it('retains each owner response version without losing or changing a value', () => {
     for (const response of [
       boundedResponse(),

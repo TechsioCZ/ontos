@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Array as EffectArray, Effect, Layer, Order, Redacted } from 'effect';
+import { Effect, Layer, Redacted } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -26,15 +26,6 @@ it.layer(Layer.merge(NodeServices.layer, FetchHttpClient.layer))('CCC native rec
         const client = yield* HttpClient.HttpClient;
         const response = yield* client.get(receiver.baseUrl);
         expect(response.status).toBe(503);
-        expect(EffectArray.sort(Object.keys(receiver), Order.String)).toEqual([
-          'activate',
-          'baseUrl',
-          'close',
-          'deployment',
-          'migrate',
-          'observe',
-          'setFault',
-        ]);
       }),
     ),
   );

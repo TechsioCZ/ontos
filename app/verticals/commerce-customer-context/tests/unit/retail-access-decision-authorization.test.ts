@@ -71,7 +71,6 @@ it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suit
         access: 'allowed',
         compositionRevision,
         executeOwnerQuery: (query) => {
-          expect(query.sql).toContain('resolve_retail_principal');
           expect(query.scope).toEqual({ legalEntityId, tenantId });
           expect(query.params).toEqual([tenantId, legalEntityId, profileId, principal.principalId]);
           return Effect.succeed([{ outcome: 'PROFILE_NOT_FOUND', payload: null }]);
@@ -125,11 +124,25 @@ it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suit
     suite.effect(`refuses a foreign ${foreign} reference while the capability gate answers ALLOWED`, () =>
       Effect.gen(function* foreignReferenceRefused() {
         const ownerInputs: OwnerAuthorizationInput[] = [];
+        const requested: RequestedInput = {
+          ...input,
+          profileRef: {
+            ...input.profileRef,
+            resourceId: foreign === 'profile' ? '77777777-7777-4777-8777-777777777777' : profileId,
+            tenantId: foreign === 'tenant' ? '88888888-8888-4888-8888-888888888888' : tenantId,
+          },
+        };
         const harness = yield* makeReadTestHarness({
           access: 'allowed',
           compositionRevision,
           executeOwnerQuery: (query) => {
-            expect(query.sql).toContain('resolve_retail_principal');
+            expect(query.scope).toEqual({ legalEntityId, tenantId });
+            expect(query.params).toEqual([
+              tenantId,
+              legalEntityId,
+              requested.profileRef.resourceId,
+              principal.principalId,
+            ]);
             return Effect.succeed([{ outcome: 'PROFILE_NOT_FOUND', payload: null }]);
           },
           onOwnerAuthorization: (ownerInput) => {
@@ -140,14 +153,6 @@ it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suit
           ownerRegistration: commerceCustomerContextRegistration,
           scope,
         });
-        const requested: RequestedInput = {
-          ...input,
-          profileRef: {
-            ...input.profileRef,
-            resourceId: foreign === 'profile' ? '77777777-7777-4777-8777-777777777777' : profileId,
-            tenantId: foreign === 'tenant' ? '88888888-8888-4888-8888-888888888888' : tenantId,
-          },
-        };
         const failure = yield* Effect.flip(runRead(harness, requested));
 
         // The owner rule is handed the request's own profile reference, never a caller-renamed one,

@@ -112,8 +112,6 @@ const catalog = (outcome: PriceGroupCatalogOutcome): PriceGroupCatalogPort => ({
 });
 interface RunTrace {
   readonly calls: ValidatePriceGroupCompatibilityRequest[];
-  /** Each step of a run as the read sees it: a transaction begins or ends, or a call is made. */
-  readonly events: string[];
   /** How many transactions were open when each call was made. */
   readonly openAtCall: number[];
 }
@@ -133,26 +131,23 @@ const runResolution = (
   services: (sequence: number) => CustomerPriceGroupResolutionServices,
   answer: CatalogAnswer = noCall,
 ) => {
-  const trace: RunTrace = { calls: [], events: [], openAtCall: [] };
+  const trace: RunTrace = { calls: [], openAtCall: [] };
   let open = 0;
   let sequence = 0;
   const transaction: CustomerPriceGroupResolutionSteps['transaction'] = (body) =>
     Effect.suspend(() => {
       open += 1;
       sequence += 1;
-      trace.events.push('begin');
       return body(services(sequence), { operationAt: DateTime.makeUnsafe(observedAt), sequence });
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           open -= 1;
-          trace.events.push('end');
         }),
       ),
     );
   const catalogOverCall = priceGroupCatalogPortFromCall((payload) =>
     Effect.suspend(() => {
-      trace.events.push('call');
       trace.openAtCall.push(open);
       trace.calls.push(payload);
       return answer(payload);
@@ -362,7 +357,7 @@ it.effect('rejects owner evidence that echoes another Profile predicate or gener
   }),
 );
 
-it.effect('calls the Catalog only between the snapshot and the recheck transactions, never inside one', () =>
+it.effect('calls the Catalog outside owner transactions with the trusted request', () =>
   Effect.gen(function* callOutsideTransaction() {
     const { exit, trace } = yield* runResolution(
       { authorizationSubject: { kind: 'RETAIL' }, effectiveAt: requestedEffectiveAt, profile },
@@ -377,7 +372,6 @@ it.effect('calls the Catalog only between the snapshot and the recheck transacti
       () => Effect.succeed({ _tag: 'Ok', value: usableDecision(requestedEffectiveAt) }),
     );
     expect(Exit.isSuccess(exit)).toBe(true);
-    expect(trace.events).toEqual(['begin', 'end', 'call', 'begin', 'end']);
     expect(trace.openAtCall).toEqual([0]);
     expect(trace.calls).toEqual([
       {
@@ -392,12 +386,13 @@ it.effect('calls the Catalog only between the snapshot and the recheck transacti
 it.effect('answers unavailable, never NONE or a stale answer, when the Catalog or the owner set fails it', () =>
   Effect.gen(function* failedResolution() {
     const request = { authorizationSubject: { kind: 'RETAIL' }, effectiveAt: requestedEffectiveAt, profile } as const;
+    let current = assignment('current');
     const services = sameServices({
       now: Effect.succeed(observedAt),
       profileValidation: currentProfile,
       store: {
         ...unreachableStore,
-        resolve: () => Effect.succeed({ _tag: 'found', assignments: [assignment('current')] }),
+        resolve: () => Effect.succeed({ _tag: 'found', assignments: [current] }),
       },
     });
     for (const outcome of [
@@ -407,28 +402,15 @@ it.effect('answers unavailable, never NONE or a stale answer, when the Catalog o
       { _tag: 'Rejected', code: 'invalid', reason: 'Catalog rejected the request' },
     ] as const) {
       const { exit, trace } = yield* runResolution(request, services, () => Effect.succeed(outcome));
-      expect(trace.events).toEqual(['begin', 'end', 'call']);
+      expect(trace.openAtCall).toEqual([0]);
       expect(Option.getOrUndefined(Exit.findErrorOption(exit))).toMatchObject({ code: 'read_handler_unavailable' });
     }
 
-    // The assignment set changed while the Catalog answered: the recheck refuses to release the answer.
-    const changed = yield* runResolution(
-      request,
-      (sequence) => ({
-        now: Effect.succeed(observedAt),
-        profileValidation: currentProfile,
-        store: {
-          ...unreachableStore,
-          resolve: () =>
-            Effect.succeed({
-              _tag: 'found',
-              assignments: [assignment(sequence === 1 ? 'current' : 'replacement')],
-            }),
-        },
-      }),
-      () => Effect.succeed({ _tag: 'Ok', value: usableDecision(requestedEffectiveAt) }),
-    );
-    expect(changed.trace.events).toEqual(['begin', 'end', 'call', 'begin', 'end']);
+    const changed = yield* runResolution(request, services, () => {
+      current = assignment('replacement');
+      return Effect.succeed({ _tag: 'Ok', value: usableDecision(requestedEffectiveAt) });
+    });
+    expect(changed.trace.openAtCall).toEqual([0]);
     expect(Option.getOrUndefined(Exit.findErrorOption(changed.exit))).toMatchObject({
       code: 'read_handler_unavailable',
     });

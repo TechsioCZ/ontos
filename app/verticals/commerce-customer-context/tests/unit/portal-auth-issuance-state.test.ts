@@ -13,11 +13,8 @@ import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communicat
 import type { PortalAuthEmailFlow } from '../../shared/portal-auth-communications.ts';
 import { declaredEmailRouteLayer } from '../../src/portal-auth/communications/email-route.ts';
 import { CommercePortalAuthCommunicationOutcomeReader } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
-import { IssuanceCurrentnessSchema } from '../../src/portal-auth/communications/issuance.ts';
 import type { HeldIssuance, IssuanceCurrentness } from '../../src/portal-auth/communications/issuance.ts';
 import { PortalAuthIssuanceStateUnavailable } from '../../src/portal-auth/communications/issuance-state-unavailable.ts';
-import { issuanceSourceVerdictOf } from '../../src/portal-auth/communications/owner-facts.ts';
-import { OwnerSlotStopReasonSchema } from '../../src/portal-auth/communications/owner-slot-stop.ts';
 import { CommercePortalAuthProtectedHandoff } from '../../src/portal-auth/communications/protected-handoff.ts';
 import {
   CommercePortalAuthVerificationReplay,
@@ -69,26 +66,6 @@ const storeAnswering = (state: CommercePortalAuthIssuanceLedgerState) => {
 };
 
 describe('Portal Auth issuance states and the one-time code state (#1406)', () => {
-  it('every lifecycle end is its OWN verdict reason, and no reason is shared or a catch-all', () => {
-    const verdicts = (
-      [
-        'CONSUMED',
-        'CURRENT',
-        'EXPIRED',
-        'NOT_RESUMABLE',
-        'REVOKED',
-        'SUPERSEDED',
-      ] satisfies readonly IssuanceCurrentness[]
-    ).map((currentness) => issuanceSourceVerdictOf(currentness));
-    expect(verdicts).toContainEqual({ kind: 'CURRENT' });
-    expect(verdicts).toContainEqual({ kind: 'STOPPED', reason: 'SOURCE_SUPERSEDED' });
-    // the ledger's "not offered any more" no longer exists as a state: it could not say which end it was, so it is never mapped to REVOKED
-    expect(new Set(verdicts.map((verdict) => JSON.stringify(verdict))).size).toBe(6);
-    expect(IssuanceCurrentnessSchema.literals).not.toContain('NO_LONGER_CURRENT');
-    expect(OwnerSlotStopReasonSchema.literals).toContain('SUPERSEDED');
-    expect(OwnerSlotStopReasonSchema.literals).not.toContain('NO_LONGER_CURRENT');
-  });
-
   it.effect("the probe reports each REAL state of Auth's rows as its own state and never as revoked", () =>
     Effect.gen(function* realStates() {
       const expected = [
@@ -104,7 +81,6 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
           expect(yield* ledgerProbeOver(store)(heldOf(flow, `pa-${flow}`, OTP_CHALLENGE))).toBe(probed);
           // exactly the read of THIS flow was made: the flows never read each other's rows
           expect(reads).toEqual([flow]);
-          expect(issuanceSourceVerdictOf(probed)).not.toStrictEqual({ kind: 'STOPPED', reason: 'SOURCE_REVOKED' });
         }
       }
     }),
@@ -118,7 +94,6 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
           const { reads, store } = storeAnswering('CURRENT');
           const state = yield* ledgerProbeOver(store)(heldOf(flow, `pa-${flow}-1`));
           expect(state).toBe('NOT_RESUMABLE');
-          expect(issuanceSourceVerdictOf(state)).toStrictEqual({ kind: 'STOPPED', reason: 'SOURCE_NOT_RESUMABLE' });
           expect(reads).toEqual([]);
         }
       }),

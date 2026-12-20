@@ -1,6 +1,7 @@
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { CurrentSupportedCurrenciesResponseSchema } from '@app/pricing-contracts';
-import { Effect, Match, Redacted, Schema } from 'effect';
+import { Effect, Match, Predicate, Redacted, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { PurchaseCurrencyPurchasingContextPort } from '../../shared/domain/purchase-currency-context-port.ts';
@@ -160,6 +161,8 @@ const runtimeServices = (pricingPort: PurchaseCurrencyPricingPortService) =>
 describe('Purchase Currency Pricing runtime proof', () => {
   it.effect('resolves CZK through the Tenant support read while keeping purchase context separate', () =>
     Effect.gen(function* validCzk() {
+      const observedAt = '2026-09-22T10:01:00.000Z';
+      yield* TestClock.setTime(Date.parse(observedAt));
       const pricingCalls: unknown[] = [];
       const pricingPort = yield* purchaseCurrencyPricingPortFromEnvironment(
         {
@@ -178,7 +181,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
         scope: handlerScope,
         services,
       });
-      const currentOwnerResponse = currentPricingResponse(response.result.evidence.requestedAt);
+      const currentOwnerResponse = currentPricingResponse(observedAt);
       if (currentOwnerResponse.outcome !== 'SUPPORTED_CURRENCIES_CURRENT') {
         throw new Error('The test owner response must be Current');
       }
@@ -190,7 +193,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
           credential: 'Bearer pricing-owner-issued',
           options: { baseUrl: new URL('https://shell.example.test/owner-api'), compositionRevision: 'a'.repeat(64) },
           payload: {
-            effectiveAt: response.result.evidence.requestedAt,
+            effectiveAt: observedAt,
             tenantId,
           },
         },
@@ -205,13 +208,16 @@ describe('Purchase Currency Pricing runtime proof', () => {
             policyCompleteness: policy.completeness,
             policyRevisionIds: policy.policyRevisionIds,
             pricingSupport: expectedPricingSupport,
-            requestedAt: response.result.evidence.requestedAt,
+            requestedAt: observedAt,
           },
           source: 'POLICY_DEFAULT',
         },
       });
       expect(JSON.stringify(response)).not.toContain('pricing-owner-issued');
-      expect(JSON.stringify(response)).not.toContain('pricing:exact-current-context');
+      if (!Predicate.isTagged(pricingSubject, 'Originator')) {
+        throw new Error('Expected an originator fixture');
+      }
+      expect(JSON.stringify(response)).not.toContain(pricingSubject.actionInvocationId);
     }),
   );
 

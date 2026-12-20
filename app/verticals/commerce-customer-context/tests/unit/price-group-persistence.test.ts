@@ -8,7 +8,6 @@ import { CustomerPriceGroupPersistenceUnavailable } from '../../shared/domain/pr
 import {
   customerPriceGroupAssignmentStoreForTransaction,
   customerPriceGroupProfileValidationForTransaction,
-  priceGroupRoutineAllowlist,
 } from '../../src/persistence/price-group-persistence.ts';
 import type { PriceGroupRoutineInvoker } from '../../src/persistence/price-group-persistence.ts';
 
@@ -118,6 +117,12 @@ const transactionReturning = (
 ) => {
   const fake = {
     invoke: (routine: ScopedRoutineDefinition, values: readonly unknown[]) => {
+      expect(routine.ownerModuleKey).toBe('commerce.customer-context');
+      expect(routine.schema).toBe('commerce_customer_context');
+      expect(routine.parameters.slice(0, 2)).toEqual([
+        { source: 'tenantId', type: 'uuid' },
+        { source: 'legalEntityId', type: 'uuid' },
+      ]);
       calls.push({ name: routine.name, values });
       const configured = responses[routine.name];
       if (configured !== undefined) {
@@ -165,26 +170,54 @@ const transactionReturning = (
   return fake as PriceGroupRoutineInvoker;
 };
 
-it('declares an immutable eight-routine allowlist with Core-injected scope first', () => {
-  expect(priceGroupRoutineAllowlist.map(({ name }) => name)).toEqual([
-    'inspect_price_group_profile',
-    'read_price_group_assignments',
-    'resolve_price_group_assignments',
-    'assign_price_group',
-    'remove_price_group_assignment',
-    'migrate_price_group_assignments',
-    'read_price_group_assignment_compatibility_evidence',
-    'bind_price_group_assignment_compatibility_evidence',
-  ]);
-  for (const routine of priceGroupRoutineAllowlist) {
-    expect(Object.isFrozen(routine)).toBe(true);
-    expect(routine.ownerModuleKey).toBe('commerce.customer-context');
-    expect(routine.parameters.slice(0, 2)).toEqual([
-      { source: 'tenantId', type: 'uuid' },
-      { source: 'legalEntityId', type: 'uuid' },
+it.effect('lists scoped assignments and reads their compatibility evidence', () =>
+  Effect.gen(function* listAssignments() {
+    const calls: { readonly name: string; readonly values: readonly unknown[] }[] = [];
+    const store = customerPriceGroupAssignmentStoreForTransaction(
+      transactionReturning([{ ...assignmentRow, outcome: 'FOUND' }], calls),
+      scope,
+    );
+    const result = yield* store.list(profile);
+    expect(result).toMatchObject({ _tag: 'found' });
+    expect(calls.map(({ name }) => name)).toEqual([
+      'read_price_group_assignments',
+      'read_price_group_assignment_compatibility_evidence',
     ]);
-  }
-});
+  }),
+);
+
+it.effect('binds compatibility evidence for an organization assignment', () =>
+  Effect.gen(function* assignOrganization() {
+    const calls: { readonly name: string; readonly values: readonly unknown[] }[] = [];
+    const store = customerPriceGroupAssignmentStoreForTransaction(
+      transactionReturning(
+        [{ ...assignmentRow, changed: true, outcome: 'ASSIGNED', profile_state: null, replaced_assignment_id: null }],
+        calls,
+      ),
+      scope,
+    );
+    const result = yield* store.assign({
+      actionInvocationId,
+      compatibility,
+      counterpartyRef,
+      effectiveFrom: assignmentRow.effective_from,
+      effectiveTo: null,
+      expectedProfileRevision: 3,
+      organizationBusiness: true,
+      priceGroupRef,
+      principalId,
+      profile: counterpartyProfile,
+      reason: assignmentRow.reason,
+      recordedAt: assignmentRow.recorded_at,
+      tenantId,
+    });
+    expect(result).toMatchObject({ _tag: 'assigned', assignment: { compatibility }, changed: true });
+    expect(calls.map(({ name }) => name)).toEqual([
+      'assign_organization_price_group',
+      'bind_price_group_assignment_compatibility_evidence',
+    ]);
+  }),
+);
 
 it.effect('maps profile reconciliation and exact Counterparty association from the atomic gate', () =>
   Effect.gen(function* profileGate() {
@@ -590,16 +623,20 @@ it.effect('returns the complete migration conflict inventory without partial suc
 it.effect('maps atomic retroactive schedule rejection for every mutation family', () =>
   Effect.gen(function* retroactiveSchedule() {
     const nullable = Object.fromEntries(Object.keys(assignmentRow).map((key) => [key, null]));
+    const calls: { readonly name: string; readonly values: readonly unknown[] }[] = [];
     const assignmentStore = customerPriceGroupAssignmentStoreForTransaction(
-      transactionReturning([
-        {
-          ...nullable,
-          changed: false,
-          outcome: 'RETROACTIVE_SCHEDULE',
-          profile_state: null,
-          replaced_assignment_id: null,
-        },
-      ]),
+      transactionReturning(
+        [
+          {
+            ...nullable,
+            changed: false,
+            outcome: 'RETROACTIVE_SCHEDULE',
+            profile_state: null,
+            replaced_assignment_id: null,
+          },
+        ],
+        calls,
+      ),
       scope,
     );
     const assignment = yield* assignmentStore.assign({
@@ -617,14 +654,17 @@ it.effect('maps atomic retroactive schedule rejection for every mutation family'
     });
 
     const removalStore = customerPriceGroupAssignmentStoreForTransaction(
-      transactionReturning([
-        {
-          ...nullable,
-          changed: false,
-          current_revision: 0,
-          outcome: 'RETROACTIVE_SCHEDULE',
-        },
-      ]),
+      transactionReturning(
+        [
+          {
+            ...nullable,
+            changed: false,
+            current_revision: 0,
+            outcome: 'RETROACTIVE_SCHEDULE',
+          },
+        ],
+        calls,
+      ),
       scope,
     );
     const removal = yield* removalStore.remove({
@@ -645,17 +685,20 @@ it.effect('maps atomic retroactive schedule rejection for every mutation family'
     });
 
     const migrationStore = customerPriceGroupAssignmentStoreForTransaction(
-      transactionReturning([
-        {
-          ...nullable,
-          changed: false,
-          conflict_assignment_id: null,
-          conflict_reason: null,
-          outcome: 'RETROACTIVE_SCHEDULE',
-          profile_id: null,
-          profile_kind: null,
-        },
-      ]),
+      transactionReturning(
+        [
+          {
+            ...nullable,
+            changed: false,
+            conflict_assignment_id: null,
+            conflict_reason: null,
+            outcome: 'RETROACTIVE_SCHEDULE',
+            profile_id: null,
+            profile_kind: null,
+          },
+        ],
+        calls,
+      ),
       scope,
     );
     const migration = yield* migrationStore.migrate({
@@ -683,6 +726,11 @@ it.effect('maps atomic retroactive schedule rejection for every mutation family'
       tenantId,
     });
 
+    expect(calls.map(({ name }) => name)).toEqual([
+      'assign_price_group',
+      'remove_price_group_assignment',
+      'migrate_price_group_assignments',
+    ]);
     expect(assignment).toEqual({ _tag: 'retroactive_schedule' });
     expect(removal).toEqual({ _tag: 'retroactive_schedule' });
     expect(migration).toEqual({ _tag: 'retroactive_schedule' });

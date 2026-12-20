@@ -107,6 +107,13 @@ const unusedSeams = {
   crypto: testCrypto,
 };
 
+const serverScope = {
+  legalEntityId,
+  operationalScope: verifiedOperationalScope,
+  requestCorrelation: 'server-profile-role-read',
+  tenantId,
+};
+
 const resolverWith = (execute: CounterpartyReadExecutor) =>
   makeProfileCounterpartyRoleEligibilityResolver(
     {
@@ -132,7 +139,11 @@ it.effect('accepts one exact Current CUSTOMER role and preserves immutable Party
       return Effect.succeed(response);
     }) satisfies CounterpartyReadExecutor;
 
-    const result = yield* resolverWith(execute)({ counterpartyResourceId, tenantId });
+    const factory = yield* ProfileCounterpartyRoleEligibilityResolverFactory;
+    const result = yield* factory.make(
+      { ...serverScope, requestCorrelation: 'profile-create:invocation-1' },
+      execute,
+    )({ counterpartyResourceId, tenantId });
 
     expect(observed).toEqual({
       correlation: 'profile-create:invocation-1',
@@ -151,7 +162,7 @@ it.effect('accepts one exact Current CUSTOMER role and preserves immutable Party
       roleResourceId,
       roleResourceRevision: recordedAt,
     });
-  }),
+  }).pipe(Effect.provide(profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(nodeCryptoLayer)))),
 );
 
 it.effect('fails closed when Party Registry returns another managed Legal Entity', () =>
@@ -276,27 +287,6 @@ it.effect('maps governed Party Registry failures to the typed persistence depend
   }),
 );
 
-it.effect('publishes the production resolver through its contextual factory Layer', () =>
-  Effect.gen(function* contextualRoleResolverFactory() {
-    const factory = yield* ProfileCounterpartyRoleEligibilityResolverFactory;
-    const resolver = factory.make({
-      legalEntityId,
-      operationalScope: verifiedOperationalScope,
-      requestCorrelation: 'profile-create:invocation-1',
-      tenantId,
-    });
-
-    expect(resolver).toBeDefined();
-  }).pipe(Effect.provide(profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(nodeCryptoLayer)))),
-);
-
-const serverScope = {
-  legalEntityId,
-  operationalScope: verifiedOperationalScope,
-  requestCorrelation: 'server-profile-role-read',
-  tenantId,
-};
-
 it.effect('resolves through a delegated Assertion subject and the authorized Party HTTP client', () =>
   Effect.gen(function* serverAuthorizedRead() {
     yield* TestClock.setTime(Date.parse(now));
@@ -318,7 +308,6 @@ it.effect('resolves through a delegated Assertion subject and the authorized Par
       );
     };
     const resolve = makeProfileCounterpartyRoleEligibilityResolver(serverScope, { acquire, crypto: testCrypto });
-    expect(globalThis).not.toHaveProperty('document');
 
     expect(
       yield* resolve({ counterpartyResourceId, tenantId }).pipe(
@@ -356,13 +345,7 @@ it.effect('resolves through a delegated Assertion subject and the authorized Par
 it.effect('fails closed without server composition authority', () =>
   Effect.gen(function* missingServerAuthority() {
     const failure = yield* Effect.flip(
-      makeProfileCounterpartyRoleEligibilityResolver(
-        serverScope,
-        unusedSeams,
-      )({
-        counterpartyResourceId,
-        tenantId,
-      }),
+      makeProfileCounterpartyRoleEligibilityResolver(serverScope, unusedSeams)({ counterpartyResourceId, tenantId }),
     );
     expect(failure).toBeInstanceOf(ProfilePersistenceDependencyFailure);
     expect(failure.reason).toBe('Party Registry Counterparty eligibility is unavailable');

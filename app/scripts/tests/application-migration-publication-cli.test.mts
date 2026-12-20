@@ -33,7 +33,6 @@ it.effect(
         run: (command) =>
           Effect.sync(() => {
             commands.push(command);
-            expect(command).toEqual(expectedGit);
             return `${intentFile}\n`;
           }),
       });

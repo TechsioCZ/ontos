@@ -143,7 +143,6 @@ it('names the Counterparty and Storefront for the owner rule without promoting a
   // The v2 declaration gates the submit capability; the owner facts name the Counterparty and its
   // Storefront so the overlay checks the Counterparty's own grant (O67-Q1, O70).
   const resolveOwnerFacts = getActionOwnerFactsResolver(triggerPurchaseApprovalAction);
-  expect(resolveOwnerFacts).toBeDefined();
   expect(resolveOwnerFacts?.(payload, scopeWithoutTrustedStorefront)).toEqual({
     counterpartyId: counterpartyRef.resourceId,
     storefrontId,
@@ -180,8 +179,9 @@ it.effect('collects audit/read evidence and publishes the owner-returned approva
     };
     const result = yield* handler(payload, {
       actionInvocationId: 'purchase-approval-trigger:1',
-      addDomainEvent: ({ payloadJson, subjectResourceId }) =>
+      addDomainEvent: ({ eventType, payloadJson, subjectResourceId }) =>
         Effect.sync(() => {
+          expect(eventType).toBe('commerce.customer-context.purchase-approval-request-submitted.v1');
           publishedRequestRef = subjectResourceId;
           expect(payloadJson).toEqual({ outcome: 'SUBMITTED', requestRef: 'approval:1' });
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SAFETY: The handler only forwards this placeholder to addOutboxMessage, whose test stub ignores the event argument.
@@ -231,9 +231,6 @@ it.effect('collects audit/read evidence and publishes the owner-returned approva
     expect(submissionCalls).toBe(1);
     expect(boundInvocationId).toBe('purchase-approval-trigger:1');
     expect(publishedRequestRef).toBe('approval:1');
-    expect(Object.keys(triggerPurchaseApprovalAction.descriptor.domainEvents)).toEqual([
-      'commerce.customer-context.purchase-approval-request-submitted.v1',
-    ]);
   }),
 );
 

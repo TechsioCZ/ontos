@@ -15,6 +15,14 @@ import {
 } from '../../shared/domain/organization-profile-ico.ts';
 import { commerceSourceDelegationSubject } from './source-delegation-subject.ts';
 
+type EligibilityInput = Pick<OrganizationProfileIcoApplicabilityRequest, 'operation' | 'profileRef'>;
+
+export const buildOrganizationProfileIcoPrivacyRequest = (input: EligibilityInput) =>
+  Schema.decodeUnknownEffect(OrganizationProfileIcoApplicabilityRequestSchema)({
+    ...input,
+    fields: ORGANIZATION_PROFILE_ICO_FIELDS,
+  });
+
 const [allowed] = OrganizationProfileIcoApplicabilityResponseSchema.members;
 export type OrganizationProfileIcoAuthority = typeof allowed.Type;
 export class CommerceOrganizationProfileIcoEligibility extends Context.Service<
@@ -22,7 +30,7 @@ export class CommerceOrganizationProfileIcoEligibility extends Context.Service<
   {
     readonly check: (
       scope: OperationalScope,
-      input: Pick<OrganizationProfileIcoApplicabilityRequest, 'operation' | 'profileRef'>,
+      input: EligibilityInput,
       requirementKey: string,
     ) => Effect.Effect<OrganizationProfileIcoAuthority, OrganizationProfileIcoRejected>;
   }
@@ -45,10 +53,7 @@ export const commerceOrganizationProfileIcoEligibilityLive = Layer.effect(
     return {
       check: Effect.fn('OrganizationProfileIcoEligibility.check')(function* check(scope, input, requirementKey) {
         yield* requireModuleOperation(requirementKey).pipe(Effect.mapError(unavailable));
-        const request = yield* Schema.decodeUnknownEffect(OrganizationProfileIcoApplicabilityRequestSchema)({
-          ...input,
-          fields: ORGANIZATION_PROFILE_ICO_FIELDS,
-        }).pipe(Effect.mapError(unavailable));
+        const request = yield* buildOrganizationProfileIcoPrivacyRequest(input).pipe(Effect.mapError(unavailable));
         const issued = yield* acquireDelegatedGatewayContext(
           {
             audience: 'privacy',

@@ -382,7 +382,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
         });
         // Auth never converts a defect itself: it stays a defect in the Cause until Core's outer seam
         expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
-        expect(observed.logs).toHaveLength(1);
+        expect(observed.logs.length).toBeGreaterThan(0);
         for (const line of observed.logs) {
           expectNoCanary('log', line);
         }

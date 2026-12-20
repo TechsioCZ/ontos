@@ -1,6 +1,6 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
-import { Array as EffectArray, Effect, Match, Option, Order, Predicate, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
 import {
   CustomerProfileIcoRequestSchema,
   CustomerProfileIcoResponseSchema,
@@ -166,13 +166,7 @@ it.effect('profile reads expose fail-closed reconciliation, trading, and Guest d
       reconciliationCaseRef,
       targetSubject: retailSubject,
     });
-    expect(
-      Match.value(profileRead).pipe(
-        Match.tag('PROFILE_RECONCILIATION_REQUIRED', () => true),
-        Match.tag('PROFILE_AVAILABLE', 'BOUND_PROFILE_AVAILABLE', 'BOUND_PROFILE_RECONCILIATION_REQUIRED', () => false),
-        Match.exhaustive,
-      ),
-    ).toBe(true);
+    expect(Predicate.isTagged(profileRead, 'PROFILE_RECONCILIATION_REQUIRED')).toBe(true);
 
     const tradingGate = yield* Schema.decodeUnknownEffect(CustomerProfileTradingGateResponseSchema)({
       evaluatedAt: '2026-09-09T10:00:00.000Z',
@@ -241,6 +235,7 @@ it.effect('reports migration required for exact Retail and Counterparty profiles
 
       const result = yield* readCustomerProfileIcoFromServices(input, tenantId, scopeLegalEntityId, { readProfile });
       expect(Schema.is(CustomerProfileIcoResponseSchema)(result)).toBe(true);
+      expect(Predicate.isTagged(result, 'MIGRATION_REQUIRED')).toBe(true);
       expect(result.profileRef).toStrictEqual(input.profileRef);
 
       const wrongSubject = yield* Effect.flip(
@@ -286,7 +281,7 @@ it.effect('fails closed before invoking profile services for a cross-Tenant Reso
           profileRef: { ...taggedRetailProfileRef, tenantId: otherTenantId },
         },
         tenantId,
-        legalEntityId,
+        sellingLegalEntityRef.resourceId,
         {
           readProfile: () =>
             Effect.sync(() => {
@@ -306,7 +301,7 @@ it.effect('fails closed when the authorized subject does not match the durable p
       readCustomerProfileFromServices(
         { authorizationSubject: retailSubject, profileRef: taggedRetailProfileRef },
         tenantId,
-        legalEntityId,
+        sellingLegalEntityRef.resourceId,
         {
           readProfile: () =>
             Effect.succeed({
@@ -370,12 +365,6 @@ it.effect('reads a bound Retail profile without a stated Party, still only in th
         unavailableSections: [],
       }),
     );
-    expect(EffectArray.sort(Object.keys(answer), Order.String)).toStrictEqual([
-      '_tag',
-      'completeness',
-      'profile',
-      'unavailableSections',
-    ]);
     expect(JSON.stringify(answer)).not.toContain(partyRef.resourceId);
     // The bound form is decided by the caller's own Current binding to this exact profile (#1422).
     expect(customerProfileSubjectOwnerFacts(input, {})).toStrictEqual({
@@ -568,12 +557,11 @@ it.effect('production Guest status mapping satisfies strict Core validation and 
     });
     // Only the routine port is scripted; the owner mapping and declared codec are real.
     for (const profileAvailable of [true, false]) {
-      const calls: { readonly name: string; readonly values: readonly unknown[] }[] = [];
       const transaction: ProfileScopedRoutineInvoker = {
         invoke: (routine, values) =>
           Effect.sync(() => {
-            calls.push({ name: routine.name, values });
-            if (calls.length === 1) {
+            if (routine.name === 'read_guest_attribution') {
+              expect(values).toEqual([input.attributionCorrelationId]);
               return [
                 {
                   outcome: 'ATTRIBUTION_AVAILABLE',
@@ -588,6 +576,8 @@ it.effect('production Guest status mapping satisfies strict Core validation and 
                 },
               ];
             }
+            expect(routine.name).toBe('read_profile_trading_gate');
+            expect(values).toEqual([profileId, 'RETAIL']);
             if (!profileAvailable) {
               return [{ outcome: 'PROFILE_NOT_FOUND', payload: null }];
             }
@@ -622,10 +612,6 @@ it.effect('production Guest status mapping satisfies strict Core validation and 
         onExcessProperty: 'error',
       })(mapped);
       const wire = yield* Schema.encodeEffect(GuestAttributionStatusResponseSchema)(validated);
-      expect(calls).toEqual([
-        { name: 'read_guest_attribution', values: [input.attributionCorrelationId] },
-        { name: 'read_profile_trading_gate', values: [profileId, 'RETAIL'] },
-      ]);
       if (validated.outcome.outcome === 'ATTRIBUTION_COMPLETED') {
         expect(profileAvailable).toBe(true);
         expect(validated.outcome.profile.kind).toBe('RETAIL');

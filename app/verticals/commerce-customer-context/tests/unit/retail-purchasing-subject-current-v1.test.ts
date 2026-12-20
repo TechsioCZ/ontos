@@ -1,6 +1,6 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import type { ProfileInstantSchema } from '../../shared/domain/profile-contracts.ts';
 import { RetailPurchasingSubjectCurrentV1RequestSchema } from '../../shared/apis/retail-purchasing-subject-current-v1.ts';
@@ -103,9 +103,7 @@ describe('Retail purchasing subject Current proof v1', () => {
     Effect.gen(function* currentProof() {
       const observed = yield* readRetailPurchasingSubjectCurrentV1(request, scope, servicesFor());
       const proof = proofFrom(observed);
-      if (proof === null) {
-        return;
-      }
+      assert.isNotNull(proof);
       expect(proof).toMatchObject({
         ownerRevision: 'binding-revision-1',
         principal: { principalId, tenantId },
@@ -131,9 +129,7 @@ describe('Retail purchasing subject Current proof v1', () => {
     Effect.gen(function* principalSubstitution() {
       const observed = yield* readRetailPurchasingSubjectCurrentV1(request, scope, servicesFor());
       const proof = proofFrom(observed);
-      if (proof === null) {
-        return;
-      }
+      assert.isNotNull(proof);
       const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof: {
           ...proof,
@@ -150,9 +146,7 @@ describe('Retail purchasing subject Current proof v1', () => {
     Effect.gen(function* bindingRevisionChanges() {
       const observed = yield* readRetailPurchasingSubjectCurrentV1(request, scope, servicesFor());
       const proof = proofFrom(observed);
-      if (proof === null) {
-        return;
-      }
+      assert.isNotNull(proof);
       const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof: proof,
         profileRef,
@@ -177,9 +171,7 @@ describe('Retail purchasing subject Current proof v1', () => {
     Effect.gen(function* nonCurrentOwner() {
       const observed = yield* readRetailPurchasingSubjectCurrentV1(request, scope, servicesFor());
       const proof = proofFrom(observed);
-      if (proof === null) {
-        return;
-      }
+      assert.isNotNull(proof);
       const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof: proof,
         profileRef,

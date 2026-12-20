@@ -112,7 +112,6 @@ it('starts each vertical dev server on its overlay port', () => {
       from: new URL(`${vertical.path}/modern.config.ts`, appRoot),
     });
     expect(config.server?.port, vertical.id).toBe(portOf(vertical.id));
-    expect(readText(`${vertical.path}/modern.config.ts`)).toContain('presetUltramodernWorkspace(');
   }
 });
 
@@ -133,7 +132,6 @@ it('starts the Shell and its browser tests on the Shell overlay port', () => {
 it('loads remotes from approved composition and waits for verticals on their overlay ports', () => {
   const federationConfig = readText(`${topology.shell.path}/module-federation.config.ts`);
   expect(federationConfig).toContain('remotes: {}');
-  expect(federationConfig).not.toContain('createRemoteManifestUrl');
 
   const readinessUrls = [
     ...readText(`${topology.shell.path}/playwright.config.ts`).matchAll(

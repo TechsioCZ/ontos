@@ -1358,6 +1358,7 @@ const reapplyOwnerJournal = Effect.fn('TemporalNative.reapplyOwnJournal')(functi
 });
 const verifyCurrentOwner = Effect.fn('TemporalNative.verifyCurrentOwner')(function* verifyCurrentOwner(
   native: Effect.Success<ReturnType<typeof makeTemporalNative>>,
+  scenario: 'valid' | 'substituted' = 'valid',
 ) {
   yield* guardPriceGroupOwnedDatabase(native.owned.certificate);
   const path = yield* Path.Path;
@@ -1385,6 +1386,13 @@ const verifyCurrentOwner = Effect.fn('TemporalNative.verifyCurrentOwner')(functi
     ],
     { concurrency: 3 },
   );
+  if (scenario === 'substituted') {
+    expect(code).not.toBe(0);
+    expect([...errors, ...output].join('')).toMatch(
+      /runtimeRoutines=(?<count>\d+)\/\k<count>, missingRoutines=\[lock_profile_ico_correlation\], unexpectedRoutines=\[substituted_runtime_routine\], unsafeRoutines=0\[\]/u,
+    );
+    return;
+  }
   if (code !== 0) {
     const technical =
       /(?:Commerce Customer Context database infrastructure is unsafe;|Table catalog mismatch;)[^\r\n]+/u.exec(
@@ -1862,6 +1870,24 @@ const temporalScenario = Effect.fn('TemporalNative.effectivePeriods')(function* 
   yield* reapplyOwnerJournal(native);
   expect(yield* nativeJournal(native)).toEqual(appliedJournal);
   yield* verifyCurrentOwner(native);
+  // Renaming preserves the routine's ACL and security settings while changing only its catalog identity.
+  yield* guardPriceGroupOwnedDatabase(native.owned.certificate);
+  yield* Effect.acquireUseRelease(
+    native.owned.client.unsafe(
+      'alter function commerce_customer_context.lock_profile_ico_correlation(uuid, uuid) rename to substituted_runtime_routine',
+    ),
+    () => verifyCurrentOwner(native, 'substituted'),
+    () =>
+      Effect.orDie(
+        guardPriceGroupOwnedDatabase(native.owned.certificate).pipe(
+          Effect.andThen(
+            native.owned.client.unsafe(
+              'alter function commerce_customer_context.substituted_runtime_routine(uuid, uuid) rename to lock_profile_ico_correlation',
+            ),
+          ),
+        ),
+      ),
+  );
   const beforeRetail = yield* publicResolution(native, retail, start, retailSubject);
   const beforeCounterparty = yield* publicResolution(native, counterparty, start, counterpartySubject);
   expect(

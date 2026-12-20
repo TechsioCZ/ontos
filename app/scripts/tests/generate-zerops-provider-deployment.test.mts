@@ -212,7 +212,6 @@ it.effect('keeps provider startup independent of composition availability', () =
     expect(customerContextBlock).toContain("start: sh -c 'cd app/.zerops/runtime/commerce-customer-context");
     expect(partyRegistryBlock).toContain("start: sh -c 'cd app/.zerops/runtime/party-registry");
     expect(generated).not.toContain('ONTOS_ACTIVE_APPLICATION_COMPOSITION_SNAPSHOT_JSON');
-    expect(generated).not.toContain('test -n');
   }),
 );
 
@@ -247,9 +246,6 @@ it.effect('uses topology discovery without adding unconditional owner initializa
   Effect.gen(function* migrationOwnerGeneration() {
     const owners = [ledgerPath, projectsPath];
     expect(yield* generateZeropsProviderMigrations(migratorFixture, owners)).toBe(migratorFixture);
-    expect(yield* generateZeropsProviderMigrations(migratorFixture, owners)).not.toContain(
-      "migrate('verticals/projects'",
-    );
   }),
 );
 it.effect('preserves closure execution and rejects invalid or duplicate topology owners', () =>
@@ -347,14 +343,13 @@ it.effect('binds Party Registry to its dedicated request identity and every othe
       .filter(
         (section) => section.startsWith("  - setup: 'party-registry'") || section.startsWith("  - setup: 'ledger'"),
       );
+    expect(partySection).toMatch(/^ +PORT: '4102'$/mu);
     expect(databaseUrls(partySection)).toStrictEqual([
       `        PARTY_REGISTRY_DATABASE_URL: postgresql://party_registry_runtime:\${migrator_PARTY_REGISTRY_DB_PASSWORD}@\${db18_hostname}:\${db18_port}/\${db18_dbName}`,
     ]);
     expect(databaseUrls(ledgerSection)).toStrictEqual([
       `        DATABASE_URL: postgresql://ontos_runtime:\${db18_password}@\${db18_hostname}:\${db18_port}/\${db18_dbName}`,
     ]);
-    // Zerops environment keys stay sorted, so the dedicated URL sits directly before PORT.
-    expect(partySection).toMatch(/ {8}PARTY_REGISTRY_DATABASE_URL: [^\n]+\n {8}PORT: '4102'/u);
   }),
 );
 

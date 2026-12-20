@@ -389,8 +389,8 @@ it.effect(
         sourceRef: id,
         sourceRevision: '1',
       });
-      expect(replay).toBe(retained);
-      expect(replay.validUntil).toBe(at);
+      expect(replay).toEqual(retained);
+      expect(replay.validUntil).toEqual(at);
       const conflict = yield* recoverCompletedProposalBasis(retained, {
         pricingIssuanceInvocationId: principalId,
         sourceRef: id,

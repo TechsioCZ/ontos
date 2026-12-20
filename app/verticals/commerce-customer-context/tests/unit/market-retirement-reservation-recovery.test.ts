@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import type { OperationalScope, ReadHandlerContext } from '@app/core-runtime';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import {
@@ -213,31 +212,6 @@ it('requires a guard for new source binding while retaining unbound reservation 
       originalActorPrincipalId: principalId,
     }),
   ).toThrow();
-});
-
-it('generates immutable provenance and proof-gated release SQL without rewriting historical evidence', () => {
-  const migration = readFileSync(
-    new URL('../../drizzle/20261031134005_market-retirement-source-recovery/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  expect(migration).toContain('original_actor_principal_id');
-  expect(migration).toContain('NEW.original_assessment');
-  expect(migration).toContain('OLD.original_assessment');
-  expect(migration).toContain("v_original_assessment->'sourceEvidence' IS DISTINCT FROM v_source_evidence");
-  expect(migration).toContain('original assessment differs from verified complete owner assessment');
-  // Source-only defense pending PostgreSQL execution: NULL must not enter a default release branch.
-  expect(migration).toContain("v_operation IS NULL OR v_operation NOT IN ('RESERVE', 'COMMIT', 'RELEASE')");
-  expect(migration).toContain("ELSIF v_operation IN ('COMMIT', 'RELEASE') THEN");
-  expect(migration).toContain("ELSIF v_operation = 'RELEASE' THEN");
-  expect(migration).toContain("RAISE EXCEPTION 'invalid Market retirement completion operation'");
-  expect(migration).toContain('v_existing.original_actor_principal_id IS DISTINCT FROM v_actor_principal_id');
-  expect(migration).toContain(
-    "encode(sha256(convert_to(v_release_proof, 'UTF8')), 'hex') IS DISTINCT FROM v_existing.release_guard_hash",
-  );
-  expect(migration).toContain("'originalReservationVersion', v_reservation.original_reservation_version");
-  expect(migration).toContain("'application-composition:commerce.cart:UNIMPLEMENTED'");
-  expect(migration).toContain("'application-composition:commerce.order:UNIMPLEMENTED'");
-  expect(migration).not.toContain('FROM core.action_invocations');
 });
 
 it.effect('captures the independently verified full snapshot and encodes DateTime evidence before persistence', () =>

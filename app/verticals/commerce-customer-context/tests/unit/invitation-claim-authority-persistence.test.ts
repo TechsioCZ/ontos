@@ -17,7 +17,7 @@ import type {
 import {
   counterpartyInvitationClaimRedemptionForTransaction,
   counterpartyInvitationClaimServicesForTransaction,
-  invitationClaimProofRoutineAllowlist,
+  readInvitationProofRelease,
   verifyCounterpartyInvitationClaimAuthorityForOwnerScope,
 } from '../../src/persistence/invitation-claim-authority-persistence.ts';
 import type {
@@ -86,11 +86,27 @@ const decodeRoutineRows = <
 
 type RoutineHandler = (routineKey: string, values: readonly unknown[]) => readonly object[];
 
+const routineNames = new Map([
+  ['counterparty-invitation-proof.consume', 'consume_invitation_claim_proof'],
+  ['counterparty-invitation-proof.read-release', 'read_invitation_proof_release'],
+  ['counterparty-invitation-proof.redeem', 'redeem_invitation_claim_secret'],
+  ['counterparty-invitation-proof.register', 'register_invitation_claim_proof'],
+  ['counterparty-invitation-proof.stage-delivery', 'stage_invitation_claim_proof_delivery'],
+  ['counterparty-invitation-proof.verify-claim-authority', 'verify_invitation_claim_authority'],
+]);
+
 const invokerWith = (handler: RoutineHandler): InvitationClaimScopedRoutineInvoker => ({
   invoke: (routine, values) =>
-    Effect.sync(() => handler(routine.routineKey, values)).pipe(
-      Effect.flatMap((rows) => decodeRoutineRows(routine, rows)),
-    ),
+    Effect.sync(() => {
+      expect(routine.ownerModuleKey).toBe('commerce.customer-context');
+      expect(routine.schema).toBe('commerce_customer_context');
+      expect(routine.name).toBe(routineNames.get(routine.routineKey));
+      expect(routine.parameters.slice(0, 2)).toEqual([
+        { source: 'tenantId', type: 'uuid' },
+        { source: 'legalEntityId', type: 'uuid' },
+      ]);
+      return handler(routine.routineKey, values);
+    }).pipe(Effect.flatMap((rows) => decodeRoutineRows(routine, rows))),
 });
 
 const allowedOwnerAccess = () => Effect.succeed('ALLOWED' as const);
@@ -105,12 +121,11 @@ interface ObservedSeal {
 }
 
 /** A labelled double of the owner sealer: it records what it was asked to seal and answers a fixed envelope. */
-const sealerDouble = (observe?: ObservedSeal[], events?: string[]): CounterpartyInvitationProofSealerService => ({
+const sealerDouble = (observe?: ObservedSeal[]): CounterpartyInvitationProofSealerService => ({
   open: () => Effect.die('Issuing a proof never opens one'),
   seal: (binding, rawProof) =>
     Effect.sync(() => {
       observe?.push({ binding, rawProof });
-      events?.push('sealer.seal');
       return sealedMaterial;
     }),
 });
@@ -169,32 +184,40 @@ const expectViolation = (failure: CounterpartyAccessDomainError, code: Counterpa
   }
 };
 
-it('declares only the governed invitation-proof owner routines with exact scope parameters', () => {
-  expect(invitationClaimProofRoutineAllowlist.map(({ name, routineKey }) => [name, routineKey])).toEqual([
-    ['register_invitation_claim_proof', 'counterparty-invitation-proof.register'],
-    ['stage_invitation_claim_proof_delivery', 'counterparty-invitation-proof.stage-delivery'],
-    ['read_invitation_proof_release', 'counterparty-invitation-proof.read-release'],
-    ['redeem_invitation_claim_secret', 'counterparty-invitation-proof.redeem'],
-    ['consume_invitation_claim_proof', 'counterparty-invitation-proof.consume'],
-    ['verify_invitation_claim_authority', 'counterparty-invitation-proof.verify-claim-authority'],
-  ]);
-  for (const routine of invitationClaimProofRoutineAllowlist) {
-    expect(Object.isFrozen(routine)).toBe(true);
-    expect(routine.parameters.slice(0, 2)).toEqual([
-      { source: 'tenantId', type: 'uuid' },
-      { source: 'legalEntityId', type: 'uuid' },
-    ]);
-  }
-});
+it.effect('checks the exact issue binding and withholds sealed material for a revoked proof', () =>
+  Effect.gen(function* revokedRelease() {
+    const transaction = invokerWith((key, values) => {
+      expect(key).toBe('counterparty-invitation-proof.read-release');
+      expect(values).toEqual([invitationId, proofReference, actionInvocationId, counterpartyId, storefrontId]);
+      return [
+        {
+          contact_rule: 'PARTY_READ',
+          delivery_method: 'VERIFIED_CONTACT_POINT',
+          delivery_reference: registrationInput.deliveryReference,
+          expires_at: expiresAt,
+          inviter_principal_id: inviterId,
+          sealed_delivery_material: sealedMaterial,
+          verdict: 'REVOKED',
+        },
+      ];
+    });
+    const release = yield* readInvitationProofRelease(transaction, {
+      counterpartyResourceId: counterpartyId,
+      invitationId,
+      issueActionInvocationId: actionInvocationId,
+      proofReference,
+      storefrontResourceId: storefrontId,
+    });
+    expect(release).toEqual({ verdict: 'REVOKED' });
+  }),
+);
 
 it.effect('registers, seals and stages one proof without handing its raw value to either routine', () =>
   Effect.gen(function* issueProof() {
     const routineCalls: { readonly key: string; readonly values: readonly unknown[] }[] = [];
     const seals: ObservedSeal[] = [];
-    const events: string[] = [];
     const transaction = invokerWith((key, values) => {
       routineCalls.push({ key, values });
-      events.push(key);
       if (key === 'counterparty-invitation-proof.register') {
         return [{ operation_outcome: 'REGISTERED', proof_reference: proofReference }];
       }
@@ -204,7 +227,7 @@ it.effect('registers, seals and stages one proof without handing its raw value t
       transaction,
       crypto,
       digest,
-      sealerDouble(seals, events),
+      sealerDouble(seals),
     );
 
     const result = yield* proofLifecycle.issueAndStageDelivery({ ...registrationInput, contactRule: 'PARTY_READ' });
@@ -215,9 +238,8 @@ it.effect('registers, seals and stages one proof without handing its raw value t
       proofVersion: 'commerce-invitation-proof.v1',
       state: 'DELIVERY_STAGED',
     });
-    expect(events).toEqual([
+    expect(routineCalls.map(({ key }) => key)).toEqual([
       'counterparty-invitation-proof.register',
-      'sealer.seal',
       'counterparty-invitation-proof.stage-delivery',
     ]);
     const [seal] = seals;
@@ -414,7 +436,8 @@ it.effect('binds redemption claimant and owner scope only from authenticated con
   Effect.gen(function* authenticatedRedemptionScope() {
     const routineValues: (readonly unknown[])[] = [];
     const redemption = counterpartyInvitationClaimRedemptionForTransaction(
-      invokerWith((_key, values) => {
+      invokerWith((key, values) => {
+        expect(key).toBe('counterparty-invitation-proof.redeem');
         routineValues.push(values);
         return [
           {

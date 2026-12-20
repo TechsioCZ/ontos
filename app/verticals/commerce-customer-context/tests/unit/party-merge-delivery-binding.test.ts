@@ -1,8 +1,4 @@
-import {
-  OutboxPayloadSchema,
-  outboxProducerModuleKey,
-  outboxTopic,
-} from '@app/party-registry/outbox/party-registry-party-merged-v1';
+import { outboxProducerModuleKey, outboxTopic } from '@app/party-registry/outbox/party-registry-party-merged-v1';
 import type { OutboxPayloadJson } from '@app/party-registry/outbox/party-registry-party-merged-v1';
 import { getVerticalRuntimeOutboxWorkers } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
@@ -47,7 +43,6 @@ it('registers the Party merge consumer on the exact producer and topic Party Reg
 
 it.effect('decodes the Party-built merge payload with the schema the consumer is registered with', () =>
   Effect.gen(function* decodesPartyPayload() {
-    expect(reconcilePartyMergeWorker.descriptor.payloadSchema).toBe(OutboxPayloadSchema);
     const decoded = yield* Schema.decodeEffect(reconcilePartyMergeWorker.descriptor.payloadSchema, {
       onExcessProperty: 'error',
     })(partyMergedPayload);
