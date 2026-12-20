@@ -1,7 +1,4 @@
-import type {
-  StorefrontProductAvailability,
-  StorefrontProductsDetailResponse,
-} from '@app/commerce-storefront-api-contracts/products';
+import type { StorefrontProductAvailability } from '@app/commerce-storefront-api-contracts/products';
 import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/price';
 import type { StorefrontContent } from '@app/commerce-storefront-api-contracts/product-content';
 import type { ContentScope } from '@app/content-contracts/scope';
@@ -18,7 +15,6 @@ import type { StorefrontMarketAnswer } from '../resolution/market-facts.ts';
 import type { OwnerAnswer, OwnerFactsError, OwnerVerdict } from '../resolution/owner-answer.ts';
 import { OwnerCapabilityMissingError } from '../resolution/owner-capability-missing-error.ts';
 import { PriceFacts } from '../resolution/price-facts.ts';
-import { ProductFacts } from '../resolution/product-facts.ts';
 import { StorefrontResolutionSchema, StorefrontUrlResolution } from '../resolution/url-resolution.ts';
 import type { StorefrontResolution } from '../resolution/url-resolution.ts';
 
@@ -26,9 +22,6 @@ const hidden = Effect.succeed({ outcome: 'NOT_DISCLOSED' } as const);
 
 type Answer<Facts> = Effect.Effect<OwnerAnswer<Facts>, OwnerFactsError>;
 
-/** Test doubles: each answers the one effect it was given, and "not disclosed" when given none. */
-export const productFactsDouble = (answer: Answer<StorefrontProductsDetailResponse> = hidden) =>
-  Layer.succeed(ProductFacts, { read: () => answer });
 /** What an honest Content owner answers: a text it discloses is served from the scope asked, unless it names its own. */
 export const honestContentAnswer = (
   read: ContentFactsAnswer | OwnerAnswer<StorefrontContent>,
