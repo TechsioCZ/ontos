@@ -231,8 +231,9 @@ export const projectContent = (content: PublishedContent, shown: ShownCatalog): 
   const withAttribution = withField(required, 'attribution', shownAttribution);
   const withLegal = withField(withAttribution, 'legal', content.legal);
   const withSeo = withField(withLegal, 'seo', content.seo && shownSeo(content.seo, shown));
+  const withMedia = withField(withSeo, 'mediaPublicUse', content.mediaPublicUse);
   const projected: StorefrontContent = withField(
-    withSeo,
+    withMedia,
     'subject',
     subject === undefined ? undefined : publicSubject(subject),
   );

@@ -410,7 +410,12 @@ describe('Content routes', () => {
         [publishedRead]: () => Response.json(publishedOf()),
       });
       expect(calls.map(({ url }) => new URL(url).pathname)).toStrictEqual([publishedRead, productListing]);
-      expect(calls[0]?.body).toStrictEqual({ context: {}, language: 'cs-CZ', use: { useKey: 'about-us' } });
+      expect(calls[0]?.body).toStrictEqual({
+        context: {},
+        language: 'cs-CZ',
+        mediaPublicUse: {},
+        use: { useKey: 'about-us' },
+      });
       expect(calls[1]?.body).toStrictEqual({ productIds: expect.arrayContaining([shownProduct, hiddenProduct]) });
       expect('answer' in result && JSON.stringify(result.answer)).not.toContain(hiddenProduct);
     }),

@@ -173,7 +173,11 @@ const scopeBinding = (
   tenantId: channel.tenantId,
 });
 
-/** One published text of one use, with every unit about a Product or Variant the storefront does not show withheld. */
+/**
+ * One published text of one use, with every unit about a Product or Variant the storefront does not show withheld.
+ * Content is asked for the public ids of its media, as those of the application the Registry confirmed for this
+ * request; no part of that question comes from the client.
+ */
 const readText = Effect.fnUntraced(function* readText(
   channel: StorefrontChannelRequestContext,
   query: StorefrontContentReadQuery,
@@ -192,10 +196,15 @@ const readText = Effect.fnUntraced(function* readText(
           resourceType: 'commerce.content.content',
           tenantId: channel.tenantId,
         };
+  const mediaPublicUse = withField({}, 'storefrontApplicationId', channel.storefrontApplicationId);
   const payload = yield* contentRequest(
     channel,
     PublishedContentRequestSchema,
-    withField({ context: target.context, language: query.language, use }, 'expectedContentRef', expectedContentRef),
+    withField(
+      withField({ context: target.context, language: query.language, use }, 'mediaPublicUse', mediaPublicUse),
+      'expectedContentRef',
+      expectedContentRef,
+    ),
   );
   const [credential, options] = ownerCall(yield* contentCredential(channel, target));
   const answer = yield* callStorefrontOwner(
