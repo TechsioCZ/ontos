@@ -24,6 +24,7 @@ const EXECUTED_CASES = [
   { caseId: 'C4-08 (b)', name: 'C4-08b ' },
   { caseId: 'C4-08 (c), against an object store emulator', name: 'C4-08c ' },
   { caseId: 'C4-09', name: 'C4-09 ' },
+  { caseId: '#2293 public media id and anonymous image bytes, against an object store emulator', name: '#2293 ' },
   { caseId: 'C4-10 and C4-11 (D23 share)', name: 'C4-10 and C4-11 ' },
   { caseId: 'Published clients', name: 'Published clients: ' },
   { caseId: 'Content read unavailable', name: 'Outage: ' },
