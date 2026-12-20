@@ -675,7 +675,17 @@ const WEIGHTED_UNIT_LINE =
 it('runs the root unit and component tests of every workspace package in exactly one shard', () => {
   const weighted = new Map<string, { components: number; shards: string[] }>();
   const shards = gateCommands().flatMap((commands) => {
-    const [unit, component, ...rest] = commands;
+    // Akros uses Vitest, so its two commands run outside the recursive Rstest filters.
+    const akros = commands.filter((command) => command.startsWith('pnpm --filter ./akros-storefront run test:'));
+    if (akros.length > 0) {
+      expect(akros).toEqual([
+        'pnpm --filter ./akros-storefront run test:unit',
+        'pnpm --filter ./akros-storefront run test:component',
+      ]);
+    }
+    const [unit, component, ...rest] = commands
+      .filter((command) => !akros.includes(command))
+      .map((command) => command.replace(/ --config "\$PWD\/scripts\/ci\/gate\.mts"$/u, ''));
     const shard = WEIGHTED_UNIT_LINE.exec(unit ?? '')?.groups;
     if (shard !== undefined) {
       // A weighted shard of one package's unit project, optionally followed by that package's component tests.
@@ -700,6 +710,7 @@ it('runs the root unit and component tests of every workspace package in exactly
     expect(component).toBe(`pnpm -r --no-sort --if-present ${filters} run test:component`);
     expect(rest).toEqual([]);
     return [
+      ...(akros.length > 0 ? [['./akros-storefront']] : []),
       [...filters.matchAll(/--filter (?<filter>\S+)/gu)].map(
         ({ groups }) => groups?.['filter']?.replaceAll("'", '') ?? '',
       ),
@@ -724,7 +735,7 @@ it('runs the root unit and component tests of every workspace package in exactly
   expect(sorted(remainder[0] ?? [])).toEqual(sorted(['!.', ...namedPackages.map((filter) => `!${filter}`)]));
   expect(new Set(namedPackages).size).toBe(namedPackages.length);
   for (const filter of namedPackages) {
-    expect(filter).toMatch(/^\.\/(?:apps|packages|verticals)\/[a-z-]+$/u);
+    expect(filter).toMatch(/^\.\/(?:akros-storefront|(?:apps|packages|verticals)\/[a-z-]+)$/u);
     expect(() => readFileSync(new URL(`../../${filter}/package.json`, import.meta.url))).not.toThrow();
   }
 });

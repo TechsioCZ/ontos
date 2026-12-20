@@ -102,7 +102,15 @@ const eligible = Effect.fn('CurrencyTransportLive.eligible')(
     );
     return yield* HttpServerResponse.json(choices, { headers });
   },
-  Effect.orElseSucceed(() => refuse(503)),
+  Effect.match({
+    onFailure: (failure) =>
+      Effect.annotateCurrentSpan(
+        'currency.eligibility.failure',
+        failure === 'unavailable' ? failure : failure._tag,
+      ).pipe(Effect.as(refuse(503))),
+    onSuccess: Effect.succeed,
+  }),
+  Effect.flatten,
 );
 
 export const CurrencyTransportLive = Layer.mergeAll(
