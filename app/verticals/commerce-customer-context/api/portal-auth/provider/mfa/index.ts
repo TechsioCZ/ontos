@@ -1,9 +1,6 @@
 export { COMMERCE_PORTAL_AUTH_MFA_POLICY, createCommercePortalAuthTwoFactorPlugin } from './plugin.ts';
 
-export {
-  CommercePortalAuthMfaVerifyBackupCodeBodySchema,
-  CommercePortalAuthMfaVerifyTotpBodySchema,
-} from './contracts.ts';
+export { CommercePortalAuthMfaVerifyBackupCodeBodySchema } from './contracts.ts';
 export type {
   CommercePortalAuthMfaProvider,
   CommercePortalAuthMfaProviderFailure,
@@ -16,12 +13,7 @@ export { CommercePortalAuthMfaProviderUnavailable } from './provider-unavailable
 export { CommercePortalAuthMfaRateLimited } from './rate-limited.ts';
 export { makeCommercePortalAuthMfaService } from './service.ts';
 export type { CommercePortalAuthMfaServiceApi } from './service.ts';
-export {
-  commercePortalAuthMfaInvalidProblem,
-  commercePortalAuthMfaProblemForFailure,
-  commercePortalAuthMfaTrustDeviceProblem,
-  commercePortalAuthMfaUnavailableProblem,
-} from './problems.ts';
+export { commercePortalAuthMfaProblemForFailure, commercePortalAuthMfaTrustDeviceProblem } from './problems.ts';
 export { CommercePortalAuthMfaProviderService } from './provider-service.ts';
 export { makeCommercePortalAuthMfaProvider } from './better-auth-provider.ts';
 export { makeCommercePortalAuthMfaStepUpCodeVerifier } from './step-up-verifier.ts';

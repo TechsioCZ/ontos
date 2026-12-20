@@ -25,7 +25,6 @@ import type { CommercePortalAuthSessionReader } from './session-reader-service.t
 
 export { CommercePortalAuthVerificationCallerRejected } from './verification-caller-rejected.ts';
 export { CommercePortalAuthVerificationInvalidRequest } from './verification-invalid-request.ts';
-export { CommercePortalAuthSessionReadUnavailable } from './session-read-unavailable.ts';
 export { CommercePortalAuthVerificationCaller } from './verification-caller-service.ts';
 
 /** Trusted workload authorization is injected by the owner composition; there is no allow default. */
