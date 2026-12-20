@@ -112,6 +112,16 @@ it.live('rechecks current PostgreSQL state, catches up overdue work, and complet
       const admin = yield* makeTestDatabaseFromClient(adminPool, privacyRelations);
       const runtime = yield* makeTestDatabaseFromClient(runtimePool, privacyRelations);
 
+      const permissions = yield* runtime.execute(
+        sql`select routine.prosecdef as definer,
+                   'row_security=on' = any(routine.proconfig) as scoped,
+                   has_function_privilege('public', routine.oid, 'EXECUTE') as exposed
+            from pg_catalog.pg_proc as routine
+            where routine.oid = 'privacy.process_retention_evaluation_work(uuid,uuid,text,uuid,timestamptz)'::regprocedure`,
+        'objects',
+      );
+      expect(permissions).toEqual([{ definer: true, exposed: false, scoped: true }]);
+
       const cleanup = () =>
         admin.transaction((transaction) =>
           Effect.gen(function* cleanRetentionFixtures() {

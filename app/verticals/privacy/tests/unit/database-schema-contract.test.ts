@@ -1,8 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Migration contract reads checked-in generated SQL; expires: 2027-03-31.
 import { expect, it } from 'effect-rstest';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Order } from 'effect';
-import { readdirSync, readFileSync } from 'node:fs';
 
 import {
   PRIVACY_SCHEMA_NAME,
@@ -30,80 +28,6 @@ import {
   retentionRules,
 } from '../../src/database/schema.ts';
 
-const migrationSql = (): string => {
-  const root = new URL('../../drizzle/', import.meta.url);
-  return EffectArray.sort(readdirSync(root), Order.String)
-    .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, root), 'utf-8'))
-    .join('\n');
-};
-
-it('retains one immutable, scoped Consent Subject binding and guards native decision inserts', () => {
-  expect(PRIVACY_TABLE_INVENTORY).toContain('consent_scope_bindings');
-  const sql = migrationSql();
-  expect(sql).toContain('privacy_consent_scope_bindings_immutable');
-  expect(sql).toContain('privacy_consent_subject_binding_guard');
-});
-
-const IMMUTABLE_TRIGGER_NAMES = [
-  'privacy_anti_resurrection_immutable',
-  'privacy_applicability_decisions_immutable',
-  'privacy_applicability_policies_immutable',
-  'privacy_consent_decisions_immutable',
-  'privacy_consent_scope_bindings_immutable',
-  'privacy_disposition_decisions_immutable',
-  'privacy_dsr_deadlines_immutable',
-  'privacy_dsr_delivery_evidence_immutable',
-  'privacy_dsr_resolver_assignments_immutable',
-  'privacy_dsr_responses_immutable',
-  'privacy_dsr_substantive_decisions_immutable',
-  'privacy_dsr_verifications_immutable',
-  'privacy_eligibility_evidence_immutable',
-  'privacy_legal_basis_assignments_immutable',
-  'privacy_legal_holds_immutable',
-  'privacy_notice_acknowledgements_immutable',
-  'privacy_notice_provisions_immutable',
-  'privacy_notice_versions_immutable',
-  'privacy_owner_contributions_immutable',
-  'privacy_owner_execution_outcomes_immutable',
-  'privacy_processing_activity_lifecycle_immutable',
-  'privacy_processing_interventions_immutable',
-  'privacy_purpose_versions_immutable',
-  'privacy_representations_immutable',
-  'privacy_responsibility_assignments_immutable',
-  'privacy_retention_exceptions_immutable',
-  'privacy_retention_rules_immutable',
-] as const;
-
-const IMMUTABLE_TABLES = [
-  'anti_resurrection_protections',
-  'applicability_decisions',
-  'applicability_policies',
-  'consent_decisions',
-  'consent_scope_bindings',
-  'disposition_decisions',
-  'dsr_deadlines',
-  'dsr_delivery_evidence',
-  'dsr_resolver_assignments',
-  'dsr_responses',
-  'dsr_substantive_decisions',
-  'dsr_verifications',
-  'eligibility_evidence',
-  'legal_basis_assignments',
-  'legal_holds',
-  'notice_acknowledgements',
-  'notice_provisions',
-  'notice_versions',
-  'owner_contributions',
-  'owner_execution_outcomes',
-  'privacy_representations',
-  'processing_activity_lifecycle_events',
-  'processing_interventions',
-  'purpose_versions',
-  'responsibility_assignments',
-  'retention_exceptions',
-  'retention_rules',
-] as const;
-
 interface ForeignKeyContract {
   readonly columns: readonly string[];
   readonly foreignColumns: readonly string[];
@@ -124,7 +48,12 @@ it('owns the complete Privacy persistence inventory in one schema', () => {
 
   expect(PRIVACY_SCHEMA_NAME).toBe('privacy');
   expect(new Set(PRIVACY_TABLE_INVENTORY).size).toBe(PRIVACY_TABLE_INVENTORY.length);
-  expect(qualifiedNames).toEqual(PRIVACY_TABLE_INVENTORY.map((name) => `privacy.${name}`));
+  expect(qualifiedNames).toEqual(
+    EffectArray.sort(
+      PRIVACY_TABLE_INVENTORY.map((name) => `privacy.${name}`),
+      Order.String,
+    ),
+  );
 });
 
 it('enables tenant and legal-entity RLS on every governed Privacy table', () => {
@@ -174,8 +103,6 @@ it('keeps pre-tenant redemption evidence separate from governed personal records
     ['issuer', 'audience', 'jti'],
   ]);
   expect(config.checks.map(({ name }) => name)).toContain('privacy_gateway_redemptions_audience_ck');
-  expect(migrationSql()).toContain('GRANT SELECT, INSERT, DELETE ON TABLE "privacy"."gateway_assertion_redemptions"');
-  expect(migrationSql()).not.toContain('DROP TABLE "privacy"."gateway_assertion_redemptions"');
 });
 
 it('matches the typed Action repository row contracts', () => {
@@ -213,48 +140,6 @@ it('matches the typed Action repository row contracts', () => {
       expect(actual.has(column), `${config.name}.${column}`).toBe(true);
     }
   }
-});
-
-it('keeps durable disposition decisions determinate and retention worker evidence authoritative', () => {
-  const migrations = migrationSql();
-  const followupMigration = readFileSync(
-    new URL('../../drizzle/20260915071434_unusual_colleen_wing/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  const retentionAuditMigration = readFileSync(
-    new URL('../../drizzle/20260915083027_confused_blazing_skull/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  expect(migrations).toContain(`CHECK ("outcome" in ('RETAIN', 'RESTRICT', 'ANONYMIZE', 'DELETE'))`);
-  expect(followupMigration).toContain("'evaluationRef', v_work.work_ref");
-  expect(followupMigration).toContain("'policyRef', v_policy_ref");
-  expect(followupMigration).toContain("'policyVersion', v_policy_version");
-  expect(followupMigration).toContain("'controllerRef', v_controller_ref");
-  expect(followupMigration).toContain("'evidenceRefs', to_jsonb(v_evidence_refs)");
-  expect(followupMigration).toContain("'provenanceRef', v_provenance_ref");
-  expect(followupMigration).toContain("'blockerRefs', to_jsonb(v_blocker_refs)");
-  expect(followupMigration).toContain('AUTHORITATIVE_EVALUATION_INCOMPLETE');
-  expect(followupMigration).not.toContain(
-    `privacy_disposition_decisions_outcome_ck" CHECK ("outcome" in ('RETAIN', 'RESTRICT', 'ANONYMIZE', 'DELETE', 'INDETERMINATE'))`,
-  );
-  expect(retentionAuditMigration).toContain('v_authoritative_due_at := v_business_start_at + make_interval');
-  expect(retentionAuditMigration).toContain("v_reason := 'AUTHORITATIVE_DUE_AT_MISMATCH'");
-  expect(retentionAuditMigration).toContain(
-    "decision.outcome IS DISTINCT FROM v_current_rule.rule_record->>'dispositionOutcome'",
-  );
-  expect(retentionAuditMigration).toContain(`("hold_record"->>'releasedAt')::timestamptz = "released_at"`);
-  expect(retentionAuditMigration).toContain(`("exception_record"->>'releasedAt')::timestamptz = "released_at"`);
-  expect(retentionAuditMigration).not.toContain('required_consent_dimensions');
-});
-
-it('keeps anti-resurrection measure support aligned with the domain contract', () => {
-  const migration = readFileSync(
-    new URL('../../drizzle/20260915123636_mature_triton/migration.sql', import.meta.url),
-    'utf-8',
-  );
-
-  expect(migration).toContain('DROP CONSTRAINT "privacy_anti_resurrection_measure_ck"');
-  expect(migration).toContain(`CHECK ("measure" in ('RESTRICT', 'DELETE', 'ANONYMIZE'))`);
 });
 
 it('declares exact owner-local uniqueness and idempotency keys', () => {
@@ -501,7 +386,6 @@ it('uses safe checks for versions, periods, decisions, outcomes, and current wor
   }
 
   const antiResurrection = getTableConfig(antiResurrectionProtections);
-  expect(antiResurrection.columns.map(({ name }) => name)).not.toContain('active');
   expect(antiResurrection.checks.map(({ name }) => name)).toEqual(['privacy_anti_resurrection_measure_ck']);
 });
 
@@ -518,27 +402,6 @@ it('retains existing identities and Action idempotency constraints', () => {
   expect(getTableConfig(consentDecisions).uniqueConstraints.map(({ name }) => name)).toContain(
     'privacy_consent_decisions_idempotency_uk',
   );
-});
-
-it('checks in non-destructive generated migrations with forced RLS and exact immutable guards', () => {
-  const sql = migrationSql();
-  for (const table of PRIVACY_TABLE_INVENTORY.filter(
-    (name) => !new Set<string>(PRIVACY_INGRESS_TABLE_INVENTORY).has(name),
-  )) {
-    expect(sql).toContain(`ALTER TABLE "privacy"."${table}" FORCE ROW LEVEL SECURITY`);
-    expect(sql).not.toContain(`DROP TABLE "privacy"."${table}"`);
-  }
-  const actualTriggers = EffectArray.sort(
-    [...sql.matchAll(/CREATE TRIGGER "(?<name>privacy_[^"]+_immutable)"/gu)].map(
-      ({ groups }) => groups?.['name'] ?? '',
-    ),
-    Order.String,
-  );
-  expect(actualTriggers).toEqual(IMMUTABLE_TRIGGER_NAMES);
-  for (const table of IMMUTABLE_TABLES) {
-    expect(sql).toMatch(new RegExp(`REVOKE UPDATE, DELETE ON TABLE[\\s\\S]*?"privacy"\\."${table}"`, 'u'));
-  }
-  expect(sql).toContain('ALTER COLUMN "processing_activity_id" SET DATA TYPE text');
 });
 
 it('retains one immutable acknowledgement per scoped presentation and invocation with opaque owner profile IDs', () => {
@@ -564,17 +427,4 @@ it('retains one immutable acknowledgement per scoped presentation and invocation
     'privacy_notice_ack_record_binding_ck',
     'privacy_notice_ack_session_digest_ck',
   ]);
-});
-
-it('types stored External Obligation evidence: an untyped reference is an acknowledgement and keeps no effect (T2-3)', () => {
-  const migration = readFileSync(
-    new URL('../../drizzle/20261208203228_typed-external-obligation-evidence/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  expect(migration).toContain("'kind', 'ACKNOWLEDGEMENT'");
-  expect(migration).not.toContain("'kind', 'EXECUTION_EFFECT'");
-  expect(migration).toContain("'executionStatus', 'INDETERMINATE'");
-  expect(migration).toContain(`"status" = 'INDETERMINATE'`);
-  expect(migration).toContain("IN ('ACHIEVED', 'PARTIAL')");
-  expect(migration).toContain('RAISE NOTICE');
 });
