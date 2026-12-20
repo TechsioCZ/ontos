@@ -40,7 +40,7 @@ describe("brand pages", () => {
   it("lets the shopper retry after a root layout failure", () => {
     const reset = rstest.fn<() => void>();
     const { container } = render(<GlobalError reset={reset} />, {
-      container: document.createElement("html"),
+      container: document.documentElement,
     });
     fireEvent.click(within(container).getByRole("button"));
     expect(reset).toHaveBeenCalledTimes(1);

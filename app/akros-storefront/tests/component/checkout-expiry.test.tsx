@@ -350,9 +350,13 @@ describe("step 2 shipping and payment options", () => {
   it("describes the blocked action during loading and keeps options through a slow refresh", async () => {
     await openCheckout("delivery");
     await shipping.call(0).arrived.promise;
-    await waitFor(() => expect(continueButton()?.disabled).toBe(true));
+    await waitFor(() =>
+      expect(continueReasons().map((reason) => reason?.id)).toEqual([
+        "delivery-methods-state",
+        "payment-methods-state",
+      ]),
+    );
     expect(continueButton()?.disabled).toBe(true);
-    expect(continueReasons()).toHaveLength(2);
     shipping.call(0).reply.resolve(methodsPage([ppl]));
     await network.idle();
     await waitFor(() => expect(continueButton()?.disabled).toBe(false));

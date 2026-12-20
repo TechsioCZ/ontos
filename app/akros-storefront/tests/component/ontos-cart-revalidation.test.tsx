@@ -295,7 +295,7 @@ it.each([false, true])(
             {
               ...line,
               minimumQuantity: 20,
-              priceExcludingVatMinor: 101,
+              priceExcludingVatMinor: changePrice ? 101 : 100,
               priceMinor,
               quantityStep: 20,
               stockCount: 95,
@@ -328,7 +328,11 @@ it.each([false, true])(
     expect(blockedLine.quantity).toBe(200);
     expect(blockedLine.priceMinor).toBe(121);
     expect(blockedLine.priceExcludingVatMinor).toBe(100);
-    await screen.findByRole("alert");
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(changePrice ? 2 : 1);
+    expect(alerts.filter((alert) => within(alert).queryByRole("button"))).toHaveLength(
+      changePrice ? 1 : 0,
+    );
     expect(blockedDelivery()?.disabled).toBe(true);
 
     await user.clear(input);

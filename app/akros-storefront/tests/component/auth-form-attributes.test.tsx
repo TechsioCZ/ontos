@@ -218,7 +218,9 @@ describe("password-manager form semantics with the published UI-kit", () => {
           </PathnameContext.Provider>
         </AppRouterContext.Provider>,
       );
-      await screen.findByDisplayValue("customer@example.test");
+      expect(
+        expectInput("account-contact-email", { name: "contactEmail", type: "email" }).value,
+      ).toBe("customer@example.test");
       await settleBrowser();
 
       // The password change is its own block: its inputs are never part of the profile save.

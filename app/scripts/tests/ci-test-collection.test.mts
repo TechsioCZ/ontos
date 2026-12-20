@@ -484,6 +484,19 @@ const configProjects = (file: string, readInput = read) => {
 };
 
 const supervisorTasks = 'supervisor-tasks';
+// A recording child can finish within one kernel accounting tick. Supply two coherent CPU samples
+// only for reads from /proc/stat; keep task input, lane dispatch and the real awk calculation intact.
+const supervisorCpuFixture = `
+cpu_user=100
+read() {
+  if [[ /proc/self/fd/0 -ef /proc/stat ]]; then
+    builtin read "$@" <<< "cpu $cpu_user 0 20 300 0 0 0 0 0 0" || return 1
+    cpu_user=$((cpu_user + 1))
+  else
+    builtin read "$@"
+  fi
+}
+`;
 // Run the supervisor unchanged. Its relative child script records actual launches, including GNU xargs lanes.
 const verifySupervisor = (executor: string, tasks: readonly string[], lanes: number) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-supervisor-'));
@@ -495,7 +508,7 @@ const verifySupervisor = (executor: string, tasks: readonly string[], lanes: num
       `[[ $# == 2 && $1 == --task ]] || exit 2
 printf '%s\\0' "$2" >> launches`,
     );
-    const result = spawnSync('/bin/bash', ['-c', executor], {
+    const result = spawnSync('/bin/bash', ['-c', supervisorCpuFixture + executor], {
       cwd: root,
       env: { INTEGRATION_LANES: String(lanes), INTEGRATION_TASKS: JSON.stringify(tasks), PATH: '/usr/bin:/bin' },
       timeout: 10_000,

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SubmitEvent } from "react";
 import { useState } from "react";
@@ -137,7 +137,9 @@ describe("address completion behavior", () => {
     expect(document.querySelector("#billing-city")).toHaveProperty("value", "Brno");
     expect(document.querySelector("#billing-postalCode")).toHaveProperty("value", "110 00");
     expect(document.querySelector("#billing-firstName")).toHaveProperty("value", "Jan");
-    expect(document.querySelector("#delivery-street")).toHaveProperty("value", "Delivery street 2");
+    expect(
+      document.querySelector('[data-address-field="delivery-street"] [role="combobox"]'),
+    ).toHaveProperty("value", "Delivery street 2");
     expect(document.querySelector("#delivery-city")).toHaveProperty("value", "Praha");
   });
   it("keeps manual input on outage and retries without submitting the surrounding form", async () => {
@@ -156,11 +158,18 @@ describe("address completion behavior", () => {
     const user = userEvent.setup();
     const input = screen.getByRole("combobox");
     await user.type(input, "Manual street 1");
-    const retry = await screen.findByRole("button");
+    const popup = await screen.findByRole("listbox");
+    const content = popup.closest<HTMLElement>('[data-part="content"]');
+    if (!content) {
+      throw new Error("Missing suggestions popup");
+    }
+    const retry = await within(content).findByRole("button");
+    expect(retry.getAttribute("type")).toBe("button");
     expect(input).toHaveProperty("value", "Manual street 1");
     await user.click(retry);
     expect(await screen.findAllByRole("option")).toHaveLength(1);
     await settleBrowser();
+    expect(queries()).toEqual(["Manual street 1", "Manual street 1"]);
     expect(submit).not.toHaveBeenCalled();
   });
   it("does not replace newer empty results with a late response to an old query", async () => {

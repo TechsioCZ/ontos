@@ -121,8 +121,8 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
   act(() => {
     screen.getByRole("button").click();
   });
-  await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
-  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
+  await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true"));
+  expect(screen.queryByRole("button")).toBeNull();
   expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
 }, 20_000);
 it("takes the stock metadata an answer refreshed without asking OntOS about that cart again", async () => {
