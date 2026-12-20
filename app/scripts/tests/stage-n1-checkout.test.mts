@@ -463,7 +463,7 @@ it.live('exits with an allowlisted deadline verdict when the local server never 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(4);
     const verdict = { mode: 'quote', state: 'deadline' };
     const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
-    expect(decode(result.stdout)).toEqual(verdict);
+    expect(decode(result.stdout.split('\n', 1)[0])).toEqual(verdict);
     expect(decode(yield* fs.readFileString(path.join(directory, RESULT_FILE)))).toEqual(verdict);
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

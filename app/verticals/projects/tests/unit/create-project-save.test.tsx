@@ -164,7 +164,9 @@ it.live('associates the name label with the required input', () =>
     const label = Option.getOrThrow(
       Option.fromNullishOr(document.querySelector<HTMLLabelElement>('label[for="project-name"]')),
     );
-    expect(label?.control?.matches(':required, [aria-required="true"]')).toBe(true);
+    const input = field('#project-name');
+    expect(label?.control).toBe(input);
+    expect(input.required).toBe(true);
   }).pipe(Effect.provide(network)),
 );
 

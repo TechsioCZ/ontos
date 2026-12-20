@@ -156,7 +156,11 @@ describe('new meter', () => {
       yield* pinTestDocument;
       yield* mountMeterInDocumentLanguage('cs');
       const label = document.querySelector<HTMLLabelElement>('label[for="meter-serial"]');
-      expect(label?.control?.matches(':required, [aria-required="true"]')).toBe(true);
+      const input = Option.getOrThrow(
+        Option.fromNullOr(document.querySelector<HTMLInputElement>('input#meter-serial')),
+      );
+      expect(label?.control).toBe(input);
+      expect(input.required).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(network)),
   );
 });

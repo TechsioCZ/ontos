@@ -209,7 +209,9 @@ it.layer(network, { excludeTestServices: true })('property edit dialog across a 
     Effect.gen(function* requiredName() {
       yield* openEdit(firstId);
       const label = document.querySelector<HTMLLabelElement>(`label[for="${name}"]`);
-      expect(label?.control?.matches(':required, [aria-required="true"]')).toBe(true);
+      const input = Option.getOrThrow(maybeField(name));
+      expect(label?.control).toBe(input);
+      expect(input.required).toBe(true);
     }),
   );
 

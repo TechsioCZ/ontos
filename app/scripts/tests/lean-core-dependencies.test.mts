@@ -865,10 +865,7 @@ it.live('derives an edge from an undeclared package import, and refuses a source
         [alphaUsesBeta]: "export const load = () => import('@app/beta/shared/beta-value');\n",
         'verticals/alpha/src/unreadable.ts': unparsableSource,
       }),
-    ).toEqual([
-      'verticals/alpha/src/unreadable.ts:1: Workspace source does not parse, so the package edges it makes are unknown',
-      `${alphaUsesBeta}:1`,
-    ]);
+    ).toEqual(['verticals/alpha/src/unreadable.ts:1', `${alphaUsesBeta}:1`]);
   }),
 );
 

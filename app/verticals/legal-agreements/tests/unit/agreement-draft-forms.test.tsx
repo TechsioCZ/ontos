@@ -173,7 +173,7 @@ beforeEach(() => {
 afterEach(unmountAll);
 
 describe('period of a draft contract', () => {
-  it.live('typing sends nothing; one Save sends the contract as read once, then the panel closes without asking', () =>
+  it.live('typing sends nothing; one Save sends the contract as read once, then Close leaves without asking', () =>
     Effect.gen(function* saveOnce() {
       yield* pinTestDocument;
       yield* mountPeriod();
@@ -190,7 +190,9 @@ describe('period of a draft contract', () => {
       expect(sent()).toHaveLength(0);
 
       yield* click(button(labels.save));
-      yield* waitUntil(() => closed.length === 1);
+      yield* waitUntil(() => document.querySelector('[data-save-state="saved"]') !== null);
+      expect(button(labels.save).disabled).toBe(true);
+      expect(closed).toEqual([]);
       yield* networkIdle;
       expect(sent()).toEqual([
         {
@@ -230,9 +232,14 @@ describe('period of a draft contract', () => {
       yield* mountPeriod();
       yield* type(endDate, '2028-01-31');
       yield* click(button(labels.save));
-      yield* waitUntil(() => closed.length === 1);
+      yield* waitUntil(() => document.querySelector('[data-save-state="saved"]') !== null);
+      expect(button(labels.save).disabled).toBe(true);
+      expect(closed).toEqual([]);
       yield* networkIdle;
       expect(sent().map((payload) => payload.expectedRevision)).toEqual([4, 7]);
+      yield* click(button(close));
+      expect(buttons(labels.stay)).toHaveLength(0);
+      expect(closed).toEqual(['period']);
     }).pipe(Effect.provide(network)),
   );
 });
