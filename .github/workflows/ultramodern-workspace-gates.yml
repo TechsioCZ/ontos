@@ -238,7 +238,8 @@ jobs:
         env:
           BUILD_STABLE: >-
             ${{ !contains(fromJSON('["docs","proven"]'), steps.selection.outputs.mode || steps.changes.outputs.mode) &&
-            ((github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm') ||
+            (((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.force-ci-full)) &&
+            github.ref == 'refs/heads/demo/sales-crm') ||
             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
             inputs.base-ref == 'demo/sales-crm')) }}
         run: |
@@ -247,16 +248,20 @@ jobs:
       # A later push of this exact commit to the base branch skips its gates only when this run compared with the
       # commit that push starts from (scripts/ci/commit-proof.sh). The runs API keeps no dispatch inputs and no job
       # outputs, so the record is an artifact of this run, which only this run's jobs can write.
-      - name: Record what this candidate plan compared with
-        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/')
+      - name: Record what this dispatch plan compared with
+        if: >-
+          github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/candidate/') ||
+          (github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full))
         env:
           BASE_REF: ${{ inputs.base-ref }}
           BASE_SHA: ${{ steps.candidate.outputs.base }}
           HEAD_SHA: ${{ github.sha }}
           PLAN_MODE: ${{ steps.selection.outputs.mode || steps.changes.outputs.mode }}
         run: bash app/scripts/ci/commit-proof.sh record "$RUNNER_TEMP/ci-comparison/comparison.json"
-      - name: Publish what this candidate plan compared with
-        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/')
+      - name: Publish what this dispatch plan compared with
+        if: >-
+          github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/candidate/') ||
+          (github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-comparison

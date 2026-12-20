@@ -414,6 +414,21 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         expect(proof.runId, label).toBe(String(CANDIDATE_RUN));
         expect(proof.calls, label).toEqual([GATES_LOOKUP, DISPATCH_LIST, artifactList(CANDIDATE_RUN), artifactZip(7)]);
       }
+      const trunk = { ...candidate(), head_branch: BRANCH };
+      const trunkRuns = { [DISPATCH_LIST]: { stdout: runs([trunk]) } };
+      expect(requireFull({ ...fullProof(), ...trunkRuns }).runId).toBe(String(CANDIDATE_RUN));
+      unproven({ ...sound(), ...trunkRuns }, 'trunk dispatch cannot skip push gates');
+      blocked({ ...fullProof(recorded()), ...trunkRuns }, 'narrow trunk dispatch');
+      blocked({ ...fullProof(), [DISPATCH_LIST]: { stdout: runs([{ ...trunk, event: 'push' }]) } }, 'trunk push');
+      blocked(
+        {
+          ...fullProof(),
+          [DISPATCH_LIST]: {
+            stdout: runs([candidate(), { ...trunk, conclusion: 'failure', id: CANDIDATE_RUN + 1 }]),
+          },
+        },
+        'newer trunk failure supersedes candidate success',
+      );
       // Unlike find, even a narrowed proof against the immediately previous commit cannot release stage.
       for (const mode of ['affected', 'scoped', 'docs', 'proven', 'unknown']) {
         blocked(fullProof(recorded({ PLAN_MODE: mode })), `plan mode ${mode}`);
