@@ -53,8 +53,12 @@ import type { ProcessingPurposeRepositoryService } from '../persistence/processi
  * reference that carries an identifier.
  */
 
+/**
+ * What the transaction step of an own Consent Read or change uses. The binding is observed before the transaction
+ * (`observeOwnConsentBinding`): a remote call never runs inside it, so only the authority's digest is here.
+ */
 export interface OwnConsentServices {
-  readonly authority: OwnConsentAuthority['Service'];
+  readonly authority: Pick<OwnConsentAuthority['Service'], 'digest'>;
   readonly operations: Pick<
     PrivacyOperationRepositoryService,
     'listConsentHistories' | 'listNoticeVersions' | 'listPartySubjects'
@@ -216,15 +220,26 @@ export const sameParty = (left: PartyRefFields, right: PartyRefFields): boolean 
   left.resourceId === right.resourceId &&
   left.tenantId === right.tenantId;
 
-/** The binding comes first: without it no Subject is looked up and no Consent is read. */
-const observeOwnWorld = Effect.fn('OwnConsent.observe')(function* observeOwnWorld(
+/**
+ * The binding comes first: without it no Subject is looked up and no Consent is read. It is Customer Context's answer,
+ * so it is asked before the owner transaction opens, never inside it.
+ */
+export const observeOwnConsentBinding = Effect.fn('OwnConsent.observeBinding')(function* observeOwnConsentBinding(
   scope: OperationalScope,
   retailProfileId: string,
+  authority: Pick<OwnConsentAuthority['Service'], 'observeBinding'>,
+) {
+  yield* requireStorefrontCustomer(scope);
+  return yield* authority.observeBinding(scope, retailProfileId);
+});
+
+const observeOwnWorld = Effect.fn('OwnConsent.observe')(function* observeOwnWorld(
+  scope: OperationalScope,
+  binding: ConsentBinding,
   services: OwnConsentServices,
   now: string,
 ) {
   const customer = yield* requireStorefrontCustomer(scope);
-  const binding = yield* services.authority.observeBinding(scope, retailProfileId);
   const [records, purposes, notices] = yield* Effect.all(
     [
       services.operations.listPartySubjects(customer.tenantId, customer.legalEntityId, binding.partyRef.resourceId),
@@ -428,10 +443,11 @@ const listedDecision = (
 export const listOwnConsents = Effect.fn('OwnConsent.list')(function* listOwnConsents(
   scope: OperationalScope,
   request: OwnConsentsRequest,
+  binding: ConsentBinding,
   services: OwnConsentServices,
   now: string,
 ) {
-  const world = yield* observeOwnWorld(scope, request.retailProfileId, services, now);
+  const world = yield* observeOwnWorld(scope, binding, services, now);
   const consents = (yield* ownItemsOf(world, services)).flatMap((item): OwnConsent[] => {
     if (item.history !== undefined) {
       const listed = listedDecision(world, request, now, { ...item, history: item.history });
@@ -580,10 +596,11 @@ const prepareWithdrawal = (
 export const prepareOwnConsentChange = Effect.fn('OwnConsent.prepareChange')(function* prepareOwnConsentChange(
   scope: OperationalScope,
   change: OwnConsentChange,
+  binding: ConsentBinding,
   identity: ChangeIdentity,
   services: OwnConsentServices,
 ) {
-  const world = yield* observeOwnWorld(scope, change.retailProfileId, services, identity.now);
+  const world = yield* observeOwnWorld(scope, binding, services, identity.now);
   const item = (yield* ownItemsOf(world, services)).find(({ consentId }) => consentId === change.consentId);
   if (item === undefined) {
     return yield* notFound();

@@ -6,18 +6,19 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
-import type { ReadHandlerContext } from '@app/core-runtime';
+import type { ReadLoadContext, ReadPrepareContext } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Redacted } from 'effect';
 
 import { OwnConsentsRequestSchema, OwnConsentsResponseSchema } from '../../shared/apis/own-consents.ts';
 import type { OwnConsentRefused } from '../../shared/domain/own-consent-refused.ts';
+import type { ConsentBinding } from '../integrations/commerce-customer-context/commerce-customer-context-consent-binding.ts';
 import {
   OwnConsentAuthority,
   ownConsentAuthorityUnavailable,
 } from '../integrations/commerce-customer-context/own-consent-authority.service.ts';
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
 import { processingPurposeRepositoryForScope } from '../persistence/processing-purpose-postgres-repository.ts';
-import { listOwnConsents } from '../services/own-consent.service.ts';
+import { listOwnConsents, observeOwnConsentBinding } from '../services/own-consent.service.ts';
 import type { OwnConsentServices } from '../services/own-consent.service.ts';
 
 /** A refusal crosses the Read boundary as Core's own answer; the owner's reason stays in the redacted cause. */
@@ -46,9 +47,15 @@ const ownConsentsEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
+/** The Customer Context authority of this process; without one no own Consent is served. */
+const ownConsentAuthority = Effect.serviceOption(OwnConsentAuthority).pipe(
+  Effect.map(Option.getOrElse(() => ownConsentAuthorityUnavailable)),
+);
+
 /**
  * A signed-in storefront customer's own marketing Consent (#332, #1412): narrower than `privacy.core.consent.read`,
  * which reads any scope. The capability only opens the Read; the customer's own binding decides what it answers.
+ * Customer Context states that binding in `prepare`, before the Read's transaction: no remote call runs inside it.
  */
 export const ownConsentsRead = defineRead(
   {
@@ -74,24 +81,33 @@ export const ownConsentsRead = defineRead(
     resultSchema: OwnConsentsResponseSchema,
     schemaVersion: '1',
   },
-  Effect.fn('Privacy.ownConsentsRead')(function* readOwnConsents(
-    input: typeof OwnConsentsRequestSchema.Type,
-    context: ReadHandlerContext<OwnConsentServices>,
-  ) {
-    const now = DateTime.formatIso(yield* DateTime.now);
-    const result = yield* listOwnConsents(context.scope, input, context.services, now).pipe(
-      Effect.mapError(readFailure),
-    );
-    return { evidence: { resultCount: result.consents.length }, result };
-  }),
+  {
+    prepare: Effect.fn('Privacy.ownConsentsRead.prepare')(function* prepareOwnConsents(
+      input: typeof OwnConsentsRequestSchema.Type,
+      context: ReadPrepareContext,
+    ) {
+      return yield* observeOwnConsentBinding(context.scope, input.retailProfileId, yield* ownConsentAuthority).pipe(
+        Effect.mapError(readFailure),
+      );
+    }),
+    load: Effect.fn('Privacy.ownConsentsRead')(function* readOwnConsents(
+      input: typeof OwnConsentsRequestSchema.Type,
+      context: ReadLoadContext<OwnConsentServices, ConsentBinding>,
+    ) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const result = yield* listOwnConsents(context.scope, input, context.prepared, context.services, now).pipe(
+        Effect.mapError(readFailure),
+      );
+      return { evidence: { resultCount: result.consents.length }, result };
+    }),
+  },
   Effect.fn('OwnConsentsRead.services')(function* makeOwnConsentsServices(transaction, scope) {
     const [operations, purposes] = yield* Effect.all(
       [privacyOperationRepositoryForScope(transaction, scope), processingPurposeRepositoryForScope(transaction, scope)],
       { concurrency: 2 },
     );
-    const authority = yield* Effect.serviceOption(OwnConsentAuthority);
     return {
-      authority: Option.getOrElse(authority, () => ownConsentAuthorityUnavailable),
+      authority: yield* ownConsentAuthority,
       operations,
       purposes,
     } satisfies OwnConsentServices;
