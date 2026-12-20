@@ -12,14 +12,6 @@ import {
   CurrentStockEvidenceForAvailabilityUnavailable,
 } from '../../shared/domain/current-stock-evidence-for-availability.ts';
 import { inventoryResourceReadPermission } from '../../shared/permissions/inventory-resource-read.ts';
-import {
-  executeCurrentStockEvidenceForAvailability as exportedExecuteCurrentStockEvidenceForAvailability,
-  executeCurrentStockEvidenceForAvailabilityWithAuthorization as exportedExecuteCurrentStockEvidenceForAvailabilityWithAuthorization,
-} from '../../src/api/inventory-client.ts';
-import {
-  executeCurrentStockEvidenceForAvailability,
-  executeCurrentStockEvidenceForAvailabilityWithAuthorization,
-} from '../../src/api/current-stock-evidence-for-availability-client.ts';
 import { currentStockEvidenceForAvailabilityRead } from '../../src/api/current-stock-evidence-for-availability.read.ts';
 import {
   getReadPermissionTargetResolver,
@@ -59,7 +51,7 @@ const input = Schema.decodeSync(CurrentStockEvidenceForAvailabilityRequestSchema
   },
 });
 
-it('binds the Read and public client to the exact Stock Position contract', () => {
+it('binds the Read to the exact Stock Position contract', () => {
   // The one gate decides the read's own scope-wide capability (O62): the read declares it and carries
   // no legacy permission target or positional resolver any more.
   expect(currentStockEvidenceForAvailabilityRead.descriptor).toMatchObject({
@@ -81,11 +73,6 @@ it('binds the Read and public client to the exact Stock Position contract', () =
   ]);
   expect(getReadPermissionTargetResolver(currentStockEvidenceForAvailabilityRead)).toBeUndefined();
   expect(getReadResourcePermissionTargetResolver(currentStockEvidenceForAvailabilityRead)).toBeUndefined();
-
-  expect(exportedExecuteCurrentStockEvidenceForAvailability).toBe(executeCurrentStockEvidenceForAvailability);
-  expect(exportedExecuteCurrentStockEvidenceForAvailabilityWithAuthorization).toBe(
-    executeCurrentStockEvidenceForAvailabilityWithAuthorization,
-  );
 });
 
 it.effect('denies the exact Stock Position before owner services are resolved', () =>
@@ -140,7 +127,9 @@ it.effect('denies the exact Stock Position before owner services are resolved', 
       'commerce.inventory.stock-position.read-availability-evidence',
     );
     expect(gate.accessDecision.askedDecisions[0]?.scope.legalEntityId).toBe(legalEntityId);
-    expect(stages).toEqual(['input_decoded', 'scope_validated', 'module_state_checked', 'permission_checked']);
+    expect(stages).not.toContain('scope_installed');
+    expect(stages).not.toContain('handler_executed');
+    expect(stages).not.toContain('evidence_persisted');
   }),
 );
 

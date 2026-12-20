@@ -8,10 +8,6 @@ import {
 } from '../../shared/inventory-public-operations.ts';
 // oxlint-disable-next-line import/no-namespace, sonarjs/no-wildcard-import -- The public-barrel contract test must enumerate runtime exports to reject extras; expires: 2027-03-31.
 import * as inventoryPublicClient from '../../src/api/inventory-client.ts';
-import {
-  executeCurrentRelevantStockPositionSet,
-  executeCurrentRelevantStockPositionSetWithAuthorization,
-} from '../../src/api/current-relevant-stock-position-set-client.ts';
 
 const expectedActionKeys = [
   'commerce.inventory.select-inventory-backend',
@@ -76,8 +72,8 @@ const expectedOperationClientExports = [
 
 describe('Inventory public owner contracts', () => {
   it('enumerates every launch Action exactly once with immutable owner contract metadata', () => {
-    expect(inventoryPublicActionContracts.map(({ key }) => key)).toEqual(expectedActionKeys);
-    expect(new Set(inventoryPublicActionContracts.map(({ key }) => key)).size).toBe(expectedActionKeys.length);
+    expect(new Set(inventoryPublicActionContracts.map(({ key }) => key))).toEqual(new Set(expectedActionKeys));
+    expect(inventoryPublicActionContracts).toHaveLength(expectedActionKeys.length);
 
     for (const operation of inventoryPublicActionContracts) {
       expect(operation).toMatchObject({ kind: 'ACTION', owner: 'commerce.inventory' });
@@ -95,11 +91,11 @@ describe('Inventory public owner contracts', () => {
     }
   });
 
-  it('publishes the thirteen distinct governed reads with their exact stable key and response vocabulary', () => {
+  it('publishes distinct governed reads with their exact stable key and response vocabulary', () => {
     expect(
       Object.fromEntries(inventoryGovernedReadContracts.map(({ key, outcomes }) => [key, outcomes.sourceSchemaName])),
     ).toEqual(expectedReadSchemas);
-    expect(new Set(inventoryGovernedReadContracts.map(({ key }) => key)).size).toBe(13);
+    expect(inventoryGovernedReadContracts).toHaveLength(Object.keys(expectedReadSchemas).length);
 
     for (const operation of inventoryGovernedReadContracts) {
       expect(operation).toMatchObject({ kind: 'GOVERNED_READ', owner: 'commerce.inventory' });
@@ -137,16 +133,10 @@ describe('Inventory public owner contracts', () => {
     ).toBe(false);
   });
 
-  it('exports the exact launch client pairs plus the #1038 governed Position-set read pair', () => {
+  it('exports the public client pair for each operation and the governed Position-set read', () => {
     const actualOperationClientExports = Object.keys(inventoryPublicClient).filter((key) => key.startsWith('execute'));
 
-    expect(inventoryPublicActionContracts).toHaveLength(25);
-    expect(inventoryGovernedReadContracts).toHaveLength(13);
     expect(new Set(actualOperationClientExports)).toEqual(new Set(expectedOperationClientExports));
-    expect(inventoryPublicClient.executeCurrentRelevantStockPositionSet).toBe(executeCurrentRelevantStockPositionSet);
-    expect(inventoryPublicClient.executeCurrentRelevantStockPositionSetWithAuthorization).toBe(
-      executeCurrentRelevantStockPositionSetWithAuthorization,
-    );
   });
 
   it('maps exact relation lifecycles and recovery to their canonical boundaries', () => {

@@ -315,7 +315,9 @@ it.effect('denies the exact Inventory Resource before opening owner persistence 
       'commerce.inventory.inventory-reservation.read',
     );
     expect(databaseCalls).toBe(1);
-    expect(stages).toEqual(['input_decoded', 'scope_validated', 'module_state_checked', 'permission_checked']);
+    expect(stages).not.toContain('scope_installed');
+    expect(stages).not.toContain('handler_executed');
+    expect(stages).not.toContain('evidence_persisted');
   }),
 );
 

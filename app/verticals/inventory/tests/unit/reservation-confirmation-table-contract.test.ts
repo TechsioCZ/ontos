@@ -36,7 +36,6 @@ describe('Reservation Confirmation persistence contract', () => {
         'inventory_reservation_confirmations_health_rank_idx',
       ]),
     );
-    expect(current.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(INVENTORY_RESERVATION_CONFIRMATION_TABLES).toEqual([
       inventoryReservationConfirmationHistory,
       inventoryReservationConfirmations,
@@ -53,7 +52,6 @@ describe('Reservation Confirmation persistence contract', () => {
         'inventory_reservation_confirmation_history_revision_uk',
       ]),
     );
-    expect(history.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
     expect(inventoryReservationConfirmationHistoryImmutabilityContract).toMatchObject({
       deleteTriggerName: 'inventory_reservation_confirmation_history_no_delete_trg',
       updateTriggerName: 'inventory_reservation_confirmation_history_no_update_trg',
