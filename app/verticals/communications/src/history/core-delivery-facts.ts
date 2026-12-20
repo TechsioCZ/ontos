@@ -69,9 +69,9 @@ const STALLED_REASON = 'CORE_DELIVERY_POSSIBLY_STALLED';
 const STUCK_ATTENTION = 'NEEDS_REEVALUATION';
 
 /** How long a due delivery may wait for the Outbox runner before it is possibly stalled (`OUTBOX_WORKER_DUE_SLACK_MS`: Core's own longest redelivery wait). */
-export const CORE_DELIVERY_DUE_SLACK = Duration.millis(OUTBOX_WORKER_DUE_SLACK_MS);
+const CORE_DELIVERY_DUE_SLACK = Duration.millis(OUTBOX_WORKER_DUE_SLACK_MS);
 /** How long one running attempt may hold its delivery before it is possibly stalled: its lease, then the same slack. */
-export const CORE_DELIVERY_RUNNING_LIMIT = Duration.millis(OUTBOX_WORKER_RUNNING_LIMIT_MS);
+const CORE_DELIVERY_RUNNING_LIMIT = Duration.millis(OUTBOX_WORKER_RUNNING_LIMIT_MS);
 
 const FINAL_STATES: ReadonlySet<OutboxDeliveryState> = new Set(['DEAD', 'RELEASED']);
 
