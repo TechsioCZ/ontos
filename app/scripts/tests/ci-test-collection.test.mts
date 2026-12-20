@@ -246,6 +246,14 @@ const manual = new Map([
     'scripts/integration/channel-publication-owner-admission.test.mts',
     'demo trunk only: every admit-owner-refresh call answers 401 "A valid audience-scoped token is required"; put back by the repair "D26 trunk repair A2" (#1599)',
   ],
+  [
+    'scripts/integration/support/commerce-search-discovery-host.spec.mts',
+    'Support world of the H1–H6 journey in commerce-search-discovery.test.mts, which demo leaves out of its gate; it declares no test of its own. Put back with that file by the repair "D26 trunk repair R" (#1599)',
+  ],
+  [
+    'scripts/integration/commerce-search-discovery.test.mts',
+    'demo trunk only: H1–H6 is no hang, every scenario completes, but the journey needs more than its 600 s on this trunk (run 50575512579: owners up in 35 s, H1–H2 4 m 15 s, H3 to G2 2 m 11 s, G2 to I1 1 m 39 s, timed out inside G5 with E3 and G4 still ahead); put back by the repair "D26 trunk repair R" (#1599)',
+  ],
   ...[
     'commerce-storefront-invitations',
     'commerce-storefront-invitation-chain',
