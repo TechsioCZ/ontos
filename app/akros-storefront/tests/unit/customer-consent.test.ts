@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { customerConsentInput, isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import { GET, POST } from "@/app/api/ontos/account/consent/route";
 import { serveHttp } from "../support/http";
@@ -37,15 +36,15 @@ beforeEach(async () => {
     }
     return await portalRealm(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("STOREFRONT_BRAND", "akros");
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
 });
 afterEach(async () => {
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

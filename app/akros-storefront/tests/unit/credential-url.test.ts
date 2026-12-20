@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, rstest } from "@rstest/core";
 import { proxy } from "@/proxy";
 import { serveHttp } from "../support/http";
 import {
@@ -44,17 +43,17 @@ beforeAll(async () => {
       });
     }),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
 
 afterAll(async () => {
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

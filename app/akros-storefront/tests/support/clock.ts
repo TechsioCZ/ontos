@@ -1,9 +1,9 @@
 import { setImmediate } from "node:timers/promises";
-import { vi } from "vitest";
+import { rstest } from "@rstest/core";
 
 /** Advance retry delays, but yield to real HTTP between attempts. */
 export const withRetryClock = async <T>(action: () => Promise<T>): Promise<T> => {
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  rstest.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     let settled = false;
     const run = async () => {
@@ -18,8 +18,8 @@ export const withRetryClock = async <T>(action: () => Promise<T>): Promise<T> =>
       if (settled) {
         return;
       }
-      if (vi.getTimerCount() > 0) {
-        await vi.advanceTimersToNextTimerAsync();
+      if (rstest.getTimerCount() > 0) {
+        await rstest.advanceTimersToNextTimerAsync();
       }
       await advance();
     };
@@ -28,6 +28,6 @@ export const withRetryClock = async <T>(action: () => Promise<T>): Promise<T> =>
     await Promise.all([Promise.allSettled([pending]), advance()]);
     return await pending;
   } finally {
-    vi.useRealTimers();
+    rstest.useRealTimers();
   }
 };

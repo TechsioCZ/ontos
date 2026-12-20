@@ -27,7 +27,7 @@
   },
   "baseCommit": "c49606f60184386c2ef75f8a7b00bbdce97ad5a9",
   "basePolicySha256": "5df4ecb89aa75b369830dea3092f72df4ed1c5409f97abf80a0ab16552105d4d",
-  "candidatePolicySha256": "55453d44e010f77ccdfc7eedfdc88dd02ae2bb0cf1f42d37b285dc54ee56ef02",
+  "candidatePolicySha256": "df8448239ac95b7369c5553adb9972e6e4a302fbd3b4b6a7a8fec8e583662558",
   "declaredDefaults": {
     "react-doctor/class-component-missing-component-will-unmount-teardown": {
       "after": null,
@@ -1407,6 +1407,85 @@
         }
       },
       {
+        "index": 6,
+        "value": {
+          "env": null,
+          "files": [
+            "{akros-storefront,n1-storefront}/**/*"
+          ],
+          "globals": null,
+          "plugins": [
+            "react",
+            "unicorn",
+            "typescript",
+            "oxc",
+            "import",
+            "jsdoc",
+            "vitest",
+            "jsx-a11y",
+            "nextjs",
+            "react-perf",
+            "promise",
+            "node"
+          ],
+          "rules": {
+            "nextjs/google-font-display": "deny",
+            "nextjs/google-font-preconnect": "deny",
+            "nextjs/inline-script-id": "deny",
+            "nextjs/next-script-for-ga": "deny",
+            "nextjs/no-assign-module-variable": "deny",
+            "nextjs/no-async-client-component": "deny",
+            "nextjs/no-before-interactive-script-outside-document": "deny",
+            "nextjs/no-css-tags": "deny",
+            "nextjs/no-document-import-in-page": "deny",
+            "nextjs/no-duplicate-head": "deny",
+            "nextjs/no-head-element": "deny",
+            "nextjs/no-head-import-in-document": "deny",
+            "nextjs/no-html-link-for-pages": "deny",
+            "nextjs/no-img-element": "deny",
+            "nextjs/no-page-custom-font": "deny",
+            "nextjs/no-script-component-in-head": "deny",
+            "nextjs/no-styled-jsx-in-document": "deny",
+            "nextjs/no-sync-scripts": "deny",
+            "nextjs/no-title-in-document-head": "deny",
+            "nextjs/no-typos": "deny",
+            "nextjs/no-unwanted-polyfillio": "deny",
+            "no-restricted-imports": [
+              "deny",
+              {
+                "patterns": [
+                  {
+                    "group": [
+                      "vitest",
+                      "vitest/*",
+                      "@vitest/*"
+                    ],
+                    "message": "Use @rstest/core or effect-rstest for storefront tests."
+                  }
+                ]
+              }
+            ],
+            "vitest/expect-expect": "deny",
+            "vitest/hoisted-apis-on-top": "deny",
+            "vitest/no-conditional-expect": "deny",
+            "vitest/no-conditional-tests": "deny",
+            "vitest/no-disabled-tests": "deny",
+            "vitest/no-focused-tests": "deny",
+            "vitest/no-standalone-expect": "deny",
+            "vitest/prefer-snapshot-hint": "deny",
+            "vitest/require-awaited-expect-poll": "deny",
+            "vitest/require-local-test-context-for-concurrent-snapshots": "deny",
+            "vitest/require-mock-type-parameters": "deny",
+            "vitest/require-to-throw-message": "deny",
+            "vitest/valid-describe-callback": "deny",
+            "vitest/valid-expect": "deny",
+            "vitest/valid-expect-in-promise": "deny",
+            "vitest/valid-title": "deny",
+            "vitest/warn-todo": "deny"
+          }
+        }
+      },
+      {
         "index": 86,
         "value": {
           "env": null,
@@ -1436,7 +1515,72 @@
         }
       }
     ],
-    "removed": [],
+    "removed": [
+      {
+        "index": 5,
+        "value": {
+          "env": null,
+          "files": [
+            "{akros-storefront,n1-storefront}/**/*"
+          ],
+          "globals": null,
+          "plugins": [
+            "react",
+            "unicorn",
+            "typescript",
+            "oxc",
+            "import",
+            "jsdoc",
+            "vitest",
+            "jsx-a11y",
+            "nextjs",
+            "react-perf",
+            "promise",
+            "node"
+          ],
+          "rules": {
+            "nextjs/google-font-display": "deny",
+            "nextjs/google-font-preconnect": "deny",
+            "nextjs/inline-script-id": "deny",
+            "nextjs/next-script-for-ga": "deny",
+            "nextjs/no-assign-module-variable": "deny",
+            "nextjs/no-async-client-component": "deny",
+            "nextjs/no-before-interactive-script-outside-document": "deny",
+            "nextjs/no-css-tags": "deny",
+            "nextjs/no-document-import-in-page": "deny",
+            "nextjs/no-duplicate-head": "deny",
+            "nextjs/no-head-element": "deny",
+            "nextjs/no-head-import-in-document": "deny",
+            "nextjs/no-html-link-for-pages": "deny",
+            "nextjs/no-img-element": "deny",
+            "nextjs/no-page-custom-font": "deny",
+            "nextjs/no-script-component-in-head": "deny",
+            "nextjs/no-styled-jsx-in-document": "deny",
+            "nextjs/no-sync-scripts": "deny",
+            "nextjs/no-title-in-document-head": "deny",
+            "nextjs/no-typos": "deny",
+            "nextjs/no-unwanted-polyfillio": "deny",
+            "vitest/expect-expect": "deny",
+            "vitest/hoisted-apis-on-top": "deny",
+            "vitest/no-conditional-expect": "deny",
+            "vitest/no-conditional-tests": "deny",
+            "vitest/no-disabled-tests": "deny",
+            "vitest/no-focused-tests": "deny",
+            "vitest/no-standalone-expect": "deny",
+            "vitest/prefer-snapshot-hint": "deny",
+            "vitest/require-awaited-expect-poll": "deny",
+            "vitest/require-local-test-context-for-concurrent-snapshots": "deny",
+            "vitest/require-mock-type-parameters": "deny",
+            "vitest/require-to-throw-message": "deny",
+            "vitest/valid-describe-callback": "deny",
+            "vitest/valid-expect": "deny",
+            "vitest/valid-expect-in-promise": "deny",
+            "vitest/valid-title": "deny",
+            "vitest/warn-todo": "deny"
+          }
+        }
+      }
+    ],
     "retained": [
       [
         0,
@@ -1457,10 +1601,6 @@
       [
         4,
         5
-      ],
-      [
-        5,
-        6
       ],
       [
         6,

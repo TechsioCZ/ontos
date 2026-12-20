@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, rstest } from "@rstest/core";
 import { FEED_TTL_MS, buildMarketFeeds, marketFeeds } from "@/feeds/feed-cache";
 import type { MarketFeeds } from "@/feeds/feed-cache";
 import type { FeedItem, FeedMarket, WalkTotals } from "@/feeds/catalog-walk";
@@ -69,7 +68,7 @@ describe("feed cache", () => {
       return await goodWalk(_market, emit);
     };
     // Every request of the key is answered while the walk is still in progress.
-    const build = vi.fn<() => MarketFeeds>(() => buildMarketFeeds(market, context, slowWalk));
+    const build = rstest.fn<() => MarketFeeds>(() => buildMarketFeeds(market, context, slowWalk));
 
     const served = [marketFeeds(key, build), marketFeeds(key, build), marketFeeds(key, build)];
 
@@ -92,7 +91,7 @@ describe("feed cache", () => {
     // The copy is stale: the rebuild walks, fails on its page, and the old copy keeps being served.
     now = FEED_TTL_MS + 1;
     let failing: MarketFeeds | undefined;
-    const build = vi.fn<() => MarketFeeds>(() => {
+    const build = rstest.fn<() => MarketFeeds>(() => {
       failing = buildMarketFeeds(market, context, failingWalk, () => now);
       return failing;
     });
@@ -114,7 +113,7 @@ describe("feed cache", () => {
 
   it("answers no feed, rather than walking again on every request, when the first walk fails", async () => {
     const key = "first-walk-fails";
-    const build = vi.fn<() => MarketFeeds>(() =>
+    const build = rstest.fn<() => MarketFeeds>(() =>
       buildMarketFeeds(market, context, failingWalk, () => 0),
     );
     const first = marketFeeds(key, build, 0);

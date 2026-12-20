@@ -1,7 +1,7 @@
 import { settleBrowser } from "../support/browser";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { SubmitEvent } from "react";
 import { Schema } from "effect";
 import { renderStorefront as render } from "../support/storefront";
@@ -47,8 +47,10 @@ describe("password change frontend", () => {
     await network.close();
   });
   it("validates the current password, the new password and its confirmation without submitting the parent", async () => {
-    const onSubmit = vi.fn<(e: SubmitEvent<HTMLFormElement>) => void>((e) => e.preventDefault());
-    const changePassword = vi.fn<ChangePassword>().mockImplementation(async () => {});
+    const onSubmit = rstest.fn<(e: SubmitEvent<HTMLFormElement>) => void>((e) =>
+      e.preventDefault(),
+    );
+    const changePassword = rstest.fn<ChangePassword>().mockImplementation(async () => {});
     render(
       <form onSubmit={onSubmit}>
         <PasswordChange changePassword={changePassword} />
@@ -67,7 +69,7 @@ describe("password change frontend", () => {
     expect(changePassword).not.toHaveBeenCalled();
   });
   it("submits the current and new password, and clears them only after the owner confirms", async () => {
-    const changePassword = vi
+    const changePassword = rstest
       .fn<ChangePassword>()
       .mockRejectedValueOnce(new Error("Offline"))
       .mockImplementation(async () => {});
@@ -99,7 +101,7 @@ describe("password change frontend", () => {
   it("shows the owner's own explanation for a refused current password and never stores credentials", async () => {
     localStorage.setItem("unrelated-setting", "keep-local");
     sessionStorage.setItem("unrelated-setting", "keep-session");
-    const changePassword = vi
+    const changePassword = rstest
       .fn<ChangePassword>()
       .mockRejectedValue(new PasswordChangeRefusedError("Současné heslo nesouhlasí."));
     render(<PasswordChange changePassword={changePassword} />);

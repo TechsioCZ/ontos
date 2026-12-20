@@ -3,7 +3,7 @@ import type { VariantRecordSchema } from "@app/merchandise-storefront-contracts/
 import type { StorefrontOrderResultSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import type { CartState } from "@/features/cart/cart-state";
 import type { OwnerIssue } from "@/ontos/owner-issues";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { quantityBreakOf, quoteCart } from "@/ontos/quote";
 import { clearSharedReads } from "@/ontos/shared-read";
@@ -191,17 +191,17 @@ beforeAll(async () => {
     return await owners(request);
   });
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller.resourceId);
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller.resourceId);
 });
 
 afterAll(async () => {
   await network.close();
   browserAt(initialBrowserUrl);
-  vi.unstubAllEnvs();
+  rstest.unstubAllEnvs();
 });
 
 beforeEach(async () => {

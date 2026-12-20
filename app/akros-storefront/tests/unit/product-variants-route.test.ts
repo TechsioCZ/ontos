@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { once } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { GET } from "@/app/api/ontos/product-variants/[slug]/route";
 import type { readProducts } from "@/ontos/catalog-server";
 import type { CatalogProduct } from "@/ontos/catalog-types";

@@ -1,11 +1,10 @@
-// @vitest-environment node
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import type { ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server.edge";
 import { within } from "@testing-library/react";
 import { Option, Schema } from "effect";
 import { Window } from "happy-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { fixtureCategories, fixtureProducts } from "../support/catalog-fixture";
@@ -145,9 +144,9 @@ const setup = async () => {
       );
     }),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("STOREFRONT_BRAND", "akros");
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
   const request = nextRequest(`${network.origin}/cs`, {
     headers: { "x-akros-market-locale": "cs" },
   });
@@ -214,7 +213,7 @@ const setup = async () => {
 
 beforeEach(async () => {
   // Fresh real module instances and owner state isolate cases without replacing exports.
-  vi.resetModules();
+  rstest.resetModules();
   failFlagged = false;
   runtime = await setup();
 });
@@ -224,7 +223,7 @@ afterEach(async () => {
   } finally {
     await runtime.network.close();
     await runtime.browser.happyDOM.close();
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

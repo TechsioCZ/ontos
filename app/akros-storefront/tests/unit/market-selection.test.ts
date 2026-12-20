@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type {
   MarketOffer,
   MarketReadOperation,
@@ -204,7 +204,7 @@ const verifyGatewayRequest = (request: Request) => {
   expect(request.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
 };
 beforeEach(async () => {
-  vi.resetModules();
+  rstest.resetModules();
   reads = [];
   catalogBody = catalog;
   failure = null;
@@ -248,19 +248,19 @@ beforeEach(async () => {
     }),
   );
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", AKROS_STOREFRONT.appId);
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", AKROS_STOREFRONT.legalEntityId);
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", AKROS_STOREFRONT.appId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", AKROS_STOREFRONT.legalEntityId);
   market$ = await import("@/ontos/market");
 });
 afterEach(async () => {
-  vi.useRealTimers();
+  rstest.useRealTimers();
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 const catalogReads = () =>
@@ -430,8 +430,8 @@ describe("storefront market directory", () => {
 
 describe("configured storefront identity", () => {
   it("selects the markets of the configured app id and selling legal entity", async () => {
-    vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "kavarna-doma-eshop");
-    vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", KAVARNA);
+    rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "kavarna-doma-eshop");
+    rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", KAVARNA);
     const resolution = await market$.resolveStorefrontMarket("cs");
     expect(resolution.kind === "live" && resolution.market.marketCode).toBe("KAVARNA-CZ");
     expect(resolution.live.map((entry) => entry.marketCode)).toEqual(["KAVARNA-CZ"]);
@@ -447,7 +447,7 @@ describe("configured storefront identity", () => {
 
 describe("market resolution", () => {
   it("only advertises Czech to the AKROS switcher, alternates and sitemap", async () => {
-    vi.stubEnv("STOREFRONT_BRAND", "akros");
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
     const { live } = await market$.resolveStorefrontMarket("cs");
     expect(live).toEqual([{ currency: "CZK", label: "CZ", locale: "cs", marketCode: "AKROS-CZ" }]);
   });

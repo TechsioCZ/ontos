@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
 

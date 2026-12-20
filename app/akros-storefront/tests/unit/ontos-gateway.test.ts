@@ -1,9 +1,8 @@
 import { Option, Schema } from "effect";
-// @vitest-environment node
 import { spawn } from "node:child_process";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import {
   createOperation,
   OntosError,
@@ -110,7 +109,7 @@ const render = async (
       resolveDir: storefront,
     },
     write: false,
-    // Same Next-owned empty marker as the existing Vitest configuration.
+    // Same Next-owned empty marker as the existing Rstest configuration.
     alias: {
       "server-only": fileURLToPath(
         new NodeURL("../../node_modules/next/dist/compiled/server-only/empty.js", import.meta.url),
@@ -260,8 +259,8 @@ beforeEach(async () => {
       : await edge(request);
   });
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
   context = nextRequest();
 });
 afterEach(async () => {
@@ -269,7 +268,7 @@ afterEach(async () => {
   pendingRenders?.resolve(null);
   await context.close();
   await network.close();
-  vi.unstubAllEnvs();
+  rstest.unstubAllEnvs();
 });
 const read = (query: Schema.JsonObject = {}, options: OperationOptions = {}) =>
   context.run(() => storefrontRead("/currency-aware/merchandise/records", query, options));

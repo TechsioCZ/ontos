@@ -1,10 +1,9 @@
-// @vitest-environment node
 import type { ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server.edge";
 import { within } from "@testing-library/react";
 import { Schema } from "effect";
 import { Window } from "happy-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import { publishedArticle, publishedEntry } from "../support/content-fixture";
 import type { ContentJson } from "../support/content-fixture";
@@ -92,9 +91,9 @@ const setup = async () => {
   const network = await serveHttp(
     async (request) => contentsRoute(request) ?? (await markets(request)),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("STOREFRONT_BRAND", "akros");
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
   const request = nextRequest(`${network.origin}/cs/blog`, {
     headers: { host: "shop.test", "x-akros-market-locale": "cs" },
   });
@@ -145,7 +144,7 @@ const setup = async () => {
 let runtime: Awaited<ReturnType<typeof setup>>;
 
 beforeEach(async () => {
-  vi.resetModules();
+  rstest.resetModules();
   published = [outdoor, torque, slovak, aboutUs];
   refusal = null;
   forbidden = [];
@@ -157,7 +156,7 @@ afterEach(async () => {
   } finally {
     await runtime.network.close();
     await runtime.browser.happyDOM.close();
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -504,7 +503,7 @@ it("places a published category reference only in the current company's live tre
   const { getConfig } = await import("@/ontos/config");
   const { fixtureCategories } = await import("../support/catalog-fixture");
   const catalog = await import("@/ontos/catalog-server");
-  const tree = vi
+  const tree = rstest
     .spyOn(catalog, "getCategoryTree")
     .mockResolvedValue([{ ...fixtureCategories[0], id: "290", slug: "din-933" }]);
   const category = (company: string, text: string) => ({

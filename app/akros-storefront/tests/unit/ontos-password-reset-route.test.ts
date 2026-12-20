@@ -1,7 +1,6 @@
-// @vitest-environment node
 import { match, strictEqual } from "node:assert";
 import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/account/route";
 import { GET as resetCallback } from "@/app/commerce-customer-context-api/api/portal-auth/reset-password/[token]/route";
 import { passwordResetToken } from "@/ontos/account";
@@ -82,9 +81,9 @@ beforeEach(async () => {
   network = await serveHttp(
     storefrontApiDouble(() => Response.json(ownerReply.body, { status: ownerReply.status })),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
 
 afterEach(async () => {
@@ -99,7 +98,7 @@ afterEach(async () => {
     try {
       await network.close();
     } finally {
-      vi.unstubAllEnvs();
+      rstest.unstubAllEnvs();
     }
   }
 });

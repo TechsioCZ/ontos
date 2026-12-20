@@ -1,6 +1,5 @@
-// @vitest-environment node
 import { Match } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import type { ComgateConfig } from "@/ontos/config";
 import {
   createComgatePayment,

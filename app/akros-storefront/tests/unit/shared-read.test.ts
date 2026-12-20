@@ -1,5 +1,5 @@
 import { setTimeout as later } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { storefrontRuntime } from "@/ontos/runtime";
@@ -13,9 +13,11 @@ import {
 
 beforeEach(() => {
   clearSharedReads();
-  vi.useFakeTimers({ toFake: ["Date"] });
+  rstest.useFakeTimers({ toFake: ["Date"] });
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  rstest.useRealTimers();
+});
 
 const sharedRead = createSharedReader<string>();
 const down = async () => {
@@ -167,7 +169,7 @@ it("evicts rejected loads and disposes their owner even when a loader throws syn
 
 it("serves stale values while exactly one refresh runs and never lets an old refresh replace a newer generation", async () => {
   expect(await sharedRead("k", 100, async () => "old", { generation: 1 })).toBe("old");
-  vi.advanceTimersByTime(101);
+  rstest.advanceTimersByTime(101);
   const { promise, resolve } = Promise.withResolvers<string>();
   let refreshes = 0;
   const refresh = async () => {
@@ -190,7 +192,7 @@ it("serves stale values while exactly one refresh runs and never lets an old ref
 
 it("publishes a successful stale refresh, and retries rather than retaining a failed refresh", async () => {
   expect(await sharedRead("k", 100, async () => "old")).toBe("old");
-  vi.advanceTimersByTime(101);
+  rstest.advanceTimersByTime(101);
   expect(await sharedRead("k", 100, down, { stale: true })).toBe("old");
   await later(0);
   expect(await sharedRead("k", 100, async () => "refreshed", { stale: true })).toBe("old");
@@ -201,7 +203,7 @@ it("publishes a successful stale refresh, and retries rather than retaining a fa
 it("never serves a ten-minute-old value through stale reads or generation waitMs", async () => {
   expect(await sharedRead("stale", 100, async () => "old")).toBe("old");
   expect(await sharedRead("generation", 100, async () => "old", { generation: 1 })).toBe("old");
-  vi.advanceTimersByTime(MAX_STALE_MS);
+  rstest.advanceTimersByTime(MAX_STALE_MS);
   await expect(sharedRead("stale", 100, down, { stale: true })).rejects.toThrow("owner down");
   await expect(sharedRead("generation", 100, down, { generation: 2, waitMs: 0 })).rejects.toThrow(
     "owner down",
@@ -258,7 +260,7 @@ it("renews only the 24 most recently visited keys with at most four concurrent o
       { generation: 1 },
     );
   await Promise.all(Array.from({ length: 6 }, (_, index) => visit(index)));
-  vi.advanceTimersByTime(1);
+  rstest.advanceTimersByTime(1);
   await Promise.all(Array.from({ length: 24 }, (_, index) => visit(index + 6)));
   generation = 2;
   renewSharedReads(2);
@@ -279,7 +281,7 @@ it("does not renew keys that no visitor has read in ten minutes", async () => {
     return "R1";
   };
   await sharedRead("k", 15_000, load, { generation: 1 });
-  vi.advanceTimersByTime(MAX_STALE_MS);
+  rstest.advanceTimersByTime(MAX_STALE_MS);
   renewSharedReads(2);
   await later(0);
   expect(reads).toBe(1);

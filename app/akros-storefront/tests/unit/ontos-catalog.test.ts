@@ -1,5 +1,5 @@
 import { Struct } from "effect";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect } from "@rstest/core";
 import { imagePlaceholder } from "@/ontos/media-path";
 import {
   projectCategories,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 
 import { articleOf, articleSlugOf, articleUseKey } from "@/ontos/articles";
 import { decodeContent, publishedArticle } from "../support/content-fixture";

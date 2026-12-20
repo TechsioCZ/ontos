@@ -1,7 +1,5 @@
-// @vitest-environment jsdom
-
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "@rstest/core";
 import { saveProductFavorites, useFavorites } from "@/features/favorites/use-favorites";
 import { favoritesStorageKey } from "@/features/favorites/favorite-references";
 import {

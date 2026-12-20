@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "@rstest/core";
 import EmailVerificationPage from "@/app/overeni-emailu/page";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { CatalogProvider } from "@/ontos/catalog-provider";

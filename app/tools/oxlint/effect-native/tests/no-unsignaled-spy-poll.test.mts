@@ -33,8 +33,8 @@ testEffectNativeRule('no-unsignaled-spy-poll', {
     {
       code: [
         "import * as dom from '@testing-library/dom';",
-        "import { expect as assert, vi } from 'vitest';",
-        'const onSave = vi.fn();',
+        "import { expect as assert, rs } from 'effect-rstest';",
+        'const onSave = rs.fn();',
         'await dom.waitFor(() => assert(onSave.mock.calls).toHaveLength(2));',
       ].join('\n'),
       errors: poll(1),

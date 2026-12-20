@@ -373,8 +373,10 @@ verified lookup. The order export reports `payment.provider` and `payment.status
 
 ## Screen matrix
 
-Result column: unit/component tests in `tests/` (vitest) plus the live headless check on
+Result column: unit and component tests plus the live headless check on
 2026-10-21 (screenshots in `techsio-demo/v2/shots/reqfix-akros-storefront/`).
+Run the Rstest suites with `pnpm run test:unit` (`tests/unit/`) and
+`pnpm run test:component` (`tests/component/`).
 
 | Screen                        | Data shown                                                       | Read / Action                                                                               | Typed owner response                                                                         | Error states                                                                                                                             | Test result                                                      |
 | ----------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |

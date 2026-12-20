@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { addCartItems, cartReducer, createEmptyCart } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
 

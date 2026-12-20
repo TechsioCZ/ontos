@@ -1,5 +1,5 @@
 import { parseStoredCart } from "@/features/cart/cart-storage";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 
 import {
   cartLineKey,

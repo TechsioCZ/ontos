@@ -1,9 +1,9 @@
 import { expect } from 'effect-rstest';
 import { expect as changed } from '@rstest/core';
-import * as testing from 'vitest';
+import * as testing from 'effect-rstest';
 import { expect as source } from '@jest/globals';
 import imported from 'expect';
-import { expect as typed } from 'vitest';
+import { expect as typed } from 'effect-rstest';
 import * as destructuredNamespace from '@rstest/core';
 import { expect as deleted } from '@jest/globals';
 declare const error: unknown;

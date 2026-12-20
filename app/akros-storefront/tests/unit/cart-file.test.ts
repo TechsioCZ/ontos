@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { CART_FILE_MAX_ROWS, decodeCartFile, parseCsv, toCsv } from "@/features/cart/cart-file";
 import { cs } from "@/i18n/cs";
 

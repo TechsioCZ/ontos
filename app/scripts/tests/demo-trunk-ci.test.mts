@@ -477,12 +477,13 @@ const { scripts } = Schema.decodeUnknownSync(Schema.fromJsonString(RootScriptsSc
 const PACKAGES = 'packages/';
 const VERTICALS = 'verticals/';
 const WORKSPACE = ['apps/', PACKAGES, VERTICALS, 'topology/'];
+const GATE_CONFIG = 'scripts/ci/gate.mts';
 const skippedCommandInputs = new Map<string, readonly string[]>([
+  ['pnpm --filter ./n1-storefront run test run --config "$PWD/scripts/ci/gate.mts"', ['n1-storefront/', GATE_CONFIG]],
   [
-    'pnpm --filter ./n1-storefront run test run --config "$PWD/scripts/ci/gate.mts"',
-    ['n1-storefront/', 'scripts/ci/gate.mts'],
+    'pnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts --config "$PWD/scripts/ci/gate.mts"',
+    ['akros-storefront/', GATE_CONFIG],
   ],
-  ['pnpm --filter ./akros-storefront run test tests/unit/ontos-customer-prices.test.ts', ['akros-storefront/']],
   ['pnpm --filter ./packages/shared-contracts test:types', ['packages/shared-contracts/']],
   ['pnpm api:check:ontos', [...WORKSPACE, 'package.json']],
   ['pnpm handler-services:check', WORKSPACE],
@@ -499,10 +500,7 @@ const skippedCommandInputs = new Map<string, readonly string[]>([
     ),
   ],
   ['pnpm module-entrypoints:check', [...WORKSPACE, 'scripts/zerops/module-credential-callers.generated.mts']],
-  [
-    'pnpm test:generation --config "$PWD/scripts/ci/gate.mts"',
-    ['scripts/ci/gate.mts', 'scripts/scaffolding/', ...WORKSPACE],
-  ],
+  ['pnpm test:generation --config "$PWD/scripts/ci/gate.mts"', [GATE_CONFIG, 'scripts/scaffolding/', ...WORKSPACE]],
   ['pnpm typecheck', programInputs('tsconfig.json')],
 ]);
 /** Whether a repository path lies in an app-relative input. */

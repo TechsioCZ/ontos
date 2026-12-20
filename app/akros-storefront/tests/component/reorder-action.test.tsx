@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { Toaster, toaster } from "@techsio/ui-kit/molecules/toast";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import type { CartLine } from "@/features/cart/cart-state";
 import { ReorderAction } from "@/features/account/reorder-action";
@@ -148,7 +148,7 @@ describe("repeat order", () => {
   it("passes the exact order and cart once to an injected service and shows its restrictions", async () => {
     const entered = Promise.withResolvers<boolean>();
     const result = Promise.withResolvers<ReorderResult>();
-    const repeatOrder = vi.fn<RepeatOrder>(() => {
+    const repeatOrder = rstest.fn<RepeatOrder>(() => {
       entered.resolve(true);
       return result.promise;
     });
@@ -172,7 +172,7 @@ describe("repeat order", () => {
   });
 
   it("offers retry after service failure without claiming success", async () => {
-    const repeatOrder = vi
+    const repeatOrder = rstest
       .fn<RepeatOrder>()
       .mockRejectedValueOnce(new Error("Offline"))
       .mockResolvedValue({ addedLines: 0, notices: ["Zboží již není v nabídce."] });

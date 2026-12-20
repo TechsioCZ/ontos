@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it } from "@rstest/core";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";

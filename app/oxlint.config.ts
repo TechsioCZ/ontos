@@ -381,9 +381,21 @@ export default defineConfig({
     },
     {
       files: ['{akros-storefront,n1-storefront}/**/*'],
+      // Oxlint's vitest plugin checks the shared assertion API; storefronts run on Rstest.
       plugins: [...(core.plugins ?? []), ...(react.plugins ?? []), 'nextjs', 'vitest'],
       // Override plugins alone do not enable the defaults from the former CLI flags.
       rules: {
+        'eslint/no-restricted-imports': [
+          'error',
+          {
+            patterns: [
+              {
+                group: ['vitest', 'vitest/*', '@vitest/*'],
+                message: 'Use @rstest/core or effect-rstest for storefront tests.',
+              },
+            ],
+          },
+        ],
         'nextjs/google-font-display': 'error',
         'nextjs/google-font-preconnect': 'error',
         'nextjs/inline-script-id': 'error',

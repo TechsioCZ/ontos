@@ -3,7 +3,7 @@ import { act, cleanup, screen } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { OrderConfirmation } from "@/features/checkout/order-confirmation";
 import { GuestOrderConfirmation } from "@/features/checkout/guest-order-confirmation";
 import type { CustomerOrder } from "@/ontos/order-model";
@@ -75,14 +75,14 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
-  vi.useRealTimers();
+  rstest.useRealTimers();
   window.sessionStorage.clear();
   await network.idle();
   await network.close();
 });
 
 it("mounts one real receipt panel and polls with only the saved recipient and order number", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  rstest.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   browserAt(
     `${network.origin}/potvrzeni-objednavky?email=query-recipient@example.test&orderNumber=OBJ-QUERY-999`,
   );
@@ -102,7 +102,7 @@ it("mounts one real receipt panel and polls with only the saved recipient and or
     `${network.origin}/api/ontos/order-emails?email=saved.recipient%40example.test&orderNumber=OBJ-2026-0042`,
   );
 
-  await act(async () => await vi.advanceTimersByTimeAsync(4000));
+  await act(async () => await rstest.advanceTimersByTimeAsync(4000));
   await settleBrowser();
 
   expect(network.requests).toHaveLength(2);
@@ -126,7 +126,7 @@ it("tells the customer calmly that the e-mail status will be retried when it can
 it.each([undefined, ""])(
   "does not use a fallback or poll when the saved recipient is %s",
   async (email) => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    rstest.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     browserAt(
       `${network.origin}/potvrzeni-objednavky?email=query-recipient@example.test&orderNumber=OBJ-QUERY-999`,
     );
@@ -139,7 +139,7 @@ it.each([undefined, ""])(
       render(<OrderConfirmation cardGateway order={order} />);
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(8100);
+      await rstest.advanceTimersByTimeAsync(8100);
     });
     await settleBrowser();
 
@@ -208,7 +208,7 @@ it("shows a guest the note the order carries", async () => {
 });
 
 it("does not promise a guest e-mail on empty polls and shows a later skipped receipt", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  rstest.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   emailReply = () => Response.json({ deliveries: [], enabled: true });
   window.sessionStorage.setItem(
     "sf-guest-order",
@@ -222,7 +222,7 @@ it("does not promise a guest e-mail on empty polls and shows a later skipped rec
   render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   const noReceipt = "Stav odeslání potvrzovacího e-mailu zatím není znám.";
   expect(await screen.findByText(noReceipt)).toBeDefined();
-  await act(async () => await vi.advanceTimersByTimeAsync(4000));
+  await act(async () => await rstest.advanceTimersByTimeAsync(4000));
   await settleBrowser();
   expect(screen.getByText(noReceipt)).toBeDefined();
   expect(screen.queryByText(/připravuje k odeslání|posíláme|Přeskočeno/u)).toBeNull();
@@ -232,7 +232,7 @@ it("does not promise a guest e-mail on empty polls and shows a later skipped rec
       deliveries: [{ event: "ORDER_CREATED", sentAt: null, status: "SKIPPED" }],
       enabled: true,
     });
-  await act(async () => await vi.advanceTimersByTimeAsync(4000));
+  await act(async () => await rstest.advanceTimersByTimeAsync(4000));
   expect(await screen.findByText("Přeskočeno – nedoručitelná adresa příjemce")).toBeDefined();
   expect(screen.queryByText(noReceipt)).toBeNull();
 });
@@ -242,7 +242,7 @@ const receiptPolls = () =>
     .length;
 
 it("says a shop that sends no order e-mails sends none, and stops asking", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  rstest.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   emailReply = () => Response.json({ deliveries: [], enabled: false });
   window.sessionStorage.setItem(
     "sf-guest-order",
@@ -259,7 +259,7 @@ it("says a shop that sends no order e-mails sends none, and stops asking", async
   ).toBeDefined();
   expect(screen.queryByText("Stav odeslání potvrzovacího e-mailu zatím není znám.")).toBeNull();
   const asked = receiptPolls();
-  await act(async () => await vi.advanceTimersByTimeAsync(12_000));
+  await act(async () => await rstest.advanceTimersByTimeAsync(12_000));
   await settleBrowser();
   expect(receiptPolls()).toBe(asked);
 });

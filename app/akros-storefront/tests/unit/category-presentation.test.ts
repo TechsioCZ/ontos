@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 
 import { categoryDescription, categoryImage } from "@/lib/category-presentation";
 import type { CatalogCategory } from "@/ontos/catalog-types";

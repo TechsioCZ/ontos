@@ -695,16 +695,6 @@ jobs:
           command=$(grep -F 'run test:unit --config' <<<"$COMMANDS")
           mise exec -- bash -c "$command"
 
-      - name: Akros package unit tests
-        if: >-
-          !cancelled() && steps.unit-setup.outcome == 'success' &&
-          matrix.name == 'Unit and Component Tests (every other package)' && contains(matrix.commands, 'pnpm --filter ./akros-storefront run test:unit')
-        working-directory: app
-        env: *unit-command-env
-        run: |
-          command=$(grep -F 'pnpm --filter ./akros-storefront run test:unit' <<<"$COMMANDS")
-          mise exec -- bash -c "$command"
-
       - name: Recursive package component tests
         if: >-
           !cancelled() && steps.unit-setup.outcome == 'success' &&
@@ -713,16 +703,6 @@ jobs:
         env: *unit-command-env
         run: |
           command=$(grep -F 'run test:component --config' <<<"$COMMANDS")
-          mise exec -- bash -c "$command"
-
-      - name: Akros package component tests
-        if: >-
-          !cancelled() && steps.unit-setup.outcome == 'success' &&
-          matrix.name == 'Unit and Component Tests (every other package)' && contains(matrix.commands, 'pnpm --filter ./akros-storefront run test:component')
-        working-directory: app
-        env: *unit-command-env
-        run: |
-          command=$(grep -F 'pnpm --filter ./akros-storefront run test:component' <<<"$COMMANDS")
           mise exec -- bash -c "$command"
 
       - name: Upload failed test file identifiers

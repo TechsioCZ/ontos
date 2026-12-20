@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { isOnlinePaymentDue, orderStatuses } from "@/ontos/order-model";
 
 const paymentStatuses = ["UNPAID", "PENDING", "FAILED", "CANCELLED", "PAID"] as const;

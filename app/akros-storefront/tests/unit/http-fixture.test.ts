@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it } from "@rstest/core";
 import { serveHttp } from "../support/http";
 
 it("finishes an in-flight response before closing its loopback server", async () => {

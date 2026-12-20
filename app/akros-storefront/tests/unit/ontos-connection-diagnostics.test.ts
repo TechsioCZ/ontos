@@ -1,14 +1,13 @@
-// @vitest-environment node
 import { channel } from "node:diagnostics_channel";
 import { Socket } from "node:net";
-import { expect, it, vi } from "vitest";
+import { expect, it, rstest } from "@rstest/core";
 import type { ConnectionDiagnosticEvent } from "@/ontos/connection-diagnostics";
 import { observeShellConnections } from "@/ontos/connection-diagnostics";
 
 it("counts Shell dials and refusals without touching the response or rejection", async () => {
   const hostname = "private.invalid";
   const params = { hostname, port: "", protocol: "https:" };
-  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  const emit = rstest.fn<(event: ConnectionDiagnosticEvent) => void>();
   const stop = observeShellConnections(`https://${hostname}`, emit);
   const response = new Response("private payload");
   const refusal = Object.assign(new Error("private rejection"), { code: "ECONNREFUSED" });
@@ -60,7 +59,7 @@ it("counts Shell dials and refusals without touching the response or rejection",
 
 it("keeps origin counts independent of socket samples, bounds output, and releases listeners", () => {
   const secret = "never-print-me.invalid";
-  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  const emit = rstest.fn<(event: ConnectionDiagnosticEvent) => void>();
   const stop = observeShellConnections(`https://${secret}:3000/secret`, emit);
   const socket = new Socket();
   const wrongPort = new Socket();
@@ -179,7 +178,7 @@ it("ignores malformed diagnostics and isolates a failing log sink", () => {
 it("keeps sampling connections after synchronously rejected dials fill the registry", () => {
   const hostname = "fixture.invalid";
   const params = { hostname, port: "", protocol: "https:" };
-  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  const emit = rstest.fn<(event: ConnectionDiagnosticEvent) => void>();
   const stop = observeShellConnections(`https://${hostname}`, emit);
   const rejected = Array.from({ length: 256 }, () => new Socket());
   const socket = new Socket();
@@ -214,8 +213,8 @@ it("keeps sampling connections after synchronously rejected dials fill the regis
 });
 
 it("flushes one active window, not idle windows, and removes pending lookup listeners on stop", () => {
-  vi.useFakeTimers();
-  const emit = vi.fn<(event: ConnectionDiagnosticEvent) => void>();
+  rstest.useFakeTimers();
+  const emit = rstest.fn<(event: ConnectionDiagnosticEvent) => void>();
   const stop = observeShellConnections("https://fixture.invalid", emit);
   const pending = new Socket();
   try {
@@ -226,14 +225,14 @@ it("flushes one active window, not idle windows, and removes pending lookup list
         connectParams: { hostname: "fixture.invalid", port: "", protocol: "https:" },
       });
     }
-    vi.advanceTimersByTime(30_000);
+    rstest.advanceTimersByTime(30_000);
     expect(emit).toHaveBeenCalledTimes(2);
     expect(emit.mock.calls[0]?.[0]).toMatchObject({ event: "storefront.connection.defaults" });
     expect(emit.mock.calls[1]?.[0]).toMatchObject({ beforeConnect: 100, resolvedSockets: 0 });
   } finally {
     stop();
     pending.destroy();
-    vi.useRealTimers();
+    rstest.useRealTimers();
   }
   expect(pending.listenerCount("lookup")).toBe(0);
 });

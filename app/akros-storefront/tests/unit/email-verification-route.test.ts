@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "@rstest/core";
 import { GET } from "@/app/commerce-customer-context-api/api/portal-auth/verify-email/route";
 
 it.each(

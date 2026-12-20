@@ -32,7 +32,9 @@ const config = () => {
       if (!/^app\/(?:[\w@-][\w.@-]*\/)*[\w@-][\w.@-]*\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file)) {
         return;
       }
-      const command = file.startsWith('app/n1-storefront/') ? 'n1' : project;
+      // AKROS projects identify the DOM environment, not the package script that owns the file.
+      const suite = /^app\/akros-storefront\/tests\/(?<suite>unit|component)\//u.exec(file)?.groups?.['suite'];
+      const command = file.startsWith('app/n1-storefront/') ? 'n1' : (suite ?? project);
       if (!['scripts', 'generation', 'unit', 'component', 'n1'].includes(command)) {
         return;
       }

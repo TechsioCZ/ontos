@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import "next/dist/client/app-bootstrap";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { publicAppRouterInstance } from "next/dist/client/components/app-router-instance";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "@rstest/core";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { CartQuoteProvider } from "@/ontos/cart-revalidation";

@@ -3,7 +3,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "@rstest/core";
 
 import StoreLink from "@/components/store-link";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";

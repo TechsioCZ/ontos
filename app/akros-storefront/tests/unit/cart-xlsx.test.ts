@@ -1,5 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { XLSX_MAX_BYTES, XLSX_MAX_ROWS, parseCartRecords } from "@/features/cart/cart-file";
 import { readCartXlsx, toXlsx } from "@/features/cart/cart-xlsx";
 import { cs } from "@/i18n/cs";

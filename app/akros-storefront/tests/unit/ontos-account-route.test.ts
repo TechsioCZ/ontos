@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime, Result, Schema } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -6,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { ERROR_BYTES, RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { GET as namedCarts } from "@/app/api/ontos/carts/route";
 import { GET, POST } from "@/app/api/ontos/account/route";
 import { POST as acceptInvitation } from "@/app/api/ontos/account/invitation/route";
@@ -122,17 +121,17 @@ beforeEach(async () => {
   issuerRequests = [];
   ownerAnswer = () => Response.json({ code: "unexpected_owner_request" }, { status: 500 });
   network = await createNetwork();
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", sellingLegalEntityId);
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", sellingLegalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
 });
 afterEach(async () => {
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -411,7 +410,7 @@ describe("owner-backed customer account transport", () => {
     });
   });
   it("reports an unavailable Commerce registration without leaking the owner response", async () => {
-    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warning = rstest.spyOn(console, "warn").mockImplementation(() => {});
     try {
       ownerAnswer = () =>
         Response.json(

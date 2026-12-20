@@ -1,9 +1,8 @@
-// @vitest-environment node
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { StorefrontRecordsAnswerSchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { FeedItem } from "@/feeds/catalog-walk";
 import type { FeedContext } from "@/feeds/feed-format";
 import { googleItem } from "@/feeds/google";
@@ -313,7 +312,7 @@ const merchandiseRecords = (catalog: CatalogRead) => {
 };
 
 beforeEach(async () => {
-  vi.resetModules();
+  rstest.resetModules();
   catalogReads = [];
   locked = "public";
   extraGroups = 0;
@@ -349,10 +348,10 @@ beforeEach(async () => {
     }
     return await owners(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
 });
 
 afterEach(async () => {
@@ -360,7 +359,7 @@ afterEach(async () => {
     await network.idle();
   } finally {
     await network.close();
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

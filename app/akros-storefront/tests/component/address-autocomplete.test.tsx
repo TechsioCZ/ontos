@@ -1,9 +1,8 @@
-// @vitest-environment happy-dom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SubmitEvent } from "react";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { AddressFields } from "@/features/checkout/address-fields";
 import type { CheckoutAddress } from "@/features/checkout/checkout-state";
 import { AddressAutocomplete } from "@/features/checkout/address-autocomplete";
@@ -28,7 +27,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   cleanup();
-  vi.useRealTimers();
+  rstest.useRealTimers();
   await network.idle();
   await network.close();
 });
@@ -76,13 +75,13 @@ describe("checkout address suggestions", () => {
   });
 
   it("keeps manual entry without contacting the provider for an uncovered address country", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     render(<AddressField country="SK" />);
     expect(screen.queryByRole("combobox")).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: /Ulice/u }), {
       target: { value: "Obchodná 10" },
     });
-    await act(async () => await vi.advanceTimersByTimeAsync(300));
+    await act(async () => await rstest.advanceTimersByTimeAsync(300));
     await settleBrowser();
     expect(screen.getByRole("textbox", { name: /Ulice/u })).toHaveProperty("value", "Obchodná 10");
     expect(queries()).toEqual([]);
@@ -144,7 +143,7 @@ describe("address completion behavior", () => {
       answer = async () => Response.json({ suggestions: [suggestion] });
       return new Response("offline", { status: 503 });
     };
-    const submit = vi.fn<(event: SubmitEvent<HTMLFormElement>) => void>(
+    const submit = rstest.fn<(event: SubmitEvent<HTMLFormElement>) => void>(
       (event: SubmitEvent<HTMLFormElement>) => event.preventDefault(),
     );
     render(

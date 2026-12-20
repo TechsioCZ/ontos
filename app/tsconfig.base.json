@@ -238,7 +238,6 @@
                 "flatMapToMap": "off",
                 "flatMapToTap": "off",
                 "floatingEffect": "off",
-                "floatingEffectInVitest": "off",
                 "genericEffectServices": "off",
                 "globalConsole": "off",
                 "globalConsoleInEffect": "off",

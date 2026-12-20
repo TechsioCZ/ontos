@@ -2,7 +2,7 @@ import { settleBrowser } from "../support/browser";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/account/route";
 import { LoginForm, RegistrationForm } from "@/components/auth-form";
 import { VerificationResendForm } from "@/components/verification-resend-form";
@@ -69,16 +69,16 @@ beforeEach(async () => {
     }
     return await portalRealm(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
 
 afterEach(async () => {
   cleanup();
   await network.close();
   browserAt(originalPath);
-  vi.unstubAllEnvs();
+  rstest.unstubAllEnvs();
 });
 
 const input = (id: string) => {

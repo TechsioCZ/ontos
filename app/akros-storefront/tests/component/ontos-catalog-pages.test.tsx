@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
@@ -7,7 +6,7 @@ import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import singletonRouter from "next/router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import CategoryPage from "@/app/kategorie/[slug]/page";
 import SearchPage from "@/app/vyhledavani/page";
@@ -114,7 +113,7 @@ beforeEach(async () => {
       );
     }),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   request = nextRequest(`${network.origin}/cs`, { headers: { "x-akros-market-locale": "cs" } });
 });
@@ -123,7 +122,7 @@ afterEach(async () => {
     await request.close();
   } finally {
     await network.close();
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
     await Promise.all(browsers.splice(0).map((browser) => browser.happyDOM.close()));
   }
 });
