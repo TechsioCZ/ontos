@@ -1,9 +1,11 @@
 import {
+  PublisherConnection,
   backend,
   authorityTransaction,
   publicationBackend,
   PUBLICATION_LOCK_KEY,
 } from './application-composition-publication-backend.mts';
+import { drainMigrationWriters, withMigrationAttempt } from './application-migration-writer-fence.mts';
 import { eq, sql } from 'drizzle-orm';
 import {
   Cause,
@@ -22,6 +24,7 @@ import {
   Redacted,
   Ref,
   Schedule,
+  Scope,
   Schema,
 } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
@@ -297,23 +300,31 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
       Effect.gen(function* serializePublication() {
         // Reserve one native session without BEGIN. Incompatible ALTER statements must not wait
         // on a table lock retained by the publication serialization transaction itself.
-        const connection = yield* client.reserve;
+        const owner = yield* Scope.fork(yield* Effect.scope);
+        const connection = yield* (yield* PublisherConnection)(client).pipe(Scope.provide(owner));
+        let disposed = false;
+        const evict = Effect.suspend(() => {
+          disposed = true;
+          return Scope.close(owner, Exit.void);
+        });
         let acquired = false;
         // Register cleanup before the interruptible lock query. Even if cancellation races with
         // PostgreSQL granting the lock, unlock/readback runs on this same reserved session.
         yield* Effect.acquireRelease(Effect.void, () =>
-          connection.executeValues(`select pg_advisory_unlock(${lock.key})`, [...lock.params]).pipe(
-            Effect.flatMap((rows) =>
-              rows[0]?.[0] === true || (!acquired && rows[0]?.[0] === false)
-                ? Effect.void
-                : Effect.fail(unavailable('Application Composition publication lock was not released')),
-            ),
-            // Never return a live session with an advisory lock to its pool.
-            Effect.catch((error) => {
-              unlockFailure = unavailable('Application Composition publication lock release failed', error);
-              return connection.executeValues('select pg_terminate_backend(pg_backend_pid())', []).pipe(Effect.ignore);
-            }),
-          ),
+          disposed
+            ? Effect.void
+            : connection.executeValues(`select pg_advisory_unlock(${lock.key})`, [...lock.params]).pipe(
+                Effect.flatMap((rows) =>
+                  rows[0]?.[0] === true || (!acquired && rows[0]?.[0] === false)
+                    ? Effect.void
+                    : Effect.fail(unavailable('Application Composition publication lock was not released')),
+                ),
+                // Close the dedicated owner immediately if unlock cannot be confirmed.
+                Effect.catch((error) => {
+                  unlockFailure = unavailable('Application Composition publication lock release failed', error);
+                  return evict;
+                }),
+              ),
         );
         if (lock.mode === 'try') {
           // Proof, on this very session, that no other holder exists: never waits, and fails if one does.
@@ -332,9 +343,12 @@ const withSessionAdvisoryLock = Effect.fn('ApplicationCompositionAuthority.withS
           );
         }
         acquired = true;
+        yield* drainMigrationWriters(connection, evict).pipe(
+          Effect.mapError(() => unavailable('Migration writer drain failed')),
+        );
         return yield* publication.pipe(
           Effect.updateContext((context: Context.Context<Requirements>) =>
-            Context.add(context, backend, { connection }),
+            Context.add(context, backend, { connection, evict }),
           ),
         );
       }),
@@ -1387,6 +1401,27 @@ const serializeReleaseStep = <A, E, R>(
     }
     return yield* operation;
   });
+
+/** The attempt must be revoked before the migration callback succeeds, not after promotion. */
+export const runPublicationMigrator = <A, E, R>(
+  session: ApplicationCompositionReleaseSession,
+  run: (attempt: string) => Effect.Effect<A, E, R>,
+) =>
+  serializeReleaseStep(
+    session,
+    Effect.gen(function* fencedMigrator() {
+      const { connection, evict } = yield* publicationBackend;
+      const database = yield* CoreDatabase;
+      if (Option.isSome(yield* Effect.serviceOption(database.executor.$client.transactionService))) {
+        return yield* unavailable('Migration attempted inside a transaction');
+      }
+      return yield* withMigrationAttempt(connection, run, evict).pipe(
+        Effect.mapError((error) =>
+          Predicate.isTagged(error, 'MigrationFenceError') ? unavailable('Migration writer fence unavailable') : error,
+        ),
+      );
+    }),
+  );
 
 /** Sealing is committed before the migration; the session lock remains held until its native callback finishes. */
 export const runApplicationCompositionMigration = Effect.fn('ApplicationCompositionAuthority.migrate')(

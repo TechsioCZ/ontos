@@ -1,12 +1,31 @@
-import { Context, Effect, Option } from 'effect';
+import { PgClient } from '@effect/sql-pg';
+import { verifySessionRoleOnFirstUse } from '../packages/core-runtime/src/db/session-identity.ts';
+import { Context, Effect, Layer, Option } from 'effect';
 import type { Connection } from 'effect/sql/SqlConnection';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../packages/core-runtime/src/db/types.ts';
 import { ApplicationCompositionAuthorityError } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 
 export const PUBLICATION_LOCK_KEY = "hashtextextended('ontos.application-composition-publication', 0)";
-export const backend = Context.Service<{ readonly connection: Connection }>('ApplicationCompositionPublicationBackend');
 const unavailable = (reason: string) =>
   new ApplicationCompositionAuthorityError({ code: 'application_composition_authority_unavailable', reason });
+// A standalone owner, never a borrowed pool lease: closing its scope destroys the wire.
+const openPublisher = (client: PgClient.PgClient) =>
+  Effect.gen(function* openPublisherSession() {
+    const [identity] = yield* client.unsafe<{ role: string }>('select session_user::text as role');
+    if (!identity) {
+      return yield* unavailable('Application Composition publisher identity unavailable');
+    }
+    const context = yield* Layer.build(PgClient.layerFrom(PgClient.makeClient(client.config)));
+    const owner = Context.get(context, PgClient.PgClient);
+    return yield* verifySessionRoleOnFirstUse(owner, identity.role).reserve;
+  });
+export const PublisherConnection = Context.Reference<typeof openPublisher>(
+  'ApplicationCompositionPublisherConnection',
+  { defaultValue: () => openPublisher },
+);
+export const backend = Context.Service<{ readonly connection: Connection; readonly evict: Effect.Effect<void> }>(
+  'ApplicationCompositionPublicationBackend',
+);
 export const publicationBackend = Effect.gen(function* requireBackend() {
   const reserved = yield* Effect.serviceOption(backend);
   if (Option.isNone(reserved)) {

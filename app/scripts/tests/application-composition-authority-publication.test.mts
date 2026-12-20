@@ -1,10 +1,10 @@
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { makeTestDatabase } from '../../packages/core-runtime/tests/support/database.ts';
-import { authorityTransaction } from '../application-composition-publication-backend.mts';
+import { PublisherConnection, authorityTransaction } from '../application-composition-publication-backend.mts';
 import { fileURLToPath } from 'node:url';
 import { NodeServices } from '@effect/platform-node';
-import { FileSystem, ConfigProvider, Deferred, Effect, Fiber, Layer, Logger, Schema } from 'effect';
+import { FileSystem, ConfigProvider, Deferred, Effect, Exit, Fiber, Layer, Logger, Schema } from 'effect';
 import { scanAccessCatalogSource } from '../authorization-catalog.mts';
 import { withOwnerLocalImportSources } from '../stage-access-catalog.mts';
 import { TestClock } from 'effect/testing';
@@ -13,6 +13,8 @@ import { expect, it } from 'effect-rstest';
 import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   ApplicationCompositionAuthorityAdminDatabaseLive,
+  runPublicationMigrator,
+  withApplicationCompositionRelease,
   withApplicationCompositionPublicationProgress,
   withApplicationCompositionPublicationLock,
   withApplicationCompositionReadinessDeadline,
@@ -176,6 +178,9 @@ for (const outcome of ['rollback', 'uncertain commit', 'successful commit'] as c
         reason: 'rejected',
       });
       const executor = yield* makeTestDatabase((sql) => {
+        if (sql.includes('1879048192') || sql.includes('pg_catalog.pg_locks')) {
+          return Effect.succeed([{ ok: true }]);
+        }
         if (sql.includes('from pg_locks')) {
           return Effect.succeed([{ held: true }]);
         }
@@ -183,9 +188,7 @@ for (const outcome of ['rollback', 'uncertain commit', 'successful commit'] as c
           statements.push('unlock');
           return Effect.fail(unlock);
         }
-        if (sql.includes('pg_terminate_backend')) {
-          statements.push('terminate');
-        }
+
         if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) {
           statements.push(sql);
         }
@@ -196,8 +199,18 @@ for (const outcome of ['rollback', 'uncertain commit', 'successful commit'] as c
       });
       const failure = yield* withApplicationCompositionPublicationLock(
         authorityTransaction(executor, () => (outcome === 'rollback' ? Effect.fail(rejected) : Effect.void)),
-      ).pipe(Effect.provideService(CoreDatabase, { executor }), Effect.flip);
-      expect(statements).toEqual(['BEGIN', outcome === 'rollback' ? 'ROLLBACK' : 'COMMIT', 'unlock', 'terminate']);
+      ).pipe(
+        Effect.provideService(PublisherConnection, (client) =>
+          Effect.acquireRelease(client.reserve, () =>
+            Effect.sync(() => {
+              statements.push('dispose');
+            }),
+          ),
+        ),
+        Effect.provideService(CoreDatabase, { executor }),
+        Effect.flip,
+      );
+      expect(statements).toEqual(['BEGIN', outcome === 'rollback' ? 'ROLLBACK' : 'COMMIT', 'unlock', 'dispose']);
       expect(failure).toBeInstanceOf(ApplicationCompositionAuthorityError);
       if (!Schema.is(ApplicationCompositionAuthorityError)(failure)) {
         return;
@@ -212,6 +225,69 @@ for (const outcome of ['rollback', 'uncertain commit', 'successful commit'] as c
           primary: { reasons: [outcome === 'rollback' ? { error: rejected } : { error: commit }] },
         });
       }
+    }),
+  );
+}
+
+const DRAIN_FAILURE = 'drain failure';
+const REVOCATION_FAILURE = 'revocation failure';
+for (const outcome of ['success', 'child failure', DRAIN_FAILURE, REVOCATION_FAILURE]) {
+  it.effect(`fences the release child and disposes its publisher on ${outcome}`, () =>
+    Effect.gen(function* fencedRelease() {
+      const events: string[] = [];
+      const executor = yield* makeTestDatabase((statement) =>
+        Effect.sync(() => {
+          if (statement.includes('pg_advisory_lock(')) {
+            events.push('lock');
+          }
+          if (statement.includes('pg_catalog.pg_locks')) {
+            events.push('check');
+            return [{ held: outcome !== DRAIN_FAILURE }];
+          }
+          if (statement.includes('pg_advisory_unlock(1879048193,')) {
+            events.push('revoke');
+            return [{ released: outcome !== REVOCATION_FAILURE }];
+          }
+          if (statement.includes('pg_advisory_unlock(hashtextextended')) {
+            events.push('unlock');
+          }
+          return [{ ok: true }];
+        }),
+      );
+      const success = yield* withApplicationCompositionRelease('release')((session) =>
+        runPublicationMigrator(session, (attempt) =>
+          Effect.gen(function* child() {
+            expect(/^[a-f0-9]{32}$/u.test(attempt)).toBe(true);
+            events.push('child');
+            return yield* outcome === 'child failure' ? Effect.fail('child failed') : Effect.void;
+          }),
+        ).pipe(Effect.tap(() => Effect.sync(() => events.push('promote')))),
+      ).pipe(
+        Effect.provideService(PublisherConnection, (client) =>
+          Effect.acquireRelease(client.reserve, () =>
+            Effect.sync(() => {
+              events.push('dispose');
+            }),
+          ),
+        ),
+        Effect.provideService(CoreDatabase, { executor }),
+        Effect.exit,
+      );
+      expect(Exit.isSuccess(success)).toBe(outcome === 'success');
+      expect(events).toEqual(
+        outcome === DRAIN_FAILURE
+          ? ['lock', 'check', 'dispose']
+          : [
+              'lock',
+              'check',
+              'check',
+              'child',
+              'revoke',
+              ...(outcome === 'success' ? ['promote'] : []),
+              ...(outcome === REVOCATION_FAILURE ? [] : ['unlock']),
+              'dispose',
+            ],
+      );
     }),
   );
 }

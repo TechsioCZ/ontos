@@ -1,6 +1,10 @@
 import { sql as statementSql } from 'drizzle-orm';
 import { testSqlConnection } from '../../packages/core-runtime/tests/support/sql-connection.ts';
-import { authorityTransaction, backend as publicationHolder } from '../application-composition-publication-backend.mts';
+import {
+  authorityTransaction,
+  PublisherConnection,
+  backend as publicationHolder,
+} from '../application-composition-publication-backend.mts';
 import { NodeServices } from '@effect/platform-node';
 import { ConfigProvider, DateTime, Effect, Fiber, FileSystem, Layer, Option, Ref, Schema } from 'effect';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -278,7 +282,12 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
         : Response.json({ errors: [{ code: 10_007 }], success: false }, { status: 404 });
     return Effect.succeed(HttpClientResponse.fromWeb(request, response));
   });
+  const publicationFixtureRows = (sql: string, params: readonly unknown[]) =>
+    sql.includes('1879048192') || sql.includes('pg_catalog.pg_locks')
+      ? [{ ok: true }]
+      : legacy.sqlResponse(sql, params);
   const layer = Layer.mergeAll(
+    Layer.succeed(PublisherConnection, (pg) => pg.reserve),
     legacy.layer,
     Layer.succeed(HttpClient.HttpClient, client),
     ZeropsPublicApiLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
@@ -297,7 +306,7 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
           if (sql.includes('pg_advisory_xact_lock(')) {
             yield* acquireAuthorityLock();
           }
-          const legacyRows = legacy.sqlResponse(sql, params);
+          const legacyRows = publicationFixtureRows(sql, params);
           if (legacyRows !== null) {
             return legacyRows;
           }
@@ -851,7 +860,10 @@ it.effect('keeps BEGIN, the authority statement and COMMIT on the lock holder ac
       );
       const success = yield* authorityTransaction(executor, (transaction) =>
         transaction.execute(statementSql`select 42`, 'objects'),
-      ).pipe(Effect.provideService(publicationHolder, { connection }), Effect.isSuccess);
+      ).pipe(
+        Effect.provideService(publicationHolder, { connection, evict: Effect.die('unexpected eviction') }),
+        Effect.isSuccess,
+      );
       expect(success).toBe(loss === 'none');
       expect(committed).toBe(loss === 'none');
       expect(commands[0]).toBe('BEGIN');

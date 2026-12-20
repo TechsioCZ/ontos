@@ -372,6 +372,8 @@ describe('processEnvironment', () => {
 
   it('always removes the migration admin URL and the owner secrets bundle', () => {
     const { environment } = processEnvironment(['crm'], {}, derived);
+    expect(Object.keys(environment)).toContain('ONTOS_MIGRATION_ATTEMPT');
+    expect(environment['ONTOS_MIGRATION_ATTEMPT']).toBeUndefined();
     expect(Object.keys(environment)).toContain('DATABASE_ADMIN_URL');
     expect(Object.keys(environment)).toContain('ONTOS_OWNER_SECRETS_JSON');
     expect(environment['DATABASE_ADMIN_URL']).toBeUndefined();

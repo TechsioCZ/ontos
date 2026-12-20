@@ -183,6 +183,7 @@ import {
   publishApplicationCompositionAuthoritySnapshot,
   renewApplicationCompositionAuthoritySnapshot,
   runApplicationCompositionMigration,
+  runPublicationMigrator,
   withApplicationCompositionRelease,
 } from '../application-composition-authority-publication.mts';
 import type { ApplicationCompositionReleaseSession } from '../application-composition-authority-publication.mts';
@@ -348,6 +349,7 @@ const SUPERVISOR_ONLY_KEYS: readonly string[] = [
   'ASSORTMENT_DATABASE_PASSWORD',
   'COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL',
   'DATABASE_ADMIN_URL',
+  'ONTOS_MIGRATION_ATTEMPT',
   'ONTOS_OWNER_SECRETS_JSON',
   'ONTOS_SHELL_RUNTIME',
   'ONTOS_SHELL_RUNTIME_DEFAULT',
@@ -2942,11 +2944,14 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const successor = yield* releaseOutboxSubscriptions(
       yield* validateActiveApplicationCompositionSnapshot(releaseSnapshot),
     );
-    const migrator = (verifyOnly: boolean) =>
-      runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
-        MIGRATOR_ONCE: 'true',
-        MIGRATOR_VERIFY_ONLY: String(verifyOnly),
-      });
+    const migrator = (session: ApplicationCompositionReleaseSession, verifyOnly: boolean) =>
+      runPublicationMigrator(session, (attempt) =>
+        runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
+          MIGRATOR_ONCE: 'true',
+          MIGRATOR_VERIFY_ONLY: String(verifyOnly),
+          ONTOS_MIGRATION_ATTEMPT: attempt,
+        }),
+      );
     const migrateRelease = Effect.fn('AppHost.migrateRelease')(function* migrateRelease(
       session: ApplicationCompositionReleaseSession,
     ) {
@@ -2985,8 +2990,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
             }),
           );
         },
-        sql: migrator(false),
-        verify: migrator(true),
+        sql: migrator(session, false),
+        verify: migrator(session, true),
       }).pipe(timedBootStage('host.migrator'));
     });
     const publishRelease = Effect.fn('AppHost.publishRelease')(function* publishRelease(
