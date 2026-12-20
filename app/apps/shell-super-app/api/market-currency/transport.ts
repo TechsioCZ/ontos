@@ -79,8 +79,10 @@ const authority = Effect.fn('CurrencyTransportLive.authority')(
   Effect.catchTag('InstalledModuleCatalogUnavailableError', () => Effect.succeed(refuse(503))),
 );
 
-const eligible = Effect.fn('CurrencyTransportLive.eligible')(
-  function* eligible(request: HttpServerRequest.HttpServerRequest) {
+const eligible = Effect.fn('CurrencyTransportLive.eligible')(function* eligible(
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  return yield* Effect.gen(function*  eligible() {
     const session = yield* currencySession(request);
     if (Option.isNone(session)) {
       return refuse(403);
@@ -101,17 +103,17 @@ const eligible = Effect.fn('CurrencyTransportLive.eligible')(
       Effect.provideContext(Context.make(FetchHttpClient.Fetch, yield* currencyFetch)),
     );
     return yield* HttpServerResponse.json(choices, { headers });
-  },
-  Effect.match({
-    onFailure: (failure) =>
-      Effect.annotateCurrentSpan(
-        'currency.eligibility.failure',
-        failure === 'unavailable' ? failure : failure._tag,
-      ).pipe(Effect.as(refuse(503))),
-    onSuccess: Effect.succeed,
-  }),
-  Effect.flatten,
-);
+  }).pipe(
+    Effect.matchEffect({
+      onFailure: (failure) =>
+        Effect.annotateCurrentSpan(
+          'currency.eligibility.failure',
+          failure === 'unavailable' ? failure : failure._tag,
+        ).pipe(Effect.as(refuse(503))),
+      onSuccess: Effect.succeed,
+    }),
+  );
+});
 
 export const CurrencyTransportLive = Layer.mergeAll(
   HttpRouter.add('POST', '/market-currency/eligible', eligible),
