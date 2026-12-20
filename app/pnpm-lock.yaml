@@ -189,8 +189,8 @@ catalogs:
       specifier: 1.1.1
       version: 1.1.1
     '@techsio/ui-kit':
-      specifier: 0.73.0
-      version: 0.73.0
+      specifier: 0.73.1
+      version: 0.73.1
     '@tiptap/core':
       specifier: 3.35.3
       version: 3.35.3
@@ -329,7 +329,6 @@ patchedDependencies:
   '@bleedingdev/modern-js-code-tools@3.11.3-ultramodern.18': af3ba2802a4cc01bdc3498a0c0666135c2abd10c59e651eb4d5fe06884674adb
   '@bleedingdev/tanstack-redact@0.3.2': a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c
   '@rstest/core': 93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527
-  '@techsio/ui-kit@0.73.0': ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8
   drizzle-orm@1.0.0-rc.5-ab785fc: ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379
   ndepe@0.1.13: 563a940a997bdc9ea40de49c60fbab7fabddca51be92fde6bbaba73a7073ace2
   oxc-parser@0.147.0: 100c7dd1b5768d34d8dbb6f85de21335254a66712b3fca4d1fd0f3e95d4808f7
@@ -546,7 +545,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       '@types/node':
         specifier: ^26.4.1
         version: 26.6.3
@@ -654,7 +653,7 @@ importers:
         version: link:../packages/storefront-runtime
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.3)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.3)
       effect:
         specifier: 4.1.4
         version: 4.1.4
@@ -862,7 +861,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       better-auth:
         specifier: 1.7.23
         version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.3)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))
@@ -1007,7 +1006,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       effect:
         specifier: 4.1.4
         version: 4.1.4
@@ -1083,7 +1082,7 @@ importers:
         version: link:../packages/storefront-runtime
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.3)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.3)
       '@zag-js/dom-query':
         specifier: 1.47.0
         version: 1.47.0
@@ -1163,7 +1162,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/tanstack-react-router-1.170.46.tgz(@tanstack/router-core@https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       '@testing-library/react':
         specifier: 16.3.2
         version: 16.3.2(@testing-library/dom@10.4.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -1577,7 +1576,7 @@ importers:
         version: 2.2.0
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -2474,7 +2473,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -3018,7 +3017,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -3563,7 +3562,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       '@tiptap/core':
         specifier: 'catalog:'
         version: 3.35.3(@tiptap/pm@3.35.3)
@@ -3729,7 +3728,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -3871,7 +3870,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -4025,7 +4024,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -4197,7 +4196,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -4487,7 +4486,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -4650,7 +4649,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -4807,7 +4806,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -5485,7 +5484,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -5718,7 +5717,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -5866,7 +5865,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -6020,7 +6019,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -6171,7 +6170,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -6431,7 +6430,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -6567,7 +6566,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -6806,7 +6805,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -6942,7 +6941,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       '@techsio/ui-kit':
         specifier: 'catalog:'
-        version: 0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
+        version: 0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
@@ -11028,8 +11027,8 @@ packages:
   '@tanstack/virtual-core@3.19.11':
     resolution: {integrity: sha512-/5iHb0RHBvj8Di59FDs4ESNm45jls33aZAi4zccVXZjc/6ZvwQP6nzEYeT6weXjTf9E6/vrp2JhYWRyO+ZP13A==}
 
-  '@techsio/ui-kit@0.73.0':
-    resolution: {integrity: sha512-QG9EVukXwyHoJV0yd5rfroDDcywwftK8B1nd9hpPaqkeSKxEgN+Q31ctlo2ueb+ePLpgdgL8ZQ+0vS3sTIQvSQ==}
+  '@techsio/ui-kit@0.73.1':
+    resolution: {integrity: sha512-uq8i9UzpJUw+t3w5t+1gUYxw2i9p/ggHX6LgI4UgW/p6DvGKHG78FBbl5dbWUQNT4EQxsI7+aHiZV8f3TjTlGQ==}
     peerDependencies:
       '@types/react': '>=19.2.0'
       '@types/react-dom': '>=19.2.0'
@@ -23018,7 +23017,7 @@ snapshots:
 
   '@tanstack/virtual-core@3.19.11': {}
 
-  '@techsio/ui-kit@0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.3)':
+  '@techsio/ui-kit@0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.3)':
     dependencies:
       '@dnd-kit/abstract': 0.5.3
       '@dnd-kit/collision': 0.5.3
@@ -23089,7 +23088,7 @@ snapshots:
       - tailwindcss
       - vue
 
-  '@techsio/ui-kit@0.73.0(patch_hash=ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)':
+  '@techsio/ui-kit@0.73.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(tailwindcss@4.3.5)':
     dependencies:
       '@dnd-kit/abstract': 0.5.3
       '@dnd-kit/collision': 0.5.3
