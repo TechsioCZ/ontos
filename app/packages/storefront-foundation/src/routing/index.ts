@@ -1,6 +1,3 @@
-/** Matches request paths to storefront route families. */
-export const STOREFRONT_ROUTING_ENTRY = '@app/storefront-foundation/routing' as const;
-
 export { ClaimConflictKindSchema, claimConflict, findClaimConflicts } from './claims.ts';
 export type { AddressClaim, ClaimConflict, ClaimConflictKind, ClaimConflictOptions } from './claims.ts';
 export { internalLinkTarget } from './internal-link.ts';

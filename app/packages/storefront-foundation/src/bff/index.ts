@@ -1,8 +1,5 @@
 import '../d24/server-only.ts';
 
-/** Serves the storefront browser from its own backend. */
-export const STOREFRONT_BFF_ENTRY = '@app/storefront-foundation/bff' as const;
-
 export {
   clearCookie,
   cookieAttributes,
