@@ -101,6 +101,9 @@
     },
     {
       "appId": "channel-publication"
+    },
+    {
+      "appId": "communications"
     }
   ]
 }

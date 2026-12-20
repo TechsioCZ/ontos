@@ -8,7 +8,10 @@ import type {
   PreparedSubmission,
   ProviderBinding,
 } from '@app/communications-contracts/prepared-submission';
+import { checkCloudflareEmail, cloudflareSendUrl, makeCloudflareEmailDelivery } from '@app/email-delivery/cloudflare';
+import type { CloudflareEmailApiConfig } from '@app/email-delivery/cloudflare';
 import { DEFAULT_RESEND_TIMEOUT, makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
+import { EmailDeliveryAcceptanceIndeterminate } from '@app/email-delivery/server';
 import type { EmailDeliveryMessage, EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { Cause, Duration, Effect, Exit, Option, Redacted } from 'effect';
 import { HttpClient, HttpClientError } from 'effect/http';
@@ -50,20 +53,57 @@ interface Transport {
   readonly sender: ProviderSender;
 }
 
-const transportOf = Effect.fnUntraced(function* transport([tenant, sender]: readonly [string, ProviderSender]) {
-  // the transport's own default, handed to it explicitly: the timeout the caller plans with is the one the request is held to
-  const timeout = sender.delivery.timeout ?? DEFAULT_RESEND_TIMEOUT;
+/**
+ * The Cloudflare transport's check of a message: its own rules, then the stop where the request would start, as the Resend
+ * transport over `noRequest` ends.
+ */
+const checkCloudflare =
+  (configuration: CloudflareEmailApiConfig): EmailDeliveryServiceContract['send'] =>
+  (message) =>
+    checkCloudflareEmail(configuration, message).pipe(
+      Effect.flatMap(() => Effect.fail(new EmailDeliveryAcceptanceIndeterminate({ reason: 'transport' }))),
+    );
+
+/** The send and the no-request check of one sender's transport, each over the provider that sender submits through. */
+const deliveriesOf = (
+  sender: ProviderSender,
+  timeout: Duration.Input,
+  fetchImpl: typeof globalThis.fetch,
+): Effect.Effect<
+  readonly [EmailDeliveryServiceContract, EmailDeliveryServiceContract],
+  never,
+  HttpClient.HttpClient
+> => {
+  if (sender.provider === 'cloudflare') {
+    const configuration = {
+      accountId: sender.accountRef,
+      apiToken: sender.delivery.apiKey,
+      from: sender.delivery.from,
+      timeout,
+    };
+    return Effect.succeed([
+      makeCloudflareEmailDelivery(configuration, fetchImpl),
+      { send: checkCloudflare(configuration) },
+    ]);
+  }
   const delivery = { ...sender.delivery, timeout };
-  const [{ send }, { send: check }] = yield* Effect.all(
+  return Effect.all(
     [
       makeResendEmailDelivery(delivery),
       makeResendEmailDelivery(delivery).pipe(Effect.updateService(HttpClient.HttpClient, () => noRequest)),
     ],
     { concurrency: 1 },
   );
-  const callTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout));
-  return [tenant, { callTimeoutMs, check, send, sender } satisfies Transport] as const;
-});
+};
+
+const transportOf = (fetchImpl: typeof globalThis.fetch) =>
+  Effect.fnUntraced(function* transport([tenant, sender]: readonly [string, ProviderSender]) {
+    // the transport's own default, handed to it explicitly: the timeout the caller plans with is the one the request is held to
+    const timeout = sender.delivery.timeout ?? DEFAULT_RESEND_TIMEOUT;
+    const [{ send }, { send: check }] = yield* deliveriesOf(sender, timeout, fetchImpl);
+    const callTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout));
+    return [tenant, { callTimeoutMs, check, send, sender } satisfies Transport] as const;
+  });
 
 /** Only the declared fields of the published result: nothing of a receipt or an error is ever spread into it. */
 const resultOf = (
@@ -172,6 +212,9 @@ const emailOf = (
 const sameCall = (left: CallAuthorization, right: CallAuthorization) =>
   left.tenantId === right.tenantId && left.intentId === right.intentId && left.attemptId === right.attemptId;
 
+const endpointOf = ({ accountRef, delivery, provider }: ProviderSender) =>
+  provider === 'cloudflare' ? cloudflareSendUrl(accountRef) : String(delivery.endpoint ?? RESEND_EMAILS_ENDPOINT);
+
 const bindingOf = (message: PreparedSubmission, { sender }: Transport): ProviderBinding => {
   const { accountRef, configurationRef, delivery, digestKey, environment, providerKey } = sender;
   const tags = tagsOf(message);
@@ -180,7 +223,7 @@ const bindingOf = (message: PreparedSubmission, { sender }: Transport): Provider
     configurationRef,
     contentDigest: contentDigestOf(
       message,
-      { endpoint: String(delivery.endpoint ?? RESEND_EMAILS_ENDPOINT), from: delivery.from, providerKey, tags },
+      { endpoint: endpointOf(sender), from: delivery.from, providerKey, tags },
       digestKey,
     ),
     digestKeyRef: digestKey.ref,
@@ -269,6 +312,7 @@ const bindWith = Effect.fnUntraced(function* bind(
  */
 export const makeMessagingTransport = Effect.fnUntraced(function* messagingTransport(
   configuration: ProviderConfiguration,
+  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 ): Effect.fn.Return<MessageTransport, never, HttpClient.HttpClient> {
   if (configuration.kind === 'NOT_CONFIGURED') {
     return {
@@ -276,6 +320,6 @@ export const makeMessagingTransport = Effect.fnUntraced(function* messagingTrans
         Effect.succeed(notSubmitted(message, { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' })),
     };
   }
-  const transports = new Map(yield* Effect.forEach(configuration.senders, transportOf, { concurrency: 1 }));
+  const transports = new Map(yield* Effect.forEach(configuration.senders, transportOf(fetchImpl), { concurrency: 1 }));
   return { bind: (message) => bindWith(transports, message) };
 });

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Release one CI-proven commit to STABLE (.github/workflows/zerops-stage.yml) from the operator's machine.
 #
-#   ops/zerops-stable/release.sh <candidate/branch | 40-hex SHA on demo/sales-crm>
+#   ops/zerops-stable/release.sh [--resume] <candidate/branch | 40-hex SHA on demo/sales-crm>
 #
 # 1. The commit is the candidate branch's head, or a SHA already on demo/sales-crm.
 # 2. Its proof is the newest workspace-gates candidate dispatch of exactly that commit. With none (or only a failed or
 #    cancelled one) and a branch given, it dispatches one (force-ci-full, keep, base-ref demo/sales-crm). It waits for
 #    the verdict; a red run gets one rerun of its failed jobs (hangs and stalled downloads), then a red verdict stops.
 # 3. The trunk: a commit already on it releases as it is, even when others pushed after it (the stage workflow's `sha`
-#    input). A commit ahead of it fast-forwards it with a plain push; a rejected push stops. A trunk that moved
+#    input). A commit ahead of it fast-forwards it with a plain push; a concurrent push is checked for containment. A trunk that moved
 #    elsewhere stops: rebase the candidate on the trunk and run this again (a new commit needs its own proof).
 # 4. It enables the stage workflow, dispatches it for the proven SHA, waits for the run, prints its failed jobs and
 #    steps and its run view (jobs, annotations), and always disables the workflow again, also on failure or ^C.
@@ -24,7 +24,9 @@ repo="${RELEASE_REPO:-TechsioCZ/ontos}"
 trunk=demo/sales-crm
 gates=ultramodern-workspace-gates.yml
 stage=zerops-stage.yml
-target="${1:?usage: release.sh <candidate/branch | SHA on demo/sales-crm>}"
+resume=false
+if [[ ${1:-} == --resume ]]; then resume=true; shift; fi
+target="${1:?usage: release.sh [--resume] <candidate/branch | SHA on demo/sales-crm>}"
 
 say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 stop() { say "STOP: $*" >&2; exit 1; }
@@ -77,60 +79,72 @@ newest_proof() {
   gh api "repos/$repo/actions/workflows/$gates/runs?event=workflow_dispatch&head_sha=$sha&per_page=20" \
     --jq '[.workflow_runs[] | select(.head_branch | startswith("candidate/"))] | sort_by(.created_at) | last | .id // empty'
 }
-run="$(newest_proof)"
-if [ -n "$run" ] && [[ "$(conclusion "$run")" =~ ^completed/(failure|cancelled|timed_out)$ ]]; then
-  say "proof run $run is $(conclusion "$run"); not reused"
-  run=''
-fi
-if [ -z "$run" ]; then
-  [ -n "$branch" ] || stop "no candidate proof of $sha, and only a candidate branch can be proven: push one there"
-  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printed="$(gh workflow run "$gates" -R "$repo" --ref "$branch" \
-    -f force-ci-full=true -f keep=true -f base-ref="$trunk" 2>&1)"
-  run="$(dispatched_run "$printed" "$gates" "$since")"
-  say "dispatched candidate CI run $run"
-fi
-say "waiting for candidate CI run $run (https://github.com/$repo/actions/runs/$run)"
-verdict="$(wait_run "$run")"
-if [ "$verdict" != completed/success ]; then
-  say "candidate CI $verdict:"
-  failures "$run"
-  say "rerunning its failed jobs once"
-  gh run rerun "$run" -R "$repo" --failed >/dev/null
-  for _ in $(seq 1 60); do
-    [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status)" = completed ] || break
-    sleep 5
-  done
+require_full() {
+  GITHUB_REPOSITORY="$repo" RELEASE_SHA="$sha" PROOF_WAIT_SECONDS=0 GITHUB_OUTPUT='' \
+    bash "$(dirname "$0")/../../app/scripts/ci/commit-proof.sh" require-full
+}
+prove() {
+  local run since printed verdict
+  run="$(newest_proof)"
+  if [ -n "$run" ] && [[ "$(conclusion "$run")" =~ ^completed/(failure|cancelled|timed_out)$ ]]; then
+    say "proof run $run is $(conclusion "$run"); not reused"
+    run=''
+  fi
+  if [ -z "$run" ]; then
+    [ -n "$branch" ] || stop "no candidate proof of $sha, and only a candidate branch can be proven: push one there"
+    since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printed="$(gh workflow run "$gates" -R "$repo" --ref "$branch" \
+      -f force-ci-full=true -f keep=true -f base-ref="$trunk" 2>&1)"
+    run="$(dispatched_run "$printed" "$gates" "$since")"
+    say "dispatched candidate CI run $run"
+  fi
+  say "waiting for candidate CI run $run (https://github.com/$repo/actions/runs/$run)"
   verdict="$(wait_run "$run")"
-  [ "$verdict" = completed/success ] || { failures "$run"; stop "candidate CI is $verdict after one rerun"; }
+  if [ "$verdict" != completed/success ]; then
+    say "candidate CI $verdict:"
+    failures "$run"
+    say "rerunning its failed jobs once"
+    gh run rerun "$run" -R "$repo" --failed >/dev/null
+    for _ in $(seq 1 60); do
+      [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status)" = completed ] || break
+      sleep 5
+    done
+    verdict="$(wait_run "$run")"
+    [ "$verdict" = completed/success ] || { failures "$run"; stop "candidate CI is $verdict after one rerun"; }
+  fi
+  [ "$(gh api "repos/$repo/actions/runs/$run" --jq .head_sha)" = "$sha" ] || stop "run $run is not on $sha"
+  require_full || stop "no full candidate proof of $sha"
+  say "proven by run $run"
+}
+if $resume && require_full; then
+  say "resuming with full proof of $sha"
+else
+  prove
 fi
-[ "$(gh api "repos/$repo/actions/runs/$run" --jq .head_sha)" = "$sha" ] || stop "run $run is not on $sha"
-# The stage workflow's own gate, before the trunk moves: a green but narrowed (affected or scoped) run is no proof.
-GITHUB_REPOSITORY="$repo" RELEASE_SHA="$sha" PROOF_WAIT_SECONDS=0 GITHUB_OUTPUT='' \
-  bash "$(dirname "$0")/../../app/scripts/ci/commit-proof.sh" require-full || stop "no full candidate proof of $sha"
-say "proven by run $run"
 
 # 3. The trunk.
 head="$(gh api "repos/$repo/branches/$trunk" --jq .commit.sha)"
 position="$(compare "$head" "$sha")"
+if [ "$position" = ahead ]; then
+  git fetch -q origin "$sha"
+  git push origin "$sha:refs/heads/$trunk" || say "push rejected; checking whether another push included $sha"
+  head="$(git ls-remote origin "refs/heads/$trunk" | cut -f1)"
+  position="$(compare "$head" "$sha")"
+fi
 case "$position" in
-  identical | behind)
-    # The stage workflow refuses a commit that carries another release workflow than the trunk head.
-    workflow=".github/workflows/$stage"
-    [ "$(gh api "repos/$repo/contents/$workflow?ref=$head" --jq .sha)" = \
-      "$(gh api "repos/$repo/contents/$workflow?ref=$sha" --jq .sha)" ] ||
-      stop "$sha carries another $workflow than $trunk's head $head; release the head or a commit after that change"
-    say "$sha is on $trunk (head $head)"
-    ;;
-  ahead)
-    git fetch -q origin "$sha"
-    git push origin "$sha:refs/heads/$trunk" || stop "the push of $sha to $trunk was rejected"
-    head="$(git ls-remote origin "refs/heads/$trunk" | cut -f1)"
-    [ "$head" = "$sha" ] || stop "$trunk is at $head after the push, not $sha"
-    say "$trunk fast-forwarded to $sha"
-    ;;
+  identical | behind) say "$sha is on $trunk (head $head)" ;;
   *) stop "$sha is $position against $trunk ($head): rebase the candidate on it and run this again" ;;
 esac
+
+# A dispatch accepts a branch, not a raw commit. Recover the proof branch for a SHA-only release.
+if [ -z "$branch" ]; then
+  if [ "$head" = "$sha" ]; then
+    branch="$trunk"
+  else
+    branch="$(gh api "repos/$repo/actions/runs/$(newest_proof)" --jq .head_branch)"
+  fi
+fi
+[ "$(gh api "repos/$repo/branches/$branch" --jq .commit.sha)" = "$sha" ] || stop "$branch no longer points at $sha"
 
 # 4. The release.
 enabled=''
@@ -143,7 +157,7 @@ trap disable EXIT
 enabled=1
 gh workflow enable "$stage" -R "$repo"
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printed="$(gh workflow run "$stage" -R "$repo" --ref "$trunk" -f sha="$sha" 2>&1)"
+printed="$(gh workflow run "$stage" -R "$repo" --ref "$branch" -f sha="$sha" 2>&1)"
 release="$(dispatched_run "$printed" "$stage" "$since")"
 say "waiting for stage run $release (https://github.com/$repo/actions/runs/$release)"
 verdict="$(wait_run "$release")"
@@ -152,6 +166,9 @@ if [ "$verdict" != completed/success ]; then
   failures "$release"
   stop "stage run $release is $verdict"
 fi
+[ "$(gh api "repos/$repo/actions/runs/$release" --jq .head_sha)" = "$sha" ] || stop "stage run $release is not on $sha"
+[ "$(gh api "repos/$repo/actions/runs/$release/jobs" --jq '[.jobs[] | select(.conclusion == "success")] | length')" -gt 0 ] ||
+  stop "stage run $release ran no successful jobs; check candidate dispatch support"
 say "stage run $release released $sha"
 
 # 5. What STABLE runs now.

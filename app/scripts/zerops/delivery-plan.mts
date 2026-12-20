@@ -202,7 +202,12 @@ const newestFirst = sortArray(Order.mapInput(Order.Number, (run: PriorRun) => -r
 /** This workflow's earlier runs on the stage branch, newest first. */
 const earlierRuns = (runs: readonly PriorRun[], runNumber: number) =>
   newestFirst(
-    runs.filter((run) => run.head_branch === STAGE_BRANCH && run.path === STAGE_WORKFLOW && run.run_number < runNumber),
+    runs.filter(
+      (run) =>
+        (run.head_branch === STAGE_BRANCH || run.head_branch.startsWith('candidate/')) &&
+        run.path === STAGE_WORKFLOW &&
+        run.run_number < runNumber,
+    ),
   );
 /**
  * The verified base: the newest earlier run that ended in success. A green run deployed and verified every service its

@@ -5,7 +5,7 @@ import {
   CloudflareEmailApiDeliveryLive,
   cloudflareEmailApiConfiguration,
   isCloudflareEmailApiConfigured,
-} from './cloudflare-api.ts';
+} from '@app/email-delivery/cloudflare';
 import { testCaptureConfiguration } from './dispatcher/recipients.ts';
 import { SmtpEmailDeliveryLive, smtpConfiguration } from './smtp.ts';
 import { configuredProvider, emailSettings } from './transport-runtime.ts';
