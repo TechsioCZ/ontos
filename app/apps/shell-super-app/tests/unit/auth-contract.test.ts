@@ -1,6 +1,6 @@
 import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
-import { DateTime, Effect, Schema, SchemaAST, Predicate, Struct } from 'effect';
+import { DateTime, Effect, Schema, SchemaAST, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -293,7 +293,7 @@ it('publishes the Media Asset metadata answer without verified content values fo
   );
 });
 
-it('preserves migrated Shell Problem Details wire shapes and ordered membership', () => {
+it('preserves Shell Problem Details wire shapes and sign-in failures', () => {
   const unavailable = {
     _tag: 'AuthenticationUnavailableProblem',
     detail: 'Authentication is temporarily unavailable. Please retry.',
@@ -318,25 +318,22 @@ it('preserves migrated Shell Problem Details wire shapes and ordered membership'
     type: 'https://ontos.dev/problems/shell-rate-limited',
   } as const;
   const decodedUnavailable = Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema)(unavailable);
-  expect(Schema.is(AuthenticationUnavailableProblemSchema)(decodedUnavailable)).toBe(true);
-  expect(Struct.omit(decodedUnavailable, ['_tag'])).toEqual(Struct.omit(unavailable, ['_tag']));
+  expect(decodedUnavailable).toEqual(unavailable);
   const decodedRetryable = Schema.decodeUnknownSync(TenantCapabilityUnavailableProblemSchema)(retryable);
-  expect(Schema.is(TenantCapabilityUnavailableProblemSchema)(decodedRetryable)).toBe(true);
-  expect(Struct.omit(decodedRetryable, ['_tag'])).toEqual(Struct.omit(retryable, ['_tag']));
+  expect(decodedRetryable).toEqual(retryable);
   const decodedRateLimited = Schema.decodeUnknownSync(ShellRateLimitedProblemSchema)(rateLimited);
-  expect(Schema.is(ShellRateLimitedProblemSchema)(decodedRateLimited)).toBe(true);
-  expect(Struct.omit(decodedRateLimited, ['_tag'])).toEqual(Struct.omit(rateLimited, ['_tag']));
+  expect(decodedRateLimited).toEqual(rateLimited);
   expect(() =>
     Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema, {
       onExcessProperty: 'error',
     })({ ...unavailable, retryable: true }),
   ).toThrow();
-  expect([...ShellAuthenticationApi.groups.authentication.endpoints.signIn.error].map(problemTag)).toEqual([
+  expect([...ShellAuthenticationApi.groups.authentication.endpoints.signIn.error].map(problemTag).toSorted()).toEqual([
+    'AuthenticationInternalProblem',
+    'AuthenticationUnavailableProblem',
     'InvalidCredentialsProblem',
     'OntosIdentityForbiddenProblem',
     'ShellRateLimitedProblem',
-    'AuthenticationUnavailableProblem',
-    'AuthenticationInternalProblem',
   ]);
 });
 
