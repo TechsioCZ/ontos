@@ -17,11 +17,14 @@ import { TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
  * equals that intent as THIS release reads it. A release whose Core reads unchanged intent differently (a compiler
  * change) could never prove that against an engine the previous release projected, and the governed access release
  * that rewrites every Tenant runs only once this release serves (`authorization-catalog-publish.mts
- * --application-live`, #2249). So a Tenant that passes the first three tests and whose projection differs is
- * reconciled first, through the one Core writer as the Tenant's platform release actor, the writer and actor the
- * governed release and the access fence sweep use: under the Tenant's fence, idempotent, verified after its write.
- * It writes tuples only; no catalog release, Novinky item or Role revision (those stay after publication). Then the
- * projection is proven equal. A Tenant whose projection already equals intent is not written at all.
+ * --application-live`, #2249). So the step runs in two passes. Pass one only reads: for every active Tenant its owner,
+ * scope and intent, the scope, owner and member tests, and its projection against this release's reading. Any refusal
+ * there refuses the boot with every refused Tenant named, and nothing is written for any Tenant. Only when no Tenant
+ * refuses does pass two reconcile the Tenants whose projection differs, through the one Core writer as the Tenant's
+ * platform release actor, the writer and actor the governed release and the access fence sweep use: under the Tenant's
+ * fence, idempotent, verified after its write. It writes tuples only; no catalog release, Novinky item or Role revision
+ * (those stay after publication). Then each is proven equal from a fresh read. A Tenant whose projection already
+ * equals intent is not written at all.
  *
  * A Tenant created by the retired demo tooling has no canonical intent at all; that is the lockout this gate
  * refuses before any write. The remediation names the canonical bootstrap, because the legacy SpiceDB scoped-role and
@@ -136,6 +139,12 @@ export interface ReleaseAccessVerificationResult {
 export interface ReleaseAccessTenantOutcome {
   readonly reconciled: boolean;
   readonly tuples: number;
+}
+
+/** What pass one read for one Tenant that passed its tests: its projection against this release's reading of intent. */
+export interface ReleaseAccessTenantCheck {
+  readonly tenantId: string;
+  readonly verification: ReleaseAccessProjectionFacts;
 }
 
 /**
@@ -345,15 +354,52 @@ export const verifyReleaseSchema = (configuration: SpiceDbConfigValue) =>
     return yield* Effect.void;
   });
 
+/** Runs one pass over the given Tenants, two at a time, and decides every one: a refusal never cuts off another step. */
+const decideEach = <Value, Outcome, Requirements>(
+  items: readonly Value[],
+  step: (item: Value) => Effect.Effect<Outcome, ReleaseAccessVerificationError, Requirements>,
+) =>
+  Effect.forEach(items, (item) => Effect.result(step(item)), { concurrency: 2 }).pipe(
+    Effect.map((decided) => ({
+      passed: decided.flatMap((outcome) => (Result.isSuccess(outcome) ? [outcome.success] : [])),
+      refused: decided.flatMap((outcome) => (Result.isFailure(outcome) ? [outcome.failure] : [])),
+    })),
+  );
+
+/** One refusal naming every refused Tenant's reason and each distinct remediation, so one boot names all of them. */
+const refusalOfAll = (
+  refused: readonly ReleaseAccessVerificationError[],
+): ReleaseAccessVerificationError | undefined => {
+  const [first] = refused;
+  return first === undefined
+    ? undefined
+    : refusal(
+        refused.map(({ reason }) => reason).join(' | '),
+        first.tenantId,
+        [...new Set(refused.map(({ remediation }) => remediation))].join(' '),
+      );
+};
+
+/** `2 <label> (<id>, <id>)`, or `0 <label>`: a count of Tenants and their ids, nothing else. */
+const countedTenants = (items: readonly { readonly tenantId?: string | undefined }[], label: string): string => {
+  const ids = items.flatMap(({ tenantId }) => (tenantId === undefined ? [] : [tenantId]));
+  return ids.length === 0 ? `${String(items.length)} ${label}` : `${String(items.length)} ${label} (${ids.join(', ')})`;
+};
+
 /**
- * Reconciles where needed and proves every active Tenant, two at a time. One Tenant's refusal never interrupts
- * another's step (a reconcile is never cut off while it holds its Tenant's fence): every Tenant is decided, and the
- * release is refused with every refused Tenant's reason, so one boot names all of them.
+ * Proves every active Tenant in two passes. Pass one only reads (`checkTenant`: owner, scope, intent, the scope, owner
+ * and member tests, the projection against this release's reading), two Tenants at a time, and decides every Tenant;
+ * if any refuses, the release is refused with every refused Tenant's reason and NOTHING is written for any Tenant.
+ * Only then does pass two reconcile and prove the Tenants that differ (`reconcileTenant`), two at a time, again deciding
+ * every one: a reconcile is never cut off while it holds its Tenant's fence.
  */
 export const verifyReleaseAccessWith = <Requirements,>(input: {
-  readonly inventory: ReleaseAccessInventory;
-  readonly verifyTenant: (
+  readonly checkTenant: (
     tenantId: string,
+  ) => Effect.Effect<ReleaseAccessTenantCheck, ReleaseAccessVerificationError, Requirements>;
+  readonly inventory: ReleaseAccessInventory;
+  readonly reconcileTenant: (
+    check: ReleaseAccessTenantCheck,
   ) => Effect.Effect<ReleaseAccessTenantOutcome, ReleaseAccessVerificationError, Requirements>;
 }) =>
   Effect.gen(function* verifyAllTenants() {
@@ -363,24 +409,28 @@ export const verifyReleaseAccessWith = <Requirements,>(input: {
       ({ tenantId }) => tenantId,
       Order.String,
     );
-    const decided = yield* Effect.forEach(active, ({ tenantId }) => Effect.result(input.verifyTenant(tenantId)), {
-      concurrency: 2,
-    });
-    const refused = decided.flatMap((outcome) => (Result.isFailure(outcome) ? [outcome.failure] : []));
-    const [first] = refused;
-    if (first !== undefined) {
-      return yield* refusal(
-        refused.map(({ reason }) => reason).join(' | '),
-        first.tenantId,
-        [...new Set(refused.map(({ remediation }) => remediation))].join(' '),
+    const checked = yield* decideEach(active, ({ tenantId }) => input.checkTenant(tenantId));
+    const differing = checked.passed.filter(({ verification }) => !verification.ok);
+    const refusedBeforeWrite = refusalOfAll(checked.refused);
+    if (refusedBeforeWrite !== undefined) {
+      yield* Console.log(
+        `[release-access] refused before any write: ${countedTenants(checked.refused, 'Tenant(s) refused')}; ${countedTenants(differing, 'differing Tenant(s) left unreconciled')}`,
       );
+      return yield* refusedBeforeWrite;
     }
-    const results = decided.flatMap((outcome) => (Result.isSuccess(outcome) ? [outcome.success] : []));
+    const reconciled = yield* decideEach(differing, input.reconcileTenant);
+    const refusedAfterWrite = refusalOfAll(reconciled.refused);
+    if (refusedAfterWrite !== undefined) {
+      return yield* refusedAfterWrite;
+    }
+    const equal = checked.passed.filter(({ verification }) => verification.ok);
     return {
-      reconciled: results.filter(({ reconciled }) => reconciled).length,
+      reconciled: reconciled.passed.length,
       tenants: active.length,
-      tuples: results.reduce((total, result) => total + result.tuples, 0),
-      verified: results.length,
+      tuples:
+        equal.reduce((total, { verification }) => total + verification.tupleCount, 0) +
+        reconciled.passed.reduce((total, { tuples }) => total + tuples, 0),
+      verified: equal.length + reconciled.passed.length,
     } satisfies ReleaseAccessVerificationResult;
   });
 
@@ -400,11 +450,55 @@ export interface ReleaseAccessProjectionEngine<Intent> {
   }) => Effect.Effect<ReleaseAccessProjectionFacts, readonly { readonly code: string; readonly grpcStatus?: string }[]>;
 }
 
+/** A Tenant's intent as read, refused when the scope, owner or member test fails. */
+const properIntent = <Intent extends ReleaseAccessIntentFacts, Requirements>(
+  readIntent: Effect.Effect<Intent, ReleaseAccessVerificationError, Requirements>,
+  tenantId: string,
+) =>
+  readIntent.pipe(
+    Effect.flatMap((intent) => {
+      const improper = verifyTenantAccessIntent({ intent, tenantId });
+      return improper === undefined ? Effect.succeed(intent) : Effect.fail(improper);
+    }),
+  );
+
+/** One Tenant's projection against this release's reading of the given intent. */
+const projectionAgainst = <Intent,>(engine: ReleaseAccessProjectionEngine<Intent>, intent: Intent, tenantId: string) =>
+  engine.verify({ tenants: [intent] }).pipe(
+    // The codes are code-authored literals; the reasons can name records, so they stay out of the refusal.
+    Effect.mapError((failures) =>
+      refusal(
+        `The SpiceDB projection of Tenant ${tenantId} could not be verified (${projectionFailureCodes(failures)})`,
+        tenantId,
+        RELEASE_ACCESS_PROJECTION_REMEDIATION,
+      ),
+    ),
+  );
+
 /**
- * One Tenant's projection, from its intent: the scope, owner and member tests refuse before anything is written. A
- * projection that already equals this release's reading of intent is left alone. One that differs is logged by
- * direction and kind, reconciled through the Core writer, and proven again from a fresh read of intent: a Tenant this
- * release still cannot prove equal refuses the release with its counts.
+ * Pass one for one Tenant, read-only: the scope, owner and member tests, then its projection against this release's
+ * reading of intent. A projection that differs is logged by direction and kind; nothing is written here.
+ */
+export const checkTenantAccess = <Intent extends ReleaseAccessIntentFacts, Requirements>(input: {
+  readonly engine: ReleaseAccessProjectionEngine<Intent>;
+  readonly readIntent: Effect.Effect<Intent, ReleaseAccessVerificationError, Requirements>;
+  readonly tenantId: string;
+}) =>
+  Effect.gen(function* checkTenant() {
+    const { engine, tenantId } = input;
+    const verification = yield* projectionAgainst(engine, yield* properIntent(input.readIntent, tenantId), tenantId);
+    if (!verification.ok) {
+      yield* Console.log(
+        `[release-access] tenant ${tenantId}: the engine ${projectionDriftSummary(verification.drift)} against this release's reading of its intent`,
+      );
+    }
+    return { tenantId, verification } satisfies ReleaseAccessTenantCheck;
+  });
+
+/**
+ * Pass two for one Tenant pass one found differing: reconciled through the Core writer, then proven again from a fresh
+ * read of intent (the scope, owner and member tests included). A Tenant this release still cannot prove equal refuses
+ * the release with its counts.
  */
 export const reconcileAndProveTenant = <Intent extends ReleaseAccessIntentFacts, Requirements>(input: {
   readonly engine: ReleaseAccessProjectionEngine<Intent>;
@@ -414,35 +508,14 @@ export const reconcileAndProveTenant = <Intent extends ReleaseAccessIntentFacts,
 }) =>
   Effect.gen(function* reconcileAndProve() {
     const { engine, reconcile, tenantId } = input;
-    const proper = input.readIntent.pipe(
-      Effect.flatMap((intent) => {
-        const improper = verifyTenantAccessIntent({ intent, tenantId });
-        return improper === undefined ? Effect.succeed(intent) : Effect.fail(improper);
-      }),
-    );
-    const verifyAgainst = (intent: Intent) =>
-      engine.verify({ tenants: [intent] }).pipe(
-        // The codes are code-authored literals; the reasons can name records, so they stay out of the refusal.
-        Effect.mapError((failures) =>
-          refusal(
-            `The SpiceDB projection of Tenant ${tenantId} could not be verified (${projectionFailureCodes(failures)})`,
-            tenantId,
-            RELEASE_ACCESS_PROJECTION_REMEDIATION,
-          ),
-        ),
-      );
-    const before = yield* verifyAgainst(yield* proper);
-    if (before.ok) {
-      return { reconciled: false, tuples: before.tupleCount } satisfies ReleaseAccessTenantOutcome;
-    }
     yield* Console.log(
-      `[release-access] tenant ${tenantId}: the engine ${projectionDriftSummary(before.drift)} against this release's reading of its intent; reconciling it through the Core writer as its release actor`,
+      `[release-access] tenant ${tenantId}: no Tenant refused; reconciling it through the Core writer as its release actor`,
     );
     const written = yield* reconcile(tenantId);
     yield* Console.log(
       `[release-access] tenant ${tenantId}: reconciled and verified by the Core writer (${String(written.touches)} tuple(s) written, ${String(written.deletions)} deleted)`,
     );
-    const verification = yield* verifyAgainst(yield* proper);
+    const verification = yield* projectionAgainst(engine, yield* properIntent(input.readIntent, tenantId), tenantId);
     const problem = verifyTenantProjection({ tenantId, verification });
     if (problem !== undefined) {
       return yield* problem;
@@ -450,14 +523,9 @@ export const reconcileAndProveTenant = <Intent extends ReleaseAccessIntentFacts,
     return { reconciled: true, tuples: verification.tupleCount } satisfies ReleaseAccessTenantOutcome;
   });
 
-/** One Tenant: its canonical owner and the scope intent is read in, then its projection (`reconcileAndProveTenant`). */
-const reconcileAndVerifyTenant = (
-  tenantId: string,
-  loader: (typeof TenantIntentLoader)['Service'],
-  engine: (typeof AccessProjectionCompiler)['Service'],
-  reconcile: ReleaseAccessReconcile,
-) =>
-  Effect.gen(function* reconcileAndVerify() {
+/** One Tenant's intent read: its canonical owner and the scope intent is read in, both read fresh on every call. */
+const tenantIntentRead = (tenantId: string, loader: (typeof TenantIntentLoader)['Service']) =>
+  Effect.gen(function* readTenantIntent() {
     const owner = yield* readTenantOwner(tenantId);
     if (owner === undefined) {
       return yield* refusal(
@@ -468,10 +536,9 @@ const reconcileAndVerifyTenant = (
     const scope = yield* stageScopeOf({ principalId: owner, tenantId }).pipe(
       Effect.mapError(() => refusal(`The verification scope of Tenant ${tenantId} is invalid`, tenantId)),
     );
-    const readIntent = loader
+    return yield* loader
       .loadProjection(scope)
       .pipe(Effect.mapError(() => refusal(`The access intent of Tenant ${tenantId} could not be read`, tenantId)));
-    return yield* reconcileAndProveTenant({ engine, readIntent, reconcile, tenantId });
   });
 
 /**
@@ -524,8 +591,8 @@ export const loadReleaseAccessDatabaseConfiguration = (provider: ConfigProvider.
 /**
  * The engine transport, the scoped runtime reader and the Core writer belong to this step; the writer journals and
  * fences on the runtime database, never the administrator's. Inventory and owner discovery still use the publication
- * administrator. The whole step retries twice (a Tenant another writer held, or an engine that did not answer); a
- * final refusal prevents publication. Only a Tenant that passed the scope, owner and member tests is ever written.
+ * administrator. The whole step (both passes) retries twice (a Tenant another writer held, or an engine that did not
+ * answer); a final refusal prevents publication. Nothing is written unless every active Tenant passed pass one.
  */
 export const verifyReleaseAccess = (provider: ConfigProvider.ConfigProvider) =>
   Effect.gen(function* verifyRelease() {
@@ -563,8 +630,16 @@ export const verifyReleaseAccess = (provider: ConfigProvider.ConfigProvider) =>
     const reconcile: ReleaseAccessReconcile = (tenantId) =>
       reconcileAsReleaseActor(tenantId).pipe(Effect.provideContext(writerContext));
     return yield* verifyReleaseAccessWith({
+      checkTenant: (tenantId) =>
+        checkTenantAccess({ engine, readIntent: tenantIntentRead(tenantId, runtime.loader), tenantId }),
       inventory,
-      verifyTenant: (tenantId) => reconcileAndVerifyTenant(tenantId, runtime.loader, engine, reconcile),
+      reconcileTenant: ({ tenantId }) =>
+        reconcileAndProveTenant({
+          engine,
+          readIntent: tenantIntentRead(tenantId, runtime.loader),
+          reconcile,
+          tenantId,
+        }),
     }).pipe(Effect.retry({ schedule: Schedule.spaced(Duration.seconds(5)), times: 2 }));
   }).pipe(
     Effect.scoped,
