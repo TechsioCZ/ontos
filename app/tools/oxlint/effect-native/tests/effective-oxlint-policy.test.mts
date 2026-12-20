@@ -27,5 +27,4 @@ it('detects a weaker repository rule default without any configuration or versio
   const rule = 'effect-native/no-wide-factory-signature';
   expect(JSON.parse(expected)).toMatchObject({ defaults: { [rule]: [{ maxPositionalParams: 2 }] } });
   expect(JSON.parse(actual)).toMatchObject({ defaults: { [rule]: [{ maxPositionalParams: 3 }] } });
-  expect(JSON.parse(actual)).not.toEqual(JSON.parse(expected));
 });
