@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { within } from "@testing-library/react";
 import { Window } from "happy-dom";
 import { Schema } from "effect";
@@ -130,7 +131,7 @@ beforeEach(async () => {
         query: owner.query,
       });
       if (audience === "commerce-market-catalog") {
-        return Response.json({ associations: [], markets: [] });
+        return Response.json(activeMarketCatalog);
       }
       if (audience !== "merchandise") {
         return new Response("Unexpected audience", { status: 400 });
@@ -143,6 +144,7 @@ beforeEach(async () => {
       return Response.json({
         categories,
         homepageFeaturedProductIds: [],
+        market: catalogMarket,
         page: 1,
         pageSize: 1,
         products: selected,

@@ -1,3 +1,4 @@
+import { activeMarketCatalog } from "../support/active-market-catalog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CartLine } from "@/features/cart/cart-state";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
@@ -5,12 +6,7 @@ import { quoteCart } from "@/ontos/quote";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { testMarket } from "../support/market-fixture";
-import {
-  STOREFRONT_TENANT_ID,
-  ownerDouble,
-  relayedCalls,
-  stubStorefrontClient,
-} from "../support/owner-relay";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const variant = (id: string, sku: string) => ({
   active: true,
@@ -84,28 +80,7 @@ beforeEach(async () => {
         owner.owner === "commerce-market-catalog" &&
         owner.readName === "current-market-catalog"
       ) {
-        const refs = {
-          effectivePeriod: { startsAt: "2020-01-01T00:00:00.000Z" },
-          marketRef: { resourceId: testMarket.marketId },
-          sellingLegalEntityRef: { resourceId: "71000000-0000-4000-8000-000000000024" },
-        };
-        return Response.json({
-          associations: [
-            {
-              ...refs,
-              channel: "B2C",
-              storefrontRef: { appId: "akros-storefront", tenantId: STOREFRONT_TENANT_ID },
-            },
-          ],
-          markets: [
-            {
-              ...refs,
-              lifecycle: "ACTIVE",
-              marketCode: testMarket.marketCode,
-              supportedLocales: [testMarket.locale],
-            },
-          ],
-        });
+        return Response.json(activeMarketCatalog);
       }
       if (owner.owner === "merchandise" && owner.readName === "records") {
         return Response.json({
