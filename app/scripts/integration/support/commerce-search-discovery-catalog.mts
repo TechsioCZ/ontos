@@ -859,6 +859,7 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
   englishTitle: string,
   identities: Set<string>,
   pieceUnit: PieceUnit,
+  plainVariants: readonly Mug['variantRef'][],
 ) {
   const { productRef, variantRef: red } = mug;
   const { tenantId } = productRef;
@@ -1061,6 +1062,7 @@ const seedAxis = Effect.fn('Discovery.seedAxis')(function* seedAxis(
     grant(blue, sizeAttributeId),
     grant(red, capacityAttributeId),
     grant(blue, capacityAttributeId),
+    ...plainVariants.map((variant) => grant(variant)),
     { decision: { definitionRef, expectedRevision: 0, unit, unitSymbol }, kind: 'MEASUREMENT_UNIT_BINDING' },
   ] as const;
   const granted = yield* act(authorityAction, GovernDiscoveryAuthorityResultSchema, (...args) =>
@@ -1255,6 +1257,8 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
   }
   const gtinVariantId = gtin.variantRef.resourceId;
   let axis: DiscoveryAxis | undefined;
+  // Catalog verifies every selection on the Retail page, including unpriced and unstocked variants.
+  const plainVariants: Mug['variantRef'][] = [];
   const dualVariantId = dual.variantRef.resourceId;
   const pieceUnit = yield* createPieceUnit(act, access.tenantId);
   for (const [index, product] of products.entries()) {
@@ -1264,7 +1268,7 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
       return yield* Effect.fail(new Error('Discovery fixture needs an English title for each limit Product'));
     }
     if (index === 5) {
-      axis = yield* seedAxis(act, draft, generation, englishTitle, identities, pieceUnit);
+      axis = yield* seedAxis(act, draft, generation, englishTitle, identities, pieceUnit, plainVariants);
       continue;
     }
     if (index === 0) {
@@ -1288,6 +1292,9 @@ export const seedDiscoveryLimitProducts = Effect.fn('Discovery.seedLimitProducts
         variantId: gtinVariantId,
       });
       yield* grantCode(act, gtin.variantRef, gtinVariantId, 'GTIN');
+    }
+    if (product !== dual && product !== gtin) {
+      plainVariants.push(product.variantRef);
     }
   }
   if (!axis) {

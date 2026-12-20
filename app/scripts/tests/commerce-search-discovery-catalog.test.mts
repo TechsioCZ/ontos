@@ -780,7 +780,7 @@ describe('Guest Czech result limit', () => {
   const binding = { id: fixtureId(107), kind: 'MEASUREMENT_UNIT_BINDING', revision: 1 };
   const axisChanges = [
     ...changes,
-    ...[99, 105, 106].map((id) => ({ id: fixtureId(id), kind: 'FIELD_GRANT', revision: 1 })),
+    ...[99, 105, 106, 110, 111, 112].map((id) => ({ id: fixtureId(id), kind: 'FIELD_GRANT', revision: 1 })),
     binding,
   ];
   const pieceUnitAt = products.length;
@@ -1218,6 +1218,7 @@ describe('Guest Czech result limit', () => {
             facet(last.variantRef.resourceId, resourceId),
             facet(variantRef.resourceId, resourceId),
           ]),
+          ...[0, 2, 3].map((index) => variantGrants(fixtureId(index * 2 + 1), effectiveAt).changes[3]),
           {
             decision: {
               definitionRef: capacity,
@@ -1357,6 +1358,7 @@ describe('Guest Czech result limit', () => {
       lastAction(updateAction),
       { changed: true, product: { ...last.active.product, revision: 3 } },
     ],
+    ['missing plain variant display', authorityAt, { changes: axisChanges.toSpliced(7, 1) }],
     ['partial axis grants', lastAction(authorityAction), { changes }],
     [
       'duplicate capacity grant',
@@ -1364,9 +1366,9 @@ describe('Guest Czech result limit', () => {
       { changes: axisChanges.with(6, { id: fixtureId(105), kind: 'FIELD_GRANT', revision: 1 }) },
     ],
     ['missing binding', authorityAt, { changes: axisChanges.slice(0, -1) }],
-    ['wrong binding kind', authorityAt, { changes: axisChanges.with(7, { ...binding, kind: 'FIELD_GRANT' }) }],
-    ['repeated binding identity', authorityAt, { changes: axisChanges.with(7, { ...binding, id: lookupGrantId }) }],
-    ['later binding revision', authorityAt, { changes: axisChanges.with(7, { ...binding, revision: 2 }) }],
+    ['wrong binding kind', authorityAt, { changes: axisChanges.with(10, { ...binding, kind: 'FIELD_GRANT' }) }],
+    ['repeated binding identity', authorityAt, { changes: axisChanges.with(10, { ...binding, id: lookupGrantId }) }],
+    ['later binding revision', authorityAt, { changes: axisChanges.with(10, { ...binding, revision: 2 }) }],
     ['noninitial English title revision', 14, { changed: true, revision: 2 }],
     ['foreign type', 7, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
     ['stale assignment', 8, { ...assigned, revision: 1 }],

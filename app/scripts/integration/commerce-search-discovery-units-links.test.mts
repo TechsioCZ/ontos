@@ -27,7 +27,7 @@ it.live(
 );
 
 it.live(
-  'F5: Search links are the Registry Current Product, Category, Content and exact Variant addresses across moves',
+  'F5: Current Product, Category, Content and exact Variant links across moves; F4: regional article isolation and withdrawal',
   () =>
     Effect.scoped(runLinksDiscovery).pipe(
       Effect.provide(discoveryOwnerActionLayer),
