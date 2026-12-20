@@ -2,6 +2,12 @@ import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import {
+  isTrustedSystemPrincipalContext,
+  readVerifiedGatewayCompositionRevision,
+  trustResolvedSystemPrincipalContext,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
 import type { CallRouteRequest, CoreRunRead, RouteAnswer } from '../../src/execution/contract.ts';
 import { coreCallRouteFor, readErrorProblem } from '../../src/execution/core-route.ts';
 import { RouteAnswerSchema } from '../../src/execution/module-call-route.ts';
@@ -335,6 +341,50 @@ it.effect('asks for public use without the caller company, which that tenant-wid
     });
     expect(seen.at(-1)?.principal).toEqual(principal);
     expect(seen.at(-1)?.input).toEqual({ mediaAssetRefs: [] });
+  }),
+);
+
+it.effect('keeps the trust of a sealed principal on a read that forbids a company', () =>
+  Effect.gen(function* keepsTrust() {
+    const runtime = yield* makeRuntime(allowAll());
+    const { runRead, seen } = recordingRunRead(runtime);
+    const route = coreCallRouteFor(runRead);
+    const sendAs = (operation: AnyReadOperationRef, encodedInput: Schema.Json, caller: typeof principal) => {
+      const request = requestOf(operation, encodedInput);
+      return route.send({
+        ...request,
+        execution: { ...request.execution, callerSource: { _tag: 'RequestPrincipal', principal: caller } },
+      });
+    };
+    const workload = trustResolvedSystemPrincipalContext(
+      yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:channel-publication:run:run-1',
+        authMethod: 'system',
+        principalId,
+        tenantId,
+      }),
+    );
+    const deliveryState = { subjectResourceIds: ['result-1'], subjectResourceType: 'commerce.pricing.price-result' };
+    // a system context never names a company, so there is nothing to strip: it must arrive as it was sealed
+    for (const [operation, input] of [
+      [coreOperations.assetPublicUse, { mediaAssetRefs: [] }],
+      [coreOperations.outboxDeliveryState, deliveryState],
+    ] as const) {
+      expect(statusOf(yield* sendAs(operation, input, workload))).toBeUndefined();
+      expect(isTrustedSystemPrincipalContext(seen.at(-1)?.principal)).toBe(true);
+    }
+    const revision = 'b'.repeat(64);
+    const verified = trustVerifiedGatewayPrincipalContext(
+      yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+        ...principal,
+        legalEntityId: legalEntityRef.resourceId,
+        trustedStorefrontId: 'storefront-a',
+      }),
+      revision,
+    );
+    yield* sendAs(coreOperations.assetPublicUse, { mediaAssetRefs: [] }, verified);
+    expect(readVerifiedGatewayCompositionRevision(seen.at(-1)?.principal)).toBe(revision);
+    expect(seen.at(-1)?.principal).toEqual(principal);
   }),
 );
 
