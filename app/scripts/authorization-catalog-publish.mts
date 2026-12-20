@@ -12,6 +12,7 @@ import {
 import type {
   AccessReleaseReport,
   HistoricalFieldPathReport,
+  PublishAccessReleaseInput,
 } from '@app/core-runtime/access/changes/release-publication';
 import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import {
@@ -23,7 +24,20 @@ import {
   loadCheckedActiveApplicationComposition,
   parseDatabaseConfig,
 } from '@app/core-runtime';
-import { Config, Console, Deferred, Effect, Exit, FileSystem, Layer, Option, Path, Redacted, Schema } from 'effect';
+import {
+  Array as Arr,
+  Config,
+  Console,
+  Deferred,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Redacted,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Command, Flag } from 'effect/cli';
 
@@ -74,6 +88,9 @@ import { followPublishedRelease } from './release-full-access.mts';
  * release for unexplained removals, but allows explicit retirements; `--republish-superseded` rolls forward to that content on purpose. A kept run whose build also
  * adds a capability, or changes one in a way no release has published, publishes nothing and fails, so it
  * is never silently dropped: publish without `--keep-superseded` to release it together with the removal.
+ *
+ * `--reviewed-transition <json>` binds an omission publication to the reviewed check's
+ * approvedRevision, predecessorDigest, successorDigest and missingFromBuild (array of exact keys).
  *
  * `--historical-declarations <authorization-catalog.json>` publishes nothing. It records, beside releases
  * published before releases carried field paths, the paths the build that published them declared; without
@@ -198,11 +215,52 @@ const runHistoricalFieldPaths = Effect.fn('AccessCatalogPublication.historicalFi
   Effect.scoped,
 );
 
+const reviewedCodec = Schema.fromJsonString(
+  Schema.Struct({
+    approvedRevision: Schema.NonEmptyString,
+    missingFromBuild: Schema.NonEmptyArray(Schema.NonEmptyString),
+    predecessorDigest: Schema.NonEmptyString,
+    successorDigest: Schema.NonEmptyString,
+  }),
+);
+export const reviewedOptions = Effect.fnUntraced(function* reviewedOptionsEffect(input: {
+  readonly applicationLive: boolean;
+  readonly check: boolean;
+  readonly historicalDeclarations: Option.Option<string>;
+  readonly keepSuperseded: boolean;
+  readonly republishSuperseded: boolean;
+  readonly reviewedTransition: Option.Option<string>;
+}) {
+  if (input.keepSuperseded && input.republishSuperseded) {
+    return yield* refuse('Choose one of --keep-superseded and --republish-superseded');
+  }
+  if (
+    Option.isSome(input.reviewedTransition) &&
+    (!input.applicationLive ||
+      input.check ||
+      Option.isSome(input.historicalDeclarations) ||
+      input.keepSuperseded ||
+      input.republishSuperseded)
+  ) {
+    return yield* refuse(
+      '--reviewed-transition requires --application-live and cannot combine with check, historical declarations, keep or republish',
+    );
+  }
+  return Option.isNone(input.reviewedTransition)
+    ? {}
+    : {
+        reviewedTransition: yield* Schema.decodeEffect(reviewedCodec, { onExcessProperty: 'error' })(
+          input.reviewedTransition.value,
+        ).pipe(Effect.mapError(() => publishFailure('Invalid --reviewed-transition JSON'))),
+      };
+});
+
 const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
   function* runAccessCatalogPublicationEffect(input: {
     readonly approvedSnapshot: Option.Option<string>;
     readonly check: boolean;
     readonly databaseAdminUrl: string;
+    readonly reviewedTransition?: NonNullable<PublishAccessReleaseInput['reviewedTransition']>;
     readonly root: string;
     readonly superseded: 'keep' | 'publish' | 'refuse';
   }) {
@@ -222,16 +280,21 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
     );
     const administrative = yield* administrativeLogin(input.databaseAdminUrl);
     const stores = publicationServices({ administrative, runtime: DatabaseConfigLive });
+    const publication = {
+      approvedCompositionRevision: revision,
+      check: input.check,
+      modules,
+      retired,
+      superseded: input.superseded,
+    };
     const report = yield* Deferred.make<AccessReleaseReport>();
     yield* Layer.build(
       Layer.effectDiscard(
-        publishAccessCatalogRelease({
-          approvedCompositionRevision: revision,
-          check: input.check,
-          modules,
-          retired,
-          superseded: input.superseded,
-        }).pipe(Effect.flatMap((published) => Deferred.succeed(report, published))),
+        publishAccessCatalogRelease(
+          input.reviewedTransition === undefined
+            ? publication
+            : { ...publication, reviewedTransition: input.reviewedTransition },
+        ).pipe(Effect.flatMap((published) => Deferred.succeed(report, published))),
       ).pipe(Layer.provide(stores)),
     ).pipe(Effect.catchTags(publicationFailures));
     return { attempt, result: yield* Deferred.await(report), revision };
@@ -259,6 +322,16 @@ const logCatalogDiagnostics = (report: AccessReleaseReport, revision: string, ch
       const summary = candidateCheckSummary(report, revision);
       if (summary !== undefined) {
         yield* Console.log(summary);
+        if (
+          report.candidateCheck &&
+          Arr.isReadonlyArrayNonEmpty(report.missingFromBuild) &&
+          report.frozen.length === 0
+        ) {
+          const { predecessorDigest, successorDigest } = report.candidateCheck;
+          yield* Console.log(
+            `Reviewed transition: ${yield* Schema.encodeEffect(reviewedCodec)({ approvedRevision: revision, missingFromBuild: report.missingFromBuild, predecessorDigest, successorDigest }).pipe(Effect.mapError((failure) => publishFailure(failure.message)))}`,
+          );
+        }
       }
     }
     if (report.missingFromBuild.length > 0) {
@@ -323,10 +396,28 @@ const command = Command.make(
     historicalDeclarations: Flag.String('historical-declarations').pipe(Flag.optional),
     keepSuperseded: Flag.Boolean('keep-superseded').pipe(Flag.withDefault(false)),
     republishSuperseded: Flag.Boolean('republish-superseded').pipe(Flag.withDefault(false)),
+    reviewedTransition: Flag.String('reviewed-transition').pipe(Flag.optional),
     root: Flag.String('root').pipe(Flag.optional),
   },
-  ({ applicationLive, approvedSnapshot, check, historicalDeclarations, keepSuperseded, republishSuperseded, root }) =>
+  ({
+    applicationLive,
+    approvedSnapshot,
+    check,
+    historicalDeclarations,
+    keepSuperseded,
+    republishSuperseded,
+    reviewedTransition,
+    root,
+  }) =>
     Effect.gen(function* accessCatalogPublishCommand() {
+      const reviewed = yield* reviewedOptions({
+        applicationLive,
+        check,
+        historicalDeclarations,
+        keepSuperseded,
+        republishSuperseded,
+        reviewedTransition,
+      });
       if (Option.isSome(historicalDeclarations)) {
         const url = yield* Config.Redacted('DATABASE_ADMIN_URL');
         const recorded = yield* runHistoricalFieldPaths({
@@ -346,9 +437,6 @@ const command = Command.make(
           'Publish after every instance serves this build and pass --application-live; an older instance cannot read the items a release records',
         );
       }
-      if (keepSuperseded && republishSuperseded) {
-        return yield* refuse('Choose one of --keep-superseded and --republish-superseded');
-      }
       const path = yield* Path.Path;
       const databaseAdminUrl = yield* Config.Redacted('DATABASE_ADMIN_URL');
       const {
@@ -359,6 +447,7 @@ const command = Command.make(
         approvedSnapshot,
         check,
         databaseAdminUrl: Redacted.value(databaseAdminUrl),
+        ...reviewed,
         root: Option.getOrElse(root, () => path.join(import.meta.dirname, '..')),
         superseded: supersededChoiceOf(keepSuperseded, republishSuperseded),
       });
@@ -382,6 +471,16 @@ const command = Command.make(
         return yield* refuse(refusals.join(' '));
       }
       if (check && report.outcome === 'publication_required') {
+        if (republishSuperseded) {
+          return yield* refuse(
+            'After every instance serves this build, repeat with --republish-superseded --application-live instead of --check',
+          );
+        }
+        if (report.missingFromBuild.length > 0) {
+          return yield* refuse(
+            'Review the predecessor, approved revision and missing keys before publishing with --application-live --reviewed-transition <json>',
+          );
+        }
         // A kept release with nothing unpublished passes; the verdict says it is not a match.
         return yield* refuse(
           `This build would be published as the next release (${report.outcome}). After every instance serves it, run: node scripts/authorization-catalog-publish.mts --keep-superseded --application-live`,

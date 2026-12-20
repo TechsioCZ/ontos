@@ -6,6 +6,7 @@ import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } fro
 import { stableUuid } from '../../src/access/catalog/stable-id.ts';
 import { requireCompleteHandoff } from '../../src/access/changes/handoff.ts';
 import { changeItemIdentityKey } from '../../src/access/changes/items.ts';
+import { storeUnavailable } from '../../src/access/changes/persistence/errors/index.ts';
 import { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
 import { owedItemsOf, publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
@@ -14,6 +15,10 @@ import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader
 import { AccessChangeItemIdSchema, CapabilityKeySchema, ModuleKeySchema } from '../../src/access/ids.ts';
 import { RoleRevisionSchema } from '../../src/access/model.ts';
 import type { AccessChangeItem, CatalogSnapshot } from '../../src/access/model.ts';
+import { assetMetadataRead } from '../../src/generated-reads/asset-metadata.ts';
+import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.action.ts';
+import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
+import { uploadAssetAction } from '../../src/modules/actions/upload-asset.action.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 
 /*
@@ -85,6 +90,21 @@ const shell = (overrides: Partial<AccessDeclarationInput> = {}): AccessCatalogMo
   moduleId: 'shell-super-app',
 });
 
+/** A release's Core Media module: the real upload, confirm, rename and metadata read declarations. */
+const mediaModule: AccessCatalogModule = {
+  descriptors: [
+    uploadAssetAction.descriptor,
+    confirmAssetAction.descriptor,
+    renameDisplayFilenameAction.descriptor,
+    assetMetadataRead.descriptor,
+  ].flatMap((descriptor) =>
+    descriptor.accessDeclaration === undefined
+      ? []
+      : [{ accessDeclaration: descriptor.accessDeclaration, entrypoint: descriptor.entrypoint }],
+  ),
+  moduleId: 'core.media',
+};
+
 const FIRST = [invoices('routine'), shell({ admitsAdminSurface: true })];
 const SECOND = [invoices('sensitive'), shell({ admitsAdminSurface: true })];
 
@@ -106,15 +126,23 @@ const storedWithoutFacts = (modules: readonly AccessCatalogModule[], day: number
   return { ...release, digest, entries, id: catalogReleaseId(digest) };
 };
 
-const storesOver = (history: CatalogSnapshot[]) =>
+const storesOver = (history: CatalogSnapshot[], loseReply = false) =>
   Layer.mergeAll(
     Layer.mock(AccessChangesStore, {
       loadReleaseHistory: () => Effect.sync(() => [...history]),
-      publishSuccessor: ({ snapshot }) =>
+      publishSuccessor: ({ expectedCurrentId, requireExactPredecessor, snapshot }) =>
         Effect.sync(() => {
+          if (loseReply) {
+            expect(requireExactPredecessor).toBe(true);
+            expect(expectedCurrentId).toBe(history.at(-1)?.id);
+          }
           history.push(snapshot);
           return { catalogSnapshotId: snapshot.id, inserted: true };
-        }),
+        }).pipe(
+          Effect.flatMap((result) =>
+            loseReply ? Effect.fail(storeUnavailable('lost commit reply')) : Effect.succeed(result),
+          ),
+        ),
     }),
     Layer.mock(AccessReleasePublicationStore, {
       loadTenants: () => Effect.succeed([]),
@@ -126,9 +154,13 @@ const storesOver = (history: CatalogSnapshot[]) =>
 const publishOver = Effect.fnUntraced(function* publishOverHistory(
   history: CatalogSnapshot[],
   modules: readonly AccessCatalogModule[],
-  options: Pick<PublishAccessReleaseInput, 'approvedCompositionRevision' | 'check' | 'retired' | 'superseded'> = {},
+  options: Pick<
+    PublishAccessReleaseInput,
+    'approvedCompositionRevision' | 'check' | 'retired' | 'reviewedTransition' | 'superseded'
+  > = {},
+  failAfterPublish = false,
 ) {
-  const stores = yield* Layer.build(storesOver(history));
+  const stores = yield* Layer.build(storesOver(history, failAfterPublish));
   return yield* publishAccessCatalogRelease({ ...options, modules }).pipe(Effect.provideContext(stores));
 }, Effect.scoped);
 
@@ -143,6 +175,7 @@ it.effect('reports exact omissions separately from unpublished additions without
       frozenCount: 0,
       predecessorDigest: predecessor.digest,
       predecessorId: predecessor.id,
+      successorDigest: releaseAt([invoices('routine')], 2).digest,
     });
     const replacement = `${AGENTS}-new`;
     for (const check of [true, false]) {
@@ -163,6 +196,71 @@ it.effect('reports exact omissions separately from unpublished additions without
       });
     }
     expect(releases).toHaveLength(1);
+  }),
+);
+
+it.effect('keeps the existing Core Media forward, guarded removal and ordinary omission paths', () =>
+  Effect.gen(function* coreMediaPublication() {
+    const releases = [releaseAt(FIRST, 1)];
+    const withMedia = [...FIRST, mediaModule];
+    expect((yield* publishOver(releases, withMedia, { superseded: 'keep' })).outcome).toBe('published');
+    expect((yield* publishOver(releases, withMedia)).outcome).toBe('unchanged');
+    const held = yield* publishOver(releases, SECOND, { superseded: 'keep' });
+    expect(held.outcome).toBe('kept_current');
+    expect(held.missingFromBuild).toHaveLength(4);
+    expect(releases).toHaveLength(2);
+    expect((yield* publishOver(releases, SECOND)).outcome).toBe('published');
+    expect(releases).toHaveLength(3);
+  }),
+);
+
+it.effect('binds omission publication to the reviewed head even when a competing release omits the same keys', () =>
+  Effect.gen(function* reviewedPublication() {
+    const releases = [releaseAt(FIRST, 1)];
+    const modules = [shell()];
+    const approvedCompositionRevision = 'approved';
+    const checked = yield* publishOver(releases, modules, { approvedCompositionRevision, check: true });
+    const reviewedTransition = {
+      approvedRevision: approvedCompositionRevision,
+      missingFromBuild: checked.missingFromBuild.toReversed(),
+      predecessorDigest: checked.candidateCheck?.predecessorDigest ?? '',
+      successorDigest: checked.candidateCheck?.successorDigest ?? '',
+    };
+    const exact = { approvedCompositionRevision, reviewedTransition };
+    for (const options of [
+      { ...exact, reviewedTransition: { ...reviewedTransition, successorDigest: 'wrong' } },
+      { ...exact, approvedCompositionRevision: 'other' },
+      { ...exact, reviewedTransition: { ...reviewedTransition, missingFromBuild: [LIST, LIST] } },
+    ]) {
+      yield* Effect.flip(publishOver(releases, modules, options));
+      expect(releases).toHaveLength(1);
+    }
+    const concurrent = [...releases, releaseAt(SECOND, 2)];
+    expect(yield* Effect.flip(publishOver(concurrent, modules, exact))).toMatchObject({
+      code: 'access_catalog_release_snapshot_refused',
+    });
+    expect(concurrent).toHaveLength(2);
+    expect((yield* publishOver([...releases], modules, { approvedCompositionRevision })).outcome).toBe('published');
+    yield* Effect.flip(publishOver(releases, [shell({ admitsAdminSurface: true })], exact));
+    const failed = yield* Effect.flip(publishOver(releases, modules, exact, true));
+    expect(failed.code).toBe('access_catalog_release_store_refused');
+    expect(releases).toHaveLength(2);
+    yield* Effect.flip(publishOver(releases, modules, { ...exact, approvedCompositionRevision: 'stale' }));
+    yield* Effect.flip(
+      publishOver(releases, modules, {
+        ...exact,
+        reviewedTransition: { ...reviewedTransition, missingFromBuild: [LIST] },
+      }),
+    );
+    yield* Effect.flip(publishOver([], modules, exact));
+    yield* Effect.flip(publishOver(releases.slice(1), modules, exact));
+    yield* Effect.flip(publishOver([...releases, releaseAt(SECOND, 3)], modules, exact));
+    yield* Effect.flip(publishOver([releaseAt(SECOND, 1), ...releases.slice(1)], modules, exact));
+    expect(yield* publishOver(releases, modules, exact)).toMatchObject({
+      catalogSnapshotId: releases.at(-1)?.id,
+      outcome: 'unchanged',
+    });
+    expect(releases).toHaveLength(2);
   }),
 );
 

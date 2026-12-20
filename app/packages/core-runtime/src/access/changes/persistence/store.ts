@@ -68,6 +68,8 @@ export interface PublishSuccessorInput extends PublishCatalogInput {
    * release became current meanwhile, so two promotions never fork the catalog's history.
    */
   readonly expectedCurrentId: CatalogSnapshotId;
+  /** Reviewed retries verify the complete edge before entering the write path. */
+  readonly requireExactPredecessor?: boolean;
 }
 
 export interface RecordRoleInput {

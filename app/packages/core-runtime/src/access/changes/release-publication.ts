@@ -51,6 +51,13 @@ export interface PublishAccessReleaseInput {
   readonly modules: readonly AccessCatalogModule[];
   /** Explicit retirements declared by the promoted build. */
   readonly retired?: readonly CatalogRetirement[];
+  /** Operator-reviewed check results, never inferred from the live head. */
+  readonly reviewedTransition?: {
+    readonly approvedRevision: string;
+    readonly missingFromBuild: readonly string[];
+    readonly predecessorDigest: string;
+    readonly successorDigest: string;
+  };
   /**
    * What to do with a build that is not a plain successor. `refuse` (the default) fails when the
    * declarations equal a superseded release, which a run from an older build also produces. `keep`
@@ -81,6 +88,7 @@ export interface AccessReleaseReport {
     readonly frozenCount: number;
     readonly predecessorDigest: CatalogSnapshot['digest'];
     readonly predecessorId: CatalogSnapshotId;
+    readonly successorDigest: CatalogSnapshot['digest'];
   };
   /** The current release after the run; absent while no tenant has been bootstrapped. */
   readonly catalogSnapshotId?: CatalogSnapshotId;
@@ -423,6 +431,84 @@ const freezeOf = Effect.fn('AccessReleasePublication.freezeOf')(function* freeze
   return releaseProjectionIssueOf({ catalog: successor, edits, intent, publishing });
 });
 
+const validateReview = Effect.fnUntraced(function* validateReviewInput(
+  input: PublishAccessReleaseInput,
+  current: CatalogSnapshot | undefined,
+) {
+  const review = input.reviewedTransition;
+  if (
+    review !== undefined &&
+    (current === undefined ||
+      input.check === true ||
+      input.superseded === 'keep' ||
+      input.superseded === 'publish' ||
+      review.approvedRevision.trim().length === 0 ||
+      review.approvedRevision !== input.approvedCompositionRevision)
+  ) {
+    return yield* releaseRefusal(
+      'access_catalog_release_snapshot_refused',
+      'Reviewed predecessor or approved revision changed',
+    );
+  }
+  return yield* Effect.void;
+});
+const validateEdge = Effect.fnUntraced(function* validateReviewedEdge(
+  input: PublishAccessReleaseInput,
+  releases: readonly CatalogSnapshot[],
+  current: CatalogSnapshot,
+  planned: Effect.Success<ReturnType<typeof planSuccessor>>,
+) {
+  const review = input.reviewedTransition;
+  if (review !== undefined) {
+    // Replay only the reviewed edge. An unchanged build alone cannot prove which release it followed.
+    const retry = current.digest === review.successorDigest;
+    const prior = retry ? releases.slice(0, -1) : releases;
+    const predecessor = prior.at(-1);
+    if (
+      predecessor?.digest !== review.predecessorDigest ||
+      !verifiedRelease(predecessor, prior.at(-2)) ||
+      (retry && planned.outcome !== 'unchanged')
+    ) {
+      return yield* releaseRefusal('access_catalog_release_snapshot_refused', 'Reviewed release history changed');
+    }
+    const candidate = retry ? yield* planSuccessor(input, prior, predecessor) : planned;
+    const omissions = review.missingFromBuild.toSorted();
+    if (
+      candidate.outcome !== 'published' ||
+      candidate.successor.digest !== review.successorDigest ||
+      omissions.length === 0 ||
+      omissions.length !== candidate.missingFromBuild.length ||
+      omissions.some((key, index) => key !== candidate.missingFromBuild[index])
+    ) {
+      return yield* releaseRefusal(
+        'access_catalog_release_declarations_refused',
+        'Reviewed successor or omissions changed',
+      );
+    }
+  }
+  return yield* Effect.void;
+});
+const verifyHead = Effect.fnUntraced(function* verifyPublishedHead(
+  history: readonly CatalogSnapshot[],
+  expected: CatalogSnapshot,
+  review: PublishAccessReleaseInput['reviewedTransition'],
+) {
+  const head = history.at(-1);
+
+  if (
+    head?.id !== expected.id ||
+    (review !== undefined && history.at(-2)?.digest !== review.predecessorDigest) ||
+    !verifiedRelease(head, history.at(-2)) ||
+    head.digest !== expected.digest ||
+    contentDigest(head) !== contentDigest(expected)
+  ) {
+    return yield* releaseRefusal(
+      'access_catalog_release_snapshot_refused',
+      'Published catalog readback does not match the candidate',
+    );
+  }
+  return head;
+});
 export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.publish')(
   function* publishAccessCatalogReleaseEffect(input: PublishAccessReleaseInput) {
     const store = yield* AccessChangesStore;
@@ -431,6 +517,8 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       .loadReleaseHistory(undefined, input.approvedCompositionRevision)
       .pipe(Effect.mapError(storeRefusal));
     const current = releases.at(-1);
+    const review = input.reviewedTransition;
+    yield* validateReview(input, current);
     if (current === undefined) {
       const empty: AccessReleaseReport = {
         adminAdmissionChanges: [],
@@ -456,6 +544,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       { concurrency: 2 },
     );
     const successor = planned.outcome === 'published' ? planned.successor : undefined;
+    yield* validateEdge(input, releases, current, planned);
     const tenantIds = targets.map(({ tenantId }) => tenantId);
     // A new release must be safe to adopt for every tenant. A retry only repairs active follows.
     const frozen = (yield* Effect.forEach(
@@ -498,7 +587,12 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       }
       return {
         ...checked,
-        candidateCheck: { frozenCount: frozen.length, predecessorDigest: current.digest, predecessorId: current.id },
+        candidateCheck: {
+          frozenCount: frozen.length,
+          predecessorDigest: current.digest,
+          predecessorId: current.id,
+          successorDigest: successor.digest,
+        },
       };
     }
     if (frozen.length > 0) {
@@ -513,7 +607,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
       yield* store
         .publishSuccessor(
           withOptional(
-            { expectedCurrentId: current.id, snapshot: successor },
+            { expectedCurrentId: current.id, requireExactPredecessor: review !== undefined, snapshot: successor },
             'approvedCompositionRevision',
             input.approvedCompositionRevision,
           ),
@@ -524,19 +618,7 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
     const history = yield* store
       .loadReleaseHistory(undefined, input.approvedCompositionRevision)
       .pipe(Effect.mapError(storeRefusal));
-    const head = history.at(-1);
-    const expected = successor ?? current;
-    if (
-      head?.id !== expected.id ||
-      !verifiedRelease(head, history.at(-2)) ||
-      head.digest !== expected.digest ||
-      contentDigest(head) !== contentDigest(expected)
-    ) {
-      return yield* releaseRefusal(
-        'access_catalog_release_snapshot_refused',
-        'Published catalog readback does not match the candidate',
-      );
-    }
+    const head = yield* verifyHead(history, successor ?? current, review);
     // A tenant may have bootstrapped on the predecessor while the operator was checking it.
     const recipients = (yield* publication.loadTenants().pipe(Effect.mapError(storeRefusal))).map(
       ({ tenantId }) => tenantId,

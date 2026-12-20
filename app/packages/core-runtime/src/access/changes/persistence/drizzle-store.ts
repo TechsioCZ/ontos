@@ -940,6 +940,7 @@ const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentReleas
   transaction: CoreTransaction,
   expected: CatalogSnapshotId | undefined,
   successor?: CatalogSnapshotId,
+  policy?: Pick<PublishSuccessorInput, 'requireExactPredecessor'>,
 ) {
   yield* lockReleases(transaction, successor === undefined ? 'shared' : 'exclusive');
   const [current] = yield* transaction
@@ -949,7 +950,7 @@ const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentReleas
     .limit(1);
   if (
     current?.catalogSnapshotId !== expected &&
-    (successor === undefined || current?.catalogSnapshotId !== successor)
+    (policy?.requireExactPredecessor === true || successor === undefined || current?.catalogSnapshotId !== successor)
   ) {
     return yield* storeConflict(
       'access_changes_catalog_conflict',
@@ -1706,7 +1707,7 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
     return yield* durable(
       database.executor.transaction(
         Effect.fnUntraced(function* publishSuccessorUnderFence(transaction: CoreTransaction) {
-          const currentId = yield* requireCurrentRelease(transaction, expectedCurrentId, snapshot.id);
+          const currentId = yield* requireCurrentRelease(transaction, expectedCurrentId, snapshot.id, input);
           yield* requireCompatible(transaction, snapshot, currentId !== snapshot.id);
           if (approvedCompositionRevision !== undefined) {
             yield* requireComposition(transaction, approvedCompositionRevision);

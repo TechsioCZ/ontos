@@ -1,9 +1,9 @@
 import { DatabaseConfig } from '@app/core-runtime';
-import { Effect, Layer } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { catalogReleaseDigest, catalogReleaseId } from '../../packages/core-runtime/src/access/catalog/release.ts';
-import { candidateCheckSummary, publicationServices } from '../authorization-catalog-publish.mts';
+import { candidateCheckSummary, publicationServices, reviewedOptions } from '../authorization-catalog-publish.mts';
 
 /** A login that records each pool opened from it: a pool reads its connection string once, when it is built. */
 const recordedLogin = (name: string, role: string, opened: string[]) =>
@@ -41,8 +41,44 @@ it('never presents a held release as a candidate check', () => {
 it('prints the stored predecessor and candidate-wide frozen count for the approved revision', () => {
   const predecessorDigest = catalogReleaseDigest([]);
   const predecessorId = catalogReleaseId(predecessorDigest);
-  const candidateCheck = { frozenCount: 3, predecessorDigest, predecessorId };
+  const candidateCheck = { frozenCount: 3, predecessorDigest, predecessorId, successorDigest: predecessorDigest };
   expect(candidateCheckSummary({ candidateCheck, outcome: 'publication_required' }, 'reviewed-7')).toBe(
     `Candidate check: predecessorId=${predecessorId} predecessorDigest=${predecessorDigest} approvedRevision=reviewed-7 frozen=3`,
   );
 });
+
+it.effect('accepts reviewed evidence only for a live forward publication', () =>
+  Effect.gen(function* reviewedFlags() {
+    const evidence = {
+      approvedRevision: 'rev',
+      missingFromBuild: ['core.media.asset-current.read'],
+      predecessorDigest: 'before',
+      successorDigest: 'after',
+    };
+    const flags = {
+      applicationLive: true,
+      check: false,
+      historicalDeclarations: Option.none<string>(),
+      keepSuperseded: false,
+      republishSuperseded: false,
+      reviewedTransition: Option.some(JSON.stringify(evidence)),
+    };
+    expect(yield* reviewedOptions(flags)).toEqual({ reviewedTransition: evidence });
+    expect(yield* reviewedOptions({ ...flags, keepSuperseded: true, reviewedTransition: Option.none() })).toEqual({});
+    for (const invalid of [
+      { applicationLive: false },
+      { check: true },
+      { historicalDeclarations: Option.some('file') },
+      { keepSuperseded: true },
+      { republishSuperseded: true },
+      ...[
+        '{',
+        '{}',
+        JSON.stringify({ ...evidence, missingFromBuild: [] }),
+        JSON.stringify({ ...evidence, unexpected: true }),
+      ].map((json) => ({ reviewedTransition: Option.some(json) })),
+    ]) {
+      expect((yield* Effect.flip(reviewedOptions({ ...flags, ...invalid }))).reason).toContain('--reviewed-transition');
+    }
+  }),
+);
