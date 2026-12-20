@@ -847,7 +847,6 @@ jobs:
     env:
       TAG: ${{ needs.pin.outputs.tag }}
       DEV_RESUME: apply
-      RELEASE_CATALOG: ${{ runner.temp }}/release-catalog.json
     steps:
       - name: Checkout trusted workflow helpers
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -868,7 +867,9 @@ jobs:
       - name: Read the pinned release catalog
         env:
           SHA: ${{ needs.pin.outputs.sha }}
-        run: git cat-file blob "$SHA:app/topology/authorization-catalog.json" >"$RELEASE_CATALOG"
+        run: |
+          git cat-file blob "$SHA:app/topology/authorization-catalog.json" >"$RUNNER_TEMP/release-catalog.json"
+          echo "RELEASE_CATALOG=$RUNNER_TEMP/release-catalog.json" >>"$GITHUB_ENV"
       - *join-dev
       - *catalogs-dev
       - name: Check deployed scripts and all historical catalogs before writing
