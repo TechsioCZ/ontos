@@ -602,7 +602,9 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
       const tenantTables = INTENT_TABLE_INVENTORY.filter((table) => !CATALOG_TABLE_NAMES.has(table));
       const requestPolicies = policies.filter((policy) => policy.statement.includes('TO "party_registry_runtime"'));
       const runtimePolicies = policies.filter((policy) => !requestPolicies.includes(policy));
-      expect(runtimePolicies.every(({ table }) => tenantTables.some((name) => name === table))).toBe(true);
+      expect(runtimePolicies.every(({ table }) => tenantTables.some((tenantTable) => tenantTable === table))).toBe(
+        true,
+      );
       for (const table of tenantTables) {
         const own = runtimePolicies
           .filter((policy) => policy.table === table)

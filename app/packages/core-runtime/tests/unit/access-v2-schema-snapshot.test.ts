@@ -15,7 +15,7 @@ const subjectTypesOf = (types: string): readonly string[] => [
 const v2Relations = [
   ...ONTOS_SPICEDB_SCHEMA.matchAll(/definition\s+(?<name>access_\w+|agent)\s*\{(?<body>[^}]*)\}/gu),
 ].flatMap(({ groups }) =>
-  [...(groups?.['body'] ?? '').matchAll(/^\s*relation\s+(?<relation>\w+):\s*(?<types>.+)$/gmu)].map((match) => ({
+  [...(groups?.['body'] ?? '').matchAll(/^[ \t]*relation[ \t]+(?<relation>\w+):(?<types>.+)$/gmu)].map((match) => ({
     key: `${groups?.['name']}.${match.groups?.['relation']}`,
     types: subjectTypesOf(match.groups?.['types'] ?? ''),
   })),
