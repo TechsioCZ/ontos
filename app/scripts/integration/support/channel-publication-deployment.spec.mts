@@ -103,7 +103,9 @@ import {
 } from '../../../apps/shell-super-app/api/modules/installed-module-catalog.ts';
 import { ultramodernDeliveryUnit as shellDeliveryUnit } from '../../../apps/shell-super-app/shared/ultramodern-build.ts';
 import { bindGatewayPrincipalVerifier } from '../../../packages/gateway-principal-verifier/src/server.ts';
+import { AccessWorkloadBindingIdSchema } from '../../../packages/core-runtime/src/access/workloads/store.ts';
 import { PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD } from '../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts';
+import { WorkloadKeySchema } from '../../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { changePublicationIntegrationEnrollment } from '../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../../apps/shell-super-app/api/database-identity-enrollment.ts';
 import { GatewayNativeEvidenceLive } from '../../../apps/shell-super-app/api/auth/gateway-native-evidence.service.ts';
@@ -503,7 +505,12 @@ export const world = Effect.gen(function* admissionWorld() {
     .filter(({ jobKey }) => jobKey === revisionBuilderWorkload.jobKey)
     .map(({ workloadKey }) => workloadKey);
   expect(builderKeys).toContain(ownerReadsWorkload);
-  // a system Principal is bound only by its enrolment, whose rows are written here
+  /** The one company a workload binding acts in (D6), written beside the binding as the stage installer writes it. */
+  const registerCompany = (bindingId: string, legalEntityId: string) =>
+    admin`insert into core.access_workload_company_bindings (company_binding_id, incarnation, tenant_id, workload_binding_id, legal_entity_id, status)
+      values (${randomUUID()}::uuid, ${randomUUID()}::uuid, ${tenantId}::uuid, ${bindingId}::uuid, ${legalEntityId}::uuid, 'active')`;
+  // a system Principal is bound only by its enrolment, whose rows are written here; the builder asks its owners within
+  // the seller, so each of its owner workloads is registered for the seller (D6)
   for (const [principalId, key] of [
     ...[...new Set([revisionBuilderWorkload.jobKey, ...builderKeys])].map(
       (workloadKey) => [builder, workloadKey] as const,
@@ -511,8 +518,12 @@ export const world = Effect.gen(function* admissionWorld() {
     [scheduler, refreshSchedulerWorkload.jobKey] as const,
     [signalIntake, signalIntakeWorkload.jobKey] as const,
   ]) {
+    const bindingId = randomUUID();
     yield* admin`insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
-      values (${randomUUID()}::uuid, ${tenantId}::uuid, ${principalId}::uuid, ${key}, ${randomUUID()}::uuid, 'active')`;
+      values (${bindingId}::uuid, ${tenantId}::uuid, ${principalId}::uuid, ${key}, ${randomUUID()}::uuid, 'active')`;
+    if (principalId === builder && builderKeys.includes(key)) {
+      yield* registerCompany(bindingId, sellerId);
+    }
   }
   // the scopes and Ready fences production bootstrap writes for a Tenant; no role or permission is granted to anyone
   // only an enrolled runtime login installs a tenant scope; the administrative one only seeds rows
@@ -521,7 +532,29 @@ export const world = Effect.gen(function* admissionWorld() {
     principalId: integration,
     tenantId,
   });
-  // the supported operator path: the integration's one binding, which is also its access to the selling company (O73)
+  // the supported operator path: the integration's bindings, one per workload. It acts only in the companies registered
+  // for them (D6): the seller it admits a feed in and the record Controller it admits a sitemap in, as the stage
+  // installer registers them. A binding written again after a revocation is registered again.
+  const integrationCompanies = new Map<string, string>([
+    [ownerReadsWorkload, sellerId],
+    [retentionCheckWorkload, controllerId],
+  ]);
+  const registerIntegrationCompanies = Effect.gen(function* registerIntegrationCompanies() {
+    const found = yield* admin`select b.binding_id::text as "bindingId", b.workload_key as "workloadKey"
+      from core.access_workload_bindings b
+      where b.tenant_id = ${tenantId}::uuid and b.principal_id = ${integration}::uuid and b.status = 'active'
+        and not exists (select 1 from core.access_workload_company_bindings c
+          where c.tenant_id = b.tenant_id and c.workload_binding_id = b.binding_id and c.status = 'active')`;
+    const unregistered = yield* Schema.decodeUnknownEffect(
+      Schema.Array(Schema.Struct({ bindingId: AccessWorkloadBindingIdSchema, workloadKey: WorkloadKeySchema })),
+    )(found);
+    for (const { bindingId, workloadKey } of unregistered) {
+      const company = integrationCompanies.get(workloadKey);
+      if (company !== undefined) {
+        yield* registerCompany(bindingId, company);
+      }
+    }
+  });
   const enrolIntegration = (
     command: { readonly action: 'register'; readonly rebindRevoked: boolean } | { readonly action: 'revoke' },
   ) =>
@@ -531,7 +564,11 @@ export const world = Effect.gen(function* admissionWorld() {
       principalId: integration,
       reason: 'The integration that admits the refreshes of this Tenant.',
       tenantId,
-    }).pipe(Effect.provide(NodeCrypto.layer), Effect.orDie);
+    }).pipe(
+      Effect.tap(() => (command.action === 'register' ? registerIntegrationCompanies : Effect.void)),
+      Effect.provide(NodeCrypto.layer),
+      Effect.orDie,
+    );
   const enrolled = yield* enrolIntegration({ action: 'register', rebindRevoked: false });
   expect(enrolled.activeWorkloads.toSorted()).toEqual([
     ownerReadsWorkload,
