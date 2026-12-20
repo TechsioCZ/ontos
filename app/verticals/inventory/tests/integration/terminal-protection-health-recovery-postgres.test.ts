@@ -748,22 +748,6 @@ it.live(
         const replay = yield* scenario.recover('after-correction').pipe(Effect.flip);
         expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
         expect(yield* scenario.observe()).toEqual(affected);
-        // v2: the one access gate decides the Recovery capability in the selected company's scope
-        // (O67-Q2), so a principal it does not admit is refused before any owner work. The retired
-        // context/executor permission pair is gone (O62); a scripted gate denial is its replacement.
-        const refused = yield* makeScenario({ access: 'denied' });
-        const denied = yield* refused
-          .recover('denied', { ...refused.fixture.denied, legalEntityId: refused.fixture.legalEntityId })
-          .pipe(Effect.flip);
-        expect(Predicate.isTagged(denied, 'ActionPermissionDenied')).toBe(true);
-        const executorDenied = yield* refused
-          .recover('executor-denied', {
-            ...refused.fixture.legalEntityOnly,
-            legalEntityId: refused.fixture.legalEntityId,
-          })
-          .pipe(Effect.flip);
-        expect(Predicate.isTagged(executorDenied, 'ActionPermissionDenied')).toBe(true);
-        expect(yield* scenario.observe()).toEqual(affected);
         yield* scenario.impair('2026-09-25T10:13:00.000Z');
         const later = yield* scenario.observe();
         const concurrent = yield* Effect.all([scenario.recover('parallel-a'), scenario.recover('parallel-b')], {
@@ -789,6 +773,31 @@ it.live(
         expect(yield* Ref.get(scenario.calls)).toBe(1);
       }),
     ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
+);
+
+it.live('denies Recovery before owner work for both refused principals in the selected company', () =>
+  Effect.scoped(
+    Effect.gen(function* deniedRecovery() {
+      // v2: the one access gate decides the Recovery capability in the selected company's scope
+      // (O67-Q2), so a principal it does not admit is refused before any owner work. The retired
+      // context/executor permission pair is gone (O62); a scripted gate denial is its replacement.
+      const refused = yield* makeScenario({ access: 'denied' });
+      const before = yield* refused.observe();
+      const denied = yield* refused
+        .recover('denied', { ...refused.fixture.denied, legalEntityId: refused.fixture.legalEntityId })
+        .pipe(Effect.flip);
+      expect(Predicate.isTagged(denied, 'ActionPermissionDenied')).toBe(true);
+      const executorDenied = yield* refused
+        .recover('executor-denied', {
+          ...refused.fixture.legalEntityOnly,
+          legalEntityId: refused.fixture.legalEntityId,
+        })
+        .pipe(Effect.flip);
+      expect(Predicate.isTagged(executorDenied, 'ActionPermissionDenied')).toBe(true);
+      expect(yield* refused.observe()).toEqual(before);
+      expect(yield* Ref.get(refused.recoveryCalls)).toBe(0);
+    }),
+  ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
 );
 
 it.live('nonterminal Recovery still queries the original authority and preserves uncertainty', () =>

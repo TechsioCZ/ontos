@@ -1,4 +1,4 @@
-import { queryPlan, selectedColumn } from '../support/query-contract.ts';
+import { column, queryPlan } from '../support/query-contract.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -321,13 +321,24 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 .from(partySourceEffectReceipts)
                 .where(eq(partySourceEffectReceipts.tenantId, tenantId));
               expect(receipts).toEqual([{ result: { partyRef: created.partyRef, revision: 2 } }]);
+              let sawPartyRead = false;
               for (const command of queries) {
                 const { select, targets } = yield* queryPlan(command.query);
                 if (select === undefined) {
                   continue;
                 }
-                const columns = targets.map(selectedColumn);
-                if (columns.includes('business_name')) {
+                const columns = targets.map((target) => {
+                  const expression = 'ResTarget' in target ? target.ResTarget.val : undefined;
+                  return column(
+                    expression !== undefined && 'TypeCast' in expression ? expression.TypeCast.arg : expression,
+                  );
+                });
+                const readTable = select.fromClause?.[0];
+                if (
+                  columns.includes('business_name') ||
+                  (readTable !== undefined && 'RangeVar' in readTable && readTable.RangeVar.relname === 'parties')
+                ) {
+                  sawPartyRead = true;
                   expect(select.fromClause).toMatchObject([{ RangeVar: { schemaname: 'party', relname: 'parties' } }]);
                   expect(select.lockingClause).toMatchObject([{ LockingClause: { strength: 'LCS_FORUPDATE' } }]);
                   expect(columns).toEqual(['party_id', 'current_type', 'business_name', 'revision', 'archived_at']);
@@ -342,6 +353,7 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                   expect(columns).not.toContain(forbidden);
                 }
               }
+              expect(sawPartyRead).toBe(true);
               const exposed = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
                 updated,
                 replay,
