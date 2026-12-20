@@ -1483,7 +1483,9 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     const dispatch = job.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
     expect(dispatch, `Missing matrix dispatch step: ${jobName}`).toBeDefined();
     const step = dispatch === undefined ? undefined : modelStep(workflow, job, dispatch);
-    if (step === undefined || !stepEnabled(step)) {
+    const other = 'Unit and Component Tests (every other package)';
+    const exclusion = `matrix.name != '${other}'`;
+    if (step === undefined || !stepEnabled(step, jobName === unitJob ? [exclusion] : [])) {
       return;
     }
     expect(step.env?.['COMMANDS'], `${jobName}: commands binding`).toBe(`\${{ matrix.commands }}`);
@@ -1491,6 +1493,34 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     const { directory } = step;
     expect(directory, `${jobName}: matrix dispatch working directory must be app`).toBe('');
     for (const row of rows) {
+      if (jobName === unitJob && row.name === other) {
+        expect(step.if).toBe(exclusion);
+        expect(row.setup?.trim()).toBeTruthy();
+        expect(job.steps?.find((item) => item['id'] === 'unit-setup')).toMatchObject({
+          env: { SETUP: `\${{ matrix.setup }}` },
+          if: 'matrix.setup',
+          run: 'bash -eo pipefail -c "$SETUP"',
+          'working-directory': 'app',
+        });
+        const selectors = ['unit', 'component'].flatMap((suite) => [
+          `run test:${suite} --config`,
+          `pnpm --filter ./akros-storefront run test:${suite}`,
+        ]);
+        const lines = row.commands.split('\n').filter(Boolean);
+        expect(lines).toHaveLength(selectors.length);
+        const split = job.steps?.filter((item) => String(item['if']).includes(`matrix.name == '${other}'`));
+        expect(split?.map((item) => modelStep(workflow, job, item))).toMatchObject(
+          selectors.map((selector, index) => {
+            expect(lines.filter((line) => line.includes(selector))).toEqual([lines[index]]);
+            return {
+              directory: '',
+              env: step.env,
+              if: `!cancelled() && steps.unit-setup.outcome == 'success' && matrix.name == '${other}' && contains(matrix.commands, '${selector}')`,
+              run: `command=$(grep -F '${selector}' <<<"$COMMANDS")\nmise exec -- bash -c "$command"\n`,
+            };
+          }),
+        );
+      }
       commands.runCommand('.', row.commands);
     }
   };
