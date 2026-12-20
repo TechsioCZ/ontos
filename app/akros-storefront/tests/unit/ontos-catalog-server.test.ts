@@ -510,15 +510,14 @@ describe("OntOS catalog server reads", () => {
       ],
     ]);
   });
-  it("sends no market before any market exists (the whole CZK catalogue)", async () => {
+  it("rejects catalog reads before any market exists", async () => {
     delete requestMarket.id;
-    await inRequest(() => server.readProducts({ pageSize: 1, slug: "cache-test" }, "full"));
-    await inRequest(() => server.getCategoryTree());
-    for (const call of calls) {
-      expect(call[2].view.storefrontCatalog).not.toHaveProperty("marketId");
-    }
+    await expect(
+      inRequest(() => server.readProducts({ pageSize: 1, slug: "cache-test" }, "full")),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(inRequest(() => server.getCategoryTree())).rejects.toMatchObject({ status: 404 });
     await network.idle();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(0);
   });
   it("shares equal product queries across independent requests; fresh reads bypass", async () => {
     await inRequest(() => server.readProducts({ pageSize: 1, slug: "same-query" }, "full"));

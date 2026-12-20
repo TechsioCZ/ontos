@@ -4,7 +4,13 @@ import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { quoteCart } from "@/ontos/quote";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
-import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
+import { testMarket } from "../support/market-fixture";
+import {
+  STOREFRONT_TENANT_ID,
+  ownerDouble,
+  relayedCalls,
+  stubStorefrontClient,
+} from "../support/owner-relay";
 
 const variant = (id: string, sku: string) => ({
   active: true,
@@ -78,10 +84,39 @@ beforeEach(async () => {
         owner.owner === "commerce-market-catalog" &&
         owner.readName === "current-market-catalog"
       ) {
-        return Response.json({ associations: [], markets: [] });
+        const refs = {
+          effectivePeriod: { startsAt: "2020-01-01T00:00:00.000Z" },
+          marketRef: { resourceId: testMarket.marketId },
+          sellingLegalEntityRef: { resourceId: "71000000-0000-4000-8000-000000000024" },
+        };
+        return Response.json({
+          associations: [
+            {
+              ...refs,
+              channel: "B2C",
+              storefrontRef: { appId: "akros-storefront", tenantId: STOREFRONT_TENANT_ID },
+            },
+          ],
+          markets: [
+            {
+              ...refs,
+              lifecycle: "ACTIVE",
+              marketCode: testMarket.marketCode,
+              supportedLocales: [testMarket.locale],
+            },
+          ],
+        });
       }
       if (owner.owner === "merchandise" && owner.readName === "records") {
-        return Response.json({ products: [group, solo], revision: 1 });
+        return Response.json({
+          market: {
+            configured: true,
+            currency: testMarket.currency,
+            marketId: testMarket.marketId,
+          },
+          products: [group, solo],
+          revision: 1,
+        });
       }
       if (owner.owner === "merchandise" && owner.path === actionPath) {
         return Response.json({
