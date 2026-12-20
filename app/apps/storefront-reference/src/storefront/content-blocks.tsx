@@ -115,7 +115,7 @@ const Media = ({
   block,
   labels,
 }: LabelProps & { readonly block: Extract<RenderBlock, { readonly kind: 'mediaPlacement' }> }) => (
-  // No owner delivers the file yet: only the words the editor wrote are shown, and no image is made up.
+  // An image is shown only when its owner delivered an address; without one only the editor's words are, never a made-up image.
   <figure>
     {block.media.kind === 'DELIVERED' && !block.decorative ? <img alt={block.alt ?? ''} src={block.media.src} /> : null}
     {block.media.kind === 'BLOCKED_UPSTREAM' && !block.decorative ? <p>{labels.content.mediaUnavailable}</p> : null}

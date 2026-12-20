@@ -7,6 +7,8 @@
 import { Effect, Match, Schema, Struct } from 'effect';
 
 import { withOptional } from '../access/decision/optional.ts';
+import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
+import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
 import { coreOperationRegistrations } from '../modules/module-operation-execution.ts';
 import type { CoreOperationRegistration } from '../modules/module-operation-execution.ts';
 import type { ReadCoreError } from '../reads/errors.ts';
@@ -55,6 +57,19 @@ const transportOf = (scope: CallRouteRequest['execution']['scope']) =>
     : { correlationId: scope.correlationId, traceId: scope.traceId };
 
 /**
+ * The caller as a read that forbids a company accepts it: without its company, and so without its storefront, which a
+ * principal context holds only beside a company (`TrustedPrincipalContextSchema`). The trust sealed on the caller is not
+ * copied by a property copy, so it is carried over explicitly; a caller with neither is passed as it is.
+ */
+const tenantWidePrincipal = (principal: TrustedPrincipalContext): TrustedPrincipalContext =>
+  principal.legalEntityId === undefined && principal.trustedStorefrontId === undefined
+    ? principal
+    : preserveSystemPrincipalContextTrust(
+        principal,
+        Struct.omit(principal, ['legalEntityId', 'trustedStorefrontId', 'trustedStorefrontResourceId']),
+      );
+
+/**
  * The route for one read runtime, over its own `runRead` (which clears the caller's module operation
  * lease, so the Core read never borrows it), under the outer request's receiving audience. An operation that is not one of `coreOperationRegistrations`
  * at its exact version answers 404 without running anything.
@@ -74,11 +89,9 @@ export const coreCallRouteFor = (runRead: CoreRunRead): CallRoute => {
       return Effect.succeed(problem(404, 'No such Core operation', 'core_operation_unknown'));
     }
     const { callerSource, facts } = request.execution;
-    // a read that forbids a company is tenant-wide: it runs without the caller's company, which it does not accept, and so
-    // without the caller's storefront, which a principal context holds only beside a company (`TrustedPrincipalContextSchema`)
     const principal =
       registered.registration.descriptor.legalEntityScope === 'forbidden'
-        ? Struct.omit(callerSource.principal, ['legalEntityId', 'trustedStorefrontId', 'trustedStorefrontResourceId'])
+        ? tenantWidePrincipal(callerSource.principal)
         : callerSource.principal;
     return runRead(
       withOptional(

@@ -52,7 +52,8 @@ import { startNativeHttpServer } from '../support/native-http-server.ts';
  * Substituted: the staff sign-in of the grant and revoke requests (the Shell's session source answers the seeded
  * staff person), and the Media Asset rows, written by the administrator as ready images with no stored object. The
  * bytes, MIME type and digest behind a public id are proven by the Content acceptance suite against an object store,
- * and another Tenant's refusals by Core's `core-media-public-use.test.ts`.
+ * and that another Tenant's ref is treated like a missing one by Core's unit test `core-media-identity.test.ts`.
+ * An address Core Media knows therefore answers 503 here (there is no object to stat), and an unknown or revoked one 404.
  */
 
 const { apiPrefix } = shellAuthenticationApiContract;
@@ -307,16 +308,16 @@ const readsPublicMedia = withAccessAdminCase((accessCase) =>
       expect(granted.ids).toStrictEqual(everywhere(tenantWide));
       expect(granted.text).not.toContain(withheldId);
       expect(yield* idsOfB()).toStrictEqual(everywhere(tenantWide));
-      expect(yield* addressStatus(tenantWide)).not.toBe(404);
+      expect(yield* addressStatus(tenantWide)).toBe(503);
       // Control: the withheld image's own address exists, so its absence above is the edge's withholding.
-      expect(yield* addressStatus(withheldId)).not.toBe(404);
+      expect(yield* addressStatus(withheldId)).toBe(503);
 
       // 3. A grant of A's own: A is answered its id, B stays on the tenant-wide one.
       const ownA = yield* grant(photo, applicationA);
       expect(ownA).not.toBe(tenantWide);
       expect((yield* pageA()).ids).toStrictEqual(everywhere(ownA));
       expect(yield* idsOfB()).toStrictEqual(everywhere(tenantWide));
-      expect(yield* addressStatus(ownA)).not.toBe(404);
+      expect(yield* addressStatus(ownA)).toBe(503);
 
       // 4. A's own grant revoked: its address is gone at once, and A's next read gets the tenant-wide id.
       yield* revoke(photo, applicationA);
