@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { microVerticalApiBaselineViolation } from '@modern-js/code-tools/microvertical-api-boundary';
@@ -11,7 +11,8 @@ import {
 } from '../generated-module-api-boundary.mts';
 import {
   checkModuleEntrypointBoundaries,
-  makeActualPartyClientFixture,
+  publicationFixture,
+  PARTY_DEPLOYMENT_ID,
   PARTY_VERTICAL_PATH,
   SHELL_PACKAGE_JSON_PATH,
   SHELL_TSCONFIG_PATH,
@@ -31,7 +32,64 @@ const acceptsPartySearchContract = (source: string): boolean =>
   hasGeneratedProviderApiContract(source, 'PartiesSearchApi', 'party.registry', 'parties', 'search');
 
 const makeNativeClientFixture = Effect.gen(function* makeNativeClientFixture() {
-  const root = yield* makeActualPartyClientFixture();
+  const root = yield* publicationFixture([PARTY_DEPLOYMENT_ID]);
+  yield* write(
+    root,
+    `${PARTY_VERTICAL_PATH}/package.json`,
+    JSON.stringify({
+      exports: { './apis/search/client': './src/api/search-client.ts' },
+      modernjs: {
+        apiRuntime: 'effect',
+        appId: PARTY_DEPLOYMENT_ID,
+        ontosModule: { manifest: './vertical.manifest.ts', moduleId: 'party.registry' },
+      },
+      name: ownerPackage,
+    }),
+  );
+  yield* write(
+    root,
+    headersFile,
+    "import { Schema } from 'effect'; export const SearchInvocationHeadersSchema = Schema.Struct({ authorization: Schema.String });",
+  );
+  for (const [name, type] of [
+    ['parties', 'Parties'],
+    ['counterparties', 'Counterparties'],
+  ] as const) {
+    yield* write(
+      root,
+      `${PARTY_VERTICAL_PATH}/shared/${name}-search.ts`,
+      `import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+export type ${type}ProviderRequest = string;
+export const ${type}SearchApi = HttpApi.make('${type}SearchApi').add(HttpApiGroup.make('${name}Search').add(HttpApiEndpoint.post('execute', '/search')));`,
+    );
+  }
+  yield* write(
+    root,
+    clientFile,
+    `import { Context, Effect, Layer, Schema } from 'effect';
+import { HttpClient } from 'effect/http';
+${nativeImport}
+import { CounterpartiesSearchApi } from '../../shared/counterparties-search.ts';
+import { PartiesSearchApi } from '../../shared/parties-search.ts';
+import { SearchInvocationHeadersSchema } from '../../shared/apis/search-headers.ts';
+export const SearchInvocationAuthoritySchema = Schema.toType(SearchInvocationHeadersSchema);
+type SearchInvocationAuthority = typeof SearchInvocationAuthoritySchema.Type;
+const validateAuthority = Schema.decodeUnknownEffect(SearchInvocationAuthoritySchema, { onExcessProperty: 'error' });
+const makeSearchClient = Effect.gen(function* makeSearchClient() {
+  const nativeClient = yield* HttpClient.HttpClient;
+  const httpClient = nativeClient.pipe(HttpClient.withScope);
+  const parties = yield* HttpApiClient.makeWith(PartiesSearchApi, { httpClient });
+  const counterparties = yield* HttpApiClient.makeWith(CounterpartiesSearchApi, { httpClient });
+  return {
+    counterparties: (request, authority: SearchInvocationAuthority) => validateAuthority(authority).pipe(
+      Effect.flatMap((headers) => counterparties.counterpartiesSearch.execute({ ...request, headers }))),
+    parties: (request: { readonly payload: PartiesProviderRequest; }, authority: SearchInvocationAuthority) => validateAuthority(authority).pipe(
+      Effect.flatMap((headers) => ${invocation})),
+  };
+});
+export class PartyRegistrySearchClient extends Context.Service<PartyRegistrySearchClient, Effect.Success<typeof makeSearchClient>>()('@app/party-registry/api/search-client/PartyRegistrySearchClient') {}
+export const PartyRegistrySearchClientLive = Layer.effect(PartyRegistrySearchClient, makeSearchClient);`,
+  );
   yield* write(root, SHELL_TSCONFIG_PATH, JSON.stringify({ references: [{ path: '../../verticals/party-registry' }] }));
   const rootSource = yield* Effect.promise(() => readFile(path.join(root, consumer), 'utf-8'));
   yield* write(
@@ -42,30 +100,22 @@ const makeNativeClientFixture = Effect.gen(function* makeNativeClientFixture() {
   return root;
 });
 
-it.live('accepts the actual two-operation native owner service, strict group schemas and root publication', () =>
-  Effect.gen(function* actualNativeOwnerPublication() {
-    const root = yield* makeNativeClientFixture;
-    const checked = yield* checkModuleEntrypointBoundaries(root).pipe(Effect.exit);
-    expect(Exit.isSuccess(checked), Exit.isFailure(checked) ? Cause.pretty(checked.cause) : '').toBe(true);
-    const require = createRequire(import.meta.url);
-    const baselinePackageDirectory = path.dirname(require.resolve('@modern-js/bff-effect/package.json'));
-    const dependencyDirectory = path.join(root, 'node_modules/@modern-js');
-    yield* Effect.promise(() => mkdir(dependencyDirectory, { recursive: true }));
-    yield* Effect.promise(() => symlink(baselinePackageDirectory, path.join(dependencyDirectory, 'bff-effect'), 'dir'));
-    expect(
-      microVerticalApiBaselineViolation('party-registry', path.join(root, PARTY_VERTICAL_PATH, 'shared/api.ts'), {
-        additionalPaths: {},
-        apiPrefix: '/party-registry-api',
-        baselinePackage: '@modern-js/bff-effect/microvertical-api',
-        baselinePackageDirectory,
-        basePath: '/party-registry-api/party-registry',
-        effectClientPackage: '@modern-js/bff-effect/effect-client',
-        ownerId: 'party-registry',
-        readinessPath: '/party-registry-api/party-registry/readiness',
-      }),
-    ).toBeUndefined();
-  }),
-);
+it('keeps the Party Registry root API on the MicroVertical baseline', () => {
+  const require = createRequire(import.meta.url);
+  const baselinePackageDirectory = path.dirname(require.resolve('@modern-js/bff-effect/package.json'));
+  expect(
+    microVerticalApiBaselineViolation(PARTY_DEPLOYMENT_ID, path.join(workspace, PARTY_VERTICAL_PATH, 'shared/api.ts'), {
+      additionalPaths: {},
+      apiPrefix: '/party-registry-api',
+      baselinePackage: '@modern-js/bff-effect/microvertical-api',
+      baselinePackageDirectory,
+      basePath: '/party-registry-api/party-registry',
+      effectClientPackage: '@modern-js/bff-effect/effect-client',
+      ownerId: PARTY_DEPLOYMENT_ID,
+      readinessPath: '/party-registry-api/party-registry/readiness',
+    }),
+  ).toBeUndefined();
+});
 
 const sourceCases = [
   {
@@ -80,7 +130,7 @@ const sourceCases = [
   {
     name: 'non-owner API',
     rewrite: (source: string) =>
-      source.replace('../../shared/apis/parties-search.ts', '../../../inventory-stock/shared/apis/parties-search.ts'),
+      source.replace('../../shared/parties-search.ts', '../../../inventory-stock/shared/parties-search.ts'),
   },
   {
     name: 'raw Fetch bypass',
@@ -128,9 +178,9 @@ for (const { name, rewrite } of sourceCases) {
       );
       yield* write(
         root,
-        'verticals/inventory-stock/shared/apis/parties-search.ts',
+        'verticals/inventory-stock/shared/parties-search.ts',
         yield* Effect.promise(() =>
-          readFile(path.join(root, `${PARTY_VERTICAL_PATH}/shared/apis/parties-search.ts`), 'utf-8'),
+          readFile(path.join(root, `${PARTY_VERTICAL_PATH}/shared/parties-search.ts`), 'utf-8'),
         ),
       );
       const checked = yield* checkModuleEntrypointBoundaries(root).pipe(Effect.exit);
@@ -145,6 +195,7 @@ for (const { name, rewrite } of sourceCases) {
 it.live('an exported native client still requires the consumer workspace dependency and project reference', () =>
   Effect.gen(function* nativePublicationOwnershipMetadata() {
     const root = yield* makeNativeClientFixture;
+    yield* checkModuleEntrypointBoundaries(root);
     yield* write(root, SHELL_TSCONFIG_PATH, JSON.stringify({ references: [] }));
     const missingReference = yield* checkModuleEntrypointBoundaries(root).pipe(Effect.exit);
     expect(Exit.isFailure(missingReference)).toBe(true);

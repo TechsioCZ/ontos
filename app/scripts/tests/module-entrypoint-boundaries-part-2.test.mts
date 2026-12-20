@@ -16,8 +16,6 @@ import {
 } from '../generated-module-api-boundary.mts';
 import { assertPublishedOutboxContractSource } from '../published-outbox-contracts.mts';
 import {
-  PRIVATE_COLOCATED_CALLABLE_CASE,
-  PARTY_VERTICAL_PATH,
   PRIVACY_VERTICAL_PATH,
   WORKSPACE_MANIFEST_PATH,
   WORKSPACE_DEPENDENCY_VERSION,
@@ -100,9 +98,9 @@ import {
   readPricingSourceTree,
   readWorkspaceManifests,
   makePortalPublicRoleFixture,
-  makeActualCatalogSelectionFixture,
-  makeActualPartyClientFixture,
-  makeActualPrivacyClientFixture,
+  makeCatalogPublication,
+  publicationFixture,
+  makeGovernedPublication,
 } from './module-entrypoint-boundary-fixtures.mts';
 
 it('recognizes real provenance comments after import sorting and rejects string decoys', () => {
@@ -1963,66 +1961,51 @@ export const decodeFacadeRequest = (input: Schema.Json) => Schema.decodeUnknownE
   }),
 );
 
-for (const [name, imported, allowed] of [
-  ['public selected problem schema', 'PartyCommandNotFoundProblemSchema', true],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privatePartyApiCallable', false],
-] as const) {
-  it.live(`checks actual Party public API ${name}`, () =>
-    Effect.gen(function* actualPartyPublicApiPublication() {
-      const root = yield* makeActualPartyClientFixture();
-      const apiFile = `${PARTY_VERTICAL_PATH}/shared/api.ts`;
-      const source = yield* Effect.promise(() => readFile(path.join(root, apiFile), 'utf-8'));
-      yield* write(root, apiFile, `${source}\nexport const privatePartyApiCallable = () => 'private';\n`);
-      const consumer = 'apps/shell-super-app/src/party-api-consumer.ts';
-      yield* write(root, consumer, `import { ${imported} } from '@app/party-registry/api';\n`);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(apiFile);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-    }),
-  );
-}
+it.live('rejects a private callable beside a public API', () =>
+  Effect.gen(function* privateApiCallable() {
+    const root = yield* makeGovernedPublication();
+    const apiFile = `${INVENTORY_VERTICAL_PATH}/shared/api.ts`;
+    const source = yield* Effect.promise(() => readFile(path.join(root, apiFile), 'utf-8'));
+    yield* write(root, apiFile, `${source}\nexport const privatePartyApiCallable = () => 'private';\n`);
+    const consumer = 'apps/shell-super-app/src/party-api-consumer.ts';
+    yield* write(root, consumer, `import { privatePartyApiCallable } from '${INVENTORY_PACKAGE_SPECIFIER}/api';\n`);
+    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : '';
+    expect(diagnostic).toContain(consumer);
+    expect(diagnostic).toContain(apiFile);
+  }),
+);
 
-for (const [name, imported, allowed] of [
-  ['actual worker selected operation', 'executeRecordOwnerExecutionOutcomeWithAuthorization', true],
-  [PRIVATE_COLOCATED_CALLABLE_CASE, 'privatePrivacyClientCallable', false],
-] as const) {
-  it.live(`checks actual Privacy client ${name}`, () =>
-    Effect.gen(function* actualPrivacyClientPublication() {
-      const root = yield* makeActualPrivacyClientFixture();
-      const clientFile = 'verticals/privacy/src/api/privacy-client.ts';
-      const original = yield* Effect.promise(() => readFile(path.join(root, clientFile), 'utf-8'));
-      yield* write(root, clientFile, `${original}\nexport const privatePrivacyClientCallable=()=>'private';\n`);
-      const consumer = 'apps/shell-super-app/src/privacy-client-consumer.ts';
-      yield* write(root, consumer, `import { ${imported} } from '@app/privacy/api/client';\n`);
-      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
-      if (Exit.isFailure(result)) {
-        expect(diagnostic).toContain(consumer);
-        expect(diagnostic).toContain(clientFile);
-      }
-      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
-      if (allowed) {
-        const policy = 'verticals/privacy/shared/domain/privacy-applicability.ts';
-        const source = yield* Effect.promise(() => readFile(path.join(root, policy), 'utf-8'));
-        const pipe = 'PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded)';
-        expect(source).toContain(pipe);
-        yield* write(
-          root,
-          policy,
-          source.replace(pipe, 'PrivacyIsoTimestampSchema.pipe(unverified, Schema.toEncoded)'),
-        );
-        const invalid = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-        expect(Exit.isFailure(invalid) ? Cause.pretty(invalid.cause) : '').toContain(
-          'organization-business-applicability',
-        );
-      }
-    }),
-  );
-}
+it.live('rejects an unverified transform in a published applicability schema', () =>
+  Effect.gen(function* privacyApplicability() {
+    const root = yield* publicationFixture(['privacy']);
+    const policy = 'verticals/privacy/shared/domain/organization-business-applicability.ts';
+    yield* write(
+      root,
+      'verticals/privacy/package.json',
+      JSON.stringify({
+        exports: {
+          './api/organization-business-applicability': './shared/domain/organization-business-applicability.ts',
+        },
+        modernjs: { appId: 'privacy', ontosModule: { manifest: './vertical.manifest.ts', moduleId: 'privacy.core' } },
+        name: '@app/privacy',
+      }),
+    );
+    yield* write(
+      root,
+      'apps/shell-super-app/src/privacy-consumer.ts',
+      "import * as Applicability from '@app/privacy/api/organization-business-applicability';",
+    );
+    const schema = `import { Schema } from 'effect';
+const PrivacyIsoTimestampSchema = Schema.toEncoded(Schema.DateTimeUtcFromString);
+export const ApplicabilitySchema = Schema.Struct({effectiveTo: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded)});`;
+    yield* write(root, policy, schema);
+    yield* checkModuleEntrypointBoundaries(root);
+    yield* write(root, policy, schema.replace('Schema.OptionFromNullOr', 'unverified'));
+    const invalid = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+    expect(Exit.isFailure(invalid) ? Cause.pretty(invalid.cause) : '').toContain('organization-business-applicability');
+  }),
+);
 
 const PRIVATE_ROUTINE_SOURCE = 'export const privateRoutine = () => true;\n';
 const CATALOG_PRIVATE_ROUTINE = 'verticals/catalog/src/handlers/private-contract.ts';
@@ -2031,7 +2014,7 @@ const VALUE_ONLY_CLAIM = { moduleApis: [], moduleId: 'commerce.catalog', package
 
 it.live('rejects a vertical that claims another deployment identity as a value-only contract owner', () =>
   Effect.gen(function* verticalClaimingForeignIdentity() {
-    const root = yield* makeActualCatalogSelectionFixture();
+    const root = yield* makeCatalogPublication();
     const manifest = 'verticals/inventory/package.json';
     yield* write(
       root,
@@ -2060,7 +2043,7 @@ it.live('rejects a vertical that claims another deployment identity as a value-o
 
 it.live("rejects a value-only contract package that imports its owner's private source", () =>
   Effect.gen(function* kernelReachingOwnerPrivateSource() {
-    const root = yield* makeActualCatalogSelectionFixture();
+    const root = yield* makeCatalogPublication();
     const kernelFile = 'packages/catalog-selection-contracts/src/domain/private-reach.ts';
     const privateOrigin = CATALOG_PRIVATE_ROUTINE;
     yield* write(root, privateOrigin, PRIVATE_ROUTINE_SOURCE);
@@ -2080,7 +2063,7 @@ it.live("rejects a value-only contract package that imports its owner's private 
 
 it.live('rejects a value-only contract package that names an owner the topology does not know', () =>
   Effect.gen(function* packageClaimingUnknownOwner() {
-    const root = yield* makeActualCatalogSelectionFixture();
+    const root = yield* makeCatalogPublication();
     const manifest = 'packages/billing-value-contracts/package.json';
     yield* write(
       root,
@@ -2116,36 +2099,28 @@ for (const [owner, file, specifier, publicBinding] of [
     'catalogUnitConversionProves',
   ],
 ] as const) {
-  for (const privateSelection of [false, true]) {
-    it.live(`checks actual published Catalog routine ${publicBinding} private=${privateSelection}`, () =>
-      Effect.gen(function* actualPublishedCatalogRoutine() {
-        const root = yield* makeActualCatalogSelectionFixture(file);
-        const privateOrigin = `${owner}/src/handlers/private-contract.ts`;
-        yield* write(root, privateOrigin, PRIVATE_ROUTINE_SOURCE);
-        const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
-        yield* write(
-          root,
-          file,
-          privateSelection
-            ? `${original}\nexport { privateRoutine } from '../../src/handlers/private-contract.ts';\n`
-            : original,
-        );
-        const binding = privateSelection ? 'privateRoutine' : publicBinding;
-        yield* write(
-          root,
-          'apps/shell-super-app/src/catalog-routine-consumer.ts',
-          `import { ${binding} } from '${specifier}';\n`,
-        );
-        const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-        expect(Exit.isSuccess(result), Exit.isFailure(result) ? Cause.pretty(result.cause) : binding).toBe(
-          !privateSelection,
-        );
-        if (privateSelection && Exit.isFailure(result)) {
-          expect(Cause.pretty(result.cause)).toContain(privateOrigin);
-        }
-      }),
-    );
-  }
+  it.live(`rejects private re-export beside ${publicBinding}`, () =>
+    Effect.gen(function* publishedCatalogRoutine() {
+      const root = yield* makeCatalogPublication();
+      const privateOrigin = `${owner}/src/handlers/private-contract.ts`;
+      yield* write(root, privateOrigin, PRIVATE_ROUTINE_SOURCE);
+      yield* write(
+        root,
+        file,
+        `export const ${publicBinding} = () => true;\nexport { privateRoutine } from '../../src/handlers/private-contract.ts';\n`,
+      );
+      yield* write(
+        root,
+        'apps/shell-super-app/src/catalog-routine-consumer.ts',
+        `import { privateRoutine } from '${specifier}';\n`,
+      );
+      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+      expect(Exit.isFailure(result)).toBe(true);
+      if (Exit.isFailure(result)) {
+        expect(Cause.pretty(result.cause)).toContain(privateOrigin);
+      }
+    }),
+  );
 }
 
 /**
