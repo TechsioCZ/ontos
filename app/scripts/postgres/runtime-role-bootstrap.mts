@@ -2,7 +2,8 @@
 import { DATABASE_IDENTITIES } from '../../database/identity-enrollment.ts';
 
 import { PgClient } from '@effect/sql-pg';
-import { Array as EffectArray, Effect, Order, Predicate, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Effect, Option, Order, Predicate, Redacted, Schema } from 'effect';
+import { withMigrationWriter } from '../application-migration-writer-fence.mts';
 import type { Reactivity } from 'effect/reactivity';
 
 import type { DatabaseIdentityConnections } from '../../packages/core-runtime/src/db/config.ts';
@@ -998,10 +999,15 @@ const preflightProtectedLogins = (
     return yield* Effect.void;
   });
 
+interface ReleaseWriter {
+  readonly attempt: string | undefined;
+}
+
 const applyRuntimeRoleBootstrap = (
   client: PgClient.PgClient,
   database: string,
   credentials: ReadonlyMap<string, DatabaseLoginCredentials>,
+  writer: ReleaseWriter | undefined,
 ): Effect.Effect<void, RuntimeRoleBootstrapError> =>
   Effect.gen(function* applyRuntimeRoleBootstrapEffect() {
     yield* Effect.forEach(
@@ -1037,6 +1043,26 @@ const applyRuntimeRoleBootstrap = (
       discard: true,
     });
   }).pipe(
+    (work) =>
+      writer === undefined
+        ? work
+        : Effect.gen(function* admitRoleWriter() {
+            const transaction = yield* Effect.serviceOption(client.transactionService);
+            if (Option.isNone(transaction)) {
+              return yield* bootstrapFailure('Missing role bootstrap transaction');
+            }
+            return yield* withMigrationWriter(
+              transaction.value[0],
+              writer.attempt,
+              'transaction',
+              work,
+              Effect.void,
+            ).pipe(
+              Effect.catchTag('MigrationFenceError', () =>
+                Effect.fail(bootstrapFailure('Migration writer fence unavailable')),
+              ),
+            );
+          }),
     client.withTransaction,
     Effect.mapError((failure) => (Predicate.isTagged(failure, 'SqlError') ? runtimeRoleQueryFailure() : failure)),
   );
@@ -1047,6 +1073,7 @@ export const bootstrapRuntimeRoles = (
   passwords: ReadonlyMap<string, Redacted.Redacted>,
   mode: RuntimeRoleBootstrapMode,
   connect: ProtectedLoginConnect = connectProtectedLogin,
+  writer?: ReleaseWriter,
 ): Effect.Effect<void, RuntimeRoleBootstrapError, Reactivity.Reactivity> =>
   Effect.gen(function* bootstrapRuntimeRolesEffect() {
     if (mode === 'initialize-local') {
@@ -1068,6 +1095,6 @@ export const bootstrapRuntimeRoles = (
         credentials.set(entry.identity.role, { kind: 'password', password });
       }
     }
-    yield* applyRuntimeRoleBootstrap(client, connections.admin.database, credentials);
+    yield* applyRuntimeRoleBootstrap(client, connections.admin.database, credentials, writer);
     return yield* Effect.void;
   });

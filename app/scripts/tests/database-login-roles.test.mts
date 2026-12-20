@@ -68,7 +68,7 @@ const makeClient = (statements: string[], respond: Respond) => {
       executeRaw: execute,
       executeStream: () => Stream.empty,
       executeUnprepared: execute,
-      executeValues: () => Effect.succeed([]),
+      executeValues: (text, values) => execute(text, values).pipe(Effect.map((rows) => rows.map(Object.values))),
       executeValuesUnprepared: () => Effect.succeed([]),
     };
     const sql = yield* SqlClient.make({
@@ -398,5 +398,24 @@ it.effect('an existing-credential login never falls back to CREATE when the role
       role: 'protected_role',
     }).pipe(Effect.flip);
     expect(mutations(statements)).toEqual([]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.effect('rejects a stale role writer inside BEGIN before any grants', () =>
+  Effect.gen(function* rejectStaleRoleWriter() {
+    const statements: string[] = [];
+    const client = yield* makeClient(statements, (sql) => [
+      { allowed: sql.includes('pg_try_advisory_xact_lock_shared') },
+    ]);
+    const exit = yield* Effect.exit(
+      bootstrapRuntimeRoles(client, connections, passwords, INITIALIZE_LOCAL, undefined, { attempt: 'a'.repeat(32) }),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(statements).toEqual([
+      'BEGIN',
+      expect.stringContaining('pg_try_advisory_xact_lock_shared'),
+      expect.stringContaining('pg_locks'),
+      'ROLLBACK',
+    ]);
   }).pipe(Effect.provide(Reactivity.layer)),
 );
