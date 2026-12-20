@@ -4,7 +4,7 @@
  *
  * The lease and the redelivery policy: Core's descriptor type REQUIRES both on the submit worker and offers no default that can
  * be omitted. They are exactly what the Codesmith Outbox Worker generator writes into a new worker
- * (`scripts/scaffolding/outbox-worker/scaffold.mts`); `portal-auth-no-invented-recovery-numbers.test.ts` fails when they drift.
+ * (`scripts/scaffolding/outbox-worker/scaffold.mts`).
  * The relay (the Auth-local outbox's own sweep) reuses the same lease and backoff instead of a second set.
  */
 export const OUTBOX_WORKER_GENERATED_DEFAULTS = {
