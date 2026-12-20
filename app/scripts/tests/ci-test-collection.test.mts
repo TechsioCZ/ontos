@@ -785,6 +785,8 @@ for command in "\${failed[@]}"; do
   echo "::error title=Gate command failed::$command"
 done
 [[ \${#failed[@]} -eq 0 ]]`;
+const isMatrixDispatcher = (step: WorkflowInputStep) =>
+  Schema.is(Schema.String)(step['run']) && step['run'].trim() === matrixDispatcher;
 const pnpmTarget = (directory: string, selector: string, packages: ReadonlyMap<string, typeof PackageSchema.Type>) => {
   const target =
     selector === '.' || selector === './' || selector.startsWith('./') || selector.startsWith('../')
@@ -1480,7 +1482,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     expect(job.strategy?.matrix.include, `${jobName}: matrix binding`).toBe(
       `\${{ fromJSON(needs.ci-plan.outputs.${matrixName}) }}`,
     );
-    const dispatch = job.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
+    const dispatch = job.steps?.find(isMatrixDispatcher);
     expect(dispatch, `Missing matrix dispatch step: ${jobName}`).toBeDefined();
     const step = dispatch === undefined ? undefined : modelStep(workflow, job, dispatch);
     const other = 'Unit and Component Tests (every other package)';
@@ -1489,7 +1491,6 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       return;
     }
     expect(step.env?.['COMMANDS'], `${jobName}: commands binding`).toBe(`\${{ matrix.commands }}`);
-    expect(step.run?.trim(), `Unsupported matrix dispatcher body: ${jobName}`).toBe(matrixDispatcher);
     const { directory } = step;
     expect(directory, `${jobName}: matrix dispatch working directory must be app`).toBe('');
     for (const row of rows) {
@@ -1507,11 +1508,12 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
           `pnpm --filter ./akros-storefront run test:${suite}`,
         ]);
         const lines = row.commands.split('\n').filter(Boolean);
-        expect(lines).toHaveLength(selectors.length);
+        const selected = selectors.flatMap((selector) => lines.filter((line) => line.includes(selector)));
+        expect(selected.toSorted()).toEqual(lines.toSorted());
         const split = job.steps?.filter((item) => String(item['if']).includes(`matrix.name == '${other}'`));
         expect(split?.map((item) => modelStep(workflow, job, item))).toMatchObject(
-          selectors.map((selector, index) => {
-            expect(lines.filter((line) => line.includes(selector))).toEqual([lines[index]]);
+          selectors.map((selector) => {
+            expect(lines.filter((line) => line.includes(selector))).toHaveLength(1);
             return {
               directory: '',
               env: step.env,
@@ -1729,7 +1731,7 @@ it('credits literal native Node source rows and rejects filtered, opaque or unex
   const root = path.join(scratch, 'app');
   const workflow = Schema.decodeUnknownSync(WorkflowSchema)(parse(read(workflowFile)));
   const source = workflow.jobs[sourceJob];
-  const dispatch = source?.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
+  const dispatch = source?.steps?.find(isMatrixDispatcher);
   expect(dispatch).toBeDefined();
   const files = [
     'scripts/zerops/prove-storefront-artifact.test.mjs',
@@ -1824,7 +1826,7 @@ it.each([
   ['echo-only package command', uncollectedCensus],
   ['echo-only runner command', uncollectedCensus],
   ['removed matrix dispatch step', 'Missing matrix dispatch step'],
-  ['echo-only matrix dispatcher', 'Unsupported matrix dispatcher body'],
+  ['echo-only matrix dispatcher', 'Missing matrix dispatch step'],
   ['disabled matrix dispatch step', uncollectedCensus],
   ['disabled literal step', uncollectedCensus],
   ['disabled boolean literal step', uncollectedCensus],
@@ -1846,7 +1848,7 @@ it.each([
   const lint = workflow.jobs[lintJob];
   expect(source).toBeDefined();
   expect(lint).toBeDefined();
-  const dispatch = source?.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
+  const dispatch = source?.steps?.find(isMatrixDispatcher);
   const literal = lint?.steps?.find((step) => step['name'] === 'Test the Effect lint rules');
   expect(dispatch).toBeDefined();
   expect(literal).toBeDefined();
