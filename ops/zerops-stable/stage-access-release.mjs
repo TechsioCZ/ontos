@@ -26,7 +26,8 @@ const refuse = (message) => {
   throw new Error(message);
 };
 
-// Only the protected publisher's kept-release refusal warrants a candidate check.
+// The publisher emits its outcome before any follow or refusal. A kept release can exit
+// successfully (omissions only), but it never proves this build was published.
 const protectedPublication = (publish) => {
   const publisher = 'scripts/authorization-catalog-publish.mts';
   const digest = createHash('sha256').update(readFileSync(new URL(`../../app/${publisher}`, import.meta.url))).digest('hex');
@@ -34,12 +35,16 @@ const protectedPublication = (publish) => {
     'private="$(mktemp -d)"',
     `trap 'rm -rf "$private"' EXIT`,
     'status=0',
-    `${publish} 2>"$private/refusal" || status=$?`,
-    'cat "$private/refusal" >&2',
-    `if [ "$status" -eq 1 ] && grep -q '^Access catalog publication failed: The current release was kept, so these capabilities reach no tenant as this build declares them: .*run again without --keep-superseded$' "$private/refusal"; then`,
+    `${publish} >"$private/result" || status=$?`,
+    'cat "$private/result"',
+    `outcome="$(awk '$1 == "Access" && $2 == "catalog" && $3 == "publication:" && $5 ~ /^release=/ && $6 ~ /^attempt=/ && $7 ~ /^composition=/ { print $4; exit }' "$private/result")"`,
+    'if [ "$outcome" = kept_current ]; then',
+    '  if [ "$status" -eq 0 ]; then status=1; fi',
     `  if printf '%s\\n' '${digest}  ${publisher}' | sha256sum -c - >/dev/null; then`,
     `    node ${publisher} --check || :`,
     '  fi',
+    'elif [ "$status" -eq 0 ]; then',
+    '  case "$outcome" in published|unchanged|no_release_yet) ;; *) echo "Missing or unexpected catalog publication outcome" >&2; exit 1 ;; esac',
     'fi',
     'exit "$status"',
   ].join('\n');

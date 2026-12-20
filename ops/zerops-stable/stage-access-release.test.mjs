@@ -33,7 +33,11 @@ const world = ({ summaries, failHistory = false, failPublication = false } = {})
         if (failHistory) throw new Error('the historical field path recording failed');
         return summaries?.shift() ?? 'Recorded 3 field path(s) for release(s) r1. Releases still without paths: none.';
       }
-      assert.deepEqual(remoteCalls(script), [['scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live']]);
+      assert.deepEqual(remoteCalls(`node() {
+        command node "$@"
+        echo 'Access catalog publication: unchanged release=r1 attempt=a1 composition=revision tenants=1 newItems=0'
+      }
+      ${script}`), [['scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live']]);
       ran.push('publish');
       if (failPublication) throw new Error('a step on the app container failed (its output is above)');
       return undefined;

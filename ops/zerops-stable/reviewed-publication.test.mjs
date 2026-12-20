@@ -58,7 +58,11 @@ test('STABLE records history then sends only its own evidence; publisher refusal
         calls.push('history');
         return 'Recorded 3 field path(s) for release(s) r1. Releases still without paths: none.';
       }
-      calls.push(remoteCalls(script));
+      calls.push(remoteCalls(`node() {
+        command node "$@"
+        echo 'Access catalog publication: unchanged release=r1 attempt=a1 composition=revision tenants=1 newItems=0'
+      }
+      ${script}`));
       if (env.STABLE_REVIEWED_TRANSITION) throw new Error('publisher refused');
     },
   };
@@ -71,7 +75,7 @@ test('STABLE records history then sends only its own evidence; publisher refusal
   assert.deepEqual(calls, ['history', [[publisher, '--keep-superseded', '--application-live']], 'history', reviewed]);
 });
 
-test('STABLE checks only the verified candidate after protected refusal and still fails', async (t) => {
+test('STABLE fails held releases and checks only the verified candidate, independent of refusal text', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stable-check-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts'));
@@ -82,8 +86,18 @@ test('STABLE checks only the verified candidate after protected refusal and stil
     ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.projectId, ZEROPS_APP_SERVICE_ID: STABLE_PORTAL_TARGET.services.app,
     ZEROPS_TOKEN: 'test', DEV_REVIEWED_TRANSITION: review,
   };
-  for (const [reason, checkStatus, eligible] of [[refusal, 0, true], [refusal, 9, true], ['unrelated', 0, false], [refusal, 0, false]]) {
-    if (!eligible && reason === refusal) writeFileSync(join(root, publisher), 'older publisher');
+  const incomplete = 'Catalog release verified. Incomplete Novinky for tenant. Retry this approved release to reconcile missing items.';
+  for (const [outcome, status, reason, checkStatus, eligible] of [
+    ['kept_current', 1, refusal, 0, true],
+    ['kept_current', 1, refusal.replace('The current', `${incomplete} The current`), 1, true],
+    ['kept_current', 0, '', 1, true], // omissions alone are not a CLI refusal
+    ['kept_current', 0, '', 0, true], // even a racing clean check cannot approve this run
+    ['published', 1, incomplete, 0, false],
+    ['', 1, refusal, 0, false],
+    ['', 0, '', 0, false],
+    ['kept_current', 0, '', 0, false], // different deployed publisher
+  ]) {
+    if (!eligible && outcome === 'kept_current') writeFileSync(join(root, publisher), 'older publisher');
     const calls = [];
     const deps = {
       assertServices: async () => ({ app: { status: 'ACTIVE' } }),
@@ -93,12 +107,15 @@ test('STABLE checks only the verified candidate after protected refusal and stil
           return 'Recorded 3 field path(s) for release(s) r1. Releases still without paths: none.';
         }
         const result = spawnSync('sh', [], {
-          cwd: root, encoding: 'utf8', env: { PATH: '/usr/bin:/bin:/sbin', reason, checkStatus: String(checkStatus) },
+          cwd: root, encoding: 'utf8', env: { PATH: '/usr/bin:/bin:/sbin', reason, outcome, statusCode: String(status), checkStatus: String(checkStatus) },
           input: `node() {
             echo "$* $ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL"
             if [ "$2" = --check ]; then echo 'Reviewed transition: candidate'; return "$checkStatus"; fi
+            if [ -n "$outcome" ]; then
+              echo "Access catalog publication: $outcome release=r1 attempt=a1 composition=revision tenants=1 newItems=0"
+            fi
             echo "$reason" >&2
-            return 1
+            return "$statusCode"
           }
           ${script.replace('cd /var/www/app', 'cd .')}`,
         });
@@ -111,6 +128,7 @@ test('STABLE checks only the verified candidate after protected refusal and stil
     await assert.rejects(stageAccessRelease({ argv: ['--catalogs', root], deps, env, log() {} }), /remote failed/);
     const composition = 'http://127.0.0.1:3001/_host/composition';
     assert.deepEqual(calls, ['history', `${publisher} --keep-superseded --application-live ${composition}`,
+      ...(outcome ? [`Access catalog publication: ${outcome} release=r1 attempt=a1 composition=revision tenants=1 newItems=0`] : []),
       ...(eligible ? [`${publisher} --check ${composition}`, 'Reviewed transition: candidate'] : [])]);
   }
 });

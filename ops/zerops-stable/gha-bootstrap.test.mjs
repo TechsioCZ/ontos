@@ -1402,3 +1402,50 @@ test('portal install repairs only a missing storefront key and refuses malformed
     assert.ok(!calls.includes('remove') && !calls.includes('restart'));
   }
 });
+
+test('app-akros registers only AKROS and its configured B2B client, preserving shared settings and credentials', async () => {
+  const project = legacyPortal();
+  const { bundle, shell, state, credentials } = project;
+  const { tenantId } = bundle.accounts.tenants.find(({ slug }) => slug === 'akros');
+  const { email } = portalOwnerEmails(bundle).find((owner) => owner.tenantId === tenantId);
+  shell.principals.get(email)[0].displayName = 'commerce-identity-provider';
+  shell.seed(email, 'akros-b2b-client', 'client-secret');
+  const [portal, client] = shell.principals.get(email);
+  const other = { tenantId: Object.keys(credentials).find((id) => id !== tenantId), workloadPrincipalId: newId() };
+  const held = { attesterPrincipalId: other.workloadPrincipalId, grants: [other], providerEndpointAudience: 'shell' };
+  const verification = { grants: [other], providerEndpointAudience: 'commerce' };
+  state.merge(JSON.stringify(portalOwnerSecrets(credentials, { deployment: held, verification })));
+  const calls = [];
+  const deps = commercePortalDeps(project, calls);
+  deps.shellClient.signIn = async (login) => { assert.equal(login, email); return login; };
+  deps.store.list = (id) => {
+    if (id === config.services.storefront) return [{ key: 'AKROS_B2B_CLIENT_ID', content: client.principalId }];
+    assert.equal(id, config.services.app);
+    return state.store.list(id);
+  };
+  const grants = [portal, client].map(({ principalId }) => ({ tenantId, workloadPrincipalId: principalId }));
+  deps.portalDeployment = (workloads) => {
+    assert.deepEqual(workloads.map(({ tenantId, channelPrincipalIds }) => [tenantId, channelPrincipalIds]), [[tenantId, [client.principalId]]]);
+    return { deployment: { ...held, attesterPrincipalId: portal.principalId, grants }, verification: { ...verification, grants } };
+  };
+  deps.remote = (script) => {
+    const { tenants } = JSON.parse(Buffer.from(script.match(/printf %s '([^']+)'/u)[1], 'base64').toString());
+    assert.deepEqual(tenants.map((tenant) => tenant.tenantId), [tenantId]);
+    assert.deepEqual(tenants[0].workloads.map(({ principalId }) => principalId), [portal.principalId, client.principalId]);
+    calls.push('registered');
+  };
+  const run = (scope) => commercePortal({ bundle, config, deps, log: () => {}, scope });
+  await assert.rejects(run('invalid'), operationalError);
+  await run('app-akros');
+  const owners = JSON.parse(state.content);
+  const expected = portalOwnerSecrets(credentials, {
+    deployment: { ...held, grants: [other, ...grants] }, verification: { ...verification, grants: [other, ...grants] },
+  });
+  expected['shell-super-app'].BETTER_AUTH_SECRET = 'auth';
+  assert.deepEqual(owners, expected);
+  assert.deepEqual(calls, ['remove', 'secrets', 'registered', 'restart', 'shell']);
+  calls.length = 0;
+  assert.deepEqual(await run('app-akros'), { changed: false });
+  assert.deepEqual(calls, ['registered']);
+  assert.deepEqual(shell.events, []);
+});

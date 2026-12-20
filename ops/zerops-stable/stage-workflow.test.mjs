@@ -310,3 +310,20 @@ test('origin probes respect app-akros while normal delivery still checks all fou
   assert.deepEqual(calls('all'), ['app', 'akros', 'shop', 'n1']);
   assert.deepEqual(calls('app-akros'), ['app', 'akros']);
 });
+
+test('scoped browser runs exclude N1 even when its URL falls back to STABLE', () => {
+  const suite = workflow.jobs.e2e.steps.find((step) => step.env?.AKROS_URL);
+  const run = (scope) => runStep(suite, { STAGE_DELIVERY_SCOPE: scope }, {
+    npm: `test "$1 $2 $3 $4" = 'run run -- --exclude-tag' || exit 2
+      for tag in akros staff akros-next n1; do
+        case ",$5," in *,$tag,*) continue ;; esac
+        echo "$tag" >> "$SCRATCH/calls"
+      done`,
+  });
+  for (const [scope, selected] of [['all', ['akros', 'staff', 'n1']], ['app-akros', ['akros', 'staff']]]) {
+    const result = run(scope);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls.trim().split('\n'), selected);
+  }
+  assert.notEqual(run('other').status, 0);
+});

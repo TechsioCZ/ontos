@@ -429,12 +429,12 @@ jobs:
           zerops-token: ${{ secrets.ZEROPS_TOKEN }}
           owner-secrets: ${{ secrets.DEMO_IMMUTABLE_RELEASE_SECRETS }}
           smtp-password: ${{ secrets.STAGE_SMTP_PASSWORD }}
-          shop-storefront-api-key: ${{ secrets.SHOP_STOREFRONT_API_KEY }}
-          n1-storefront-api-key: ${{ secrets.ONTOS_N1_STOREFRONT_API_KEY }}
-          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          cloudflare-zone-id: ${{ vars.CLOUDFLARE_STAGE_ZONE_ID }}
-          zerops-shared-ipv4: ${{ vars.ZEROPS_SHARED_IPV4 }}
+          shop-storefront-api-key: ${{ steps.plan.outputs.shop == 'true' && secrets.SHOP_STOREFRONT_API_KEY || '' }}
+          n1-storefront-api-key: ${{ steps.plan.outputs.n1 == 'true' && secrets.ONTOS_N1_STOREFRONT_API_KEY || '' }}
+          cloudflare-api-token: ${{ steps.plan.outputs.n1 == 'true' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          cloudflare-account-id: ${{ steps.plan.outputs.n1 == 'true' && vars.CLOUDFLARE_ACCOUNT_ID || '' }}
+          cloudflare-zone-id: ${{ steps.plan.outputs.n1 == 'true' && vars.CLOUDFLARE_STAGE_ZONE_ID || '' }}
+          zerops-shared-ipv4: ${{ steps.plan.outputs.n1 == 'true' && vars.ZEROPS_SHARED_IPV4 || '' }}
           upload-warmup: ${{ inputs.upload_warmup && 'true' || 'false' }}
 
       # The access catalog step of a promotion (#2249), the first step once the delivery verified that STABLE serves
@@ -513,6 +513,7 @@ jobs:
       - name: Reconcile the Commerce portal
         if: steps.head.outputs.current == 'true'
         env:
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
         run: mise exec -- node ops/zerops-stable/stage-commerce-portal.mjs
@@ -798,11 +799,18 @@ jobs:
         env:
           AKROS_URL: ${{ env.STAGE_STOREFRONT_URL }}
           AKROS_STAFF_URL: ${{ env.STAGE_SHELL_URL }}
-          AKROS_N1_URL: ${{ env.STAGE_N1_URL }}
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
+          AKROS_N1_URL: ${{ inputs.scope == 'all' && env.STAGE_N1_URL || '' }}
           AKROS_STAFF_PASSWORD: ${{ secrets.AKROS_E2E_STAFF_PASSWORD }}
           AKROS_CUSTOMER_EMAIL: ${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}
           AKROS_CUSTOMER_PASSWORD: ${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}
-        run: npm run run -- --exclude-tag akros-next
+        run: |
+          case "$STAGE_DELIVERY_SCOPE" in
+            all) excluded=akros-next ;;
+            app-akros) excluded=akros-next,n1 ;;
+            *) exit 1 ;;
+          esac
+          npm run run -- --exclude-tag "$excluded"
 
       - name: Upload the HTML report
         if: ${{ !cancelled() }}
