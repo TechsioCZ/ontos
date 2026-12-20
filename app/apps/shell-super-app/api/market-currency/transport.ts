@@ -1,3 +1,4 @@
+import { EligibilityRequest } from '@app/commerce-market-catalog/currency-save';
 import { decodeCurrencyRequest } from './currency-save.ts';
 import { currencyTarget } from '@app/commerce-market-catalog/currency-target';
 import { ByteSize, Context, Effect, Layer, Option, Schema } from 'effect';
@@ -8,7 +9,7 @@ import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog
 import { CurrencyConflictError } from './currency-save-flow.ts';
 import { currencyRequestCookie } from './request.ts';
 import { currencyFetch } from './relay.ts';
-import { saveCurrency } from './operations.ts';
+import { readEligibleCurrencies, saveCurrency } from './operations.ts';
 
 const headers = { 'cache-control': 'no-store' };
 const isConflict = Schema.is(CurrencyConflictError);
@@ -78,7 +79,34 @@ const authority = Effect.fn('CurrencyTransportLive.authority')(
   Effect.catchTag('InstalledModuleCatalogUnavailableError', () => Effect.succeed(refuse(503))),
 );
 
+const eligible = Effect.fn('CurrencyTransportLive.eligible')(
+  function* eligible(request: HttpServerRequest.HttpServerRequest) {
+    const session = yield* currencySession(request);
+    if (Option.isNone(session)) {
+      return refuse(403);
+    }
+    if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
+      return refuse(415);
+    }
+    const query = yield* request.json.pipe(
+      Effect.provideContext(Context.make(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(4))),
+      Effect.timeout('5 seconds'),
+      Effect.flatMap(Schema.decodeUnknownEffect(EligibilityRequest, { onExcessProperty: 'error' })),
+      Effect.option,
+    );
+    if (Option.isNone(query)) {
+      return refuse(400);
+    }
+    const choices = yield* readEligibleCurrencies(session.value, query.value).pipe(
+      Effect.provideContext(Context.make(FetchHttpClient.Fetch, yield* currencyFetch)),
+    );
+    return yield* HttpServerResponse.json(choices, { headers });
+  },
+  Effect.orElseSucceed(() => refuse(503)),
+);
+
 export const CurrencyTransportLive = Layer.mergeAll(
+  HttpRouter.add('POST', '/market-currency/eligible', eligible),
   HttpRouter.add('POST', '/market-currency/save', save),
   HttpRouter.add('POST', '/market-currency/authority', authority),
 );

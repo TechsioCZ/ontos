@@ -34,3 +34,19 @@ export const CurrencyConflict = Schema.Struct({
   reason: Schema.Literals(['changed', 'market-inactive', 'market-unlinked', 'purchase-policy', 'pricing']),
 });
 export type CurrencyConflictReason = typeof CurrencyConflict.Type.reason;
+
+export const EligibilityRequest = Schema.Struct({
+  candidate: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/u))),
+  marketId: Schema.optionalKey(MarketIdSchema),
+});
+export const EligibleCurrencies = Schema.Struct({
+  additions: Schema.Array(MarketCurrencySchema),
+  candidate: Schema.optionalKey(
+    Schema.Struct({ code: Schema.String, status: Schema.Literals(['enabled', 'consent-required', 'ineligible']) }),
+  ),
+  currencies: Schema.Array(MarketCurrencySchema),
+  defaultCurrency: Schema.optionalKey(MarketCurrencySchema),
+  retained: Schema.Array(
+    Schema.Struct({ currency: MarketCurrencySchema, eligible: Schema.Boolean, marketId: MarketIdSchema }),
+  ),
+});

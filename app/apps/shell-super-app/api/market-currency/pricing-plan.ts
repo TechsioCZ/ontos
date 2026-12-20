@@ -76,14 +76,18 @@ export interface PricingPlan {
   supportedCurrencies: RequiredCurrencies[number][];
 }
 type PricingPlanError = PricingConflict | Schema.SchemaError | Effect.Error<ReturnType<typeof digest>>;
+export const mergedCurrencies = (enabled: readonly string[], required: readonly string[]) => {
+  const merged = [...new Set([...enabled, ...required])].toSorted();
+  return merged.length > 8 ? undefined : merged;
+};
 export const pricingPlan = Effect.fn('PricingPlan.pricingPlan')(function* pricingPlan(
   before: Before,
   required: RequiredCurrencies,
   actionKey: string,
 ): Effect.fn.Return<PricingPlan | null, PricingPlanError> {
   const tenantId = akros;
-  const supportedCurrencies = [...new Set([...(before?.supportedCurrencies ?? []), ...required])].toSorted();
-  if (supportedCurrencies.length > 8) {
+  const supportedCurrencies = mergedCurrencies(before?.supportedCurrencies ?? [], required);
+  if (supportedCurrencies === undefined) {
     return yield* fail('AKROS Pricing supports at most 8 merged currencies');
   }
   if (before !== null && supportedCurrencies.length === before.supportedCurrencies.length) {
