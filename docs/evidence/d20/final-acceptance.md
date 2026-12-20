@@ -20,7 +20,8 @@ current code; it does not replay its obsolete owner-key API, generic link Action
   the default stays session authentication. A full regeneration of the asset-metadata route still
   differs in the layers slot, because `main` wraps that group for the restore hold.
 - The Core Media proof reports expected and observed fingerprints and outcomes and rejects malformed
-  or mismatched evidence. Its gate requires observations from all 20 files the composed proof runs.
+  or mismatched evidence. Its gate requires
+  observations from every case of the files a run declares; 20 files are designated as observing.
 - Module owner bundles moved to the owning vertical's `.codex/module-contract-bundles`, and the
   module-contract source walk skips that directory, so a lint run no longer reads a bundle that
   generation is removing.
@@ -95,7 +96,8 @@ addendum comments; the wording here is a short English label, the issue text bin
 - `PASS`: the named test asserts the item. Shell suites run the real Shell routes, Core's gate,
   SpiceDB, PostgreSQL and the MinIO emulator. The composed proof is those suites, the compiled Catalog
   chain and five S3 suites; other Core, Catalog and script tests run outside it. A `PASS` here comes
-  from reading the test on this tree; the run under Final proof executed an older base.
+  from reading the test on this tree; the run under Final proof executed an older base. The pull request's required
+  checks run these suites again, and a `PASS` does not hold for a revision on which they fail.
 - `FAIL`: executed and violated.
 - `BLOCKED`: the item asks for a real object store provider or environment, and there is none.
 - `NOT VERIFIED`: no test asserts the whole item. Where only a unit test exists for an integrated
@@ -107,10 +109,10 @@ No result is a claim about Cloudflare R2, Wasabi or any other provider.
 
 | Issue | PASS | FAIL | BLOCKED | NOT VERIFIED | Items |
 | ----- | ---- | ---- | ------- | ------------ | ----- |
-| #1445 | 39   | 0    | 6       | 9            | 54    |
-| #1446 | 50   | 0    | 3       | 16           | 69    |
+| #1445 | 38   | 0    | 6       | 10           | 54    |
+| #1446 | 49   | 0    | 3       | 17           | 69    |
 | #1447 | 33   | 0    | 12      | 19           | 64    |
-| Total | 122  | 0    | 21      | 44           | 187   |
+| Total | 120  | 0    | 21      | 46           | 187   |
 
 ### Tests named below
 
@@ -205,42 +207,42 @@ No result is a claim about Cloudflare R2, Wasabi or any other provider.
 
 #### #1445: Scenarios
 
-| #   | Item                                                    | Status       | Test or reason                                         |
-| --- | ------------------------------------------------------- | ------------ | ------------------------------------------------------ |
-| 1   | E2E confirmed bytes                                     | PASS         | A1                                                     |
-| 2   | A database row without verified bytes is not acceptance | PASS         | K3, A1                                                 |
-| 3   | Two independent uploads of one file                     | PASS         | A2                                                     |
-| 4   | No business target required                             | PASS         | C1                                                     |
-| 5   | Metadata during scanning                                | PASS         | H2                                                     |
-| 6   | Metadata after failed                                   | PASS         | F2                                                     |
-| 7   | Ordinary metadata has no storage secrets                | PASS         | K1, A1                                                 |
-| 8   | Retry of a confirmed Action                             | PASS         | A3                                                     |
-| 9   | Unclear write at a provider timeout                     | PASS         | A5 (injected)                                          |
-| 10  | Conflicting retry with other bytes                      | PASS         | A3                                                     |
-| 11  | Metadata-only principal cannot download                 | PASS         | B1                                                     |
-| 12  | Download permission removed                             | PASS         | B4                                                     |
-| 13  | An authorized stream may finish                         | PASS         | B5                                                     |
-| 14  | Foreign tenant                                          | PASS         | B1                                                     |
-| 15  | SpiceDB unavailable                                     | PASS         | B6 (injected)                                          |
-| 16  | SpiceDB answers DENIED or NEEDS_APPROVAL                | PASS         | B1, B3                                                 |
-| 17  | Existing metadata and provider outage                   | PASS         | F1 (injected)                                          |
-| 18  | Provider 404 for existing metadata                      | PASS         | F1 (injected)                                          |
-| 19  | Proven SHA-256 mismatch                                 | PASS         | F2 (injected)                                          |
-| 20  | A real Product attachment gets Current V1               | PASS         | CH                                                     |
-| 21  | A fallback `unavailableOwner` is not a finished binding | PASS         | CH expects AVAILABLE from Core                         |
-| 22  | Two assigned references                                 | PASS         | CH, C1                                                 |
-| 23  | Proof for one of two assets is missing                  | NOT VERIFIED | Unit only: N4                                          |
-| 24  | Wrong owner identity                                    | NOT VERIFIED | Unit only: N3                                          |
-| 25  | Owner Current is forbidden                              | NOT VERIFIED | Core refusal: C3. Catalog result unit only: N2         |
-| 26  | Owner Current is unverified                             | PASS         | CH                                                     |
-| 27  | Owner is unavailable                                    | NOT VERIFIED | Core answer: C4. Catalog result unit only: N1          |
-| 28  | Owner proves absence                                    | PASS         | CH                                                     |
-| 29  | The real provider is missing                            | BLOCKED      | This is the current state; see the inventory           |
-| 30  | A practical provider limit                              | BLOCKED      | no real provider or environment                        |
-| 31  | Safe evidence without files or credentials              | PASS         | V2, V3                                                 |
-| 32  | Only unit tests exist                                   | PASS         | V1: a declared run that did not report is NOT VERIFIED |
-| 33  | Only an unrelated build was proven                      | NOT VERIFIED | Reporting rule, no test                                |
-| 34  | All mandatory parts are proven                          | BLOCKED      | #1447 provider evidence                                |
+| #   | Item                                                    | Status       | Test or reason                                                   |
+| --- | ------------------------------------------------------- | ------------ | ---------------------------------------------------------------- |
+| 1   | E2E confirmed bytes                                     | PASS         | A1                                                               |
+| 2   | A database row without verified bytes is not acceptance | PASS         | K3, A1                                                           |
+| 3   | Two independent uploads of one file                     | PASS         | A2                                                               |
+| 4   | No business target required                             | PASS         | C1                                                               |
+| 5   | Metadata during scanning                                | PASS         | H2                                                               |
+| 6   | Metadata after failed                                   | PASS         | F2                                                               |
+| 7   | Ordinary metadata has no storage secrets                | PASS         | K1, A1                                                           |
+| 8   | Retry of a confirmed Action                             | PASS         | A3                                                               |
+| 9   | Unclear write at a provider timeout                     | PASS         | A5 (injected)                                                    |
+| 10  | Conflicting retry with other bytes                      | PASS         | A3                                                               |
+| 11  | Metadata-only principal cannot download                 | PASS         | B1                                                               |
+| 12  | Download permission removed                             | PASS         | B4                                                               |
+| 13  | An authorized stream may finish                         | PASS         | B5                                                               |
+| 14  | Foreign tenant                                          | PASS         | B1                                                               |
+| 15  | SpiceDB unavailable                                     | PASS         | B6 (injected)                                                    |
+| 16  | SpiceDB answers DENIED or NEEDS_APPROVAL                | PASS         | B1, B3                                                           |
+| 17  | Existing metadata and provider outage                   | PASS         | F1 (injected)                                                    |
+| 18  | Provider 404 for existing metadata                      | PASS         | F1 (injected)                                                    |
+| 19  | Proven SHA-256 mismatch                                 | PASS         | F2 (injected)                                                    |
+| 20  | A real Product attachment gets Current V1               | PASS         | CH                                                               |
+| 21  | A fallback `unavailableOwner` is not a finished binding | PASS         | CH expects AVAILABLE from Core                                   |
+| 22  | Two assigned references                                 | PASS         | CH, C1                                                           |
+| 23  | Proof for one of two assets is missing                  | NOT VERIFIED | Unit only: N4                                                    |
+| 24  | Wrong owner identity                                    | NOT VERIFIED | Unit only: N3                                                    |
+| 25  | Owner Current is forbidden                              | NOT VERIFIED | Core refusal: C3. Catalog result unit only: N2                   |
+| 26  | Owner Current is unverified                             | PASS         | CH                                                               |
+| 27  | Owner is unavailable                                    | NOT VERIFIED | Core answer: C4. Catalog result unit only: N1                    |
+| 28  | Owner proves absence                                    | PASS         | CH                                                               |
+| 29  | The real provider is missing                            | BLOCKED      | This is the current state; see the inventory                     |
+| 30  | A practical provider limit                              | BLOCKED      | no real provider or environment                                  |
+| 31  | Safe evidence without files or credentials              | PASS         | V2, V3                                                           |
+| 32  | Only unit tests exist                                   | NOT VERIFIED | No test tells a unit or fake-provider run from an integrated one |
+| 33  | Only an unrelated build was proven                      | NOT VERIFIED | Reporting rule, no test                                          |
+| 34  | All mandatory parts are proven                          | BLOCKED      | #1447 provider evidence                                          |
 
 ### #1446
 
@@ -278,55 +280,55 @@ No result is a claim about Cloudflare R2, Wasabi or any other provider.
 
 #### #1446: Scenarios
 
-| #   | Item                                                  | Status       | Test or reason                                                |
-| --- | ----------------------------------------------------- | ------------ | ------------------------------------------------------------- |
-| 1   | A real confirmed file can be downloaded               | PASS         | A1                                                            |
-| 2   | A database row alone is not E2E                       | PASS         | K3, A1                                                        |
-| 3   | Two uploads of the same name                          | PASS         | A2                                                            |
-| 4   | Two uploads of the same bytes                         | PASS         | A2                                                            |
-| 5   | Upload without a business target                      | PASS         | C1                                                            |
-| 6   | Metadata of a ready asset                             | PASS         | A1                                                            |
-| 7   | Metadata of an unfinished file                        | PASS         | A1                                                            |
-| 8   | Metadata during scanning                              | PASS         | H2                                                            |
-| 9   | Metadata when failed                                  | PASS         | F2                                                            |
-| 10  | Storage internals are not public metadata             | PASS         | K1, A1                                                        |
-| 11  | Rename changes only the presentation                  | PASS         | B3, H1                                                        |
-| 12  | Retry of a succeeded Action                           | PASS         | A3                                                            |
-| 13  | Request hash does not match                           | PASS         | A3, B8                                                        |
-| 14  | A provider timeout leaves an unclear commit           | PASS         | A5 (injected)                                                 |
-| 15  | Incomplete stored content                             | PASS         | A5, C2                                                        |
-| 16  | Metadata-only does not allow download                 | PASS         | B1                                                            |
-| 17  | Download after the permission is removed              | PASS         | B4                                                            |
-| 18  | An authorized transfer may finish                     | PASS         | B5                                                            |
-| 19  | New reconnect after revoke                            | PASS         | B5, F4                                                        |
-| 20  | SpiceDB returns DENIED                                | PASS         | B1                                                            |
-| 21  | SpiceDB returns NEEDS_APPROVAL                        | PASS         | B3                                                            |
-| 22  | SpiceDB returns UNAVAILABLE                           | PASS         | B6 (injected)                                                 |
-| 23  | Tenant isolation                                      | PASS         | B1                                                            |
-| 24  | Cross-resource scope                                  | PASS         | B7, K2                                                        |
-| 25  | Provider does not respond during a download           | PASS         | F1 (injected)                                                 |
-| 26  | Provider returns 404 while Core metadata exists       | PASS         | F1 (injected)                                                 |
-| 27  | Proven SHA-256 mismatch                               | PASS         | F2 (injected)                                                 |
-| 28  | The test labels an injected fault                     | NOT VERIFIED | Case names say CONTROLLED FAULT INJECTION; no test asserts it |
-| 29  | A confirmed asset has V1 revision 1                   | PASS         | C1                                                            |
-| 30  | The storage object version is not a business revision | PASS         | C1                                                            |
-| 31  | An unfinished asset is not AVAILABLE                  | PASS         | K5, F2                                                        |
-| 32  | Catalog Product Current V1 happy path                 | PASS         | CH                                                            |
-| 33  | The default `unavailableOwner` proves no integration  | PASS         | CH expects AVAILABLE from Core                                |
-| 34  | A batch with two different assets                     | PASS         | CH, C1                                                        |
-| 35  | One owner proof in the batch is missing               | NOT VERIFIED | Unit only: N4                                                 |
-| 36  | The owner returns a wrong ResourceRef                 | NOT VERIFIED | Unit only: N3                                                 |
-| 37  | No Catalog assignment                                 | NOT VERIFIED | Unit only: N5                                                 |
-| 38  | Proven absence of the Core Resource                   | PASS         | CH                                                            |
-| 39  | The owner forbids Current                             | NOT VERIFIED | Core refusal: C3. Catalog result unit only: N2                |
-| 40  | Owner or provider unavailable                         | NOT VERIFIED | Core answer: C4. Catalog result unit only: N1                 |
-| 41  | Current is not sufficiently verified                  | PASS         | CH                                                            |
-| 42  | Catalog has no sufficient owner result                | NOT VERIFIED | Unit only: N4                                                 |
-| 43  | A unit test with a fake provider is not E2E           | PASS         | V1                                                            |
-| 44  | The test cannot run because the Core API is missing   | NOT VERIFIED | Does not apply, the API exists. No test                       |
-| 45  | Safe and reproducible evidence                        | PASS         | V2, V3                                                        |
-| 46  | Another build does not inherit PASS                   | NOT VERIFIED | Reporting rule, no test                                       |
-| 47  | The E2E part is ready for the parent acceptance       | BLOCKED      | no real provider or environment                               |
+| #   | Item                                                  | Status       | Test or reason                                                   |
+| --- | ----------------------------------------------------- | ------------ | ---------------------------------------------------------------- |
+| 1   | A real confirmed file can be downloaded               | PASS         | A1                                                               |
+| 2   | A database row alone is not E2E                       | PASS         | K3, A1                                                           |
+| 3   | Two uploads of the same name                          | PASS         | A2                                                               |
+| 4   | Two uploads of the same bytes                         | PASS         | A2                                                               |
+| 5   | Upload without a business target                      | PASS         | C1                                                               |
+| 6   | Metadata of a ready asset                             | PASS         | A1                                                               |
+| 7   | Metadata of an unfinished file                        | PASS         | A1                                                               |
+| 8   | Metadata during scanning                              | PASS         | H2                                                               |
+| 9   | Metadata when failed                                  | PASS         | F2                                                               |
+| 10  | Storage internals are not public metadata             | PASS         | K1, A1                                                           |
+| 11  | Rename changes only the presentation                  | PASS         | B3, H1                                                           |
+| 12  | Retry of a succeeded Action                           | PASS         | A3                                                               |
+| 13  | Request hash does not match                           | PASS         | A3, B8                                                           |
+| 14  | A provider timeout leaves an unclear commit           | PASS         | A5 (injected)                                                    |
+| 15  | Incomplete stored content                             | PASS         | A5, C2                                                           |
+| 16  | Metadata-only does not allow download                 | PASS         | B1                                                               |
+| 17  | Download after the permission is removed              | PASS         | B4                                                               |
+| 18  | An authorized transfer may finish                     | PASS         | B5                                                               |
+| 19  | New reconnect after revoke                            | PASS         | B5, F4                                                           |
+| 20  | SpiceDB returns DENIED                                | PASS         | B1                                                               |
+| 21  | SpiceDB returns NEEDS_APPROVAL                        | PASS         | B3                                                               |
+| 22  | SpiceDB returns UNAVAILABLE                           | PASS         | B6 (injected)                                                    |
+| 23  | Tenant isolation                                      | PASS         | B1                                                               |
+| 24  | Cross-resource scope                                  | PASS         | B7, K2                                                           |
+| 25  | Provider does not respond during a download           | PASS         | F1 (injected)                                                    |
+| 26  | Provider returns 404 while Core metadata exists       | PASS         | F1 (injected)                                                    |
+| 27  | Proven SHA-256 mismatch                               | PASS         | F2 (injected)                                                    |
+| 28  | The test labels an injected fault                     | NOT VERIFIED | Case names say CONTROLLED FAULT INJECTION; no test asserts it    |
+| 29  | A confirmed asset has V1 revision 1                   | PASS         | C1                                                               |
+| 30  | The storage object version is not a business revision | PASS         | C1                                                               |
+| 31  | An unfinished asset is not AVAILABLE                  | PASS         | K5, F2                                                           |
+| 32  | Catalog Product Current V1 happy path                 | PASS         | CH                                                               |
+| 33  | The default `unavailableOwner` proves no integration  | PASS         | CH expects AVAILABLE from Core                                   |
+| 34  | A batch with two different assets                     | PASS         | CH, C1                                                           |
+| 35  | One owner proof in the batch is missing               | NOT VERIFIED | Unit only: N4                                                    |
+| 36  | The owner returns a wrong ResourceRef                 | NOT VERIFIED | Unit only: N3                                                    |
+| 37  | No Catalog assignment                                 | NOT VERIFIED | Unit only: N5                                                    |
+| 38  | Proven absence of the Core Resource                   | PASS         | CH                                                               |
+| 39  | The owner forbids Current                             | NOT VERIFIED | Core refusal: C3. Catalog result unit only: N2                   |
+| 40  | Owner or provider unavailable                         | NOT VERIFIED | Core answer: C4. Catalog result unit only: N1                    |
+| 41  | Current is not sufficiently verified                  | PASS         | CH                                                               |
+| 42  | Catalog has no sufficient owner result                | NOT VERIFIED | Unit only: N4                                                    |
+| 43  | A unit test with a fake provider is not E2E           | NOT VERIFIED | No test tells a unit or fake-provider run from an integrated one |
+| 44  | The test cannot run because the Core API is missing   | NOT VERIFIED | Does not apply, the API exists. No test                          |
+| 45  | Safe and reproducible evidence                        | PASS         | V2, V3                                                           |
+| 46  | Another build does not inherit PASS                   | NOT VERIFIED | Reporting rule, no test                                          |
+| 47  | The E2E part is ready for the parent acceptance       | BLOCKED      | no real provider or environment                                  |
 
 ### #1447
 
