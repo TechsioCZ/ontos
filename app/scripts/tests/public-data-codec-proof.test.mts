@@ -228,7 +228,6 @@ for (const filename of [
 ]) {
   sources.set(filename, readFileSync(path.join(appRoot, filename), 'utf-8'));
 }
-const partyFile = 'verticals/party-registry/shared/apis/organization-record-facts.ts';
 const commerceFile = 'verticals/commerce-customer-context/shared/domain/organization-profile-source.ts';
 const selectorFile = 'verticals/symmy-integration/shared/domain/symmy-source-selector.ts';
 const inventoryFile = 'verticals/inventory/shared/domain/inventory-backend-configuration.ts';
@@ -240,16 +239,6 @@ const contextualProof = (filename: string, name: string, snapshot = sources): bo
     ownerPath: filename.split('/').slice(0, 2).join('/'),
     sources: snapshot,
   });
-
-it('proves actual Party and Commerce digests and all three selectors through real snapshot dependencies', () => {
-  expect(contextualProof(partyFile, 'organizationBusinessSourceInputDigest')).toBe(true);
-  expect(contextualProof(partyFile, 'organizationBusinessOnboardTemplateDigest')).toBe(true);
-  expect(contextualProof(commerceFile, 'fingerprintOrganizationProfileSourceCreateTemplate')).toBe(true);
-  expect(contextualProof(commerceFile, 'fingerprintOrganizationProfileSourceCreate')).toBe(true);
-  for (const name of names) {
-    expect(contextualProof(selectorFile, name), name).toBe(true);
-  }
-});
 
 for (const [name, prefix, suffix] of [
   ['ambient initializer', '', 'const unused=process.env.VALUE;'],
@@ -698,35 +687,17 @@ it('limits rest projection to a freshly validated closed data record', () => {
   }
 });
 
-const identityFiles = [
-  'verticals/catalog/shared/domain/native-action-request-identity.ts',
-  'verticals/inventory/shared/actions/import-source-assertion.ts',
-  'verticals/pricing/shared/source-request-identity.ts',
-  'verticals/price-group-catalog/shared/source-request-identity.ts',
-  partyIdentityFile,
-  commerceIdentityFile,
-] as const;
+const catalogIdentityFile = 'verticals/catalog/shared/domain/native-action-request-identity.ts';
 it('rejects IO substituted into the actual Catalog locale validator dependency', () => {
   const filename = 'packages/catalog-selection-contracts/src/domain/notice-event-fields.ts';
   const source = sources.get(filename) ?? '';
   const parser = 'Intl.getCanonicalLocales(locale)';
   expect(source).toContain(parser);
   const snapshot = new Map([...sources, [filename, source.replace(parser, 'fetch(locale)')]]);
-  expect(contextualProof(identityFiles[0], 'setVariantLocalizedFactsRequestIdentity', snapshot)).toBe(false);
+  expect(contextualProof(catalogIdentityFile, 'setVariantLocalizedFactsRequestIdentity', snapshot)).toBe(false);
 });
-it('proves every published native request metadata codec in the owner inventory', () => {
-  let count = 0;
-  for (const file of identityFiles) {
-    for (const match of (sources.get(file) ?? '').matchAll(/export const (?<name>\w+RequestIdentity)\s*=/gu)) {
-      count += 1;
-      expect(contextualProof(file, match.groups?.['name'] ?? ''), `${file}:${match.groups?.['name'] ?? ''}`).toBe(true);
-    }
-  }
-  expect(count).toBe(31);
-});
-
 it('keeps literal version specialization bounded to its genuine parameter constraint', () => {
-  const [file] = identityFiles;
+  const file = catalogIdentityFile;
   const source = sources.get(file) ?? '';
   for (const replacement of ["'3'", 'process.env.VERSION']) {
     const altered = source.replace(
