@@ -58,6 +58,7 @@ defaults:
 
 # One candidate at a time: every candidate/* run shares one group, so a newer candidate dispatch cancels the older
 # candidate run instead of competing with it for the 20 runners. A run dispatched with `keep` gets a group of its own.
+# Forced demo dispatches prove each SHA independently of the push queue.
 # Every other ref keeps its own group. The trunks are never cancelled: a newer push waits as the group's one pending
 # run (GitHub replaces an older pending run with it), so every run ends with a verdict and runs never pile up. On the
 # demo trunk, where a push came every 3 to 25 minutes, cancelling left the pushes from 12:20 to 21:04 UTC on 17 Nov
@@ -67,6 +68,8 @@ concurrency:
   group: >-
     ${{ startsWith(github.ref, 'refs/heads/candidate/')
     && (inputs.keep && format('ultramodern-workspace-kept-{0}', github.run_id) || 'ultramodern-workspace-candidates')
+    || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full
+    && format('ultramodern-workspace-demo-full-{0}', github.sha))
     || format('ultramodern-workspace-{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/demo/sales-crm' }}
 
