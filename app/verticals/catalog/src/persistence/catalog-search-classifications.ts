@@ -34,7 +34,7 @@ const idSchema = CatalogSearchProductRefSchema.fields.resourceId;
  * The most category identities one hierarchy statement reads. A physical batch size only: a hierarchy of any depth
  * and a Product with any number of paths is walked completely, in as many bounded statements as it needs.
  */
-export const CATEGORY_NODE_BATCH = 1000;
+const CATEGORY_NODE_BATCH = 1000;
 const PageSchema = Schema.Struct({
   productIds: Schema.Array(idSchema),
   tenantId: CatalogSearchProductRefSchema.fields.tenantId,
@@ -116,7 +116,7 @@ export const catalogSearchClassificationStatements = ({ productIds, tenantId }: 
 });
 
 /** One bounded hierarchy batch: each requested category once, with its parent and lifecycle, or none when absent. */
-export const catalogSearchCategoryNodeStatement = (tenantId: string, categoryIds: readonly string[]) => sql`
+const catalogSearchCategoryNodeStatement = (tenantId: string, categoryIds: readonly string[]) => sql`
     select node.category_id as "categoryId", c.parent_category_id as "parentId", c.lifecycle_state as "lifecycle"
     from unnest(${sql.param(categoryIds)}::uuid[]) as node(category_id)
     left join ${productCategories} c on (c.tenant_id, c.category_id) = (${tenantId}::uuid, node.category_id)`;

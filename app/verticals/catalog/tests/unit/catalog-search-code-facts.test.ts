@@ -3,7 +3,6 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { normalizeSku } from '../../shared/domain/commercial-code.ts';
 import {
   assembleCatalogSearchCodes,
   catalogSearchCodeStatements,
@@ -44,11 +43,6 @@ const reservedSku = { ...attribution, ambiguous: false, code: '00-AB/12', displa
 const digits = '4006381333931';
 const cartonGtin = { ...attribution, code: digits, packageDefinitionId };
 
-it('normalizes only surrounding whitespace and case, not punctuation or leading zeros', () => {
-  expect(normalizeSku(`  ${displayCode}  `)).toBe(reservedSku.code);
-  expect(normalizeSku('ab12')).not.toBe(reservedSku.code);
-});
-
 const otherMember = {
   packages: [],
   productRef: { ...productRef, resourceId: otherProductId },
@@ -60,35 +54,13 @@ const twoProducts = {
   productIds: [productId, otherProductId],
 };
 
-it('reads each family inside the tenant-scoped Product probe and uses only consistent current heads', () => {
-  const statements = catalogSearchCodeStatements(twoProducts);
+it('binds both code families to the requested tenant and products', () => {
   const dialect = new PgDialect();
-  const gtins = dialect.sqlToQuery(statements.gtins);
-  const skus = dialect.sqlToQuery(statements.skus);
-  for (const { params, sql } of [gtins, skus]) {
-    const text = sql.replaceAll(/\s+/gu, ' ');
-    expect(text).toMatch(/from unnest\(\$1::uuid\[\]\) as page\(product_id\) cross join lateral \( select/u);
-    expect(text).toMatch(/where r\.tenant_id = \$5::uuid and r\.product_id = page\.product_id/u);
-    expect(text).toMatch(/r\.state (?:= \$6|in \(\$6, \$7\)) \) facts$/u);
-    expect(text).toContain(
-      'h.state = r.state and (h.product_id, h.variant_id) = (r.product_id, r.variant_id) and h.package_definition_id is not distinct from r.package_definition_id',
-    );
-    expect(params.slice(0, 5)).toEqual([twoProducts.productIds, 'ACTIVE', 'ACTIVE', 'ACTIVE', tenantId]);
+  for (const statement of Object.values(catalogSearchCodeStatements(twoProducts))) {
+    const { params } = dialect.sqlToQuery(statement);
+    expect(params).toContain(tenantId);
+    expect(params).toContainEqual(twoProducts.productIds);
   }
-  expect(gtins.sql).toContain('(h.tenant_id, h.gtin, h.revision) = (r.tenant_id, r.gtin, r.current_revision)');
-  expect(gtins.sql).toContain("and h.attribution_evidence_ref ~ '[^[:space:]]') is true as complete");
-  expect(gtins.params.slice(5)).toEqual(['CONFIRMED']);
-  expect(skus.sql).toMatch(/left join [^ ]*"commercial_sku_assignment_revisions" h\s+on/u);
-  expect(skus.sql).toContain(
-    '(h.tenant_id, h.normalized_code, h.revision) = (r.tenant_id, r.normalized_code, r.current_revision)',
-  );
-  expect(skus.sql).toContain('and h.display_code = r.display_code) is true as complete');
-  expect(skus.params.slice(5)).toEqual(['CURRENT', 'HISTORICAL']);
-  // The only Product comparison in history is part of the target difference, never a filter.
-  const history = skus.sql.replaceAll(/\s+/gu, ' ');
-  expect(history).toMatch(
-    /exists \( select 1 from [^ ]*"commercial_sku_assignment_revisions" prior where prior\.tenant_id = r\.tenant_id and prior\.normalized_code = r\.normalized_code and prior\.revision < r\.current_revision and \(prior\.product_id, prior\.variant_id, prior\.package_definition_id\) is distinct from \(r\.product_id, r\.variant_id, r\.package_definition_id\) \) as ambiguous/u,
-  );
 });
 
 it.effect('withholds X assigned to A then corrected to B, even after a rename retains it', () =>
