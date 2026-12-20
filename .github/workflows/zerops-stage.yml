@@ -23,6 +23,13 @@ run-name: ${{ inputs.mode == 'outbox-dead-delivery' && 'STABLE operator mode out
 on:
   workflow_dispatch:
     inputs:
+      scope:
+        description: 'deliver only: all services or just the backoffice and AKROS storefront'
+        type: choice
+        default: all
+        options:
+          - all
+          - app-akros
       reviewed_transition:
         description: 'deliver only: independently reviewed STABLE publisher transition JSON (empty keeps superseded)'
         type: string
@@ -220,8 +227,31 @@ jobs:
 
       - name: Plan from the last verified run, never HEAD parent
         id: plan
+        env:
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
         working-directory: app
         run: mise exec -- node scripts/zerops/delivery-plan-cli.mts plan "$RUNNER_TEMP/zerops-delivery"
+
+      - name: Require the exact scoped plan before any mutation
+        id: scope
+        env:
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
+          MODE: ${{ inputs.mode }}
+          OUTPUTS: ${{ toJSON(steps.plan.outputs) }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MODE" == deliver ]] || exit 1
+          case "$STAGE_DELIVERY_SCOPE" in
+            all) ;;
+            app-akros)
+              jq -e --argjson outputs "$OUTPUTS" '
+                .full == false and (.services | sort) == ["app", "storefront"] and
+                $outputs == {app:"true", storefront:"true", shop:"false", n1:"false", any:"true", full:"false"}
+              ' "$RUNNER_TEMP/zerops-delivery/plan.json" >/dev/null || {
+                echo '::error::Expected an app and AKROS storefront delivery only'
+                exit 1
+              } ;;
+            *) exit 1 ;;
+          esac
 
       # Before any mutation: the next run reads this plan back when this one changes stage without being verified.
       - name: Retain the delivery decision
@@ -388,6 +418,8 @@ jobs:
       - name: Deliver and verify stage
         if: steps.head.outputs.current == 'true'
         uses: ./.github/actions/deliver-stage
+        env:
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
         with:
           app: ${{ steps.plan.outputs.app }}
           storefront: ${{ steps.plan.outputs.storefront }}
@@ -515,6 +547,7 @@ jobs:
         if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
         run: node ops/zerops-stable/stage-markets.mjs
 
   # STABLE's emergency tool for dead Outbox deliveries (ops/zerops-stable/README.md, "Dead Outbox deliveries"): `list`
@@ -542,6 +575,10 @@ jobs:
       ZEROPS_PROJECT_ID: ${{ vars.ZEROPS_PROJECT_ID }}
       ZEROPS_APP_SERVICE_ID: ${{ vars.ZEROPS_APP_SERVICE_ID }}
     steps:
+      - name: Refuse scoped operator requests
+        env:
+          STAGE_DELIVERY_SCOPE: ${{ inputs.scope }}
+        run: test "$STAGE_DELIVERY_SCOPE" = all
       - name: Refuse a reviewed transition outside delivery
         if: inputs.reviewed_transition != ''
         run: exit 1

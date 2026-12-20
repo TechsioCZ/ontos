@@ -106,6 +106,7 @@ const fixture = (issued = [priced], configured = [priced]) => {
   };
   return {
     directory,
+    fetchImpl,
     offers,
     reads,
     replies,
@@ -363,4 +364,39 @@ test('issued validity is current and contained in both visible periods, allowing
       await assert.rejects(proof.run(), operationalError);
     }
   }
+});
+
+test('app-akros reads only AKROS identity, credentials, token, markets and governed offers', async () => {
+  const { fetchImpl, reads, replies, requests } = fixture();
+  replies.splice(2, 2);
+  replies.length = 5;
+  const accessed = [];
+  const scoped = new Proxy({ ...env, STAGE_DELIVERY_SCOPE: 'app-akros' }, {
+    get(target, key) {
+      accessed.push(key);
+      return target[key];
+    },
+  });
+  await verifyStageMarkets({ env: scoped, fetchImpl });
+  assert.deepEqual(accessed.filter((key) => /SHOP|N1/u.test(key)), []);
+  assert.deepEqual(requests.map(({ url }) => url), replies.map(({ url }) => url));
+  assert.equal(requests[3].headers.authorization, `Basic ${Buffer.from('one:secret-one').toString('base64')}`);
+  assert.equal(reads.length, 2);
+  for (const request of [requests[4], ...reads]) {
+    assert.equal(request.headers.authorization, 'Bearer token-one');
+  }
+});
+
+test('invalid scopes fail before any provider or Shell request', async () => {
+  for (const scope of ['', 'akros', 'ALL']) {
+    const { requests, reads, run } = fixture();
+    await assert.rejects(run({ STAGE_DELIVERY_SCOPE: scope }), operationalError);
+    assert.deepEqual([...requests, ...reads], []);
+  }
+});
+
+test('explicit all still verifies all three storefronts', async () => {
+  const { requests, run } = fixture();
+  await run({ STAGE_DELIVERY_SCOPE: 'all' });
+  assert.equal(requests.length, 13);
 });

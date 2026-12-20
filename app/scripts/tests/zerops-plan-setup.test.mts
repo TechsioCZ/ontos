@@ -338,7 +338,7 @@ it.effect('leaves every part it cannot read empty, so the plan deploys every ser
 );
 
 /** Runs the real planner on this checkout's HEAD; its CLI decodes the reader's untrusted history. */
-const planWith = (history: Schema.Json) =>
+const invokePlan = (history: Schema.Json, environment: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function* realPlanner() {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped();
@@ -352,13 +352,22 @@ const planWith = (history: Schema.Json) =>
         env: {
           GITHUB_EVENT_NAME: 'push',
           GITHUB_OUTPUT: path.join(directory, 'outputs'),
+          GITHUB_REPOSITORY: 'owner/repo',
           GITHUB_RUN_ATTEMPT: '1',
           GITHUB_RUN_NUMBER: '20',
+          GITHUB_SHA: head,
+          GITHUB_WORKFLOW_REF: `owner/repo/${WORKFLOW}@refs/heads/demo/sales-crm`,
           RELEASE_SHA: head,
+          ...environment,
         },
         extendEnv: true,
       }),
     );
+    return { directory, fs, result };
+  });
+const planWith = (history: Schema.Json, environment: Readonly<Record<string, string>> = {}) =>
+  Effect.gen(function* readPlan() {
+    const { directory, fs, result } = yield* invokePlan(history, environment);
     expect(result.status, result.stderr).toBe(0);
     const plan = yield* Schema.decodeEffect(Schema.fromJsonString(DeliveryPlanSchema))(
       yield* fs.readFileString(path.join(directory, 'plan.json')),
@@ -565,3 +574,76 @@ for (const services of [[], null, {}, 'app', [null], ['app', 'unrecognized'], ['
       }),
   );
 }
+
+const scopedRun = { ...run(13, 13, 'success'), event: 'workflow_dispatch' };
+const scopedArtifacts = { 'repos/owner/repo/actions/artifacts/77/zip': ['app', 'storefront'] };
+const scopedFixtures = {
+  [artifactsOf(13)]: JSON.stringify({ artifacts: [{ id: 77 }] }),
+  [jobsOf(13)]: JSON.stringify(jobs('success')),
+};
+it.live('keeps a scoped success as a mutation over the earlier unrestricted base', () =>
+  Effect.gen(function* scopedHistory() {
+    const history = yield* readHistory(
+      {
+        ...scopedFixtures,
+        [artifactsOf(10)]: JSON.stringify({ artifacts: [{ id: 76 }] }),
+        [COMPARE]: JSON.stringify({ files: [], status: 'ahead' }),
+        [RUNS]: runPage([scopedRun, { ...run(10, 10, 'success'), event: 'workflow_dispatch' }]),
+      },
+      { ...scopedArtifacts, 'repos/owner/repo/actions/artifacts/76/zip': [...SERVICES] },
+    );
+    const { plan } = yield* planWith(history);
+    expect(plan.base).toBe(BASE);
+    expect(plan.unverifiedRuns).toEqual([13]);
+    expect(plan.services).toEqual(['app', 'storefront']);
+  }),
+);
+it.live('never widens a scoped dispatch without a baseline; the next unrestricted plan builds everything', () =>
+  Effect.gen(function* scopedNoBase() {
+    const history = yield* readHistory({ ...scopedFixtures, [RUNS]: runPage([scopedRun]) }, scopedArtifacts);
+    const { outputs, plan } = yield* planWith(history, {
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      STAGE_DELIVERY_SCOPE: 'app-akros',
+    });
+    expect(plan.services).toEqual(['app', 'storefront']);
+    expect(plan.base).toBe('');
+    expect(outputs).toBe('app=true\nstorefront=true\nshop=false\nn1=false\nany=true\nfull=false\n');
+    const next = yield* planWith(history);
+    expect(next.plan.services).toEqual(SERVICES);
+    expect(next.plan.full).toBe(true);
+    expect(plan.affectedUnits).toEqual(next.plan.affectedUnits);
+  }),
+);
+
+it.live('rejects stale, invalid and non-STABLE scoped requests before publishing any plan', () =>
+  Effect.gen(function* rejectScope() {
+    for (const overrides of [
+      { GITHUB_SHA: BASE },
+      { STAGE_DELIVERY_SCOPE: 'shop' },
+      { GITHUB_EVENT_NAME: 'push' },
+      { GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/other.yml@refs/heads/main' },
+    ]) {
+      const { directory, fs, result } = yield* invokePlan(changing([]), {
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        STAGE_DELIVERY_SCOPE: 'app-akros',
+        ...overrides,
+      });
+      expect(result.status).not.toBe(0);
+      expect(yield* fs.exists(path.join(directory, 'plan.json'))).toBe(false);
+      expect(yield* fs.exists(path.join(directory, 'outputs'))).toBe(false);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+it.live('defaults manual delivery to all services even on an unchanged base', () =>
+  Effect.gen(function* defaultScope() {
+    const { plan } = yield* planWith(changing([]), { GITHUB_EVENT_NAME: 'workflow_dispatch' });
+    expect(plan.services).toEqual(SERVICES);
+    expect(plan.full).toBe(true);
+  }),
+);
+it.effect('does not trust a green dispatch without a readable plan artifact', () =>
+  Effect.gen(function* unknownDispatch() {
+    const history = yield* readHistory({ [RUNS]: runPage([scopedRun, run(10, 10, 'success')]) });
+    expect(history).toEqual({ comparison: null, mutations: [], runs: null });
+  }),
+);

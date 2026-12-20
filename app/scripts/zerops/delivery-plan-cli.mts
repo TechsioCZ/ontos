@@ -13,6 +13,7 @@ import {
   isReferenceSource,
   planDelivery,
   SERVICES,
+  STAGE_WORKFLOW,
   unitIdentity,
   unitInputDigest,
   unitInputGraph,
@@ -27,6 +28,7 @@ const PriorRunSchema = Schema.Struct({
   path: Schema.String,
   run_attempt: Schema.Number,
   run_number: Schema.Number,
+  scoped: Schema.optionalKey(Schema.Boolean),
   status: Schema.String,
 });
 const Service = Schema.Literals(SERVICES);
@@ -99,6 +101,25 @@ export const readUnitIdentities = (revision: string) =>
 /** The committed text of a file, for the delivery roots the reference graph does not read as sources. */
 const committedText = (revision: string, filename: string) => git(['show', `${revision}:${filename}`]);
 
+const deliveryScope = (event: string, head: string) =>
+  Effect.gen(function* validateScope() {
+    const scope = yield* Config.String('STAGE_DELIVERY_SCOPE').pipe(Config.withDefault('all'));
+    if (scope !== 'all' && scope !== 'app-akros') {
+      return yield* new DeliveryInputInvalid({ reason: 'Invalid STAGE_DELIVERY_SCOPE' });
+    }
+    if (scope === 'app-akros') {
+      const workflow = yield* Config.String('GITHUB_WORKFLOW_REF');
+      const repository = yield* Config.String('GITHUB_REPOSITORY');
+      const sha = yield* Config.String('GITHUB_SHA');
+      if (event !== 'workflow_dispatch' || !workflow.startsWith(`${repository}/${STAGE_WORKFLOW}@`) || sha !== head) {
+        return yield* new DeliveryInputInvalid({
+          reason: 'Scoped delivery requires a matching manual STABLE dispatch',
+        });
+      }
+    }
+    return scope;
+  });
+
 const plan = Command.make('plan', { directory: Argument.String('directory') }, ({ directory }) =>
   Effect.gen(function* writePlan() {
     const fs = yield* FileSystem.FileSystem;
@@ -106,6 +127,7 @@ const plan = Command.make('plan', { directory: Argument.String('directory') }, (
     const runAttempt = yield* Config.Number('GITHUB_RUN_ATTEMPT');
     const runNumber = yield* Config.Number('GITHUB_RUN_NUMBER');
     const event = yield* Config.String('GITHUB_EVENT_NAME');
+    const scope = yield* deliveryScope(event, head);
     const workspace = yield* readWorkspace(head);
     const graph = unitInputGraph({ ...workspace, sources: yield* readSources(workspace.entries) });
     const texts = new Map<string, string>();
@@ -134,6 +156,7 @@ const plan = Command.make('plan', { directory: Argument.String('directory') }, (
       })),
       runAttempt,
       runNumber,
+      scope,
     });
     const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(DeliveryPlanSchema))(result);
     yield* fs.writeFileString(path.join(directory, 'plan.json'), `${encoded}\n`);

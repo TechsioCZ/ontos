@@ -13,7 +13,7 @@ const workflow = parse(readFileSync(new URL('../../.github/workflows/zerops-stag
 const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
 
 /** Runs a step's shell under strict Bash in a scratch directory; `tools` are scripts put first on PATH. */
-const runStep = (step, env, tools = {}) => {
+const runStep = (step, env, tools = {}, plan) => {
   const directory = mkdtempSync(join(tmpdir(), 'ontos-stage-step-'));
   try {
     const bin = join(directory, 'bin');
@@ -24,6 +24,10 @@ const runStep = (step, env, tools = {}) => {
     }
     const runner = join(directory, 'runner');
     mkdirSync(runner);
+    if (plan) {
+      mkdirSync(join(runner, 'zerops-delivery'));
+      writeFileSync(join(runner, 'zerops-delivery', 'plan.json'), JSON.stringify(plan));
+    }
     const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
       cwd: directory,
       encoding: 'utf8',
@@ -269,4 +273,40 @@ test('both dispatch paths require a commit already on trunk before checkout', ()
   }
   const moved = runStep(trunkOf(deliver), { REQUESTED: 'b'.repeat(40), GITHUB_SHA: sha, POSITION: 'behind', GITHUB_REPOSITORY: 'org/repo' }, { gh });
   assert.equal(moved.status, 1);
+});
+
+test('manual app-akros delivery requires matching scoped history and action selections', () => {
+  const gate = workflow.jobs.deliver.steps.find((step) => step.id === 'scope');
+  const outputs = { app: 'true', storefront: 'true', shop: 'false', n1: 'false', full: 'false', any: 'true' };
+  const plan = { full: false, services: ['app', 'storefront'] };
+  const check = (changes = {}, artifact = plan, flags = outputs) => runStep(gate, {
+    GITHUB_EVENT_NAME: 'workflow_dispatch', MODE: 'deliver', STAGE_DELIVERY_SCOPE: 'app-akros',
+    OUTPUTS: JSON.stringify(flags), ...changes,
+  }, {}, artifact).status;
+  assert.equal(check(), 0);
+  assert.equal(check({ STAGE_DELIVERY_SCOPE: workflow.on.workflow_dispatch.inputs.scope.default },
+    { full: true, services: [...plan.services, 'shop', 'n1'] }, { ...outputs, full: 'true', shop: 'true', n1: 'true' }), 0);
+  for (const changes of [{ MODE: 'outbox-dead-delivery' }, { GITHUB_EVENT_NAME: 'push' }, { STAGE_DELIVERY_SCOPE: 'other' }]) {
+    assert.notEqual(check(changes), 0);
+  }
+  for (const service of ['shop', 'n1']) {
+    assert.notEqual(check({}, { ...plan, services: [...plan.services, service] }), 0);
+    assert.notEqual(check({}, plan, { ...outputs, [service]: 'true' }), 0);
+  }
+  assert.notEqual(check({}, { ...plan, services: ['app'] }), 0);
+  assert.notEqual(check({}, { ...plan, full: true }), 0);
+  assert.notEqual(check({}, plan, { ...outputs, storefront: 'false' }), 0);
+  const operator = mode.steps.find((step) => step.env?.STAGE_DELIVERY_SCOPE);
+  assert.equal(runStep(operator, { STAGE_DELIVERY_SCOPE: 'all' }).status, 0);
+  assert.notEqual(runStep(operator, { STAGE_DELIVERY_SCOPE: 'app-akros' }).status, 0);
+});
+
+test('origin probes respect app-akros while normal delivery still checks all four services', () => {
+  const action = parse(readFileSync(new URL('../../.github/actions/deliver-stage/action.yml', import.meta.url), 'utf8'));
+  const probe = action.runs.steps.find((step) => step.name === 'Check that the stage origins answer');
+  const calls = (scope) => runStep(probe, {
+    STAGE_DELIVERY_SCOPE: scope, STAGE_SHELL_URL: 'app', STAGE_STOREFRONT_URL: 'akros', STAGE_SHOP_URL: 'shop', STAGE_N1_URL: 'n1',
+  }, { curl: 'for url do :; done; echo "$url" >> "$SCRATCH/calls"; echo 200' }).calls.trim().split('\n');
+  assert.deepEqual(calls('all'), ['app', 'akros', 'shop', 'n1']);
+  assert.deepEqual(calls('app-akros'), ['app', 'akros']);
 });
