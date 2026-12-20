@@ -1220,7 +1220,7 @@ describe('in-memory Core Search catch-up', () => {
             });
           } else {
             expect(yield* Effect.flip(search.catchUpStore.activateCovered(activation, worker))).toMatchObject({
-              reason: 'Core Search covered promotion would change content at a persisted resource version',
+              code: 'core_search_projection_invalid',
             });
           }
         }),

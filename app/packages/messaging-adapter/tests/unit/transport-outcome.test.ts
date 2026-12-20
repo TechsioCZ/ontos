@@ -334,7 +334,7 @@ describe('the call leaves nothing of the message in a span or a log (#1636)', ()
     Effect.gen(function* defect() {
       const logs = capturedLogs();
       yield* logs.capture(outcomeOf(() => Effect.die(held())));
-      expect(logs.text()).toContain('PROVIDER_SUBMISSION_DEFECT');
+      expect(logs.errors).toContain('PROVIDER_SUBMISSION_DEFECT');
       expect(contentIn(logs.text())).toStrictEqual([]);
     }),
   );

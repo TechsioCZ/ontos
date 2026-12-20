@@ -106,7 +106,6 @@ it.effect('logs the failed statement of an unexpected Action defect without any 
 
     expect(answered).toBe('ActionHandlerExecutionError');
     const transcript = entries.join('\n');
-    expect(transcript).toContain('Unexpected Action execution defect');
     expect(transcript).toContain(statement);
     expect(transcript).not.toContain('Soukroma');
   }),

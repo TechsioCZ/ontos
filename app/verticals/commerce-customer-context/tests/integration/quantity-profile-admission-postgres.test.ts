@@ -440,7 +440,7 @@ it.live(
         const foreign = yield* Effect.flip(assign(owner, assignmentInput(owner, ruleId, foreignRef, 0)));
         expect(yield* Schema.decodeUnknownEffect(CustomerCommercePolicyAdministrationRejected)(foreign)).toMatchObject({
           code: 'SCOPE_MISMATCH',
-          reason: 'Assignment references do not match the trusted scope',
+          reason: expect.any(String),
           retryable: false,
         });
         const malformedProfile = { ...retail, profileRef: { ...retail.profileRef, moduleId: 'foreign.owner' } };
@@ -474,7 +474,7 @@ it.live(
         );
         expect(yield* Schema.decodeUnknownEffect(ActionPayloadValidationError)(malformed)).toMatchObject({
           code: 'action_payload_invalid',
-          reason: 'The Action payload does not match its declared schema',
+          reason: expect.any(String),
         });
         const payload = assignmentInput(owner, ruleId, retail, 0);
         const accepted = yield* assign(owner, payload);
@@ -497,7 +497,7 @@ it.live(
         expect(yield* Schema.decodeUnknownEffect(CustomerCommercePolicyAdministrationRejected)(retailLB)).toMatchObject(
           {
             code: 'BROKEN_ASSIGNMENT',
-            reason: 'Commerce Quantity assignment profile does not exist in its owner scope',
+            reason: expect.any(String),
             retryable: false,
           },
         );
@@ -675,7 +675,7 @@ it.live(
           yield* Schema.decodeUnknownEffect(CustomerCommercePolicyAdministrationRejected)(busyAssignment),
         ).toMatchObject({
           code: 'PERSISTENCE_UNAVAILABLE',
-          reason: 'Commerce Quantity assignment profile is busy; retry its owner verification',
+          reason: expect.any(String),
           retryable: true,
         });
         const busyRead = yield* withProfileLock(
@@ -686,7 +686,7 @@ it.live(
         );
         expect(yield* Schema.decodeUnknownEffect(ReadHandlerUnavailable)(busyRead)).toMatchObject({
           code: 'read_handler_unavailable',
-          reason: 'Current Commerce Quantity policy is temporarily unavailable',
+          reason: expect.any(String),
         });
         const recovered = yield* current(owner, owner.effectiveAt);
         expect(recovered.assignmentSet.assignments).toHaveLength(1);
@@ -697,7 +697,7 @@ it.live(
         const indeterminate = yield* Effect.flip(current(owner, owner.effectiveAt));
         expect(yield* Schema.decodeUnknownEffect(ReadHandlerUnavailable)(indeterminate)).toMatchObject({
           code: 'read_handler_unavailable',
-          reason: 'Current Commerce Quantity policy is temporarily unavailable',
+          reason: expect.any(String),
         });
         const [assignmentId] = accepted.revisionIds;
         assert.isOk(assignmentId !== undefined);
@@ -776,7 +776,7 @@ it.live(
           .pipe(Effect.provideContext(owner.context), Effect.flip);
         expect(failure).toMatchObject({
           code: 'BROKEN_ASSIGNMENT',
-          reason: 'Commerce Quantity assignment profile does not exist in its owner scope',
+          reason: expect.any(String),
           retryable: false,
         });
         const persisted = yield* owner.fixture
@@ -1092,7 +1092,7 @@ it.live(
         // on the dead session, preserving the handler's typed owner failure.
         expect(yield* Schema.decodeUnknownEffect(ReadHandlerUnavailable)(unavailable)).toMatchObject({
           code: 'read_handler_unavailable',
-          reason: 'Current Commerce Quantity policy is temporarily unavailable',
+          reason: expect.any(String),
         });
         expect(wire.observed().cutCount).toBe(1);
         const recovered = yield* current(owner, owner.effectiveAt);

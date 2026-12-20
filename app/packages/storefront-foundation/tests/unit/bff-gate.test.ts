@@ -291,7 +291,7 @@ describe('the release gate', () => {
           expect(asked.response.status).toBe(409);
           expect(asked.response.headers.get('x-robots-tag')).toBe('noindex');
           expect(asked.response.headers.get('cache-control')).toBe('no-store');
-          expect(yield* Effect.promise(() => asked.response.text())).toBe('Market selection required');
+          expect(yield* Effect.promise(() => asked.response.text())).not.toContain(marketOne);
         }
       }
     }),

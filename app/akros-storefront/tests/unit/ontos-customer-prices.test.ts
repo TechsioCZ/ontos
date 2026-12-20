@@ -104,9 +104,13 @@ describe("customer catalogue price refusals at the charge boundary", () => {
       answer([refusal]);
       const page = sharedPage();
       expect(page.products).toHaveLength(1);
-      await expect(readPrices(page, true)).rejects.toThrow(
-        `Customer group prices unavailable: ${refusal.outcome} for ${variantId}`,
-      );
+      await expect(readPrices(page, true)).rejects.toBeInstanceOf(Error);
+      expect(portalRequest).toHaveBeenCalledTimes(1);
+      expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
+        marketId: "cz",
+        variants: [{ productId, variantId }],
+      });
+      expect(logError).not.toHaveBeenCalled();
       expect(page.products[0]?.customerPrice).toBeUndefined();
       expect(page.products[0]?.priceMinor).toBe(121);
     },
@@ -121,9 +125,13 @@ describe("customer catalogue price refusals at the charge boundary", () => {
 
   it("does not let an otherwise priced variant hide a later terminal refusal", async () => {
     answer([noGroupPrice, refusals[0]]);
-    await expect(readPrices(sharedPage(), true)).rejects.toThrow(
-      "Customer group prices unavailable",
-    );
+    await expect(readPrices(sharedPage(), true)).rejects.toBeInstanceOf(Error);
+    expect(portalRequest).toHaveBeenCalledTimes(1);
+    expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
+      marketId: "cz",
+      variants: [{ productId, variantId }],
+    });
+    expect(logError).not.toHaveBeenCalled();
   });
 
   it.each([noGroupPrice, { outcome: "NO_APPLICABLE_PRICE", variantId }])(
@@ -218,9 +226,13 @@ describe("customer catalogue price refusals at the charge boundary", () => {
   it("refuses a charge for an own-group price with more than two decimals instead of rounding it or using the shared price", async () => {
     answer([{ ...groupPrice, netAmount: "0.364000000" }]);
     const page = sharedPage();
-    await expect(readPrices(page, true)).rejects.toThrow(
-      `Customer group prices unavailable: PRICE_PRECISION for ${variantId}`,
-    );
+    await expect(readPrices(page, true)).rejects.toBeInstanceOf(Error);
+    expect(portalRequest).toHaveBeenCalledTimes(1);
+    expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
+      marketId: "cz",
+      variants: [{ productId, variantId }],
+    });
+    expect(logError).not.toHaveBeenCalled();
     expect(page.products[0]?.customerPrice).toBeUndefined();
   });
 
@@ -237,9 +249,13 @@ describe("customer catalogue price refusals at the charge boundary", () => {
     rstest
       .mocked(portalRequest)
       .mockResolvedValue(Response.json({ outcome: "CURRENCY_NOT_CURRENT" }));
-    await expect(readPrices(sharedPage(), true)).rejects.toThrow(
-      "Customer group prices unavailable: CURRENCY_NOT_CURRENT",
-    );
+    await expect(readPrices(sharedPage(), true)).rejects.toBeInstanceOf(Error);
+    expect(portalRequest).toHaveBeenCalledTimes(1);
+    expect(portalRequest.mock.calls[0]?.[3]).toMatchObject({
+      marketId: "cz",
+      variants: [{ productId, variantId }],
+    });
+    expect(logError).not.toHaveBeenCalled();
   });
 
   it("leaves a guest at the shared price without reading customer prices", async () => {

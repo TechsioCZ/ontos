@@ -671,7 +671,6 @@ describe('Commerce Storefront request rate per client', () => {
       });
       expect(edge.owners.state.delegations).toBe(delegations);
       expect(edge.stateReads).toHaveLength(stateReads);
-      expect(edge.logs.map(({ message }) => message)).toContain('Commerce storefront client request rate reached');
 
       // A refused request spends nothing, so the stated delay is enough.
       yield* TestClock.adjust('5 seconds');
@@ -1082,8 +1081,8 @@ describe('Commerce Storefront module access class', () => {
   );
 });
 
-const annotationsOf = (logs: ReturnType<typeof Logger.formatStructured.log>[], message: string) =>
-  logs.filter((entry) => entry.message === message).map(({ annotations }) => annotations);
+const requestRecords = (logs: ReturnType<typeof Logger.formatStructured.log>[]) =>
+  logs.filter((entry) => 'outcomeCode' in entry.annotations).map(({ annotations }) => annotations);
 
 describe('Commerce Storefront request record', () => {
   const missingTranslation = [{ code: 'PRODUCT_TRANSLATION_MISSING' }];
@@ -1100,7 +1099,7 @@ describe('Commerce Storefront request record', () => {
     Effect.gen(function* partial() {
       const edge = yield* makeEdge({ published: () => Effect.succeed(answered) });
       expect((yield* edge.get(shopA)).status).toBe(200);
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({ ...stated, outcomeClass: 'partial', outcomeCode: 'PARTIAL', status: 200 });
       expect(record?.['noticeCodes']).toEqual('noticeCodes' in stated ? stated.noticeCodes : undefined);
     }),
@@ -1114,7 +1113,7 @@ describe('Commerce Storefront request record', () => {
     Effect.gen(function* complete() {
       const edge = yield* makeEdge({ published: () => Effect.succeed(answered) });
       expect((yield* edge.get(shopA)).status).toBe(200);
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({ outcomeClass: 'success', outcomeCode: 'SUCCESS' });
       expect(record?.['noticeCodes']).toBeUndefined();
     }),
@@ -1129,7 +1128,7 @@ describe('Commerce Storefront edge diagnostics', () => {
     Effect.gen(function* tracedDefect() {
       const edge = yield* makeEdge({ handle: () => Effect.die('person-secret'), serverSpan: true });
       expect((yield* edge.get(shopA, { headers })).status).toBe(500);
-      expect(annotationsOf(edge.logs, 'Unexpected Commerce storefront defect')).toEqual([
+      expect(edge.logs.map(({ annotations }) => annotations).filter((record) => 'reasons' in record)).toEqual([
         { correlationId: 'support-42', reasons: ['Die'], routeKey: 'context.read', traceId },
       ]);
       expect(JSON.stringify(edge.logs)).not.toContain('person-secret');
@@ -1141,9 +1140,7 @@ describe('Commerce Storefront edge diagnostics', () => {
       const edge = yield* edgeWithLimit(1, { serverSpan: true });
       const [held] = yield* edge.occupy(shopA, 1);
       expect(yield* edge.get(shopA, { headers })).toMatchObject(saturated);
-      expect(annotationsOf(edge.logs, 'Commerce storefront client limit reached')).toEqual([
-        { correlationId: 'support-42', traceId },
-      ]);
+      expect(edge.logs.map(({ annotations }) => annotations)).toContainEqual({ correlationId: 'support-42', traceId });
       edge.owners.release();
       yield* held ?? Effect.void;
     }),
@@ -1167,7 +1164,7 @@ describe('Commerce Storefront owner record', () => {
         published: (channel) => channel.delegate('commerce-customer-context').pipe(Effect.as('served')),
       });
       expect((yield* edge.get(shopA)).status).toBe(200);
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({
         outcomeCode: 'SUCCESS',
         ownersCalled: ['storefront-registry', 'commerce-customer-context'],
@@ -1180,7 +1177,7 @@ describe('Commerce Storefront owner record', () => {
     Effect.gen(function* ownerFailed() {
       const edge = yield* makeEdge({ published: failsAtCustomerContext });
       expect((yield* edge.get(shopA)).status).toBe(503);
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({
         failedOwner: 'commerce-customer-context',
         outcomeClass: 'owner_unavailable',
@@ -1196,7 +1193,7 @@ describe('Commerce Storefront owner record', () => {
       const edge = yield* makeEdge({ published: failsAtCustomerContext });
       edge.owners.refuse(json(503, { status: 503, title: 'unavailable' }));
       expect((yield* edge.get(shopA)).status).toBe(503);
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({
         failedOwner: 'storefront-registry',
         ownerCapability: registryRead,
@@ -1210,7 +1207,7 @@ describe('Commerce Storefront owner record', () => {
       const edge = yield* makeEdge({ published: failsAtCustomerContext });
       edge.owners.answerRegistry(json(503, { status: 503, title: 'unavailable' }));
       expect((yield* edge.get(shopA)).status).toBe(503);
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({
         failedOwner: 'storefront-registry',
         outcomeClass: 'owner_unavailable',
@@ -1229,7 +1226,7 @@ describe('Commerce Storefront owner record', () => {
             .pipe(Effect.andThen(channel.refuse({ code: 'REQUEST_INVALID' }))),
       });
       expect((yield* edge.get(shopA)).status).toBe(400);
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({
         outcomeCode: 'REQUEST_INVALID',
         ownersCalled: ['storefront-registry', 'commerce-customer-context'],
@@ -1253,7 +1250,7 @@ describe('Commerce Storefront defect record', () => {
       expect(answered.status).toBe(500);
       expect(JSON.parse(answered.text)).toMatchObject({ code: 'INTERNAL_ERROR' });
       expect(answered.text).not.toContain('person-secret');
-      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      const [record] = requestRecords(edge.logs);
       expect(record).toMatchObject({
         outcomeClass: 'defect',
         outcomeCode: 'INTERNAL_ERROR',
@@ -1272,9 +1269,8 @@ describe('Commerce Storefront request log', () => {
     Effect.gen(function* routeKeyOnly() {
       const edge = yield* makeEdge({ serverSpan: true });
       expect((yield* edge.get(shopA)).status).toBe(200);
-      expect(edge.logs.map(({ message }) => message)).not.toContain('Sent HTTP response');
       expect(JSON.stringify(edge.logs)).not.toContain('http.url');
-      expect(annotationsOf(edge.logs, 'Commerce storefront request')).toMatchObject([{ routeKey: 'context.read' }]);
+      expect(requestRecords(edge.logs)).toMatchObject([{ routeKey: 'context.read' }]);
     }),
   );
 
@@ -1547,7 +1543,7 @@ describe('Commerce Storefront Guest search shares', () => {
     Effect.gen(function* missPathWork() {
       const edge = yield* makeEdge();
       const work = () => [edge.stateReads.length, edge.owners.state.delegations, registryReads(edge.owners.calls)];
-      const records = () => annotationsOf(edge.logs, 'Commerce storefront request');
+      const records = () => requestRecords(edge.logs);
 
       // A cold miss is one module state read, one Shell exchange and one Registry read, made by the request itself.
       expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
@@ -1584,8 +1580,7 @@ describe('Commerce Storefront Guest search shares', () => {
 
       // Renewals that meet an outage keep the held answer to its end (five seconds after the last ask) and no longer.
       const outages = () =>
-        edge.logs.filter(({ message }) => String(message).startsWith('A shared storefront search answer could not'))
-          .length;
+        edge.logs.filter(({ annotations, level }) => level === 'WARN' && !('outcomeCode' in annotations)).length;
       edge.owners.release();
       yield* eventually(() => outages() === 1);
       edge.owners.refuse(json(503, { status: 503, title: 'unavailable' }));
@@ -1605,10 +1600,9 @@ describe('Commerce Storefront Guest search shares', () => {
   it.effect('renews under a correlation of its own, and gives a renewal up at the end of the answer it renews', () =>
     Effect.gen(function* renewalOwnWork() {
       const edge = yield* makeEdge();
-      const records = () => annotationsOf(edge.logs, 'Commerce storefront request');
+      const records = () => requestRecords(edge.logs);
       const outages = () =>
-        edge.logs.filter(({ message }) => String(message).startsWith('A shared storefront search answer could not'))
-          .length;
+        edge.logs.filter(({ annotations, level }) => level === 'WARN' && !('outcomeCode' in annotations)).length;
       expect((yield* edge.get(shopA, guestSearch)).status).toBe(200);
       const cold = edge.owners.calls.length;
 

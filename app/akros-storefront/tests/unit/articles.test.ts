@@ -14,11 +14,12 @@ describe("blog articles are Content on blog-<slug> uses", () => {
   });
 
   it("takes the first paragraph as the perex and the SEO entries as metadata", () => {
-    const article = articleOf(decodeContent(publishedArticle({ useKey: "blog-venkovni-srouby" })));
+    const source = publishedArticle({ useKey: "blog-venkovni-srouby" });
+    const article = articleOf(decodeContent(source));
     expect(article).toMatchObject({
-      perex: "Jak vybrat šroub, který venku vydrží.",
-      seoDescription: "Průvodce výběrem venkovních šroubů.",
-      seoTitle: "Šrouby pro venkovní použití | AKROS",
+      perex: source.blocks[0].spans?.[0]?.text,
+      seoDescription: source.seo.entries[1].text,
+      seoTitle: source.seo.entries[0].text,
       slug: "venkovni-srouby",
     });
     expect(article?.blocks.map((block) => block.blockId)).toEqual(["materialy", "text", "seznam"]);

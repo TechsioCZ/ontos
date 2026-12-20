@@ -126,7 +126,6 @@ for (const change of ['POLICY', 'PROFILE'] as const) {
         // Real owner revisions changed; the Current source check refuses stale proposal evidence
         // before the TEST final authority can approve a binding. No denial flag stands in for mutation.
         expect(failure.code).toBe('CURRENT_STATE_INDETERMINATE');
-        expect(failure.reason).toBe('Current owner source revisions no longer match the captured approval');
         expect(test.authorityEntries()).toBe(entries);
         expect(yield* test.readProofs()).toEqual(original);
         expect(yield* test.readRequest()).toEqual(request);

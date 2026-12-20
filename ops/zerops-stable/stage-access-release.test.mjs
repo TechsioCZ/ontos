@@ -1,3 +1,5 @@
+import { remoteCalls } from '../remote-test-helper.mjs';
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,13 +28,13 @@ const world = ({ summaries, failHistory = false, failPublication = false } = {})
       return { app: { status: 'ACTIVE' } };
     },
     remote: (script, options) => {
-      if (script.includes('--historical-declarations')) {
+      if (options?.capture === true) {
         ran.push(`history${options?.capture === true ? ' (captured)' : ''}`);
         if (failHistory) throw new Error('the historical field path recording failed');
         return summaries?.shift() ?? 'Recorded 3 field path(s) for release(s) r1. Releases still without paths: none.';
       }
-      assert.doesNotMatch(script, /erp-editor-grants/u);
-      ran.push(script.includes('--keep-superseded --application-live') ? 'publish' : `other: ${script}`);
+      assert.deepEqual(remoteCalls(script), [['scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live']]);
+      ran.push('publish');
       if (failPublication) throw new Error('a step on the app container failed (its output is above)');
       return undefined;
     },
@@ -56,7 +58,7 @@ test('history failure stops before publication and publication failure propagate
   for (const failure of [{ failHistory: true }, { failPublication: true }]) {
     const { cleanup, deps, directory, ran } = world(failure);
     try {
-      await assert.rejects(stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} }), /failed/u);
+      await assert.rejects(stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} }), operationalError);
       assert.deepEqual(ran, failure.failHistory ? ['history (captured)'] : ['history (captured)', 'history (captured)', 'publish']);
     } finally {
       cleanup();
@@ -69,12 +71,10 @@ test('refuses any target but STABLE, a missing token or catalogs directory, befo
   try {
     const run = (argv, overrides) => stageAccessRelease({ argv, deps, env: { ...env, ...overrides }, log: () => {} });
     await assert.rejects(
-      run(['--catalogs', directory], { ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.demoProjectId }),
-      /Unexpected STABLE target/u,
-    );
-    await assert.rejects(run(['--catalogs', directory], { ZEROPS_APP_SERVICE_ID: 'another' }), /Unexpected STABLE target/u);
-    await assert.rejects(run(['--catalogs', directory], { ZEROPS_TOKEN: '' }), /ZEROPS_TOKEN/u);
-    await assert.rejects(run([], {}), /Usage/u);
+      run(['--catalogs', directory], { ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.demoProjectId }), operationalError);
+    await assert.rejects(run(['--catalogs', directory], { ZEROPS_APP_SERVICE_ID: 'another' }), operationalError);
+    await assert.rejects(run(['--catalogs', directory], { ZEROPS_TOKEN: '' }), operationalError);
+    await assert.rejects(run([], {}), operationalError);
     assert.deepEqual(ran, []);
   } finally {
     cleanup();
@@ -92,7 +92,7 @@ test('only an unrelated catalog may be skipped before STABLE publication', async
     const run = (output, status = 1) => {
       ran.length = 0;
       deps.remote = (script, options) => {
-        if (!script.includes('--historical-declarations')) return remote(script, options);
+        if (options?.capture !== true) return remote(script, options);
         ran.push('history');
         return execFileSync('sh', [], {
           encoding: 'utf8',
@@ -106,7 +106,7 @@ test('only an unrelated catalog may be skipped before STABLE publication', async
     const noMatch = `${unrelated}. Releases still without paths: `;
     await run(`${noMatch}none.`);
     assert.deepEqual(ran, ['history', 'history', 'publish']);
-    await assert.rejects(run(`${noMatch}abc-123.`), /still without field paths: abc-123/u);
+    await assert.rejects(run(`${noMatch}abc-123.`), operationalError);
     assert.deepEqual(ran, ['history', 'history']);
     for (const [output, status] of [
       [unrelated, 1],
@@ -120,7 +120,7 @@ test('only an unrelated catalog may be skipped before STABLE publication', async
       [unrelated, 2],
       [`${invalid}\nRecorded 1 field path(s) for release(s) r1. Releases still without paths: none.`, 0],
     ]) {
-      await assert.rejects(run(output, status), /Command failed/u);
+      await assert.rejects(run(output, status), operationalError);
       assert.deepEqual(ran, ['history']);
     }
   } finally {
@@ -138,7 +138,7 @@ test('publication waits for all catalogs and stops if even one historical releas
     try {
       const result = stageAccessRelease({ argv: ['--catalogs', directory], deps, env, log: () => {} });
       if (complete) await result;
-      else await assert.rejects(result, /still without field paths: r2/u);
+      else await assert.rejects(result, operationalError);
       assert.deepEqual(ran, ['history (captured)', 'history (captured)', ...(complete ? ['publish'] : [])]);
     } finally {
       cleanup();

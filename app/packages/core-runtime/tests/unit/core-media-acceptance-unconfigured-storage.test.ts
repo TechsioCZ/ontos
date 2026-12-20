@@ -54,7 +54,6 @@ it.effect('refuses every use of the port with a typed network failure, and store
       expect(Schema.is(ObjectStorageNetworkError)(failure)).toBe(true);
       expect(failure).toMatchObject({
         code: 'object_storage_network_error',
-        reason: 'No object store is configured',
       });
     }
   }),

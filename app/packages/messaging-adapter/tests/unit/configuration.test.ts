@@ -107,18 +107,18 @@ describe('only a deployment with no provider variable at all has no adapter (#16
 
   it.effect.each(missing)('%s: the sender configuration is broken and said so', ([, variables]) =>
     Effect.gen(function* brokenDeployment() {
-      const { configuration, logged } = yield* resolved(variables);
+      const { configuration, errors, logged } = yield* resolved(variables);
       expect(usable(configuration)).toStrictEqual([]);
-      expect(logged).toContain('PROVIDER_SENDERS_MISSING');
+      expect(errors).toContain('PROVIDER_SENDERS_MISSING');
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
 
   it.effect('an empty webhook variable does not skip the cross-check', () =>
     Effect.gen(function* emptyWebhooks() {
-      const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: empty }));
+      const { configuration, errors, logged } = yield* resolved(twoSenders(undefined, { webhooks: empty }));
       expect(usable(configuration)).toStrictEqual([]);
-      expect(logged).toContain('PROVIDER_WEBHOOKS_UNREADABLE');
+      expect(errors).toContain('PROVIDER_WEBHOOKS_UNREADABLE');
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
@@ -131,10 +131,12 @@ const webhookReference = unsetReference('ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS'
 describe('a webhook variable that is an unresolved deployment reference counts as unset (#1655)', () => {
   it.effect('does not stop the senders: no route can exist before the secret does', () =>
     Effect.gen(function* notSetYet() {
-      const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: webhookReference }));
+      const { configuration, errors, logged, warnings } = yield* resolved(
+        twoSenders(undefined, { webhooks: webhookReference }),
+      );
       expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
-      expect(logged).toContain('PROVIDER_WEBHOOKS_UNSET_REFERENCE');
-      expect(logged).not.toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+      expect(warnings).toContain('PROVIDER_WEBHOOKS_UNSET_REFERENCE');
+      expect(errors).not.toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
       expect(logged).not.toContain('migrator_');
     }),
   );
@@ -210,9 +212,9 @@ describe('a present configuration that cannot be read leaves no sender (#1638)',
 
   it.effect.each(unreadable)('%s', ([, variables, code]) =>
     Effect.gen(function* unusable() {
-      const { configuration, logged } = yield* resolved(variables);
+      const { configuration, errors, logged } = yield* resolved(variables);
       expect(usable(configuration)).toStrictEqual([]);
-      expect(logged).toContain(code);
+      expect(errors).toContain(code);
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
@@ -232,9 +234,9 @@ describe('an entry that cannot be used takes only its own Tenant with it (#1638)
 
   it.effect.each(broken)('%s', ([, override]) =>
     Effect.gen(function* brokenEntry() {
-      const { configuration, logged } = yield* resolved(twoSenders([{ ...senderA, ...override }, senderB]));
+      const { configuration, errors, logged } = yield* resolved(twoSenders([{ ...senderA, ...override }, senderB]));
       expect(usable(configuration)).toStrictEqual([TENANT_B]);
-      expect(logged).toContain('PROVIDER_SENDER_UNUSABLE');
+      expect(errors).toContain('PROVIDER_SENDER_UNUSABLE');
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
@@ -243,9 +245,11 @@ describe('an entry that cannot be used takes only its own Tenant with it (#1638)
     Effect.gen(function* ambiguous() {
       const second = { ...senderA, accountRef: 'account-c', apiKey: 're_fictional_secret_c' };
       for (const tenantId of [TENANT_A, TENANT_A.toUpperCase()]) {
-        const { configuration, logged } = yield* resolved(twoSenders([senderA, { ...second, tenantId }, senderB]));
+        const { configuration, errors, logged } = yield* resolved(
+          twoSenders([senderA, { ...second, tenantId }, senderB]),
+        );
         expect(usable(configuration)).toStrictEqual([TENANT_B]);
-        expect(logged).toContain('PROVIDER_SENDER_AMBIGUOUS');
+        expect(errors).toContain('PROVIDER_SENDER_AMBIGUOUS');
         expect(secretsIn(logged)).toStrictEqual([]);
       }
     }),
@@ -265,9 +269,9 @@ describe('an endpoint outside the Resend API origin is refused at load (#1638)',
 
   it.effect.each(foreign)('%s', (endpoint) =>
     Effect.gen(function* foreignHost() {
-      const { configuration, logged } = yield* resolved(twoSenders([{ ...senderA, endpoint }, senderB]));
+      const { configuration, errors, logged } = yield* resolved(twoSenders([{ ...senderA, endpoint }, senderB]));
       expect(usable(configuration)).toStrictEqual([TENANT_B]);
-      expect(logged).toContain('PROVIDER_SENDER_ENDPOINT_NOT_ALLOWED');
+      expect(errors).toContain('PROVIDER_SENDER_ENDPOINT_NOT_ALLOWED');
       expect(logged).not.toContain('example.test');
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
@@ -275,14 +279,14 @@ describe('an endpoint outside the Resend API origin is refused at load (#1638)',
 
   it.effect('a plaintext Resend endpoint is refused too', () =>
     Effect.gen(function* plaintext() {
-      const { configuration, logged } = yield* resolved(
+      const { configuration, errors } = yield* resolved(
         twoSenders([
           { ...senderA, endpoint: new URL('/emails', 'https://api.resend.com').href.replace(/^https:/u, 'http:') },
           senderB,
         ]),
       );
       expect(usable(configuration)).toStrictEqual([TENANT_B]);
-      expect(logged).toContain('PROVIDER_SENDER_UNUSABLE');
+      expect(errors).toContain('PROVIDER_SENDER_UNUSABLE');
     }),
   );
 
@@ -312,20 +316,20 @@ describe('a credential declared for another account is refused at load (#1641)',
   it.effect('a credential with no declared account is used but never silently', () =>
     Effect.gen(function* undeclaredAccount() {
       const { apiKeyAccountRef: _omitted, ...undeclared } = senderA;
-      const { configuration, logged } = yield* resolved(twoSenders([undeclared, senderB]));
+      const { configuration, logged, warnings } = yield* resolved(twoSenders([undeclared, senderB]));
       expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
-      expect(logged).toContain('PROVIDER_SENDER_KEY_ACCOUNT_UNDECLARED');
+      expect(warnings).toContain('PROVIDER_SENDER_KEY_ACCOUNT_UNDECLARED');
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
 
   it.effect('a credential declared for another account leaves that Tenant alone without a sender', () =>
     Effect.gen(function* otherAccount() {
-      const { configuration, logged } = yield* resolved(
+      const { configuration, errors, logged } = yield* resolved(
         twoSenders([{ ...senderA, apiKeyAccountRef: 'account-y' }, senderB]),
       );
       expect(usable(configuration)).toStrictEqual([TENANT_B]);
-      expect(logged).toContain('PROVIDER_SENDER_KEY_ACCOUNT_MISMATCH');
+      expect(errors).toContain('PROVIDER_SENDER_KEY_ACCOUNT_MISMATCH');
       expect(logged).not.toContain('account-y');
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
@@ -333,11 +337,11 @@ describe('a credential declared for another account is refused at load (#1641)',
 
   it.effect('a credential declaration outside the account alphabet is unreadable', () =>
     Effect.gen(function* unreadableDeclaration() {
-      const { configuration, logged } = yield* resolved(
+      const { configuration, errors } = yield* resolved(
         twoSenders([{ ...senderA, apiKeyAccountRef: 'account a' }, senderB]),
       );
       expect(usable(configuration)).toStrictEqual([]);
-      expect(logged).toContain('PROVIDER_SENDERS_UNREADABLE');
+      expect(errors).toContain('PROVIDER_SENDERS_UNREADABLE');
     }),
   );
 });
@@ -372,9 +376,9 @@ describe('two Tenants use one provider account only where each says so (#1638)',
 
   it.effect.each(notApproved)('%s: neither Tenant has a sender', ([, senders]) =>
     Effect.gen(function* unshared() {
-      const { configuration, logged } = yield* resolved(twoSenders(senders));
+      const { configuration, errors, logged } = yield* resolved(twoSenders(senders));
       expect(usable(configuration)).toStrictEqual([]);
-      expect(logged).toContain('PROVIDER_ACCOUNT_NOT_SHARED');
+      expect(errors).toContain('PROVIDER_ACCOUNT_NOT_SHARED');
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
@@ -417,9 +421,9 @@ describe('where webhook entries are configured too, every sender is one of them 
         [{ ...webhookOf(senderA), tenantId: TENANT_B }, webhookOf(senderB)],
       ];
       for (const webhooks of cases) {
-        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        const { configuration, errors, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
         expect(usable(configuration)).toStrictEqual([TENANT_B]);
-        expect(logged).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+        expect(errors).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
         expect(secretsIn(logged)).toStrictEqual([]);
       }
     }),
@@ -434,10 +438,10 @@ describe('where webhook entries are configured too, every sender is one of them 
         [{ ...webhookOf(senderA), unknown: true }, webhookOf(senderB)],
       ];
       for (const webhooks of cases) {
-        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        const { configuration, errors, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
         expect(usable(configuration)).toStrictEqual([TENANT_B]);
-        expect(logged).toContain('PROVIDER_WEBHOOK_UNUSABLE');
-        expect(logged).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+        expect(errors).toContain('PROVIDER_WEBHOOK_UNUSABLE');
+        expect(errors).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
         expect(secretsIn(logged)).toStrictEqual([]);
       }
     }),
@@ -449,10 +453,10 @@ describe('where webhook entries are configured too, every sender is one of them 
       Effect.gen(function* isolated() {
         const { routeKey: _routeKey, ...withoutRouteKey } = webhookOf(senderA);
         const webhooks = [webhookOf(senderA), withoutRouteKey, webhookOf(senderB)];
-        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        const { configuration, errors, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
         expect(usable(configuration)).toStrictEqual([TENANT_B]);
-        expect(logged).toContain('PROVIDER_WEBHOOK_UNUSABLE');
-        expect(logged).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+        expect(errors).toContain('PROVIDER_WEBHOOK_UNUSABLE');
+        expect(errors).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
         expect(secretsIn(logged)).toStrictEqual([]);
       }),
   );
@@ -464,10 +468,10 @@ describe('where webhook entries are configured too, every sender is one of them 
         [webhookOf(senderA), webhookOf(senderB), 'not an entry'],
       ];
       for (const webhooks of cases) {
-        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        const { configuration, errors } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
         expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
-        expect(logged).toContain('PROVIDER_WEBHOOK_UNUSABLE');
-        expect(logged).not.toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+        expect(errors).toContain('PROVIDER_WEBHOOK_UNUSABLE');
+        expect(errors).not.toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
       }
     }),
   );
@@ -481,9 +485,9 @@ describe('where webhook entries are configured too, every sender is one of them 
     Effect.gen(function* secretCount() {
       const secrets = Array.from({ length: count }, (_, index) => signingSecretOf(`account-a-${index}`));
       const webhooks = [{ ...webhookOf(senderA), signingSecrets: secrets }, webhookOf(senderB)];
-      const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+      const { configuration, errors, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
       expect(usable(configuration)).toStrictEqual(senders);
-      expect(logged.includes('PROVIDER_WEBHOOK_UNUSABLE')).toBe(count > 2);
+      expect(errors.includes('PROVIDER_WEBHOOK_UNUSABLE')).toBe(count > 2);
       expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );

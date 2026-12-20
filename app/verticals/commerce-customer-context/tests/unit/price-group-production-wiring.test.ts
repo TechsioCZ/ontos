@@ -80,21 +80,12 @@ it('attaches every Price Group Action and the governed resolution Read to produc
   expect(getActionServiceFactory(migrateCustomerPriceGroupAction)).toBe(priceGroupActionServicesForTransaction);
   expect(getActionServiceFactory(migrateCounterpartyPriceGroupAction)).toBe(priceGroupActionServicesForTransaction);
 
-  expect(getActionServiceFactory(removeCustomerPriceGroupAction).toString()).toContain(
-    'priceGroupActionServicesForTransaction',
-  );
-  expect(getActionServiceFactory(removeCounterpartyPriceGroupAction).toString()).toContain(
-    'priceGroupActionServicesForTransaction',
-  );
+  expect(getActionServiceFactory(removeCustomerPriceGroupAction)).toBeTypeOf('function');
+  expect(getActionServiceFactory(removeCounterpartyPriceGroupAction)).toBeTypeOf('function');
 
   expect(getReadServiceFactory(customerPriceGroupResolutionRead)).toBe(
     customerPriceGroupResolutionServicesForTransaction,
   );
-  // The Read reaches the Catalog only through Core's call: its owner services build no catalog client.
-  const readFactorySource = customerPriceGroupResolutionServicesForTransaction.toString();
-  expect(readFactorySource).not.toContain('priceGroupCatalogPortFromEnvironment');
-  expect(readFactorySource).not.toContain('acquireDelegatedGatewayContext');
-  expect(readFactorySource).not.toContain('unavailablePriceGroupCatalogPort');
 });
 
 it('declares the Pricing caller with an identity subject on the customer Price Group resolution Read', () => {

@@ -27,9 +27,9 @@ describe("variant filter dimensions", () => {
       { ...variant, id: "b", label: "vrut 4.5 x 25 /A4", parameters: [], priceMinor: 99_000 },
     ];
     const filters = getVariantRangeFilters(product, variants);
-    expect(filters.map((filter) => [filter.label, filter.bounds, filter.step])).toEqual([
-      ["Průměr (mm)", [3.5, 4.5], 0.1],
-      ["Délka (mm)", [16, 25], 1],
+    expect(filters.map((filter) => [filter.dimension, filter.bounds, filter.step])).toEqual([
+      ["diameter", [3.5, 4.5], 0.1],
+      ["length", [16, 25], 1],
     ]);
     expect(filters.map((filter) => [filter.dimension, filter.unit])).toEqual([
       ["diameter", "mm"],
@@ -43,11 +43,7 @@ describe("variant filter dimensions", () => {
       { ...variant, id: "a", label: "plech 0.5x1000x2000", parameters: [] },
       { ...variant, id: "b", label: "plech 1.0x1250x2500", parameters: [] },
     ]);
-    expect(filters.map((filter) => filter.label)).toEqual([
-      "Tloušťka (mm)",
-      "Šířka (mm)",
-      "Délka (mm)",
-    ]);
+    expect(filters.map((filter) => filter.dimension)).toEqual(["thickness", "width", "length"]);
     expect(filters[0].bounds).toEqual([0.5, 1]);
   });
 
@@ -57,14 +53,16 @@ describe("variant filter dimensions", () => {
       { ...variant, id: "b", label: "trubka 30x2.0", parameters: [] },
     ];
     expect(
-      getVariantRangeFilters({ name: "TRUBKY KRUHOVÉ" }, variants).map((filter) => filter.label),
-    ).toEqual(["Vnější průměr (mm)", "Tloušťka stěny (mm)"]);
+      getVariantRangeFilters({ name: "TRUBKY KRUHOVÉ" }, variants).map(
+        (filter) => filter.dimension,
+      ),
+    ).toEqual(["outerDiameter", "wallThickness"]);
     expect(
       getVariantRangeFilters(
         { name: "TRUBKY ČTVERCOVÉ" },
         variants.map((item) => ({ ...item, label: item.label.replace("x", "x25x") })),
-      ).map((filter) => filter.label),
-    ).toEqual(["Šířka (mm)", "Tloušťka stěny (mm)"]);
+      ).map((filter) => filter.dimension),
+    ).toEqual(["width", "wallThickness"]);
   });
 
   it("does not assign made-up dimensions to unknown families or three-part fasteners", () => {
@@ -88,8 +86,11 @@ describe("variant filter dimensions", () => {
       parameters: [{ label: "Vnitřní průměr", unit: "", value: String(value) }],
     }));
     expect(
-      getVariantRangeFilters({ name: "PODLOŽKY" }, variants).map((filter) => filter.label),
-    ).toEqual(["Vnitřní průměr"]);
+      getVariantRangeFilters({ name: "PODLOŽKY" }, variants).map((filter) => [
+        filter.bounds,
+        filter.unit,
+      ]),
+    ).toEqual([[[2.2, 2.7], undefined]]);
     expect(
       getVariantRangeFilters({ name: "PODLOŽKY" }, [
         variants[0],

@@ -796,10 +796,9 @@ describe("compact owner search evidence", () => {
     );
   });
   it("does not treat an invalid catalog market as a historical unmarketed page", () => {
+    expect(projectProducts({ products: [card()] }).products).toHaveLength(1);
     for (const market of [null, { marketId: "m" }, { currency: "ZZZ", marketId: "m" }]) {
-      expect(() => projectProducts({ market, products: [card()] })).toThrow(
-        "Invalid catalog market snapshot",
-      );
+      expect(() => projectProducts({ market, products: [card()] })).toThrow(Error);
     }
   });
   it("rejects malformed/unconfigured market evidence rather than falling back to CZK", () => {

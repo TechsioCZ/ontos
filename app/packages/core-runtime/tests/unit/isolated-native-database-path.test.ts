@@ -1,8 +1,11 @@
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { ConfigProvider, Effect, Layer } from 'effect';
+import { ConfigProvider, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
+import {
+  IsolatedNativeDatabaseError,
+  makeIsolatedNativeDatabaseFixture,
+} from '../../src/testing/isolated-native-database.ts';
 import { makeApplicationCompositionSnapshotFixture } from '../../src/testing/module-contract.ts';
 
 for (const purpose of [
@@ -32,9 +35,7 @@ for (const purpose of [
             ),
           ),
         );
-        expect(failure).toMatchObject({
-          reason: 'Isolated native database fixtures are forbidden in deployed environments',
-        });
+        expect(Schema.is(IsolatedNativeDatabaseError)(failure)).toBe(true);
       }),
     ),
   );

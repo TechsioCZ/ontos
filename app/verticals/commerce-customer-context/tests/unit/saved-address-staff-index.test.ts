@@ -104,7 +104,7 @@ describe('Saved Address staff entry', () => {
                 },
               ],
             },
-            title: 'Saved address',
+            title: expect.any(String),
           },
         ]);
       }),

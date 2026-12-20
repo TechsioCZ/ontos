@@ -45,16 +45,20 @@ describe("CartContent", () => {
       </CartProvider>,
     );
 
-    expect(await screen.findByText("Test product")).not.toBeNull();
-    expect(screen.getByRole("spinbutton", { name: "Množství: Test product" })).toHaveProperty(
-      "value",
-      "2",
-    );
+    await screen.findByRole("spinbutton");
+    expect(screen.getByRole("spinbutton")).toHaveProperty("value", "2");
 
-    await user.click(screen.getByRole("button", { name: "Odebrat Test product" }));
+    const remove = screen
+      .getByRole("spinbutton")
+      .closest("tr")
+      ?.querySelector("td:last-child button");
+    if (!remove) {
+      throw new Error("Missing removal action");
+    }
+    await user.click(remove);
 
     await waitFor(() => {
-      expect(screen.getByText("Košík je zatím prázdný.")).not.toBeNull();
+      expect(screen.queryByRole("spinbutton")).toBeNull();
     });
     expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null")).toEqual({
       lines: [],
@@ -68,7 +72,7 @@ describe("CartContent", () => {
       </CartProvider>,
     );
 
-    expect(await screen.findByText("Košík je zatím prázdný.")).not.toBeNull();
-    expect(screen.queryByText("Test product")).toBeNull();
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByRole("spinbutton")).toBeNull();
   });
 });

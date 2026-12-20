@@ -28,7 +28,7 @@ import {
 } from '../../src/external-identity-client.ts';
 import { GatewayContextResponseSchema, GatewayReloadRequiredProblemSchema } from '../../src/gateway-context.ts';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Cause, Context, Effect, Layer, Redacted, Schema } from 'effect';
+import { Cause, Context, Effect, Layer, Redacted, Schema, SchemaIssue } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { inspect } from 'node:util';
@@ -521,7 +521,9 @@ it.effect('rejects an unusable session credential on the wire without echoing it
       const failure = yield* Schema.decodeUnknownEffect(wire)({ ...referenceOnly, sessionCredential }).pipe(
         Effect.flip,
       );
-      expect(inspect(failure.message)).toContain('sessionCredential');
+      expect(SchemaIssue.makeFormatterStandardSchemaV1()(failure.issue).issues).toContainEqual(
+        expect.objectContaining({ path: ['sessionCredential'] }),
+      );
       expect(failure.message).not.toContain('secret');
     }
   }),

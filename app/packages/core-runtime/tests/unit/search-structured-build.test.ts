@@ -127,8 +127,8 @@ const attempt = (structured: CoreSearchStructuredDocumentInput | null, options: 
 };
 const built = (structured: CoreSearchStructuredDocumentInput, options: BuildOptions = {}): StructuredIndexDocument =>
   Result.getOrThrow(attempt(structured, options));
-const reason = (result: Result.Result<unknown, { readonly reason: string }>) =>
-  Result.isFailure(result) ? result.failure.reason : null;
+const failureCode = (result: Result.Result<unknown, { readonly code: string }>) =>
+  Result.isFailure(result) ? result.failure.code : undefined;
 
 /** Positions of one lexeme as `<position><weight>`; `[]` = positionless; `undefined` = absent. */
 const at = (vector: LexemeVector | null, lexeme: string) =>
@@ -378,12 +378,14 @@ it('the member form of a phrase probe is the conjunction of its member-level tok
 
 it('a morphology profile needs the lexicon of its identity; a plain profile ignores a lexicon', () => {
   const structured = { ...emptyStructured, fields: [{ role: 'title', text: 'Dětský stůl' }] };
-  expect(reason(attempt(structured, { profile: morphologyProfile }))).toContain('morphology analyzer');
+  expect(failureCode(attempt(structured, { profile: morphologyProfile }))).toBe('core_search_projection_invalid');
   const other: MorphologyLexicon = {
     ...lexicon,
     identity: { ...identity, dictionaryVersion: identity.analyzerVersion },
   };
-  expect(reason(attempt(structured, { lexicon: other, profile: morphologyProfile }))).toContain('morphology analyzer');
+  expect(failureCode(attempt(structured, { lexicon: other, profile: morphologyProfile }))).toBe(
+    'core_search_projection_invalid',
+  );
   expect(keys(built(structured, { lexicon }).full)).toEqual(['t:detsky', 't:stul']);
 });
 
@@ -468,9 +470,13 @@ it('the full vector carries the facet marker of every term value, made from the 
 
 it('a document is not built without the allocated id of every term value', () => {
   const missing = new Map([...shirtKeyIds].filter(([valueKey]) => valueKey !== blue));
-  expect(reason(attempt(shirt, { keyIds: missing }))).toContain('allocated key id');
-  expect(reason(attempt(shirt, { keyIds: new Map([...shirtKeyIds, [red, -1]]) }))).toContain('allocated key id');
-  expect(reason(attempt(shirt, { keyIds: new Map([...shirtKeyIds, [red, 1.5]]) }))).toContain('allocated key id');
+  expect(failureCode(attempt(shirt, { keyIds: missing }))).toBe('core_search_projection_invalid');
+  expect(failureCode(attempt(shirt, { keyIds: new Map([...shirtKeyIds, [red, -1]]) }))).toBe(
+    'core_search_projection_invalid',
+  );
+  expect(failureCode(attempt(shirt, { keyIds: new Map([...shirtKeyIds, [red, 1.5]]) }))).toBe(
+    'core_search_projection_invalid',
+  );
   // An id nothing in the document uses is ignored.
   expect(Result.isSuccess(attempt(emptyStructured, { keyIds: shirtKeyIds }))).toBe(true);
 });
@@ -776,17 +782,20 @@ it('the fingerprint is stable and changes with the content, the hit and the prof
 });
 
 it('a document without structured content or outside its profile is invalid', () => {
-  expect(reason(attempt(null))).toContain('needs structured content');
-  expect(reason(attempt({ ...emptyStructured, fields: [{ role: 'subtitle', text: 'x' }] }))).toContain('field role');
-  expect(reason(attempt({ ...shirt, members: [redMember, redMember] }))).toContain('repeats a member key');
+  expect(failureCode(attempt(null))).toBe('core_search_projection_invalid');
+  expect(failureCode(attempt({ ...emptyStructured, fields: [{ role: 'subtitle', text: 'x' }] }))).toBe(
+    'core_search_projection_invalid',
+  );
+  expect(failureCode(attempt({ ...shirt, members: [redMember, redMember] }))).toBe('core_search_projection_invalid');
 });
 
 it('a document with a row-visibility fact the structured read cannot enforce is not indexed', () => {
-  const visibility = 'row-visibility fact';
   const assignee = { assignedPrincipalId: '20000000-0000-4000-8000-000000000002' };
-  expect(reason(attempt(emptyStructured, { document: assignee }))).toContain(visibility);
-  expect(reason(attempt(shirt, { document: assignee }))).toContain(visibility);
-  expect(reason(attempt(emptyStructured, { document: { archived: true } }))).toContain(visibility);
+  expect(failureCode(attempt(emptyStructured, { document: assignee }))).toBe('core_search_projection_invalid');
+  expect(failureCode(attempt(shirt, { document: assignee }))).toBe('core_search_projection_invalid');
+  expect(failureCode(attempt(emptyStructured, { document: { archived: true } }))).toBe(
+    'core_search_projection_invalid',
+  );
   // Positive control: the same content without the fact is an ordinary index document.
   expect(built(emptyStructured).hit.archived).toBe(false);
 });

@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -91,14 +92,14 @@ test('native owner lifecycle: no dry-run or verify writes, recover after lost co
       }),
     );
   scheduled = true;
-  await assert.rejects(run('apply'), { message: /scheduled change/ });
+  await assert.rejects(run('apply'), operationalError);
   assert.equal(keys.size, 0);
   scheduled = false;
   reads = 0;
   await run('dry-run');
-  await assert.rejects(run('verify'));
+  await assert.rejects(run('verify'), operationalError);
   assert.equal(keys.size, 0);
-  await assert.rejects(run('apply'), /lost reply/);
+  await assert.rejects(run('apply'), operationalError);
   assert.equal(reads, 4);
   await run('apply');
   await run('verify');
@@ -133,6 +134,6 @@ test('new or switched offer currency flows through discovery; missing or duplica
     const expected = await read([{ ...config, currency }]);
     assert.equal(expected[0].currency, currency);
   }
-  await assert.rejects(read([]));
-  await assert.rejects(read([config, { ...config, currency: 'CHF' }]));
+  await assert.rejects(read([]), operationalError);
+  await assert.rejects(read([config, { ...config, currency: 'CHF' }]), operationalError);
 });

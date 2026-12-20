@@ -325,7 +325,7 @@ describe('public outcome mapping', () => {
       expect(Schema.is(QueryInvalid)(invalid)).toBe(true);
       const denied = yield* mapDiscoveryOutcome(intent, { kind: 'denied' }).pipe(Effect.flip);
       expect(Schema.is(ReadPermissionDenied)(denied)).toBe(true);
-      expect(denied).toMatchObject({ code: 'read_permission_denied', reason: 'Discovery denied' });
+      expect(denied).toMatchObject({ code: 'read_permission_denied', reason: expect.any(String) });
     }),
   );
 

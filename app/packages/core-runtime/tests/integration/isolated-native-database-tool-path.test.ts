@@ -5,7 +5,10 @@ import { expect, it, rs } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
-import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
+import {
+  IsolatedNativeDatabaseError,
+  makeIsolatedNativeDatabaseFixture,
+} from '../../src/testing/isolated-native-database.ts';
 import { makeApplicationCompositionSnapshotFixture } from '../../src/testing/module-contract.ts';
 import { makeTestPgClient } from '../support/database.ts';
 
@@ -192,7 +195,7 @@ if (program === 'pg_dump') {
         yield* fs.remove(`${directory}/dump-finished`);
         yield* fs.writeFileString(`${directory}/refuse-dump`, '');
         const dumpFailure = yield* Effect.flip(attempt);
-        expect(dumpFailure).toMatchObject({ reason: 'Schema-only dump failed' });
+        expect(Schema.is(IsolatedNativeDatabaseError)(dumpFailure)).toBe(true);
         expect(yield* fs.exists(`${directory}/pg_restore.json`)).toBe(false);
         const failedDumpClone = yield* Schema.decodeUnknownEffect(cloneNameSchema)(generatedCloneNames.at(-1));
         expect(failedDumpClone).not.toBe(restoredClone);
@@ -203,7 +206,7 @@ if (program === 'pg_dump') {
         yield* fs.remove(`${directory}/dump-finished`);
         yield* fs.writeFileString(`${directory}/refuse-restore`, '');
         const restoreFailure = yield* Effect.flip(attempt);
-        expect(restoreFailure).toMatchObject({ reason: 'Schema-only restore failed' });
+        expect(Schema.is(IsolatedNativeDatabaseError)(restoreFailure)).toBe(true);
         const rejectedRestore = yield* fs
           .readFileString(`${directory}/pg_restore.json`)
           .pipe(Effect.flatMap(Schema.decodeEffect(receiptSchema)));

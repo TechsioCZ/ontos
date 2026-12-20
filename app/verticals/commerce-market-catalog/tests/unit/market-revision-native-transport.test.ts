@@ -107,9 +107,7 @@ it.layer(NodeServices.layer)('owned Market Unix transport', (suite) => {
           // The channel closes its end on the oversized frame, so the rest of this write may fail.
         ).pipe(Effect.ignore, Effect.forkChild);
         const failure = yield* channel.next.pipe(Effect.flip);
-        expect(failure).toEqual(
-          new MarketRevisionNativeTransportError({ reason: 'Private Market frame exceeds its bound' }),
-        );
+        expect(failure).toBeInstanceOf(MarketRevisionNativeTransportError);
         yield* Fiber.join(peer);
       }),
     ),

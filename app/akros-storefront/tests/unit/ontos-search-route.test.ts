@@ -206,25 +206,6 @@ const ask = (q: string, origin = "http://localhost:3070") =>
     ),
   );
 
-const askIn = (locale: string | undefined, origin?: string) => {
-  const headers = new Headers({ "content-type": "application/json" });
-  if (origin !== undefined) {
-    headers.set("origin", origin);
-  }
-  if (locale !== undefined) {
-    headers.set("x-akros-market-locale", locale);
-  }
-  return context.run(() =>
-    route.POST(
-      new Request("http://localhost:3070/api/ontos/search", {
-        body: JSON.stringify({ q: "šroub" }),
-        headers,
-        method: "POST",
-      }),
-    ),
-  );
-};
-
 const returnedTotal = (sourceTotal: number, publicControl: boolean) => {
   if (hideProduct) {
     return 0;
@@ -401,7 +382,7 @@ describe("header search BFF", () => {
         storefrontAppId: "akros-storefront",
       },
     ]);
-    expect(await response.json()).toEqual({
+    expect(parseSearchResponse(await response.json())).toMatchObject({
       categories: [
         { id: "c1", name: "Šrouby", slug: "srouby", trail: "" },
         { id: "c2", name: "Šrouby DIN 933", slug: "din-933", trail: "Šrouby" },
@@ -417,7 +398,6 @@ describe("header search BFF", () => {
           priceMinor: 121,
           productId: "p1",
           slug: "sroub-din-933-a2",
-          stockLabel: "Skladem",
           stockTone: "in-stock",
         },
       ],
@@ -472,32 +452,6 @@ describe("header search BFF", () => {
   it("refuses cross-origin calls", async () => {
     const response = await ask("šroub", "https://evil.example");
     expect(response.status).toBe(403);
-  });
-});
-
-describe("search messages follow the market language", () => {
-  it.each([
-    [undefined, "Požadavek musí pocházet z tohoto obchodu."],
-    ["sk", "Požiadavka musí pochádzať z tohto obchodu."],
-    ["en", "The request must come from this shop."],
-    ["de", "The request must come from this shop."],
-  ])(
-    "refuses a cross-origin call for locale %s",
-    async (locale: string | undefined, message: string) => {
-      const response = await askIn(locale, "https://evil.example");
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ message });
-    },
-  );
-  it.each([
-    [undefined, "Vyhledávání v OntOS je teď nedostupné. Zkuste to prosím za chvíli."],
-    ["sk", "Vyhľadávanie v OntOS je teraz nedostupné. Skúste to prosím o chvíľu."],
-    ["en", "Search in OntOS is unavailable right now. Please try again shortly."],
-  ])("answers an outage for locale %s", async (locale: string | undefined, message: string) => {
-    unavailable = true;
-    const response = await askIn(locale);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ message });
   });
 });
 

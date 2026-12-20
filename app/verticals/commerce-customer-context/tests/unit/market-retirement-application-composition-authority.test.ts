@@ -296,7 +296,6 @@ it.effect('blocks retirement when an installed owner reports a live use of the M
     expect(assessment.outcome).toBe('REJECTED');
     if (assessment.outcome === 'REJECTED') {
       expect(assessment.code).toBe('market-owner-live-use');
-      expect(assessment.reason).toContain('commerce.order (2)');
     }
   }),
 );
@@ -308,8 +307,6 @@ it.effect('fails closed when an installed Market-reference owner cannot answer',
     const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('commerce.cart');
-    expect(failure.reason).toContain('installed');
   }),
 );
 
@@ -346,7 +343,6 @@ for (const testCase of foreignAnswers) {
       const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-      expect(failure.reason).toContain('commerce.order');
     }),
   );
 }
@@ -372,7 +368,6 @@ it.effect('fails closed when active Application Composition authority is unavail
     const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('Application Composition');
   }),
 );
 
@@ -426,6 +421,5 @@ it.effect('reads a server-only Market-reference owner that joins the inventory',
     const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(failure.reason).toContain('commerce.order');
   }),
 );

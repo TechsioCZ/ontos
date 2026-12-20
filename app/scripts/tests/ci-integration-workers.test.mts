@@ -13,6 +13,9 @@ import {
   isIntegrationWorkerEndpoint,
 } from '../ci/integration-worker-environment.mts';
 
+const sampleFile = 'sample.test.ts';
+const workerLimit = '--pool.maxWorkers';
+const integrationScript = 'test:integration';
 const testPath = '/usr/bin:/bin';
 const integrationSuitesScript = fileURLToPath(new URL('../ci/run-integration-suites.sh', import.meta.url));
 
@@ -96,13 +99,29 @@ it('points every scheduled package suite at the services of its own lane', () =>
   expect(packages.size).toBeGreaterThan(0);
   // An owner row runs only the worker clusters: a suite without this setup connects to the job's source database,
   // which no service of that row listens on.
-  const unprovisioned = [...packages].filter(
-    (directory) =>
-      !readFileSync(new URL(`${directory}/rstest.config.ts`, app), 'utf-8').includes(
-        'scripts/ci/integration-worker-setup.mts',
-      ),
+  const setups = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Array(Schema.String))))(
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+    const setups = [];
+    for (const directory of process.argv.slice(1)) {
+      const config = (await import(directory + '/rstest.config.ts')).default;
+      setups.push(config.projects.find(project => project.name === 'integration')?.setupFiles);
+    }
+    process.stdout.write(JSON.stringify(setups));
+  `,
+        ...packages,
+      ],
+      { cwd: fileURLToPath(app), encoding: 'utf-8', stdio: 'pipe' },
+    ),
   );
-  expect(unprovisioned).toEqual([]);
+  expect(setups).toHaveLength(packages.size);
+  for (const files of setups) {
+    expect(files).toContain('../../scripts/ci/integration-worker-setup.mts');
+  }
 });
 
 it('keeps a single-worker package process in the scheduler-owned lane', () => {
@@ -117,6 +136,22 @@ it('keeps a single-worker package process in the scheduler-owned lane', () => {
   expect(current?.SPICEDB_ENDPOINT).toBe('localhost:55052');
 });
 
+const fields = (tokens: string[]) =>
+  Object.fromEntries(
+    tokens.map((entry) => {
+      const [key, value, ...extra] = entry.split('=');
+      if (key === undefined || key === '' || value === undefined || value === '' || extra.length > 0) {
+        throw new Error('Invalid event field');
+      }
+      return [key, value];
+    }),
+  );
+const records = (file: string) =>
+  readFileSync(file, 'utf-8')
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' '));
+
 it.effect('records only case ordinals, durations and fixed categories from native failures', () =>
   Effect.gen(function* checkFailureEvents() {
     const app = mkdtempSync(path.join(tmpdir(), 'ontos-events-'));
@@ -127,7 +162,7 @@ it.effect('records only case ordinals, durations and fixed categories from nativ
       project: 'private project',
       status: 'fail' as const,
       testId: 'private id',
-      testPath: path.join(app, 'sample.test.ts'),
+      testPath: path.join(app, sampleFile),
     };
     try {
       reporter.onTestFileResult({
@@ -144,10 +179,10 @@ it.effect('records only case ordinals, durations and fixed categories from nativ
         ],
       });
       yield* Effect.promise(() => Promise.resolve(reporter.onTestRunEnd()));
-      expect(readFileSync(output, 'utf-8').trim().split('\n').toSorted()).toEqual([
-        'sample.test.ts case=2 duration_ms=13 reason=assertion',
-        'sample.test.ts case=3 reason=timeout',
-        'sample.test.ts case=4 reason=other',
+      expect(records(output).map(([file, ...tokens]) => ({ file, ...fields(tokens) }))).toEqual([
+        { case: '2', duration_ms: '13', file: sampleFile, reason: 'assertion' },
+        { case: '3', file: sampleFile, reason: 'timeout' },
+        { case: '4', file: sampleFile, reason: 'other' },
       ]);
     } finally {
       rmSync(app, { force: true, recursive: true });
@@ -163,9 +198,10 @@ it('launches package and root suites with the assigned lane and propagates failu
   const script = integrationSuitesScript;
   writeFileSync(
     mise,
-    '#!/bin/sh\nprintf "%s\\n" "$ONTOS_CI_WORKER_SLOT" "$*" > "$LAUNCH_OUTPUT"\nexit "$LAUNCH_STATUS"\n',
+    '#!/bin/sh\nprintf "%s\\n" "$ONTOS_CI_WORKER_SLOT" "$@" > "$LAUNCH_OUTPUT"\nexit "$LAUNCH_STATUS"\n',
   );
   chmodSync(mise, 0o755);
+  const launch = () => readFileSync(output, 'utf-8').trimEnd().split('\n');
   const launchEnvironment = {
     LAUNCH_OUTPUT: output,
     LAUNCH_STATUS: '0',
@@ -174,60 +210,221 @@ it('launches package and root suites with the assigned lane and propagates failu
   };
   try {
     execFileSync('/bin/bash', [script, '--task', pricingSelector], { env: launchEnvironment });
-    expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
+    expect(launch()).toEqual([
       '2',
-      'exec -- pnpm --filter ./verticals/pricing run test:integration --pool.maxWorkers 1 --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts',
+      'exec',
+      '--',
+      'pnpm',
+      '--filter',
+      './verticals/pricing',
+      'run',
+      integrationScript,
+      workerLimit,
+      '1',
+      '--exclude',
+      'tests/integration/market-revision-whole-current-pricing-postgres.test.ts',
     ]);
     execFileSync('/bin/bash', [script, '--task', 'root:2/4'], {
       env: launchEnvironment,
     });
-    expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
+    expect(launch()).toEqual([
       '2',
-      'exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --shard 2/4 --exclude scripts/integration/organization-source-customer-owner-conformance.test.mts --exclude scripts/integration/organization-source-customer-identity-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-owner-conformance.test.mts --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --exclude scripts/integration/scoped-owner-migrations.test.mts --exclude scripts/integration/migrator-runtime-owner-access.test.mts --exclude scripts/integration/stage-recovery-lifecycle.test.mts --exclude scripts/integration/vat-deploy-sequence.test.mts --exclude scripts/integration/content-acceptance.test.mts --exclude scripts/integration/channel-publication-owner-admission.test.mts --exclude scripts/integration/commerce-search-discovery.test.mts',
+      'exec',
+      '--',
+      'pnpm',
+      'exec',
+      'rstest',
+      '--project',
+      'integration',
+      workerLimit,
+      '1',
+      '--shard',
+      '2/4',
+      '--exclude',
+      'scripts/integration/organization-source-customer-owner-conformance.test.mts',
+      '--exclude',
+      'scripts/integration/organization-source-customer-identity-conformance.test.mts',
+      '--exclude',
+      'scripts/integration/symmy-c14-customer-owner-conformance.test.mts',
+      '--exclude',
+      'scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts',
+      '--exclude',
+      'scripts/integration/symmy-c14-pricing-routes-conformance.test.mts',
+      '--exclude',
+      'scripts/integration/scoped-owner-migrations.test.mts',
+      '--exclude',
+      'scripts/integration/migrator-runtime-owner-access.test.mts',
+      '--exclude',
+      'scripts/integration/stage-recovery-lifecycle.test.mts',
+      '--exclude',
+      'scripts/integration/vat-deploy-sequence.test.mts',
+      '--exclude',
+      'scripts/integration/content-acceptance.test.mts',
+      '--exclude',
+      'scripts/integration/channel-publication-owner-admission.test.mts',
+      '--exclude',
+      'scripts/integration/commerce-search-discovery.test.mts',
     ]);
     execFileSync('/bin/bash', [script, '--task', './verticals/commerce-customer-context#2/4'], {
       env: launchEnvironment,
     });
-    expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
+    expect(launch()).toEqual([
       '2',
-      'exec -- pnpm --filter ./verticals/commerce-customer-context run test:integration --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/organization-profile-ico-migration-postgres.test.ts --exclude tests/integration/stage-recovery-lane15-lifecycle.test.ts',
+      'exec',
+      '--',
+      'pnpm',
+      '--filter',
+      './verticals/commerce-customer-context',
+      'run',
+      integrationScript,
+      workerLimit,
+      '1',
+      '--shard',
+      '2/4',
+      '--exclude',
+      'tests/integration/organization-profile-ico-migration-postgres.test.ts',
+      '--exclude',
+      'tests/integration/stage-recovery-lane15-lifecycle.test.ts',
     ]);
     // The migration and recovery proofs run alone as whole tasks, never inside a shard of their package.
     for (const [task, command] of [
       [
         './packages/core-runtime#2/4',
-        'exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/action-authority-v2-migration.test.ts --exclude tests/integration/application-composition-authority-migration.test.ts --exclude tests/integration/application-composition-durable-work-migration.test.ts --exclude tests/integration/auth-namespace-migration.test.ts --exclude tests/integration/contacts-identity-migration.test.ts --exclude tests/integration/search-v2-cutover-migration.test.ts',
+        [
+          'exec',
+          '--',
+          'pnpm',
+          '--filter',
+          './packages/core-runtime',
+          'run',
+          integrationScript,
+          workerLimit,
+          '1',
+          '--shard',
+          '2/4',
+          '--exclude',
+          'tests/integration/action-authority-v2-migration.test.ts',
+          '--exclude',
+          'tests/integration/application-composition-authority-migration.test.ts',
+          '--exclude',
+          'tests/integration/application-composition-durable-work-migration.test.ts',
+          '--exclude',
+          'tests/integration/auth-namespace-migration.test.ts',
+          '--exclude',
+          'tests/integration/contacts-identity-migration.test.ts',
+          '--exclude',
+          'tests/integration/search-v2-cutover-migration.test.ts',
+        ],
       ],
       [
         'whole:storefront-acceptance',
-        'exec -- pnpm --filter ./apps/shell-super-app run test:integration tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1',
+        [
+          'exec',
+          '--',
+          'pnpm',
+          '--filter',
+          './apps/shell-super-app',
+          'run',
+          integrationScript,
+          'tests/integration/storefront-e0-acceptance.test.ts',
+          workerLimit,
+          '1',
+        ],
       ],
       [
         './verticals/party-registry#2/4',
-        'exec -- pnpm --filter ./verticals/party-registry run test:integration:shared --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/official-identifier-original-input-migration.test.ts --exclude tests/integration/verification-removal-migration.test.ts',
+        [
+          'exec',
+          '--',
+          'pnpm',
+          '--filter',
+          './verticals/party-registry',
+          'run',
+          'test:integration:shared',
+          workerLimit,
+          '1',
+          '--shard',
+          '2/4',
+          '--exclude',
+          'tests/integration/official-identifier-original-input-migration.test.ts',
+          '--exclude',
+          'tests/integration/verification-removal-migration.test.ts',
+        ],
       ],
       [
         'whole:core-runtime-migrations',
-        'exec -- pnpm --filter ./packages/core-runtime run test:integration tests/integration/action-authority-v2-migration.test.ts tests/integration/application-composition-authority-migration.test.ts tests/integration/application-composition-durable-work-migration.test.ts tests/integration/auth-namespace-migration.test.ts tests/integration/contacts-identity-migration.test.ts tests/integration/search-v2-cutover-migration.test.ts --pool.maxWorkers 1',
+        [
+          'exec',
+          '--',
+          'pnpm',
+          '--filter',
+          './packages/core-runtime',
+          'run',
+          integrationScript,
+          'tests/integration/action-authority-v2-migration.test.ts',
+          'tests/integration/application-composition-authority-migration.test.ts',
+          'tests/integration/application-composition-durable-work-migration.test.ts',
+          'tests/integration/auth-namespace-migration.test.ts',
+          'tests/integration/contacts-identity-migration.test.ts',
+          'tests/integration/search-v2-cutover-migration.test.ts',
+          workerLimit,
+          '1',
+        ],
       ],
       [
         'whole:customer-context-migrations',
-        'exec -- pnpm --filter ./verticals/commerce-customer-context run test:integration tests/integration/organization-profile-ico-migration-postgres.test.ts tests/integration/stage-recovery-lane15-lifecycle.test.ts --pool.maxWorkers 1',
+        [
+          'exec',
+          '--',
+          'pnpm',
+          '--filter',
+          './verticals/commerce-customer-context',
+          'run',
+          integrationScript,
+          'tests/integration/organization-profile-ico-migration-postgres.test.ts',
+          'tests/integration/stage-recovery-lane15-lifecycle.test.ts',
+          workerLimit,
+          '1',
+        ],
       ],
       [
         'whole:party-migrations',
-        'exec -- pnpm --filter ./verticals/party-registry run test:integration:shared tests/integration/official-identifier-original-input-migration.test.ts tests/integration/verification-removal-migration.test.ts --pool.maxWorkers 1',
+        [
+          'exec',
+          '--',
+          'pnpm',
+          '--filter',
+          './verticals/party-registry',
+          'run',
+          'test:integration:shared',
+          'tests/integration/official-identifier-original-input-migration.test.ts',
+          'tests/integration/verification-removal-migration.test.ts',
+          workerLimit,
+          '1',
+        ],
       ],
     ] as const) {
       execFileSync('/bin/bash', [script, '--task', task], { env: launchEnvironment });
-      expect(readFileSync(output, 'utf-8').trim().split('\n'), task).toEqual(['2', command]);
+      expect(launch(), task).toEqual(['2', ...command]);
     }
     execFileSync('/bin/bash', [script, '--task', './verticals/privacy#2/4'], {
       env: launchEnvironment,
     });
-    expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
+    expect(launch()).toEqual([
       '2',
-      'exec -- pnpm --filter ./verticals/privacy run test:integration --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/privacy-composition-drain.test.ts',
+      'exec',
+      '--',
+      'pnpm',
+      '--filter',
+      './verticals/privacy',
+      'run',
+      integrationScript,
+      workerLimit,
+      '1',
+      '--shard',
+      '2/4',
+      '--exclude',
+      'tests/integration/privacy-composition-drain.test.ts',
     ]);
     for (const [task, file] of [
       ['whole:organization', 'organization-source-customer-owner-conformance'],
@@ -240,17 +437,31 @@ it('launches package and root suites with the assigned lane and propagates failu
       ['whole:vat-deploy-sequence', 'vat-deploy-sequence'],
     ] as const) {
       execFileSync('/bin/bash', [script, '--task', task], { env: launchEnvironment });
-      expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
+      expect(launch()).toEqual([
         '2',
-        `exec -- pnpm exec rstest --project integration scripts/integration/${file}.test.mts --pool.maxWorkers 1`,
+        'exec',
+        '--',
+        'pnpm',
+        'exec',
+        'rstest',
+        '--project',
+        'integration',
+        `scripts/integration/${file}.test.mts`,
+        workerLimit,
+        '1',
       ]);
     }
     const pricePatterns = new Map<string, RegExp>();
     for (const partition of ['markets', 'availability', 'outcomes']) {
       execFileSync('/bin/bash', [script, '--task', `whole:storefront-price-${partition}`], { env: launchEnvironment });
-      const command = readFileSync(output, 'utf-8');
-      expect(command).toContain('tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 -t ');
-      pricePatterns.set(partition, new RegExp(command.split(' -t ')[1]?.trim() ?? '', 'u'));
+      const command = launch();
+      expect(command.slice(-5, -1)).toEqual([
+        'tests/integration/commerce-storefront-price.test.ts',
+        workerLimit,
+        '1',
+        '-t',
+      ]);
+      pricePatterns.set(partition, new RegExp(command.at(-1) ?? '', 'u'));
     }
     for (const [name, expected] of [
       ['Market selection > keeps one application from pricing through another', 'markets'],
@@ -271,9 +482,14 @@ it('launches package and root suites with the assigned lane and propagates failu
     const privacyPatterns = new Map<string, RegExp>();
     for (const task of [privacyAdmissionTask, privacyRecoveryTask]) {
       execFileSync('/bin/bash', [script, '--task', task], { env: launchEnvironment });
-      const command = readFileSync(output, 'utf-8');
-      expect(command).toContain('tests/integration/privacy-composition-drain.test.ts --pool.maxWorkers 1 -t ');
-      privacyPatterns.set(task, new RegExp(command.split(' -t ')[1]?.trim() ?? '', 'u'));
+      const command = launch();
+      expect(command.slice(-5, -1)).toEqual([
+        'tests/integration/privacy-composition-drain.test.ts',
+        workerLimit,
+        '1',
+        '-t',
+      ]);
+      privacyPatterns.set(task, new RegExp(command.at(-1) ?? '', 'u'));
     }
     for (const [name, expectedTask] of [
       ['refuses foreign connection and elevated native identities before owned setup', privacyAdmissionTask],
@@ -300,17 +516,27 @@ it('launches package and root suites with the assigned lane and propagates failu
       ['whole:preproposal-approval', 'submits and approves'],
     ] as const) {
       execFileSync('/bin/bash', [script, '--task', task], { env: launchEnvironment });
-      expect(readFileSync(output, 'utf-8').trim().split('\n')).toEqual([
+      expect(launch()).toEqual([
         '2',
-        `exec -- pnpm --filter @app/commerce-customer-context run test:integration:native-preproposal -t ${name}`,
+        'exec',
+        '--',
+        'pnpm',
+        '--filter',
+        '@app/commerce-customer-context',
+        'run',
+        'test:integration:native-preproposal',
+        '-t',
+        name,
       ]);
     }
-    expect(() =>
-      execFileSync('/bin/bash', [script, '--task', pricingSelector], {
-        env: { ...launchEnvironment, LAUNCH_STATUS: '9' },
-        stdio: 'pipe',
-      }),
-    ).toThrow();
+    const pricingStatus = (slot: string) =>
+      spawnSync('/bin/bash', [script, '--task', pricingSelector], {
+        env: { ...launchEnvironment, LAUNCH_STATUS: '9', ONTOS_CI_WORKER_SLOT: slot },
+      }).status;
+    expect(pricingStatus('1')).toBe(9);
+    rmSync(output);
+    expect(pricingStatus('5')).toBe(2);
+    expect(existsSync(output)).toBe(false);
     const failures = path.join(directory, 'failures');
     const privacyShard = './verticals/privacy#2/8';
     const runLane = (task: string, status: string) =>
@@ -322,13 +548,15 @@ it('launches package and root suites with the assigned lane and propagates failu
     expect(runLane('./verticals/not-in-matrix', '9')).toBe(9);
     expect(existsSync(failures)).toBe(false);
     expect(runLane(privacyShard, '9')).toBe(9);
-    expect(readFileSync(failures, 'utf-8')).toBe('task=./verticals/privacy#2/8 slot=2 status=9 phase=execute\n');
+    const lane = { slot: '2', task: privacyShard };
+    expect(records(failures).map(fields)).toEqual([{ ...lane, phase: 'execute', status: '9' }]);
     const app = path.resolve(path.dirname(script), '../..');
     const tracked = 'verticals/privacy/tests/integration/privacy-composition-drain.test.ts';
     writeFileSync(
       mise,
       `#!/bin/sh
-case "$*" in *"--config $PWD/scripts/ci/gate.mts") ;; *) exit 88 ;; esac
+while [ "$#" -gt 2 ]; do shift; done
+[ "$1" = --config ] && [ "$2" = "$PWD/scripts/ci/gate.mts" ] || exit 88
 printf '%s' "$EVENTS" > "$ONTOS_INTEGRATION_EVENTS"
 exit "$LAUNCH_STATUS"
 `,
@@ -363,19 +591,13 @@ exit "$LAUNCH_STATUS"
         '8',
       ),
     ).toBe(8);
-    expect(readFileSync(failures, 'utf-8')).toBe(
-      'task=./verticals/privacy#2/8 slot=2 status=1 phase=reset\n' +
-        'task=./verticals/privacy#2/8 slot=2 status=17 phase=setup\n' +
-        'task=./verticals/privacy#2/8 slot=2 status=124 phase=test\n' +
-        `task=./verticals/privacy#2/8 slot=2 status=9 phase=test file=app/${tracked}\n` +
-        `task=./verticals/privacy#2/8 slot=2 status=8 phase=test file=app/${tracked} case=2 duration_ms=7 reason=timeout\n`,
-    );
-    expect(() =>
-      execFileSync('/bin/bash', [script, '--task', pricingSelector], {
-        env: { ...launchEnvironment, ONTOS_CI_WORKER_SLOT: '5' },
-        stdio: 'pipe',
-      }),
-    ).toThrow();
+    expect(records(failures).map(fields)).toEqual([
+      { ...lane, phase: 'reset', status: '1' },
+      { ...lane, phase: 'setup', status: '17' },
+      { ...lane, phase: 'test', status: '124' },
+      { ...lane, file: `app/${tracked}`, phase: 'test', status: '9' },
+      { ...lane, case: '2', duration_ms: '7', file: `app/${tracked}`, phase: 'test', reason: 'timeout', status: '8' },
+    ]);
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }

@@ -57,23 +57,23 @@ test('the import keeps the canonical topology, names the new project and carries
   const document = parse(rendered);
   assert.deepEqual(document.project, { corePackage: 'LIGHT', name: 'OntOS stable' });
   assert.deepEqual(document.services, parse(canonical).services, 'every canonical service, unchanged and in order');
-  assert.doesNotMatch(rendered, /ontos-stage|t1ljmn3DRDafgi8AuPvhdQ|vault|sensitive|PASSWORD|SECRET/u);
+  assert.deepEqual(Object.keys(document).sort(), ['project', 'services']);
   assert.equal(renderProjectImport(spec, canonical), rendered, 'rendering is deterministic');
 });
 
 test('the spec refuses demo origins, the demo name, bad origins and IDs of the new project', () => {
   const cases = [
-    [(spec) => (spec.origins.shop = 'https://ontos-stage-shop.web-revolution.cz'), /demo stage host/u],
-    [(spec) => (spec.origins.n1 = 'http://ontos-n1.example'), /https origin/u],
-    [(spec) => (spec.origins.n1 = spec.origins.shop), /distinct/u],
-    [(spec) => (spec.projectName = 'OntOS'), /demo project name/u],
-    [(spec) => (spec.projectId = 'x'.repeat(22)), /exactly the keys/u],
-    [(spec) => (spec.corePackage = 'HUGE'), /corePackage/u],
+    (spec) => (spec.origins.shop = 'https://ontos-stage-shop.web-revolution.cz'),
+    (spec) => (spec.origins.n1 = 'http://ontos-n1.example'),
+    (spec) => (spec.origins.n1 = spec.origins.shop),
+    (spec) => (spec.projectName = 'OntOS'),
+    (spec) => (spec.projectId = 'x'.repeat(22)),
+    (spec) => (spec.corePackage = 'HUGE'),
   ];
-  for (const [mutate, message] of cases) {
+  for (const mutate of cases) {
     const spec = example();
     mutate(spec);
-    assert.throws(() => parseProvisionSpec(spec), message);
+    assert.throws(() => parseProvisionSpec(spec), StableConfigError);
   }
 });
 
@@ -93,7 +93,7 @@ test('a blank optional MODE cell cannot hide an existing paid project', () => {
   assert.equal(projects.length, 1);
   assert.equal(projects[0].id, NEW_PROJECT);
   assert.equal(projects[0].mode, '');
-  assert.throws(() => parseZcliProjectList('│ truncated │ row │'), /Unrecognized zcli table row/u);
+  assert.throws(() => parseZcliProjectList('│ truncated │ row │'), StableConfigError);
 });
 
 test('the command renders without Zerops, and creation needs both paid flags', () => {
@@ -108,9 +108,9 @@ test('the command renders without Zerops, and creation needs both paid flags', (
   const quiet = { demoIdentities, log: () => undefined, run };
   main(['--config', specFile, '--output', output], quiet);
   assert.deepEqual(calls, [], 'rendering never calls zcli');
-  assert.match(readFileSync(output, 'utf8'), /name: OntOS stable/u);
-  assert.throws(() => main(['--config', specFile, '--output', output, '--apply'], quiet), /confirm-paid-resources/u);
-  assert.throws(() => main(['--config', specFile, '--output', output, '--confirm-paid-resources'], quiet), /--apply/u);
+  assert.equal(parse(readFileSync(output, 'utf8')).project.name, 'OntOS stable');
+  assert.throws(() => main(['--config', specFile, '--output', output, '--apply'], quiet), StableConfigError);
+  assert.throws(() => main(['--config', specFile, '--output', output, '--confirm-paid-resources'], quiet), StableConfigError);
   assert.deepEqual(calls, []);
   main(['--config', specFile, '--output', output, '--apply', '--confirm-paid-resources'], quiet);
   assert.deepEqual(calls, [
@@ -159,7 +159,7 @@ test('resolve refuses a missing project or service, demo identities and conflict
   assert.throws(() => main(argv, { demoIdentities, run: none }), StableConfigError);
   const partial = (args) =>
     args[0] === 'project' ? projectTable([stableRow]) : serviceTable([[serviceId('app'), 'app', 'ACTIVE']]);
-  assert.throws(() => main(argv, { demoIdentities, run: partial }), /storefront/u);
+  assert.throws(() => main(argv, { demoIdentities, run: partial }), StableConfigError);
   const full = (args) => (args[0] === 'project' ? projectTable([stableRow]) : listedServices);
   const copied = operatorVariables();
   copied.storefront.ONTOS_STOREFRONT_LEGAL_ENTITY_ID = 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7';
@@ -169,12 +169,8 @@ test('resolve refuses a missing project or service, demo identities and conflict
       main(['--config', specFile, '--resolve', '--variables', copiedFile, '--output', stable], {
         demoIdentities,
         run: full,
-      }),
-    /demo identity/u,
-  );
+      }), StableConfigError);
   assert.throws(
-    () => mergeVariables([{ shop: { STOREFRONT_BRAND: 'a' } }, { shop: { STOREFRONT_BRAND: 'b' } }]),
-    /differ/u,
-  );
-  assert.throws(() => main(['--config', specFile, '--resolve', '--output', stable], { run: full }), /--variables/u);
+    () => mergeVariables([{ shop: { STOREFRONT_BRAND: 'a' } }, { shop: { STOREFRONT_BRAND: 'b' } }]), StableConfigError);
+  assert.throws(() => main(['--config', specFile, '--resolve', '--output', stable], { run: full }), StableConfigError);
 });

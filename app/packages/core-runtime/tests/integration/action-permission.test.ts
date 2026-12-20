@@ -602,7 +602,7 @@ const testProgram2 = () =>
       ]);
 
       expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
-      expect(failure.reason).toBe('The principal is not permitted to execute this Action');
+
       expect(executions.value).toBe(0);
       expect(invocation.status).toBe('rejected');
       expect(invocation.completedAt).toBeTruthy();

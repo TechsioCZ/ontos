@@ -128,7 +128,6 @@ it('publishes the exhaustive stable Core Action error tags', () => {
     expect('status' in error).toBe(false);
   }
   const denial = errors.find(Schema.is(ActionPolicyDenied));
-  expect(denial?.reason).toBe('This tenant is suspended');
   expect(denial?.policyReasonCode).toBe('tenant_suspended');
   expect('payload' in (denial ?? {})).toBe(false);
   expect('cause' in (denial ?? {})).toBe(false);

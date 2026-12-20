@@ -16,8 +16,14 @@ const isTargetAddress = Schema.is(
 );
 const isSelectableAddress = Schema.is(
   Schema.Struct({
-    address: Schema.Struct({ postalCode: Schema.optionalKey(Schema.String) }),
-    displayLabel: Schema.String,
+    address: Schema.Struct({
+      city: Schema.String,
+      houseNumber: Schema.String,
+      line1: Schema.optionalKey(Schema.String),
+      orientationNumber: Schema.optionalKey(Schema.String),
+      postalCode: Schema.String,
+      street: Schema.String,
+    }),
   }),
 );
 
@@ -36,16 +42,18 @@ try {
   await page.goto(new URL("/cs", base).href, { waitUntil: "domcontentloaded" });
   await page.locator(".sf-catalog-product-card__image-link").first().click();
   // At least one in-stock, priced item is required on the first featured product.
-  const available = page.getByRole("button", { disabled: false, name: /^Koupit/u });
-  await page.getByRole("link", { exact: true, name: "Košík, 0 položek" }).waitFor();
+  const available = page.locator(
+    ".sf-variant-table__buy-button:enabled, .sf-purchase-form button:enabled:not(.sf-purchase-form__quantity-trigger)",
+  );
   await available.first().click();
-  await page.getByText("Přidáno do košíku", { exact: true }).waitFor();
+  await page.locator("[data-sf-cart-notification] a[href$='/kosik']").waitFor();
   await page.goto(new URL("/cs/kosik", base).href, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { exact: true, name: "Objednat bez registrace" }).click();
-  const shipping = page.locator('[data-scope="radio-group"][data-part="item"]').first();
-  await shipping.waitFor();
-  await shipping.click();
-  await page.getByRole("button", { exact: true, name: "Dodací údaje" }).click();
+  await page.locator('[aria-labelledby="checkout-choice"] button[data-sf-checkout-action]').click();
+  await page.locator('[data-sf-checkout-method="delivery"]:has(input[value="PPL"])').click();
+  await page
+    .locator('[data-sf-checkout-method="payment"]:has(input[value="BANK_TRANSFER_ADVANCE"])')
+    .click();
+  await page.locator('form:has([data-sf-checkout-methods]) button[type="submit"]').click();
   const street = page.locator('[data-address-field="billing-street"] input[role="combobox"]');
   await street.waitFor();
   /** @param {number} width The viewport width checked before moving to the next viewport. */
@@ -70,9 +78,16 @@ try {
     });
     assert.ok(suggestion !== undefined, "The live provider must return Bakalovo nábřeží 8, Brno");
     assert.ok(isSelectableAddress(suggestion), "The matching address must be selectable");
-    await page.getByRole("option", { exact: true, name: suggestion.displayLabel }).click();
-    assert.match(await street.inputValue(), /Bakalovo nábřeží.*8/u);
-    assert.equal(await page.locator("#billing-city").inputValue(), "Brno");
+    await page.getByRole("option").nth(result.suggestions.indexOf(suggestion)).click();
+    const line = suggestion.address.line1?.trim() ?? "";
+    const number = [suggestion.address.houseNumber, suggestion.address.orientationNumber]
+      .filter(Boolean)
+      .join("/");
+    assert.equal(
+      await street.inputValue(),
+      line === "" ? `${suggestion.address.street} ${number}` : line,
+    );
+    assert.equal(await page.locator("#billing-city").inputValue(), suggestion.address.city);
     assert.equal(
       await page.locator("#billing-postalCode").inputValue(),
       suggestion.address.postalCode,

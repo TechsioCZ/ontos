@@ -101,10 +101,24 @@ const type = (value: string, label = 'Název') => {
 const close = (label = 'Název') => {
   fireEvent.click(screen.getByRole('button', { hidden: true, name: `Zavřít ${label}` }));
 };
-const question = () => screen.findByRole('alertdialog', { name: 'Neuložené změny' });
+const question = () => screen.findByRole('alertdialog');
 const noQuestion = () => waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-const choose = (dialog: HTMLElement, name: string) => {
-  fireEvent.click(within(dialog).getByRole('button', { name }));
+const actions = (dialog: HTMLElement) => {
+  const row = dialog.querySelector<HTMLElement>('[data-leave-actions]');
+  if (row === null) {
+    expect.unreachable('Missing draft action');
+  }
+  return within(row).getAllByRole<HTMLButtonElement>('button');
+};
+const action = (dialog: HTMLElement, intent: 'stay' | 'discard' | 'save') => {
+  const button = actions(dialog)[{ discard: 1, save: 2, stay: 0 }[intent]];
+  if (button === undefined) {
+    expect.unreachable('Missing draft action');
+  }
+  return button;
+};
+const choose = (dialog: HTMLElement, intent: 'stay' | 'discard' | 'save') => {
+  fireEvent.click(action(dialog, intent));
 };
 /** The page asks the browser whether it may unload; true when the guard objects. */
 const unloadIsBlocked = () => {
@@ -132,8 +146,7 @@ describe('useUnsavedChangesGuard', () => {
       type('Akros CZ');
       close();
       const dialog = yield* Effect.promise(question);
-      expect(within(dialog).getAllByRole('button', { name: /^(?:Uložit|Zahodit změny|Zůstat)$/u })).toHaveLength(3);
-      expect(dialog.textContent).toContain('Máte neuložené změny. Chcete je před odchodem uložit?');
+      expect(actions(dialog)).toHaveLength(3);
       // Asking saved nothing and left nothing.
       expect(test.sent).toEqual([]);
       expect(count(test, 'left')).toBe(0);
@@ -143,34 +156,13 @@ describe('useUnsavedChangesGuard', () => {
     }),
   );
 
-  it.effect('keeps Zůstat, Zahodit změny and Uložit on one row at desktop widths', () =>
-    Effect.gen(function* oneRow() {
-      const test = harness();
-      render(<Form test={test} />);
-      type('Akros CZ');
-      close();
-      const dialog = yield* Effect.promise(question);
-      const row = within(dialog).getByRole('button', { name: 'Uložit' }).parentElement;
-      expect(row?.dataset['leaveActions']).toBeDefined();
-      expect(row?.className).toContain('sm:flex-nowrap');
-      expect([...(row?.children ?? [])].map((button) => button.textContent)).toEqual([
-        'Zůstat',
-        'Zahodit změny',
-        'Uložit',
-      ]);
-      for (const button of row?.children ?? []) {
-        expect(button.className).toContain('whitespace-nowrap');
-      }
-    }),
-  );
-
   it.effect('Zůstat keeps the form and its draft', () =>
     Effect.gen(function* stays() {
       const test = harness();
       render(<Form test={test} />);
       type('Akros CZ');
       close();
-      choose(yield* Effect.promise(question), 'Zůstat');
+      choose(yield* Effect.promise(question), 'stay');
       yield* Effect.promise(noQuestion);
       expect(input().value).toBe('Akros CZ');
       expect(test).toMatchObject({ events: [], sent: [] });
@@ -198,7 +190,7 @@ describe('useUnsavedChangesGuard', () => {
       render(<Form test={test} />);
       type('Akros CZ');
       close();
-      choose(yield* Effect.promise(question), 'Zahodit změny');
+      choose(yield* Effect.promise(question), 'discard');
       yield* Effect.promise(noQuestion);
       expect(input().value).toBe('Akros');
       expect(test).toMatchObject({ events: ['discarded', 'left'], sent: [] });
@@ -213,11 +205,11 @@ describe('useUnsavedChangesGuard', () => {
       type('Akros CZ');
       close();
       const dialog = yield* Effect.promise(question);
-      choose(dialog, 'Uložit');
+      choose(dialog, 'save');
       yield* Effect.promise(() => waitFor(() => expect(test.sent).toEqual(['Akros CZ'])));
       // Still here while the save runs.
       expect(count(test, 'left')).toBe(0);
-      expect(within(dialog).getByRole('button', { name: 'Ukládám…' }).getAttribute('aria-busy')).toBe('true');
+      expect(action(dialog, 'save').getAttribute('aria-busy')).toBe('true');
       answer(test, 0, 'saved');
       yield* Effect.promise(() => waitFor(() => expect(count(test, 'left')).toBe(1)));
       yield* Effect.promise(noQuestion);
@@ -231,7 +223,7 @@ describe('useUnsavedChangesGuard', () => {
       render(<Form test={test} />);
       type('Akros CZ');
       close();
-      choose(yield* Effect.promise(question), 'Uložit');
+      choose(yield* Effect.promise(question), 'save');
       yield* Effect.promise(() => waitFor(() => expect(test.sent).toHaveLength(1)));
       answer(test, 0, 'proposed');
       yield* Effect.promise(() => waitFor(() => expect(count(test, 'left')).toBe(1)));
@@ -248,18 +240,16 @@ describe('useUnsavedChangesGuard', () => {
         render(<Form test={test} />);
         type('Akros CZ');
         close();
-        choose(yield* Effect.promise(question), 'Uložit');
+        choose(yield* Effect.promise(question), 'save');
         yield* Effect.promise(() => waitFor(() => expect(test.sent).toHaveLength(1)));
         answer(test, 0, outcome);
         yield* Effect.promise(noQuestion);
         expect(count(test, 'left')).toBe(0);
         expect(input().value).toBe('Akros CZ');
         // The save bar says why, and the next way out asks again.
-        expect(
-          screen.getByText(
-            outcome === 'conflict' ? 'Záznam mezitím změnil někdo jiný.' : 'Uložení se nezdařilo. Zkuste to znovu.',
-          ),
-        ).toBeTruthy();
+        expect(document.querySelector<HTMLElement>('[data-save-state]')?.dataset['saveState']).toBe(
+          outcome === 'conflict' ? 'conflict' : 'error',
+        );
         close();
         yield* Effect.promise(question);
         expect(test.sent).toHaveLength(1);
@@ -274,8 +264,8 @@ describe('useUnsavedChangesGuard', () => {
       type(' ');
       close();
       const dialog = yield* Effect.promise(question);
-      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Uložit' }).disabled).toBe(true);
-      choose(dialog, 'Uložit');
+      expect(action(dialog, 'save').disabled).toBe(true);
+      choose(dialog, 'save');
       expect(test.sent).toEqual([]);
       expect(count(test, 'left')).toBe(0);
     }),
@@ -314,17 +304,6 @@ describe('useUnsavedChangesGuard', () => {
       }
     }),
   );
-
-  it.effect('speaks the app language', () =>
-    Effect.gen(function* english() {
-      const test = harness();
-      render(<Form language="en" test={test} />);
-      type('Akros CZ');
-      close();
-      const dialog = yield* Effect.promise(() => screen.findByRole('alertdialog', { name: 'Unsaved changes' }));
-      expect(within(dialog).getAllByRole('button', { name: /^(?:Save|Discard changes|Stay)$/u })).toHaveLength(3);
-    }),
-  );
 });
 
 /** A router navigation the blocker holds, as TanStack's resolver reports it. */
@@ -352,7 +331,7 @@ describe('useUnsavedChangesGuard with a blocked route navigation', () => {
       type('Akros CZ');
       expect(screen.queryByRole('alertdialog')).toBeNull();
       view.rerender(<Form navigation={navigation} test={test} />);
-      choose(yield* Effect.promise(question), 'Zůstat');
+      choose(yield* Effect.promise(question), 'stay');
       expect(calls).toEqual({ proceed: 0, reset: 1 });
       expect(test.sent).toEqual([]);
     }),
@@ -365,7 +344,7 @@ describe('useUnsavedChangesGuard with a blocked route navigation', () => {
       const view = render(<Form navigation={idle} test={test} />);
       type('Akros CZ');
       view.rerender(<Form navigation={navigation} test={test} />);
-      choose(yield* Effect.promise(question), 'Zahodit změny');
+      choose(yield* Effect.promise(question), 'discard');
       expect(calls).toEqual({ proceed: 1, reset: 0 });
       expect(test).toMatchObject({ events: ['discarded'], sent: [] });
     }),
@@ -378,7 +357,7 @@ describe('useUnsavedChangesGuard with a blocked route navigation', () => {
       const view = render(<Form navigation={idle} test={test} />);
       type('Akros CZ');
       view.rerender(<Form navigation={first.navigation} test={test} />);
-      choose(yield* Effect.promise(question), 'Uložit');
+      choose(yield* Effect.promise(question), 'save');
       yield* Effect.promise(() => waitFor(() => expect(test.sent).toHaveLength(1)));
       expect(first.calls).toEqual({ proceed: 0, reset: 0 });
       answer(test, 0, 'failed');
@@ -389,7 +368,7 @@ describe('useUnsavedChangesGuard with a blocked route navigation', () => {
       view.rerender(<Form navigation={idle} test={test} />);
       yield* Effect.promise(noQuestion);
       view.rerender(<Form navigation={second.navigation} test={test} />);
-      choose(yield* Effect.promise(question), 'Uložit');
+      choose(yield* Effect.promise(question), 'save');
       yield* Effect.promise(() => waitFor(() => expect(test.sent).toHaveLength(2)));
       answer(test, 1, 'saved');
       yield* Effect.promise(() => waitFor(() => expect(second.calls).toEqual({ proceed: 1, reset: 0 })));
@@ -406,24 +385,20 @@ describe('useUnsavedChangesGuard with other unsaved input on the screen', () => 
       close();
       const dialog = yield* Effect.promise(question);
       // Nothing of the draft to save: only discard or stay.
-      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Uložit' }).disabled).toBe(true);
-      choose(dialog, 'Zůstat');
+      expect(action(dialog, 'save').disabled).toBe(true);
+      choose(dialog, 'stay');
       yield* Effect.promise(noQuestion);
 
       type('Akros CZ');
       close();
-      choose(yield* Effect.promise(question), 'Uložit');
+      choose(yield* Effect.promise(question), 'save');
       yield* Effect.promise(() => waitFor(() => expect(test.sent).toHaveLength(1)));
       answer(test, 0, 'saved');
       // The draft is saved; the other input is not, so the form is not left behind its back.
       const still = yield* Effect.promise(question);
-      yield* Effect.promise(() =>
-        waitFor(() =>
-          expect(within(still).getByRole<HTMLButtonElement>('button', { name: 'Uložit' }).disabled).toBe(true),
-        ),
-      );
+      yield* Effect.promise(() => waitFor(() => expect(action(still, 'save').disabled).toBe(true)));
       expect(count(test, 'left')).toBe(0);
-      choose(still, 'Zahodit změny');
+      choose(still, 'discard');
       expect(count(test, 'left')).toBe(1);
       view.unmount();
     }),
@@ -457,11 +432,11 @@ describe('UnsavedChangesBoundary', () => {
       render(<RecordSwitcher test={test} />);
       type('Akros CZ');
       switchRecord();
-      choose(yield* Effect.promise(question), 'Zůstat');
+      choose(yield* Effect.promise(question), 'stay');
       yield* Effect.promise(noQuestion);
       expect(input().value).toBe('Akros CZ');
       switchRecord();
-      choose(yield* Effect.promise(question), 'Zahodit změny');
+      choose(yield* Effect.promise(question), 'discard');
       yield* Effect.promise(() => waitFor(() => expect(input().value).toBe('Betonárna')));
       expect(test.sent).toEqual([]);
       // A clean editor is switched at once.

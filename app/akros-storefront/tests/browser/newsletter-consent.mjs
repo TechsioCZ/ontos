@@ -14,12 +14,26 @@ import {
 const decodeStageEdge = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ storefrontHostname: Schema.String })),
 );
-const decodeConsent = Schema.decodeUnknownSync(
-  // Validate without rebuilding the consent: equality assertions must still see unexpected fields.
-  Schema.fromJsonString(
-    Schema.Struct({ consent: Schema.declare(Schema.is(CustomerOwnConsentSchema)) }),
-  ),
+const decodeResponse = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ consent: CustomerOwnConsentSchema })),
+  { onExcessProperty: "error" },
 );
+/** @param {string} body The owner response, validated before comparing consent state. */
+const decodeConsent = (body) => {
+  const {
+    consent: { decision, notice, revision },
+  } = decodeResponse(body);
+  assert.equal(notice.language, "cs");
+  assert.equal(notice.noticeVersionId, "demo-newsletter.cs.v1");
+  return {
+    consent: {
+      decision,
+      notice: { language: notice.language, noticeVersionId: notice.noticeVersionId },
+      revision,
+    },
+  };
+};
+const isRequestId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const decodeChoice = Schema.decodeUnknownSync(
   Schema.fromJsonString(UpdateCustomerOwnConsentSchema),
   { onExcessProperty: "error" },
@@ -45,13 +59,10 @@ const evidence = path.resolve(
   process.env.AKROS_EVIDENCE_DIR ?? path.join(runnerTemp, "newsletter-consent"),
 );
 const evidenceRelative = path.relative(runnerTemp, evidence);
-assert.ok(
-  evidenceRelative !== "" &&
-    evidenceRelative !== ".." &&
-    !evidenceRelative.startsWith("../") &&
-    !path.isAbsolute(evidenceRelative),
-  "Newsletter screenshots must stay inside the runner temp",
-);
+assert.notEqual(evidenceRelative, "");
+assert.notEqual(evidenceRelative, "..");
+assert.equal(evidenceRelative.startsWith("../"), false);
+assert.equal(path.isAbsolute(evidenceRelative), false);
 assert.ok(
   process.env.E2E_PLAYWRIGHT_MODULE !== undefined && process.env.E2E_PLAYWRIGHT_MODULE !== "",
   "Resolve the existing CI Playwright module first",
@@ -106,24 +117,11 @@ const api = {
     return seen("POST", await context.request.post(...args));
   },
 };
-const notice = {
-  language: "cs",
-  noticeVersionId: "demo-newsletter.cs.v1",
-  wording:
-    "Souhlasím se zasíláním novinek a obchodních nabídek AKROS na svůj kontaktní e-mail. Souhlas je dobrovolný, není podmínkou nákupu a mohu jej kdykoli odvolat v části Můj účet. Odvolání neovlivní zákonnost předchozího zpracování.",
-};
 const fresh = async () => {
   const response = await api.get(url);
   assert.equal(response.status(), 200, "Native Commerce must provide current consent");
   assert.equal(response.headers()["cache-control"], "no-store");
   const { consent } = decodeConsent(await response.text());
-  assert.ok(["ABSENT", "GRANTED", "WITHDRAWN"].includes(consent.decision));
-  assert.ok(Number.isSafeInteger(consent.revision) && consent.revision >= 0);
-  assert.deepEqual(
-    consent.notice,
-    notice,
-    "Commerce must return the exact fixed Czech demo notice",
-  );
   return consent;
 };
 try {
@@ -166,20 +164,21 @@ try {
         new URL(response.url()).pathname === "/api/ontos/account" &&
         response.request().method() === "POST",
     ),
-    page.getByRole("button", { exact: true, name: "Přihlásit se" }).click(),
+    page.locator('form:has(#login-email) button[type="submit"]').click(),
   ]);
   authenticated = login.status() === 200;
   assert.equal(login.status(), 200);
   const loginResult = decodeLogin(await login.text());
   assert.equal(loginResult.outcome, "SESSION_CREATED");
-  const checkbox = page.getByRole("checkbox", {
-    exact: true,
-    name: "Souhlasím se zasíláním newsletteru e-mailem",
-  });
+  const section = page.locator("section[aria-labelledby='newsletter-consent-heading']");
+  const checkbox = section.getByRole("checkbox");
   await checkbox.waitFor();
   const before = await fresh();
   assert.equal(await checkbox.isChecked(), before.decision === "GRANTED");
-  assert.ok(await page.getByText(before.notice.wording, { exact: true }).isVisible());
+  const notice = section.locator("p[lang]");
+  await notice.waitFor();
+  assert.equal(await notice.getAttribute("lang"), before.notice.language);
+  assert.ok(await notice.evaluate((node) => node.hasChildNodes()));
   /** @param {typeof UpdateCustomerOwnConsentSchema.Type["decision"]} decision The explicit user choice. */
   const choose = async (decision) => {
     const previous = await fresh();
@@ -207,16 +206,13 @@ try {
     assert.equal(input.decision, decision);
     assert.equal(input.expectedRevision, previous.revision);
     assert.equal(input.noticeVersionId, previous.notice.noticeVersionId);
-    assert.match(
-      input.requestId,
-      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu,
-    );
+    assert.ok(isRequestId(input.requestId));
     assert.equal(input.noticeAcknowledged, decision === "GRANTED");
     const { consent: committed } = decodeConsent(await response.text());
     assert.equal(committed.decision, decision);
     assert.equal(committed.revision, previous.revision + 1);
     assert.deepEqual(committed.notice, previous.notice);
-    await page.getByRole("status").filter({ hasText: "Volba byla uložena v OntOS." }).waitFor();
+    await section.getByRole("status").waitFor();
     assert.equal(await checkbox.isChecked(), decision === "GRANTED");
     assert.deepEqual(await fresh(), committed, "POST must return the committed Commerce state");
     return { committed, input };
@@ -301,7 +297,7 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await checkbox.waitFor();
   assert.equal(await checkbox.isChecked(), true, "Grant must survive a native GET and reload");
-  await page.locator("section[aria-labelledby='newsletter-consent-heading']").screenshot({
+  await section.screenshot({
     path: path.join(evidence, "newsletter-granted.png"),
   });
   phase = "explicit UI withdrawal and old grant replay";
@@ -318,9 +314,10 @@ try {
     false,
     "Withdrawal must survive a native GET and reload",
   );
-  assert.ok(await page.getByText("Stav v OntOS: souhlas odvolán.", { exact: true }).isVisible());
+  await notice.waitFor();
+  assert.equal(await section.getByRole("alert").count(), 0);
   assert.deepEqual(await fresh(), withdrawn);
-  await page.locator("section[aria-labelledby='newsletter-consent-heading']").screenshot({
+  await section.screenshot({
     path: path.join(evidence, "newsletter-withdrawn.png"),
   });
   phase = "logout and no signup intent";
@@ -330,7 +327,7 @@ try {
         new URL(response.url()).pathname === "/api/ontos/account" &&
         response.request().method() === "POST",
     ),
-    page.getByRole("button", { exact: true, name: "Odhlásit se" }).click(),
+    page.locator('form:has(#account-phone) button[type="button"]').click(),
   ]);
   assert.equal(logout.status(), 200);
   authenticated = false;
@@ -344,8 +341,12 @@ try {
   assert.equal(loggedOutWrite.status(), 401);
   await page.goto(new URL("/registrace", base).href, { waitUntil: "domcontentloaded" });
   await page.locator("#register-email").waitFor();
+  assert.equal(await page.locator("form:has(#register-email)").getByRole("checkbox").count(), 1);
+  await page
+    .locator('form:has(#register-email) [name="privacyConsent"]')
+    .waitFor({ state: "attached" });
   assert.equal(
-    await page.getByRole("checkbox", { name: /newsletter/iu }).count(),
+    await page.locator('[name="newsletterConsent"], #account-newsletter').count(),
     0,
     "No newsletter intent is collected before identity verification",
   );

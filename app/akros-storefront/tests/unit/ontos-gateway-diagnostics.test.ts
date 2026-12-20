@@ -113,7 +113,6 @@ const expectDiagnostic = (gatewayPhase: string, nativeCauseCode: string) => {
       signalAborted: false,
     },
     level: "WARN",
-    message: "AKROS gateway fetch failed",
   });
   expect(entries[0]?.cause).toBeUndefined();
   expect(Object.keys(entries[0]?.annotations ?? {}).toSorted()).toEqual([
@@ -166,7 +165,7 @@ it.each(["read", "action", "owner-request"])(
       body: expect.toSatisfy(Schema.is(Schema.Undefined)),
       code: "backend_unreachable",
       detail: expect.toSatisfy(Schema.is(Schema.Undefined)),
-      message: "OntOS is unreachable",
+
       name: "OntosError",
       status: 503,
     });

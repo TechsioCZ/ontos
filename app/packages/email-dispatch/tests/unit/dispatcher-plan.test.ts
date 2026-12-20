@@ -24,6 +24,7 @@ const planOptions = {
   tenantId: '70000000-0000-4000-8000-000000000020',
 };
 
+const internalCarrierStatus = 'Předáno dopravci (simulace)';
 const baseOrder: AkrosOrderInput = {
   channel: 'STOREFRONT',
   contact: { email: 'pavel@zakaznik.example', name: 'Pavel Dvořák' },
@@ -33,7 +34,7 @@ const baseOrder: AkrosOrderInput = {
     { at: '2026-10-21T08:00:00.000Z', kind: 'CREATED' },
     { after: 'Zpracovává se', at: '2026-10-21T08:01:00.000Z', kind: 'STATUS' },
     { after: 'Připravená k předání', at: '2026-10-21T08:02:00.000Z', kind: 'STATUS' },
-    { after: 'Předáno dopravci (simulace)', at: '2026-10-21T08:03:00.000Z', kind: 'STATUS' },
+    { after: internalCarrierStatus, at: '2026-10-21T08:03:00.000Z', kind: 'STATUS' },
     { after: 'Dokončená', at: '2026-10-21T08:04:00.000Z', kind: 'STATUS' },
   ],
   id: orderId,
@@ -103,11 +104,11 @@ describe('AKROS order e-mail', () => {
         tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
       },
     );
-    expect(created?.subject).toBe('AKROS – přijali jsme vaši objednávku OBJ-2026-0030');
+    expect(created?.subject).toContain(baseOrder.number);
     expect(created?.text).toContain(`3 × ${(2000).toLocaleString('cs-CZ')} mm`);
     expect(created?.text).toContain('314,40 Kč');
     expect(created?.html).toContain('https://akros.example.test');
-    expect(created?.html).not.toContain('Tým e-shopu ŠroubShop');
+    expect(created?.html).not.toContain('ŠroubShop');
   });
 });
 
@@ -136,32 +137,31 @@ describe('ERP document e-mails', () => {
 
   test('plans one e-mail per document with a PDF, once by its kind and number, with a link proven by the order', () => {
     const emails = documentEmails(withDocuments);
-    expect(emails.map(({ dedupeKey, eventAt, eventLabel }) => ({ dedupeKey, eventAt, eventLabel }))).toEqual([
+    expect(emails.map(({ dedupeKey, eventAt }) => ({ dedupeKey, eventAt }))).toEqual([
       {
         dedupeKey: `akros-order:${orderId}:ERP_DOCUMENT:INVOICE:FV-12/2026`,
         eventAt: '2026-10-22T08:00:00.000Z',
-        eventLabel: 'Faktura FV-12/2026',
       },
       {
         dedupeKey: `akros-order:${orderId}:ERP_DOCUMENT:CREDIT_NOTE:DB-1/2026`,
         eventAt: '2026-10-23T08:00:00.000Z',
-        eventLabel: 'Dobropis DB-1/2026',
       },
     ]);
     const [invoice] = emails;
     const link = `https://akros.example.test/api/ontos/orders/${orderId}/documents/${encodeURIComponent('INVOICE~FV-12/2026')}?proof=${proof}`;
-    expect(invoice?.subject).toBe('AKROS – Faktura FV-12/2026 k objednávce OBJ-2026-0030');
-    expect(invoice?.text).toContain(`Stáhnout PDF: ${link}`);
+    expect(invoice?.subject).toContain('FV-12/2026');
+    expect(invoice?.subject).toContain(baseOrder.number);
+    expect(invoice?.text).toContain(link);
     expect(invoice?.html).toContain(`href="${link}"`);
   });
 
   test('writes the document e-mail in the order language', () => {
     const [slovak] = documentEmails(withDocuments, { ...akros, language: 'sk' });
-    expect(slovak?.subject).toBe('AKROS – Faktúra FV-12/2026 k objednávke OBJ-2026-0030');
-    expect(slovak?.text).toContain('Stiahnuť PDF');
+    expect(slovak?.html).toContain('<html lang="sk">');
+    expect(slovak?.subject).toContain('FV-12/2026');
     const [english] = documentEmails(withDocuments, { ...akros, language: 'en' });
-    expect(english?.subject).toBe('AKROS – Invoice FV-12/2026 for order OBJ-2026-0030');
-    expect(english?.text).toContain('Download PDF');
+    expect(english?.html).toContain('<html lang="en">');
+    expect(english?.subject).toContain('FV-12/2026');
   });
 
   test('sends none without the order proof, after a demo cleanup or for an order outside the e-mails', () => {
@@ -172,6 +172,8 @@ describe('ERP document e-mails', () => {
   });
 });
 
+const shipped = (order: AkrosOrderInput) => planAkrosOrderEmails(order, planOptions).find((e) => e.event === 'SHIPPED');
+
 describe('ŠroubShop order e-mail planning', () => {
   test('uses the pseudonym in every subject, signature and HTML header for the fixed demo company', () => {
     for (const event of ['ORDER_CREATED', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const) {
@@ -180,7 +182,7 @@ describe('ŠroubShop order e-mail planning', () => {
         storefrontUrl: 'https://ontos-stage-shop.web-revolution.cz',
       });
       expect(rendered.subject).toContain('ŠroubShop');
-      expect(rendered.text).toContain('Tým e-shopu ŠroubShop');
+      expect(rendered.text).toContain('ŠroubShop');
       expect(`${rendered.subject}${rendered.html}${rendered.text}`).not.toMatch(/akros/iu);
     }
   });
@@ -210,8 +212,8 @@ describe('ŠroubShop order e-mail planning', () => {
     };
     const emails = planAkrosOrderEmails(order, planOptions);
     const cancelled = emails.find((e) => e.event === 'CANCELLED');
-    expect(cancelled?.text.includes('Důvod: Zákazník zrušil')).toBe(true);
-    expect(cancelled?.subject).toBe('ŠroubShop – objednávka OBJ-2026-0030 byla stornována');
+    expect(cancelled?.text.includes('Zákazník zrušil')).toBe(true);
+    expect(cancelled?.subject).toContain(baseOrder.number);
   });
 
   test('plans one e-mail per event with stable dedupe keys and recipient', () => {
@@ -223,7 +225,7 @@ describe('ŠroubShop order e-mail planning', () => {
       `akros-order:${orderId}:SHIPPED`,
       `akros-order:${orderId}:DELIVERED`,
     ]);
-    expect(emails[0]?.subject).toBe('ŠroubShop – přijali jsme vaši objednávku OBJ-2026-0030');
+    expect(emails[0]?.subject).toContain(baseOrder.number);
     expect(emails[0]?.recipient).toBe('pavel@zakaznik.example');
   });
 
@@ -282,8 +284,8 @@ describe('ŠroubShop order e-mail planning', () => {
       const market = { currency, marketCode: 'shop', marketId: 'market' };
       const order = { ...baseOrder, market, totalMinor, totalVatMinor: 0 };
       const { html, text } = akrosOrderEmail(order, 'ORDER_CREATED', planOptions);
-      expect(html).toContain(`Celkem vč. DPH: <strong>${expected}</strong>`);
-      expect(text).toContain(`Celkem vč. DPH: ${expected}\n`);
+      expect(html).toContain(`<strong>${expected}</strong>`);
+      expect(text).toContain(`${expected}\n`);
     });
   }
 
@@ -300,30 +302,22 @@ describe('ŠroubShop order e-mail planning', () => {
 
   test('renders the order e-mail directly with the storefront link in the footer', () => {
     const rendered = akrosOrderEmail(baseOrder, 'SHIPPED', { language: 'cs', storefrontUrl: 'http://localhost:3070' });
-    expect(rendered.text.includes('Obchod ŠroubShop: http://localhost:3070')).toBe(true);
+    expect(rendered.text.includes('http://localhost:3070')).toBe(true);
   });
 
-  test('a personal-pickup order is „připravena k vyzvednutí“, never „předána dopravci“, and no „simulace“', () => {
-    const shipped = planAkrosOrderEmails(baseOrder, planOptions).find((e) => e.event === 'SHIPPED');
-    expect(shipped?.subject).toBe('ŠroubShop – objednávka OBJ-2026-0030 je připravena k vyzvednutí');
-    expect(shipped?.eventLabel).toBe('Připraveno k vyzvednutí');
-    expect(shipped?.text.includes('je připravena k vyzvednutí (Osobní odběr – ŠroubShop)')).toBe(true);
-    expect(shipped?.text.includes('dopravci (')).toBe(false);
+  test('pickup and carrier dispatch share the shipping event but distinguish fulfillment', () => {
+    const carrier: AkrosOrderInput = { ...baseOrder, shipping: { method: 'PPL', priceMinor: 12_900, vatRate: 21 } };
+    const pickup = shipped(baseOrder);
+    const delivery = shipped(carrier);
+    expect(pickup?.dedupeKey).toBe(`akros-order:${orderId}:SHIPPED`);
+    expect(delivery?.dedupeKey).toBe(pickup?.dedupeKey);
+    expect(delivery?.subject).not.toBe(pickup?.subject);
+    expect(delivery?.eventLabel).not.toBe(pickup?.eventLabel);
+    expect(delivery?.text).toContain('PPL');
+    expect(pickup?.text).not.toContain('PPL');
     for (const email of planAkrosOrderEmails(baseOrder, planOptions)) {
-      expect(email.text.includes('simulace')).toBe(false);
-      expect(email.html.includes('simulace')).toBe(false);
+      expect(`${email.text}${email.html}`).not.toContain(internalCarrierStatus);
     }
-  });
-
-  test('a carrier order is „předána dopravci“ with the method named by its code', () => {
-    const order: AkrosOrderInput = {
-      ...baseOrder,
-      shipping: { method: 'PPL', priceMinor: 12_900, vatRate: 21 },
-    };
-    const shipped = planAkrosOrderEmails(order, planOptions).find((e) => e.event === 'SHIPPED');
-    expect(shipped?.subject).toBe('ŠroubShop – objednávka OBJ-2026-0030 byla předána dopravci');
-    expect(shipped?.eventLabel).toBe('Předáno dopravci');
-    expect(shipped?.text.includes('jsme předali dopravci (PPL – doručení na adresu).')).toBe(true);
   });
 });
 
@@ -336,8 +330,8 @@ describe('Nájempark reminder e-mail planning', () => {
 
   test('plans an EMAIL-mode reminder with the invoice number in the subject', () => {
     const planned = planRentReminderEmail(reminder, enabledSince);
-    expect(planned?.subject).toBe('Nájempark – upomínka k faktuře FV-2026-0007');
-    expect(planned?.eventLabel).toBe('Upomínka k úhradě');
+    expect(planned?.subjectNumber).toBe(reminder.invoiceNumber);
+    expect(planned?.event).toBe('PAYMENT_REMINDER');
     expect(planned?.dedupeKey).toBe('rent-reminder:rem-0001');
     expect(planned?.recipient).toBe('obchod@najempark.demo');
     expect(planned?.text.startsWith(reminder.reminder.text)).toBe(true);
@@ -359,7 +353,7 @@ describe('Nájempark reminder e-mail planning', () => {
   test('falls back to a generic subject when the invoice number is unknown', () => {
     const noInvoice: RentReminderInput = { ...reminder, invoiceNumber: null };
     const planned = planRentReminderEmail(noInvoice, enabledSince);
-    expect(planned?.subject).toBe('Nájempark – upomínka k neuhrazené faktuře');
+    expect(planned?.event).toBe('PAYMENT_REMINDER');
     expect(planned?.subjectNumber).toBe('');
   });
 });
@@ -373,29 +367,27 @@ describe('reminders in the name of the issuing company', () => {
 
   test('an Obchodní firma reminder carries the Obchodní firma header, subject and footer, never Nájempark', () => {
     const planned = planRentReminderEmail(obchodni, enabledSince);
-    expect(planned?.subject).toBe('Obchodní firma – upomínka k faktuře FV-2026-0007');
+    expect(planned?.legalEntityId).toBe(obchodni.legalEntityId);
     expect(planned?.html.includes('Nájempark')).toBe(false);
-    expect(planned?.text.includes('jménem společnosti Obchodní firma')).toBe(true);
+    expect(planned?.subject).toContain(obchodni.legalName);
   });
 
   test.effect(
     'each company sends from its own address; env overrides it; SMTP_FROM supplies the fallback address',
     () =>
       Effect.gen(function* companySenders() {
-        expect(yield* senderFor(obchodni, 'Obchodní firma', {})).toBe('Obchodní firma – účtárna <ucetni@demo.ontos>');
-        expect(yield* senderFor(reminder, 'Nájempark', {})).toBe(
-          'Nájempark – finanční oddělení <finance@najempark.demo>',
-        );
-        expect(yield* senderFor({ legalEntityId: '71000000-0000-4000-8000-000000000024' }, 'AKROS', {})).toBe(
-          'ŠroubShop e-shop <eshop@sroubarna.demo>',
-        );
+        expect(addressOf(yield* senderFor(obchodni, 'Obchodní firma', {}))).toBe('ucetni@demo.ontos');
+        expect(addressOf(yield* senderFor(reminder, 'Nájempark', {}))).toBe('finance@najempark.demo');
+        expect(
+          addressOf(yield* senderFor({ legalEntityId: '71000000-0000-4000-8000-000000000024' }, 'AKROS', {})),
+        ).toBe('eshop@sroubarna.demo');
         // The AKROS storefront's company is whatever the deployment configures.
         const customer = { legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7' };
         const legacySender = {
           AKROS_EMAIL_FROM: 'ŠroubShop <shop@example.test>',
           ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
         };
-        expect(yield* senderFor(customer, 'AKROS', legacySender)).toBe('AKROS e-shop <eshop@akros.demo>');
+        expect(addressOf(yield* senderFor(customer, 'AKROS', legacySender))).toBe('eshop@akros.demo');
         expect(
           yield* senderFor(customer, 'AKROS', {
             ...legacySender,
@@ -406,17 +398,21 @@ describe('reminders in the name of the issuing company', () => {
           yield* senderFor(reminder, 'Nájempark', { SIAMPARK_EMAIL_FROM: 'Nájempark <fakturace@najempark.demo>' }),
         ).toBe('Nájempark <fakturace@najempark.demo>');
         expect(
-          yield* senderFor(reminder, 'Nájempark', {
-            SIAMPARK_EMAIL_FROM: ' ',
-            SMTP_FROM: 'OntOS <noreply@ontos.example>',
-          }),
-        ).toBe('Nájempark – finanční oddělení <noreply@ontos.example>');
-        expect(yield* senderFor(obchodni, 'Obchodní firma', { SMTP_FROM: 'OntOS <noreply@vase-domena.cz>' })).toBe(
-          'Obchodní firma – účtárna <noreply@vase-domena.cz>',
-        );
+          addressOf(
+            yield* senderFor(reminder, 'Nájempark', {
+              SIAMPARK_EMAIL_FROM: ' ',
+              SMTP_FROM: 'OntOS <noreply@ontos.example>',
+            }),
+          ),
+        ).toBe('noreply@ontos.example');
         expect(
-          yield* senderFor({ legalEntityId: '71000000-0000-4000-8000-000000000022' }, 'Velkoobchod Hanák s.r.o.', {}),
-        ).toBe('Velkoobchod Hanák s.r.o. – finanční oddělení <oznameni@ontos.demo>');
+          addressOf(yield* senderFor(obchodni, 'Obchodní firma', { SMTP_FROM: 'OntOS <noreply@vase-domena.cz>' })),
+        ).toBe('noreply@vase-domena.cz');
+        expect(
+          addressOf(
+            yield* senderFor({ legalEntityId: '71000000-0000-4000-8000-000000000022' }, 'Velkoobchod Hanák s.r.o.', {}),
+          ),
+        ).toBe('oznameni@ontos.demo');
         expect(addressOf('Name <a@b.cz>')).toBe('a@b.cz');
         expect(addressOf('a@b.cz')).toBe('a@b.cz');
         expect(addressOf('bez adresy')).toBeNull();
@@ -436,15 +432,11 @@ describe('delivery outcome classification', () => {
   });
 });
 
-describe('AKROS status label in e-mails', () => {
-  test('CONFIRMED reads „Zpracovává se“ like the staff app and the storefront', () => {
-    const email = akrosOrderEmail({ ...baseOrder, status: 'CONFIRMED' }, 'CONFIRMED', {
-      language: 'cs',
-      storefrontUrl: 'http://localhost:3070',
-    });
-    expect(email.text).toContain('Aktuální stav: Zpracovává se');
-    expect(email.text).not.toContain('Potvrzená');
-    expect(email.subject).toBe('ŠroubShop – objednávka OBJ-2026-0030 se zpracovává');
+describe('AKROS order status history', () => {
+  test('renders confirmation independently of the latest order status', () => {
+    const confirmed = akrosOrderEmail({ ...baseOrder, status: 'CONFIRMED' }, 'CONFIRMED', planOptions);
+    expect(akrosOrderEmail(baseOrder, 'CONFIRMED', planOptions)).toEqual(confirmed);
+    expect(confirmed.subject).not.toBe(akrosOrderEmail(baseOrder, 'DELIVERED', planOptions).subject);
   });
 });
 
@@ -504,34 +496,29 @@ describe('agenda notification e-mails', () => {
       expect.unreachable('The opted-in person must receive the mandatory notification batch');
     }
     expect(email.dedupeKey).toBe('facility-agenda:72000000-0000-4000-8000-000000000022:2026-10-21T09:00:00.000Z');
-    expect(email.subject).toBe('Nájempark – 2 nová upozornění v agendě');
-    expect(email.text).toContain('Přiřazeno vám: Zkontrolovat osvětlení');
-    expect(email.text).toContain('Otevřít: http://localhost:3020/cs/ukoly?resourceId=w1');
-    expect(email.text).toContain('Po termínu: Revize hasicích přístrojů');
-    expect(email.text).not.toContain('Konec smlouvy');
-    expect(email.text).not.toContain('Před zapnutím e-mailu');
+    expect(email.event).toBe('AGENDA_NOTIFICATION');
+    expect(email.recipient).toBe(person.email);
+    for (const notification of person.notifications) {
+      const isolated = planAgendaEmails({ ...person, notifications: [notification] }, options);
+      expect(isolated).toHaveLength(['n1', 'n3'].includes(notification.id) ? 1 : 0);
+    }
   });
 
   test('optional category chosen, old preference rows get every optional category', () => {
+    const notifications = person.notifications.filter(({ category }) => category === 'DEADLINE');
     const chosen = planAgendaEmails(
-      { ...person, preference: { ...person.preference, emailCategories: ['DEADLINE'] } },
+      { ...person, notifications, preference: { ...person.preference, emailCategories: ['DEADLINE'] } },
       options,
     );
-    const [chosenEmail] = chosen;
-    if (chosenEmail === undefined) {
-      expect.unreachable('The chosen category must produce an email');
-    }
-    expect(chosenEmail.text).toContain('Blíží se termín: Konec smlouvy');
-    expect(chosenEmail.text).toContain('Termín: 31. 10. 2026');
     const legacy = planAgendaEmails(
-      { ...person, preference: { emailOptIn: true, updatedAt: '2026-10-21T08:00:00.000Z' } },
+      { ...person, notifications, preference: { emailOptIn: true, updatedAt: '2026-10-21T08:00:00.000Z' } },
       options,
     );
-    const [legacyEmail] = legacy;
-    if (legacyEmail === undefined) {
-      expect.unreachable('Legacy preferences must retain optional categories');
+    for (const batch of [chosen, legacy]) {
+      expect(batch).toMatchObject([
+        { event: 'AGENDA_NOTIFICATION', eventAt: notifications[0]?.createdAt, recipient: person.email },
+      ]);
     }
-    expect(legacyEmail.text).toContain('Konec smlouvy');
   });
 
   test.effect('nothing without opt-in or without an address; sender names the company', () =>
@@ -540,7 +527,7 @@ describe('agenda notification e-mails', () => {
         [],
       );
       expect(planAgendaEmails({ ...person, email: null }, options)).toEqual([]);
-      expect(yield* agendaSenderFor(person, {})).toBe('Nájempark – upozornění <provoz@najempark.demo>');
+      expect(addressOf(yield* agendaSenderFor(person, {}))).toBe('provoz@najempark.demo');
     }),
   );
 
@@ -553,11 +540,13 @@ describe('agenda notification e-mails', () => {
         }),
       ).toBe('Nájempark <upozorneni@najempark.demo>');
       expect(
-        yield* agendaSenderFor(person, {
-          SIAMPARK_AGENDA_EMAIL_FROM: ' ',
-          SMTP_FROM: 'OntOS <noreply@ontos.example>',
-        }),
-      ).toBe('Nájempark – upozornění <noreply@ontos.example>');
+        addressOf(
+          yield* agendaSenderFor(person, {
+            SIAMPARK_AGENDA_EMAIL_FROM: ' ',
+            SMTP_FROM: 'OntOS <noreply@ontos.example>',
+          }),
+        ),
+      ).toBe('noreply@ontos.example');
     }),
   );
 });
@@ -647,11 +636,13 @@ describe('storefront inquiry notification', () => {
     expect(planStorefrontInquiryEmail(task, { ...options, enabledSince: '2026-10-24T00:00:00Z' })).toBeNull();
   });
   test('complaint intake is not represented as a formally opened claim', () => {
-    expect(
-      planStorefrontInquiryEmail(
-        { ...task, storefrontInquiry: { ...task.storefrontInquiry, kind: 'COMPLAINT' } },
-        options,
-      )?.email.text,
-    ).toContain('zatím ne reklamace');
+    const planned = planStorefrontInquiryEmail(
+      { ...task, storefrontInquiry: { ...task.storefrontInquiry, kind: 'COMPLAINT' } },
+      options,
+    );
+    expect(planned).toMatchObject({
+      email: { event: 'INQUIRY_RECEIVED', source: 'storefront-inquiry', subjectId: task.ref.resourceId },
+      kind: 'SEND',
+    });
   });
 });

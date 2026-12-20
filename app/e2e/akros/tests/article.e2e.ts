@@ -9,11 +9,21 @@ const bold = 'Důležité rozměry';
 const items = ['Průměr závitu', 'Délka šroubu'] as const;
 const draft = 'Neveřejná změna konceptu';
 
-async function checkFormatting({ browser, screen }: StaffCtx) {
-  await screen.getByRole('heading', heading).waitFor();
-  const body = browser.locator('[contenteditable="true"], main article');
-  await expect(browser.locator('[contenteditable="true"] strong, main article strong')).toHaveText(bold);
-  expect(await body.getByRole('listitem').allTextContents()).toEqual(items);
+async function checkFormatting({ browser }: StaffCtx) {
+  // Read only the authored blocks, not the editor chrome or storefront copy.
+  await expect
+    .poll(() =>
+      browser.evaluate(() => {
+        const body = document.querySelector('[contenteditable="true"], main article.sf-article');
+        if (!body) return null;
+        return {
+          heading: body.querySelector('h2')?.textContent,
+          bold: body.querySelector('strong')?.textContent,
+          items: Array.from(body.querySelectorAll('ul li'), (item) => item.textContent),
+        };
+      }),
+    )
+    .toEqual({ heading, bold, items });
 }
 
 test(
@@ -33,12 +43,22 @@ test(
     const button = (name: string) => screen.getByRole('button', name);
     // The slug is assigned on first publication. Find never-published drafts by reserved title.
     const rows = screen.getByRole('row');
-    const row = rows
-      .filter({ has: screen.getByText(path) })
-      .or(rows.filter({ has: screen.getByText(title) }).filter({ has: screen.getByText('—') }));
+    const byPath = rows.filter({ has: screen.getByRole('cell', { name: path, exact: true }) });
+    const byTitle = rows.filter({ has: screen.getByRole('cell', { name: title, exact: true }) });
+    const row = byPath.or(byTitle);
     const openList = async () => {
       await browser.goto(`${staffUrl()}/cs/obsah/clanky`);
-      await screen.getByRole('table').or(screen.getByText('Zatím žádné články')).waitFor({ timeout: 100_000 });
+      await browser.locator('[data-module-ready="true"] h1').waitFor({ timeout: 100_000 });
+      // Only a successful empty list has a description beneath its title; failures do not.
+      await browser
+        .locator('[data-module-ready] table, [data-module-ready] header + div:has(p + div):not(:has(button))')
+        .waitFor({ timeout: 100_000 });
+      // Do not edit or withdraw a different article that happens to share the reserved title.
+      if (await byTitle.count()) {
+        const slug = (await byTitle.getByRole('cell').nth(2).textContent())?.trim();
+        if (slug?.startsWith('/') && slug !== path) throw new Error('Article URL conflict');
+      }
+      if ((await row.count()) > 1) throw new Error('Ambiguous test article');
     };
     const withdraw = async () => {
       await openList();
@@ -50,7 +70,8 @@ test(
     };
     const save = async () => {
       await button('Uložit koncept').click();
-      await screen.getByText('Článek byl uložen.').waitFor();
+      await expect(button('Publikovat')).toBeEnabled();
+      await browser.locator('[data-module-ready] [data-status="success"][aria-live="polite"]').waitFor();
     };
     await withdraw();
     const host = await launch(web({ ...device, locale: 'cs-CZ', timezoneId: 'Europe/Prague' }), {
@@ -59,12 +80,28 @@ test(
     let publicationPending = false;
     try {
       const guest = await host.newSession();
+      const checkDraft = async () => {
+        await expect
+          .poll(() =>
+            browser.evaluate(() => {
+              const body = document.querySelector('[contenteditable="true"]');
+              if (!body) return null;
+              return Array.from(body.children, (block) => block.textContent);
+            }),
+          )
+          .toEqual([draft]);
+      };
       // Blog discovery is capped; check the canonical article URL regardless of listing order.
       const checkPublished = async () => {
         await guest.app.open(path);
         await guest.screen.getByRole('heading', title).waitFor();
         await checkFormatting(guest);
-        expect(await guest.screen.getByText(draft).count()).toBe(0);
+        expect(
+          await guest.browser.evaluate(
+            (value: string) => document.querySelector('main article.sf-article')?.textContent?.includes(value),
+            draft,
+          ),
+        ).toBe(false);
       };
       const existing = (await row.count()) > 0;
       if (existing) await row.getByRole('button', 'Upravit').press('Enter');
@@ -108,21 +145,23 @@ test(
       }
       publicationPending = true;
       await button('Publikovat').click();
-      await screen.getByText('Článek byl publikován.').waitFor();
+      await expect(button('Stáhnout z webu')).toBeEnabled();
       await checkPublished();
       await editor.click();
       await keyboard.press('ControlOrMeta+A');
       await keyboard.type(draft);
-      await editor.getByText(draft).waitFor();
+      await checkDraft();
       await save();
       await browser.reload();
-      await editor.getByText(draft).waitFor();
+      await checkDraft();
       await checkPublished();
       await button('Stáhnout z webu').click();
-      await screen.getByText('Článek byl stažen z e-shopu.').waitFor();
-      publicationPending = false;
+      await expect(button('Publikovat')).toBeEnabled();
+      await expect(button('Stáhnout z webu')).toHaveCount(0);
       await guest.app.open(path);
-      await guest.screen.getByRole('heading', /Vypadá to, že jste se ztratili/).waitFor();
+      await guest.browser.locator('#not-found-title').waitFor();
+      await expect(guest.browser.locator('article.sf-article')).toHaveCount(0);
+      publicationPending = false;
     } finally {
       try {
         if (publicationPending) await withdraw();

@@ -5,7 +5,6 @@ import { POST } from "@/app/api/ontos/account/reorder/route";
 import { addCartItems, createEmptyCart } from "@/features/cart/cart-state";
 import { parseReorderResolution, prepareReorder } from "@/features/account/reorder";
 import { cs } from "@/i18n/cs";
-import { en } from "@/i18n/en";
 import { projectProducts as project } from "@/ontos/catalog-projection";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
@@ -153,26 +152,28 @@ describe("repeat order resolution", () => {
     );
     expect(resolution.items.map((item) => item.variantId)).toEqual(["b"]);
     expect(parseReorderResolution(resolution)).toEqual(resolution);
-    expect(prepareReorder(createEmptyCart(), resolution, cs).result).toEqual({
-      addedLines: 1,
-      notices: ["SKU-a: délku a počet dílů zadejte znovu na stránce produktu."],
-    });
+    expect(resolution.skipped).toEqual([{ reason: "configure-cut", sku: "SKU-a" }]);
+    const prepared = prepareReorder(createEmptyCart(), resolution, cs);
+    expect(prepared.result.addedLines).toBe(1);
+    expect(prepared.result.notices).toHaveLength(1);
   });
 
-  it("words skipped lines and stock limits from the market dictionary", () => {
+  it("skips missing lines and caps the repeated quantity at available stock", () => {
     const resolution = resolveReorder(
       { lines: [orderLine("a", 2000), orderLine("gone", 10)] },
       catalog(variantRecord("a")),
     );
     const prepared = prepareReorder(createEmptyCart(), resolution, cs);
     expect(prepared.result.addedLines).toBe(1);
-    expect(prepared.result.notices).toEqual([
-      "SKU-gone: varianta již není v nabídce.",
-      expect.stringMatching(/^SKU-a: přidáno 1\s000 z 2\s000 ks/u),
+    expect(resolution.skipped).toEqual([{ reason: "not-offered", sku: "SKU-gone" }]);
+    expect(prepared.result.notices).toHaveLength(2);
+    const applied = addCartItems(createEmptyCart(), prepared.items);
+    expect(applied.cart.lines.map(({ quantity, variantId }) => [variantId, quantity])).toEqual([
+      ["a", 1000],
     ]);
-    expect(prepareReorder(createEmptyCart(), resolution, en).result.notices[0]).toBe(
-      "SKU-gone: this variant is no longer offered.",
-    );
+    expect(applied.notices).toEqual([
+      { added: 1000, kind: "limited", requested: 2000, sku: "SKU-a", unit: "ks" },
+    ]);
   });
 
   it("accepts only well-formed route bodies", () => {

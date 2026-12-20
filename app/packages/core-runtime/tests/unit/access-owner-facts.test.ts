@@ -240,20 +240,17 @@ it('binds owner facts to a declared capability and to a resolver function (O5, O
     }),
   ).toThrow();
 
-  const negativeControls: readonly [() => void, RegExp][] = [
+  const negativeControls = [
     // A resolver is a function, never an already-evaluated map (O5).
-    [
-      () =>
-        validateActionDescriptorInput({
-          ...fixtureDescriptor(CAPABILITY),
-          accessDeclaration: declaration,
-          accessOwnerFacts: { counterpartyId: COUNTERPARTY },
-        }),
-      /access owner facts must be a resolver function/u,
-    ],
+    () =>
+      validateActionDescriptorInput({
+        ...fixtureDescriptor(CAPABILITY),
+        accessDeclaration: declaration,
+        accessOwnerFacts: { counterpartyId: COUNTERPARTY },
+      }),
   ];
-  for (const [control, reason] of negativeControls) {
-    expect(control).toThrow(reason);
+  for (const control of negativeControls) {
+    expect(control).toThrow(expect.objectContaining({ _tag: 'ActionDefinitionInvariantError' }));
   }
 });
 

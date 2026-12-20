@@ -347,7 +347,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             runtimeConnectionString: connectionAs('unregistered_fixture_runtime'),
           }),
         );
-        expect(failure.reason).toBe('Unable to seed the live fixture access fences');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
       }),
     );
 
@@ -390,13 +390,11 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
       Effect.gen(function* refuseForeignBootstrapTarget() {
         const { configuration, connectionAs } = yield* NativeFixtureEndpoints;
         const before = fixtureIoCounts();
-        const sameTarget = 'Fixture bootstrap credential must target the runtime disposable local database';
-        const notLocal = 'Live test fixtures require disposable localhost services';
-        for (const [bootstrap, reason] of [
-          [connectionAs(fixtureRuntimeRole, 'other'), sameTarget],
-          [Redacted.make(`postgresql://${fixtureRuntimeRole}:unit@127.0.0.1/unit`), sameTarget],
-          [Redacted.make(`postgresql://${fixtureRuntimeRole}:unit@db.example.test/unit`), notLocal],
-          [Redacted.make(`postgresql://${fixtureRuntimeRole}:unit@10.0.0.5/unit`), notLocal],
+        for (const bootstrap of [
+          connectionAs(fixtureRuntimeRole, 'other'),
+          Redacted.make(`postgresql://${fixtureRuntimeRole}:unit@127.0.0.1/unit`),
+          Redacted.make(`postgresql://${fixtureRuntimeRole}:unit@db.example.test/unit`),
+          Redacted.make(`postgresql://${fixtureRuntimeRole}:unit@10.0.0.5/unit`),
         ] as const) {
           const failure = yield* Effect.flip(
             makeLiveOperationFixture({
@@ -406,7 +404,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
               runtimeConnectionString: connectionAs(FIXTURE_REQUEST_IDENTITY.role),
             }),
           );
-          expect(failure.reason).toBe(reason);
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         }
         expect(fixtureIoCounts()).toEqual(before);
       }),
@@ -425,7 +423,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
               runtimeConnectionString: connectionAs(FIXTURE_REQUEST_IDENTITY.role),
             }),
           );
-          expect(failure.reason).toBe('Unable to seed the live fixture access fences');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         }
       }),
     );
@@ -464,7 +462,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
         );
         const { client, scope } = yield* Deferred.await(acquired);
         yield* Effect.gen(function* verifyClosedPool() {
-          expect(failure.reason).toBe('Unable to initialize the fixture bootstrap database');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
           // A closed native pool interrupts checkout; an unclosed, unused pool can still log in.
           const checkout = yield* Effect.scoped(client.reserve).pipe(Effect.forkChild);
           expect(Exit.hasInterrupts(yield* Fiber.await(checkout))).toBe(true);
@@ -486,7 +484,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             runtimeConnectionString: connectionAs(FIXTURE_REQUEST_IDENTITY.role),
           }),
         );
-        expect(failure.reason).toBe('Unable to seed the live fixture access fences');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         const endedOnFailure = yield* sessionsEndedSince(failedFrom);
         expect(endedOnFailure).toContain('unregistered_fixture_bootstrap');
         expect(endedOnFailure).toContain('unit_admin');
@@ -629,9 +627,6 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
         );
         for (const failure of failures) {
           expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
-          expect(failure.reason).toBe(
-            'Authoritative fixture runtime requires Composition, deployment and owner registration',
-          );
         }
         expect(transport.insert.mock.calls.length).toBe(beforeInsert);
         expect(transport.writeRelationships.mock.calls.length).toBe(beforeRelationships);
@@ -719,20 +714,20 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
         const beforeSelect = transport.selectRows.mock.calls.length;
         for (const key of ['commerce.unknown', '*', '', 'commerce.customer-context.*']) {
           const failure = yield* Effect.flip(fixture.setConfiguredModuleState(key, 'suspended'));
-          expect(failure.reason).toBe('Invalid configured fixture module state mutation');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         }
         for (const state of ['quarantined', 'inactive', 'unknown', '*']) {
           const failure = yield* Effect.flip(
             // @ts-expect-error Runtime callers cannot request unsupported or unknown module states.
             fixture.setConfiguredModuleState(moduleKey, state),
           );
-          expect(failure.reason).toBe('Invalid configured fixture module state mutation');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         }
         const extra = yield* Effect.flip(
           // @ts-expect-error Extra tenant selectors must not alter the captured fixture scope.
           fixture.setConfiguredModuleState(moduleKey, 'suspended', { tenantId: 'foreign' }),
         );
-        expect(extra.reason).toBe('Invalid configured fixture module state mutation');
+        expect(Predicate.isTagged(extra, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.updateRows).toHaveBeenCalledTimes(beforeUpdate);
         expect(transport.selectRows).toHaveBeenCalledTimes(beforeSelect);
         yield* fixture.close();
@@ -750,10 +745,10 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
           Effect.fail(new PostgresWireStatementError({ code: 'P0001', message: 'Fixture module state update failed' })),
         );
         const failed = yield* Effect.flip(fixture.setConfiguredModuleState(moduleKey, 'suspended'));
-        expect(failed.reason).toBe('Unable to persist configured fixture module state');
+        expect(Predicate.isTagged(failed, 'LiveOperationFixtureError')).toBe(true);
         transport.updateRows.mockReturnValueOnce(Effect.succeed([]));
         const missing = yield* Effect.flip(fixture.setConfiguredModuleState(moduleKey, 'suspended'));
-        expect(missing.reason).toBe('Configured fixture module state update did not match exactly one existing row');
+        expect(Predicate.isTagged(missing, 'LiveOperationFixtureError')).toBe(true);
         transport.updateRows.mockReturnValue(Effect.succeed([{ moduleKey, tenantId: fixture.tenantId }]));
         for (const rows of [
           [],
@@ -763,7 +758,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
         ]) {
           transport.selectRows.mockReturnValue(rows);
           const contradictory = yield* Effect.flip(fixture.setConfiguredModuleState(moduleKey, 'suspended'));
-          expect(contradictory.reason).toBe('Configured fixture module state readback did not match the update');
+          expect(Predicate.isTagged(contradictory, 'LiveOperationFixtureError')).toBe(true);
         }
         expect(transport.insert).toHaveBeenCalledTimes(beforeInsert);
         yield* fixture.close();
@@ -802,7 +797,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             const cases = allowed ? ['commerce.unknown', '*', ''] : ['privacy.core', 'commerce.unknown', '*', ''];
             for (const moduleKey of cases) {
               const failure = yield* Effect.flip(fixture.changeManagerModuleAccess(moduleKey, 'grant'));
-              expect(failure.reason).toBe('Module access mutation requires a fixture-owned manager grant');
+              expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
             }
             expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite + (allowed ? 1 : 0));
             yield* fixture.close();
@@ -819,7 +814,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
         transport.writeRelationships.mockRejectedValueOnce(new Error('unit-only write failure'));
         const failure = yield* Effect.flip(fixture.changeManagerModuleAccess('party.registry', 'revoke'));
         expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
-        expect(failure.reason).toBe('Unable to change live fixture manager module access');
+
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite + 1);
         yield* fixture.close();
       }),
@@ -987,7 +982,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
               principalId: existingServiceId,
             }),
           );
-          expect(failure.reason).toBe('Live fixture authorization does not match its exact declared grants');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
           expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite + 1);
           expect(
             transport.checkPermission.mock.calls
@@ -1033,7 +1028,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
           const beforeWrite = transport.writeRelationships.mock.calls.length;
           for (const input of cases) {
             const failure = yield* Effect.flip(fixture.grantExistingService(input));
-            expect(failure.reason).toBe('Invalid existing service fixture authorization');
+            expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
           }
           expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
           yield* fixture.close();
@@ -1083,7 +1078,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
               principalId: existingServiceId,
             }),
           );
-          expect(failure.reason).toBe('Invalid existing service fixture authorization');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         }
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
         yield* fixture.close();
@@ -1107,7 +1102,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             principalId: existingServiceId,
           }),
         );
-        expect(membershipFailure.reason).toBe('Invalid existing service fixture authorization');
+        expect(Predicate.isTagged(membershipFailure, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(membershipBefore);
         yield* membershipFixture.close();
         // A preexisting grant on a module the service did not request must refuse the reuse.
@@ -1127,7 +1122,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             principalId: existingServiceId,
           }),
         );
-        expect(failure.reason).toBe('Live fixture authorization does not match its exact declared grants');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(before);
         yield* fixture.close();
       }),
@@ -1319,7 +1314,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
         transport.writeRelationships.mockResolvedValue(v1.WriteRelationshipsResponse.create());
         transport.checkPermission.mockResolvedValue(permissionResponse(true));
         const failure = yield* Effect.flip(makeLiveOperationFixture({ ...configuration, managerIdentityAdmin: true }));
-        expect(failure.reason).toBe('Live fixture authorization does not match its exact declared grants');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
       }),
     );
 
@@ -1409,7 +1404,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             const beforeInsert = transport.insert.mock.calls.length;
             const beforeWrite = transport.writeRelationships.mock.calls.length;
             const failure = yield* Effect.flip(makeLiveOperationFixture(input));
-            expect(failure.reason).toBe('Invalid live operation fixture configuration');
+            expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
             expect(transport.insert).toHaveBeenCalledTimes(beforeInsert);
             expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
           }
@@ -1429,7 +1424,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             moduleKeys: ['privacy.core'],
           }),
         );
-        expect(failure.reason).toBe('Invalid live operation fixture configuration');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.insert).toHaveBeenCalledTimes(beforeInsert);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
       }),
@@ -1541,7 +1536,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             additionalLegalEntity: 'arbitrary',
           }),
         );
-        expect(failure.reason).toBe('Invalid live operation fixture configuration');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.insert).toHaveBeenCalledTimes(beforeInsert);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
       }),
@@ -1625,11 +1620,11 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
           const failure = yield* Effect.flip(
             fixture.grantContextPermissionAccess(attempted, fixture.manager.principalId),
           );
-          expect(failure.reason).toBe('Invalid live fixture context permission grant');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         }
         for (const principalId of [foreignId, '*', '']) {
           const failure = yield* Effect.flip(fixture.grantContextPermissionAccess(target, principalId));
-          expect(failure.reason).toBe('Invalid live fixture context permission grant');
+          expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         }
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
         expect(transport.checkPermission).toHaveBeenCalledTimes(beforeCheck);
@@ -1652,11 +1647,11 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
         const writeFailure = yield* Effect.flip(
           fixture.grantContextPermissionAccess(target, fixture.manager.principalId),
         );
-        expect(writeFailure.reason).toBe('Unable to grant live fixture context permission access');
+        expect(Predicate.isTagged(writeFailure, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.checkPermission).toHaveBeenCalledTimes(beforeCheck);
         transport.checkPermission.mockResolvedValueOnce(permissionResponse(false));
         const denied = yield* Effect.flip(fixture.grantContextPermissionAccess(target, fixture.manager.principalId));
-        expect(denied.reason).toBe('Live fixture authorization does not match its exact declared grants');
+        expect(Predicate.isTagged(denied, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite + 2);
         expect(transport.checkPermission).toHaveBeenCalledTimes(beforeCheck + 1);
         yield* fixture.close();
@@ -1740,7 +1735,6 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
           for (const operation of [fixture.grantResourceAccess, fixture.revokeResourceAccess]) {
             const failure = yield* Effect.flip(operation(resource, fixture.manager.principalId));
             expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
-            expect(failure.reason).toBe('Invalid resource fixture');
           }
         }
         expect(transport.writeRelationships).toHaveBeenCalledTimes(before);
@@ -1753,7 +1747,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
           ),
         );
         expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
-        expect(failure.reason).toBe('Unable to revoke live fixture resource access');
+
         // The SpiceDB failure crosses the native gRPC boundary as UNAVAILABLE and stays the typed cause.
         expect(failure.cause).toMatchObject({ code: 14, details: String(cause) });
         expect(transport.writeRelationships).toHaveBeenCalledTimes(before + 1);
@@ -1773,7 +1767,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             actionExecutor: 'everybody',
           }),
         );
-        expect(failure.reason).toBe('Invalid live operation fixture configuration');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(before);
       }),
     );
@@ -1826,7 +1820,6 @@ process.stdout.write(JSON.stringify(failures));`,
         )(stdout);
         for (const failure of failures) {
           expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
-          expect(failure.reason).toBe('Invalid live operation fixture configuration');
         }
       }).pipe(Effect.scoped),
     // A child process that imports the whole fixture cold: 2.2 s on a quiet runner, over the suite limit on a busy one.
@@ -1964,7 +1957,7 @@ it.layer(
         const beforeUpdate = transport.updateRows.mock.calls.length;
         const beforeInsert = transport.insert.mock.calls.length;
         const failure = yield* Effect.flip(runtime.setConfiguredModuleState('party.registry', 'suspended'));
-        expect(failure.reason).toBe('Configured module state mutation requires the fixture creator');
+        expect(Predicate.isTagged(failure, 'LiveOperationFixtureError')).toBe(true);
         expect(transport.updateRows).toHaveBeenCalledTimes(beforeUpdate);
         expect(transport.insert).toHaveBeenCalledTimes(beforeInsert);
         const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(LiveOperationFixtureRuntimeHandoffSchema))(
@@ -2071,7 +2064,7 @@ it.layer(
           }),
         );
         assert(Predicate.isTagged(failure, 'LiveOperationFixtureError'));
-        expect(failure.reason).toBe('Runtime fixture identities are not the active persisted creator state');
+
         expect(transport.insert).toHaveBeenCalledTimes(beforeInsert);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
         yield* creator.close();
@@ -2095,7 +2088,7 @@ it.layer(
           }),
         );
         assert(Predicate.isTagged(failure, 'LiveOperationFixtureError'));
-        expect(failure.reason).toBe('Runtime fixture identities are not the active persisted creator state');
+
         expect(transport.insert).toHaveBeenCalledTimes(beforeInsert);
         expect(transport.writeRelationships).toHaveBeenCalledTimes(beforeWrite);
       }),

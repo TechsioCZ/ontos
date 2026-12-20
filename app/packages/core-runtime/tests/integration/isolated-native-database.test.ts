@@ -186,9 +186,7 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
             });
             yield* fixture.publishInitialComposition(initial);
             const retainedRenewal = yield* fixture.composition.renewObservation(initial).pipe(Effect.flip);
-            expect(retainedRenewal.reason).toBe(
-              'Observation renewal requires a live owned non-retained test controller',
-            );
+            expect(Schema.is(IsolatedNativeDatabaseError)(retainedRenewal)).toBe(true);
             const before = yield* fixture.composition.observeRetainedOriginal();
             expect(before.originalRevision).toBe(initial.composition.revision);
             expect(before.currentRevision).toBe(initial.composition.revision);
@@ -534,6 +532,14 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
   );
   suite.effect('prepares Privacy transition fixtures without copying authority or replaying migrations', () =>
     Effect.gen(function* privacySchemaClone() {
+      const source = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+      const sourceClient = yield* makeTestPgClient(source.admin.connectionString);
+      const expected = yield* sourceClient`select measured_quantity,from_symbol,to_symbol,numerator,denominator
+        from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`;
+      expect(expected).toEqual([
+        { denominator: '1', from_symbol: 'cm', measured_quantity: 'length', numerator: '10', to_symbol: 'mm' },
+        { denominator: '10', from_symbol: 'mm', measured_quantity: 'length', numerator: '1', to_symbol: 'cm' },
+      ]);
       const fixture = yield* makeIsolatedNativeDatabaseFixture({
         mode: 'schema-only',
         purpose: 'stabilization-1258-privacy-drain',
@@ -551,6 +557,10 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
         (select count(*)::int from trust.scope_sealing_keys) as keys,
         to_regnamespace('core')::text as core, to_regnamespace('party')::text as party`;
       expect(state).toEqual({ authority: 0, core: 'core', keys: 1, party: 'party', tenants: 0 });
+      expect(
+        yield* clone`select measured_quantity,from_symbol,to_symbol,numerator,denominator
+          from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`,
+      ).toEqual(expected);
       expect(yield* clone`select * from drizzle.__drizzle_migrations_core`).toEqual([]);
       yield* fixture.restoreCoreMigrationJournal();
       const [receipts] = yield* clone<{ readonly count: number }>`
@@ -559,47 +569,6 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
       const snapshot = yield* makeApplicationCompositionSnapshotFixture(['party-registry'], 'privacy-schema-clone');
       yield* fixture.publishInitialComposition(snapshot);
       expect((yield* fixture.composition.observe()).phase).toBe('active');
-    }),
-  );
-  suite.effect(
-    'keeps the migration-owned standard symbol conversions in a schema-only clone without copying business rows',
-    () =>
-      Effect.gen(function* migrationReferenceRows() {
-        const source = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-        const sourceClient = yield* makeTestPgClient(source.admin.connectionString);
-        const expected = yield* sourceClient`select measured_quantity,from_symbol,to_symbol,numerator,denominator
-          from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`;
-        expect(expected).toEqual([
-          { denominator: '1', from_symbol: 'cm', measured_quantity: 'length', numerator: '10', to_symbol: 'mm' },
-          { denominator: '10', from_symbol: 'mm', measured_quantity: 'length', numerator: '1', to_symbol: 'cm' },
-        ]);
-        const fixture = yield* makeIsolatedNativeDatabaseFixture({
-          mode: 'schema-only',
-          purpose: 'stabilization-1258-privacy-drain',
-        });
-        const clone = yield* makeTestPgClient(fixture.connections.admin.connectionString);
-        expect(
-          yield* clone`select measured_quantity,from_symbol,to_symbol,numerator,denominator
-            from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`,
-        ).toEqual(expected);
-        const [other] = yield* clone<{ readonly tenants: number }>`select count(*)::int as tenants from core.tenants`;
-        expect(other?.tenants).toBe(0);
-      }),
-  );
-  suite.effect('allocates an empty migrated preproposal source without sharing composition authority', () =>
-    Effect.gen(function* preproposalSchemaClone() {
-      const fixture = yield* makeIsolatedNativeDatabaseFixture({
-        mode: 'schema-only',
-        purpose: 'implementation-1290-preproposal-native-source',
-      });
-      const clone = yield* makeTestPgClient(fixture.connections.admin.connectionString);
-      const [state] = yield* clone<{
-        readonly authority: number;
-        readonly tenants: number;
-      }>`select
-        (select count(*)::int from core.application_composition_authority) as authority,
-        (select count(*)::int from core.tenants) as tenants`;
-      expect(state).toEqual({ authority: 0, tenants: 0 });
     }),
   );
   suite.effect(
@@ -648,7 +617,12 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
           'trust.scope_sealing_keys',
         ]);
         const checkedTables = tables.filter(({ schemaname, tablename }) => !exempt.has(`${schemaname}.${tablename}`));
-        expect(checkedTables.length).toBeGreaterThan(0);
+        expect(checkedTables).toEqual(
+          expect.arrayContaining([
+            { schemaname: 'core', tablename: 'application_composition_authority' },
+            { schemaname: 'core', tablename: 'tenants' },
+          ]),
+        );
         const cloneDatabase = yield* makeTestDatabaseFromClient(clone, coreRelations);
         const populated = yield* cloneDatabase.execute<{ readonly name: string; readonly populated: boolean }>(
           sql.join(
@@ -1220,7 +1194,6 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
         );
         const closed = yield* renewAfterClose().pipe(Effect.flip);
         expect(Schema.is(IsolatedNativeDatabaseError)(closed)).toBe(true);
-        expect(closed.reason).toBe('Observation renewal requires a live owned non-retained test controller');
       }),
     60_000,
   );

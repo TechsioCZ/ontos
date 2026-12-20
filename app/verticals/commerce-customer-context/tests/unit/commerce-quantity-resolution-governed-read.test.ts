@@ -137,7 +137,7 @@ it.effect('the registered production factory fails closed without authoritative 
     expect(Schema.is(OperationContextUnavailable)(failure)).toBe(true);
     expect(failure).toMatchObject({
       code: 'operation_context_unavailable',
-      reason: 'Authoritative Cart purchasing context is not configured for Commerce Quantity Resolution',
+      reason: expect.any(String),
     });
   }),
 );

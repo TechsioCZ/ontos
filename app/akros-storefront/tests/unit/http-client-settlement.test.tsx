@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { expect, it } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
@@ -7,17 +7,20 @@ const readNextPhase = (phase: string) => fetch(`/${phase}`).then((response) => r
 
 const ClientOperation = ({
   advance,
+  onComplete,
 }: {
   advance: (phase: string) => Promise<{ next: string }>;
+  onComplete: () => void;
 }) => {
   const [phase, setPhase] = useState("initial");
   useEffect(() => {
     if (phase === "complete") {
+      onComplete();
       return;
     }
     void advance(phase).then((body) => setPhase(body.next));
-  }, [advance, phase]);
-  return <output>{phase}</output>;
+  }, [advance, phase, onComplete]);
+  return null;
 };
 
 it("settles pre-connection fetches, body consumption and React follow-ups without waiting for UI timers", async () => {
@@ -33,13 +36,21 @@ it("settles pre-connection fetches, body consumption and React follow-ups withou
   browserAt(network.origin);
   const uiTimer = window.setInterval(() => {}, 60_000);
   try {
-    render(<ClientOperation advance={readNextPhase} />);
+    let completed = false;
+    render(
+      <ClientOperation
+        advance={readNextPhase}
+        onComplete={() => {
+          completed = true;
+        }}
+      />,
+    );
     // Start settlement before any request has reached the server.
     const settled = network.idle();
     await arrived.promise;
     first.resolve(Response.json({ next: "follow-up" }));
     await settled;
-    expect(screen.getByRole("status").textContent).toBe("complete");
+    expect(completed).toBe(true);
     expect(network.requests.map((request) => new URL(request.url).pathname)).toEqual([
       "/initial",
       "/follow-up",

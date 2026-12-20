@@ -141,32 +141,32 @@ it('rejects reserved and unconstrained extension schemas at construction', () =>
     makeProblemDetailsSchema('ReservedFixtureProblem', 400, {
       status: Schema.Finite,
     }),
-  ).toThrow(/reserved/u);
+  ).toThrow(TypeError);
   expect(() =>
     makeProblemDetailsSchema('PrototypeSyntaxFixtureProblem', 400, {
       __proto__: Schema.String,
     }),
-  ).toThrow(/plain object/u);
+  ).toThrow(TypeError);
   expect(() =>
     makeProblemDetailsSchema('SymbolKeyFixtureProblem', 400, {
       [uniqueSymbol]: Schema.Unknown,
     }),
-  ).toThrow(/names must be strings/u);
+  ).toThrow(TypeError);
   expect(() =>
     makeProblemDetailsSchema('PrototypeKeyFixtureProblem', 400, {
       ['__proto__']: Schema.String,
     }),
-  ).toThrow(/reserved/u);
+  ).toThrow(TypeError);
   expect(() =>
     makeProblemDetailsSchema('UnknownFixtureProblem', 400, {
       unsafe: Schema.Unknown,
     }),
-  ).toThrow(/concrete/u);
+  ).toThrow(TypeError);
   expect(() =>
     makeProblemDetailsSchema('AnyFixtureProblem', 400, {
       unsafe: Schema.Any,
     }),
-  ).toThrow(/concrete/u);
+  ).toThrow(TypeError);
   for (const unsafe of [
     Schema.Array(Schema.Unknown),
     Schema.BigInt,
@@ -183,12 +183,12 @@ it('rejects reserved and unconstrained extension schemas at construction', () =>
     Schema.Undefined,
     ImportedUnconstrainedExtensionSchema,
   ]) {
-    expect(() => makeProblemDetailsSchema('NestedUnknownFixtureProblem', 400, { unsafe })).toThrow(/concrete/u);
+    expect(() => makeProblemDetailsSchema('NestedUnknownFixtureProblem', 400, { unsafe })).toThrow(TypeError);
   }
   for (const literal of [undefined, Symbol('non-json-literal')]) {
     // @ts-expect-error JavaScript callers can provide unsupported literal values, so the runtime factory must still reject them.
     const unsafe = Schema.Literal(literal);
-    expect(() => makeProblemDetailsSchema('NonJsonLiteralFixtureProblem', 400, { unsafe })).toThrow(/concrete/u);
+    expect(() => makeProblemDetailsSchema('NonJsonLiteralFixtureProblem', 400, { unsafe })).toThrow(TypeError);
   }
 });
 
@@ -202,9 +202,7 @@ it('rejects accessor-backed extension fields before reading them', () => {
     },
   });
 
-  expect(() => makeProblemDetailsSchema('AccessorFixtureProblem', 400, extensions)).toThrow(
-    /enumerable data property/u,
-  );
+  expect(() => makeProblemDetailsSchema('AccessorFixtureProblem', 400, extensions)).toThrow(TypeError);
   expect(reads).toBe(0);
 });
 
@@ -252,7 +250,7 @@ it('uses one descriptor snapshot for extension keys and schema ASTs', () => {
     makeProblemDetailsSchema('StableAstProblem', 400, {
       diagnostics: changingSchema,
     }),
-  ).toThrow(/concrete/u);
+  ).toThrow(TypeError);
 
   const mutableExtension = Schema.Struct({ note: Schema.String });
   const immutableProblem = makeProblemDetailsSchema('ImmutableAstProblem', 400, {

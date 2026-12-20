@@ -1,3 +1,4 @@
+import { ReadDefinitionInvariantError } from '../../src/reads/read-definition-invariant-error.ts';
 import { NodeServices } from '@effect/platform-node';
 import { Context, Effect, FileSystem, Layer, Option, Path, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -191,28 +192,32 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
       expect(isGenuineCoreOperation(hostedRead)).toBe(true);
       const foreignRead = defineRead(hostedRead.descriptor, runFixture, prepareFixture);
       expect(() => makeCoreReadReceiverBindings([{ ...binding, registration: foreignRead }])).toThrow(
-        'original Core read',
+        ReadDefinitionInvariantError,
       );
       const staticBinding = { ...binding, registration: assetMetadataRead };
       const otherVersion = defineRead({ ...hostedRead.descriptor, schemaVersion: '2' }, runFixture, prepareFixture);
       expect(() => makeCoreReadReceiverBindings([{ ...binding, registration: otherVersion }])).toThrow(
-        'original Core read',
+        ReadDefinitionInvariantError,
       );
       expect(resolveCoreReadReceiverActor(otherVersion, bindHostedRead(fixture, ['catalog']))?.callers).toEqual([]);
-      expect(() => makeCoreReadReceiverBindings([staticBinding])).toThrow('host-bound');
+      expect(() => makeCoreReadReceiverBindings([staticBinding])).toThrow(ReadDefinitionInvariantError);
       expect(() => makeCoreReadReceiverBindings([{ ...binding, registration: new Proxy(hostedRead, {}) }])).toThrow(
-        'original Core read',
+        ReadDefinitionInvariantError,
       );
       for (const callers of [['Catalog'], ['catalog', 'catalog']] as const) {
-        expect(() => makeCoreReadReceiverBindings([{ ...binding, callers }])).toThrow('accessActor');
+        expect(() => makeCoreReadReceiverBindings([{ ...binding, callers }])).toThrow(ReadDefinitionInvariantError);
       }
       const bindings = makeCoreReadReceiverBindings([]);
       expect(captureCoreReadReceiverBindings(bindings)).toBe(bindings);
       expect(bindings.actorFor(hostedRead)).toBeUndefined();
-      expect(() => captureCoreReadReceiverBindings({ actorFor: () => {} })).toThrow('genuine');
-      expect(() => captureCoreReadReceiverBindings(new Proxy(bindings, {}))).toThrow('genuine');
-      expect(() => captureCoreReadReceiverBindings(Object.create(Object.getPrototypeOf(bindings)))).toThrow('genuine');
-      expect(() => Reflect.construct(bindings.constructor, [new Map(), Symbol('forged')])).toThrow('host API');
+      expect(() => captureCoreReadReceiverBindings({ actorFor: () => {} })).toThrow(ReadDefinitionInvariantError);
+      expect(() => captureCoreReadReceiverBindings(new Proxy(bindings, {}))).toThrow(ReadDefinitionInvariantError);
+      expect(() => captureCoreReadReceiverBindings(Object.create(Object.getPrototypeOf(bindings)))).toThrow(
+        ReadDefinitionInvariantError,
+      );
+      expect(() => Reflect.construct(bindings.constructor, [new Map(), Symbol('forged')])).toThrow(
+        ReadDefinitionInvariantError,
+      );
     }),
   );
 
@@ -232,7 +237,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
       expect(bindings.actorFor(hostedRead)?.callers).toEqual(['catalog']);
       expect(registrationReads).toBe(1);
       expect(() => makeCoreReadReceiverBindings([first, { callers: ['pricing'], registration: hostedRead }])).toThrow(
-        'only one receiver binding',
+        ReadDefinitionInvariantError,
       );
     }),
   );
@@ -335,7 +340,7 @@ it.layer(receiverFixtureLive)('Core Read receiver bindings', (suite) => {
         const copied = { ...first };
         expect(resolveCoreReadAccessQuestions([copied], bindings)[0]).toBe(copied);
         expect(() => Reflect.construct(first.constructor, [first, hostedRead, Symbol('forged')])).toThrow(
-          'materialized by Core',
+          ReadDefinitionInvariantError,
         );
         const unbound = resolveCoreReadAccessQuestions(questions, makeCoreReadReceiverBindings([]));
         expect(unbound).toEqual(questions);

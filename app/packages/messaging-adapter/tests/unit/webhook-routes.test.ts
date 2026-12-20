@@ -37,7 +37,7 @@ describe('a route lists at most the current and the previous signing secret (#16
       const logs = capturedLogs();
       const variable = json([routeOf(TENANT_A, 'account-a', secrets), routeOf(TENANT_B, 'account-b', [secretOf('b')])]);
       expect(yield* logs.capture(routeKeysOf(variable))).toStrictEqual(keys);
-      expect(logs.text().includes('PROVIDER_WEBHOOK_UNUSABLE')).toBe(count > 2);
+      expect(logs.errors.includes('PROVIDER_WEBHOOK_UNUSABLE')).toBe(count > 2);
       expect(logs.text()).not.toContain('whsec_');
     }),
   );

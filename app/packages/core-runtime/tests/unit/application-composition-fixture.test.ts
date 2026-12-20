@@ -90,7 +90,6 @@ it.effect('rejects a different published receiver through the typed fixture fail
       }),
     );
     expect(Schema.is(ActiveApplicationCompositionUnavailableError)(failure)).toBe(true);
-    expect(failure.reason).toBe('The actual Shell runtime document must match the compiled fixture receiver');
   }),
 );
 

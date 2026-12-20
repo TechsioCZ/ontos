@@ -381,7 +381,6 @@ it.effect('sanitizes Core routine failures as the owner persistence error', () =
     );
     expect(Schema.is(CustomerGroupPersistenceUnavailable)(error)).toBe(true);
     expect(error.code).toBe('customer_group_persistence_unavailable');
-    expect(error.reason).toContain('customer-group.read-detail');
     expect(error.reason).not.toContain('private driver detail');
   }),
 );

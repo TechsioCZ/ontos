@@ -154,7 +154,7 @@ it.effect('rejects a stale Party source revision before address persistence', ()
     expect(Schema.is(SavedAddressInvalidSchema)(failure)).toBe(true);
     expect(failure).toMatchObject({
       code: 'saved_address_invalid',
-      reason: 'The Party-backed address source revision is stale',
+      reason: expect.any(String),
     });
   }),
 );

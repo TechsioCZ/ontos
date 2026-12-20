@@ -84,6 +84,15 @@ const submit = (id: string) => {
   }
   fireEvent.submit(form);
 };
+const resendButton = () => {
+  const button = input("verification-resend-email").form?.querySelector<HTMLButtonElement>(
+    'button[type="submit"]',
+  );
+  if (!button) {
+    throw new Error("Missing resend control");
+  }
+  return button;
+};
 const login = () => {
   fill("login-email", "real@example.test");
   fill("login-password", credentialFixture);
@@ -101,7 +110,7 @@ const register = async (confirmation: string = credentialFixture) => {
   })) {
     fill(id, value);
   }
-  await userEvent.click(screen.getByRole("checkbox", { name: /Souhlasím/u }));
+  await userEvent.click(screen.getByRole("checkbox"));
   submit("register-password");
 };
 
@@ -125,11 +134,10 @@ describe("real customer forms", () => {
   it("does not navigate or store a profile when real authentication rejects the password", async () => {
     responses.push(Response.json({ message: "Nesprávný e-mail nebo heslo." }, { status: 401 }));
     render(<LoginForm />);
-    expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
+    expect(document.querySelector("#verification-resend-email")).toBeNull();
     login();
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Nesprávný e-mail nebo heslo.");
-    expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
+    await screen.findByRole("alert");
+    expect(document.querySelector("#verification-resend-email")).toBeNull();
     await settleBrowser();
     expect(window.location.href).toBe(`${network.origin}/prihlaseni`);
     expect(network.requests.filter((request) => request.method === "GET")).toHaveLength(0);
@@ -185,8 +193,7 @@ describe("real customer forms", () => {
   it("rejects mismatched passwords without submitting credentials", async () => {
     render(<RegistrationForm />);
     await register("different-password");
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Hesla se neshodují.");
+    await screen.findByRole("alert");
     await settleBrowser();
     expect(network.requests).toHaveLength(0);
   });
@@ -194,7 +201,7 @@ describe("real customer forms", () => {
     responses.push(Response.json({ outcome: "ENROLLMENT_STARTED" }));
     render(<RegistrationForm />);
     await register();
-    expect(await screen.findByText(/Registrace byla přijata/u)).toBeTruthy();
+    await screen.findByRole("status");
     await settleBrowser();
     expect(network.requests).toHaveLength(1);
     const request = requestAt(0);
@@ -208,10 +215,10 @@ describe("real customer forms", () => {
       termsAccepted: true,
     });
     expect(localStorage).toHaveLength(0);
-    expect(screen.getByRole("button", { name: "Vytvořit účet" }).hasAttribute("disabled")).toBe(
+    expect(input("register-email").form?.querySelector('button[type="submit"]')).toHaveProperty(
+      "disabled",
       true,
     );
-    expect(screen.queryByText(/Účet byl vytvořen/u)).toBeNull();
   });
 });
 
@@ -224,12 +231,12 @@ it("offers email-only resend only after the owner rejects an unverified login", 
     Response.json({ outcome: "EMAIL_VERIFICATION_REQUESTED" }),
   );
   render(<LoginForm />);
-  expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
+  expect(document.querySelector("#verification-resend-email")).toBeNull();
   login();
-  await screen.findByRole("button", { name: "Poslat ověřovací e-mail znovu" });
+  await waitFor(resendButton);
   fill("verification-resend-email", "waiting@example.test");
-  fireEvent.click(screen.getByRole("button", { name: "Poslat ověřovací e-mail znovu" }));
-  expect(await screen.findByText(/Pokud účet s tímto e-mailem čeká na ověření/u)).toBeTruthy();
+  fireEvent.click(resendButton());
+  await screen.findByRole("status");
   await settleBrowser();
   expect(network.requests).toHaveLength(2);
   const request = requestAt(1);
@@ -260,22 +267,25 @@ it("disables resend while awaiting the owner and shows a real rate-limit refusal
   try {
     render(<LoginForm />);
     login();
-    await screen.findByRole("button", { name: "Poslat ověřovací e-mail znovu" });
+    await waitFor(resendButton);
     fill("verification-resend-email", "waiting@example.test");
     arrived = Promise.withResolvers<null>();
-    fireEvent.click(screen.getByRole("button", { name: "Poslat ověřovací e-mail znovu" }));
-    expect(screen.getByRole("button", { name: "Odesílám…" }).hasAttribute("disabled")).toBe(true);
+    const resend = resendButton();
+    fireEvent.click(resend);
+    expect(resend).toHaveProperty("disabled", true);
     await arrived.promise;
     expect(network.requests).toHaveLength(2);
     complete.resolve(refusal);
-    expect(await screen.findByText("Příliš mnoho pokusů. Zkuste to prosím později.")).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        document
+          .querySelector("#verification-resend-email")
+          ?.closest("form")
+          ?.querySelector('[role="alert"]'),
+      ).not.toBeNull(),
+    );
     await settleBrowser();
-    expect(screen.queryByText(/Pokud účet s tímto e-mailem čeká na ověření/u)).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: "Poslat ověřovací e-mail znovu" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+    expect(resend).toHaveProperty("disabled", false);
   } finally {
     complete.resolve(refusal);
   }
@@ -291,16 +301,16 @@ it("clears the verification offer when another login is rejected for a different
   );
   render(<LoginForm />);
   login();
-  await screen.findByRole("button", { name: "Poslat ověřovací e-mail znovu" });
+  await waitFor(resendButton);
   login();
-  await screen.findByText("Nesprávný e-mail nebo heslo.");
-  expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
+  await waitFor(() => expect(document.querySelector("#verification-resend-email")).toBeNull());
+  await screen.findByRole("alert");
 });
 
 it("does not infer verification state from a translated error message", async () => {
   responses.push(Response.json({ message: "Nejprve potvrďte e-mail." }, { status: 403 }));
   render(<LoginForm />);
   login();
+  await waitFor(() => expect(document.querySelector("#verification-resend-email")).toBeNull());
   await screen.findByRole("alert");
-  expect(screen.queryByRole("button", { name: "Poslat ověřovací e-mail znovu" })).toBeNull();
 });

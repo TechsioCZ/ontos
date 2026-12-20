@@ -3020,8 +3020,8 @@ describe('commerce discovery groups', () => {
 const captureTiming = () => {
   const entries: unknown[] = [];
   const logger = Logger.make((options) => {
-    const { annotations, message } = Logger.formatStructured.log(options);
-    if (message === 'Commerce Search guest timing') {
+    const { annotations } = Logger.formatStructured.log(options);
+    if ('totalMillis' in annotations && 'operation' in annotations) {
       entries.push(annotations);
     }
   });

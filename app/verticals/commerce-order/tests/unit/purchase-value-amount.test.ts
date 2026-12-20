@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { Option, Predicate, Schema } from 'effect';
+import { Predicate, Schema } from 'effect';
 
 import { orderPreparationInput } from '../support/order-preparation-input.ts';
 import { OrderTaxCandidateSchema } from '../../shared/domain/order-finalization-evidence.ts';
@@ -186,17 +186,5 @@ it('derives the minor unit of a three-decimal currency and still rounds up', () 
 it('refuses a currency the platform does not recognize instead of guessing two minor digits', () => {
   // XAU is a well-formed ISO 4217 code with no minor unit the owner can trust; the derivation must
   // refuse it rather than fall back to a default exponent and silently mis-govern the amount.
-  let failure: unknown;
-  try {
-    governedAmount(singleLine('XAU', '1000'));
-  } catch (error) {
-    failure = error;
-  }
-  const decoded = Schema.decodeUnknownOption(
-    Schema.Struct({ _tag: Schema.Literal('OrderPurchaseValueUnresolvable'), reason: Schema.String }),
-  )(failure);
-  if (Option.isNone(decoded)) {
-    throw new TypeError('The derivation accepted a currency with no platform minor unit');
-  }
-  expect(decoded.value.reason).toContain('ISO 4217');
+  expect(() => governedAmount(singleLine('XAU', '1000'))).toThrow(OrderPurchaseValueUnresolvable);
 });

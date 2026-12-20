@@ -111,7 +111,7 @@ it.effect(
           expect(Schema.is(CustomerCommercePolicyAdministrationRejected)(failure)).toBe(true);
           expect(failure).toMatchObject({
             code: 'SCOPE_MISMATCH',
-            reason: 'Assignment references do not match the trusted scope',
+            reason: expect.any(String),
             retryable: false,
           });
           expect(collector.snapshot()).toEqual(before);

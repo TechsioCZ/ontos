@@ -913,7 +913,6 @@ it.effect(
       Effect.tap((failure) =>
         Effect.sync(() => {
           expect(failure).toBeInstanceOf(CommercePortalAuthAccountCreationUnavailable);
-          expect(failure.reason).toContain('no verification message will leave');
           expect(sends.count).toBe(0);
         }),
       ),

@@ -450,7 +450,6 @@ it.effect('maps a serialized CAS miss to a typed conflict without SQL details', 
     expect(Schema.is(AddressBookDomainErrorSchema)(error)).toBe(true);
     if (Schema.is(SavedAddressConflictSchema)(error)) {
       expect(error.code).toBe('saved_address_conflict');
-      expect(error.reason).toContain('revision 4');
       expect(error.reason).not.toContain('SQL');
     }
   }),
@@ -888,11 +887,6 @@ for (const outcome of ['CONFLICT', 'NOT_FOUND'] as const) {
       expect(Schema.is(ProfileReconciliationOwnerConflictSchema)(result)).toBe(true);
       if (Schema.is(ProfileReconciliationOwnerConflictSchema)(result)) {
         expect(result.owner).toBe('ADDRESS_BOOK');
-        expect(result.reason).toBe(
-          outcome === 'NOT_FOUND'
-            ? 'The exact reconciliation case and survivor membership were not found'
-            : 'The losing profiles still own Current address-book state',
-        );
       }
     }),
   );

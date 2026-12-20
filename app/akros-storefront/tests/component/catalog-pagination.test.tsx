@@ -7,7 +7,7 @@ afterEach(cleanup);
 
 describe("CatalogPagination", () => {
   it("preserves category page links", () => {
-    const { container } = render(
+    render(
       <CatalogPagination
         currentPage={1}
         itemCount={300}
@@ -16,8 +16,9 @@ describe("CatalogPagination", () => {
       />,
     );
 
-    expect(container.querySelector('a[href="/kategorie/matice?page=2"]')).toBeTruthy();
-    expect(screen.getByRole("navigation").getAttribute("aria-label")).toBe("Stránkování produktů");
+    expect(
+      screen.getByRole("navigation").querySelector('a[href="/kategorie/matice?page=2"]'),
+    ).not.toBeNull();
   });
 
   it("preserves the search query when navigating result pages", () => {

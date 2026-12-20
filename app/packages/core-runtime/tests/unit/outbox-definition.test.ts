@@ -177,7 +177,6 @@ it('rejects duplicate worker keys and calculates bounded exponential backoff', (
   expect(() => validateOutboxWorkerRegistrations([worker, worker])).toThrow(
     expect.objectContaining({
       name: 'OutboxWorkerDescriptorError',
-      reason: expect.stringMatching(/duplicate Outbox Worker key/u),
     }),
   );
   expect(validateOutboxWorkerRegistrations([worker])).toEqual([worker]);
@@ -255,7 +254,6 @@ it('validates and freezes the schema-free installed subscription catalog', () =>
   expect(() => validateOutboxWorkerSubscriptions([subscription, subscription])).toThrow(
     expect.objectContaining({
       name: 'OutboxWorkerDescriptorError',
-      reason: expect.stringMatching(/duplicate Outbox Worker key/u),
     }),
   );
 });

@@ -105,9 +105,7 @@ const captureLogs = () => {
 
 /** The annotations of the request records among the log entries. */
 const requestRecords = (entries: readonly ReturnType<typeof Logger.formatStructured.log>[]) =>
-  entries
-    .filter(({ message }) => String(message).includes('Commerce storefront request'))
-    .map(({ annotations }) => annotations);
+  entries.filter(({ annotations }) => 'outcomeCode' in annotations).map(({ annotations }) => annotations);
 
 interface WireOptions {
   readonly deadlineMillis?: number;

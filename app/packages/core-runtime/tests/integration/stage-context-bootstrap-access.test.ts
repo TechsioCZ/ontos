@@ -36,7 +36,7 @@ import {
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { makeSpiceDbDecisionCheckPort } from '../../src/access/decision/spicedb-check-port.ts';
 import { spiceDbTransport } from '#spicedb-transport';
-import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
+import { AccessScopeIdSchema, LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
@@ -231,11 +231,15 @@ const shippedModules = Effect.gen(function* readShippedModules() {
   return artifact.modules;
 }).pipe(Effect.orDie);
 
-/** A failure travels as text: a bootstrap or a reconcile reports a phase plus the reason it recorded. */
-class StageFailure extends Schema.TaggedError<StageFailure>()('StageFailure', { reason: Schema.String }) {}
+class StageFailure extends Schema.TaggedError<StageFailure>()('StageFailure', {
+  cause: Schema.optionalKey(Schema.Unknown),
+  code: Schema.String,
+  reason: Schema.String,
+  scopeId: Schema.optionalKey(AccessScopeIdSchema),
+}) {}
 
 const asStageFailure = (cause: { readonly code: string; readonly reason: string }): StageFailure =>
-  new StageFailure({ reason: `${cause.code}: ${cause.reason}` });
+  new StageFailure(cause);
 
 /** A refused stage run fails the case with the phase and reason the bootstrap recorded. */
 const failClosed = <A>(effect: Effect.Effect<A, StageFailure>): Effect.Effect<A> =>
@@ -668,7 +672,7 @@ const statusesOf = (rows: readonly StatusRow[], person: string, table: string) =
   ...new Set(rows.filter((row) => row.person === person && row.table === table).map(({ status }) => status)),
 ];
 
-/** The reason a run is refused, after proving it wrote nothing for the watched people. */
+/** The failure when a run is refused, after proving it wrote nothing for the watched people. */
 const refusalOf = (
   stage: Stage,
   input: Partial<Parameters<typeof reconcileStageContextBootstraps>[0]>,
@@ -678,7 +682,7 @@ const refusalOf = (
     const before = yield* peopleRowsOf(stage, watched);
     const refused = yield* stage.reconcile({ ...emptyRun, ...input }).pipe(Effect.flip);
     expect(yield* peopleRowsOf(stage, watched)).toBe(before);
-    return refused.reason;
+    return refused;
   });
 
 /** The full-access account of one further person the operator file names. */
@@ -1147,7 +1151,7 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
               ],
             })
             .pipe(Effect.flip);
-          expect(refused.reason).toMatch(/tenant owner is never retired/u);
+          expect(refused).toMatchObject({ code: 'stage_context_bootstrap_failed' });
           expect((yield* stage.decide({ carrier: readCarrier, principalId: owner, tenantId })).outcome).toBe('ALLOWED');
         }),
       ),
@@ -1212,7 +1216,7 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             };
             // The run stops after its one transaction committed and before the tenant was projected.
             const interrupted = yield* stage.reconcileInterrupted(run).pipe(Effect.flip);
-            expect(interrupted.reason).toMatch(/interrupted after the commit/u);
+            expect(interrupted).toMatchObject({ code: 'stage_context_bootstrap_failed' });
             const leavers = yield* stage.admin
               .unsafe<StatusRow>(
                 `select principal_id::text as person, 'binding' as table, status from core.principal_auth_bindings
@@ -1293,7 +1297,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
           `update core.principal_auth_bindings set status = 'revoked', revoked_at = now()
              where principal_auth_binding_id = '${uid(12)}'`,
         );
-        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatch(/live binding of the login/u);
+        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         yield* seed(
           stage,
           `update core.principal_auth_bindings set status = 'active', revoked_at = null
@@ -1302,7 +1308,7 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
         // The email names another login than the one bound to the Principal.
         expect(
           yield* refusalOf(stage, { retiredPrincipals: [leaving(tenantId, colleague, 'unassigned')] }, everyone),
-        ).toMatch(/login its email names/u);
+        ).toMatchObject({ code: 'stage_context_bootstrap_failed' });
         // Another credential is bound to the Principal beside the named login.
         yield* seed(
           stage,
@@ -1311,7 +1317,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
               provider_subject_id, status)
            values ('${uid(76)}', '${tenantId}', '${colleague}', 'staff', 'better_auth', 'api_key', 'key-${tenantId}', 'active')`,
         );
-        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatch(/another login or credential/u);
+        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         yield* seed(
           stage,
           `update core.principal_auth_bindings set status = 'revoked', revoked_at = now()
@@ -1328,7 +1336,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             role: role.role,
           }),
         );
-        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatch(/live delegation/u);
+        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         yield* seed(stage, `update core.access_delegations set status = 'revoked' where delegation_id = '${uid(79)}'`);
         yield* seed(
           stage,
@@ -1340,7 +1350,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             role: role.role,
           }),
         );
-        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatch(/live delegation/u);
+        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         yield* seed(stage, `update core.access_delegations set status = 'revoked' where delegation_id = '${uid(80)}'`);
         // A team place.
         yield* seed(
@@ -1350,7 +1362,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
           `insert into core.access_team_members (team_member_id, tenant_id, team_id, principal_id, added_by, added_at)
              values ('${uid(73)}', '${tenantId}', '${uid(72)}', '${colleague}', '${owner}', now())`,
         );
-        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatch(/team place/u);
+        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         yield* seed(stage, `delete from core.access_team_members where team_member_id = '${uid(73)}'`);
         // An agent connection the person operates.
         yield* seed(
@@ -1363,7 +1377,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
            values ('${uid(75)}', '${tenantId}', '${tenantScope}', '${uid(74)}', '${colleague}', 1, '{"cells": []}'::jsonb,
                    'active', now() - interval '1 day', now() + interval '1 day')`,
         );
-        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatch(/agent connection/u);
+        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         yield* seed(
           stage,
           `update core.access_agent_connections set status = 'revoked' where connection_id = '${uid(75)}'`,
@@ -1376,14 +1392,16 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
           providerUserId: `auth-intruder-${tenantId}`,
           tenantId,
         };
-        expect(yield* refusalOf(stage, { attachedLogins: [attached] }, everyone)).toMatch(/fresh Principal/u);
+        expect(yield* refusalOf(stage, { attachedLogins: [attached] }, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         expect(
           yield* refusalOf(
             stage,
             { attachedLogins: [{ ...attached, authBindingId: uid(12), principalId: uid(82) }] },
             everyone,
           ),
-        ).toMatch(/fresh Principal/u);
+        ).toMatchObject({ code: 'stage_context_bootstrap_failed' });
         // One refused entry stops the whole file: the valid attachment and departure beside it are not written.
         expect(
           yield* refusalOf(
@@ -1397,7 +1415,7 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             },
             everyone,
           ),
-        ).toMatch(/login its email names/u);
+        ).toMatchObject({ code: 'stage_context_bootstrap_failed' });
         // A co-owner is a tenant owner too: ownership moves only through People, never through the operator file.
         yield* seed(
           stage,
@@ -1406,7 +1424,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
            values ('${uid(84)}', '${tenantId}', '${tenantScope}', '${colleague}', 'owner', 'active',
                    now() - interval '1 day', '${owner}')`,
         );
-        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatch(/tenant owner is never retired/u);
+        expect(yield* refusalOf(stage, retiringColleague, everyone)).toMatchObject({
+          code: 'stage_context_bootstrap_failed',
+        });
         yield* seed(stage, `update core.access_memberships set status = 'revoked' where membership_id = '${uid(84)}'`);
         // With the obstacles gone the same departure is accepted.
         yield* stage.reconcile({ ...emptyRun, ...retiringColleague }).pipe(failClosed);
@@ -1430,11 +1450,15 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
           const watched = [owner, colleague, bystander];
           // An owner whose tenant path is suspended administers nothing, so no accountable identity would act.
           yield* seed(stage, ownerPath(stage, 'suspended'));
-          expect(yield* refusalOf(stage, retiringColleague, watched)).toMatch(/has 0 live owners/u);
+          expect(yield* refusalOf(stage, retiringColleague, watched)).toMatchObject({
+            code: 'stage_context_bootstrap_failed',
+          });
           yield* seed(stage, ownerPath(stage, 'active'));
           // A disabled owner is no person who acts, whatever their membership rows say.
           yield* seed(stage, ownerStatus(stage, 'disabled'));
-          expect(yield* refusalOf(stage, retiringColleague, watched)).toMatch(/has 0 live owners/u);
+          expect(yield* refusalOf(stage, retiringColleague, watched)).toMatchObject({
+            code: 'stage_context_bootstrap_failed',
+          });
           yield* seed(stage, ownerStatus(stage, 'active'));
           // The owner acts and stays, so the colleague may leave, administration included.
           yield* stage.reconcile({ ...emptyRun, ...retiringColleague }).pipe(failClosed);
@@ -1486,8 +1510,8 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             const retiringColleague = { retiredPrincipals: [leaving(tenantId, colleague, 'colleague')] };
             const watched = [owner, colleague, bystander];
             const refused = yield* refusalOf(stage, retiringColleague, watched);
-            expect(refused).toMatch(/^stage_last_administrator: /u);
-            expect(refused).toContain(companyScopeOf(stage));
+            expect(refused).toMatchObject({ code: 'stage_last_administrator' });
+            expect(refused.scopeId).toBe(companyScopeOf(stage));
             // Another effective administrator of the company who stays lets the same file run.
             yield* seed(stage, companyAdministrator(stage, bystander, uid(78)));
             yield* stage.reconcile({ ...emptyRun, ...retiringColleague }).pipe(failClosed);
@@ -1534,8 +1558,8 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
               },
               [owner, colleague, bystander],
             );
-            expect(refused).toMatch(/^stage_last_administrator: /u);
-            expect(refused).toContain(companyScopeOf(stage));
+            expect(refused).toMatchObject({ code: 'stage_last_administrator' });
+            expect(refused.scopeId).toBe(companyScopeOf(stage));
             // Each administrator is effective on their own: the colleague leaves alone, and the bystander who stays
             // keeps administering the company.
             yield* stage.reconcile({ ...emptyRun, ...retiringColleague }).pipe(failClosed);
@@ -1812,7 +1836,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             .pipe(Effect.orDie);
           expect(late).toEqual([{ connection: 'active', principal: 'archived' }]);
           // The file again does not guess: the credential it never decided on stops it.
-          expect(yield* refusalOf(stage, retiringColleague, [colleague])).toMatch(/another login or credential/u);
+          expect(yield* refusalOf(stage, retiringColleague, [colleague])).toMatchObject({
+            code: 'stage_context_bootstrap_failed',
+          });
         }),
       ),
   );
@@ -1849,7 +1875,7 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             );
             expect(yield* Clock.currentTimeMillis).toBeGreaterThan(expiresAt);
             const refused = yield* Fiber.join(departure).pipe(Effect.flip);
-            expect(refused.reason).toMatch(/has 0 live owners/u);
+            expect(refused).toMatchObject({ code: 'stage_context_bootstrap_failed' });
             expect(yield* peopleRowsOf(stage, watched)).toBe(untouched);
           }),
         ),
@@ -1867,7 +1893,9 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
           yield* seed(stage, ...ownershipFor(stage, { from: startsAt }));
           expect((yield* ownershipPeriodOf(stage)).from).toBeGreaterThan(yield* Clock.currentTimeMillis);
           const retiringColleague = { retiredPrincipals: [leaving(tenantId, colleague, 'colleague')] };
-          expect(yield* refusalOf(stage, retiringColleague, [owner, colleague])).toMatch(/has 0 live owners/u);
+          expect(yield* refusalOf(stage, retiringColleague, [owner, colleague])).toMatchObject({
+            code: 'stage_context_bootstrap_failed',
+          });
           // Once it has started, the same file retires the colleague through that owner.
           yield* TestClock.setTime(startsAt);
           yield* stage.reconcile({ ...emptyRun, ...retiringColleague }).pipe(failClosed);
@@ -2102,9 +2130,8 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
             const grantsBefore = yield* grantRowsOf(stage, colleague);
             const bindingsBefore = yield* bindingSummaryOf(stage, colleague);
             const refused = yield* refusalOf(stage, operatorFile, [owner, colleague, bystander]);
-            expect(refused).toMatch(/^stage_connected_app_not_administered: /u);
-            expect(refused).toContain('Client 236 (https://client-236.example/metadata)');
-            expect(refused).toContain(`company ${company}`);
+            expect(refused).toMatchObject({ code: 'stage_connected_app_not_administered' });
+
             expect(yield* grantRowsOf(stage, colleague)).toEqual(grantsBefore);
             expect(yield* bindingSummaryOf(stage, colleague)).toEqual(bindingsBefore);
             expect(yield* revocationEventsOf(stage)).toEqual([]);

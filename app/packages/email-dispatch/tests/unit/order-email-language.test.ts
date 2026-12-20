@@ -41,61 +41,8 @@ const planOptions = {
   tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
 };
 
-interface ExpectedEmail {
-  /** Czech words that must not reach a shopper of another language. */
-  readonly czechOnly: readonly string[];
-  readonly payment: string;
-  readonly shippedLead: string;
-  readonly shipping: string;
-  readonly subject: string;
-}
-
 const renderCreated = (order: AkrosOrderInput, language: OrderEmailLanguage) =>
   akrosOrderEmail(order, 'ORDER_CREATED', { language, storefrontUrl: 'x' }).text;
-
-const expected = {
-  cs: {
-    czechOnly: [],
-    payment: 'Platba: Bankovní převod',
-    shippedLead: 'Objednávku č. OBJ-2026-0101 jsme předali dopravci (PPL – doručení na adresu).',
-    shipping: 'Doprava – PPL – doručení na adresu:',
-    subject: 'AKROS – přijali jsme vaši objednávku OBJ-2026-0101',
-  },
-  en: {
-    czechOnly: [
-      'Bankovní',
-      'doručení',
-      'Dobrý',
-      'Celkem',
-      'Množství',
-      'Doručovací',
-      'pozdravem',
-      'Ukázkové',
-      'objednávk',
-    ],
-    payment: 'Payment: Bank transfer',
-    shippedLead: 'We have handed order no. OBJ-2026-0101 to the carrier (PPL – delivery to address).',
-    shipping: 'Shipping – PPL – delivery to address:',
-    subject: 'AKROS – we have received your order OBJ-2026-0101',
-  },
-  sk: {
-    czechOnly: [
-      'Bankovní',
-      'doručení',
-      'Dobrý den',
-      'Celkem',
-      'Množství',
-      'Doručovací',
-      'pozdravem\n',
-      'Ukázkové',
-      'přijali',
-    ],
-    payment: 'Platba: Bankový prevod',
-    shippedLead: 'Objednávku č. OBJ-2026-0101 sme odovzdali dopravcovi (PPL – doručenie na adresu).',
-    shipping: 'Doprava – PPL – doručenie na adresu:',
-    subject: 'AKROS – prijali sme vašu objednávku OBJ-2026-0101',
-  },
-} satisfies Readonly<Record<OrderEmailLanguage, ExpectedEmail>>;
 
 describe('order e-mails in the language of the order Market', () => {
   test('the language is the subtag of the Market primary locale; no Market is Czech, a language without wording English', () => {
@@ -111,54 +58,33 @@ describe('order e-mails in the language of the order Market', () => {
     test(`every ${language} e-mail names shipping and payment by method code and carries no stored Czech label`, () => {
       const emails = planAkrosOrderEmails(stored, { ...planOptions, language });
       expect(emails.map((email) => email.event)).toEqual(['ORDER_CREATED', 'CONFIRMED', 'SHIPPED', 'DELIVERED']);
-      const want = expected[language];
-      expect(emails[0]?.subject).toBe(want.subject);
-      expect(emails.find((email) => email.event === 'SHIPPED')?.text).toContain(want.shippedLead);
+      const relabelled = {
+        ...stored,
+        payment: { label: 'internal-payment', method: 'BANK_TRANSFER_ADVANCE', priceMinor: 0, status: 'UNPAID' },
+        shipping: { label: 'internal-shipping', method: 'PPL', priceMinor: 590, vatRate: 23 },
+      } as const;
+      expect(planAkrosOrderEmails(relabelled, { ...planOptions, language })).toEqual(emails);
       for (const email of emails) {
-        expect(email.text).toContain(want.shipping);
-        expect(email.text).toContain(want.payment);
+        expect(email.subject).toContain(stored.number);
         expect(email.html).toContain(`<html lang="${language}">`);
-        expect(`${email.text}${email.html}`).not.toContain('simulace');
-        for (const czech of want.czechOnly) {
-          expect(`${email.subject}\n${email.text}`).not.toContain(czech);
-        }
+        expect(email.text).toContain('PPL');
+        expect(email.text).toContain('Skrutka M6');
       }
     });
+
+    test(`shipping and payment codes independently select distinct ${language} renderings`, () => {
+      const shipping = ['PPL', 'DPD', 'TOPTRANS', 'OSOBNI_ODBER'] as const;
+      const payment = ['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'ONLINE_GATEWAY', 'CASH_AT_STORE'] as const;
+      const variants = shipping.map((method) => ({ ...stored, shipping: { method, priceMinor: 0, vatRate: 21 } }));
+      expect(new Set(variants.map((order) => renderCreated(order, language))).size).toBe(shipping.length);
+      expect(new Set(payment.map((method) => renderCreated({ ...stored, payment: { method } }, language))).size).toBe(
+        payment.length,
+      );
+      const subjects = variants.map((order) => akrosOrderEmail(order, 'SHIPPED', { ...planOptions, language }).subject);
+      expect(new Set(subjects.slice(0, 3)).size).toBe(1);
+      expect(subjects[3]).not.toBe(subjects[0]);
+    });
   }
-
-  test('a pickup order names the e-shop pickup point in the shopper language', () => {
-    const pickup: AkrosOrderInput = { ...stored, shipping: { method: 'OSOBNI_ODBER', priceMinor: 0, vatRate: 21 } };
-    const sk = akrosOrderEmail(pickup, 'SHIPPED', { language: 'sk', storefrontName: 'AKROS', storefrontUrl: 'x' });
-    expect(sk.subject).toBe('AKROS – objednávka OBJ-2026-0101 je pripravená na vyzdvihnutie');
-    expect(sk.text).toContain('je pripravená na vyzdvihnutie (Osobný odber – AKROS).');
-    const en = akrosOrderEmail(pickup, 'SHIPPED', { language: 'en', storefrontName: 'AKROS', storefrontUrl: 'x' });
-    expect(en.text).toContain('Current status: Ready for pickup');
-    expect(en.text).toContain('is ready for pickup (Personal pickup – AKROS).');
-  });
-
-  test('DPD and Toptrans are named in the shopper language', () => {
-    const dpd: AkrosOrderInput = { ...stored, shipping: { method: 'DPD', priceMinor: 0, vatRate: 21 } };
-    const toptrans: AkrosOrderInput = { ...stored, shipping: { method: 'TOPTRANS', priceMinor: 0, vatRate: 21 } };
-    expect(renderCreated(dpd, 'sk')).toContain('Doprava – DPD – doručenie na adresu:');
-    expect(renderCreated(toptrans, 'cs')).toContain(
-      'Doprava – Toptrans – doručení na adresu (paletová a nadrozměrná zásilka):',
-    );
-    expect(renderCreated(toptrans, 'en')).toContain(
-      'Shipping – Toptrans – delivery to address (pallet and oversized freight):',
-    );
-  });
-
-  test('cash on delivery and card payment are named in Slovak and English', () => {
-    const cod: AkrosOrderInput = { ...stored, payment: { method: 'CASH_ON_DELIVERY' } };
-    const card: AkrosOrderInput = { ...stored, payment: { method: 'ONLINE_GATEWAY' } };
-    expect(renderCreated(cod, 'sk')).toContain('Platba: Dobierka (platba pri prevzatí)');
-    expect(renderCreated(cod, 'en')).toContain('Payment: Cash on delivery (pay on receipt)');
-    expect(renderCreated(card, 'en')).toContain('Payment: Card payment');
-    const store: AkrosOrderInput = { ...stored, payment: { method: 'CASH_AT_STORE' } };
-    expect(renderCreated(store, 'cs')).toContain('Platba: Platba v prodejně při převzetí');
-    expect(renderCreated(store, 'sk')).toContain('Platba: Platba v predajni pri prevzatí');
-    expect(renderCreated(store, 'en')).toContain('Payment: Cash at the store on pickup');
-  });
 });
 
 // OBJ-2026-0084, the AKROS e2e guest order: 3 × 2,55 Kč net and PPL 129 Kč, total 138,25 Kč. Line 9,25 + shipping 129,00

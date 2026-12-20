@@ -2,8 +2,7 @@
  * Shopper actions on the AKROS storefront, Czech market (/cs). Every wait is a condition (a locator state, a URL, a
  * polled value) with a timeout and a named failure; nothing sleeps, retries or reloads to hide a glitch.
  *
- * Locators: roles and accessible names first; the storefront's own `data-sf-*` markers and ids where the page
- * has no role for the thing (the checkout method list, the cart summary); never CSS classes or DOM position.
+ * Prefer scoped controls, storefront markers and field ids over translated labels.
  */
 import type { Locator, Screen } from '@e2e-dev/core';
 import type { Browser, WebApp } from '@e2e-dev/web';
@@ -23,7 +22,7 @@ export interface Variant {
   label: string;
   grossUnitMinor: number;
   netUnitMinor: number;
-  availabilityText: string;
+  available: boolean;
   /** Pieces the quantity input allows (aria-valuemax): what a shopper can order now. */
   orderableMax: number;
 }
@@ -56,16 +55,7 @@ const LABELS = {
   cart: '/cs/kosik',
   login: '/cs/prihlaseni',
   registration: '/cs/registrace',
-  variants: 'Varianty produktu',
   cartItems: 'Položky objednávky',
-  guestCheckout: 'Objednat bez registrace',
-  addressRegion: 'Dodací údaje',
-  toRecap: 'Souhrn objednávky',
-  submit: 'Odeslat objednávku',
-  summary: { goods: 'Cena celkem', vat: 'DPH', net: 'Celkem bez daně', total: 'Celkem s DPH' },
-  recap: { shipping: 'Způsob dopravy – ', net: 'Cena bez DPH', vat: 'DPH', total: 'Celková cena s DPH' },
-  noteField: 'Poznámka k objednávce (volitelné)',
-  noteTitle: 'Poznámka k objednávce',
 } as const;
 
 /** The browser cart of the Czech market, as the storefront keeps it (cart-provider.tsx marketStorageKey). */
@@ -108,13 +98,16 @@ export class Shop {
 
   // ---------- catalogue ----------
 
-  /** The product cards of a listing region ("Doporučujeme" on the home page, "Produkty: …" on a category). */
-  listing(name: RegExp): Locator {
-    return this.ctx.screen.getByRole('region', name);
+  listing(kind: 'featured' | 'category'): Locator {
+    return this.ctx.browser.locator(
+      kind === 'featured' ? '[aria-labelledby="featured-title"]' : '[data-testid="category-product-list"]',
+    );
   }
 
   async cardTitles(region: Locator): Promise<string[]> {
-    return (await region.getByRole('article').getByRole('heading').allTextContents()).map((title) => title.trim());
+    return (
+      await region.getByRole('article').getByRole('heading', { level: 3 }).getByRole('link').allTextContents()
+    ).map((title) => title.trim());
   }
 
   /**
@@ -122,50 +115,58 @@ export class Shop {
    * search is a combobox). Typing is what a shopper does; the filter answers live, and Enter applies it at once.
    */
   async typeCategoryFilter(text: string): Promise<void> {
-    const field = this.ctx.screen.getByRole('main').getByRole('searchbox', { name: 'Název nebo SKU' });
+    const field = this.ctx.browser.locator('[data-testid="category-search-input"]');
     await field.click();
     await field.fill('');
     await field.pressSequentially(text, { delay: 30 });
     await field.press('Enter');
+    await expect
+      .poll(() => this.ctx.browser.evaluate(() => new URL(location.href).searchParams.get('q')), {
+        timeout: 30_000,
+        message: 'the category URL to reflect the submitted filter',
+      })
+      .toBe(text);
   }
 
   /** Reads one variant row of the open product page (call BEFORE adding, so expectations use pre-action prices). */
   async readVariant(code: string): Promise<Variant> {
-    const row = this.variantRow(code);
+    const row = this.ctx.browser.locator(this.variantSelector(code));
     await expect(row, `variant row ${code}`).toHaveCount(1, { timeout: 25_000 });
-    const text = ((await row.textContent()) ?? '').replace(/\s+/gu, ' ');
-    const amounts = [...text.matchAll(/\d[\d ]*,\d{2}\s*Kč/gu)].map((match) => parseCzk(match[0]));
-    // The loose-pieces input is the row's first spinbutton ("Množství M 8 × 25"); the second counts whole packages.
-    const quantityInput = row.getByRole('spinbutton').first();
-    const label = ((await quantityInput.getAttribute('aria-label')) ?? '').replace(/^Množství\s+/u, '').trim();
+    // A discounted variant also shows a struck-through original price; it is not the current gross.
+    const price = `${this.variantSelector(code)} .sf-variant-table__amount`;
+    const gross = await this.ctx.browser.locator(price).textContent();
+    const net = await this.ctx.browser.locator(`${price} + small:not([data-sf-your-price])`).textContent();
+    const quantityInput = this.ctx.browser.locator(this.minimumOrder(code)).getByRole('spinbutton');
+    const label = await row.getByRole('cell').first().getAttribute('aria-label');
+    if (!label) throw new Error(`Missing variant label for ${code}`);
     const max = await quantityInput.getAttribute('aria-valuemax');
-    expect(amounts.length, `prices in the variant row ${code}`).toBeGreaterThanOrEqual(2);
+    if (!gross?.includes('Kč') || !net?.includes('Kč')) throw new Error(`Missing current unit prices for ${code}`);
     return {
       code,
       label,
-      grossUnitMinor: amounts[0] as number,
-      netUnitMinor: amounts[1] as number,
-      availabilityText: text.slice(text.indexOf(code) + code.length, text.search(/\d[\d ]*,\d{2}\s*Kč/u)).trim(),
+      grossUnitMinor: parseCzk(gross),
+      netUnitMinor: parseCzk(net),
+      available: (await row.filter({ has: this.ctx.browser.locator('[data-available="true"]') }).count()) === 1,
       orderableMax: Number(max),
     };
   }
 
-  private variantRow(code: string): Locator {
-    return this.ctx.screen
-      .getByRole('table', LABELS.variants)
-      .getByRole('row')
-      .filter({ hasText: `Kód: ${code}` });
+  private variantSelector(code: string): string {
+    return `table[aria-rowcount] tr[aria-rowindex]:has(> td[aria-label="${code}"])`;
+  }
+
+  private minimumOrder(code: string): string {
+    return `${this.variantSelector(code)} .sf-variant-table__order--minimum`;
   }
 
   // ---------- cart ----------
 
   /** Adds `n` loose pieces with the row's buy button and waits until the browser cart holds the new quantity. */
   async addPieces(code: string, n: number): Promise<void> {
-    const variant = await this.readVariant(code);
-    const row = this.variantRow(code);
+    const order = this.minimumOrder(code);
     const before = await this.storedQuantity(code);
-    const quantity = row.getByRole('spinbutton', `Množství ${variant.label}`);
-    const buy = row.getByRole('button', `Koupit ${variant.label}`);
+    const quantity = this.ctx.browser.locator(order).getByRole('spinbutton');
+    const buy = this.ctx.browser.locator(`${order} .sf-variant-table__buy-button`);
     await expect(buy).toBeEnabled({ timeout: 15_000 });
     await quantity.fill(String(n));
     await buy.click();
@@ -253,30 +254,29 @@ export class Shop {
     await this.cartRow(label).getByRole('button', `Snížit množství: ${label}`).click();
   }
 
-  /** The cart / checkout summary once OntOS has verified it: no "—" placeholder, not busy. */
+  /** The cart / checkout summary once OntOS has verified it. */
   async readSummary(): Promise<Summary> {
     const read = async () =>
       (await this.ctx.browser.evaluate((selector: string) => {
         const aside = document.querySelector(selector);
         if (!aside) return null;
-        const pairs = [...aside.querySelectorAll('dt')].map((term) => [
-          (term.textContent ?? '').trim(),
-          (term.nextElementSibling?.textContent ?? '').trim(),
-        ]);
-        const placeholder = pairs.some(([, value]) => value === '—') || aside.getAttribute('aria-busy') === 'true';
-        return placeholder ? null : pairs;
-      }, SUMMARY)) as string[][] | null;
+        if (aside.getAttribute('data-sf-checkout-summary') !== 'ready') return null;
+        const amounts = Array.from(aside.querySelectorAll('dl dd'), (value) => value.textContent?.trim() ?? '');
+        if (amounts.length !== 5) return null;
+        const [goods, , vat, net, total] = amounts;
+        return { goods, vat, net, total };
+      }, SUMMARY)) as Record<'goods' | 'vat' | 'net' | 'total', string> | null;
     await expect
       .poll(async () => (await read()) !== null, { timeout: 30_000, message: 'the summary to show verified numbers' })
       .toBe(true);
-    const pairs = Object.fromEntries((await read()) ?? []) as Record<string, string>;
-    const money = (term: string) =>
-      pairs[term] !== undefined && /\d/u.test(pairs[term]) ? parseCzk(pairs[term]) : null;
+    const amounts = await read();
+    if (!amounts) throw new Error('Summary no longer ready');
+    const money = (value: string) => (/\d/u.test(value) ? parseCzk(value) : null);
     return {
-      goodsMinor: money(LABELS.summary.goods),
-      vatMinor: money(LABELS.summary.vat),
-      netMinor: money(LABELS.summary.net),
-      totalMinor: money(LABELS.summary.total),
+      goodsMinor: money(amounts.goods),
+      vatMinor: money(amounts.vat),
+      netMinor: money(amounts.net),
+      totalMinor: money(amounts.total),
     };
   }
 
@@ -293,7 +293,7 @@ export class Shop {
   // ---------- checkout ----------
 
   async startGuestCheckout(): Promise<void> {
-    await this.ctx.screen.getByRole('button', LABELS.guestCheckout).click();
+    await this.ctx.browser.locator('[aria-labelledby="checkout-choice"] button[data-sf-checkout-action]').click();
     await this.ctx.browser.waitForURL(/\/cs\/kosik\/doprava-platba(?:[/?#]|$)/u, { timeout: 20_000 });
   }
 
@@ -311,7 +311,7 @@ export class Shop {
     await expect(next, 'the continue button of shipping and payment').toBeEnabled({ timeout: 20_000 });
     await next.click();
     await this.ctx.browser.waitForURL(/\/cs\/kosik\/dodaci-udaje(?:[/?#]|$)/u, { timeout: 20_000 });
-    await this.ctx.screen.getByRole('region', LABELS.addressRegion).waitFor({ timeout: 20_000 });
+    await this.ctx.browser.locator('form[data-sf-checkout-address]').waitFor({ timeout: 20_000 });
   }
 
   /** Fills contact, company, billing, a different delivery address and the order note. */
@@ -324,75 +324,69 @@ export class Shop {
     delivery: Address;
     note: string;
   }): Promise<void> {
-    const form = this.ctx.screen.getByRole('region', LABELS.addressRegion);
-    const required = (label: string) => `${label} (povinné)`;
-    await form.getByRole('textbox', required('E-mail')).fill(input.email);
-    await form.getByRole('textbox', 'Firma (volitelné)').fill(input.company);
-    await form.getByRole('textbox', 'IČ (volitelné)').fill(input.ico);
-    await form.getByRole('textbox', 'DIČ (volitelné)').fill(input.dic);
-    const fillAddress = async (index: number, address: Address) => {
-      await form.getByRole('textbox', required('Jméno')).nth(index).fill(address.firstName);
-      await form.getByRole('textbox', required('Příjmení')).nth(index).fill(address.lastName);
-      // A combobox with address suggestions (CZ) or a plain text box; both sit under the street field's id.
-      const id = `${index === 0 ? 'billing' : 'delivery'}-street`;
-      await this.ctx.browser.locator(`input#${id}, [data-address-field="${id}"] input`).first().fill(address.street);
+    const field = (id: string) => this.ctx.browser.locator(`form[data-sf-checkout-address] #${id}`);
+    await field('checkout-email').fill(input.email);
+    await field('checkout-company').fill(input.company);
+    await field('checkout-company-id').fill(input.ico);
+    await field('checkout-vat-id').fill(input.dic);
+    const fillAddress = async (prefix: 'billing' | 'delivery', address: Address) => {
+      await field(`${prefix}-firstName`).fill(address.firstName);
+      await field(`${prefix}-lastName`).fill(address.lastName);
+      const id = `${prefix}-street`;
+      await this.ctx.browser
+        .locator(`input#${id}, [data-address-field="${id}"] input:not([type="hidden"])`)
+        .fill(address.street);
       await this.ctx.browser.keyboard.press('Escape');
-      await form.getByRole('textbox', required('Město')).nth(index).fill(address.city);
-      await form.getByRole('textbox', required('PSČ')).nth(index).fill(address.postalCode);
-      await form.getByRole('textbox', required('Telefon')).nth(index).fill(address.phone);
+      await field(`${prefix}-city`).fill(address.city);
+      await field(`${prefix}-postalCode`).fill(address.postalCode);
+      await field(`${prefix}-phone-input`).fill(address.phone);
     };
-    await fillAddress(0, input.billing);
+    await fillAddress('billing', input.billing);
     // The checkbox input is visually hidden; its visible label is what a shopper clicks.
-    const different = form.getByRole('checkbox', 'Zboží chci doručit na jinou adresu než fakturační');
+    const different = this.ctx.browser.locator('#different-delivery-address');
     if (!(await different.isChecked()))
-      await form.getByText('Zboží chci doručit na jinou adresu než fakturační').click();
+      await this.ctx.browser.locator('label:has(#different-delivery-address)').click();
     await expect(different).toBeChecked({ timeout: 10_000 });
-    await form.getByRole('textbox', required('Jméno')).nth(1).waitFor({ timeout: 10_000 });
-    await fillAddress(1, input.delivery);
-    const note = form.getByRole('textbox', LABELS.noteField);
+    await fillAddress('delivery', input.delivery);
+    const note = field('checkout-note');
     await note.fill(input.note);
     await expect(note).toHaveValue(input.note);
   }
 
   async toRecap(): Promise<void> {
-    await this.ctx.screen.getByRole('button', LABELS.toRecap).last().click();
+    await this.ctx.browser
+      .locator('form[data-sf-checkout-address] button[data-sf-checkout-action][type="submit"]')
+      .click();
     await this.ctx.browser.waitForURL(/\/cs\/kosik\/shrnuti(?:[/?#]|$)/u, { timeout: 20_000 });
     // Symmy exports submitted orders to production ABRA. Wait for the button, never click it.
-    await this.ctx.screen.getByRole('button', LABELS.submit).waitFor({ timeout: 20_000 });
+    await expect(
+      this.ctx.browser.locator('form[data-sf-checkout-review] button[data-sf-checkout-action][type="submit"]'),
+    ).toBeEnabled({ timeout: 30_000 });
   }
 
   /** The review step once OntOS has verified its numbers. */
   async readRecap(): Promise<Recap> {
     const read = async () =>
-      (await this.ctx.browser.evaluate(
-        (labels: { shipping: string; net: string; vat: string; total: string; noteTitle: string }) => {
-          const review = document.querySelector('[data-sf-checkout-review]');
-          if (!review) return null;
-          const list = review.querySelector('dl');
-          if (list?.getAttribute('aria-busy') === 'true') return null;
-          const pairs = [...review.querySelectorAll('dl dt')].map((term) => [
-            (term.firstElementChild?.textContent ?? term.textContent ?? '').replace(/\s+/gu, ' ').trim(),
-            (term.nextElementSibling?.textContent ?? '').replace(/\s+/gu, ' ').trim(),
-          ]);
-          const find = (label: string, prefix = false) =>
-            pairs.find(([term]) => (prefix ? term?.startsWith(label) : term === label))?.[1] ?? '';
-          const quantities = [...review.querySelectorAll('table tbody tr input')].map((input) =>
-            (input as HTMLInputElement).value.replace(/[\s  ]/gu, ''),
-          );
-          const noteHeading = [...review.querySelectorAll('h2')].find(
-            (heading) => heading.textContent?.trim() === labels.noteTitle,
-          );
-          return {
-            shipping: find(labels.shipping, true),
-            net: find(labels.net),
-            vat: find(labels.vat),
-            total: find(labels.total),
-            quantities,
-            note: noteHeading ? (noteHeading.closest('section')?.querySelector('p')?.textContent ?? '').trim() : null,
-          };
-        },
-        { ...LABELS.recap, noteTitle: LABELS.noteTitle },
-      )) as {
+      (await this.ctx.browser.evaluate(() => {
+        const review = document.querySelector('[data-sf-checkout-review]');
+        const list = review?.querySelector('section[aria-labelledby="review-title"] > dl');
+        if (!review || !list || list.getAttribute('aria-busy') === 'true') return null;
+        const values = Array.from(list.querySelectorAll('dd'), (value) => value.textContent?.trim() ?? '');
+        if (values.length !== 5) return null;
+        const [shipping, , net, vat, total] = values;
+        const quantities = [...review.querySelectorAll('[data-sf-cart-line-quantity] input[role="spinbutton"]')].map(
+          (input) => (input as HTMLInputElement).value.replace(/\s/gu, ''),
+        );
+        const note = review.querySelector('section[aria-labelledby="note-review-title"] p');
+        return {
+          shipping,
+          net,
+          vat,
+          total,
+          quantities,
+          note: note?.textContent?.trim() ?? null,
+        };
+      })) as {
         shipping: string;
         net: string;
         vat: string;
@@ -435,18 +429,15 @@ export class Shop {
     password: string;
   }): Promise<void> {
     await this.open(LABELS.registration);
-    const form = this.ctx.screen.getByRole('main');
-    await form.getByRole('textbox', /^Jméno/u).fill(account.firstName);
-    await form.getByRole('textbox', /^Příjmení/u).fill(account.lastName);
-    await form.getByRole('textbox', /^E-mailová adresa/u).fill(account.email);
-    await form.getByRole('textbox', /^Telefonní číslo/u).fill(account.phone);
-    await form.getByLabel(/^Heslo/u).fill(account.password);
-    await form.getByLabel(/^Potvrzení hesla/u).fill(account.password);
-    await form
-      .getByText(/^Souhlasím s obchodními podmínkami/u)
-      .first()
-      .click();
-    await form.getByRole('button', 'Vytvořit účet').click();
+    const field = (id: string) => this.ctx.browser.locator(`#register-${id}`);
+    await field('first-name').fill(account.firstName);
+    await field('last-name').fill(account.lastName);
+    await field('email').fill(account.email);
+    await field('phone').fill(account.phone);
+    await field('password').fill(account.password);
+    await field('password-confirm').fill(account.password);
+    await this.ctx.browser.locator('label:has(input[name="privacyConsent"])').click();
+    await this.ctx.browser.locator('form:has(#register-email) button[type="submit"]').click();
   }
 
   /**
@@ -481,24 +472,34 @@ export class Shop {
         )
         .toBe(true);
     }
-    const main = this.ctx.screen.getByRole('main');
-    await main.getByLabel(/^Přihlašovací e-mail/u).fill(email);
-    await main.getByLabel(/^Heslo/u).fill(password);
+    await this.ctx.browser.locator('#login-email').fill(email);
+    await this.ctx.browser.locator('#login-password').fill(password);
     const response = this.ctx.browser.waitForResponse(
       { method: 'POST', url: /\/api\/ontos\/account$/u },
       { timeout: 30_000 },
     );
-    await main.getByRole('button', 'Přihlásit se').click();
+    await this.ctx.browser.locator('form:has(#login-email) button[type="submit"]').click();
     const answer = await response;
     return { status: answer.status, body: JSON.parse(await answer.text()) as Record<string, unknown> };
   }
 
-  /**
-   * After an accepted sign-in: waits until the form has finished with the browser's carts (it leaves the sign-in page
-   * as its last step), so nothing below runs against a half-finished sign-in.
-   */
-  async waitForSignInDone(): Promise<void> {
-    await this.ctx.browser.waitForURL(/^(?!.*\/cs\/prihlaseni(?:[/?#]|$))/u, { timeout: 30_000 });
+  /** Only for the enrolled fixture. Incomplete registrations belong on the enrollment page. */
+  async waitForReturningAccount(): Promise<void> {
+    const { browser } = this.ctx;
+    await browser.waitForURL(/\/cs\/muj-ucet\/?(?:[?#].*)?$/u, { timeout: 30_000 });
+    await expect(browser.locator('[data-sf-account-body]')).toBeVisible({ timeout: 30_000 });
+
+    // Creating a session does not prove that Commerce can admit this customer on the next request.
+    const account = await browser.evaluate(async () => {
+      const response = await fetch('/api/ontos/account', { cache: 'no-store' });
+      const body = response.ok ? await response.json() : null;
+      return { status: response.status, state: body?.state, hasAccount: Boolean(body?.account?.id) };
+    });
+    expect(account, 'the verified customer can read the account after sign-in').toEqual({
+      status: 200,
+      state: 'authenticated',
+      hasAccount: true,
+    });
     this.customer = true;
   }
 }

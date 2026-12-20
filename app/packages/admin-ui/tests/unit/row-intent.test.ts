@@ -58,11 +58,16 @@ it('a read that settles at once leaves the slot free for the next intent', () =>
 
 it('a read that throws while starting frees its slot', () => {
   const limit = makeIntentLimiter(1);
-  expect(() =>
+  const failure = new Error('Read failed');
+  let caught: unknown;
+  try {
     limit(() => {
-      throw new Error('start failed');
-    }),
-  ).toThrow('start failed');
+      throw failure;
+    });
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBe(failure);
   const started: number[] = [];
   limit(() => {
     started.push(1);

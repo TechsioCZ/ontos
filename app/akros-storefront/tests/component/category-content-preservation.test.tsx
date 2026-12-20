@@ -87,21 +87,16 @@ const readGateway = (owner: OwnerCall) =>
   Schema.decodeUnknownSync(gatewayRead)({ audience: owner.owner, query: owner.query });
 
 const categoryInformation = (document: Document) => {
-  const heading = document.querySelector('section[aria-labelledby="category-title"]');
   const links = (selector: string) =>
     [...document.querySelectorAll(selector)].map((link) => ({
       href: link.getAttribute("href"),
-      label: link.textContent?.trim(),
     }));
   return {
     children: links("main .sf-category-card"),
-    description: heading?.querySelector("p")?.textContent,
     images: [...document.querySelectorAll("main .sf-category-card img")].map((image) => ({
-      alt: image.getAttribute("alt"),
       src: new URL(image.getAttribute("src") ?? "", "http://shop.test").searchParams.get("url"),
     })),
     navigation: links('aside a[href*="/kategorie/"]'),
-    title: document.querySelector("h1")?.textContent,
   };
 };
 
@@ -274,24 +269,19 @@ it("preserves category content, child images and compact navigation across indep
 
   expect(compact).toEqual(full);
   expect(compact).toMatchObject({
-    children: [
-      { href: "/cs/kategorie/srouby-a2", label: "Šrouby A2" },
-      { href: "/cs/kategorie/srouby-a4", label: "Šrouby A4" },
-    ],
-    description: "Šrouby z nerezové oceli pro venkovní spoje.",
+    children: [{ href: "/cs/kategorie/srouby-a2" }, { href: "/cs/kategorie/srouby-a4" }],
     images: [
-      { alt: "Nerezové šrouby A2", src: "/storefront/categories/srouby-a2.jpg" },
-      { alt: "Nerezové šrouby A4", src: "/storefront/categories/srouby-a4.jpg" },
+      { src: "/storefront/categories/srouby-a2.jpg" },
+      { src: "/storefront/categories/srouby-a4.jpg" },
     ],
-    title: "Šrouby",
   });
   expect(compact.navigation).toEqual(
     expect.arrayContaining([
-      { href: "/cs/kategorie/nerezovy-spojovaci-material", label: "Nerezový spojovací materiál" },
-      { href: "/cs/kategorie/srouby", label: "Šrouby" },
-      { href: "/cs/kategorie/srouby-a2", label: "Šrouby A2" },
-      { href: "/cs/kategorie/srouby-a4", label: "Šrouby A4" },
-      { href: "/cs/kategorie/nerezovy-hutni-material", label: "Nerezový hutní materiál" },
+      { href: "/cs/kategorie/nerezovy-spojovaci-material" },
+      { href: "/cs/kategorie/srouby" },
+      { href: "/cs/kategorie/srouby-a2" },
+      { href: "/cs/kategorie/srouby-a4" },
+      { href: "/cs/kategorie/nerezovy-hutni-material" },
     ]),
   );
 });

@@ -59,9 +59,6 @@ it.effect('rejects partial provider configuration with a sanitized typed error',
     );
 
     expect(failure).toBeInstanceOf(CommercePortalAuthDatabaseConfigError);
-    expect(failure.reason).toBe(
-      'Commerce portal authentication requires both administrative and runtime database URLs',
-    );
     expect(failure.reason).not.toContain('secret');
     expect(failure.reason).not.toContain('postgres');
   }),

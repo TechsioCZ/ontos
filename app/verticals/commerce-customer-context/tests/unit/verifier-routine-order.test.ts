@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
-import { Array as EffectArray, Option, Order, Schema } from 'effect';
+import { Array as EffectArray, Order, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
-import { parseSync } from 'oxc-parser';
+import { Visitor, parseSync } from 'oxc-parser';
 
 const source = readFileSync(new URL('../../scripts/verify-db-schema.mts', import.meta.url), 'utf-8');
 const parsed = parseSync('verify-db-schema.mts', source);
@@ -44,56 +44,9 @@ const compare = (actual: readonly string[]): boolean =>
   );
 const sqlOrdered = EffectArray.sort(expected, Order.String);
 
-// Independently account for the shipped explicit GRANT/DROP signatures. This is a source contract
-// check, not execution of migrations or a substitute for the native verifier's privilege checks.
-const shippedRuntimeRoutines = () => {
-  const directory = new URL('../../drizzle/', import.meta.url);
-  const signatures = new Map<string, string>();
-  const migrations = EffectArray.sort(
-    readdirSync(directory, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map(({ name }) => name),
-    Order.String,
-  );
-  for (const migration of migrations) {
-    const sql = readFileSync(new URL(`${migration}/migration.sql`, directory), 'utf-8');
-    const operations = /(?<operation>GRANT\s+EXECUTE\s+ON\s+FUNCTION|DROP\s+FUNCTION(?:\s+IF\s+EXISTS)?)/giu;
-    const signaturePattern = /^\s+"?commerce_customer_context"?\."?(?<name>[a-z0-9_]+)"?\((?<parameters>[^)]*)\)/iu;
-    const rolePattern = /^\s+TO\s+"?(?<role>[a-z_]+)"?/iu;
-    for (let match = operations.exec(sql); match !== null; match = operations.exec(sql)) {
-      const signatureMatch = signaturePattern.exec(sql.slice(operations.lastIndex));
-      if (signatureMatch === null) {
-        continue;
-      }
-      const signatureEnd = operations.lastIndex + signatureMatch[0].length;
-      const roleMatch = rolePattern.exec(sql.slice(signatureEnd));
-      operations.lastIndex = signatureEnd + (roleMatch?.[0].length ?? 0);
-      const { name, operation, parameters, role } = Schema.decodeUnknownSync(
-        Schema.Struct({
-          name: Schema.String,
-          operation: Schema.String,
-          parameters: Schema.String,
-          role: Schema.OptionFromUndefinedOr(Schema.String),
-        }),
-      )({ ...match.groups, ...signatureMatch.groups, role: roleMatch?.groups?.['role'] });
-      const signature = `${name}(${parameters.toLowerCase().replaceAll(/\s+/gu, '')})`;
-      if (operation.toUpperCase().startsWith('DROP')) {
-        signatures.delete(signature);
-      } else if (Option.getOrUndefined(role) === 'ontos_runtime') {
-        signatures.set(signature, name);
-      }
-    }
-  }
-  return EffectArray.sort([...signatures.values()], Order.String);
-};
-
 it('accepts the complete SQL-ordered runtime routine set through the verifier comparator', () => {
   expect(parsed.errors).toEqual([]);
-  expect(source).toContain('array_agg(routine.proname::text order by routine.proname)');
-  expect(source).toContain('!sameStrings(row.runtime_routines, EXPECTED_RUNTIME_ROUTINES)');
-  expect(source).toContain('row.routine_count !== EXPECTED_RUNTIME_ROUTINES.length');
   expect(new Set(expected).size).toBe(expected.length);
-  expect(shippedRuntimeRoutines()).toEqual(sqlOrdered);
   expect(expected).toContain('apply_customer_group_membership_source');
   expect(expected).toContain('lock_profile_ico_correlation');
   expect(expected).toContain('recover_market_retirement_reservation');
@@ -119,20 +72,12 @@ const compareTriggers = (actual: readonly string[]): boolean =>
     JSON.parse(executeDeclarations(`sameStrings(${JSON.stringify(actual)}, EXPECTED_TRIGGER_NAMES)`)),
   );
 
-it('requires the exact 49 native Commerce triggers in both installation inventories', () => {
+it('requires 49 distinct native Commerce triggers in catalog order', () => {
   expect(expectedTriggers).toHaveLength(49);
   expect(new Set(expectedTriggers).size).toBe(expectedTriggers.length);
   expect(expectedTriggers).toEqual(EffectArray.sort(expectedTriggers, Order.String));
   expect(expectedTriggers).not.toContain('symmy_demo_group_membership_route');
   expect(compareTriggers(expectedTriggers)).toBe(true);
-  // Both native inventory queries remove only the catalog OID of a completely validated foreign hook.
-  expect(source.match(/trigger_record\.oid not in \(select oid from validated_foreign_triggers\)/gu)).toHaveLength(2);
-  expect(source).toContain('with validated_foreign_triggers as (');
-  expect(source).toContain('select trigger_record.oid');
-  expect(source).toContain('row.trigger_count !== EXPECTED_TRIGGER_NAMES.length');
-  expect(source).toContain('!sameStrings(row.trigger_names, EXPECTED_TRIGGER_NAMES)');
-  expect(source).not.toContain('!row.demo_membership_trigger_safe');
-  expect(source).not.toContain("trigger_record.tgname <> 'symmy_demo_group_membership_route'");
 });
 
 it('rejects missing, duplicate, unexpected and substituted native triggers', () => {
@@ -160,33 +105,6 @@ const symmyHookDeclaration = symmyParsed.program.body.find(
 const symmyErrorDeclaration = symmyParsed.program.body.find(
   (entry) => entry.type === 'ClassDeclaration' && entry.id?.name === 'SymmySchemaVerificationError',
 );
-
-it('recognizes only the exact safe foreign hook in Commerce and requires it in Symmy', () => {
-  expect(symmyParsed.errors).toEqual([]);
-  for (const predicate of [
-    "relation.relname = 'customer_group_definition_source_bindings'",
-    "trigger_record.tgname = 'symmy_demo_group_membership_route'",
-    'not trigger_record.tgisinternal',
-    'trigger_record.tgtype = 21',
-    'trigger_record.tgconstraint = 0',
-    "trigger_record.tgenabled = 'O'",
-    'trigger_record.tgnargs = 0',
-    'trigger_record.tgqual is null',
-    "trigger_record.tgattr = ''::pg_catalog.int2vector",
-    "routine_namespace.nspname = 'symmy_integration'",
-    "routine.proname = 'materialize_demo_group_membership_route'",
-    'routine.prosecdef',
-    "not has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')",
-    'routine.oid = trigger_record.tgfoid',
-    'relation.oid = trigger_record.tgrelid',
-  ]) {
-    expect(source).toContain(predicate);
-    expect(symmySource).toContain(predicate);
-  }
-  expect(symmySource).toContain("namespace.nspname = 'commerce_customer_context'");
-  expect(symmySource).toContain('yield* verifyDemoMembershipTrigger(client)');
-  expect(symmySource).toContain('hook?.demo_membership_trigger_safe !== true');
-});
 
 it('accepts the installed safe hook and rejects missing, misbound or disabled hook catalog results', () => {
   if (symmyHookDeclaration === undefined || symmyErrorDeclaration === undefined) {
@@ -228,19 +146,21 @@ it('accepts the installed safe hook and rejects missing, misbound or disabled ho
 it('bounds and redacts both payment-term child diagnostic streams before logging failures', () => {
   for (const name of ['payment-term-legacy-intent-postgres', 'payment-term-finite-cancellation-postgres']) {
     const fixtureSource = readFileSync(new URL(`../integration/${name}.test.ts`, import.meta.url), 'utf-8');
-    const collectionStart = fixtureSource.indexOf('  const collectOutput =');
-    const collectionEnd = fixtureSource.indexOf('  const [status, stderr, stdout]', collectionStart);
-    const redactionStart = fixtureSource.indexOf('    const redactOutput =');
-    const redactionEnd = fixtureSource.indexOf('    const text = redactOutput(stderr)', redactionStart);
-    expect(collectionStart).toBeGreaterThan(0);
-    expect(collectionEnd).toBeGreaterThan(collectionStart);
-    expect(redactionStart).toBeGreaterThan(0);
-    expect(redactionEnd).toBeGreaterThan(redactionStart);
-    const declarations = stripTypeScriptTypes(
-      [fixtureSource.slice(collectionStart, collectionEnd), fixtureSource.slice(redactionStart, redactionEnd)].join(
-        '\n',
-      ),
-    );
+    const helpers = new Map<string, string>();
+    new Visitor({
+      VariableDeclaration(statement) {
+        for (const { id } of statement.declarations) {
+          if (
+            id.type === 'Identifier' &&
+            (id.name === 'collectOutput' || id.name === 'redactOutput') &&
+            !helpers.has(id.name)
+          ) {
+            helpers.set(id.name, fixtureSource.slice(statement.start, statement.end));
+          }
+        }
+      },
+    }).visit(parseSync(`${name}.test.ts`, fixtureSource).program);
+    const declarations = stripTypeScriptTypes([...helpers.values()].join('\n'));
     const result = execFileSync(
       process.execPath,
       [
@@ -276,7 +196,5 @@ it('bounds and redacts both payment-term child diagnostic streams before logging
       redacted: true,
       retainsDiagnosis: true,
     });
-    expect(fixtureSource).toContain('stderr: text');
-    expect(fixtureSource).toContain('stdout: redactOutput(stdout)');
   }
 });

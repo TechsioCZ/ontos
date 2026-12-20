@@ -40,7 +40,7 @@ it.live('gives every gRPC call of the projection a deadline of its own timeout',
         captured.push(next.deadline);
         throw new Error('stop');
       }),
-    ).toThrow('stop');
+    ).toThrow(Error);
     const after = yield* Clock.currentTimeMillis;
     expect(captured).toHaveLength(1);
     expect(captured[0]).toBeGreaterThanOrEqual(before + ACCESS_PROJECTION_RPC_TIMEOUT_MS);

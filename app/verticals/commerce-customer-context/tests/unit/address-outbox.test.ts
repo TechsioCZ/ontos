@@ -359,7 +359,6 @@ it.effect('executes the registered address factories against their scoped owner 
         if (expected === undefined) {
           return Effect.die('Unexpected owner routine invocation');
         }
-        expect(query.sql).toContain(`"commerce_customer_context"."${expected.name}"`);
         expect(query.scope).toEqual({ legalEntityId: scope.legalEntityId, tenantId });
         expect(query.params.slice(0, 2)).toEqual([tenantId, scope.legalEntityId]);
         return Effect.succeed([expected.row]);

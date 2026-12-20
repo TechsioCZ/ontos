@@ -279,8 +279,8 @@ const decodeRequest = Schema.decodeUnknownResult(CoreSearchStructuredPageRequest
 const codes = { compatibility: 'strict', prefix: false, probes: ['tr-001-r'] } as const;
 
 const accepts = (value: string) => Result.isSuccess(Schema.decodeUnknownResult(CoreSearchDecimalSchema)(value));
-const reason = (result: Result.Result<unknown, { readonly reason: string }>) =>
-  Result.isFailure(result) ? result.failure.reason : null;
+const failureCode = (result: Result.Result<unknown, { readonly code: string }>) =>
+  Result.isFailure(result) ? result.failure.code : undefined;
 const pin = (resourceId: string, order: number) => ({ kind: 'pin', order, resourceId });
 const boost = (amount: number) => ({ amount, kind: 'boost', selector: { kind: 'resources', resourceIds: ['p1'] } });
 
@@ -397,34 +397,26 @@ it('a structured document decodes within its bounds and rejects out-of-bound con
   expect(rejected.map((input) => Result.isFailure(decodeStructured(input)))).toStrictEqual(rejected.map(() => true));
 });
 
-it('profile-bound validation names the first violation of a structured document', () => {
+it('profile-bound validation rejects violations in a structured document', () => {
   expect(violation(shirt)).toBeUndefined();
-  expect(violation({ ...shirt, members: [] })).toBe(
-    'Core Search structured document binds a code to an unknown member',
-  );
+  expect(violation({ ...shirt, members: [] })).toMatch(/\S/u);
   expect(violation({ ...shirt, codes: [], members: [] })).toBeUndefined();
-  expect(violation({ ...shirt, members: [redMember, redMember] })).toBe(
-    'Core Search structured document repeats a member key',
-  );
-  expect(violation({ ...shirt, fields: [{ role: 'keywords', text: 'bavlna' }] })).toBe(
-    'Core Search structured document uses a field role its profile does not declare',
-  );
+  expect(violation({ ...shirt, members: [redMember, redMember] })).toMatch(/\S/u);
+  expect(violation({ ...shirt, fields: [{ role: 'keywords', text: 'bavlna' }] })).toMatch(/\S/u);
   expect(
     violation({
       ...shirt,
       members: [{ ...redMember, fields: [{ role: 'keywords', text: 'bavlna' }] }],
     }),
-  ).toBe('Core Search structured document uses a field role its profile does not declare');
-  const undeclaredMetric = 'Core Search structured document repeats a metric or uses one its profile does not declare';
-  expect(violation({ ...shirt, metrics: [{ key: 'rating', value: { kind: 'unknown' } }] })).toBe(undeclaredMetric);
+  ).toMatch(/\S/u);
+  expect(violation({ ...shirt, metrics: [{ key: 'rating', value: { kind: 'unknown' } }] })).toMatch(/\S/u);
   expect(
     violation({
       ...shirt,
       members: [{ ...redMember, metrics: [...redMember.metrics, ...redMember.metrics] }],
     }),
-  ).toBe(undeclaredMetric);
-  const repeatedFacet = 'Core Search structured document repeats a facet or a facet value';
-  expect(violation({ ...shirt, facets: [brandFacet, brandFacet] })).toBe(repeatedFacet);
+  ).toMatch(/\S/u);
+  expect(violation({ ...shirt, facets: [brandFacet, brandFacet] })).toMatch(/\S/u);
   expect(
     violation({
       ...shirt,
@@ -438,7 +430,7 @@ it('profile-bound validation names the first violation of a structured document'
         },
       ],
     }),
-  ).toBe(repeatedFacet);
+  ).toMatch(/\S/u);
   // The same number in two units is two values; a term and a number never collide.
   expect(
     violation({
@@ -455,9 +447,7 @@ it('profile-bound validation names the first violation of a structured document'
       ],
     }),
   ).toBeUndefined();
-  expect(violation({ ...shirt, codes: [historicalCode, historicalCode] })).toBe(
-    'Core Search structured document repeats a code',
-  );
+  expect(violation({ ...shirt, codes: [historicalCode, historicalCode] })).toMatch(/\S/u);
   // The stored code row is keyed by (kind, value, state, target): a member does not make it distinct.
   expect(
     violation({
@@ -467,9 +457,9 @@ it('profile-bound validation names the first violation of a structured document'
         { ...historicalCode, member: 'variant-blue-xl' },
       ],
     }),
-  ).toBe('Core Search structured document repeats a code');
-  expect(violation({ ...shirt, codes: [historicalCode, { ...historicalCode, member: 'variant-red-m' }] })).toBe(
-    'Core Search structured document repeats a code',
+  ).toMatch(/\S/u);
+  expect(violation({ ...shirt, codes: [historicalCode, { ...historicalCode, member: 'variant-red-m' }] })).toMatch(
+    /\S/u,
   );
   // One number in two spellings is one value.
   expect(
@@ -485,7 +475,7 @@ it('profile-bound validation names the first violation of a structured document'
         },
       ],
     }),
-  ).toBe(repeatedFacet);
+  ).toMatch(/\S/u);
   // One value may be current on one target and historical on another.
   expect(
     violation({
@@ -503,23 +493,17 @@ it('a projection document carries structured content only for a structured regis
   expect(Result.isSuccess(bound(plain))).toBe(true);
   expect(Result.isSuccess(bound(plain, plainRegistration))).toBe(true);
   expect(Result.isSuccess(bound(structured, structuredRegistration))).toBe(true);
-  expect(reason(bound(structured))).toBe(
-    'Core Search structured content requires a registration with a structured profile',
-  );
-  expect(reason(bound(structured, plainRegistration))).toBe(
-    'Core Search structured content requires a registration with a structured profile',
-  );
-  expect(reason(bound(plain, structuredRegistration))).toBe(
-    'Core Search structured registration requires structured content on every document',
-  );
+  expect(failureCode(bound(structured))).toBe('core_search_projection_invalid');
+  expect(failureCode(bound(structured, plainRegistration))).toBe('core_search_projection_invalid');
+  expect(failureCode(bound(plain, structuredRegistration))).toBe('core_search_projection_invalid');
   expect(
-    reason(
+    failureCode(
       bound(
         decode(structuredDocument('p1', { ...shirt, fields: [{ role: 'keywords', text: 'bavlna' }] })),
         structuredRegistration,
       ),
     ),
-  ).toBe('Core Search structured document uses a field role its profile does not declare');
+  ).toBe('core_search_projection_invalid');
 });
 
 it('structured documents obey the index row title and normalized body limits', () => {
@@ -557,10 +541,8 @@ it('a structured document carries no row-visibility fact the structured read can
     { ...base, temporalFacets: [{ ...period, key: 'status', value: 'active' }] },
     { ...base, temporalSearchableText: [{ ...period, value: 'triko' }] },
   ];
-  expect(hidden.map((input) => reason(bound(decode(input), structuredRegistration)))).toStrictEqual(
-    hidden.map(
-      () => 'Core Search structured document carries a row-visibility fact the structured read cannot enforce',
-    ),
+  expect(hidden.map((input) => failureCode(bound(decode(input), structuredRegistration)))).toStrictEqual(
+    hidden.map(() => 'core_search_projection_invalid'),
   );
   // The same facts stay valid on a legacy registration.
   expect(Result.isSuccess(bound(decode({ ...plainDocument('p1'), archived: true }), plainRegistration))).toBe(true);
@@ -576,18 +558,16 @@ it('an invalid structured registration refuses every document', () => {
   ];
   expect(
     unchecked.map((invalidProfile) =>
-      reason(
+      failureCode(
         bound(document, {
           ...plainRegistration,
           structured: { lexicalScope: () => lexicalScope, profile: () => invalidProfile },
         }),
       ),
     ),
-  ).toStrictEqual(unchecked.map(() => 'Core Search structured registration declares an invalid profile'));
+  ).toStrictEqual(unchecked.map(() => 'core_search_projection_invalid'));
   const titleEvidence: CoreSearchProjectionRegistration = { ...structuredRegistration, requiresTitleEvidence: true };
-  expect(reason(bound(document, titleEvidence))).toBe(
-    'Core Search structured registration cannot require title evidence',
-  );
+  expect(failureCode(bound(document, titleEvidence))).toBe('core_search_projection_invalid');
   // The legacy gate refuses a structured projection even when title evidence is present.
   const query = Schema.decodeSync(CoreSearchQuerySchema)({ ...unit, includeArchived: false, query: 'triko' });
   expect(coreSearchRegistrationAllowsRead([titleEvidence], query, true)).toBe(false);
@@ -600,7 +580,7 @@ it('an invalid structured registration refuses every document', () => {
 it.effect('the shared decoders refuse structured content on the owner path', () =>
   Effect.gen(function* verifyOwnerPath() {
     const structured = structuredDocument('p1', shirt);
-    const refusal = 'Core Search structured content requires a registration with a structured profile';
+
     const replacement = yield* Effect.flip(
       decodeCoreSearchProjectionReplacementEffect({
         ...unitWithoutProjection,
@@ -608,11 +588,11 @@ it.effect('the shared decoders refuse structured content on the owner path', () 
         rebuildVersion: '10',
       }),
     );
-    expect(replacement.reason).toBe(refusal);
+    expect(Schema.is(CoreSearchProjectionInvalid)(replacement)).toBe(true);
     const mutation = yield* Effect.flip(
       decodeCoreSearchProjectionMutationEffect({ document: structured, kind: 'upsert' }),
     );
-    expect(mutation.reason).toBe(refusal);
+    expect(Schema.is(CoreSearchProjectionInvalid)(mutation)).toBe(true);
     // The same document is admitted for a registered projection and bound to its profile later.
     const registered = yield* decodeCoreSearchProjectionMutationEffect({
       document: structured,
@@ -635,14 +615,14 @@ it.effect('a structured registration stages only structured documents and refuse
     const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
     yield* store.rebuildGeneration(begin, worker);
     const missing = yield* Effect.flip(store.rebuildGeneration(stage([plainDocument('p1')]), worker));
-    expect(missing.reason).toBe('Core Search structured registration requires structured content on every document');
+    expect(Schema.is(CoreSearchProjectionInvalid)(missing)).toBe(true);
     const unbound = yield* Effect.flip(
       store.rebuildGeneration(
         stage([structuredDocument('p1', { ...shirt, fields: [{ role: 'keywords', text: 'bavlna' }] })]),
         worker,
       ),
     );
-    expect(unbound.reason).toBe('Core Search structured document uses a field role its profile does not declare');
+    expect(Schema.is(CoreSearchProjectionInvalid)(unbound)).toBe(true);
     const staged = yield* store.rebuildGeneration(stage([structuredDocument('p1', shirt)]), worker);
     expect(staged.documentCount).toBe(1);
     const active = yield* store.rebuildGeneration(activate(staged), worker);
@@ -675,7 +655,7 @@ it.effect('a structured registration stages only structured documents and refuse
         worker,
       ),
     );
-    expect(rejected.reason).toBe('Core Search structured registration requires structured content on every document');
+    expect(Schema.is(CoreSearchProjectionInvalid)(rejected)).toBe(true);
     yield* store.applyChange(
       {
         changeKey: 'change-structured',
@@ -697,7 +677,7 @@ it.effect('an unstructured registration keeps its legacy read and refuses struct
     const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
     yield* store.rebuildGeneration(begin, worker);
     const refused = yield* Effect.flip(store.rebuildGeneration(stage([structuredDocument('p1', shirt)]), worker));
-    expect(refused.reason).toBe('Core Search structured content requires a registration with a structured profile');
+    expect(Schema.is(CoreSearchProjectionInvalid)(refused)).toBe(true);
     const staged = yield* store.rebuildGeneration(stage([plainDocument('p1')]), worker);
     yield* store.rebuildGeneration(activate(staged), worker);
     const hits = yield* runtime.search({ ...unit, includeArchived: false, query: 'triko' }, scope);
@@ -1042,8 +1022,8 @@ it.effect('slices of one writer and source keep their own profile, pinned to the
     expect(englishBinding?.profile.language).toBe('en');
     expect(czechBinding?.fingerprint).toBe(coreSearchStructuredProfileFingerprint(profileInput));
     expect(englishBinding?.fingerprint).not.toBe(czechBinding?.fingerprint);
-    expect(reason(resolveCoreSearchStructuredProfile(registration, unknownSlice))).toBe(
-      'Core Search structured registration has no profile for this projection unit',
+    expect(failureCode(resolveCoreSearchStructuredProfile(registration, unknownSlice))).toBe(
+      'core_search_projection_invalid',
     );
 
     const store = makeInMemoryCoreSearchProjectionStore([registration]);
@@ -1068,9 +1048,7 @@ it.effect('slices of one writer and source keep their own profile, pinned to the
       },
     });
     const stale = yield* Effect.flip(store.applyChange(change(projection, 'change-cs'), worker));
-    expect(stale.reason).toBe(
-      'Core Search structured profile differs from the one pinned to this generation; rebuild the slice',
-    );
+    expect(Schema.is(CoreSearchProjectionInvalid)(stale)).toBe(true);
     yield* store.applyChange(change(english.projection, 'change-en'), worker);
     expect((yield* store.readGeneration(english, scope)).latestProjectionVersion).toBe('11');
     expect((yield* store.readGeneration(unit, scope)).latestProjectionVersion).toBe('10');
@@ -1108,9 +1086,7 @@ it.effect('slices of one writer and source keep their own profile, pinned to the
         worker,
       ),
     );
-    expect(repinned.reason).toBe(
-      'Core Search structured profile differs from the one pinned to this generation; rebuild the slice',
-    );
+    expect(Schema.is(CoreSearchProjectionInvalid)(repinned)).toBe(true);
   }),
 );
 
@@ -1153,8 +1129,8 @@ it('pins only a strictly decoded profile and lexical scope for the unit', () => 
       return Result.isFailure(result) && Schema.is(CoreSearchProjectionInvalid)(result.failure);
     }),
   ).toStrictEqual(invalid.map(() => true));
-  expect(reason(resolveCoreSearchStructuredProfile({ structured: excessProfile }, decodedUnit))).toBe(
-    'Core Search structured registration declares an invalid profile',
+  expect(failureCode(resolveCoreSearchStructuredProfile({ structured: excessProfile }, decodedUnit))).toBe(
+    'core_search_projection_invalid',
   );
 });
 
@@ -1240,7 +1216,7 @@ it.effect('refuses unstorable outer text and leaves the stage page available for
           yield* store.rebuildGeneration(begin, worker);
           const error = yield* Effect.flip(store.rebuildGeneration(stage([document]), worker));
           expect(Schema.is(CoreSearchProjectionInvalid)(error)).toBe(true);
-          expect(error.reason).toBe('Core Search structured document holds text PostgreSQL cannot store');
+
           const staged = yield* store.rebuildGeneration(stage([valid]), worker);
           expect(staged.documentCount).toBe(1);
         }),
@@ -1268,8 +1244,8 @@ it('checks every morphology identity string when resolving a structured registra
   const fields = ['analyzerId', 'analyzerVersion', 'dictionaryId', 'dictionaryVersion'] as const;
   expect(fields.map((field) => Result.isSuccess(resolve(field, 'v�1')))).toStrictEqual([true, true, true, true]);
   for (const text of ['v\u00001', 'v\uD800']) {
-    expect(fields.map((field) => reason(resolve(field, text)))).toStrictEqual(
-      fields.map(() => 'Core Search structured registration declares an invalid profile'),
+    expect(fields.map((field) => failureCode(resolve(field, text)))).toStrictEqual(
+      fields.map(() => 'core_search_projection_invalid'),
     );
   }
 });

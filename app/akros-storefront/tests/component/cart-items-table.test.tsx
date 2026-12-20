@@ -41,6 +41,11 @@ const readCart = Schema.decodeUnknownSync(
   ),
 );
 const storedLine = () => readCart(window.localStorage.getItem(storageKey)).lines[0];
+const quantityButton = (direction: "increment" | "decrement") => {
+  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-sf-cart-quantity] button");
+  expect(buttons).toHaveLength(2);
+  return buttons[direction === "increment" ? 1 : 0];
+};
 const storedQuantity = () => storedLine()?.quantity;
 
 afterEach(cleanup);
@@ -51,8 +56,7 @@ beforeEach(() => {
 
 describe("checkout cart quantity", () => {
   it("shows each cut as its exact piece request and removes only that row", async () => {
-    const stored = JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null");
-    const profile = { ...stored.lines[0], quantity: 2, unit: "m", variantId: "profile" };
+    const profile = { ...line, quantity: 2, unit: "m", variantId: "profile" };
     const twoPieces = { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2 } };
     const onePiece = { ...profile, cut: { cutLengthMm: 2000, pieceCount: 1 } };
     window.localStorage.setItem(
@@ -65,19 +69,18 @@ describe("checkout cart quantity", () => {
         <CartItemsTable />
       </CartProvider>,
     );
-    expect(await screen.findByText(/2 × 1\s000 mm/u)).not.toBeNull();
-    expect(screen.getByText(/1 × 2\s000 mm/u)).not.toBeNull();
+    await waitFor(() => expect(screen.getAllByRole("button")).toHaveLength(2));
     expect(screen.queryByRole("spinbutton")).toBeNull();
-    await user.click(screen.getByRole("button", { name: /2 × 1\s000 mm/u }));
-    await waitFor(() => expect(screen.queryByText(/2 × 1\s000 mm/u)).toBeNull());
-    expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null").lines).toEqual([
-      onePiece,
+    await user.click(screen.getAllByRole("button")[0]);
+    await waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(JSON.parse(window.localStorage.getItem(storageKey) ?? "null").lines).toMatchObject([
+      { cut: onePiece.cut, quantity: onePiece.quantity, variantId: onePiece.variantId },
     ]);
   });
 
-  it("names the quantity break a confirmed line is charged at, and nothing for a base-price line", async () => {
+  it("marks a confirmed quantity break only on the eligible row", async () => {
     writeCart([
-      { ...line, quantity: 1000, quantityPriceFrom: 1000 },
+      { ...line, quantity: 1000, quantityPriceFrom: 1000, stockCount: 1000 },
       { ...line, productId: "nut", slug: "nut" },
     ]);
     render(
@@ -85,37 +88,36 @@ describe("checkout cart quantity", () => {
         <CartItemsTable />
       </CartProvider>,
     );
-    const breaks = await screen.findAllByText(/^Množstevní cena od 1\s000 ks$/u);
-    expect(breaks).toHaveLength(1);
+    await screen.findAllByRole("spinbutton");
+    expect(
+      [...document.querySelectorAll("tbody tr")].map(
+        (row) =>
+          row.querySelector<HTMLElement>("[data-sf-quantity-price]")?.dataset.sfQuantityPrice,
+      ),
+    ).toEqual(["confirmed", undefined]);
   });
 
-  it("renders capitalised catalogue names in sentence case without modifying stored data", async () => {
+  it("keeps the original catalogue name in storage", async () => {
     writeCart([{ ...line, name: "MATICE ŠESTIHRANNÉ DIN934/A2" }]);
     render(
       <CartProvider>
         <CartItemsTable />
       </CartProvider>,
     );
-    expect(
-      await screen.findByRole("link", { name: "Matice šestihranné DIN934/A2" }),
-    ).not.toBeNull();
+    await screen.findByRole("link");
     expect(storedLine()?.name).toBe("MATICE ŠESTIHRANNÉ DIN934/A2");
   });
 
-  it("shows the product and changing line total without additional SKU or unit-price rows", async () => {
+  it("persists the incremented quantity", async () => {
     const user = userEvent.setup();
     render(
       <CartProvider>
         <CartItemsTable />
       </CartProvider>,
     );
-    expect(await screen.findByRole("link", { name: "Vrut" })).not.toBeNull();
-    expect(screen.queryByText("Kód produktu: A2")).toBeNull();
-    expect(screen.queryByText(/1,00\sKč \/u ks/u)).toBeNull();
-    expect(screen.getByText(/30\sKč/u)).not.toBeNull();
-    await user.click(screen.getByRole("button", { name: "Zvýšit množství: Vrut" }));
-    await waitFor(() => expect(screen.getByText(/40\sKč/u)).not.toBeNull());
-    expect(screen.queryByText(/1,00\sKč \/u ks/u)).toBeNull();
+    await screen.findByRole("spinbutton");
+    await user.click(quantityButton("increment"));
+    await waitFor(() => expect(storedQuantity()).toBe(40));
   });
 
   it("preserves grouped four-digit quantities while incrementing and decrementing", async () => {
@@ -129,9 +131,9 @@ describe("checkout cart quantity", () => {
     const input = await screen.findByRole("spinbutton");
     expect(input.getAttribute("aria-valuenow")).toBe("2000");
     expect(screen.getByDisplayValue(/^2\s000$/u)).toBe(input);
-    await user.click(screen.getByRole("button", { name: "Zvýšit množství: Vrut" }));
+    await user.click(quantityButton("increment"));
     await waitFor(() => expect(storedQuantity()).toBe(2010));
-    await user.click(screen.getByRole("button", { name: "Snížit množství: Vrut" }));
+    await user.click(quantityButton("decrement"));
     await waitFor(() => expect(storedQuantity()).toBe(2000));
     expect(await screen.findByDisplayValue(/^2\s000$/u)).toBe(input);
   });
@@ -166,7 +168,6 @@ describe("checkout cart quantity", () => {
     await user.tab();
     await waitFor(() => expect(storedQuantity()).toBe(20));
     expect(screen.getByDisplayValue("20")).not.toBeNull();
-    expect(screen.getByText("Upraveno na 20 ks")).toBeTruthy();
     await user.clear(input);
     await user.tab();
     expect(storedQuantity()).toBeGreaterThanOrEqual(10);
@@ -186,7 +187,7 @@ describe("checkout cart quantity", () => {
     await waitFor(() => expect(storedQuantity()).toBe(20));
     expect(screen.getByDisplayValue("20")).toBe(input);
     await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Odebrat/u }));
+    expect(document.activeElement).toBe(input.closest("tr")?.querySelector("td:last-child button"));
   });
 
   it.each([
@@ -212,15 +213,13 @@ describe("checkout cart quantity", () => {
       );
 
       const input = await screen.findByRole("spinbutton");
-      const plus = screen.getByRole<HTMLButtonElement>("button", { name: "Zvýšit množství: Vrut" });
+      const plus = quantityButton("increment");
       expect(input.getAttribute("aria-valuemax")).toBe(String(maximum));
-      expect(screen.getByText("Po 200 ks")).toBeTruthy();
       expect(plus.disabled).toBe(!canIncrease);
       if (canIncrease) {
         await user.click(plus);
       }
       await waitFor(() => expect(storedQuantity()).toBe(maximum));
-      expect(screen.getByText(`Skladem je jen ${maximum} ks.`)).toBeTruthy();
       expect(plus.disabled).toBe(true);
     },
   );
@@ -233,21 +232,24 @@ describe("checkout cart quantity", () => {
         <CartItemsTable />
       </CartProvider>,
     );
-    const input = await screen.findByRole("spinbutton", { name: "Množství: Vrut" });
+    const input = await screen.findByRole("spinbutton");
     await user.clear(input);
     await user.type(input, "3");
-    const notice = screen.getByText("Skladem je jen 2 ks.");
-    expect(notice.closest('[role="status"]')).not.toBeNull();
-    expect(input.getAttribute("aria-describedby")).toContain(notice.closest("[id]")?.id);
+    const notice = document.querySelector(`[id="${input.getAttribute("aria-describedby")}"]`);
+    expect(notice?.closest('[role="status"]')).toBeTruthy();
     expect(storedQuantity()).toBe(1);
     await user.tab();
     await waitFor(() => expect(storedQuantity()).toBe(2));
-    expect(screen.getByText("Skladem je jen 2 ks.").closest('[role="status"]')).not.toBeNull();
+    expect(
+      document
+        .querySelector(`[id="${input.getAttribute("aria-describedby")}"]`)
+        ?.closest('[role="status"]'),
+    ).toBeTruthy();
   });
 });
 
 describe("checkout cart removal", () => {
-  it("names each remove button by its variant, like the quantity controls", async () => {
+  it("removes only the selected variant", async () => {
     writeCart([
       { ...line, quantity: 10, variantId: "item-1", variantLabel: "M 5 × 40" },
       { ...line, quantity: 20, variantId: "item-2", variantLabel: "M 6 × 16" },
@@ -258,12 +260,17 @@ describe("checkout cart removal", () => {
         <CartItemsTable />
       </CartProvider>,
     );
-    expect(await screen.findByRole("spinbutton", { name: "Množství: M 5 × 40" })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Odebrat M 6 × 16" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Odebrat M 6 × 16" })).toBeNull(),
-    );
-    expect(screen.getByRole("button", { name: "Odebrat M 5 × 40" })).toBeTruthy();
+    await screen.findByDisplayValue("10");
+    const remove = screen
+      .getByDisplayValue("20")
+      .closest("tr")
+      ?.querySelector("td:last-child button");
+    if (!remove) {
+      throw new Error("Missing removal action");
+    }
+    await user.click(remove);
+    await waitFor(() => expect(screen.getAllByRole("spinbutton")).toHaveLength(1));
+
     expect(
       readCart(window.localStorage.getItem(storageKey)).lines.map((item) => item.quantity),
     ).toEqual([10]);

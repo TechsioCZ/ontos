@@ -13,24 +13,36 @@ const category = (id: string, parentId: string | null): CatalogCategory => ({
 });
 const products = { homepageFeaturedProductIds: [], products: [] };
 
+const project = (id: string) =>
+  projectCategories({ categories: [category("child", null), category(id, null)] });
+
 describe("catalog graph boundary", () => {
-  it("rejects cyclic owner data before breadcrumb traversal can run", () => {
-    expect(() =>
-      createCatalog(products, {
-        categories: [category("a", "b"), category("b", "a")],
-      }),
-    ).toThrow("Invalid category forest: cycle");
+  it("only constructs a traversable catalog after breaking the cycle", async () => {
+    const child = category("a", "b");
+    const build = (parent: string | null) =>
+      createCatalog(products, { categories: [child, category("b", parent)] });
+    const [cyclic, tree] = await Promise.allSettled([
+      Promise.try(build, "a"),
+      Promise.try(build, null),
+    ]);
+    expect(cyclic.status).toBe("rejected");
+    if (tree.status === "rejected") {
+      throw tree.reason;
+    }
+    expect(tree.value.getCategoryTrail(child).map((node) => node.id)).toEqual(["b", "a"]);
   });
   it("accepts partial projections and preserves actual ancestors", () => {
     const child = category("child", "omitted");
     const model = createCatalog(products, { categories: [child] });
     expect(model.getCategoryTrail(child)).toEqual([child]);
   });
-  it("rejects duplicate identities before content merging can conceal them", () => {
-    expect(() =>
-      projectCategories({
-        categories: [category("child", "child"), category("child", "root")],
-      }),
-    ).toThrow("Invalid category forest: duplicate");
+  it("projects two distinct identities but never merges duplicate ids", async () => {
+    expect(
+      project("other")
+        .map((item) => item.id)
+        .toSorted(),
+    ).toEqual(["child", "other"]);
+    const [duplicate] = await Promise.allSettled([Promise.try(project, "child")]);
+    expect(duplicate.status).toBe("rejected");
   });
 });

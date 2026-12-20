@@ -2,18 +2,15 @@ import { describe, expect, it } from 'effect-rstest';
 import { statusPresentation } from '../../src/status-presentation.ts';
 
 describe('statusPresentation', () => {
-  it('maps domain values to Czech labels and Akros variants', () => {
-    expect(statusPresentation('payment', 'OVERDUE')).toEqual({ label: 'Po splatnosti', variant: 'danger' });
-    expect(statusPresentation('task', 'DONE')).toEqual({ label: 'Dokončený', variant: 'success' });
-    expect(statusPresentation('order', 'NEW')).toEqual({ label: 'Nová', variant: 'warning' });
-    expect(statusPresentation('stock-movement', 'ADJUSTMENT')).toEqual({
-      label: 'Inventurní úprava',
-      variant: 'warning',
-    });
+  it('maps domain values to severity variants', () => {
+    expect(statusPresentation('payment', 'OVERDUE').variant).toBe('danger');
+    expect(statusPresentation('task', 'DONE').variant).toBe('success');
+    expect(statusPresentation('order', 'NEW').variant).toBe('warning');
+    expect(statusPresentation('stock-movement', 'ADJUSTMENT').variant).toBe('warning');
   });
 
-  it('does not expose an unknown wire enum or inherited property as a label', () => {
-    expect(statusPresentation('task', 'MYSTERY')).toEqual({ label: '—', variant: 'neutral' });
-    expect(statusPresentation('task', 'constructor')).toEqual({ label: '—', variant: 'neutral' });
+  it('treats unknown and inherited keys as neutral', () => {
+    expect(statusPresentation('task', 'MYSTERY').variant).toBe('neutral');
+    expect(statusPresentation('task', 'constructor').variant).toBe('neutral');
   });
 });

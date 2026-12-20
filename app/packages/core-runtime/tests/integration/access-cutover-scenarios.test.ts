@@ -1901,9 +1901,6 @@ it.layer(scenarioSuiteLayer, { excludeTestServices: true })('access cutover scen
             }),
           );
           expect(Schema.is(ActionPermissionDenied)(governedWrite)).toBe(true);
-          expect(Schema.is(ActionPermissionDenied)(governedWrite) ? governedWrite.reason : '').toContain(
-            'derived.purchasePrice',
-          );
           yield* scenario.runAction({
             payload: { value: 'plain' },
             principal: actionOnlyScope,

@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -29,11 +30,11 @@ const mock = (config, status = 'ACTIVE') => {
 
 test('only the exact DEV identity and reduced topology are accepted', () => {
   assert.equal(assertDevConfig(fixture()).projectId, DEV_PROJECT_ID);
-  for (const projectId of ['t1ljmn3DRDafgi8AuPvhdQ', 'another-project-id00000']) assert.throws(() => assertDevConfig({ ...fixture(), projectId }), /Only.*DEV/u);
+  for (const projectId of ['t1ljmn3DRDafgi8AuPvhdQ', 'another-project-id00000']) assert.throws(() => assertDevConfig({ ...fixture(), projectId }), operationalError);
   const full = fixture(); full.services.shop = 'retiredShopService000001';
-  assert.throws(() => assertDevConfig(full));
+  assert.throws(() => assertDevConfig(full), operationalError);
   const foreign = fixture(); foreign.origins.storefront = 'https://ontos-stage-akros.web-revolution.cz';
-  assert.throws(() => assertDevConfig(foreign), /origin identities/u);
+  assert.throws(() => assertDevConfig(foreign), operationalError);
 });
 
 test('ordinary stop preserves datastores, configuration and all data', async () => {
@@ -60,22 +61,22 @@ test('ownership and transitions are preflighted for every target before the firs
   for (const field of ['projectId', 'name', 'status']) {
     const config = fixture(), state = mock(config);
     state.rows.get(config.services.db18)[field] = field === 'projectId' ? 't1ljmn3DRDafgi8AuPvhdQ' : field === 'name' ? 'foreign' : 'STOPPING';
-    await assert.rejects(powerDev({ config, action: 'stop', includeDatastores: true, client: state.client }));
+    await assert.rejects(powerDev({ config, action: 'stop', includeDatastores: true, client: state.client }), operationalError);
     assert.deepEqual(state.writes, []);
   }
   const config = fixture(), state = mock(config);
-  await assert.rejects(powerDev({ config: { ...config, projectId: 't1ljmn3DRDafgi8AuPvhdQ' }, action: 'stop', client: state.client }), /Only.*DEV/u);
+  await assert.rejects(powerDev({ config: { ...config, projectId: 't1ljmn3DRDafgi8AuPvhdQ' }, action: 'stop', client: state.client }), operationalError);
   assert.deepEqual(state.reads, []); assert.deepEqual(state.writes, []);
 });
 
 test('never-deployed services are not implicitly bootstrapped and failed starts do not start dependents', async () => {
   const config = fixture(), state = mock(config, 'STOPPED');
   state.rows.get(config.services.storefront).status = 'READY_TO_DEPLOY';
-  await assert.rejects(powerDev({ config, action: 'start', client: state.client }), /never-deployed/u);
+  await assert.rejects(powerDev({ config, action: 'start', client: state.client }), operationalError);
   assert.deepEqual(state.writes, []);
   state.rows.get(config.services.storefront).status = 'STOPPED';
   state.client.startService = async () => { throw new Error('native start failed'); };
-  await assert.rejects(powerDev({ config, action: 'start', client: state.client }), /native start failed/u);
+  await assert.rejects(powerDev({ config, action: 'start', client: state.client }), operationalError);
   assert.deepEqual(state.writes, []);
 });
 
@@ -101,7 +102,7 @@ test('retirement validates all retired identities and retained availability befo
     const config = fixture(), state = mock(config);
     if (bad === 'retired-owner') state.rows.get('DOm5nrfsTfeetHBZ0cOdPg').projectId = 't1ljmn3DRDafgi8AuPvhdQ';
     else state.rows.get(config.services.storefront).status = 'STOPPED';
-    await assert.rejects(retireDevStorefronts({ config, client: state.client }));
+    await assert.rejects(retireDevStorefronts({ config, client: state.client }), operationalError);
     assert.deepEqual(state.writes, []);
   }
 });

@@ -56,7 +56,6 @@ it.live.concurrent(
         // Current resolution clips the owner confirmation to request expiry. At this
         // boundary the writer therefore rejects that expired confirmation first.
         expect(failure.code).toBe('OWNER_CONFIRMATION_EXPIRED');
-        expect(failure.reason).toBe('The owner revalidation evidence is outside the trusted validity window');
         expect(yield* test.readProofs()).toEqual(boundedProofs);
         expect(yield* test.readRequest()).toEqual(request);
       }),

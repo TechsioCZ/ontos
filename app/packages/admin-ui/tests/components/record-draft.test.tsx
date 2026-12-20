@@ -60,9 +60,7 @@ const NameForm = ({ held = false, revision = 1, server, takeServer, test }: Name
         Název
         <input onChange={(event) => record.setDraft(event.target.value)} value={record.draft} />
       </label>
-      <output
-        aria-label={copy.flags}
-      >{`${record.dirty ? 'dirty' : 'clean'} ${record.canSave ? 'savable' : 'held'}`}</output>
+      <output aria-label={copy.flags} data-dirty={record.dirty} data-savable={record.canSave} />
       <button onClick={handleDiscard} type="button">
         Zahodit změny
       </button>
@@ -82,8 +80,26 @@ const answer = (test: Harness, index: number, outcome: DraftSaveResult<string>) 
 };
 
 const input = () => screen.getByLabelText<HTMLInputElement>('Název');
-const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /^(?:Uložit|Ukládám…)$/u });
-const flags = () => screen.getByLabelText('Flags').textContent;
+const bar = () => document.querySelector<HTMLElement>('[data-save-state]');
+const saveButton = () => {
+  const button = bar()?.querySelector<HTMLButtonElement>(':scope > button');
+  if (button === null || button === undefined) {
+    expect.unreachable('Missing draft action');
+  }
+  return button;
+};
+const reloadButton = () => {
+  const button = bar()?.querySelector<HTMLButtonElement>('[aria-live] button');
+  if (button === null || button === undefined) {
+    expect.unreachable('Missing draft action');
+  }
+  return button;
+};
+const saveState = () => bar()?.dataset['saveState'];
+const flags = () => {
+  const { dirty, savable } = screen.getByLabelText(copy.flags).dataset;
+  return { dirty, savable };
+};
 
 const type = (value: string) => {
   fireEvent.change(input(), { target: { value } });
@@ -119,11 +135,11 @@ describe('useRecordDraft', () => {
       const test = harness();
       render(<NameForm server="Akros" test={test} />);
       expect(saveButton().disabled).toBe(true);
-      expect(flags()).toBe('clean held');
+      expect(flags()).toEqual({ dirty: 'false', savable: 'false' });
       typeAndLeave('Akros s.r.o.');
-      yield* eventually(() => expect(screen.getByText('Neuložené změny')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('dirty'));
       expect(saveButton().disabled).toBe(false);
-      expect(flags()).toBe('dirty savable');
+      expect(flags()).toEqual({ dirty: 'true', savable: 'true' });
       fireEvent(document, new Event('visibilitychange'));
       yield* wait('1100 millis');
       expect(test.sent).toEqual([]);
@@ -136,7 +152,7 @@ describe('useRecordDraft', () => {
       const test = harness();
       const view = render(<NameForm server="Akros" test={test} />);
       typeAndLeave('Akros s.r.o.');
-      yield* eventually(() => expect(screen.getByText('Neuložené změny')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('dirty'));
       view.unmount();
       yield* wait('1100 millis');
       expect(test.sent).toEqual([]);
@@ -156,9 +172,9 @@ describe('useRecordDraft', () => {
       clickSave();
       expect(test.sent).toEqual(['Akros s.r.o.']);
       answer(test, 0, 'saved');
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
       expect(saveButton().disabled).toBe(true);
-      expect(flags()).toBe('clean held');
+      expect(flags()).toEqual({ dirty: 'false', savable: 'false' });
       yield* wait('50 millis');
       expect(test.sent).toEqual(['Akros s.r.o.']);
     }),
@@ -169,9 +185,9 @@ describe('useRecordDraft', () => {
       const test = harness();
       render(<NameForm server="Akros" test={test} />);
       type(' ');
-      yield* eventually(() => expect(screen.getByText('Neuložené změny – opravte zvýrazněná pole')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('invalid'));
       expect(saveButton().disabled).toBe(true);
-      expect(flags()).toBe('dirty held');
+      expect(flags()).toEqual({ dirty: 'true', savable: 'false' });
       clickSave();
       expect(test.sent).toEqual([]);
     }),
@@ -184,14 +200,14 @@ describe('useRecordDraft', () => {
       save('Akros CZ');
       yield* eventually(() => expect(test.sent).toEqual(['Akros CZ']));
       answer(test, 0, 2);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
 
       // The page still shows `Akros`; the confirmed version is what the save wrote.
       type('Akros Praha');
-      yield* eventually(() => expect(flags()).toBe('dirty savable'));
+      yield* eventually(() => expect(flags()).toEqual({ dirty: 'true', savable: 'true' }));
       fireEvent.click(screen.getByRole('button', { name: 'Zahodit změny' }));
       expect(input().value).toBe('Akros CZ');
-      yield* eventually(() => expect(flags()).toBe('clean held'));
+      yield* eventually(() => expect(flags()).toEqual({ dirty: 'false', savable: 'false' }));
       clickSave();
       expect(test.sent).toEqual(['Akros CZ']);
     }),
@@ -204,11 +220,11 @@ describe('useRecordDraft', () => {
       save('Akros CZ');
       yield* eventually(() => expect(test.sent).toEqual(['Akros CZ']));
       answer(test, 0, 'failed');
-      yield* eventually(() => expect(screen.getByText('Uložení se nezdařilo. Zkuste to znovu.')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('error'));
       expect(saveButton().disabled).toBe(false);
       fireEvent.click(screen.getByRole('button', { name: 'Zahodit změny' }));
       expect(input().value).toBe('Akros');
-      yield* eventually(() => expect(screen.queryByText('Uložení se nezdařilo. Zkuste to znovu.')).toBeNull());
+      yield* eventually(() => expect(saveState()).not.toBe('error'));
       expect(saveButton().disabled).toBe(true);
     }),
   );
@@ -218,12 +234,12 @@ describe('useRecordDraft', () => {
       const test = harness();
       const view = render(<NameForm revision={1} server="Akros" test={test} />);
       type('Moje změna');
-      yield* eventually(() => expect(flags()).toBe('dirty savable'));
+      yield* eventually(() => expect(flags()).toEqual({ dirty: 'true', savable: 'true' }));
       view.rerender(<NameForm revision={2} server="Jejich změna" test={test} />);
       expect(input().value).toBe('Moje změna');
       fireEvent.click(screen.getByRole('button', { name: 'Zahodit změny' }));
       yield* eventually(() => expect(input().value).toBe('Jejich změna'));
-      expect(flags()).toBe('clean held');
+      expect(flags()).toEqual({ dirty: 'false', savable: 'false' });
       // The next edit builds on their version and names its revision.
       save('Jejich změna 2');
       yield* eventually(() => expect(test.sent).toEqual(['Jejich změna 2']));
@@ -248,13 +264,13 @@ describe('useRecordDraft', () => {
       view.rerender(<NameForm server="Jejich změna" test={test} />);
       expect(input().value).toBe('Moje změna');
       answer(test, 0, 'conflict');
-      yield* eventually(() => expect(screen.getByText('Záznam mezitím změnil někdo jiný.')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('conflict'));
       // A conflict is not saved over: Uložit stays disabled until the current version is loaded.
       expect(saveButton().disabled).toBe(true);
-      expect(flags()).toBe('dirty held');
-      fireEvent.click(screen.getByRole('button', { name: 'Načíst aktuální verzi' }));
+      expect(flags()).toEqual({ dirty: 'true', savable: 'false' });
+      fireEvent.click(reloadButton());
       expect(input().value).toBe('Jejich změna');
-      yield* eventually(() => expect(screen.queryByText('Záznam mezitím změnil někdo jiný.')).toBeNull());
+      yield* eventually(() => expect(saveState()).not.toBe('conflict'));
       expect(test.sent).toEqual(['Moje změna']);
     }),
   );
@@ -265,13 +281,13 @@ describe('useRecordDraft', () => {
       const view = render(<NameForm revision={4} server="Akros" test={test} />);
       save('Akros CZ');
       answer(test, 0, 5);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
       // Someone else changed another record: this one is still what we saved.
       view.rerender(<NameForm revision={6} server="Akros CZ" test={test} />);
       save('Akros Praha');
       yield* eventually(() => expect(test.expected).toEqual([4, 6]));
       answer(test, 1, 7);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
       // Someone else changed this record while a draft is unsaved: the save keeps the old base and conflicts.
       type('Akros Brno');
       view.rerender(<NameForm revision={8} server="Jejich název" test={test} />);
@@ -287,17 +303,17 @@ describe('useRecordDraft', () => {
       save('Jedna');
       yield* eventually(() => expect(test.sent).toEqual(['Jedna']));
       answer(test, 0, 2);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
 
       // The page still has `Akros`: its reload has not landed. A failed save does not move the base either.
       save('Dva');
       yield* eventually(() => expect(test.sent).toEqual(['Jedna', 'Dva']));
       answer(test, 1, 'failed');
-      yield* eventually(() => expect(screen.getByText('Uložení se nezdařilo. Zkuste to znovu.')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('error'));
       save('Tři');
       yield* eventually(() => expect(test.sent).toEqual(['Jedna', 'Dva', 'Tři']));
       answer(test, 2, 3);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
       expect(test.bases).toEqual(['Akros', 'Jedna', 'Jedna']);
 
       // A clean draft that takes a reloaded version starts over from that version.
@@ -318,7 +334,7 @@ describe('useRecordDraft', () => {
       save('Akros CZ, a.s.');
       yield* eventually(() => expect(test.sent).toEqual(['Akros CZ, a.s.']));
       answer(test, 0, { confirmed: 'Akros CZ', outcome: 'failed', revision: 5 });
-      yield* eventually(() => expect(screen.getByText('Uložení se nezdařilo. Zkuste to znovu.')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('error'));
 
       // The reload lands with what the server has now; the unsaved draft stays.
       view.rerender(<NameForm revision={5} server="Akros CZ" test={test} />);
@@ -330,7 +346,7 @@ describe('useRecordDraft', () => {
       expect(test.bases).toEqual(['Akros', 'Akros CZ']);
       expect(test.expected).toEqual([4, 5]);
       answer(test, 1, 6);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
     }),
   );
 
@@ -341,10 +357,10 @@ describe('useRecordDraft', () => {
       save('Akros CZ, a.s.');
       yield* eventually(() => expect(test.sent).toEqual(['Akros CZ, a.s.']));
       answer(test, 0, { confirmed: 'Akros CZ', outcome: 'failed', revision: 5 });
-      yield* eventually(() => expect(screen.getByText('Uložení se nezdařilo. Zkuste to znovu.')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('error'));
       fireEvent.click(screen.getByRole('button', { name: 'Zahodit změny' }));
       expect(input().value).toBe('Akros CZ');
-      yield* eventually(() => expect(flags()).toBe('clean held'));
+      yield* eventually(() => expect(flags()).toEqual({ dirty: 'false', savable: 'false' }));
     }),
   );
 
@@ -355,7 +371,7 @@ describe('useRecordDraft', () => {
       save('Akros (ověřit)');
       yield* eventually(() => expect(test.sent).toEqual(['Akros (ověřit)']));
       answer(test, 0, 'saved');
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
 
       view.rerender(<NameForm revision={5} server="Jejich" takeServer={withRemark} test={test} />);
       expect(input().value).toBe('Jejich (ověřit)');
@@ -374,12 +390,10 @@ describe('useRecordDraft', () => {
       const view = render(<NameForm revision={4} server="Akros" test={test} />);
       save('Akros CZ');
       answer(test, 0, 'proposed');
-      yield* eventually(() =>
-        expect(screen.getByText('Odesláno ke schválení – změna zatím nebyla provedena')).toBeTruthy(),
-      );
+      yield* eventually(() => expect(saveState()).toBe('proposed'));
       // Handed over: nothing to save and nothing that leaving would lose.
       expect(saveButton().disabled).toBe(true);
-      expect(flags()).toBe('clean held');
+      expect(flags()).toEqual({ dirty: 'false', savable: 'false' });
       clickSave();
       // Live data does not replace the parked draft.
       view.rerender(<NameForm revision={5} server="Akros" test={test} />);
@@ -389,7 +403,7 @@ describe('useRecordDraft', () => {
       // The proposal saved nothing: the record still has its confirmed version, so the base follows revision 5.
       expect(test.expected).toEqual([4, 5]);
       answer(test, 1, 6);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
     }),
   );
 
@@ -398,28 +412,27 @@ describe('useRecordDraft', () => {
       const test = harness();
       const view = render(<NameForm server="Akros" test={test} />);
       type('Akros CZ');
-      expect(flags()).toBe('dirty savable');
+      expect(flags()).toEqual({ dirty: 'true', savable: 'true' });
       view.rerender(<NameForm held server="Akros" test={test} />);
-      yield* eventually(() => expect(flags()).toBe('dirty held'));
+      yield* eventually(() => expect(flags()).toEqual({ dirty: 'true', savable: 'false' }));
       view.rerender(<NameForm server="Akros" test={test} />);
-      yield* eventually(() => expect(flags()).toBe('dirty savable'));
+      yield* eventually(() => expect(flags()).toEqual({ dirty: 'true', savable: 'true' }));
 
       // A running save, a conflict and a parked draft keep their status whatever the validation now says.
       clickSave();
       view.rerender(<NameForm held server="Akros" test={test} />);
-      expect(saveButton().textContent).toBe('Ukládám…');
+      expect(saveButton().getAttribute('aria-busy')).toBe('true');
       answer(test, 0, 'conflict');
-      yield* eventually(() => expect(screen.getByText('Záznam mezitím změnil někdo jiný.')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('conflict'));
       view.rerender(<NameForm server="Akros" test={test} />);
-      expect(screen.getByText('Záznam mezitím změnil někdo jiný.')).toBeTruthy();
-      expect(flags()).toBe('dirty held');
-      fireEvent.click(screen.getByRole('button', { name: 'Načíst aktuální verzi' }));
+      expect(saveState()).toBe('conflict');
+      expect(flags()).toEqual({ dirty: 'true', savable: 'false' });
+      fireEvent.click(reloadButton());
       save('Akros Praha');
       answer(test, 1, 'proposed');
-      const parked = 'Odesláno ke schválení – změna zatím nebyla provedena';
-      yield* eventually(() => expect(screen.getByText(parked)).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('proposed'));
       view.rerender(<NameForm held server="Akros" test={test} />);
-      expect(screen.getByText(parked)).toBeTruthy();
+      expect(saveState()).toBe('proposed');
       expect(test.sent).toEqual(['Akros CZ', 'Akros Praha']);
     }),
   );
@@ -430,12 +443,12 @@ describe('useRecordDraft', () => {
       const view = render(<NameForm revision={4} server="Akros" test={test} />);
       save('Akros CZ');
       answer(test, 0, 5);
-      yield* eventually(() => expect(screen.getByText('Uloženo')).toBeTruthy());
+      yield* eventually(() => expect(saveState()).toBe('saved'));
       // The same draft rendered with other validation answers is not a change: still saved, nothing to send.
       view.rerender(<NameForm held revision={4} server="Akros" test={test} />);
       view.rerender(<NameForm revision={4} server="Akros" test={test} />);
-      expect(screen.getByText('Uloženo')).toBeTruthy();
-      expect(flags()).toBe('clean held');
+      expect(saveState()).toBe('saved');
+      expect(flags()).toEqual({ dirty: 'false', savable: 'false' });
       // The reload of that save, then someone else's version: the clean draft takes it.
       view.rerender(<NameForm revision={5} server="Akros CZ" test={test} />);
       view.rerender(<NameForm revision={6} server="Jejich" test={test} />);
@@ -453,13 +466,9 @@ describe('useRecordDraft', () => {
       const view = render(<NameForm revision={4} server="Akros" test={test} />);
       save('Akros CZ');
       answer(test, 0, 'proposed');
-      yield* eventually(() =>
-        expect(screen.getByText('Odesláno ke schválení – změna zatím nebyla provedena')).toBeTruthy(),
-      );
+      yield* eventually(() => expect(saveState()).toBe('proposed'));
       view.rerender(<NameForm revision={5} server="Akros CZ" test={test} />);
-      yield* eventually(() =>
-        expect(screen.queryByText('Odesláno ke schválení – změna zatím nebyla provedena')).toBeNull(),
-      );
+      yield* eventually(() => expect(saveState()).not.toBe('proposed'));
       view.unmount();
       expect(test.sent).toEqual(['Akros CZ']);
     }),

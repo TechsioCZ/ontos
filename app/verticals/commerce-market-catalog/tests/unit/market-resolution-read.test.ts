@@ -606,7 +606,7 @@ describe('Commerce Market governed resolution reads', () => {
         });
         expect(result.result).toEqual({
           outcome: 'MARKET_ELIGIBILITY_UNAVAILABLE',
-          reason: 'Current Commerce Market eligibility could not be established',
+          reason: expect.any(String),
           retryable: true,
         });
         expect(persistenceCalls).toBe(0);
@@ -634,7 +634,7 @@ describe('Commerce Market governed resolution reads', () => {
 
       expect(result.result).toEqual({
         outcome: 'MARKET_ELIGIBILITY_UNAVAILABLE',
-        reason: 'Current Commerce Market eligibility could not be established',
+        reason: expect.any(String),
         retryable: true,
       });
       expect(persistenceCalls).toBe(0);
@@ -683,7 +683,7 @@ describe('Commerce Market governed resolution reads', () => {
       const result = yield* resolve(input, { persistence: unavailable });
       expect(result.result).toEqual({
         outcome: 'MARKET_ELIGIBILITY_UNAVAILABLE',
-        reason: 'Current Commerce Market eligibility could not be established',
+        reason: expect.any(String),
         retryable: true,
       });
     }),

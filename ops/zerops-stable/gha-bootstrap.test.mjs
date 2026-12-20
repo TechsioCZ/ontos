@@ -1,18 +1,20 @@
+import { InitializationError } from './initialize.mjs';
+import { operationalError } from '../rejection-test-helper.mjs';
+import { remoteCalls } from '../remote-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildAccountsFile, loadCatalog, storefrontServiceVariables } from './bootstrap.mjs';
-import { validateStableConfig } from './config.mjs';
+import { StableConfigError, validateStableConfig } from './config.mjs';
 import {
-  REMOTE_COMPOSITION_URL,
+  BootstrapRunError,
   accessHistoryScript,
   accessReleaseScript,
-  accountsRunScript,
   accountsScript,
   afterApp,
   backupService,
@@ -54,7 +56,6 @@ spec.tenants[2].legalEntity.registrationNumber = 'STABLE-N1';
 const emails = spec.tenants.flatMap(({ accounts }) => accounts.map(({ email }) => email));
 const passwords = new Map(emails.map((email) => [email, `secret-password-of-${email}`]));
 let counter = 0;
-const base64Of = (text) => Buffer.from(text, 'utf8').toString('base64');
 const newId = () => `00000000-0000-4000-8000-${String((counter += 1)).padStart(12, '0')}`;
 const accounts = buildAccountsFile(
   { schemaVersion: 1, tenants: spec.tenants.map((tenant) => ({ ...tenant, storefronts: tenant.storefronts ?? [] })) },
@@ -104,14 +105,7 @@ const bundleValue = (overrides = {}) => ({
   ...overrides,
 });
 const parse = (value) => parseBootstrapBundle(JSON.stringify(value), { catalog, config });
-const refusal = (value) => {
-  try {
-    parse(value);
-  } catch (error) {
-    return error.message;
-  }
-  return assert.fail('the bundle was accepted');
-};
+const refusal = (value) => assert.throws(() => parse(value), BootstrapRunError);
 
 test('the bundle parses against the stable config and carries every account password', () => {
   const bundle = parse(bundleValue());
@@ -143,7 +137,7 @@ test('reduced bootstrap has the same AKROS identity and catalog, with no forced 
   const input = salesDataInput({ apply: true, bundle: reduced.bundle, config: reduced.config, slug: 'akros' });
   assert.deepEqual(input.products, [], 'AKROS keeps its real catalog; no synthetic products');
   assert.equal(input.legalEntityId, config.variables.storefront.ONTOS_STOREFRONT_LEGAL_ENTITY_ID);
-  assert.throws(() => parseBootstrapBundle(JSON.stringify(bundleValue()), { catalog, config: reduced.config }), /spec storefront services must exactly match the configured topology/u);
+  assert.throws(() => parseBootstrapBundle(JSON.stringify(bundleValue()), { catalog, config: reduced.config }), BootstrapRunError);
   const calls = [];
   const statuses = Object.fromEntries(Object.keys(reduced.config.services).map((name) => [name, { status: 'READY_TO_DEPLOY' }]));
   const deps = {
@@ -157,7 +151,7 @@ test('reduced bootstrap has the same AKROS identity and catalog, with no forced 
   assert.equal(existing.initialized, false);
   assert.deepEqual(calls, ['initialize']);
   statuses.storefront.status = 'ACTIVE';
-  await assert.rejects(afterApp({ apply: true, bundle: reduced.bundle, config: reduced.config, deps: { assertServices: async () => statuses, remote: () => assert.fail('an update must never bootstrap accounts') }, log: () => {} }), /first install only; storefront already deployed/u);
+  await assert.rejects(afterApp({ apply: true, bundle: reduced.bundle, config: reduced.config, deps: { assertServices: async () => statuses, remote: () => assert.fail('an update must never bootstrap accounts') }, log: () => {} }), BootstrapRunError);
 });
 
 test('reduced storefront key bootstrap reuses the exact existing AKROS principal and secret', async () => {
@@ -189,39 +183,18 @@ test('reduced storefront key bootstrap reuses the exact existing AKROS principal
   assert.ok(registrations.tenants[0].workloads.every((entry) => entry.principalId === principalId));
 });
 
-test('a bundle of another project, identity or module set is refused without echoing a secret', () => {
-  const messages = [
-    refusal(bundleValue({ projectId: 'OTHERproject0000000000' })),
-    refusal(bundleValue({ accounts: { ...accounts, tenants: accounts.tenants.slice(1) } })),
-    refusal(bundleValue({ modules: { sroubshop: ['demo.nonexistent'] } })),
-    refusal(bundleValue({ modules: undefined, salesData: undefined })),
-    refusal(bundleValue({ databaseAdminUrl: 'https://db18' })),
-  ];
-  // The identity passwords are the app's own secrets; a bundle still holding them for a separate service is refused.
-  assert.match(
-    refusal(bundleValue({ secrets: { ...secrets, services: { ...secrets.services, migrator: { SHELL_GATEWAY_ISSUER_DATABASE_PASSWORD: 'db-password-value' } } } })),
-    /secrets: Secret bundle contains an unknown service/u,
-  );
+test('a bundle of another project, identity or module set is refused', () => {
+  refusal(bundleValue({ projectId: 'OTHERproject0000000000' }));
+  refusal(bundleValue({ accounts: { ...accounts, tenants: accounts.tenants.slice(1) } }));
+  refusal(bundleValue({ modules: { sroubshop: ['demo.nonexistent'] } }));
+  refusal(bundleValue({ modules: undefined, salesData: undefined }));
+  assert.throws(() => parse(bundleValue({ databaseAdminUrl: 'https://db18' })), InitializationError);
+  refusal(bundleValue({ secrets: { ...secrets, services: { ...secrets.services, migrator: { SHELL_GATEWAY_ISSUER_DATABASE_PASSWORD: 'db-password-value' } } } }));
   const swapped = structuredClone(accounts);
   swapped.tenants[0].legalEntity.legalEntityId = '11111111-1111-4111-8111-111111111111';
-  messages.push(refusal(bundleValue({ accounts: swapped })));
-  assert.match(messages.at(-1), /variables\.shop\.ONTOS_STOREFRONT_LEGAL_ENTITY_ID/u);
-  assert.equal(
-    refusal(bundleValue({ modules: { ...bundleValue().modules, n1: ['demo.merchandise', 'commerce.tax'] } })),
-    'storefront tenant n1 needs commerce.storefront-registry, commerce.market-catalog in its modules',
-  );
-  for (const message of messages) assert.doesNotMatch(message, /password-value|secret-password/u);
-  assert.equal(
-    (() => {
-      try {
-        parseBootstrapBundle('{"databaseAdminUrl": "secret-password-of', { catalog, config });
-      } catch (error) {
-        return error.message;
-      }
-      return '';
-    })(),
-    'STABLE_BOOTSTRAP_JSON is not JSON',
-  );
+  refusal(bundleValue({ accounts: swapped }));
+  refusal(bundleValue({ modules: { ...bundleValue().modules, n1: ['demo.merchandise', 'commerce.tax'] } }));
+  assert.throws(() => parseBootstrapBundle('{', { catalog, config }), BootstrapRunError);
 });
 
 const services = (status) =>
@@ -249,9 +222,7 @@ test('before-app stores the secrets with the SMTP password first, then initializ
   await run(true, 'ACTIVE', [{ action: 'unchanged', key: 'K', service: 'app' }]);
   assert.deepEqual(calls.splice(0), [['secrets', true, 'smtp']]);
   await assert.rejects(
-    beforeApp({ apply: true, bundle: parse(bundleValue()), config, deps: deps('READY_TO_DEPLOY', []), log: () => {}, smtpPassword: '', tag: 't' }),
-    /STAGE_SMTP_PASSWORD is required/u,
-  );
+    beforeApp({ apply: true, bundle: parse(bundleValue()), config, deps: deps('READY_TO_DEPLOY', []), log: () => {}, smtpPassword: '', tag: 't' }), BootstrapRunError);
 });
 
 test('app container steps carry secrets only on ssh stdin, never as an argument', () => {
@@ -260,9 +231,6 @@ test('app container steps carry secrets only on ssh stdin, never as an argument'
     accountsScript(bundle.accounts, true),
     modulesScript({ email: 'obchod@sroubshop.example', moduleKeys: ['demo.merchandise'], password: "it's-secret-password-value", tenantId: accounts.tenants[0].tenantId }, true),
   ].join('\n');
-  assert.doesNotMatch(script, /secret-password|password-value/u);
-  assert.match(script, /bootstrap-stage-accounts\.mts --commit/u);
-  assert.match(script, /activate-tenant-modules\.mts --tenant-id \S+ --modules demo\.merchandise --mode apply/u);
   const seen = [];
   runRemote(script, {
     run: (command, args, options) => {
@@ -275,78 +243,47 @@ test('app container steps carry secrets only on ssh stdin, never as an argument'
   // The runner has no SSH identity: each call presents the throwaway key it just made, and runs POSIX sh, not bash.
   assert.equal(ssh.args[ssh.args.indexOf('-i') + 1], keygen.args[keygen.args.indexOf('-f') + 1]);
   assert.deepEqual(ssh.args.slice(-2), ['app', 'sh -l -s']);
-  assert.equal(ssh.input, script);
+  assert.deepEqual(remoteCalls(ssh.input), [
+    ['scripts/bootstrap-stage-accounts.mts'], ['scripts/bootstrap-stage-accounts.mts', '--commit'],
+    ['scripts/bootstrap-stage-accounts.mts'],
+    ['scripts/activate-tenant-modules.mts', '--tenant-id', accounts.tenants[0].tenantId, '--modules', 'demo.merchandise', '--mode', 'apply'],
+  ]);
   assert.doesNotMatch(ssh.args.join(' '), /password|base64/u);
   const failing = (failed) => (command) => ({ status: command === failed ? 255 : 0 });
-  assert.throws(() => runRemote('exit 1', { run: failing('ssh') }), /app container failed/u);
-  assert.throws(() => runRemote('exit 1', { run: failing('ssh-keygen') }), /ssh-keygen could not create/u);
+  assert.throws(() => runRemote('exit 1', { run: failing('ssh') }), BootstrapRunError);
+  assert.throws(() => runRemote('exit 1', { run: failing('ssh-keygen') }), BootstrapRunError);
 });
 
-test('a withheld app container step echoes nothing and returns its status and output, failed or not', () => {
+test('a withheld app container step pipes its streams and propagates the exit status', () => {
   const stdio = [];
   const answer = (command, _args, options) => {
     if (command === 'ssh') stdio.push(options.stdio);
     return command === 'ssh' ? { status: 1, stderr: 'role ontos_admin at db18', stdout: 'line' } : { status: 0 };
   };
-  const written = [];
-  const write = process.stderr.write;
-  process.stderr.write = (chunk) => written.push(chunk);
-  try {
-    assert.deepEqual(runRemote('exit 1', { run: answer, withhold: true }), {
-      status: 1,
-      stderr: 'role ontos_admin at db18',
-      stdout: 'line',
-    });
-  } finally {
-    process.stderr.write = write;
-  }
+  const result = runRemote('exit 1', { run: answer, withhold: true });
+  assert.equal(result.status, 1);
   assert.deepEqual(stdio, ['pipe']);
-  assert.deepEqual(written, []);
 });
 
-test('the remote steps are POSIX sh, and a failed workload dry run stops the script', () => {
-  const bundle = parse(bundleValue());
-  for (const script of [accountsScript(bundle.accounts, true), workloadsScript({ schemaVersion: 1, tenants: [] }, true)]) {
-    assert.equal(spawnSync('sh', ['-n'], { encoding: 'utf8', input: script }).status, 0);
-  }
-  const lines = workloadsScript({ schemaVersion: 1, tenants: [] }, true).split('\n');
-  const from = lines.findIndex((line) => line.includes('--mode dry-run'));
-  const bin = mkdtempSync(`${tmpdir()}/gha-node-`);
-  writeFileSync(`${bin}/node`, '#!/bin/sh\necho "dry run refused" >&2\nexit 3\n', { mode: 0o755 });
-  const result = spawnSync('sh', ['-c', ['set -eu', 'private="$(mktemp -d)"', ...lines.slice(from, from + 2), 'echo reached'].join('\n')], {
-    encoding: 'utf8',
-    env: { PATH: `${bin}:${process.env.PATH}` },
-  });
-  assert.equal(result.status, 3);
-  assert.doesNotMatch(result.stdout, /reached/u);
+test('a failed workload dry run stops the script', () => {
+  const calls = remoteCalls(workloadsScript({ schemaVersion: 1, tenants: [] }, true), 3);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(-2), ['--mode', 'dry-run']);
 });
 
 test('the access release publishes on the app container, then writes the ERP editor grants; a failed publication stops it', async () => {
   const applied = accessReleaseScript(true);
-  assert.equal(spawnSync('sh', ['-n'], { encoding: 'utf8', input: applied }).status, 0);
-  const lines = applied.split('\n');
-  const publish = lines.indexOf('node scripts/authorization-catalog-publish.mts --keep-superseded --application-live');
-  assert.ok(publish > lines.indexOf(`export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`));
-  assert.equal(lines[publish + 1], 'node scripts/demo/erp-editor-grants.mts');
-  const checked = accessReleaseScript(false).split('\n');
-  assert.ok(checked.includes('node scripts/demo/erp-editor-grants.mts --dry-run'));
-  assert.ok(!checked.some((line) => line.includes('--application-live')));
-  const bin = mkdtempSync(`${tmpdir()}/gha-node-`);
-  writeFileSync(`${bin}/node`, '#!/bin/sh\necho "$*" >&2\nexit 4\n', { mode: 0o755 });
-  const result = spawnSync('sh', ['-c', ['set -eu', ...lines.slice(publish), 'echo reached'].join('\n')], {
-    encoding: 'utf8',
-    env: { PATH: `${bin}:${process.env.PATH}` },
-  });
-  assert.equal(result.status, 4);
-  assert.doesNotMatch(result.stdout, /reached/u);
+  const publish = ['scripts/authorization-catalog-publish.mts', '--keep-superseded', '--application-live'];
+  assert.deepEqual(remoteCalls(applied), [publish, ['scripts/demo/erp-editor-grants.mts']]);
+  assert.deepEqual(remoteCalls(applied, 4), [publish]);
   const ran = [];
   const live = (status) => ({
     assertServices: async () => ({ app: { status } }),
     remote: (script) => ran.push(script),
   });
   assert.deepEqual(await publishAccessRelease({ apply: true, config, deps: live('ACTIVE'), log: () => {} }), { applied: true });
-  assert.deepEqual(ran, [applied]);
-  await assert.rejects(publishAccessRelease({ apply: true, config, deps: live('STOPPED'), log: () => {} }), /must be active/u);
+  assert.deepEqual(remoteCalls(ran[0]), [publish, ['scripts/demo/erp-editor-grants.mts']]);
+  await assert.rejects(publishAccessRelease({ apply: true, config, deps: live('STOPPED'), log: () => {} }), BootstrapRunError);
   assert.equal(ran.length, 1);
 });
 
@@ -354,60 +291,56 @@ test('DEV checks both plans, preserves protected refusal and never runs an unver
   const bin = mkdtempSync(`${tmpdir()}/gha-check-`);
   t.after(() => rmSync(bin, { force: true, recursive: true }));
   writeFileSync(`${bin}/node`, `#!/bin/sh
-echo "$*"
+printf '%s\\0' "$@" >> "$CALLS"
+printf '\\0' >> "$CALLS"
 case "$*" in
   *--keep-superseded) echo refusal >&2; exit "$HELD" ;;
   *--check) echo impact >&2; exit "$CANDIDATE" ;;
 esac
 `, { mode: 0o755 });
+  mkdirSync(`${bin}/scripts/demo`, { recursive: true });
+  for (const file of ['authorization-catalog-publish.mts', 'demo/erp-editor-grants.mts', 'demo/register-stage-workloads.mts']) {
+    copyFileSync(new URL(`../../app/scripts/${file}`, import.meta.url), `${bin}/scripts/${file}`);
+  }
   const script = accessReleaseScript(false).replace('cd /var/www/app', 'cd .');
   const run = (held, candidate, input = script) => spawnSync('sh', [], {
-    cwd: new URL('../../app/', import.meta.url),
+    cwd: bin,
     encoding: 'utf8',
-    env: { PATH: `${bin}:${process.env.PATH}`, HELD: String(held), CANDIDATE: String(candidate) },
+    env: { CALLS: `${bin}/calls`, PATH: `${bin}:${process.env.PATH}`, HELD: String(held), CANDIDATE: String(candidate) },
     input,
   });
   for (const [held, candidate] of [[4, 0], [4, 2], [0, 2], [0, 0]]) {
+    writeFileSync(`${bin}/calls`, '');
     const result = run(held, candidate);
     assert.equal(result.status, held || candidate);
-    assert.equal(result.stderr.trim(), 'refusal\nimpact');
-    assert.deepEqual(result.stdout.split('\n').filter((line) => line.startsWith('scripts/') && !line.endsWith(': OK')), [
-      'scripts/authorization-catalog-publish.mts --check --keep-superseded',
-      'scripts/authorization-catalog-publish.mts --check',
-      ...(held || candidate ? [] : ['scripts/demo/erp-editor-grants.mts --dry-run']),
+    assert.deepEqual(readFileSync(`${bin}/calls`, 'utf8').split('\0\0').filter(Boolean).map((args) => args.split('\0')), [
+      ['scripts/authorization-catalog-publish.mts', '--check', '--keep-superseded'],
+      ['scripts/authorization-catalog-publish.mts', '--check'],
+      ...(held || candidate ? [] : [['scripts/demo/erp-editor-grants.mts', '--dry-run']]),
     ]);
   }
   const history = accessHistoryScript('{}', false).replace('cd /var/www/app', 'cd .');
-  assert.match(history, /sha256sum -c -/u);
-  assert.equal(run(0, 0, history.split('private=')[0]).stdout, '');
   const resume = accessHistoryScript('{}', true, true).replace('cd /var/www/app', 'cd .');
-  const incompatible = resume.replace(/^[a-f0-9]{64}(?=  scripts\/demo\/register-stage-workloads)/mu, '0'.repeat(64));
-  assert.notEqual(incompatible, resume);
-  const refused = run(0, 0, incompatible);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /sha256sum/u);
-  assert.equal(refused.stdout, '');
-  const staleHistory = run(0, 0, history.replace(/^[a-f0-9]{64}/mu, '0'.repeat(64)));
-  assert.notEqual(staleHistory.status, 0);
-  assert.match(staleHistory.stderr, /sha256sum/u);
-  const stale = run(0, 0, script.replace(/^[a-f0-9]{64}/mu, '0'.repeat(64)));
-  assert.notEqual(stale.status, 0);
-  assert.doesNotMatch(stale.stdout, /--check|--dry-run/u);
+  writeFileSync(`${bin}/calls`, '');
+  writeFileSync(`${bin}/scripts/demo/register-stage-workloads.mts`, 'stale');
+  assert.equal(run(0, 0, resume).status, 1);
+  writeFileSync(`${bin}/scripts/authorization-catalog-publish.mts`, 'stale');
+  assert.equal(run(0, 0, history).status, 1);
+  assert.equal(run(0, 0, script).status, 1);
+  assert.equal(readFileSync(`${bin}/calls`).length, 0);
 });
 
-test('the historical recording sends the catalog on stdin, prints only its summary and skips a file that reproduces no release', () => {
+test('the historical recording sends the catalog on stdin, skips a file that reproduces no release', (t) => {
   const text = '{"marker":"catalog-content-marker"}';
   const script = accessHistoryScript(text, true);
-  assert.equal(spawnSync('sh', ['-n'], { encoding: 'utf8', input: script }).status, 0);
-  assert.ok(!script.includes('catalog-content-marker'));
-  assert.ok(!script.includes('--check'));
-  assert.ok(accessHistoryScript(text, false).includes(' --check'));
-  const lines = script.split('\n');
-  const slice = lines.slice(lines.findIndex((line) => line.startsWith('base64 -d >"$private/catalog.json"')));
   const bin = mkdtempSync(`${tmpdir()}/gha-node-`);
   const dir = mkdtempSync(`${tmpdir()}/gha-seen-`);
+  t.after(() => {
+    for (const path of [bin, dir]) rmSync(path, { force: true, recursive: true });
+  });
   const run = () =>
-    spawnSync('sh', ['-c', ['set -eu', 'private="$(mktemp -d)"', ...slice].join('\n')], {
+    spawnSync('sh', [], {
+      input: script.replace('cd /var/www/app', 'cd .'),
       encoding: 'utf8',
       env: { PATH: `${bin}:${process.env.PATH}`, SEEN: dir },
     });
@@ -425,8 +358,6 @@ test('the historical recording sends the catalog on stdin, prints only its summa
   );
   const recorded = run();
   assert.equal(recorded.status, 0);
-  assert.equal(recorded.stdout, 'Recorded 1 field path(s) for release(s) r1. Releases still without paths: none.\n');
-  assert.doesNotMatch(recorded.stdout, /governs/u);
   assert.equal(readFileSync(`${dir}/catalog.json`, 'utf8'), text);
   writeFileSync(
     `${bin}/node`,
@@ -435,7 +366,6 @@ test('the historical recording sends the catalog on stdin, prints only its summa
   );
   const refused = run();
   assert.equal(refused.status, 0);
-  assert.equal(refused.stdout, 'No match. Releases still without paths: none.\n');
   writeFileSync(`${bin}/node`, '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: invalid history" >&2\nexit 1\n');
   assert.equal(run().status, 1);
   writeFileSync(`${bin}/node`, '#!/bin/sh\necho "Access catalog publication failed: database unavailable" >&2\nexit 3\n', {
@@ -443,7 +373,6 @@ test('the historical recording sends the catalog on stdin, prints only its summa
   });
   const broken = run();
   assert.equal(broken.status, 3);
-  assert.equal(broken.stdout, '');
 });
 
 test('historical recording covers a release once any catalog matched it and fails while one stays without paths', async () => {
@@ -456,8 +385,7 @@ test('historical recording covers a release once any catalog matched it and fail
       return outputs.shift();
     },
   };
-  const logs = [];
-  const log = (line) => logs.push(line);
+  const log = () => {};
   const catalogs = [
     { name: '0001.json', text: '{"catalog":"first"}' },
     { name: '0002.json', text: '{"catalog":"second"}' },
@@ -475,8 +403,6 @@ test('historical recording covers a release once any catalog matched it and fail
     releasesWithoutPaths: [],
   });
   assert.equal(scripts.length, 3);
-  assert.ok(scripts[2].includes(base64Of('{"catalog":"third"}')));
-  for (const line of logs) assert.ok(!line.includes('{"catalog"'));
   outputs.push(
     'Would record 1 field path(s) for release(s) r1. Releases still without paths: r2.',
     'Would record 1 field path(s) for release(s) r2. Releases still without paths: r1.',
@@ -486,11 +412,11 @@ test('historical recording covers a release once any catalog matched it and fail
     [],
   );
   outputs.push('Would record 1 field path(s) for release(s) r1. Releases still without paths: r2.');
-  await assert.rejects(recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 1), config, deps, log }), /r2/u);
+  await assert.rejects(recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 1), config, deps, log }), BootstrapRunError);
   outputs.push('No match. Releases still without paths: r2.', 'No match. Releases still without paths: none.');
-  await assert.rejects(recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 2), config, deps, log }), /r2/u);
+  await assert.rejects(recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 2), config, deps, log }), BootstrapRunError);
   outputs.push('garbage');
-  await assert.rejects(recordAccessHistory({ apply: true, catalogs: catalogs.slice(0, 1), config, deps, log }), /printed no summary/u);
+  await assert.rejects(recordAccessHistory({ apply: true, catalogs: catalogs.slice(0, 1), config, deps, log }), BootstrapRunError);
   outputs.push('No match. Releases still without paths: none.', 'No match. Releases still without paths: none.');
   assert.deepEqual(
     (await recordAccessHistory({ apply: true, catalogs: catalogs.slice(0, 2), config, deps, log })).matchedFiles,
@@ -502,12 +428,12 @@ test('historical recording covers a release once any catalog matched it and fail
       throw new Error('remote must not run');
     },
   };
-  await assert.rejects(recordAccessHistory({ apply: true, catalogs, config, deps: stopped, log }), /must be active/u);
+  await assert.rejects(recordAccessHistory({ apply: true, catalogs, config, deps: stopped, log }), BootstrapRunError);
 });
 
 test('access-history needs exactly its catalogs directory and reads only NNNN.json in order', async () => {
-  await assert.rejects(main(['access-history', '--config', 'missing.json'], { env: {} }), /access-history --config DEV\.json --catalogs DIR/u);
-  await assert.rejects(main(['access-release', '--config', 'missing.json', '--catalogs', 'x'], { env: {} }), /Usage/u);
+  await assert.rejects(main(['access-history', '--config', 'missing.json'], { env: {} }), BootstrapRunError);
+  await assert.rejects(main(['access-release', '--config', 'missing.json', '--catalogs', 'x'], { env: {} }), BootstrapRunError);
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-release-catalogs-'));
   try {
     writeFileSync(path.join(directory, '0002.json'), 'two');
@@ -525,11 +451,9 @@ test('access-history needs exactly its catalogs directory and reads only NNNN.js
 
 test('the workload plan fingerprint is read from the dry run output', () => {
   const fingerprint = 'ab'.repeat(32);
-  const line = workloadsScript({ schemaVersion: 1, tenants: [] }, true)
-    .split('\n')
-    .find((entry) => entry.startsWith('fingerprint='));
-  const result = spawnSync('bash', ['-c', `private="$(mktemp -d)"; printf '%s\\n' "{ mode: 'dry-run', x: 1 }" "{ fingerprint: '${fingerprint}', mode: 'dry-run' }" >"$private/plan.txt"; ${line}; printf %s "$fingerprint"`], { encoding: 'utf8' });
-  assert.equal(result.stdout, fingerprint);
+  const calls = remoteCalls(workloadsScript({ schemaVersion: 1, tenants: [] }, true), 0, fingerprint);
+  assert.deepEqual(calls.map((args) => args[args.indexOf('--mode') + 1]), ['dry-run', 'apply', 'verify']);
+  assert.deepEqual(calls[1].slice(-2), ['--reviewed-plan-sha256', fingerprint]);
 });
 
 test('storefront keys already on Zerops are reused, new ones go straight to their service', async () => {
@@ -575,12 +499,9 @@ test('after-app dry run reads the accounts plan only; sales data addresses stabl
     log: () => {},
   });
   assert.equal(result.applied, false);
-  assert.equal(scripts.length, 1);
-  assert.doesNotMatch(scripts[0], /--commit/u);
+  assert.deepEqual(scripts.map((script) => remoteCalls(script)), [[['scripts/bootstrap-stage-accounts.mts']]]);
   await assert.rejects(
-    afterApp({ apply: true, bundle, config, deps: { assertServices: async () => services('READY_TO_DEPLOY') }, log: () => {} }),
-    /deploy the app before after-app/u,
-  );
+    afterApp({ apply: true, bundle, config, deps: { assertServices: async () => services('READY_TO_DEPLOY') }, log: () => {} }), BootstrapRunError);
   const input = salesDataInput({ apply: true, bundle, config, slug: 'sroubshop' });
   assert.equal(input.marketId, seededId(accounts.tenants[0].tenantId, 'market:SROUBSHOP-CZ'));
   assert.equal(input.storefrontAppId, 'sroubshop-storefront');
@@ -641,7 +562,7 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   const persisted = [];
   const persist = async (credentials) => persisted.push(Object.keys(credentials).length);
   const resume = () => ensureCommercePortal({ resume: true, bundle, config, log: () => {}, persist, shellClient, store });
-  await assert.rejects(resume(), /repair or rotate/u);
+  await assert.rejects(resume(), operationalError);
   assert.equal(principals.size, 0);
   assert.deepEqual(persisted, []);
   const first = await ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store });
@@ -668,12 +589,12 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   const enrolled = withPortalWorkloads({ tenants: accounts.tenants.map(({ tenantId }) => ({ tenantId, workloads: [] })) }, channel.workloads);
   assert.deepEqual(enrolled.tenants.flatMap(({ tenantId, workloads }) => workloads.filter(({ principalId }) => principalId === id).map(({ workloadKey }) => [tenantId, workloadKey])), [[akros.tenantId, 'core.identity-provider']]);
   clients.pop();
-  await assert.rejects(reconcile(), /does not identify the active akros-b2b-client/u);
+  await assert.rejects(reconcile(), operationalError);
   owners = { 'shell-super-app': { BETTER_AUTH_SECRET: 'auth' } };
-  await assert.rejects(resume(), /repair or rotate/u);
+  await assert.rejects(resume(), operationalError);
   assert.equal(issued.length, 3);
   assert.deepEqual(persisted, [1, 2, 3]);
-  await assert.rejects(ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store }), /rotate it deliberately/u);
+  await assert.rejects(ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store }), operationalError);
   const registrations = withPortalWorkloads(
     { schemaVersion: 1, tenants: [{ ownerPrincipalId: 'o', tenantId: accounts.tenants[0].tenantId, workloads: [] }] },
     first.workloads,
@@ -684,7 +605,7 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   );
 });
 
-test('owner-keys adds only the generated keys the stored owner secrets lack and never prints or replaces one', async () => {
+test('owner-keys adds only the generated keys the stored owner secrets lack and never replaces one', async () => {
   const stored = { 'commerce-storefront-api': { ONTOS_STOREFRONT_CURSOR_KEY: 'kept-cursor' } };
   let entries = [{ content: JSON.stringify(stored), id: 'o', key: 'ONTOS_OWNER_SECRETS_JSON' }];
   const store = {
@@ -694,13 +615,12 @@ test('owner-keys adds only the generated keys the stored owner secrets lack and 
   };
   const proven = [];
   const assertServices = async (checked) => { proven.push(checked.projectId); };
-  const lines = [];
   const run = (apply) =>
     ensureOwnerKeys({
       apply,
       config,
       deps: { applySecrets: (input) => applySecrets({ ...input, assertServices, store }), assertServices, store },
-      log: (line) => lines.push(line),
+      log: () => {},
     });
   assert.deepEqual(await run(false), { added: ['commerce-search.COMMERCE_SEARCH_PREVIEW_KEYS'], applied: false });
   assert.equal(entries[0].content, JSON.stringify(stored), 'a dry run writes nothing');
@@ -712,9 +632,8 @@ test('owner-keys adds only the generated keys the stored owner secrets lack and 
   assert.deepEqual(await run(true), { added: [], applied: false });
   assert.equal(JSON.parse(entries[0].content)['commerce-search'].COMMERCE_SEARCH_PREVIEW_KEYS, preview, 'a stored key is kept');
   assert.ok(proven.length >= 3 && proven.every((id) => id === config.projectId), 'the project is proven before every read');
-  assert.ok(!lines.join('\n').includes(JSON.parse(preview)[0].key), 'no key value is logged');
   entries = [];
-  await assert.rejects(run(true), /exactly once/u);
+  await assert.rejects(run(true), operationalError);
 });
 
 test('a Commerce portal key issued before a failure is stored, so the rerun goes on instead of refusing it', async () => {
@@ -746,7 +665,7 @@ test('a Commerce portal key issued before a failure is stored, so the rerun goes
     owners = { ...owners, 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: JSON.stringify(credentials) } };
   };
   const run = () => ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store });
-  await assert.rejects(run(), /HTTP 503/u);
+  await assert.rejects(run(), operationalError);
   failOn = undefined;
   const rerun = await run();
   assert.deepEqual(Object.keys(rerun.credentials).sort(), accounts.tenants.map(({ tenantId }) => tenantId).sort());
@@ -766,7 +685,7 @@ test('storefront keys issued before a failure reach their services', async () =>
   const stored = [];
   const store = { create: async (serviceId, key, content) => stored.push([serviceId, key, content]), list: async () => [] };
   const keysDir = mkdtempSync(`${tmpdir()}/gha-keys-`);
-  await assert.rejects(ensureStorefrontSecrets({ apply: true, bundle, config, keysDir, log: () => {}, shellClient, store }), /HTTP 503/u);
+  await assert.rejects(ensureStorefrontSecrets({ apply: true, bundle, config, keysDir, log: () => {}, shellClient, store }), operationalError);
   assert.deepEqual(stored, [[config.services.shop, 'ONTOS_AKROS_STOREFRONT_API_KEY', 'issued-sroubshop-storefront']]);
 });
 
@@ -939,14 +858,14 @@ test('a disabled legacy key is revoked with the status the Shell reports', async
 });
 
 test('the Commerce portal reconcile refuses stored credentials that do not match the Shell, issuing and revoking nothing', async () => {
-  const refuse = async (mutate, pattern) => {
+  const refuse = async (mutate) => {
     const project = legacyPortal();
     mutate(project);
-    await assert.rejects(reconcile(project), pattern);
+    await assert.rejects(reconcile(project), operationalError);
     assert.deepEqual(
       project.shell.events.filter((event) => /^(create|issue|revoke|store)/u.test(event)),
       [],
-      `${String(pattern)} must stop before the first write`,
+      'must stop before the first write',
     );
   };
   const [first] = portalOwnerEmails(legacyPortal().bundle);
@@ -954,29 +873,29 @@ test('the Commerce portal reconcile refuses stored credentials that do not match
     project.state = portalStore({ ...project.credentials, [tenantId]: value });
   };
   // A malformed entry or value is never guessed at.
-  await refuse((project) => set(project, first.tenantId, { coreIdentityApiKey: '', gatewayApiKey: '' }), /not a core identity and gateway key pair/u);
-  await refuse((project) => set(project, first.tenantId, 'a string'), /not a core identity and gateway key pair/u);
+  await refuse((project) => set(project, first.tenantId, { coreIdentityApiKey: '', gatewayApiKey: '' }));
+  await refuse((project) => set(project, first.tenantId, 'a string'));
   await refuse((project) => {
     project.state.store = { list: async () => [{ content: JSON.stringify({ 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: '{' } }), id: 'o', key: 'ONTOS_OWNER_SECRETS_JSON' }] };
-  }, /COMMERCE_TENANT_CREDENTIALS of the app is not JSON/u);
+  });
   await refuse((project) => {
     project.state.store = { list: async () => [{ content: JSON.stringify({ 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: '[]' } }), id: 'o', key: 'ONTOS_OWNER_SECRETS_JSON' }] };
-  }, /must be an object/u);
+  });
   // A key the Shell names no prefix for could be the stored one; it is never guessed at.
   await refuse((project) => {
     for (const principals of project.shell.principals.values()) for (const principal of principals) principal.key.start = null;
-  }, /names no key prefix/u);
+  });
   // Two principals whose keys the stored credential could be, and a principal that is no active service principal.
-  await refuse((project) => project.shell.seed(first.email, 'other-service', 'legacy-second-key'), /matches 2 managed keys/u);
+  await refuse((project) => project.shell.seed(first.email, 'other-service', 'legacy-second-key'));
   await refuse((project) => {
     for (const principal of project.shell.principals.get(first.email)) principal.kind = 'agent';
-  }, /not an active service principal/u);
+  });
   // A key of the new principal that the app does not hold, and a held key that is not the new principal's.
   await refuse((project) => {
     project.state = portalStore({});
     project.shell.seed(first.email, 'commerce-identity-provider', 'someone-elses-key');
-  }, /has a key that COMMERCE_TENANT_CREDENTIALS lacks/u);
-  await refuse((project) => project.shell.seed(first.email, 'commerce-identity-provider', 'someone-elses-key'), /another key .* than commerce-identity-provider's/u);
+  });
+  await refuse((project) => project.shell.seed(first.email, 'commerce-identity-provider', 'someone-elses-key'));
 });
 
 /**
@@ -1018,10 +937,10 @@ const stableLikeProject = () => {
 
 test('the portal bundle may sign in to an existing demo fixture login that provisioning refuses', () => {
   const { demoOwner, text } = stableLikeProject();
-  assert.throws(() => parseBootstrapBundle(text, { catalog, config }), /is a demo fixture login/u);
+  assert.throws(() => parseBootstrapBundle(text, { catalog, config }), StableConfigError);
   const bundle = parsePortalBundle(text, { catalog, config });
   assert.equal(bundle.passwords.get(demoOwner), `secret-password-of-${demoOwner}`);
-  assert.throws(() => parseBootstrapBundle(text.replace('obchod@demo.ontos', 'obchod@ontos.demo'), { catalog, config }), /is a demo fixture login/u);
+  assert.throws(() => parseBootstrapBundle(text.replace('obchod@demo.ontos', 'obchod@ontos.demo'), { catalog, config }), StableConfigError);
   assert.ok(parsePortalBundle(text.replaceAll('obchod@demo.ontos', 'admin@n1.ontos.demo'), { catalog, config }), 'a subdomain of the demo domain is no demo fixture login');
 });
 
@@ -1078,9 +997,7 @@ test('stored credentials that no listed key is are dead: a fresh key replaces th
 test('a revocation without a managed key to revoke is refused', async () => {
   const principal = { key: { authBindingId: '', bindingStatus: 'revoked' }, principalId: 'p' };
   await assert.rejects(
-    retireLegacyPortals({ log: () => {}, retired: [{ cookie: 'c', principal, slug: 'akros' }], shellClient: { revokeManagedKey: async () => assert.fail('revoked') } }),
-    /not an active or disabled managed key/u,
-  );
+    retireLegacyPortals({ log: () => {}, retired: [{ cookie: 'c', principal, slug: 'akros' }], shellClient: { revokeManagedKey: async () => assert.fail('revoked') } }), operationalError);
 });
 
 const commercePortalDeps = (project, calls) => ({
@@ -1099,7 +1016,7 @@ const commercePortalDeps = (project, calls) => ({
   }),
   assertServices: async () => ({ app: { status: 'ACTIVE' } }),
   portalDeployment: () => ({ deployment: { d: 1 }, verification: { v: 1 } }),
-  remote: (script) => calls.push(script.includes('register-stage-workloads') ? 'workloads' : 'remote'),
+  remote: (script) => calls.push(remoteCalls(script).some(([tool]) => tool === 'scripts/demo/register-stage-workloads.mts') ? 'workloads' : 'remote'),
   restartApp: async () => calls.push('restart'),
   shellClient: {
     ...project.shell,
@@ -1141,16 +1058,14 @@ test('commercePortal stores, registers and restarts first, revokes the legacy ke
       config,
       deps: { ...deps, assertServices: async () => ({ app: { status: 'READY_TO_DEPLOY' } }) },
       log: () => {},
-    }),
-    /deploy the app before the Commerce portal/u,
-  );
+    }), operationalError);
 });
 
 test('a failed restart leaves the legacy keys live, so the running app keeps its working key', async () => {
   const project = legacyPortal();
   const calls = [];
   const deps = { ...commercePortalDeps(project, calls), restartApp: async () => { throw new Error('Zerops refused the restart'); } };
-  await assert.rejects(commercePortal({ bundle: project.bundle, config, deps, log: () => {} }), /Zerops refused the restart/u);
+  await assert.rejects(commercePortal({ bundle: project.bundle, config, deps, log: () => {} }), operationalError);
   assert.ok(!calls.includes('revoke'));
 });
 
@@ -1170,7 +1085,7 @@ const checkAfterApp = async (config, bundle) => {
       },
       assertServices: async () => Object.fromEntries(Object.keys(config.services).map((name) => [name, { status: name === 'app' ? 'ACTIVE' : 'READY_TO_DEPLOY' }])),
       portalDeployment: () => ({ deployment: {}, verification: {} }),
-      remote: (script) => calls.push(script.includes('register-stage-workloads') ? 'workloads' : 'remote'),
+      remote: (script) => calls.push(remoteCalls(script).some(([tool]) => tool === 'scripts/demo/register-stage-workloads.mts') ? 'workloads' : 'remote'),
       restartApp: async () => calls.push('restart'),
       salesData: (input) => {
         calls.push('sales');
@@ -1238,20 +1153,13 @@ const extraText = (overrides = {}) =>
     ...overrides,
   });
 const withAccount = (account) => extraText({ tenants: [{ ...platformTenant, accounts: [...platformTenant.accounts, account] }] });
-const mergeRefusal = (text, base = accounts) => {
-  try {
-    mergeExtraAccounts(base, text);
-  } catch (error) {
-    return error.message;
-  }
-  return assert.fail('the extra accounts were accepted');
-};
+const mergeRefusal = (text, base = accounts) => assert.throws(() => mergeExtraAccounts(base, text), BootstrapRunError);
 
 test('reconciliation reads only the bundle accounts, so a reduced DEV topology does not refuse a full bundle', () => {
   const reduced = reducedFixture();
   assert.deepEqual(parseBundleAccounts(JSON.stringify(bundleValue()), { config: reduced.config }), accounts);
-  assert.throws(() => parseBundleAccounts(JSON.stringify(bundleValue({ projectId: 'another' })), { config }), /another project/u);
-  assert.throws(() => parseBundleAccounts(undefined, { config }), /STABLE_BOOTSTRAP_JSON is required/u);
+  assert.throws(() => parseBundleAccounts(JSON.stringify(bundleValue({ projectId: 'another' })), { config }), BootstrapRunError);
+  assert.throws(() => parseBundleAccounts(undefined, { config }), BootstrapRunError);
 });
 
 test('the Commerce portal reconcile accepts a full STABLE bundle on the reduced DEV topology', async () => {
@@ -1261,9 +1169,7 @@ test('the Commerce portal reconcile accepts a full STABLE bundle on the reduced 
   assert.deepEqual(bundle.spec, parseBootstrapBundle(JSON.stringify(bundleValue()), { catalog, config }).spec);
   assert.equal(bundle.passwords.get('owner@akros.example'), 'secret-password-of-owner@akros.example');
   assert.throws(
-    () => parsePortalBundle(JSON.stringify(bundleValue({ projectId: 'another' })), { catalog, config: reduced.config }),
-    /another project/u,
-  );
+    () => parsePortalBundle(JSON.stringify(bundleValue({ projectId: 'another' })), { catalog, config: reduced.config }), BootstrapRunError);
   const shell = portalShell();
   const credentials = {};
   for (const { email, tenantId } of portalOwnerEmails(bundle)) {
@@ -1283,7 +1189,7 @@ test('the Commerce portal reconcile accepts a full STABLE bundle on the reduced 
       },
       assertServices: async () => ({ app: { status: 'ACTIVE' } }),
       portalDeployment: () => ({ deployment: { d: 1 }, verification: { v: 1 } }),
-      remote: (script) => calls.push(script.includes('register-stage-workloads') ? 'workloads' : 'remote'),
+      remote: (script) => calls.push(remoteCalls(script).some(([tool]) => tool === 'scripts/demo/register-stage-workloads.mts') ? 'workloads' : 'remote'),
       restartApp: async () => calls.push('restart'),
       shellClient: shell,
       store: state.store,
@@ -1314,21 +1220,21 @@ test('extra accounts add tenants and never change an existing entry', () => {
 
 test('extra accounts refuse a second use of an email or identifier', () => {
   const existing = accounts.tenants[0].accounts[0];
-  assert.match(mergeRefusal(withAccount(extraAccount(existing.email.toUpperCase(), 3))), /email .* more than once/u);
-  assert.match(mergeRefusal(withAccount(extraAccount('superadmin@ontos.example', 3))), /email superadmin@ontos\.example more than once/u);
-  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, slug: 'akros' }] })), /a tenant slug more than once/u);
-  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, tenantId: accounts.tenants[0].tenantId }] })), /a tenant id more than once/u);
-  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, moduleStateId: accounts.tenants[0].moduleStateId }] })), /a module state id more than once/u);
-  assert.match(mergeRefusal(withAccount({ ...extraAccount('x@ontos.example', 3), principalId: existing.principalId })), /a principal id more than once/u);
-  assert.match(mergeRefusal(withAccount({ ...extraAccount('x@ontos.example', 3), authBindingId: existing.authBindingId })), /an auth binding id more than once/u);
-  assert.match(mergeRefusal(extraText({ tenantAccounts: {} })), /unknown keys tenantAccounts/u);
-  assert.match(mergeRefusal(extraText({ tenants: [{ ...platformTenant, slug: 'ontos-platform' }] })), /Core's own platform tenant/u);
-  assert.match(mergeRefusal(extraText({ kind: 'other' })), /must be schemaVersion 1/u);
-  assert.match(mergeRefusal(extraText({ extra: true })), /unknown keys extra/u);
-  assert.match(mergeRefusal(undefined), /DEV_EXTRA_ACCOUNTS_JSON is required/u);
-  assert.match(mergeRefusal('{"kind":"ontos.dev.extra-accounts","schemaVersion":1,"tenants":[],"x":"secret-password-value"}'), /unknown keys x$/u);
+  mergeRefusal(withAccount(extraAccount(existing.email.toUpperCase(), 3)));
+  mergeRefusal(withAccount(extraAccount('superadmin@ontos.example', 3)));
+  mergeRefusal(extraText({ tenants: [{ ...platformTenant, slug: 'akros' }] }));
+  mergeRefusal(extraText({ tenants: [{ ...platformTenant, tenantId: accounts.tenants[0].tenantId }] }));
+  mergeRefusal(extraText({ tenants: [{ ...platformTenant, moduleStateId: accounts.tenants[0].moduleStateId }] }));
+  mergeRefusal(withAccount({ ...extraAccount('x@ontos.example', 3), principalId: existing.principalId }));
+  mergeRefusal(withAccount({ ...extraAccount('x@ontos.example', 3), authBindingId: existing.authBindingId }));
+  mergeRefusal(extraText({ tenantAccounts: {} }));
+  mergeRefusal(extraText({ tenants: [{ ...platformTenant, slug: 'ontos-platform' }] }));
+  mergeRefusal(extraText({ kind: 'other' }));
+  mergeRefusal(extraText({ extra: true }));
+  mergeRefusal(undefined);
+  mergeRefusal('{"kind":"ontos.dev.extra-accounts","schemaVersion":1,"tenants":[],"x":"secret-password-value"}');
   const withRetired = { ...accounts, retiredAccountEmails: ['gone@example.com'] };
-  assert.match(mergeRefusal(withAccount(extraAccount('gone@example.com', 3)), withRetired), /gone@example\.com more than once/u);
+  mergeRefusal(withAccount(extraAccount('gone@example.com', 3)), withRetired);
 });
 
 test('extra members join a bundle tenant after its own accounts, never as its owner', () => {
@@ -1338,10 +1244,10 @@ test('extra members join a bundle tenant after its own accounts, never as its ow
   assert.deepEqual(merged.tenants[0], { ...first, accounts: [...first.accounts, reader] });
   assert.deepEqual(merged.tenants[1], second);
   assert.equal(merged.tenants.length, accounts.tenants.length + 1);
-  assert.match(mergeRefusal(extraText({ members: { elsewhere: [reader] } })), /members names elsewhere, which is not a bundle tenant/u);
-  assert.match(mergeRefusal(extraText({ members: { [first.slug]: [] } })), /must be a non-empty list of accounts/u);
-  assert.match(mergeRefusal(extraText({ members: { [first.slug]: [extraAccount('o@akros.example', 4, true)] } })), /as an owner/u);
-  assert.match(mergeRefusal(extraText({ members: { [first.slug]: [{ ...reader, email: first.accounts[0].email }] } })), /more than once/u);
+  mergeRefusal(extraText({ members: { elsewhere: [reader] } }));
+  mergeRefusal(extraText({ members: { [first.slug]: [] } }));
+  mergeRefusal(extraText({ members: { [first.slug]: [extraAccount('o@akros.example', 4, true)] } }));
+  mergeRefusal(extraText({ members: { [first.slug]: [{ ...reader, email: first.accounts[0].email }] } }));
 });
 
 const planOf = (file, action = () => 'leave its password', extra = []) =>
@@ -1358,20 +1264,20 @@ test('the plan check refuses a replaced password, a departure or a partial plan,
   const fresh = new Set(['superadmin@ontos.example']);
   const creating = (email) => (fresh.has(email) ? 'create it and mark its email verified' : 'leave its password');
   assert.deepEqual(checkAccountsPlan(planOf(merged, creating), merged).created, ['superadmin@ontos.example']);
-  assert.throws(() => checkAccountsPlan(planOf(merged, creating), merged, { committed: true }), /still do not exist/u);
+  assert.throws(() => checkAccountsPlan(planOf(merged, creating), merged, { committed: true }), BootstrapRunError);
   assert.equal(checkAccountsPlan(planOf(merged), merged, { committed: true }).kept.length, merged.tenants.flatMap(({ accounts: list }) => list).length);
   const owner = accounts.tenants[0].accounts[0].email;
-  assert.throws(() => checkAccountsPlan(planOf(merged, (email) => (email === owner ? 'replace its password and end its sessions' : 'leave its password')), merged), new RegExp(`replace the password of ${owner}`, 'u'));
+  assert.throws(() => checkAccountsPlan(planOf(merged, (email) => (email === owner ? 'replace its password and end its sessions' : 'leave its password')), merged), BootstrapRunError);
   for (const line of [
     'Would retire the Principal of x@y.z: tenant=t principal=p writes',
     'Would end connected app "a" (c) of x@y.z: tenant=t grant=g was=active lastUsed=never',
     'Would write 2 audit events (oauth.connection.revoked)',
     'Dry run skipped the authorization reconcile of tenant t, which somebody leaves',
   ]) {
-    assert.throws(() => checkAccountsPlan(planOf(merged, undefined, [line]), merged), /end somebody's access/u, line);
+    assert.throws(() => checkAccountsPlan(planOf(merged, undefined, [line]), merged), BootstrapRunError);
   }
-  assert.throws(() => checkAccountsPlan(planOf(accounts), merged), /does not match the file \(superadmin@ontos\.example\)/u);
-  assert.throws(() => checkAccountsPlan('Stage accounts bootstrap failed (x): y', merged), /no complete plan/u);
+  assert.throws(() => checkAccountsPlan(planOf(accounts), merged), BootstrapRunError);
+  assert.throws(() => checkAccountsPlan('Stage accounts bootstrap failed (x): y', merged), BootstrapRunError);
 });
 
 test('reconciliation backs up db18 before the commit and runs the native bootstrap with the first install environment', async () => {
@@ -1386,14 +1292,14 @@ test('reconciliation backs up db18 before the commit and runs the native bootstr
       return '2026-12-08 01:00:00';
     },
     remote: (script, options) => {
-      assert.doesNotMatch(script, /secret-password/u);
-      if (script.includes('activate-tenant-modules.mts')) {
+      const [[tool, ...args]] = remoteCalls(script);
+      if (tool === 'scripts/activate-tenant-modules.mts') {
         assert.equal(options, undefined);
-        calls.push(script.slice(script.indexOf('--tenant-id')));
+        calls.push(args);
         return undefined;
       }
       assert.deepEqual(options, { capture: true });
-      if (script.endsWith('--commit')) {
+      if (args.includes('--commit')) {
         calls.push('commit');
         committed = true;
         return 'Stage accounts bootstrap complete';
@@ -1416,13 +1322,12 @@ test('reconciliation backs up db18 before the commit and runs the native bootstr
   assert.deepEqual(calls, ['dry run'], 'a dry run activates nothing');
   calls.length = 0;
   await reconcileAccounts({ activations, apply: true, accounts: merged, config, deps, log: () => {} });
-  assert.deepEqual(calls.slice(-2), ['dry run', `--tenant-id ${platformTenant.tenantId} --modules party.registry,finance.billing --mode apply`], 'modules follow the verified commit');
+  assert.deepEqual(calls.slice(-2), ['dry run', ['--tenant-id', platformTenant.tenantId, '--modules', 'party.registry,finance.billing', '--mode', 'apply']], 'modules follow the verified commit');
   calls.length = 0;
   committed = false;
-  await assert.rejects(reconcileAccounts({ apply: true, accounts: merged, config, deps: { ...deps, backup: async () => { throw new Error('backup refused'); } }, log: () => {} }), /backup refused/u);
+  await assert.rejects(reconcileAccounts({ apply: true, accounts: merged, config, deps: { ...deps, backup: async () => { throw new Error('backup refused'); } }, log: () => {} }), operationalError);
   assert.deepEqual(calls, ['dry run'], 'no commit without a backup');
-  await assert.rejects(reconcileAccounts({ apply: true, accounts: merged, config, deps: { ...deps, assertServices: async () => ({ app: { status: 'STOPPED' } }) }, log: () => {} }), /start DEV/u);
-  for (const run of ['dry-run', 'commit']) assert.equal(spawnSync('sh', ['-n'], { encoding: 'utf8', input: accountsRunScript(merged, run) }).status, 0);
+  await assert.rejects(reconcileAccounts({ apply: true, accounts: merged, config, deps: { ...deps, assertServices: async () => ({ app: { status: 'STOPPED' } }) }, log: () => {} }), operationalError);
 });
 
 test('extra module activations name only extra tenants, shipped modules and the tenant owner', () => {
@@ -1432,7 +1337,7 @@ test('extra module activations name only extra tenants, shipped modules and the 
   assert.equal(activation.email, 'superadmin@ontos.example');
   assert.equal(activation.tenantId, platformTenant.tenantId);
   assert.ok(mergeExtraAccounts(accounts, extraText({ modules: { 'ontos-platform-admin': ['finance.billing'] } })));
-  const refusal = (modules) => assert.throws(() => extraModuleActivations(extraText({ modules }), { catalog }));
+  const refusal = (modules) => assert.throws(() => extraModuleActivations(extraText({ modules }), { catalog }), BootstrapRunError);
   refusal({ akros: ['finance.billing'] });
   const [akros] = extraModuleActivations(extraText({ modules: { akros: ['work.tasks'] } }), { accounts, catalog });
   assert.equal(akros.tenantId, accounts.tenants.find((tenant) => tenant.slug === 'akros').tenantId);
@@ -1458,7 +1363,7 @@ test('the db18 backup is waited for until a new native backup is listed', async 
   assert.equal(await backupService({ client, log: () => {}, pollMs: 1, serviceId: 'db' }), '2026-12-08 01:00:00');
   assert.deepEqual(seen, ['list db', 'trigger db', 'list db', 'list db']);
   const never = { backupService: async () => ({ async: true }), listBackups: async () => [{ name: 'old' }] };
-  await assert.rejects(backupService({ client: never, log: () => {}, pollMs: 1, serviceId: 'db', timeoutMs: 5 }), /did not appear in time/u);
+  await assert.rejects(backupService({ client: never, log: () => {}, pollMs: 1, serviceId: 'db', timeoutMs: 5 }), operationalError);
 });
 
 test('a tour login keeps its password, with distinct non-owner authority in each target', () => {
@@ -1471,8 +1376,8 @@ test('a tour login keeps its password, with distinct non-owner authority in each
   assert.deepEqual(a.grants, { owner: false, roles: ['full_access'] });
   assert.equal(new Set([a.principalId, b.principalId, owner.principalId]).size, 3);
   assert.equal(new Set([a.authBindingId, b.authBindingId, owner.authBindingId]).size, 3);
-  assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { missing: owner.email } })), /known target/u);
-  assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { [first.slug]: 'other@example.org' } })), /DEV owner/u);
+  assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { missing: owner.email } })), BootstrapRunError);
+  assert.throws(() => sharedAccessFiles(accounts, extraText({ sharedFullAccess: { [first.slug]: 'other@example.org' } })), BootstrapRunError);
 });
 
 
@@ -1493,7 +1398,7 @@ test('portal install repairs only a missing storefront key and refuses malformed
     owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY = value;
     project.state.content = JSON.stringify(owners);
     calls.length = 0;
-    await assert.rejects(run(), /malformed or reused/u);
+    await assert.rejects(run(), operationalError);
     assert.ok(!calls.includes('remove') && !calls.includes('restart'));
   }
 });

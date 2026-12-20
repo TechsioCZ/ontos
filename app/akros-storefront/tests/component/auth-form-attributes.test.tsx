@@ -86,13 +86,9 @@ describe("password-manager form semantics with the published UI-kit", () => {
     expect(
       expectInput("register-password-confirm", { name: "passwordConfirmation" }).required,
     ).toBe(true);
-    expect(screen.getByRole("checkbox", { name: /Souhlasím/u }).getAttribute("name")).toBe(
-      "privacyConsent",
-    );
-    expect(screen.queryByRole("checkbox", { name: /newsletter/u })).toBeNull();
-    expect(screen.getByRole("button", { name: "Vytvořit účet" }).getAttribute("type")).toBe(
-      "submit",
-    );
+    expect(screen.getByRole("checkbox").getAttribute("name")).toBe("privacyConsent");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    expect(password.form?.querySelectorAll('button[type="submit"]')).toHaveLength(1);
   });
 
   it("identifies the login email as username and password as current-password", () => {
@@ -114,9 +110,7 @@ describe("password-manager form semantics with the published UI-kit", () => {
     });
     expectForm(password, "/api/ontos/account");
     expect(email.form).toBe(password.form);
-    expect(screen.getByRole("checkbox", { name: "Zapamatovat si mě" }).getAttribute("name")).toBe(
-      "rememberMe",
-    );
+    expect(screen.getByRole("checkbox").getAttribute("name")).toBe("rememberMe");
   });
 
   it("retries the same registration after a temporary failure and gives corrected details a new request ID", async () => {
@@ -153,15 +147,15 @@ describe("password-manager form semantics with the published UI-kit", () => {
           target: { value: "synthetic-password-for-test" },
         });
       }
-      fireEvent.click(screen.getByRole("checkbox", { name: /Souhlasím/u }));
+      fireEvent.click(screen.getByRole("checkbox"));
 
       fireEvent.submit(form);
-      await screen.findByText("Zkuste to znovu.");
+      await screen.findByRole("alert");
       fireEvent.submit(form);
-      await screen.findByText("Zkontrolujte údaje.");
+      await screen.findByRole("alert");
       fireEvent.change(phone, { target: { value: "777111333" } });
       fireEvent.submit(form);
-      await screen.findByText(/Registrace byla přijata/u);
+      await screen.findByRole("status");
 
       expect(network.requests).toHaveLength(3);
       const decodeRequest = Schema.decodeUnknownSync(
@@ -224,14 +218,14 @@ describe("password-manager form semantics with the published UI-kit", () => {
           </PathnameContext.Provider>
         </AppRouterContext.Provider>,
       );
-      await screen.findByText("Souhlasím se zasíláním novinek.");
+      await screen.findByDisplayValue("customer@example.test");
       await settleBrowser();
 
       // The password change is its own block: its inputs are never part of the profile save.
       const passwordChange = document.querySelector("#zmena-hesla");
+      expect(passwordChange).not.toBeNull();
       expect(passwordChange?.closest("form")).toBeNull();
       expect(document.querySelector('form input[type="password"]')).toBeNull();
-      expect(passwordChange?.textContent).toContain("Změna hesla se ukládá samostatně.");
       const email = expectInput("account-email", {
         autocomplete: "username",
         name: "email",

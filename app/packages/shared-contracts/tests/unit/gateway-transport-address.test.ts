@@ -55,8 +55,8 @@ const presentTo = (baseUrl: string) =>
     );
     const failure = Exit.isFailure(outcome) ? Cause.findErrorOption(outcome.cause) : Option.none();
     return {
-      reason:
-        Option.isSome(failure) && Schema.is(GatewayDelegationSourceError)(failure.value) ? failure.value.reason : null,
+      failureTag:
+        Option.isSome(failure) && Schema.is(GatewayDelegationSourceError)(failure.value) ? failure.value._tag : null,
       requested,
     };
   });
@@ -72,7 +72,7 @@ it.effect('presents a module key over HTTPS or to a loopback host only, never ov
     ]) {
       const answer = yield* presentTo(refused);
       expect(answer.requested).toEqual([]);
-      expect(answer.reason).toBe('Gateway delegation transport is unavailable');
+      expect(answer.failureTag).toBe('GatewayDelegationSourceError');
     }
     for (const admitted of [
       'https://shell.example.test/shell-super-app-api',
@@ -81,7 +81,7 @@ it.effect('presents a module key over HTTPS or to a loopback host only, never ov
       'http://[::1]:3020/shell-super-app-api',
     ]) {
       const answer = yield* presentTo(admitted);
-      expect(answer.reason).toBeNull();
+      expect(answer.failureTag).toBeNull();
       expect(answer.requested).toHaveLength(1);
     }
   }),

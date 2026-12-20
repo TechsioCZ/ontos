@@ -36,6 +36,7 @@ import type {
 } from '../../src/modules/active-application-composition.ts';
 import {
   ApplicationCompositionSchema,
+  ApplicationCompositionValidationError,
   canonicalizeApplicationComposition,
   ONTOS_SHELL_CONTRIBUTION_ABI,
 } from '../../src/modules/application-composition.ts';
@@ -150,7 +151,7 @@ it.effect('rejects non-finite injected authority dates as typed unavailability',
     expect(Reflect.set(input.validUntil, 'epochMilliseconds', Infinity)).toBe(true);
     const error = yield* Effect.flip(validateActiveApplicationCompositionSnapshot(input));
     expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(error.cause).toBe('Application Composition authority dates are invalid');
+    expect(error).toMatchObject({ code: 'active_application_composition_unavailable' });
   }),
 );
 
@@ -159,7 +160,7 @@ it.effect('rejects observations from the future', () =>
     yield* TestClock.setTime(Date.parse(observedAt) - 1);
     const error = yield* Effect.flip(validateActiveApplicationCompositionSnapshot(snapshot()));
     expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(error.cause).toBe('Application Composition authority is expired or not yet valid');
+    expect(error).toMatchObject({ code: 'active_application_composition_unavailable' });
   }),
 );
 
@@ -171,7 +172,7 @@ it.effect('expires authority exactly at validUntil without selecting an older re
     yield* TestClock.adjust('1 millis');
     const error = yield* Effect.flip(validateActiveApplicationCompositionSnapshot(input));
     expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(error.cause).toBe('Application Composition authority is expired or not yet valid');
+    expect(error).toMatchObject({ code: 'active_application_composition_unavailable' });
   }),
 );
 
@@ -196,7 +197,7 @@ it.effect('rejects authority that expires while its complete bundle is being ver
     digestCompletion.resolve(digestBytes);
     const error = yield* Fiber.join(validation);
     expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(error.cause).toBe('Application Composition authority expired during validation');
+    expect(error).toMatchObject({ code: 'active_application_composition_unavailable' });
   }),
 );
 
@@ -220,7 +221,7 @@ it.effect('rejects authority whose observation is in the future once its bundle 
     digestCompletion.resolve(digestBytes);
     const error = yield* Fiber.join(validation);
     expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(error.cause).toBe('Application Composition authority is not yet valid after validation');
+    expect(error).toMatchObject({ code: 'active_application_composition_unavailable' });
   }),
 );
 
@@ -247,7 +248,7 @@ it.effect('fails closed when immutable bundle verification exceeds its time budg
     yield* TestClock.adjust('5 seconds');
     const error = yield* Fiber.join(validation);
     expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(error.cause).toMatchObject({ reason: 'Application Composition validation exceeded its time budget' });
+    expect(Schema.is(ApplicationCompositionValidationError)(error.cause)).toBe(true);
   }),
 );
 
@@ -262,9 +263,7 @@ it.effect('rejects a well-shaped revision that does not identify the complete bu
       }),
     );
     expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(error.cause).toMatchObject({
-      reason: 'Application Composition revision does not match its immutable content',
-    });
+    expect(Schema.is(ApplicationCompositionValidationError)(error.cause)).toBe(true);
   }),
 );
 
@@ -490,9 +489,7 @@ it.effect('refuses a composition that differs in one byte through the host regis
       expect(changed).not.toBe(encoded);
       source.present(changed);
       const error = yield* Effect.flip(loadCheckedActiveApplicationComposition(source.authority));
-      expect(error.cause).toMatchObject({
-        reason: 'Application Composition revision does not match its immutable content',
-      });
+      expect(Schema.is(ApplicationCompositionValidationError)(error.cause)).toBe(true);
       expect(source.checks()).toBe(2);
     }),
   ),
@@ -510,7 +507,7 @@ it.effect('rejects an expired snapshot on a load that reuses its checked text', 
         yield* Effect.flip(loadCheckedActiveApplicationComposition(source.authority)),
       ]) {
         expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-        expect(error.cause).toBe('Application Composition authority is expired or not yet valid');
+        expect(error).toMatchObject({ code: 'active_application_composition_unavailable' });
       }
       expect(source.checks()).toBe(1);
     }),
@@ -530,9 +527,7 @@ it.effect('rejects an invalid snapshot text in full on every load and keeps no e
       );
       for (let load = 1; load <= 3; load += 1) {
         const error = yield* Effect.flip(loadCheckedActiveApplicationComposition(source.authority));
-        expect(error.cause).toMatchObject({
-          reason: 'Application Composition revision does not match its immutable content',
-        });
+        expect(Schema.is(ApplicationCompositionValidationError)(error.cause)).toBe(true);
         expect(source.checks()).toBe(1 + load);
       }
       source.present(encoded);
@@ -649,9 +644,7 @@ it.effect('never lets an older successful check refill the entry after a newer t
       yield* source.readsReached(2);
       yield* paused.release;
       expect((yield* Fiber.join(validLoad)).snapshot.composition.revision).toBe(valid.composition.revision);
-      expect((yield* Fiber.join(invalidLoad)).cause).toMatchObject({
-        reason: 'Application Composition revision does not match its immutable content',
-      });
+      expect(Schema.is(ApplicationCompositionValidationError)((yield* Fiber.join(invalidLoad)).cause)).toBe(true);
       expect(paused.checks()).toBe(2);
       source.present(encoded);
       yield* loadCheckedActiveApplicationComposition(source.authority);
@@ -733,7 +726,7 @@ it.effect('rejects a kept text when the clock is before its observation and drop
       const first = yield* loadCheckedActiveApplicationComposition(source.authority);
       yield* TestClock.setTime(Date.parse(observedAt) - 1);
       const early = yield* Effect.flip(loadCheckedActiveApplicationComposition(source.authority));
-      expect(early.cause).toBe('Application Composition authority is expired or not yet valid');
+      expect(early).toMatchObject({ code: 'active_application_composition_unavailable' });
       expect(source.checks()).toBe(1);
       yield* TestClock.setTime(inside);
       const rechecked = yield* loadCheckedActiveApplicationComposition(source.authority);
@@ -844,7 +837,7 @@ it.effect('rejects a narrowed read whose lease ends while its condition runs', (
       const authority = makeActiveApplicationCompositionService(Effect.succeed(snapshot()));
       const narrowed = narrowActiveApplicationComposition(authority, () => TestClock.setTime(Date.parse(validUntil)));
       const ended = yield* Effect.flip(loadCheckedActiveApplicationComposition(narrowed));
-      expect(ended.cause).toBe('Application Composition authority is expired or not yet valid');
+      expect(ended).toMatchObject({ code: 'active_application_composition_unavailable' });
     }),
   ),
 );
@@ -942,7 +935,7 @@ const refusedByActionResolver = Effect.fn('test.refusedByActionResolver')(functi
   return unavailable;
 });
 
-const refusal = { cause: 'The service was not built by the Active Application Composition module' };
+const refusal = { code: 'active_application_composition_unavailable' };
 
 it.effect('refuses a Layer.mock of a copy of a built service with unchecked reads', () =>
   Effect.scoped(
@@ -995,7 +988,7 @@ it.effect('refuses an Object.assign copy and cannot patch the class or its proto
       }),
     ).toThrow(TypeError);
     expect(yield* refusedByActionResolver(probe.built, probe.expired)).toMatchObject({
-      cause: 'Application Composition authority is expired or not yet valid',
+      code: 'active_application_composition_unavailable',
     });
   }),
 );
@@ -1046,7 +1039,7 @@ it.effect('hands each caller a read of its own and never dispatches through a su
     });
     const overHostileLoad = makeActiveApplicationCompositionService(load);
     const ended = yield* Effect.flip(loadActiveApplicationComposition(overHostileLoad));
-    expect(ended.cause).toBe('Application Composition authority is expired or not yet valid');
+    expect(ended).toMatchObject({ code: 'active_application_composition_unavailable' });
     expect(piped).toBe(0);
   }),
 );

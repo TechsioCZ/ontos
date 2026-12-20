@@ -7,11 +7,8 @@ import { LiveOrderStatus } from "@/features/checkout/live-order-status";
 const orderId = "e12a77c6-c624-46bf-88fe-13d8c386e099";
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
 
-const statusTextOf = (container: HTMLElement) =>
-  container.querySelector("[data-sf-live-order-status]")?.textContent?.trim() ?? "";
-
 describe("LiveOrderStatus", () => {
-  it("shows the current owner status label from the BFF", async () => {
+  it("requests the current owner status from the BFF", async () => {
     const network = await serveHttp(() =>
       Response.json({
         final: false,
@@ -21,11 +18,11 @@ describe("LiveOrderStatus", () => {
     );
     try {
       browserAt(network.origin);
-      const { container } = render(
-        <LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />,
-      );
-      expect(statusTextOf(container)).toBeTruthy();
-      await waitFor(() => expect(screen.getByText("Zpracovává se")).toBeDefined());
+      render(<LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />);
+      const status = screen.getByRole("status");
+      expect(status.getAttribute("aria-live")).toBe("polite");
+      await waitFor(() => expect(status.querySelector("strong")).not.toBeNull());
+      expect(network.requests).toHaveLength(1);
       await network.idle();
       const [request] = network.requests;
       expect(request).toBeDefined();
@@ -42,31 +39,30 @@ describe("LiveOrderStatus", () => {
     }
   });
 
-  it("handles a not-yet-known order and a failed read", async () => {
-    let status = 404;
-    const network = await serveHttp(() => Response.json({}, { status }));
+  it.each([404, 503])("recovers on focus after a %i response", async (status) => {
+    let attempts = 0;
+    const network = await serveHttp(() => {
+      attempts += 1;
+      return attempts === 2
+        ? Response.json({
+            final: true,
+            statusLabel: "ready",
+            updatedAt: "2026-10-20T21:40:00.000Z",
+          })
+        : Response.json({}, { status });
+    });
     try {
       browserAt(network.origin);
-      const first = render(
-        <LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />,
-      );
-      const loading = statusTextOf(first.container);
-      expect(loading).toBeTruthy();
-      await waitFor(() => expect(statusTextOf(first.container)).not.toBe(loading));
-      const missing = statusTextOf(first.container);
-      expect(missing).toBeTruthy();
-      cleanup();
+      render(<LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />);
+      const output = screen.getByRole("status");
+      await waitFor(() => expect(attempts).toBe(1));
       await network.idle();
-
-      status = 503;
-      const second = render(
-        <LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />,
-      );
-      const nextLoading = statusTextOf(second.container);
-      await waitFor(() => expect(statusTextOf(second.container)).not.toBe(nextLoading));
-      const failed = statusTextOf(second.container);
-      expect(failed).toBeTruthy();
-      expect(failed).not.toBe(missing);
+      expect(output.querySelector("strong")).toBeNull();
+      await waitFor(() => {
+        window.dispatchEvent(new Event("focus"));
+        expect(output.querySelector("strong")).not.toBeNull();
+      });
+      expect(network.requests).toHaveLength(2);
     } finally {
       cleanup();
       await network.idle();

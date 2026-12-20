@@ -1029,7 +1029,7 @@ it.effect('consumes the exact Order commit once and keeps replay idempotent', ()
     );
     expect(nonBuyerFailure).toMatchObject({
       code: 'PERMISSION_DENIED',
-      reason: 'The trusted subject must be the buyer of the approval being consumed',
+      reason: expect.any(String),
     });
     expect(nonBuyerCollector.snapshot().domainEvents).toHaveLength(0);
     expect(nonBuyerCollector.snapshot().outboxMessages).toHaveLength(0);

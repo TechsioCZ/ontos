@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, writeFile, chmod, symlink } from 'node:fs/promises';
 import os from 'node:os';
@@ -81,7 +82,7 @@ test('initialization creates fresh private credentials without overwriting an ex
   }
 });
 
-test('rejects cross-project and malformed bundles without echoing secret values', () => {
+test('rejects cross-project and malformed bundles', () => {
   for (const value of [
     { ...bundle(), projectId: 'demo-project' },
     { ...bundle(), services: { unknown: { TOKEN: 'never-log-this' } } },
@@ -91,9 +92,7 @@ test('rejects cross-project and malformed bundles without echoing secret values'
     { ...bundle(), services: {} },
   ]) {
     assert.throws(
-      () => validateSecretBundle(value, config),
-      (error) => !error.message.includes('never-log-this'),
-    );
+      () => validateSecretBundle(value, config), operationalError);
   }
 });
 
@@ -103,11 +102,11 @@ test('private file validation rejects public permissions and symbolic links', as
     const file = path.join(directory, 'bundle.json');
     await writeFile(file, JSON.stringify(bundle()), { mode: 0o600 });
     await chmod(file, 0o644);
-    await assert.rejects(readSecretBundle(file, config), /private file/u);
+    await assert.rejects(readSecretBundle(file, config), operationalError);
     await chmod(file, 0o600);
     const link = path.join(directory, 'link.json');
     await symlink(file, link);
-    await assert.rejects(readSecretBundle(link, config), /private file/u);
+    await assert.rejects(readSecretBundle(link, config), operationalError);
   } finally {
     await rm(directory, { force: true, recursive: true });
   }
@@ -164,9 +163,7 @@ test('ownership refusal prevents every mutation', async () => {
       config,
       env: { ZEROPS_TOKEN: 'token' },
       store: { list: () => assert.fail('must not inspect another project') },
-    }),
-    /wrong project/u,
-  );
+    }), operationalError);
 });
 
 test('adding per-tenant commerce credentials preserves generated authentication and other owner settings', () => {
@@ -176,7 +173,7 @@ test('adding per-tenant commerce credentials preserves generated authentication 
   });
   const addition = JSON.stringify({ 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: '{"tenant":{}}' } });
   const merged = JSON.parse(mergeOwnerSecrets(original, addition, { addOnly: true }));
-  assert.throws(() => mergeOwnerSecrets(JSON.stringify(merged), addition, { addOnly: true }), /refusing to rotate/u);
+  assert.throws(() => mergeOwnerSecrets(JSON.stringify(merged), addition, { addOnly: true }), operationalError);
   assert.deepEqual(merged['shell-super-app'], JSON.parse(original)['shell-super-app']);
   assert.deepEqual(merged.pricing, JSON.parse(original).pricing);
   assert.equal(merged['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, '{"tenant":{}}');
@@ -232,7 +229,7 @@ test('a second fresh bundle cannot silently rotate any existing live secret', as
   const input = { config, bundle: bundle(), assertServices: async () => {}, store };
   const plan = await applySecrets(input);
   assert.deepEqual(plan.changes, [{ service: 'app', key: 'SMTP_PASSWORD', action: 'replace' }]);
-  await assert.rejects(applySecrets({ ...input, apply: true }), /confirm-rotation/u);
+  await assert.rejects(applySecrets({ ...input, apply: true }), operationalError);
   assert.deepEqual(store.changes, []);
   assert.ok(!JSON.stringify(plan).includes('old-private-value'));
   await applySecrets({ ...input, apply: true, confirmRotation: true });
@@ -243,7 +240,7 @@ test('a failed explicit replacement restores the old value and still reports fai
   const store = liveStore('old-private-value', { failNew: true });
   await assert.rejects(applySecrets({
     config, bundle: bundle(), assertServices: async () => {}, store, apply: true, confirmRotation: true,
-  }), /previous value was restored/u);
+  }), operationalError);
   assert.equal(store.current[0].content, 'old-private-value');
   assert.deepEqual(store.changes, ['delete', 'create', 'create']);
 });

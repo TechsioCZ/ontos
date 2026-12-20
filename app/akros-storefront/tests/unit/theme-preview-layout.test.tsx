@@ -45,14 +45,13 @@ describe("real request-backed SSR preview controls", () => {
           const values = new FormData(form);
           expect(form.method).toBe("get");
           expect(form.getAttribute("action")).toBeNull();
-          expect(html).toContain(`value="${selectedTheme}" selected=""`);
+          expect(page.querySelector("select")?.selectedOptions[0]?.defaultSelected).toBe(true);
           expect(page.querySelector("select")?.value).toBe(selectedTheme);
           expect(values.getAll("theme")).toEqual([selectedTheme]);
           expect(values.get("q")).toBe("bolt");
           expect(values.getAll("filter")).toEqual(["one", "two", "one"]);
           expect(page.querySelectorAll("option")).toHaveLength(3);
           expect(page.querySelector('button[type="submit"]')).not.toBeNull();
-          expect(page.body.textContent).toContain("N1 is a token theme, not the N1 layout");
         });
       } finally {
         await context.close();

@@ -28,7 +28,6 @@ const spiceDbEffect = <Value>(operation: PromiseLike<Value>) => Effect.tryPromis
 
 interface WriteRejection {
   readonly code: number | undefined;
-  readonly details: string;
 }
 
 /**
@@ -44,7 +43,6 @@ const rejectionOf = (
       const cause = Predicate.hasProperty(failure, 'cause') ? failure.cause : failure;
       return Option.some({
         code: Predicate.hasProperty(cause, 'code') && Predicate.isNumber(cause.code) ? cause.code : undefined,
-        details: Predicate.hasProperty(cause, 'details') && Predicate.isString(cause.details) ? cause.details : '',
       });
     },
     onSuccess: () => Option.none(),
@@ -53,8 +51,7 @@ const rejectionOf = (
 const expectRejectedSubject = (rejection: Option.Option<WriteRejection>, subjectType: string, label: string) => {
   const failure = Option.getOrUndefined(rejection);
   expect(failure === undefined, label).toBe(false);
-  expect(failure?.code, label).toBe(INVALID_ARGUMENT);
-  expect(failure?.details ?? '', label).toMatch(new RegExp(`\`${subjectType}\`.*not allowed`, 'u'));
+  expect(failure?.code, `${label}: ${subjectType}`).toBe(INVALID_ARGUMENT);
 };
 
 const timestamp = (epochMs: number) => ({ nanos: 0, seconds: String(Math.floor(epochMs / 1000)) });

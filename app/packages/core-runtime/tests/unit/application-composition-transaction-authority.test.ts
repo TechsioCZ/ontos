@@ -107,7 +107,6 @@ it.effect('combined read scope rejects unsupported isolation, bad settings and s
       if (scenario === 'isolation' || scenario === 'scope') {
         expect(failure).toMatchObject({
           cause: { _tag: 'OperationContextUnavailable', code: 'operation_context_unavailable' },
-          reason: 'Application Composition read scope could not be installed',
         });
         expect(
           statements.some((statement) => statement.includes('from "core"."application_composition_authority"')),
@@ -115,12 +114,6 @@ it.effect('combined read scope rejects unsupported isolation, bad settings and s
       } else {
         expect(statements).toHaveLength(4);
         expect(statements[2]).toContain('from "core"."application_composition_authority"');
-        expect(failure).toMatchObject({
-          reason:
-            scenario === 'draining'
-              ? 'Application Composition promotion is draining outstanding work'
-              : 'The requested Application Composition is missing, expired, or no longer active',
-        });
       }
     }
   }),

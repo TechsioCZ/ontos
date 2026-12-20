@@ -788,7 +788,7 @@ describe("market resolution", () => {
     expect(await market$.resolveActiveStorefrontMarket("sk")).toMatchObject({ kind: "live" });
   });
 
-  it("requires merchandise to answer for the requested market in a supported currency", () => {
+  it("requires merchandise to answer for the requested market in a supported currency", async () => {
     expect(
       market$.marketOfferOf({ market: { currency: "EUR", marketId: "m-sk" } }, "m-sk"),
     ).toEqual({
@@ -807,13 +807,19 @@ describe("market resolution", () => {
         "m-sk",
       ),
     ).toEqual({ configured: false, currency: "EUR" });
-    expect(() =>
-      market$.marketOfferOf({ market: { currency: "EUR", marketId: "other" } }, "m-sk"),
-    ).toThrow(/no market/u);
-    expect(() => market$.marketOfferOf({ products: [] }, "m-sk")).toThrow(/no market/u);
-    expect(() =>
-      market$.marketOfferOf({ market: { currency: "ZZZ", marketId: "m-sk" } }, "m-sk"),
-    ).toThrow(/no market/u);
+    await expect(
+      Promise.try(() =>
+        market$.marketOfferOf({ market: { currency: "EUR", marketId: "other" } }, "m-sk"),
+      ),
+    ).rejects.toMatchObject({ code: "market_offer_malformed", status: 502 });
+    await expect(
+      Promise.try(() => market$.marketOfferOf({ products: [] }, "m-sk")),
+    ).rejects.toMatchObject({ code: "market_offer_malformed", status: 502 });
+    await expect(
+      Promise.try(() =>
+        market$.marketOfferOf({ market: { currency: "ZZZ", marketId: "m-sk" } }, "m-sk"),
+      ),
+    ).rejects.toMatchObject({ code: "market_offer_malformed", status: 502 });
   });
 });
 

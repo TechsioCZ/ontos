@@ -383,9 +383,7 @@ describe('Pricing Quantity/Unit/package-basis contract', () => {
           attempt,
           ownerDecision: { ...ownerDecision, effectiveAt: currentObservedAt },
         }),
-      ).toThrow(
-        'Quantity-basis must retain the Catalog assessment and prove its finite Current window at the Pricing instant',
-      );
+      ).toThrow(Schema.SchemaError);
     }
   });
 

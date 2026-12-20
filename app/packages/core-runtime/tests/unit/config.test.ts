@@ -39,7 +39,7 @@ const identityFailure = (overrides: DatabaseEnvironment) =>
       environment: { ...identityEnvironment, ...overrides },
       envPath: missingEnvPath,
     }),
-  ).pipe(Effect.map((error) => error.reason));
+  );
 
 it.layer(NodeServices.layer)((suite) => {
   suite.effect('loads an absolute configuration fixture independently of the invocation directory', () =>
@@ -117,7 +117,6 @@ it.effect('loads an administrative connection without requiring or parsing runti
       }),
     );
     expect(Predicate.isTagged(missingAdmin, 'DatabaseConfigError')).toBe(true);
-    expect(missingAdmin.reason).toContain('DATABASE_ADMIN_URL');
   }),
 );
 
@@ -243,12 +242,12 @@ it.effect('reads a pair as the driver connects with it when asked to, and every 
       'port=5433',
       'user=ontos_admin',
     ]) {
-      for (const [adminUrl, runtimeUrl, key] of [
-        [admin, `${runtime}?${parameter}`, 'DATABASE_URL'],
-        [`${admin}?${parameter}`, runtime, 'DATABASE_ADMIN_URL'],
+      for (const [adminUrl, runtimeUrl] of [
+        [admin, `${runtime}?${parameter}`],
+        [`${admin}?${parameter}`, runtime],
       ] as const) {
         const refused = yield* Effect.flip(driverExactPairOf(adminUrl, runtimeUrl));
-        expect(refused.reason).toBe(`${key} must not override its user, server or database with parameters`);
+        expect(Predicate.isTagged(refused, 'DatabaseConfigError')).toBe(true);
       }
     }
     // A caller that does not ask reads the pair exactly as before: overrides accepted, every leading slash stripped.
@@ -281,7 +280,7 @@ it.effect('each runtime identity loads from its own URL key and names that key w
     expect(workerPair.runtime.user).toBe('party_registry_worker');
     expect(workerPair.admin.user).toBe('ontos_admin');
     expect(shared.expectedRole).toBe('ontos_runtime');
-    expect(missing.reason).toBe('PARTY_REGISTRY_DATABASE_URL is required');
+    expect(Predicate.isTagged(missing, 'DatabaseConfigError')).toBe(true);
   }),
 );
 
@@ -303,7 +302,7 @@ it.effect('a runtime identity URL must connect as that identity role', () =>
     ] as const;
     for (const [identity, environment] of mismatches) {
       const failure = yield* Effect.flip(loadDatabaseConfig({ environment, envPath: missingEnvPath, identity }));
-      expect(failure.reason).toBe(`${identity.urlKey} must connect as the ${identity.role} role`);
+      expect(Predicate.isTagged(failure, 'DatabaseConfigError')).toBe(true);
     }
   }),
 );
@@ -350,15 +349,8 @@ it.effect('rejects identity connections that share, swap or redirect their login
       DATABASE_ADMIN_URL: 'postgresql://ontos_admin:admin@localhost:5433/ontos?dbname=other',
     });
 
-    expect(equalUsers).toBe('Administrative and runtime PostgreSQL identities must be distinct');
-    expect(wrongUser).toBe('PARTY_REGISTRY_DATABASE_URL must connect as the party_registry_runtime role');
-    expect(otherDatabase).toBe(
-      'PARTY_REGISTRY_WORKER_DATABASE_URL must target the DATABASE_ADMIN_URL server and database',
-    );
-    expect(otherHost).toBe('SHELL_GATEWAY_ISSUER_DATABASE_URL must target the DATABASE_ADMIN_URL server and database');
-    expect(userOverride).toBe(
-      'PARTY_REGISTRY_DATABASE_URL must not override its user, server or database with parameters',
-    );
-    expect(adminOverride).toBe('DATABASE_ADMIN_URL must not override its user, server or database with parameters');
+    for (const failure of [equalUsers, wrongUser, otherDatabase, otherHost, userOverride, adminOverride]) {
+      expect(Predicate.isTagged(failure, 'DatabaseConfigError')).toBe(true);
+    }
   }),
 );

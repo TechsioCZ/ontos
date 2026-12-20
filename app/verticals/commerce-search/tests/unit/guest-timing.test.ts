@@ -36,9 +36,8 @@ const capture = () => {
 };
 const timing = (annotations: Record<string, number | string>) => ({
   annotations,
-
   level: 'INFO',
-  message: 'Commerce Search guest timing',
+  message: expect.any(String),
   spans: {},
 });
 

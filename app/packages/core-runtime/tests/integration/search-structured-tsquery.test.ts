@@ -449,7 +449,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search structured tsq
         queryEffect<NodeCountRow>(runtime, NODE_COUNT_STATEMENT, [renderTsQuery(oversizedQuery)]),
       );
       const error = Exit.isFailure(refused) ? Option.getOrUndefined(Cause.findErrorOption(refused.cause)) : undefined;
-      expect(error?.reason.cause).toMatchObject({ message: expect.stringContaining('value is too big in tsquery') });
+      expect(error?.reason.cause).toMatchObject({ code: '54000' });
     }),
   );
 });

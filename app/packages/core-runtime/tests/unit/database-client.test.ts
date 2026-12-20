@@ -1,6 +1,6 @@
 import { NodeSocketServer } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { ConfigProvider, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Redacted, Scope } from 'effect';
+import { ConfigProvider, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Option, Redacted, Scope } from 'effect';
 import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
 import { Reactivity } from 'effect/reactivity';
@@ -428,7 +428,7 @@ it.live('keeps each owner client in its own transactions on the shared pool', ()
 
     const aborted = yield* Effect.exit(crm.withTransaction(Effect.ignore(query(crm, 'select fail'))));
     expect(Exit.isFailure(aborted)).toBe(true);
-    expect(String(aborted)).toContain('COMMIT rolled back an aborted transaction');
+    expect(Option.getOrThrow(Exit.findErrorOption(aborted))).toMatchObject({ reason: { operation: 'commit' } });
   }).pipe(Effect.scoped, sharedPools),
 );
 
@@ -570,7 +570,7 @@ it.live('fails closed when sharing is enabled without a process host registry', 
     const fake = yield* fakePostgres;
     const result = yield* Effect.exit(ownerClient(fake.url('ontos_runtime'), yield* Effect.scope));
     expect(Exit.isFailure(result)).toBe(true);
-    expect(String(result)).toContain('Shared database pools require a scoped process host registry');
+    expect(Option.getOrThrow(Exit.findErrorOption(result))).toMatchObject({ reason: { operation: 'acquire' } });
     expect(fake.sessions).toHaveLength(0);
   }).pipe(
     Effect.scoped,

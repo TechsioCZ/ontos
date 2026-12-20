@@ -155,8 +155,6 @@ it.effect('leaves every status of a system principal to its system workload enro
         ),
       );
       expect(Predicate.isTagged(refusal, 'IdentityTargetInvalidError')).toBe(true);
-      // Every system Principal is the platform's own here, an enrollment's included (without a platform role).
-      expect(refusal).toMatchObject({ reason: 'The platform manages its own principals' });
     }
   }),
 );

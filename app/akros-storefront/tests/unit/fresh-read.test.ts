@@ -20,8 +20,9 @@ const load = async () => {
   loads += 1;
   return owner;
 };
+const ownerFailure = new Error("Owner unavailable");
 const down = async () => {
-  throw new Error("owner down");
+  throw ownerFailure;
 };
 const caller = () => storefrontRuntime.runSync(createOperation());
 // No background repeat inside these tests unless a test asks for it.
@@ -74,7 +75,7 @@ it("keeps the last answer while the owner is down, and refuses it once it is 10 
   rstest.advanceTimersByTime(20_000);
   expect(await read(down)).toBe("N");
   rstest.advanceTimersByTime(11 * 60_000);
-  await expect(read(down)).rejects.toThrow("owner down");
+  await expect(read(down)).rejects.toBe(ownerFailure);
 });
 
 it("hands a caller that cannot wait the newest answer while a slow read goes on, never one 10 minutes old", async () => {

@@ -10,7 +10,7 @@ import { TenantAccessBootstrap } from '../../src/access/bootstrap/index.ts';
 import { AccessProjectionError } from '../../src/access/compiler/projection-error.ts';
 import type { AccessProjectionCompiler as AccessProjectionCompilerEngine } from '../../src/access/compiler/spice-db-compiler.ts';
 import type { TenantId } from '../../src/access/ids.ts';
-import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
+import { AccessProjectionWriter, isFenceBusy } from '../../src/access/intent/projection-writer.ts';
 import { makeAccessFenceSweepBackoffs, sweepLapsedAccessFences } from '../../src/access/lifecycle/fence-sweeper.ts';
 import type { AccessFenceSweepBackoffs, AccessFenceSweepReport } from '../../src/access/lifecycle/fence-sweeper.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
@@ -288,12 +288,6 @@ const leaseLive = (admin: PgClient.PgClient, tenantId: TenantId) =>
     )
     .pipe(Effect.orDie, Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(LeaseRowSchema))), Effect.orDie);
 
-const refusalOf = <A, E extends { readonly reason?: string }, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    Effect.flip,
-    Effect.map((failure) => failure.reason ?? ''),
-  );
-
 /** The finalizer that lets a held engine write go. */
 const letGoOf = (letGo: Deferred.Deferred<boolean>) => () => Deferred.succeed(letGo, true);
 
@@ -479,8 +473,8 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
           const writer = yield* AccessProjectionWriter;
           // A live lease is never preempted: the reconcile is refused and the tenant stays closed to every Action
           // (`lockActionAccessFence` admits only a Ready fence).
-          expect(yield* refusalOf(writer.reconcileTenant({ scope }))).toContain('whose hold has not lapsed');
-          expect(yield* refusalOf(writer.reconcileTenant({ scope }))).toContain('whose hold has not lapsed');
+          expect(isFenceBusy(yield* Effect.flip(writer.reconcileTenant({ scope })))).toBe(true);
+          expect(isFenceBusy(yield* Effect.flip(writer.reconcileTenant({ scope })))).toBe(true);
           expect(yield* tenantFence(admin, tenantId)).toEqual([
             { owning_operation_id: Option.some(DEAD_HOLDER), state: 'Changing' },
           ]);
@@ -511,14 +505,14 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
           const scope = yield* bootstrapTenant(tenantId);
           yield* plantDeadHolder(admin, tenantId, { journalAge: '10 seconds', lease: null });
           const writer = yield* AccessProjectionWriter;
-          expect(yield* refusalOf(writer.reconcileTenant({ scope }))).toContain('whose hold has not lapsed');
+          expect(isFenceBusy(yield* Effect.flip(writer.reconcileTenant({ scope })))).toBe(true);
           // A writer of the previous release moves its journal only between phases: ten quiet minutes inside one long
           // engine write is no lapse.
           yield* idleJournal(admin, '10 minutes');
-          expect(yield* refusalOf(writer.reconcileTenant({ scope }))).toContain('whose hold has not lapsed');
+          expect(isFenceBusy(yield* Effect.flip(writer.reconcileTenant({ scope })))).toBe(true);
           // Thirty minutes plus the five-minute margin for the writer's clock against the database's is.
           yield* idleJournal(admin, '34 minutes');
-          expect(yield* refusalOf(writer.reconcileTenant({ scope }))).toContain('whose hold has not lapsed');
+          expect(isFenceBusy(yield* Effect.flip(writer.reconcileTenant({ scope })))).toBe(true);
           yield* idleJournal(admin, '36 minutes');
           yield* writer.reconcileTenant({ scope }).pipe(Effect.orDie);
           expect(yield* tenantFence(admin, tenantId)).toEqual([{ owning_operation_id: Option.none(), state: 'Ready' }]);
@@ -546,7 +540,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
           expect(yield* leaseLive(admin, tenantId)).toEqual([{ lease_live: Option.some(true) }]);
           const [held] = yield* tenantFence(admin, tenantId);
           yield* Ref.set(gate.armed, false);
-          expect(yield* refusalOf(writer.reconcileTenant({ scope }))).toContain('whose hold has not lapsed');
+          expect(isFenceBusy(yield* Effect.flip(writer.reconcileTenant({ scope })))).toBe(true);
           expect(yield* tenantFence(admin, tenantId)).toEqual([held]);
           yield* Deferred.succeed(gate.letGo, true);
           yield* Fiber.join(holder).pipe(Effect.orDie);
@@ -572,7 +566,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
             yield* lapseLease(admin, tenantId);
             yield* Ref.set(failing, true);
             const writer = yield* AccessProjectionWriter;
-            yield* refusalOf(writer.reconcileTenant({ scope }));
+            yield* Effect.flip(writer.reconcileTenant({ scope }));
             const [held] = yield* tenantFence(admin, tenantId);
             // The graph may be half-written by the dead holder: the fence does not open on a failed reconcile.
             expect(held?.state).toBe('Changing');
@@ -638,7 +632,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
             const scope = yield* bootstrapTenant(tenantId);
             yield* Ref.set(failures, 99);
             const writer = yield* AccessProjectionWriter;
-            yield* refusalOf(writer.reconcileTenant({ scope }));
+            yield* Effect.flip(writer.reconcileTenant({ scope }));
             // Tried once and twice more under the same fence, then given up without opening the tenant.
             expect(yield* Ref.get(failures)).toBe(96);
             const [held] = yield* tenantFence(admin, tenantId);
@@ -653,7 +647,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
             // The write that failed (a client-side timeout, say) may still be under way in the engine until its
             // deadline passes: neither a reconcile nor the sweep takes the hold over before its lease lapsed.
             yield* Ref.set(failures, 0);
-            expect(yield* refusalOf(writer.reconcileTenant({ scope }))).toContain('whose hold has not lapsed');
+            expect(isFenceBusy(yield* Effect.flip(writer.reconcileTenant({ scope })))).toBe(true);
             const backoffs = yield* makeAccessFenceSweepBackoffs;
             expect(yield* sweepLapsedAccessFences(backoffs, 'tick-1')).toEqual({
               busy: [],
@@ -682,7 +676,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
             const scope = yield* bootstrapTenant(tenantId);
             yield* Ref.set(failing, true);
             const writer = yield* AccessProjectionWriter;
-            yield* refusalOf(writer.reconcileTenant({ scope }));
+            yield* Effect.flip(writer.reconcileTenant({ scope }));
             expect(yield* tenantFence(admin, tenantId)).toEqual([
               { owning_operation_id: Option.none(), state: 'Ready' },
             ]);
@@ -739,7 +733,9 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
             yield* plantDeadHolder(admin, tenantId, { journalAge: '1 second', lease: '5 minutes' });
             yield* TestClock.adjust('95 seconds').pipe(Effect.provide(clock));
             yield* Deferred.succeed(gate.letGo, true);
-            expect(yield* refusalOf(Fiber.join(holder))).toContain('no longer holds');
+            expect(yield* Effect.flip(Fiber.join(holder))).toMatchObject({
+              code: 'access_projection_write_unavailable',
+            });
             expect(yield* Ref.get(gate.wroteAfterLoss)).toBe(false);
             expect(yield* tenantFence(admin, tenantId)).toEqual([
               { owning_operation_id: Option.some(DEAD_HOLDER), state: 'Changing' },
@@ -848,7 +844,9 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
               yield* renewalsFail(admin, true);
               yield* TestClock.adjust('35 seconds').pipe(Effect.provide(clock));
               yield* Deferred.succeed(gate.letGo, true);
-              expect(yield* refusalOf(Fiber.join(holder))).toContain('no lease renewal succeeded');
+              expect(yield* Effect.flip(Fiber.join(holder))).toMatchObject({
+                code: 'access_projection_write_unavailable',
+              });
               expect(yield* Ref.get(gate.wroteAfterLoss)).toBe(false);
               yield* renewalsFail(admin, false);
               const [held] = yield* tenantFence(admin, tenantId);
@@ -857,6 +855,25 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
         );
       }),
   );
+
+  for (const code of ['fence_refused', 'intent_moved', 'intent_unavailable', 'projection_failed']) {
+    suite.effect(
+      `the sweep respects a live lease after ${code} according to whether the engine could have been written`,
+      () =>
+        withProjectionTenant({ activeModules: [MODULE] }, (tenantId, admin) =>
+          Effect.gen(function* failedHolder() {
+            yield* bootstrapTenant(tenantId);
+            yield* plantDeadHolder(admin, tenantId, { journalAge: '1 second', lease: '5 minutes' });
+            yield* admin`update core.access_operation_journals set phase = 'failed', failure_code = ${code}
+            where operation_id = ${DEAD_HOLDER} and tenant_id = ${tenantId}`;
+            const eligible =
+              yield* admin`select tenant_id from core.lapsed_access_fence_tenants(50, interval '35 minutes', null)
+            where tenant_id = ${tenantId}`;
+            expect(eligible).toHaveLength(code === 'projection_failed' ? 0 : 1);
+          }),
+        ),
+    );
+  }
 
   suite.effect(
     'the lapsed-fence query skips the tenants the sweep waits out, and only the runtime role may run it',

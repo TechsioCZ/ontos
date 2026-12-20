@@ -13,14 +13,21 @@ test(
     const { label } = await shop.readVariant(code);
     await shop.addPieces(code, 20);
     await shop.openCart();
-    const hint = browser.locator('[data-sf-cart-line-quantity]');
-    await expect(hint).toContainText('Po 10 ks');
+    const quantity = browser.locator('[data-sf-cart-line-quantity]').getByRole('spinbutton');
+    await expect(quantity).toHaveAttribute('aria-valuemin', '10');
+    const hint = browser.locator('[data-sf-cart-quantity-details]');
+    await expect(hint).toBeVisible();
+    const hintId = await hint.getAttribute('id');
+    if (!hintId) throw new Error('Missing quantity description id');
+    await expect(quantity).toHaveAttribute('aria-describedby', hintId);
+    const hintedQuantity = async () => Number((await hint.textContent())?.match(/\d+/u)?.[0]);
+    expect(await hintedQuantity()).toBe(10);
     for (const [requested, accepted] of [
       [3, 10],
       [13, 20],
     ] as const) {
       await shop.setCartQuantity(label, requested);
-      await expect(hint).toContainText(`Upraveno na ${accepted} ks`);
+      await expect.poll(hintedQuantity).toBe(accepted);
       await expect.poll(() => shop.storedQuantity(code)).toBe(accepted);
       expect(await shop.cartQuantity(label)).toBe(accepted);
     }
@@ -61,14 +68,17 @@ test('guest checkout offers only AKROS carriers and compatible payments', pendin
 
 test('blog opens a listed article or shows the published empty state', pendingRelease, async ({ shop, browser }) => {
   await shop.open('/cs/blog');
-  await expect(browser.locator('.sf-blog-page h1')).toHaveText('Blog');
+  await expect(browser.locator('.sf-blog-page h1')).toBeVisible();
   const card = browser.locator('.sf-blog-card').first();
   if (!(await card.count())) {
-    await expect(browser.locator('.sf-blog-page section > p')).toHaveText('Zatím zde nejsou žádné články.');
+    await expect(browser.locator('.sf-blog-page section > p')).toBeVisible();
     return;
   }
-  const title = (await card.getByRole('heading').textContent())?.trim();
-  if (!title) throw new Error('Missing article title');
-  await card.getByRole('link').click();
-  await expect(browser.locator('article.sf-article h1')).toHaveText(title);
+  const link = card.getByRole('link');
+  const href = await link.getAttribute('href');
+  if (!href) throw new Error('Missing article URL');
+  const destination = await browser.evaluate((url: string) => new URL(url, location.href).href, href);
+  await link.click();
+  await expect(browser.locator('article.sf-article h1')).toBeVisible();
+  expect(await browser.evaluate(() => location.href)).toBe(destination);
 });

@@ -1,3 +1,4 @@
+import { StableConfigError } from './config.mjs';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -114,24 +115,22 @@ test('refusals: demo identities, demo logins, dropped tenants, loose credentials
   const [demoId] = [...demoIdentities];
   const copied = structuredClone(first);
   copied.tenants[0].tenantId = demoId;
-  assert.throws(() => buildAccountsFile(spec, passwords, copied, { demoIdentities }), /demo identity/u);
+  assert.throws(() => buildAccountsFile(spec, passwords, copied, { demoIdentities }), StableConfigError);
   const shrunk = parseBootstrapSpec({ ...example(), tenants: example().tenants.slice(0, 2) }, catalog);
   const { 'owner@n1.example': _n1, ...kept } = credentials.passwords;
   const shrunkPasswords = parseCredentials({ passwords: kept, schemaVersion: 1 }, shrunk);
-  assert.throws(() => buildAccountsFile(shrunk, shrunkPasswords, first, { demoIdentities }), /dropped: n1/u);
+  assert.throws(() => buildAccountsFile(shrunk, shrunkPasswords, first, { demoIdentities }), StableConfigError);
   const demoLogin = example();
   demoLogin.tenants[0].accounts[0].email = 'obchod@demo.ontos';
-  assert.throws(() => parseBootstrapSpec(demoLogin, catalog), /demo fixture login/u);
+  assert.throws(() => parseBootstrapSpec(demoLogin, catalog), StableConfigError);
   const undeclared = example();
   undeclared.tenants[0].storefronts[0].workloadKeys = ['made.up-workload'];
-  assert.throws(() => parseBootstrapSpec(undeclared, catalog), /not declared/u);
+  assert.throws(() => parseBootstrapSpec(undeclared, catalog), StableConfigError);
   const twoOwners = example();
   twoOwners.tenants[0].accounts[1].owner = true;
-  assert.throws(() => parseBootstrapSpec(twoOwners, catalog), /exactly one owner/u);
+  assert.throws(() => parseBootstrapSpec(twoOwners, catalog), StableConfigError);
   assert.throws(
-    () => parseCredentials({ ...credentials, passwords: { 'owner@n1.example': 'short' } }, spec),
-    /password/u,
-  );
+    () => parseCredentials({ ...credentials, passwords: { 'owner@n1.example': 'short' } }, spec), StableConfigError);
   const files = workspace();
   chmodSync(files.credentials, 0o644);
   const output = path.join(files.directory, 'accounts.json');
@@ -152,13 +151,13 @@ test('refusals: demo identities, demo logins, dropped tenants, loose credentials
       ],
       { log: quiet },
     );
-  await assert.rejects(run(files.provision), /chmod 600/u);
+  await assert.rejects(run(files.provision), StableConfigError);
   chmodSync(files.credentials, 0o600);
   const demoOrigins = {
     ...provisionSpec,
     origins: { ...provisionSpec.origins, shell: 'https://ontos-stage.web-revolution.cz' },
   };
-  await assert.rejects(run(files.write('demo.json', demoOrigins, 0o644)), /demo stage host/u);
+  await assert.rejects(run(files.write('demo.json', demoOrigins, 0o644)), StableConfigError);
   const keysFiles = workspace();
   const demoStable = keysFiles.write(
     'demo-stable.json',
@@ -181,9 +180,7 @@ test('refusals: demo identities, demo logins, dropped tenants, loose credentials
         keysFiles.directory,
       ],
       { log: quiet },
-    ),
-    /demo project/u,
-  );
+    ), StableConfigError);
 });
 
 test('storefront service variables name each storefront company, and N1 its tenant', () => {
@@ -275,7 +272,7 @@ test('storefront keys are issued natively once, stored owner-only, and a rerun i
   await main([...argv, '--apply'], { client: shell.client, log: quiet });
   assert.equal(shell.calls.filter(([kind]) => kind === 'issue').length, issued, 'a rerun issues no key');
   await import('node:fs').then(({ rmSync }) => rmSync(keyFile));
-  await assert.rejects(main([...argv, '--apply'], { client: shell.client, log: quiet }), /rotate it deliberately/u);
+  await assert.rejects(main([...argv, '--apply'], { client: shell.client, log: quiet }), StableConfigError);
 });
 
 test('the Shell client calls the native identity endpoints with the session cookie and its alias', async () => {

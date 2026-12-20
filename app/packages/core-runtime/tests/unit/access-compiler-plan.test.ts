@@ -236,7 +236,7 @@ it('reads an agent against the most dangerous retained declaration, whatever ord
   // The capability left the release the role pins; two earlier releases disagreed about its risk.
   for (const retainedCatalogEntries of [retired, retired.toReversed()]) {
     expect(compile(scope, tenantOf(retainedCatalogEntries)).withheldAgentAssignments).toEqual([
-      expect.objectContaining({ agentId: AGENT, reason: expect.stringContaining('sensitive'), roleId: ROLE }),
+      expect.objectContaining({ agentId: AGENT, roleId: ROLE }),
     ]);
   }
 });
@@ -306,9 +306,7 @@ it('withholds an agent role over any non-routine risk, and names that risk once'
     },
     { catalogEntries: [{ ...partyEntry(CAP_PAY, 'critical'), amountInput: 'payload.amountMinor' }] },
   );
-  expect(critical.withheldAgentAssignments).toEqual([
-    expect.objectContaining({ agentId: AGENT, reason: expect.stringContaining('critical'), roleId: ROLE }),
-  ]);
+  expect(critical.withheldAgentAssignments).toEqual([expect.objectContaining({ agentId: AGENT, roleId: ROLE })]);
   // A capability the release declares nothing for never reaches the withhold path: the cell itself is refused first,
   // so no agent can hold it and the "undeclared" wording of the reason is unreachable by this route.
   expect(

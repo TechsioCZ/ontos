@@ -1903,7 +1903,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               scenario.scopeFor(OWNER).pipe(Effect.flatMap((scope) => scenario.writer.reconcileTenant({ scope }))),
             );
             expect(Exit.isFailure(projected)).toBe(true);
-            expect(String(failureOf(projected)?.reason)).toContain('does not declare the propose mode');
+            expect(failureOf(projected)).toMatchObject({ code: 'access_projection_write_plan_refused' });
             // UNAVAILABLE: an engine that cannot be reached is a retryable refusal, never an allow.
             const unavailable = yield* failedWith(downloadAs(world, DOWNLOAD_HOLDER, ref, { runtime: 'dead' }));
             expect(Schema.is(ReadPermissionUnavailable)(unavailable)).toBe(true);

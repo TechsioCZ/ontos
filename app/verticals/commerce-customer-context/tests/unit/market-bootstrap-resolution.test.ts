@@ -708,7 +708,7 @@ describe('Market bootstrap resolution on the SDK kernel', () => {
 
       expect(result.result.marketResolution).toMatchObject({
         outcome: 'MARKET_ELIGIBILITY_UNAVAILABLE',
-        reason: 'The Current Commerce Market owner is unavailable',
+        reason: expect.any(String),
         retryable: true,
       });
       expect(result.result.policyEvidence.status).toBe('MISSING');

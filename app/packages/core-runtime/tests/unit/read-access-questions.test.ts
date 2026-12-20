@@ -1,4 +1,4 @@
-import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { DateTime, Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
@@ -206,14 +206,7 @@ const answer = <Questions extends AccessQuestions>(input: {
     ),
   );
 
-const refusal = (questions: AccessQuestions, read = ownRead): string => {
-  try {
-    materializeAccessQuestions(read, questions);
-  } catch (error) {
-    return String(Predicate.hasProperty(error, 'message') ? error.message : error);
-  }
-  return 'accepted';
-};
+const materialize = (questions: AccessQuestions) => () => materializeAccessQuestions(ownRead, questions);
 
 const manyQuestions = (count: number): AccessQuestions =>
   Object.fromEntries(Array.from({ length: count }, (_, index) => [`q${index}`, canRun(applyAction)]));
@@ -403,34 +396,46 @@ describe('materializeAccessQuestions', () => {
       { accessDeclaration: declaration(RECORDS_READ_KEY) },
       'billing.invoices',
     );
-    expect(refusal({ foreign: canRun(foreign) })).toContain("not to the asking read's module facility.operations");
-    expect(refusal({ foreign: canList(foreign) })).toContain('belongs to billing.invoices');
+    expect(materialize({ foreign: canRun(foreign) })).toThrow(
+      expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
+    );
+    expect(materialize({ foreign: canList(foreign) })).toThrow(
+      expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
+    );
     // An empty record is what its type allows: it asks nothing.
     expect(materializeAccessQuestions(ownRead, {})).toStrictEqual([]);
   });
 
   it('refuses a target without a protected carrier', () => {
-    expect(refusal({ open: canRun(target(`${MODULE}.api.open`, {})) })).toContain('no protected access carrier');
+    expect(materialize({ open: canRun(target(`${MODULE}.api.open`, {})) })).toThrow(
+      expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
+    );
   });
 
   it('refuses can_run on a record-scoped declaration', () => {
     const scoped = target(`${MODULE}.action.edit`, {
       accessDeclaration: declaration(`${MODULE}.record.edit`, { kind: 'action', selectors: ['assigned'] }),
     });
-    expect(refusal({ edit: canRun(scoped) })).toContain('record-scoped; ask can_list');
-    expect(refusal({ edit: canList(scoped) })).toBe('accepted');
+    expect(materialize({ edit: canRun(scoped) })).toThrow(
+      expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
+    );
+    expect(materialize({ edit: canList(scoped) })).not.toThrow();
   });
 
   it('refuses a field group the target does not declare', () => {
-    expect(refusal({ secret: canSeeFields(recordsRead, `${MODULE}.records.secret`) })).toContain(
-      'declares no field group',
+    expect(materialize({ secret: canSeeFields(recordsRead, `${MODULE}.records.secret`) })).toThrow(
+      expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
     );
-    expect(refusal({ secret: canSeeFields(applyAction, RESTRICTED_KEY) })).toContain('declares no field group');
+    expect(materialize({ secret: canSeeFields(applyAction, RESTRICTED_KEY) })).toThrow(
+      expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
+    );
   });
 
   it('refuses more than 16 questions', () => {
-    expect(refusal(manyQuestions(MAX_ACCESS_QUESTIONS))).toBe('accepted');
-    expect(refusal(manyQuestions(MAX_ACCESS_QUESTIONS + 1))).toContain('at most 16');
+    expect(materialize(manyQuestions(MAX_ACCESS_QUESTIONS))).not.toThrow();
+    expect(materialize(manyQuestions(MAX_ACCESS_QUESTIONS + 1))).toThrow(
+      expect.objectContaining({ _tag: 'ReadDefinitionInvariantError' }),
+    );
   });
 
   it('gives a field capability run as an operation its own parent read', () => {

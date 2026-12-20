@@ -496,7 +496,8 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
             ]),
           ).toEqual([{ value: since }]);
           const ordersSent = sent.slice(before).filter((email) => email.recipient === 'kupujici@firma-b.cz');
-          expect(ordersSent.map((email) => email.subject)).toEqual(['AKROS – přijali jsme vaši objednávku OBJ-LATER']);
+          expect(ordersSent).toHaveLength(1);
+          expect(ordersSent[0]?.subject).toContain('OBJ-LATER');
 
           const buyer = (subjectNumber: string, legalEntityId = scopeB.legalEntityId) =>
             listDeliveries({

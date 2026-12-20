@@ -1,9 +1,5 @@
 import { describe, expect, it } from "@rstest/core";
-import {
-  inquiryActionPayload,
-  inquiryTaskTitle,
-  parseInquirySubmission,
-} from "@/ontos/inquiry-model";
+import { inquiryActionPayload, parseInquirySubmission } from "@/ontos/inquiry-model";
 import type { InquirySubmission } from "@/ontos/inquiry-model";
 
 const inquiry = {
@@ -79,28 +75,15 @@ describe("governed inquiry input", () => {
       }),
     ).toEqual({ ...inquiry, ...edge });
   });
-  it("builds exactly the submit-storefront-inquiry payload", () => {
+  it("preserves the submission and normalizes the owner product identity", () => {
     const question = {
       ...inquiry,
       kind: "PRODUCT_QUESTION",
       productId: "sf-product",
     } satisfies InquirySubmission;
-    expect(inquiryActionPayload(inquiry)).toEqual({
-      description: "Kontakt: Pavel <pavel@example.com>\n\nProsím o informaci.",
-      storefrontInquiry: inquiry,
-      title: "Kontaktní dotaz: Materiál",
-    });
-    expect(
-      inquiryActionPayload(question, {
-        productId: "sf-product",
-        productName: " Šroub M8 ",
-        productSlug: "sroub-m8",
-      }),
-    ).toEqual({
-      description: "Kontakt: Pavel <pavel@example.com>\nProdukt: Šroub M8\n\nProsím o informaci.",
-      storefrontInquiry: { ...question, productName: "Šroub M8", productSlug: "sroub-m8" },
-      title: "Dotaz na produkt: Materiál",
-    });
+    expect(inquiryActionPayload(inquiry)?.storefrontInquiry).toEqual(inquiry);
+    const payload = inquiryActionPayload(question, product(" Šroub M8 "));
+    expect(payload?.storefrontInquiry).toEqual({ ...question, ...product("Šroub M8") });
   });
   it("refuses instead of clipping when the task text would exceed the owner's limits", () => {
     const question = {
@@ -111,11 +94,15 @@ describe("governed inquiry input", () => {
       name: "N".repeat(120),
       productId: "sf-product",
     } satisfies InquirySubmission;
-    const prefix = `Kontakt: ${question.name} <${question.email}>\nProdukt: \n\n`.length;
-    const fitting = inquiryActionPayload(question, product("P".repeat(2000 - 1500 - prefix)));
+    const sample = inquiryActionPayload(question, product("P"));
+    if (sample === null) {
+      throw new Error("Expected an admissible product inquiry");
+    }
+    const remaining = 2000 - sample.description.length + 1;
+    const fitting = inquiryActionPayload(question, product("P".repeat(remaining)));
     expect(fitting?.description).toHaveLength(2000);
     expect(fitting?.storefrontInquiry.message).toBe(question.message);
-    expect(inquiryActionPayload(question, product("P".repeat(2001 - 1500 - prefix)))).toBeNull();
+    expect(inquiryActionPayload(question, product("P".repeat(remaining + 1)))).toBeNull();
     expect(
       inquiryActionPayload({ ...question, message: "?" }, product("P".repeat(301))),
     ).toBeNull();
@@ -124,9 +111,8 @@ describe("governed inquiry input", () => {
     expect(inquiryActionPayload(question)).toBeNull();
     expect(inquiryActionPayload(inquiry, product("Šroub"))).toBeNull();
   });
-  it("names complaint intake honestly instead of claiming a formal case", () => {
-    expect(inquiryTaskTitle({ ...inquiry, kind: "COMPLAINT" })).toBe(
-      "Podnět k reklamaci: Materiál",
-    );
+  it("files complaints with their own inquiry kind", () => {
+    const complaint = { ...inquiry, kind: "COMPLAINT" } as const;
+    expect(inquiryActionPayload(complaint)?.storefrontInquiry).toEqual(complaint);
   });
 });

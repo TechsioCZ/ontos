@@ -3,9 +3,49 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, w
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'effect-rstest';
-import { Config, ConfigProvider, Effect } from 'effect';
+import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
 import { diagnosticScope } from '../../apps/shell-super-app/tests/support/access-admin-finalizer-diagnostics.ts';
 
+const responseEnd = 'response-end';
+// A closed metadata contract also rejects leaked headers, bodies and URLs, regardless of their encoding.
+const decodeEvent = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      at: Schema.DateFromString,
+      code: Schema.optionalKey(Schema.OptionFromNullOr(Schema.Number)),
+      complete: Schema.optionalKey(Schema.Boolean),
+      event: Schema.Literals([
+        'owner-start',
+        'owner-exit',
+        'socket-open',
+        'socket-close',
+        'request-start',
+        'request-abort',
+        responseEnd,
+        'response-close',
+        'owner-port-bound',
+        'bounded',
+        'placement-closed',
+        'child-start',
+        'child-exit',
+      ]),
+      owner: Schema.Literals(['test-owner', 'placement-owner']),
+      ownerPid: Schema.optionalKey(Schema.Number),
+      peerPort: Schema.optionalKey(Schema.Number),
+      pid: Schema.Number,
+      port: Schema.optionalKey(Schema.Number),
+      requestId: Schema.optionalKey(Schema.Number),
+      signal: Schema.optionalKey(Schema.OptionFromNullOr(Schema.Literal('SIGTERM'))),
+      status: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+  { onExcessProperty: 'error' },
+);
+const events = (data: string) =>
+  data
+    .trim()
+    .split('\n')
+    .map((line) => decodeEvent(line));
 const app = path.resolve(import.meta.dirname, '../..');
 const observer = path.join(app, 'verticals/commerce-customer-context/tests/support/preproposal-http-diagnostics.mts');
 const testOwner = 'test-owner';
@@ -60,12 +100,12 @@ it.effect('retains native request completion and abort without headers, bodies o
         path.join(directory, readdirSync(directory).find((name) => name.endsWith('.diag.log')) ?? ''),
         'utf-8',
       );
-      expect(trace).toContain('"requestId":41');
-      expect(trace).toContain('"requestId":42');
-      expect(trace).toContain('"event":"response-end"');
-      expect(trace).toContain('"complete":false');
-      expect(trace).toContain('"event":"owner-exit"');
-      expect(trace).not.toContain('secret-');
+      const requests = events(trace);
+      expect(requests).toContainEqual(expect.objectContaining({ event: responseEnd, requestId: 41, status: 200 }));
+      expect(requests).toContainEqual(
+        expect.objectContaining({ complete: false, event: 'response-close', requestId: 42 }),
+      );
+      expect(requests).toContainEqual(expect.objectContaining({ event: 'owner-exit' }));
       const bounded = spawnSync(
         process.execPath,
         [
@@ -85,11 +125,12 @@ it.effect('retains native request completion and abort without headers, bodies o
       );
       expect(bounded.status, bounded.stderr).toBe(0);
       const ring = readFileSync(path.join(directory, `preproposal-http-${bounded.pid}.diag.log`), 'utf-8');
-      expect(ring.trim().split('\n')).toHaveLength(257);
-      expect(ring).toContain('"event":"owner-port-bound"');
-      expect(ring).toContain('"ownerPid":6789');
-      expect(ring).not.toContain('"requestId":0}');
-      expect(ring).toContain('"requestId":299}');
+      const retained = events(ring);
+      expect(retained).toHaveLength(257);
+      expect(retained).toContainEqual(expect.objectContaining({ event: 'owner-port-bound', ownerPid: 6789 }));
+      expect(retained.filter(({ event }) => event === 'bounded').map(({ requestId }) => requestId)).toEqual(
+        Array.from({ length: 256 }, (_, index) => index + 44),
+      );
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }
@@ -141,11 +182,12 @@ it.effect(
         );
         expect(result.status, result.stderr).toBe(0);
         const trace = readFileSync(path.join(directory, `preproposal-http-${result.pid}.diag.log`), 'utf-8');
-        expect(trace).toContain('"owner":"placement-owner"');
-        expect(trace).toContain('"requestId":73');
-        expect(trace).toContain('"event":"socket-open"');
-        expect(trace).toContain('"event":"response-end"');
-        expect(trace).toContain('"event":"placement-closed"');
+        const placement = events(trace);
+        expect(placement).toContainEqual(expect.objectContaining({ event: 'socket-open' }));
+        expect(placement).toContainEqual(
+          expect.objectContaining({ event: responseEnd, owner: 'placement-owner', requestId: 73 }),
+        );
+        expect(placement).toContainEqual(expect.objectContaining({ event: 'placement-closed' }));
       } finally {
         rmSync(directory, { force: true, recursive: true });
       }
@@ -175,9 +217,9 @@ it.effect('records the actual child exit signal independently of Effect scope sh
       );
       expect(result.status, result.stderr).toBe(0);
       const trace = readFileSync(path.join(directory, `preproposal-http-${result.pid}.diag.log`), 'utf-8');
-      expect(trace).toContain('"event":"child-exit"');
-      expect(trace).toContain('"signal":"SIGTERM"');
-      expect(trace).toContain('"code":null');
+      expect(events(trace)).toContainEqual(
+        expect.objectContaining({ code: Option.none(), event: 'child-exit', signal: Option.some('SIGTERM') }),
+      );
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }
@@ -190,7 +232,7 @@ const executable = (directory: string, name: string, content: string) => {
   chmodSync(file, 0o755);
 };
 
-it.effect('prints Chromium phase timings and the actual installed network/cache packages, preserving apt failure', () =>
+it.effect('installs Chromium only after its dependencies succeed and propagates apt failure', () =>
   Effect.gen(function* chromiumDiagnostics() {
     const inherited = yield* childEnvironment;
     const directory = mkdtempSync(path.join(tmpdir(), 'chromium-diagnostics-'));
@@ -210,8 +252,8 @@ it.effect('prints Chromium phase timings and the actual installed network/cache 
     executable(
       directory,
       'mise',
-      `echo "$*" >> "$RUNNER_TEMP/commands"
-      if [[ "$*" == *install-deps* ]]; then
+      `printf '%s\\n' "$@" >> "$RUNNER_TEMP/commands"
+      if [[ "\${@: -2:1}" == install-deps ]]; then
         echo 'Get:1 https://archive.ubuntu.com/ubuntu noble/main amd64 libnetwork amd64 2.0 [12 kB]'
         touch "$RUNNER_TEMP/installed"
         exit "\${APT_STATUS:-0}"
@@ -231,21 +273,18 @@ it.effect('prints Chromium phase timings and the actual installed network/cache 
         env,
       });
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain('apt installed: libcache:amd64 version=1.0 source=cache');
-      expect(result.stdout).toContain('apt installed: libnetwork:amd64 version=2.0 source=network');
-      expect(result.stdout).toContain('Chromium phase start: apt-runtime-dependencies');
-      expect(result.stdout).toContain('Chromium phase end: chromium-browser elapsed=');
-      const commands = readFileSync(path.join(directory, 'commands'), 'utf-8');
-      expect(commands).toContain('playwright install-deps chromium');
-      expect(commands).toContain('playwright install chromium');
+      const calls = () => readFileSync(path.join(directory, 'commands'), 'utf-8').trim().split('\n');
+      const playwright = ['exec', '--', 'pnpm', '--filter', '@app/shell-super-app', 'exec', 'playwright'];
+      const dependencies = [...playwright, 'install-deps', 'chromium'];
+      expect(calls()).toEqual([...dependencies, ...playwright, 'install', 'chromium']);
+      writeFileSync(path.join(directory, 'commands'), '');
       const failure = spawnSync('/bin/bash', ['scripts/ci/install-chromium-with-diagnostics.sh'], {
         cwd: app,
         encoding: 'utf-8',
         env: { ...env, APT_STATUS: '23' },
       });
       expect(failure.status, failure.stderr).toBe(23);
-      expect(failure.stdout).toContain('Chromium phase end: apt-runtime-dependencies');
-      expect(failure.stdout).toContain('status=23');
+      expect(calls()).toEqual(dependencies);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }
@@ -270,8 +309,7 @@ it.effect('captures live Shell diagnostics before killing even a TERM-resistant 
       directory,
       'docker',
       `kill -0 "$(cat "$RUNNER_TEMP/task.pid")"
-      echo 'database snapshot while task alive'
-      cat`,
+      cat > "$RUNNER_TEMP/snapshot-input"`,
     );
     try {
       const task = `require('fs').writeFileSync(process.env.RUNNER_TEMP+'/task.pid',String(process.pid));
@@ -307,13 +345,8 @@ it.effect('captures live Shell diagnostics before killing even a TERM-resistant 
         },
       );
       expect(result.status, result.stderr).toBe(124);
-      const trace = readFileSync(
-        path.join(directory, readdirSync(directory).find((name) => name.endsWith('.diag.log')) ?? ''),
-        'utf-8',
-      );
-      expect(trace).toContain('database snapshot while task alive');
-      expect(trace).toContain('pg_stat_activity');
-      expect(trace).toContain('pg_locks');
+      expect(readFileSync(path.join(directory, 'snapshot-input')).length).toBeGreaterThan(0);
+      expect(readdirSync(directory).some((name) => name.endsWith('.diag.log'))).toBe(true);
       const pid = Number(readFileSync(path.join(directory, 'task.pid'), 'utf-8'));
       expect(() => process.kill(pid, 0)).toThrow();
     } finally {

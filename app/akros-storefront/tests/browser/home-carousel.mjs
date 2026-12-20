@@ -54,9 +54,7 @@ try {
    * @returns {Promise<void>} Once the selected banner becomes active.
    */
   const select = async (index) => {
-    await carousel
-      .getByRole("button", { exact: true, name: `Zobrazit banner ${index + 1}` })
-      .click();
+    await carousel.locator(`[data-part=indicator][data-index="${index}"]`).click();
     await active(index);
   };
   await select(1);
@@ -72,13 +70,13 @@ try {
    * @returns {Promise<void>} Once the directional transition completes.
    */
   const navigate = async (button, index) => {
-    await carousel.getByRole("button", { exact: true, name: button }).click();
+    await carousel.locator(`[data-part="${button}-trigger"]`).click();
     await active(index);
   };
-  await navigate("Další banner", 1);
-  await navigate("Předchozí banner", 0);
-  await navigate("Předchozí banner", lastIndex);
-  await navigate("Další banner", 0);
+  await navigate("next", 1);
+  await navigate("prev", 0);
+  await navigate("prev", lastIndex);
+  await navigate("next", 0);
   await select(1);
   const image = images.nth(1);
   await image.scrollIntoViewIfNeeded();

@@ -97,7 +97,7 @@ describe('Pricing Accepted handoff qualified legacy history', () => {
           },
         },
       ]),
-    ).toThrow(/distinct successor/u);
+    ).toThrow(Schema.SchemaError);
   });
 
   it('rejects compatibility fixtures that reinterpret accepted history as Tenant Current', () => {
@@ -109,6 +109,6 @@ describe('Pricing Accepted handoff qualified legacy history', () => {
           ownerRevision: 'opaque:currency-support/current-revision-42',
         },
       ]),
-    ).toThrow(/no excess property/u);
+    ).toThrow(Schema.SchemaError);
   });
 });

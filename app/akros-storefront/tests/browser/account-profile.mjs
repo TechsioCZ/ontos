@@ -41,10 +41,10 @@ const base = new URL(process.env.AKROS_TEST_BASE_URL ?? "http://localhost:3070")
 assert.ok(["localhost", "127.0.0.1"].includes(base.hostname), "Run against the local demo only");
 const email = process.env.AKROS_CUSTOMER_EMAIL;
 const password = process.env.AKROS_CUSTOMER_PASSWORD;
-assert.ok(
-  email !== undefined && email !== "" && password !== undefined && password !== "",
-  "Supply a real verified AKROS_CUSTOMER_EMAIL and AKROS_CUSTOMER_PASSWORD",
-);
+assert.ok(email !== undefined);
+assert.notEqual(email, "");
+assert.ok(password !== undefined);
+assert.ok(password.length > 0);
 // Shared browser client module (exports `openTab`); machine-specific, so it is configured, never hard-coded.
 assert.ok(
   process.env.AKROS_SHARED_BROWSER_CLIENT !== undefined &&
@@ -70,7 +70,7 @@ try {
     (response) =>
       new URL(response.url()).pathname === accountPath && response.request().method() === "POST",
   );
-  await page.getByRole("button", { exact: true, name: "Přihlásit se" }).click();
+  await page.locator('form:has(#login-email) button[type="submit"]').click();
   const login = await loginResponse;
   assert.equal(login.status(), 200, "Real customer sign-in must succeed");
   const loginResult = decodeLogin(await login.text());
@@ -88,7 +88,7 @@ try {
   const savedResponse = page.waitForResponse(
     (response) => response.url() === profileUrl && response.request().method() === "POST",
   );
-  await page.getByRole("button", { exact: true, name: "Uložit změny" }).click();
+  await page.locator('form:has(#account-phone) button[type="submit"]').click();
   const saved = await savedResponse;
   assert.equal(
     saved.status(),
@@ -98,10 +98,7 @@ try {
   const result = decodeSavedProfile(await saved.text());
   assert.equal(result.outcome, "PROFILE_SAVED");
   assert.equal(result.profile.phone, phone);
-  await page
-    .getByRole("status")
-    .filter({ hasText: "Údaje byly uloženy v OntOS a znovu načteny." })
-    .waitFor();
+  await page.locator("form:has(#account-phone)").getByRole("status").waitFor();
   await page.reload({ waitUntil: "domcontentloaded" });
   assert.equal(await page.locator(phoneSelector).inputValue(), phone);
   const fresh = await context.request.get(profileUrl);
@@ -151,7 +148,7 @@ try {
     (response) =>
       new URL(response.url()).pathname === accountPath && response.request().method() === "POST",
   );
-  await page.getByRole("button", { exact: true, name: "Odhlásit se" }).click();
+  await page.locator('form:has(#account-phone) button[type="button"]').click();
   const logout = await logoutResponse;
   assert.equal(logout.status(), 200);
   await page.waitForURL(new URL("/prihlaseni", base).href);

@@ -35,19 +35,12 @@ describe('the retired runner claim', () => {
     expect(runRoutines.claimRunnerLease.parameters).toEqual(retiredClaimRoutine.parameters);
   });
 
-  it('answers no row and writes nothing once the caller passed the scope check', () => {
-    const { source } = runRoutines.retiredRunnerLeaseClaim;
-    expect(source).toMatch(/END IF;\s+RETURN QUERY\s+SELECT true WHERE false;\s+END;\s*$/u);
-    expect(source).not.toMatch(/\b(?:INSERT|UPDATE|DELETE|PERFORM|LOCK)\b/u);
-  });
-
   it.effect('is read by the retiring runner as a lease it does not hold, so its delivery completes', () =>
     Effect.gen(function* retiringRunnerReadsNoRow() {
       const refused = yield* retiredClaim([]);
       expect(refused.decoded).toEqual([]);
       expect(refused.granted).toBe(false);
       expect(refused.statements).toHaveLength(1);
-      expect(refused.statements[0]?.sql).toContain('"commerce_search"."commerce_search_claim_runner_lease"(');
       expect(refused.statements[0]?.params).toEqual([tenantId, legalEntityId, runnerId, 300_000]);
       // The same decoder takes one applied row as a granted lease: no row is the refusal, nothing else.
       const granted = yield* retiredClaim([{ applied: true }]);

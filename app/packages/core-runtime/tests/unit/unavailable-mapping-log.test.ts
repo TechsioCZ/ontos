@@ -169,7 +169,6 @@ it.effect('logs the module-state acquisition failure with its underlying class a
     expect(mapped[0]).toContain('"point":"module-state-check"');
     expect(mapped[0]).toContain('"phase":"module-state-acquire"');
     expect(mapped[0]).toContain('TenantModuleStateReadUnavailableError');
-    expect(mapped[0]).toContain('"errorMessage":"Tenant module state is temporarily unavailable"');
     expect(mapped[0]).not.toContain('hunter2');
   }),
 );

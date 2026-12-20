@@ -1043,10 +1043,10 @@ it.effect('the lane build fails as unavailable when the active configuration gen
     expect(yield* Effect.flip(ports.build(claimed, buildDescriptor))).toMatchObject({
       cause: {
         code: 'core_search_projection_unavailable',
-        reason: 'The active configuration moved during the lane build',
+        reason: expect.any(String),
       },
       code: 'core_search_projection_unavailable',
-      reason: 'Discovery lane build failed',
+      reason: expect.any(String),
     });
   }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );

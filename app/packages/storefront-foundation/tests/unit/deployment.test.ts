@@ -1,13 +1,13 @@
-import { assert, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
+  StorefrontProfileInvalidError,
   STOREFRONT_CLIENT_ID_ENV,
   STOREFRONT_CLIENT_SECRET_ENV,
   STOREFRONT_DEPLOYMENT_PROFILE_ENV,
 } from '@app/storefront-foundation/host';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
-import { ConfigProvider, Effect, Layer, Redacted } from 'effect';
-import type { Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
 
 const namespaces = (content: string, product: string, productCategory: string) => ({
   content,
@@ -116,11 +116,8 @@ it.effect('does not start on an invalid profile', () =>
   Effect.gen(function* rejectInvalid() {
     for (const [name, candidate] of invalidProfiles) {
       const error = yield* Effect.flip(start(environment(stated(candidate))));
-      assert.include(
-        error.reason,
-        `The storefront deployment profile ${STOREFRONT_DEPLOYMENT_PROFILE_ENV} is not valid at: `,
-        name,
-      );
+      expect(Schema.is(StorefrontProfileInvalidError)(error), name).toBe(true);
+      expect(error.cause && Redacted.value(error.cause), name).toBeInstanceOf(Schema.SchemaError);
     }
   }),
 );
@@ -128,17 +125,18 @@ it.effect('does not start on an invalid profile', () =>
 it.effect('does not start without its profile or its credentials, and says no value', () =>
   Effect.gen(function* rejectMissing() {
     const withoutAnything = yield* Effect.flip(start({}));
-    expect(withoutAnything.reason).toBe(`The storefront client credential ${STOREFRONT_CLIENT_ID_ENV} is missing`);
+    expect(Schema.is(StorefrontProfileInvalidError)(withoutAnything)).toBe(true);
+    expect(Redacted.isRedacted(withoutAnything.cause)).toBe(true);
     const withoutProfile = yield* Effect.flip(
       start({ [STOREFRONT_CLIENT_ID_ENV]: 'reference-client', [STOREFRONT_CLIENT_SECRET_ENV]: 'test-only-secret' }),
     );
-    expect(withoutProfile.reason).toBe(
-      `The storefront deployment profile ${STOREFRONT_DEPLOYMENT_PROFILE_ENV} is missing`,
-    );
+    expect(Schema.is(StorefrontProfileInvalidError)(withoutProfile)).toBe(true);
+    expect(Redacted.isRedacted(withoutProfile.cause)).toBe(true);
     const emptySecret = yield* Effect.flip(
       start(environment(stated(profile), { [STOREFRONT_CLIENT_SECRET_ENV]: ' ' })),
     );
-    expect(emptySecret.reason).toBe(`The storefront client credential ${STOREFRONT_CLIENT_SECRET_ENV} is empty`);
+    expect(Schema.is(StorefrontProfileInvalidError)(emptySecret)).toBe(true);
+    expect(emptySecret.cause).toBeUndefined();
     const malformed = yield* Effect.flip(
       start(environment(stated(profile), { [STOREFRONT_DEPLOYMENT_PROFILE_ENV]: '{"clientSecret":"misplaced' })),
     );

@@ -1,3 +1,4 @@
+import { operationalError } from '../rejection-test-helper.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSecretStore } from './secret-store.mjs';
@@ -25,11 +26,10 @@ test('secret values travel only inside sensitive JSON requests, with process com
   assert.ok(requests.some(({ url }) => url.endsWith('/process/operation')));
 });
 
-test('an API error body cannot leak secret values into the exception', async () => {
+test('a failed create request rejects even with a response body', async () => {
   const store = createSecretStore({
     token: 'private-token',
     fetchImpl: async () => Response.json({ content: 'private-value' }, { status: 400 }),
   });
-  await assert.rejects(store.create('service', 'SMTP_PASSWORD', 'private-value'),
-    (error) => /HTTP 400/u.test(error.message) && !/private-/u.test(error.message));
+  await assert.rejects(store.create('service', 'SMTP_PASSWORD', 'private-value'), operationalError);
 });

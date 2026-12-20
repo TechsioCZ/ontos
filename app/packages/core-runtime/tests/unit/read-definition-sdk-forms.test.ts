@@ -1,3 +1,4 @@
+import { ReadDefinitionInvariantError } from '../../src/reads/read-definition-invariant-error.ts';
 import type { NoAccessQuestions, ReadRunContext } from '../../src/sdk/read.ts';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -88,7 +89,7 @@ it('defines a { run } read with its calls kept in the registration, not in the d
   expect(Object.keys(registration.descriptor)).not.toContain('calls');
   expect(Object.keys(registration.descriptor)).not.toContain('accessQuestions');
   // The kernel form has no one-transaction handler to hand out.
-  expect(() => getReadHandler(registration)).toThrow(/is defined with \{ run \}/u);
+  expect(() => getReadHandler(registration)).toThrow(ReadDefinitionInvariantError);
 });
 
 it('keeps the bare handler and { load } exactly as before: no run, no calls, no questions', () => {
@@ -141,7 +142,7 @@ it('reads the { run } step once and registers the value it validated; a { load }
       },
       services,
     ),
-  ).toThrow(/each an own enumerable data property holding a function/u);
+  ).toThrow(ReadDefinitionInvariantError);
   const runRegistration = defineRead(
     { ...descriptor(`${MODULE}.run-once`), calls },
     {
@@ -162,19 +163,19 @@ const runWithExtra = { extra: true, run };
 
 it('refuses { run, load } and { run } with any other key', () => {
   expect(() => defineRead({ ...descriptor(`${MODULE}.both`), calls }, runAndLoad, services)).toThrow(
-    /\{ run \} and \{ load \} are two forms of a read/u,
+    ReadDefinitionInvariantError,
   );
   expect(() => defineRead({ ...descriptor(`${MODULE}.extra`), calls }, runWithExtra, services)).toThrow(
-    /unknown key extra/u,
+    ReadDefinitionInvariantError,
   );
 });
 
 it('refuses calls on a bare or { load } read and access questions on a bare handler', () => {
   expect(() => defineRead({ ...descriptor(`${MODULE}.bare-calls`), calls }, handler, services)).toThrow(
-    /only the \{ run \} form declares calls/u,
+    ReadDefinitionInvariantError,
   );
   expect(() => defineRead({ ...descriptor(`${MODULE}.load-calls`), calls }, { load: handler }, services)).toThrow(
-    /only the \{ run \} form declares calls/u,
+    ReadDefinitionInvariantError,
   );
   expect(() =>
     defineRead(
@@ -182,7 +183,7 @@ it('refuses calls on a bare or { load } read and access questions on a bare hand
       handler,
       services,
     ),
-  ).toThrow(/accessQuestions need the \{ load \} or \{ run \} form/u);
+  ).toThrow(ReadDefinitionInvariantError);
 });
 
 it('refuses access questions on a read the access gate does not decide', () => {
@@ -204,7 +205,7 @@ it('refuses access questions on a read the access gate does not decide', () => {
       kind: 'module',
       moduleId: MODULE,
     })),
-  ).toThrow(/the read must be protected/u);
+  ).toThrow(ReadDefinitionInvariantError);
 });
 
 it('refuses a write call in any read', () => {
@@ -217,16 +218,16 @@ it('refuses a write call in any read', () => {
   Reflect.set(disguised.operation, 'kind', 'write');
   expect(() =>
     defineRead({ ...descriptor(`${MODULE}.write`), calls: { restrictions: disguised } }, { run }, services),
-  ).toThrow(/is a write call; a read declares only read calls/u);
+  ).toThrow(ReadDefinitionInvariantError);
   const withRecovery = { ...descriptor(`${MODULE}.recovery`) };
   Reflect.set(withRecovery, 'calls', writeCalls);
-  expect(() => defineRead(withRecovery, { run }, services)).toThrow(/reserve is a write call/u);
+  expect(() => defineRead(withRecovery, { run }, services)).toThrow(ReadDefinitionInvariantError);
 });
 
 it('refuses a legacy result permission resolver on a { run } read', () => {
   expect(() =>
     defineRead({ ...descriptor(`${MODULE}.result-filter`), calls }, { run }, services, undefined, () => []),
-  ).toThrow(/a \{ run \} read declares no legacy result permission resolver/u);
+  ).toThrow(ReadDefinitionInvariantError);
 });
 
 it('registers a frozen snapshot of each declared operation, its route and provider with it', () => {

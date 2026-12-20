@@ -44,16 +44,6 @@ const store = makeStrictStore();
 /** States each mounted reader rendered, in order, since the last reset. */
 const rendered: string[] = [];
 
-const textOf = (snapshot: Snapshot): string => {
-  if (snapshot.state === 'ready') {
-    return snapshot.value;
-  }
-  if (snapshot.state === 'failed') {
-    return snapshot.error;
-  }
-  return '';
-};
-
 const Reader = ({ id, remembered }: { readonly id: string; readonly remembered: boolean }) => {
   const snapshot = useHeldSnapshot(
     id,
@@ -65,11 +55,7 @@ const Reader = ({ id, remembered }: { readonly id: string; readonly remembered: 
     remembered ? { memory: MutableRef.get(memoryRef) } : undefined,
   );
   rendered.push(snapshot.state);
-  return (
-    <output data-state={snapshot.state} data-testid={testIds.reader}>
-      {textOf(snapshot)}
-    </output>
-  );
+  return <output data-testid={testIds.reader} data-value={snapshot.state === 'ready' ? snapshot.value : undefined} />;
 };
 
 /** Mounts a reader, unmounts it and returns the states it rendered on that mount. */
@@ -103,12 +89,12 @@ it('with the memory a remounted reader starts from the last ready snapshot, then
   rendered.length = 0;
   const view = render(<Reader id="opt-1" remembered />);
   expect(rendered[0]).toBe('ready');
-  expect(view.getByTestId(testIds.reader).textContent).toBe('Cable 1');
+  expect(view.getByTestId(testIds.reader).dataset['value']).toBe('Cable 1');
   act(() => {
     store.publish('opt-1', { state: 'ready', value: 'Cable 1 renamed' });
   });
   expect(rendered).not.toContain('pending');
-  expect(view.getByTestId(testIds.reader).textContent).toBe('Cable 1 renamed');
+  expect(view.getByTestId(testIds.reader).dataset['value']).toBe('Cable 1 renamed');
   view.unmount();
 });
 

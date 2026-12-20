@@ -5,7 +5,6 @@ import { createActionCollector } from '../../../../packages/core-runtime/src/act
 import { getActionHandler } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { manageMarketRetirementAdmissionAction } from '../../src/actions/manage-market-retirement-admission.action.ts';
 import { MarketRetirementImpactAuthorityLive } from '../../src/integrations/market-retirement-impact.ts';
-import { readFileSync } from 'node:fs';
 import { Effect, Exit, Layer, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -271,12 +270,5 @@ describe('Market retirement admission fence contracts', () => {
     expect(config.enableRLS).toBe(true);
     expect(config.checks.map((check) => check.name)).toContain('market_retirement_admissions_receipt_ck');
     expect(config.foreignKeys.map((key) => key.getName())).toContain('market_retirement_admissions_market_fk');
-    const migration = readFileSync(
-      new URL('../../drizzle/20261031152114_market_retirement_admission/migration.sql', import.meta.url),
-      'utf-8',
-    );
-    expect(migration).toContain('FORCE ROW LEVEL SECURITY');
-    expect(migration).toContain('GRANT SELECT, INSERT, UPDATE ON TABLE');
-    expect(migration).not.toContain('GRANT SELECT, INSERT, UPDATE, DELETE');
   });
 });

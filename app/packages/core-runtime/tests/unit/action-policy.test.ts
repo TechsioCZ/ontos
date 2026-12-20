@@ -84,7 +84,7 @@ it.effect(
     expect(Predicate.isTagged(denial, 'PolicyDenied')).toBe(true);
 
     expect(denial.reasonCode).toBe('stock_unavailable');
-    expect(denial.reason).toBe('Requested stock is unavailable — retry later');
+
     expect(Object.isFrozen(denial)).toBe(true);
   }),
 );

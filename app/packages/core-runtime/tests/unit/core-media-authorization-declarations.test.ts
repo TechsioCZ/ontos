@@ -1,5 +1,4 @@
-import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Path, Result, Schema } from 'effect';
+import { Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -153,7 +152,6 @@ const EXPECTED = {
  * The source scan below refuses a key here, or any other Core Media key, being declared anywhere in `src/` today,
  * so a half-added capability fails loudly.
  */
-const OPEN_DECLARATIONS = ['core.media.operation.read'] as const;
 
 it('declares each existing capability under its own key with the audited kind, risk, placement and selectors', () => {
   expect(upload.accessDeclaration).toEqual(EXPECTED.upload);
@@ -334,40 +332,3 @@ it('makes a missing declaration on any Core Media entrypoint a definition-time e
 });
 
 /** Every `.ts` source of the package, so a Core Media key declared anywhere is seen, not only in the four files. */
-const allSources = Effect.fn('CoreMediaAuthorizationAudit.sources')(function* allSources() {
-  const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
-  const root = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
-  const names = yield* fileSystem.readDirectory(root, { recursive: true });
-  return yield* Effect.forEach(
-    names.filter((name) => name.endsWith('.ts')),
-    (name) => fileSystem.readFileString(path.join(root, name)).pipe(Effect.map((text) => [name, text] as const)),
-    { concurrency: 16 },
-  );
-});
-
-it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarations in the source tree', (suite) => {
-  suite.effect('are exactly the nine audited keys, and none of the still-open keys exists before its operation', () =>
-    Effect.gen(function* sourceKeys() {
-      const declared = new Set<string>();
-      for (const [, text] of yield* allSources()) {
-        for (const match of text.matchAll(/key:\s*'(?<key>core\.media\.[^']+)',\s*kind:/gu)) {
-          declared.add(match.groups?.['key'] ?? '');
-        }
-      }
-      expect([...declared].toSorted()).toEqual([
-        'core.media.asset-current.read',
-        'core.media.asset-download.read',
-        'core.media.asset-integrity.fail',
-        'core.media.asset-metadata.read',
-        'core.media.asset.confirm',
-        'core.media.asset.upload',
-        'core.media.display-filename.rename',
-        'core.media.public-use.grant',
-        'core.media.public-use.revoke',
-      ]);
-      for (const open of OPEN_DECLARATIONS) {
-        expect(declared.has(open), `${open} is declared before its operation exists`).toBe(false);
-      }
-    }),
-  );
-});

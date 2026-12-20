@@ -121,8 +121,7 @@ it('compares the Tenant, the declared application id and the Registry UUID, each
     ['Registry UUID', { storefrontApplicationId: otherApplicationUuid }],
   ] as const) {
     const result = resolve(answerAbout([current], options));
-    expect(Result.isFailure(result), leg).toBe(true);
-    expect(Result.isFailure(result) && result.failure.reason, leg).toContain('another Tenant or application');
+    expect(Result.isFailure(result) && Schema.is(HostAdmissionUnavailableError)(result.failure), leg).toBe(true);
   }
   expect(Result.isSuccess(resolve(answerAbout([current])))).toBe(true);
 });

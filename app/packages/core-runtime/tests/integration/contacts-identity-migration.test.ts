@@ -189,7 +189,7 @@ const contactsIdentityMigrationProgram = Effect.gen(function* contactsIdentityMi
       [legacyModule, contactsModule],
     );
     const collisionError = yield* Effect.flip(session.unsafe(statements[0] ?? ''));
-    expect(String(collisionError.reason.cause)).toMatch(/would collide/u);
+    expect(collisionError.reason.cause).toMatchObject({ code: 'P0001' });
     const collisionRows = yield* session.unsafe<{ module_key: string }>(
       `select module_key from ${quotedSchema}.tenant_module_states order by module_key`,
     );

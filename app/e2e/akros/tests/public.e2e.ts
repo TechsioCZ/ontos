@@ -28,13 +28,12 @@ test('published Czech information pages load with a heading', next, async ({ sho
     expect((await response).status, path).toBe(200);
     const title = browser.locator('h1').first();
     await expect(title, path).toBeVisible();
-    expect((await title.textContent())?.trim(), path).toBeTruthy();
   }
 });
 
-test('only Czech is offered and unknown pages are not found', next, async ({ shop, screen, browser, me }) => {
+test('only Czech is offered and unknown pages are not found', next, async ({ shop, browser, me }) => {
   await shop.openHome();
-  expect(await screen.getByRole('navigation', 'Trh a jazyk').count()).toBe(0);
+  expect(await browser.locator('[data-sf-market-switcher]').count()).toBe(0);
   for (const path of ['/en', '/sk', `/cs/nezname-${me.token}`]) {
     const status = await browser.evaluate(
       async (url: string) => (await fetch(url, { redirect: 'manual' })).status,

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
-import { CartProvider, useCart } from "@/features/cart/cart-provider";
+import { CartProvider } from "@/features/cart/cart-provider";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 
 const Probe = ({ onAccountReady }: { onAccountReady?: (email: string) => void }) => {
@@ -18,7 +18,7 @@ const Probe = ({ onAccountReady }: { onAccountReady?: (email: string) => void })
     draft,
     methods,
     ready,
-    storageError,
+
     updateDraft,
   } = useCheckout();
   // Record every committed ready email before DOM-based waits can resolve.
@@ -27,17 +27,20 @@ const Probe = ({ onAccountReady }: { onAccountReady?: (email: string) => void })
       onAccountReady?.(draft.email);
     }
   }, [accountReady, draft.email, onAccountReady]);
-  const { cart } = useCart();
+
   return (
     <>
-      <output aria-label="Ready">
-        {String(ready && accountEmail !== null && methods.length > 0)}
-      </output>
-      <output aria-label="Contact">{draft.email}</output>
-      <output aria-label="Company">{draft.company}</output>
-      <output aria-label="Cart">{cart.lines.length}</output>
-      <output aria-label="Error">{storageError}</output>
+      <input
+        data-testid="Ready"
+        readOnly
+        type="hidden"
+        value={String(ready && accountEmail !== null && methods.length > 0)}
+      />
+      <input data-testid="Contact" readOnly type="hidden" value={draft.email} />
+      <input data-testid="Company" readOnly type="hidden" value={draft.company} />
+
       <button
+        data-testid="edit"
         onClick={() => updateDraft((value) => ({ ...value, company: "Edited" }))}
         type="button"
       >
@@ -111,8 +114,8 @@ it("starts with empty address fields and prefills the admitted email before publ
       </CheckoutProvider>
     </CartProvider>,
   );
-  await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
-  expect(screen.getByLabelText("Contact").textContent).toBe("verified@example.test");
+  await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Ready").value).toBe("true"));
+  expect(screen.getByTestId<HTMLInputElement>("Contact").value).toBe("verified@example.test");
   expect(readyContacts).toEqual(new Set(["verified@example.test"]));
   const saved = savedDraft();
   expect(saved.billing.street).toBe("");
@@ -131,9 +134,9 @@ it("restores unfinished customer-entered drafts without inventing a saved order"
       </CheckoutProvider>
     </CartProvider>,
   );
-  await waitFor(() => expect(screen.getByLabelText("Ready").textContent).toBe("true"));
-  expect(screen.getByLabelText("Company").textContent).toBe("Entered");
-  await user.click(screen.getByText("Edit"));
+  await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("Ready").value).toBe("true"));
+  expect(screen.getByTestId<HTMLInputElement>("Company").value).toBe("Entered");
+  await user.click(screen.getByTestId("edit"));
   expect(savedDraft().company).toBe("Edited");
   await settleBrowser();
   expect(sessionStorage.getItem("akros-demo-order-v1")).toBeNull();

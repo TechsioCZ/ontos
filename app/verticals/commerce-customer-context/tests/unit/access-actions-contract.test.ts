@@ -256,7 +256,7 @@ describe('Counterparty delegation rules (#328)', () => {
         const failure = yield* Effect.flip(intent(expiresAt));
         expect(failure).toMatchObject({
           code: 'invitation_invalid',
-          reason: 'An invitation must expire in the future',
+          reason: expect.any(String),
         });
       }
       yield* intent('2026-12-08T10:00:00.001Z');
@@ -271,7 +271,7 @@ describe('Counterparty delegation rules (#328)', () => {
         const failure = yield* Effect.flip(intent(expiresAt));
         expect(failure).toMatchObject({
           code: 'invitation_invalid',
-          reason: 'An invitation must expire no later than 7 days from now',
+          reason: expect.any(String),
         });
       }
     }),

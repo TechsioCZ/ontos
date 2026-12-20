@@ -16,7 +16,7 @@ import type { EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { submitEmail } from '../../src/dispatcher/dispatch.ts';
 import type { PlannedEmail } from '../../src/dispatcher/contract.ts';
 import { AKROS_LEGAL_ENTITY_ID, SIAMPARK_LEGAL_ENTITY_ID } from '../../src/dispatcher/contract.ts';
-import { agendaSenderFor, senderFor } from '../../src/dispatcher/senders.ts';
+import { addressOf, agendaSenderFor, senderFor } from '../../src/dispatcher/senders.ts';
 
 type BindingRequest = EmailMessage | EmailMessageBuilder;
 type BindingReceipt = Awaited<ReturnType<CloudflareEmailBinding['send']>>;
@@ -230,13 +230,17 @@ it.effect('uses the single onboarded stage address even when company SMTP overri
       SIAMPARK_AGENDA_EMAIL_FROM: 'provoz@najempark.demo',
       SIAMPARK_EMAIL_FROM: 'finance@najempark.demo',
     };
-    expect(yield* senderFor({ legalEntityId: AKROS_LEGAL_ENTITY_ID }, 'AKROS', env, 'cloudflare')).toBe(from);
-    expect(yield* senderFor({ legalEntityId: SIAMPARK_LEGAL_ENTITY_ID }, 'Nájempark', env, 'cloudflare')).toBe(
-      'Nájempark – finanční oddělení <noreply@ontos-stage.web-revolution.cz>',
+    expect(addressOf(yield* senderFor({ legalEntityId: AKROS_LEGAL_ENTITY_ID }, 'AKROS', env, 'cloudflare'))).toBe(
+      env.ONTOS_EMAIL_FROM,
     );
     expect(
-      yield* agendaSenderFor({ legalEntityId: SIAMPARK_LEGAL_ENTITY_ID, legalName: 'Nájempark' }, env, 'cloudflare'),
-    ).toBe('Nájempark – upozornění <noreply@ontos-stage.web-revolution.cz>');
+      addressOf(yield* senderFor({ legalEntityId: SIAMPARK_LEGAL_ENTITY_ID }, 'Nájempark', env, 'cloudflare')),
+    ).toBe('noreply@ontos-stage.web-revolution.cz');
+    expect(
+      addressOf(
+        yield* agendaSenderFor({ legalEntityId: SIAMPARK_LEGAL_ENTITY_ID, legalName: 'Nájempark' }, env, 'cloudflare'),
+      ),
+    ).toBe('noreply@ontos-stage.web-revolution.cz');
     expect(yield* senderFor({ legalEntityId: AKROS_LEGAL_ENTITY_ID }, 'AKROS', env, 'smtp')).toBe('eshop@akros.demo');
     expect(yield* senderFor({ legalEntityId: SIAMPARK_LEGAL_ENTITY_ID }, 'Nájempark', env, 'smtp')).toBe(
       'finance@najempark.demo',

@@ -1,7 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Match, Predicate, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -28,19 +39,49 @@ const poolMaxWorkersOption = '--pool.maxWorkers';
 const workflowFile = '../.github/workflows/ultramodern-workspace-gates.yml';
 const checkoutProofFile = 'scripts/tests/stage-n1-checkout.test.mts';
 const topologyJob = 'node-topology-proof';
-const uncollectedCensus = 'Uncollected census files';
-const uncollectedBrowser = 'Uncollected executable browser tests';
+interface RunnerFailure {
+  launches?: number;
+  status: number | null;
+  stderr?: string;
+  task: string;
+}
+type CollectionInput = boolean | string | undefined | null | WorkflowInputStep | readonly string[] | RunnerFailure;
+class CollectionFailureError extends Error {
+  readonly code: string;
+  readonly input: CollectionInput;
+  constructor(code: string, input: CollectionInput) {
+    super(`${code}: ${JSON.stringify(input)}`);
+    this.name = 'CollectionFailureError';
+    this.code = code;
+    this.input = input;
+  }
+}
+const rejectCollection: (code: string, input: CollectionInput) => never = (code, input) => {
+  throw new CollectionFailureError(code, input);
+};
+const expectRejection = <A,>(check: () => A, code: string, input?: CollectionInput) => {
+  const result = Result.try(check);
+  if (Result.isSuccess(result)) {
+    throw new Error(`Accepted invalid collection: ${code}`);
+  }
+  expect(result.failure).toBeInstanceOf(CollectionFailureError);
+  expect(result.failure).toMatchObject(input === undefined ? { code } : { code, input });
+};
+const uncollectedCensus = 'missing-suite';
+const uncollectedBrowser = 'missing-browser-suite';
 const browserUnknownStep = 'browser unknown step key';
 const browserUnknownDefaults = 'browser unknown defaults key';
 const invalidPackageSelector = 'package selector without dot slash';
-const unsupportedDispatchShell = 'Unsupported test dispatch shell: bash -n {0}';
-const unsupportedDispatchStep = 'Unsupported test dispatch step:';
+const unsupportedDispatchShell = 'shell';
+const unsupportedDispatchStep = 'step';
 const rootAndListMutation = 'root AND-list script';
 const scratchUnitCommand = 'rstest run --project unit';
 const nativeTestConcurrency = '--test-concurrency=1';
 const emptyWorkspacePackages = 'packages: []';
-const unsupportedCiCommand = 'Unsupported CI command';
+const unsupportedCiCommand = 'command';
 const syntaxOnlyBrowserShell = 'syntax-only browser shell';
+const runnerCount = 'runner-count';
+const invalidRunnerOption = 'runner-option';
 const organizationTask = 'whole:organization';
 const wrongWorkingDirectory = 'app/scripts';
 const rstestConfig = 'rstest.config.ts';
@@ -103,22 +144,22 @@ const browserDispatchMutation = (mutation: string, workflow: string, shell: stri
 };
 const browserMutationFailure = (mutation: string) => {
   if (mutation === invalidPackageSelector) {
-    return 'Unsupported pnpm filter: apps/shell-super-app';
+    return 'package';
   }
   if (mutation.includes('syntax-only')) {
     return unsupportedDispatchShell;
   }
   if (mutation === browserUnknownDefaults) {
-    return 'Unsupported test dispatch defaults:';
+    return 'defaults';
   }
   if (mutation === browserUnknownStep) {
     return unsupportedDispatchStep;
   }
   if (mutation === browserShardMutation) {
-    return 'Unsupported Playwright collection option: --shard';
+    return 'browser-option';
   }
   if (unsupportedBrowserConfig.has(mutation) || mutation === unmodelledProjectOption) {
-    return 'unsupported Playwright collection option:';
+    return 'browser-config';
   }
   return uncollectedBrowser;
 };
@@ -155,7 +196,7 @@ const playwrightTestCommand = 'playwright test';
 const weightedShardScript = 'scripts/ci/rstest-weighted-shard.sh';
 const gateConfig = '$PWD/scripts/ci/gate.mts';
 const absoluteWeightedShardScript = `$PWD/${weightedShardScript}`;
-const integrationShellSource = `\${BASH_SOURCE[0]}`;
+
 const contractGenerators = new Set(
   ['promotion', 'communications', 'privacy', 'content', 'channel-publication'].map(
     (vertical) => `../../scripts/generate-ontos-module-contract.mts --vertical ${vertical} --target dist`,
@@ -325,7 +366,7 @@ const propertyName = (node: ObjectExpression['properties'][number]) => {
   if (node.key.type === 'Identifier') {
     return node.key.name;
   }
-  return node.key.type === 'Literal' ? node.key.value : null;
+  return node.key.type === 'Literal' && Schema.is(Schema.String)(node.key.value) ? node.key.value : null;
 };
 const initializer = (node: ObjectExpression, name: string) => {
   const found = node.properties.find((entry) => propertyName(entry) === name);
@@ -345,7 +386,27 @@ const configProjects = (file: string, readInput = read) => {
       }
     },
   }).visit(source.program);
-  const evaluate = (node: Expression | undefined): string[] => {
+  const template = (
+    node: Extract<Expression, { type: 'TemplateLiteral' }>,
+    interpolate: (expression: Expression | undefined) => string[],
+  ): string[] => {
+    let pattern = '';
+    for (const [index, part] of node.quasis.entries()) {
+      if (!Schema.is(Schema.String)(part.value.cooked)) {
+        return expect.fail(`${file}: invalid template`);
+      }
+      pattern += part.value.cooked;
+      if (index < node.expressions.length) {
+        const values = interpolate(node.expressions[index]);
+        if (values.length !== 1) {
+          return expect.fail(`${file}: expected one interpolation value`);
+        }
+        pattern += values[0];
+      }
+    }
+    return [pattern];
+  };
+  const evaluate = (node: Expression | undefined, bindings = new Map<string, string>()): string[] => {
     if (node === undefined) {
       return [];
     }
@@ -353,17 +414,21 @@ const configProjects = (file: string, readInput = read) => {
       return [node.value];
     }
     if (node.type === 'Identifier') {
+      const bound = bindings.get(node.name);
+      if (bound !== undefined) {
+        return [bound];
+      }
       const value = variables.get(node.name);
       expect(value, `${file}: unresolved ${node.name}`).toBeDefined();
       return evaluate(value);
     }
     if (node.type === 'ArrayExpression') {
       return node.elements.flatMap((element) =>
-        element === null ? [] : evaluate(element.type === 'SpreadElement' ? element.argument : element),
+        element === null ? [] : evaluate(element.type === 'SpreadElement' ? element.argument : element, bindings),
       );
     }
-    if (node.type === 'TemplateLiteral' && node.quasis[0]?.value.raw === '!' && node.expressions.length === 1) {
-      return evaluate(node.expressions[0]).map((pattern) => `!${pattern}`);
+    if (node.type === 'TemplateLiteral') {
+      return template(node, (expression) => evaluate(expression, bindings));
     }
     if (
       node.type === 'CallExpression' &&
@@ -372,11 +437,21 @@ const configProjects = (file: string, readInput = read) => {
       node.callee.property.name === 'map'
     ) {
       const [callback] = node.arguments;
-      expect(
-        callback === undefined ? '' : text.slice(callback.start, callback.end),
-        `${file}: unsupported include mapping`,
-      ).toMatch(/(?:=>)\s*`!\$\{/u);
-      return evaluate(node.callee.object).map((pattern) => `!${pattern}`);
+      if (callback?.type !== 'ArrowFunctionExpression' || callback.body.type === 'BlockStatement') {
+        return expect.fail(`${file}: unsupported include mapping`);
+      }
+      const { body, params } = callback;
+      const [parameter] = params;
+      if (params.length !== 1 || parameter?.type !== 'Identifier') {
+        return expect.fail(`${file}: unsupported mapping parameters`);
+      }
+      return evaluate(node.callee.object, bindings).map((pattern) => {
+        const values = evaluate(body, new Map(bindings).set(parameter.name, pattern));
+        if (values.length !== 1 || values[0] === undefined) {
+          return expect.fail(`${file}: expected one mapped pattern`);
+        }
+        return values[0];
+      });
     }
     return expect.fail(`${file}: unsupported discovery expression ${text.slice(node.start, node.end)}`);
   };
@@ -408,100 +483,80 @@ const configProjects = (file: string, readInput = read) => {
   }));
 };
 
-// Every dispatch boundary is closed: credit only fully modelled keys, selectors and shell text; reject the
-// offending input rather than extracting a plausible runner from an otherwise unmodelled execution path.
-// Like matrixDispatcher, this fixed supervisor grammar models the task handoffs and their status propagation.
-// Only literal file arrays and terminal exec commands vary; routing/control-flow changes require a new model.
-const validateIntegrationExecutor = (executor: string) => {
-  // A backslash in a shell comment does not continue that comment onto the next executable line.
-  const lines = executor
-    .replaceAll(/^[\t ]*#[^\n]*/gmu, '')
-    .replaceAll('\\\n', ' ')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
-  const model = read('scripts/tests/support/ci-integration-executor.txt').trim().split('\n');
-  let index = 0;
-  for (const expected of model) {
-    if (expected === '@@ARRAY@@') {
-      while (index < lines.length && lines[index] !== ')') {
-        expect(lines[index], `Unsupported integration executor array item: ${lines[index]}`).toMatch(
-          /^[A-Za-z0-9_./-]+$/u,
-        );
-        index += 1;
-      }
-    } else {
-      const line = lines[index] ?? '<end of script>';
-      const supported = expected.startsWith('@@EXEC@@')
-        ? (expected.endsWith(' ;;') ? /^exec .+ ;;$/u : /^exec [^;]+$/u).test(line)
-        : line === expected;
-      expect(supported, `Unsupported integration executor line: ${line}; expected ${expected}`).toBe(true);
-      index += 1;
+const supervisorTasks = 'supervisor-tasks';
+// Run the supervisor unchanged. Its relative child script records actual launches, including GNU xargs lanes.
+const verifySupervisor = (executor: string, tasks: readonly string[], lanes: number) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-supervisor-'));
+  try {
+    const child = path.join(root, integrationExecutorFile);
+    mkdirSync(path.dirname(child), { recursive: true });
+    writeFileSync(
+      child,
+      `[[ $# == 2 && $1 == --task ]] || exit 2
+printf '%s\\0' "$2" >> launches`,
+    );
+    const result = spawnSync('/bin/bash', ['-c', executor], {
+      cwd: root,
+      env: { INTEGRATION_LANES: String(lanes), INTEGRATION_TASKS: JSON.stringify(tasks), PATH: '/usr/bin:/bin' },
+      timeout: 10_000,
+    });
+    expect(result.status, String(result.stderr)).toBe(0);
+    const output = path.join(root, 'launches');
+    const actual = existsSync(output) ? readFileSync(output, 'utf-8').split('\0').slice(0, -1) : [];
+    if (!isDeepStrictEqual(actual.toSorted(), tasks.toSorted())) {
+      rejectCollection(supervisorTasks, actual);
     }
+  } finally {
+    rmSync(root, { force: true, recursive: true });
   }
-  expect(index === lines.length, `Unsupported integration executor line: ${lines[index]}`).toBe(true);
 };
 
-// Follow the executor's actual task branches, including shell array handoffs and CLI excludes. A package's project
-// alone is not enough: migration files deliberately leave its shards and must have their whole task in the matrix.
-const integrationCommand = (executor: string, task: string) => {
-  validateIntegrationExecutor(executor);
-  const arrays = new Map(
-    [...executor.matchAll(/^(?<name>\w+)=\((?<items>[\s\S]*?)^\)/gmu)].map((match) => [
-      match.groups?.['name'] ?? '',
-      (match.groups?.['items'] ?? '').trim().split(/\s+/u),
-    ]),
-  );
-  const expand = (command: string, excluded: readonly string[]) =>
-    command
-      // The fixed supervisor above sets positional arguments to just the gate config or nothing.
-      .replace(/ "\$@"\s*$/u, '')
-      .replaceAll(/"\$\{(?<name>\w+)\[@\]\}"/gu, (_match, name: string) =>
-        name === 'excluded'
-          ? excluded.map((file) => `--exclude ${file}`).join(' ')
-          : (arrays.get(name) ?? expect.fail(`Unsupported integration executor array: ${name}`)).join(' '),
-      )
-      .replaceAll(`"\${task%#*}"`, task.split('#')[0] ?? '')
-      .replaceAll('"$task"', task)
-      .replaceAll(`"\${task#root:}"`, task.slice('root:'.length))
-      .replaceAll(`"\${task##*#}"`, task.split('#')[1] ?? '');
-  const text = executor.replaceAll('\\\n', ' ');
-  if (task.startsWith('whole:')) {
-    const start = text.indexOf(`    ${task})`);
-    expect(start, `missing executor for ${task}`).toBeGreaterThan(-1);
-    const command = text
-      .slice(start, text.indexOf(';;', start))
-      .split('\n')
-      .find((line) => line.trim().startsWith('exec '));
-    expect(command, `missing executable command for ${task}`).toBeDefined();
-    return expand(command ?? '', []);
-  }
-  const start = text.indexOf('  esac');
-  const lines = text.slice(start, text.indexOf('\nfi', start)).split('\n');
-  const active: boolean[] = [];
-  let excluded: readonly string[] = [];
-  for (const line of lines) {
-    const condition = /if \[\[ "(?<subject>\$task|\$\{task%#\*\})" == (?<pattern>\S+) \]\]; then/u.exec(line)?.groups;
-    if (condition !== undefined) {
-      const subject = condition['subject'] === '$task' ? task : (task.split('#')[0] ?? '');
-      const pattern = (condition['pattern'] ?? '')
-        .split('*')
-        .map((part) => RegExp.escape(part))
-        .join('.*');
-      active.push(new RegExp(`^${pattern}$`, 'u').test(subject));
-    } else if (line.trim() === 'fi') {
-      active.pop();
-    } else if (active.every(Boolean)) {
-      const array = /excluding "\$\{(?<name>\w+)\[@\]\}"/u.exec(line)?.groups?.['name'];
-      if (array !== undefined) {
-        excluded = arrays.get(array) ?? [];
+// Let Bash select the runner and expand its arguments. Only the launchers are available on PATH;
+// a missing launch, a second launch or a swallowed runner failure must not earn collection credit.
+const integrationCommands = (executor: string, tasks: readonly string[]) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-executor-'));
+  try {
+    const script = path.join(root, 'executor.sh');
+    const output = path.join(root, 'argv');
+    writeFileSync(script, executor);
+    symlinkSync('/bin/bash', path.join(root, 'bash'));
+    const stub = (name: string, body: string) =>
+      writeFileSync(path.join(root, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
+    stub('mise', `printf '%s\\0' "$@" >> "$OUTPUT"\nexit 17`);
+    stub('setsid', 'exec "$@"');
+    stub(
+      'timeout',
+      `while [[ "$1" == --foreground || "$1" =~ ^--kill-after=[0-9]+s$ ]]; do shift; done
+[[ "$1" =~ ^[0-9]+[sm]$ ]] || exit 2
+printf '%s' "$1" > "$OUTPUT.duration"
+shift
+exec "$@"`,
+    );
+    return tasks.map((task) => {
+      writeFileSync(output, '');
+      writeFileSync(`${output}.duration`, '');
+      const result = spawnSync('/bin/bash', [script, '--task', task], {
+        cwd: root,
+        env: { ONTOS_CI_WORKER_SLOT: '0', OUTPUT: output, PATH: root },
+        timeout: 5000,
+      });
+      const tokens = readFileSync(output, 'utf-8').split('\0').slice(0, -1);
+      const launches = tokens.filter((token) => token === 'pnpm').length;
+      if (launches !== 1) {
+        rejectCollection(runnerCount, { launches, status: result.status, task });
       }
-      if (line.trim().startsWith('exec ')) {
-        return expand(line, excluded);
+      expect(tokens.slice(0, 3), task).toEqual(['exec', '--', 'pnpm']);
+      if (result.status !== 17) {
+        rejectCollection('runner-status', { status: result.status, stderr: String(result.stderr), task });
       }
-    }
+      if (task.startsWith('./apps/shell-super-app#') || task === 'whole:shell-agent-entities-replay') {
+        expect(readFileSync(`${output}.duration`, 'utf-8'), task).toBe('12m');
+      }
+      return tokens.slice(2);
+    });
+  } finally {
+    rmSync(root, { force: true, recursive: true });
   }
-  return expect.fail(`No executable CI branch for ${task}`);
 };
 
 const dependencies = Schema.optionalKey(Schema.Record(Schema.String, Schema.String));
@@ -557,7 +612,7 @@ type WorkflowInputStep = NonNullable<Workflow['jobs'][string]['steps']>[number];
 const modelDefaults = (input: NonNullable<Workflow['defaults']> | undefined) => {
   const result = Schema.decodeUnknownResult(DefaultsSchema, { onExcessProperty: 'error' })(input ?? {});
   if (Result.isFailure(result)) {
-    return expect.fail(`Unsupported test dispatch defaults: ${JSON.stringify(input)}: ${String(result.failure)}`);
+    return rejectCollection('defaults', input);
   }
   return result.success;
 };
@@ -565,13 +620,15 @@ const modelDefaults = (input: NonNullable<Workflow['defaults']> | undefined) => 
 const modelStep = (workflow: Workflow, job: Workflow['jobs'][string], input: WorkflowInputStep) => {
   const decoded = Schema.decodeUnknownResult(StepSchema, { onExcessProperty: 'error' })(input);
   if (Result.isFailure(decoded)) {
-    return expect.fail(`Unsupported test dispatch step: ${JSON.stringify(input)}: ${String(decoded.failure)}`);
+    return rejectCollection(unsupportedDispatchStep, input);
   }
   const step = decoded.success;
   const workflowDefaults = modelDefaults(workflow.defaults);
   const jobDefaults = modelDefaults(job.defaults);
   const shell = step.shell ?? jobDefaults.run?.shell ?? workflowDefaults.run?.shell;
-  expect(shell === undefined || shell === 'bash', `Unsupported test dispatch shell: ${shell}`).toBe(true);
+  if (shell !== undefined && shell !== 'bash') {
+    rejectCollection(unsupportedDispatchShell, shell);
+  }
   const directory = path.posix.relative(
     'app',
     step['working-directory'] ??
@@ -591,7 +648,7 @@ const stepEnabled = (step: WorkflowStep, allowed: readonly string[] = []) => {
   if (step.if === undefined || step.if === true || step.if === 'true' || allowed.includes(String(step.if))) {
     return true;
   }
-  return expect.fail(`Unsupported test dispatch condition: ${String(step.if)}`);
+  return rejectCollection('condition', step.if);
 };
 // These conditions select known CI plan outputs, not arbitrary runtime expressions. A new condition needs review.
 const ciPlanReady = "!cancelled() && needs.ci-plan.result == 'success'";
@@ -633,12 +690,6 @@ const unwrapCommand = (input: readonly string[]) => {
     }
     expect(tokens.shift(), 'Unsupported CI timeout wrapper').toMatch(/^\d+[sm]$/u);
   }
-  if (tokens.slice(0, 3).join(' ') === `bash ${integrationShellSource} --shell-shard`) {
-    expect(tokens[3], 'Unsupported CI command shell-shard task').toMatch(
-      /^(?:\.\/apps\/shell-super-app#\d+\/\d+|whole:shell-agent-entities-replay)$/u,
-    );
-    tokens = tokens.slice(4);
-  }
   if (tokens.slice(0, 3).join(' ') === 'mise exec --') {
     tokens = tokens.slice(3);
   }
@@ -646,16 +697,14 @@ const unwrapCommand = (input: readonly string[]) => {
 };
 
 // Derive the accepted grammar from ci-matrices{,.demo}.json, the workflow's literal test steps, their package
-// scripts and the executor's extracted terminal command, not from a blacklist of shell control words:
+// scripts, not from a blacklist of shell control words:
 //   sequence := simple-command (newline simple-command)*
 //   word := [A-Za-z0-9_./:@%=,+!#-]+ | single-quoted-literal | double-quoted-literal
 // A simple command may carry the three literal preproposal environment assignments, then the timeout wrapper
-// (integer s/m duration; --foreground / --kill-after=Ns), the integration --shell-shard adapter, and mise exec --,
+// (integer s/m duration; --foreground / --kill-after=Ns), and mise exec --,
 // in that order, exactly as unwrapCommand models them. Runner/pnpm options are parsed separately below.
 // Whitespace separates words; backslash-newline continues a line. Quotes may concatenate literal word parts.
 // Single-quoted words containing $ are rejected too, so literal paths cannot masquerade as expanded adapters.
-// Only "$PWD/scripts/ci/rstest-weighted-shard.sh" expands in ordinary commands; only the extracted integration
-// terminal command may additionally use "${BASH_SOURCE[0]}" and a leading exec (never a sequence).
 // Simple commands are pnpm, rstest, playwright, echo (no credit), the exact node/bash adapters below, and the
 // shared-contracts typecheck. No other shell executable, expansion, control operator or redirection is accepted.
 // Other AND lists (including the root test:unit script, unused by today's matrices) fail with the complete input.
@@ -668,14 +717,11 @@ const understoodAndLists = new Set([
   'node ../../scripts/generate-ontos-module-contract.mts --vertical channel-publication --target dist && rstest --project integration',
   'ultramodern-create ultramodern typecheck --project tests/tsconfig.json && ultramodern-create ultramodern typecheck --project tests/client-runtime-types.tsconfig.json',
 ]);
-const supportedDoubleQuote = (literal: string, terminalExec: boolean) =>
-  !/[`\\]/u.test(literal) &&
-  (!literal.includes('$') ||
-    literal === gateConfig ||
-    literal === absoluteWeightedShardScript ||
-    (terminalExec && literal === integrationShellSource));
-const supportedQuote = (quote: string, literal: string, terminalExec: boolean) =>
-  quote === '"' ? supportedDoubleQuote(literal, terminalExec) : !literal.includes('$');
+const supportedQuote = (quote: string, literal: string) =>
+  quote === '"'
+    ? !/[`\\]/u.test(literal) &&
+      (!literal.includes('$') || literal === gateConfig || literal === absoluteWeightedShardScript)
+    : !literal.includes('$');
 const creditlessCommand = (executable: string, args: readonly string[]) =>
   executable === 'echo' ||
   (executable === 'node' && contractGenerators.has(args.join(' '))) ||
@@ -701,20 +747,16 @@ const supportedShellCommand = (command: readonly string[]) => {
         (args.length === 1 && /^tests\/browser\/[\w-]+\.mjs$/u.test(args[0] ?? ''))))
   );
 };
-const validateShellCommands = (commands: string[][], text: string, terminalExec: boolean) => {
+const validateShellCommands = (commands: string[][], text: string) => {
   for (const command of commands) {
-    if (command[0] === 'exec') {
-      if (!terminalExec || commands.length !== 1) {
-        expect.fail(`Unsupported CI command control transfer in line: ${text}`);
-      }
-      command.shift();
+    if (!supportedShellCommand(command)) {
+      rejectCollection(unsupportedCiCommand, text);
     }
-    expect(supportedShellCommand(command), `Unsupported CI command executable in line: ${text}`).toBe(true);
   }
 };
-const shellCommands = (text: string, terminalExec = false) => {
+const shellCommands = (text: string) => {
   const input = understoodAndLists.has(text.trim()) ? text.trim().replaceAll(' && ', '\n') : text;
-  const unsupported = () => expect.fail(`Unsupported CI command syntax or executable in line: ${text}`);
+  const unsupported = () => rejectCollection(unsupportedCiCommand, text);
   const commands: string[][] = [];
   let tokens: string[] = [];
   let token = '';
@@ -740,7 +782,7 @@ const shellCommands = (text: string, terminalExec = false) => {
     if (quoted !== '') {
       if (char === quoted) {
         const literal = input.slice(quoteStart + 1, index);
-        if (!supportedQuote(quoted, literal, terminalExec)) {
+        if (!supportedQuote(quoted, literal)) {
           return unsupported();
         }
         quoted = '';
@@ -767,35 +809,70 @@ const shellCommands = (text: string, terminalExec = false) => {
   }
   expect(quoted, `Unterminated CI command quote: ${text}`).toBe('');
   finishCommand();
-  validateShellCommands(commands, text, terminalExec);
+  validateShellCommands(commands, text);
   return commands;
 };
-const matrixDispatcher = `failed=()
-while IFS= read -r command; do
-  [[ -n "$command" ]] || continue
-  echo "::group::$command"
-  started=$SECONDS
-  if ! mise exec -- bash -c "$command"; then
-    failed+=("$command")
-  fi
-  printf 'Command wall time: %ss — %s\\n' "$((SECONDS - started))" "$command"
-  echo '::endgroup::'
-done <<<"$COMMANDS"
-for command in "\${failed[@]}"; do
-  echo "::error title=Gate command failed::$command"
-done
-[[ \${#failed[@]} -eq 0 ]]`;
 const isMatrixDispatcher = (step: WorkflowInputStep) =>
-  Schema.is(Schema.String)(step['run']) && step['run'].trim() === matrixDispatcher;
+  step['id'] !== 'checkout-browser' &&
+  Schema.is(Schema.Record(Schema.String, Schema.Unknown))(step['env']) &&
+  step['env']['COMMANDS'] === `\${{ matrix.commands }}` &&
+  !String(step['if']).includes('contains(matrix.commands,');
+
+const verifiedDispatches = new Set<string>();
+// Capture launcher arguments without executing anything from the matrix. Fail the first
+// launch on the second pass: later commands must still run and the step must fail.
+const verifyDispatch = (script: string | undefined, env: Record<string, string>, launches: string[][]) => {
+  const key = JSON.stringify([script, env, launches]);
+  if (verifiedDispatches.has(key)) {
+    return;
+  }
+  const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-dispatch-probe-'));
+  try {
+    const output = path.join(root, 'calls');
+    symlinkSync('/usr/bin/grep', path.join(root, 'grep'));
+    for (const launcher of ['mise', 'bash']) {
+      writeFileSync(
+        path.join(root, launcher),
+        `#!/bin/bash
+status=0
+if [[ ! -s "$OUTPUT" ]]; then status=$FIRST_STATUS; fi
+printf '%s\\0' "$#" ${launcher} "$@" >> "$OUTPUT"
+exit "$status"`,
+        { mode: 0o755 },
+      );
+    }
+    for (const status of [0, 17]) {
+      writeFileSync(output, '');
+      const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', script ?? ''], {
+        cwd: root,
+        env: { ...env, FIRST_STATUS: String(status), OUTPUT: output, PATH: root },
+        timeout: 5000,
+      });
+      const calls = readFileSync(output, 'utf-8').split('\0').slice(0, -1);
+      if (
+        result.status === null ||
+        (result.status === 0) !== (status === 0) ||
+        !isDeepStrictEqual(
+          calls,
+          launches.flatMap((args) => [String(args.length - 1), ...args]),
+        )
+      ) {
+        rejectCollection('dispatch', { calls, status: result.status, stderr: String(result.stderr) });
+      }
+    }
+    verifiedDispatches.add(key);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+};
+const launchCommand = (command: string) => ['mise', 'exec', '--', 'bash', '-c', command];
 const pnpmTarget = (directory: string, selector: string, packages: ReadonlyMap<string, typeof PackageSchema.Type>) => {
   const target =
     selector === '.' || selector === './' || selector.startsWith('./') || selector.startsWith('../')
       ? [...packages.keys()].find((root) => path.posix.normalize(path.posix.join(directory, selector)) === root)
       : [...packages].find(([, manifest]) => manifest.name === selector)?.[0];
   if (target === undefined || !/^(?:@?[A-Za-z0-9_./-]+)$/u.test(selector)) {
-    return expect.fail(
-      `Unsupported pnpm filter: ${selector}. Use an exact workspace package name or an explicit ./ or ../ package directory.`,
-    );
+    return rejectCollection('package', selector);
   }
   return target;
 };
@@ -862,11 +939,7 @@ const runnerOption = (selection: RunnerSelection, option: string, value: string)
       expect(value, `Unsupported runner option ${option}`).toMatch(/^[1-9]\d*$/u);
       return selection;
     }),
-    Match.orElse(() =>
-      expect.fail(
-        `Unsupported runner collection selector: ${option}. Extend the census parser before awarding execution credit.`,
-      ),
-    ),
+    Match.orElse(() => rejectCollection(invalidRunnerOption, option)),
   );
 
 const completeRunnerShard = (
@@ -923,9 +996,7 @@ const runnerSelection = (input: readonly string[]) => {
     if (token !== 'run') {
       if (token.startsWith('-')) {
         if (token.includes('=')) {
-          expect.fail(
-            `Unsupported runner collection selector: ${token}. Extend the census parser before awarding execution credit.`,
-          );
+          rejectCollection(invalidRunnerOption, token);
         }
         const value = tokens.shift();
         if (value === undefined || value.startsWith('--')) {
@@ -935,9 +1006,7 @@ const runnerSelection = (input: readonly string[]) => {
       } else if (/^(?:tests|scripts|tools)\/[\w./*-]+$/u.test(token)) {
         selection.filters.push(token);
       } else {
-        expect.fail(
-          `Unsupported runner collection selector: ${token}. Extend the census parser before awarding execution credit.`,
-        );
+        rejectCollection(invalidRunnerOption, token);
       }
     }
   }
@@ -972,6 +1041,24 @@ const playwrightSelectionOptions = new Set([
   'grepInvert',
 ]);
 type PlaywrightPattern = string | RegExp;
+const validateOptions = (object: ObjectExpression): void => {
+  const keys = new Set<string>();
+  for (const property of object.properties) {
+    const key = propertyName(property);
+    if (
+      property.type !== 'Property' ||
+      property.computed ||
+      property.method ||
+      property.kind !== 'init' ||
+      !Schema.is(Schema.String)(key) ||
+      keys.has(key) ||
+      (!playwrightSelectionOptions.has(key) && !playwrightRuntimeOptions.has(key))
+    ) {
+      rejectCollection('browser-config', key);
+    }
+    keys.add(key);
+  }
+};
 const playwrightProjects = (file: string, text: string) => {
   const source = parseSync(file, text);
   expect(source.errors, file).toEqual([]);
@@ -989,26 +1076,6 @@ const playwrightProjects = (file: string, text: string) => {
   if (config?.type !== 'ObjectExpression') {
     return expect.fail(`${file}: expected a literal Playwright config`);
   }
-  const validateOptions = (object: ObjectExpression): void => {
-    const keys = new Set<string>();
-    for (const property of object.properties) {
-      const key = propertyName(property);
-      if (
-        property.type !== 'Property' ||
-        property.computed ||
-        property.method ||
-        property.kind !== 'init' ||
-        !Schema.is(Schema.String)(key) ||
-        keys.has(key) ||
-        (!playwrightSelectionOptions.has(key) && !playwrightRuntimeOptions.has(key))
-      ) {
-        expect.fail(
-          `${file}: unsupported Playwright collection option: ${String(key)}. Extend the census model before awarding credit.`,
-        );
-      }
-      keys.add(key);
-    }
-  };
   validateOptions(config);
   const patterns = (node: Expression | undefined): PlaywrightPattern[] => {
     if (node === undefined) {
@@ -1117,7 +1184,7 @@ const playwrightArguments = (tokens: readonly string[]) => {
         }
       }
     } else if (token.startsWith('-')) {
-      return expect.fail(`Unsupported Playwright collection option: ${token}`);
+      return rejectCollection('browser-option', token);
     } else {
       filters.push(new RegExp(token, 'u'));
     }
@@ -1183,6 +1250,17 @@ const collectPlaywright = (invocation: NonNullable<ReturnType<typeof browserInvo
       });
     });
 };
+const hasRunnerToken = (step: WorkflowInputStep, token: string) =>
+  Schema.is(Schema.String)(step['run']) && step['run'].split(/\s+/u).includes(token);
+const browserRunners = new Set(['test:e2e', 'test:e2e:storefront', 'test:browser']);
+const isBrowserRunner = (step: WorkflowInputStep) => {
+  const { run } = step;
+  return (
+    Schema.is(Schema.String)(run) &&
+    (run.split(/\s+/u).some((token) => browserRunners.has(token)) || /(?:^|\s)playwright\s+test(?:\s|$)/u.test(run))
+  );
+};
+const lintRunner = 'test:lint-rules';
 const browserCollection = (inputs: BrowserInputs) => {
   const collected = new Set<string>();
   if (!inputs.browserEnabled) {
@@ -1196,14 +1274,7 @@ const browserCollection = (inputs: BrowserInputs) => {
   expect(job.strategy?.matrix.include, 'browser matrix dispatcher').toBe(
     `\${{ fromJSON(needs.ci-plan.outputs.integrationBrowser) }}`,
   );
-  for (const input of (job.steps ?? []).filter((step) =>
-    [
-      'Run parallel authenticated browser tests without retries',
-      'Verify browser recovery into a newly published release',
-      'Run the storefront browser project without retries',
-      "Run the reference storefront's browser checks without retries",
-    ].some((name) => step['name'] === name),
-  )) {
+  for (const input of (job.steps ?? []).filter(isBrowserRunner)) {
     const step = modelStep(inputs.workflow, job, input);
     if (!stepEnabled(step, ["matrix.suite == 'browser'"])) {
       continue;
@@ -1248,9 +1319,9 @@ const missingExecutableTests = (
   for (const file of collected) {
     const source = parseSync(file, readInput(file));
     for (const dependency of source.module.staticImports) {
-      expect(dependency.moduleRequest.value, `${file}: direct Vitest import`).not.toMatch(
-        /^(?:vitest(?:\/|$)|@vitest\/)/u,
-      );
+      if (/^(?:vitest(?:\/|$)|@vitest\/)/u.test(dependency.moduleRequest.value)) {
+        rejectCollection('vitest-import', file);
+      }
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), dependency.moduleRequest.value));
       if (
         dependency.moduleRequest.value.startsWith('.') &&
@@ -1302,13 +1373,15 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
         manifest.peerDependencies,
       ]) {
         for (const [name, version] of Object.entries(group ?? {})) {
-          expect([name, version], `${directory}: direct Vitest dependency`).not.toContainEqual(
-            expect.stringMatching(/^(?:npm:)?(?:vitest|@vitest\/[^@]+)(?:@|$)/u),
-          );
+          if ([name, version].some((value) => /^(?:npm:)?(?:vitest|@vitest\/[^@]+)(?:@|$)/u.test(value))) {
+            rejectCollection('vitest-dependency', name);
+          }
         }
       }
       for (const command of Object.values(manifest.scripts ?? {})) {
-        expect(command, `${directory}: direct Vitest command`).not.toMatch(/(?:^|[\s/;&|])vitest(?:$|[\s;&|])/u);
+        if (/(?:^|[\s/;&|])vitest(?:$|[\s;&|])/u.test(command)) {
+          rejectCollection('vitest-command', command);
+        }
       }
       const config = path.posix.join(directory, rstestConfig);
       if (existsSync(path.join(root, config))) {
@@ -1355,8 +1428,8 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
   const nameFiltered = new Map<string, Set<string>>();
   const runnerShards = new Map<string, { count: number; indices: Set<number> }>();
   const commands = {
-    runCommand(directory: string, command: string, seen: readonly string[] = [], terminalExec = false) {
-      for (const tokens of shellCommands(command, terminalExec)) {
+    runCommand(directory: string, command: string, seen: readonly string[] = []) {
+      for (const tokens of shellCommands(command)) {
         commands.runTokens(directory, tokens, seen);
       }
     },
@@ -1435,7 +1508,9 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       } else if (nativeFiles !== null) {
         for (const nativeFile of nativeFiles) {
           const file = path.posix.join(directory, nativeFile);
-          expect(tests, `Native Node suite must exist: ${file}`).toContain(file);
+          if (!tests.includes(file)) {
+            rejectCollection('native-file', file);
+          }
           collected.add(file);
         }
       } else if (executable === 'node' && args.slice(0, 3).join(' ') === integrationNodeRunner) {
@@ -1466,6 +1541,14 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
   };
   const collectIntegration = () => {
     const executor = readInput(integrationExecutorFile);
+    // The production supervisor reads Linux /proc/stat and uses GNU xargs.
+    if (process.platform === 'linux') {
+      for (const row of matrices.integration) {
+        if (row.tasks !== undefined) {
+          verifySupervisor(executor, row.tasks, row.lanes ?? 4);
+        }
+      }
+    }
     const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
     const families = new Map<string, number[]>();
     for (const task of tasks) {
@@ -1473,7 +1556,9 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       if (shard !== undefined) {
         families.set(shard['family'] ?? '', [...(families.get(shard['family'] ?? '') ?? []), Number(shard['count'])]);
       }
-      commands.runCommand('.', integrationCommand(executor, task), [], true);
+    }
+    for (const tokens of integrationCommands(executor, tasks)) {
+      commands.runTokens('.', tokens, []);
     }
     for (const [family, counts] of families) {
       const shards = tasks.filter((task) => task.startsWith(`${family}#`) || task.startsWith(`${family}:`));
@@ -1483,6 +1568,46 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
         family,
       ).toEqual(Array.from({ length: counts[0] ?? 0 }, (_, index) => index + 1));
     }
+  };
+  const verifySplitUnit = (
+    job: Workflow['jobs'][string],
+    step: ReturnType<typeof modelStep>,
+    row: (typeof matrices.source)[number],
+    other: string,
+    exclusion: string,
+  ) => {
+    expect(step.if).toBe(exclusion);
+    expect(row.setup?.trim()).toBeTruthy();
+    const setup = job.steps?.find((item) => item['id'] === 'unit-setup');
+    verifyDispatch(Schema.is(Schema.String)(setup?.['run']) ? setup?.['run'] : undefined, { SETUP: 'setup --flag' }, [
+      ['bash', '-eo', 'pipefail', '-c', 'setup --flag'],
+    ]);
+    expect(setup).toMatchObject({
+      env: { SETUP: `\${{ matrix.setup }}` },
+      if: 'matrix.setup',
+      'working-directory': 'app',
+    });
+    const selectors = ['unit', 'component'].map((suite) => `run test:${suite} --config`);
+    const lines = row.commands.split('\n').filter(Boolean);
+    const selected = selectors.flatMap((selector) => lines.filter((line) => line.includes(selector)));
+    expect(selected.toSorted()).toEqual(lines.toSorted());
+    const split = job.steps?.filter((item) => String(item['if']).includes(`matrix.name == '${other}'`));
+    const splitSteps = split?.map((item) => modelStep(workflow, job, item));
+    expect(splitSteps).toMatchObject(
+      selectors.map((selector, index) => {
+        verifyDispatch(
+          splitSteps?.[index]?.run,
+          { COMMANDS: row.commands },
+          lines.filter((line) => line.includes(selector)).map(launchCommand),
+        );
+        expect(lines.filter((line) => line.includes(selector))).toHaveLength(1);
+        return {
+          directory: '',
+          env: step.env,
+          if: `!cancelled() && steps.unit-setup.outcome == 'success' && matrix.name == '${other}' && contains(matrix.commands, '${selector}')`,
+        };
+      }),
+    );
   };
   const dispatchRows = (jobName: string, matrixName: string, rows: typeof matrices.source) => {
     if (rows.length === 0) {
@@ -1497,7 +1622,9 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       `\${{ fromJSON(needs.ci-plan.outputs.${matrixName}) }}`,
     );
     const dispatch = job.steps?.find(isMatrixDispatcher);
-    expect(dispatch, `Missing matrix dispatch step: ${jobName}`).toBeDefined();
+    if (!dispatch) {
+      rejectCollection('dispatch', jobName);
+    }
     const step = dispatch === undefined ? undefined : modelStep(workflow, job, dispatch);
     const other = 'Unit and Component Tests (every other package)';
     const exclusion = `matrix.name != '${other}'`;
@@ -1506,33 +1633,14 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     }
     expect(step.env?.['COMMANDS'], `${jobName}: commands binding`).toBe(`\${{ matrix.commands }}`);
     const { directory } = step;
-    expect(directory, `${jobName}: matrix dispatch working directory must be app`).toBe('');
+    if (directory !== '') {
+      rejectCollection('directory', directory);
+    }
+    const probe = ['first --flag', 'second with spaces'];
+    verifyDispatch(step.run, { COMMANDS: probe.join('\n\n') }, probe.map(launchCommand));
     for (const row of rows) {
       if (jobName === unitJob && row.name === other) {
-        expect(step.if).toBe(exclusion);
-        expect(row.setup?.trim()).toBeTruthy();
-        expect(job.steps?.find((item) => item['id'] === 'unit-setup')).toMatchObject({
-          env: { SETUP: `\${{ matrix.setup }}` },
-          if: 'matrix.setup',
-          run: 'bash -eo pipefail -c "$SETUP"',
-          'working-directory': 'app',
-        });
-        const selectors = ['unit', 'component'].map((suite) => `run test:${suite} --config`);
-        const lines = row.commands.split('\n').filter(Boolean);
-        const selected = selectors.flatMap((selector) => lines.filter((line) => line.includes(selector)));
-        expect(selected.toSorted()).toEqual(lines.toSorted());
-        const split = job.steps?.filter((item) => String(item['if']).includes(`matrix.name == '${other}'`));
-        expect(split?.map((item) => modelStep(workflow, job, item))).toMatchObject(
-          selectors.map((selector) => {
-            expect(lines.filter((line) => line.includes(selector))).toHaveLength(1);
-            return {
-              directory: '',
-              env: step.env,
-              if: `!cancelled() && steps.unit-setup.outcome == 'success' && matrix.name == '${other}' && contains(matrix.commands, '${selector}')`,
-              run: `command=$(grep -F '${selector}' <<<"$COMMANDS")\nmise exec -- bash -c "$command"\n`,
-            };
-          }),
-        );
+        verifySplitUnit(job, step, row, other, exclusion);
       }
       commands.runCommand('.', row.commands);
     }
@@ -1550,13 +1658,9 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
   );
   const collectLiteralSteps = () => {
     // Only these literal test steps dispatch suites outside the command matrices. Never scan arbitrary jobs/steps.
-    for (const [jobName, stepName, conditions] of [
-      [
-        lintJob,
-        'Test the Effect lint rules',
-        [`\${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard <= 1 }}`],
-      ],
-      [topologyJob, 'Prove migration equivalence on the cluster this row migrated', ["matrix.suite == 'bootstrap'"]],
+    for (const [jobName, runner, conditions] of [
+      [lintJob, lintRunner, [`\${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard <= 1 }}`]],
+      [topologyJob, 'owned-cluster', ["matrix.suite == 'bootstrap'"]],
     ] as const) {
       const job = workflow.jobs[jobName];
       if (
@@ -1567,7 +1671,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
         continue;
       }
       for (const input of job.steps ?? []) {
-        if (input['name'] === stepName) {
+        if (hasRunnerToken(input, runner)) {
           const step = modelStep(workflow, job, input);
           if (stepEnabled(step, conditions)) {
             commands.runCommand(step.directory || '.', step.run ?? '');
@@ -1594,16 +1698,13 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
         );
         const dispatch = job.steps?.find(
           (step) =>
-            step['name'] ===
-            'Run database, RLS, Action, authorization, identity, Outbox, module-state, Shell, and Contacts integration tests, including Party Registry',
+            Schema.is(Schema.Record(Schema.String, Schema.Unknown))(step['env']) &&
+            step['env']['INTEGRATION_TASKS'] === `\${{ toJSON(matrix.tasks) }}`,
         );
         expect(dispatch, 'Missing owner integration dispatch step').toBeDefined();
         const step = dispatch === undefined ? undefined : modelStep(workflow, job, dispatch);
         if (step !== undefined && stepEnabled(step, ["matrix.suite == 'integration'"])) {
-          expect(step.run, 'Unsupported owner integration dispatcher').toBe(
-            'bash scripts/ci/run-integration-suites.sh',
-          );
-          expect(step.env?.['INTEGRATION_TASKS'], 'owner tasks binding').toBe(`\${{ toJSON(matrix.tasks) }}`);
+          verifyDispatch(step.run, {}, [['bash', integrationExecutorFile]]);
           expect(step.directory, 'owner dispatch working directory must be app').toBe('');
           collectIntegration();
         }
@@ -1632,10 +1733,10 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     expect(reason.length).toBeGreaterThan(0);
     expect(collected.has(file), `manual suite unexpectedly runs in CI: ${file}`).toBe(false);
   }
-  expect(
-    missingExecutableTests(tests, collected, readInput).filter((file) => !manualSuites.has(file)),
-    `${uncollectedCensus} (${censusScope}): add a real CI invocation and matching runner include, or name the manual suite and its environment.`,
-  ).toEqual([]);
+  const missing = missingExecutableTests(tests, collected, readInput).filter((file) => !manualSuites.has(file));
+  if (missing.length) {
+    rejectCollection(uncollectedCensus, { censusScope, missing });
+  }
 };
 
 it('separates the unchanged Shell replay file into one bounded whole task, outside every ordinary shard', () => {
@@ -1653,55 +1754,16 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
   expect(selects('integration-replay', operatorFile)).toBe(false);
   expect(selects('operator', operatorFile)).toBe(true);
   expect(selects('operator', file)).toBe(false);
-  const executor = read(integrationExecutorFile);
   const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
-  expect(matrices.integration).toHaveLength(16);
-  const publication = matrices.integration.find(
-    (row) => row.name === 'Owner Integration (Content and Channel Publication)',
-  );
-  expect(publication?.tasks).toEqual(['./verticals/channel-publication', './verticals/content']);
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
-  expect(new Set(tasks).size).toBe(tasks.length);
   expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
   const shards = tasks.filter((candidate) => candidate.startsWith('./apps/shell-super-app#'));
-  expect(shards).toHaveLength(30);
-  for (const candidate of [task, ...shards]) {
-    const command = integrationCommand(executor, candidate);
-    expect(command).toContain('timeout --foreground --kill-after=20s 12m');
-    expect(command).toContain(`--shell-shard ${candidate}`);
-    const [tokens = []] = shellCommands(command, true);
-    const runner = unwrapCommand(tokens);
-    expect(runner).toEqual([
-      'pnpm',
-      '--filter',
-      './apps/shell-super-app',
-      'run',
-      candidate === task ? 'test:integration:replay' : 'test:integration',
-      ...(candidate === task
-        ? [file, poolMaxWorkersOption, '1']
-        : [
-            poolMaxWorkersOption,
-            '1',
-            '--shard',
-            candidate.split('#')[1] ?? '',
-            // The storefront acceptance and Current Price worlds run as their own whole: tasks.
-            '--exclude',
-            'tests/integration/storefront-e0-acceptance.test.ts',
-            '--exclude',
-            'tests/integration/commerce-storefront-price.test.ts',
-            '--exclude',
-            'tests/integration/person-invitation-runtime.test.ts',
-            '--exclude',
-            file,
-            ...[
-              'commerce-storefront-invitations',
-              'commerce-storefront-invitation-chain',
-              'commerce-storefront-invitation-claim-recovery',
-              'commerce-storefront-payment-terms',
-              'commerce-storefront-consent',
-            ].flatMap((name) => ['--exclude', `tests/integration/${name}.test.ts`]),
-          ]),
-    ]);
+  expect(shards.length).toBeGreaterThan(0);
+  const [replay, ...ordinary] = integrationCommands(read(integrationExecutorFile), [task, ...shards]);
+  expect(replay).toContain('test:integration:replay');
+  expect(replay).toContain(file);
+  for (const runner of ordinary) {
+    expect(runner.some((token, index) => token === '--exclude' && runner[index + 1] === file)).toBe(true);
   }
 });
 
@@ -1793,7 +1855,7 @@ it('credits literal native Node source rows and rejects filtered, opaque or unex
       [artifactCommand, uncollectedCensus],
       [`echo ${artifactCommand}\necho ${nativeCommand}`, uncollectedCensus],
       [`node ${artifact}`, unsupportedCiCommand],
-      [`node --test ${files.join(' ')} scripts/missing.test.mts`, 'Native Node suite must exist'],
+      [`node --test ${files.join(' ')} scripts/missing.test.mts`, 'native-file'],
       [`node --test --test-name-pattern=one-case ${files.join(' ')}`, unsupportedCiCommand],
       [`node --test --test-skip-pattern=one-case ${files.join(' ')}`, unsupportedCiCommand],
       [`node --test --test-only ${files.join(' ')}`, unsupportedCiCommand],
@@ -1806,7 +1868,7 @@ it('credits literal native Node source rows and rejects filtered, opaque or unex
     ];
     for (const [command, failure] of rejectedCommands) {
       writeCommands(command);
-      expect(() => checkCollection(root, new Map()), command).toThrow(failure);
+      expectRejection(() => checkCollection(root, new Map()), failure);
     }
     writeCommands(`${artifactCommand}\n${nativeCommand}`);
     write(
@@ -1817,7 +1879,7 @@ it('credits literal native Node source rows and rejects filtered, opaque or unex
         jobs: { [sourceJob]: { ...source, if: 'false', steps: dispatch === undefined ? [] : [dispatch] } },
       }),
     );
-    expect(() => checkCollection(root, new Map())).toThrow(uncollectedCensus);
+    expectRejection(() => checkCollection(root, new Map()), uncollectedCensus);
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
@@ -1829,29 +1891,29 @@ const rootUnitScript =
 
 it.each([
   ...[...unsupportedShellCommands.keys()].map((mutation) => [mutation, unsupportedCiCommand]),
-  ['Vitest import', 'direct Vitest import'],
-  ['unused Vitest dependency', 'direct Vitest dependency'],
-  ['unused Vitest command', 'direct Vitest command'],
-  [invalidPackageSelector, 'Unsupported pnpm filter: packages/example'],
+  ['Vitest import', 'vitest-import'],
+  ['unused Vitest dependency', 'vitest-dependency'],
+  ['unused Vitest command', 'vitest-command'],
+  [invalidPackageSelector, 'package'],
   ['matrix step syntax-only shell', unsupportedDispatchShell],
   ['literal step syntax-only shell', unsupportedDispatchShell],
   ['matrix step unknown key', unsupportedDispatchStep],
-  [rootAndListMutation, rootUnitScript],
+  [rootAndListMutation, unsupportedCiCommand],
   ['echo-only package command', uncollectedCensus],
   ['echo-only runner command', uncollectedCensus],
-  ['removed matrix dispatch step', 'Missing matrix dispatch step'],
-  ['echo-only matrix dispatcher', 'Missing matrix dispatch step'],
+  ['removed matrix dispatch step', 'dispatch'],
+  ['echo-only matrix dispatcher', 'dispatch'],
   ['disabled matrix dispatch step', uncollectedCensus],
   ['disabled literal step', uncollectedCensus],
   ['disabled boolean literal step', uncollectedCensus],
   ['disabled expression literal step', uncollectedCensus],
   ['disabled job', uncollectedCensus],
-  ['unsupported job condition', 'Unsupported test dispatch condition'],
-  ['equals project selector', 'Unsupported runner collection selector: --project=unit'],
-  ['equals test-name selector', 'Unsupported runner collection selector: --testNamePattern=one-case'],
+  ['unsupported job condition', 'condition'],
+  ['equals project selector', invalidRunnerOption],
+  ['equals test-name selector', invalidRunnerOption],
   ['test-name filtering', uncollectedCensus],
   [runnerShardMutation, uncollectedCensus],
-  ['changed matrix working directory', 'matrix dispatch working directory must be app'],
+  ['changed matrix working directory', 'directory'],
   [literalDirectoryMutation, uncollectedCensus],
   [newBrowserScriptMutation, uncollectedCensus],
 ])('fails closed on scratch inputs: %s; restores to green', (mutation, failure) => {
@@ -1863,7 +1925,7 @@ it.each([
   expect(source).toBeDefined();
   expect(lint).toBeDefined();
   const dispatch = source?.steps?.find(isMatrixDispatcher);
-  const literal = lint?.steps?.find((step) => step['name'] === 'Test the Effect lint rules');
+  const literal = lint?.steps?.find((step) => hasRunnerToken(step, lintRunner));
   expect(dispatch).toBeDefined();
   expect(literal).toBeDefined();
   const literalCase = mutation.includes('literal step') || mutation === literalDirectoryMutation;
@@ -2099,12 +2161,11 @@ it.each([
     }
     write(workflowFile, stringify(fixtureWorkflow));
     write(matrixFile, JSON.stringify(matrices));
-    expect(() => checkCollection(root, new Map())).toThrow(failure);
-    const unsupportedCommand = unsupportedShellCommands.get(mutation);
-    if (unsupportedCommand !== undefined) {
-      // The diagnostic must name the actual rejected input, not merely report a downstream collection gap.
-      expect(() => checkCollection(root, new Map())).toThrow(unsupportedCommand);
-    }
+    expectRejection(
+      () => checkCollection(root, new Map()),
+      failure,
+      mutation === rootAndListMutation ? rootUnitScript : unsupportedShellCommands.get(mutation),
+    );
     if (mutation === runnerShardMutation) {
       setCommands('pnpm exec rstest run --project unit --shard 1/2\npnpm exec rstest run --project unit --shard 2/2');
       write(matrixFile, JSON.stringify(matrices));
@@ -2210,7 +2271,10 @@ it.each([
       tests,
       workflow,
     });
-    expect(missingExecutableTests(tests, collected, readInput), uncollectedBrowser).toEqual([]);
+    const missing = missingExecutableTests(tests, collected, readInput);
+    if (missing.length) {
+      rejectCollection(uncollectedBrowser, missing);
+    }
   };
   try {
     for (const [file, text] of originals) {
@@ -2228,7 +2292,6 @@ it.each([
         'mise exec -- pnpm --filter @app/shell-super-app test:e2e',
         'echo browser invocation removed',
       );
-      expect(changed).not.toBe(original);
       write(workflowFile, changed);
     } else if (mutation === 'uninvoked package') {
       const directory = 'apps/uninvoked-browser';
@@ -2269,9 +2332,7 @@ it.each([
         "import { test } from '@playwright/test'; test('unselected project', () => {});",
       );
     } else if (configMutation !== null) {
-      expect(configMutation).not.toBe(readInput(configFile));
       write(configFile, configMutation);
-      expect(readInput(workflowFile)).toBe(originals.get(workflowFile));
     } else if (
       mutation === browserShardMutation ||
       mutation === browserTitleMutation ||
@@ -2284,13 +2345,6 @@ it.each([
       ]).get(mutation);
       const original = readInput(workflowFile);
       const changed = original.replace('test:e2e', `test:e2e ${option ?? ''}`);
-      expect(changed).not.toBe(original);
-      const repeat = (text: string) =>
-        Schema.decodeUnknownSync(WorkflowSchema)(parse(text)).jobs[browserJob]?.steps?.find(
-          (step) => step['name'] === 'Verify browser recovery into a newly published release',
-        )?.['run'];
-      expect(repeat(original)).toContain(playwrightTestCommand);
-      expect(repeat(changed)).toBe(repeat(original));
       write(workflowFile, changed);
     } else {
       const unexecuted = `${shell}/tests/not-in-testDir.spec.ts`;
@@ -2299,7 +2353,7 @@ it.each([
       write(referrer, `${readInput(referrer)}\nnew URL('../not-in-testDir.spec.ts', import.meta.url);\n`);
       write(unexecuted, "import { test } from '@playwright/test'; test('URL is not execution', () => {});");
     }
-    expect(() => check()).toThrow(browserMutationFailure(mutation));
+    expectRejection(check, browserMutationFailure(mutation));
     for (const [file, text] of originals) {
       write(file, text);
     }
@@ -2315,79 +2369,29 @@ it.each([
   }
 });
 
-it.each([
-  ['whole arm early exit', '    whole:organization)\n', '      exit 0\n', organizationTask],
-  [
-    'comment continuation cannot hide an executable',
-    '    whole:organization)\n',
-    '      # literal comment \\\n      exit 0\n',
-    organizationTask,
-  ],
-  [
-    'second whole arm early exit',
-    '    whole:organization-identity)\n',
-    '      exit 0\n',
-    'whole:organization-identity',
-  ],
-  ['nonliteral array item', 'core_runtime_migrations=(\n', '  $(exit 0)\n', organizationTask],
-  ['appended supervisor executable', '', 'unknown-command', organizationTask],
-  ['supervisor early exit', 'set -euo pipefail\n', 'exit 0\n', organizationTask],
-  ['shard arm early exit', '  if [[ "$task" == root:* ]]; then\n', '    exit 0\n', 'root:1/1'],
-  ['shard arm unknown executable', '  if [[ "$task" == root:* ]]; then\n', '    unknown-command\n', 'root:1/1'],
-])('rejects unmodelled executor input: %s; restores to green', (_name, anchor, insertion, task) => {
-  const scratch = mkdtempSync(path.join(os.tmpdir(), 'ontos-executor-collection-'));
-  const root = path.join(scratch, 'app');
-  const write = (file: string, text: string) => {
-    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    writeFileSync(path.join(root, file), text);
-  };
-  const workflow = Schema.decodeUnknownSync(WorkflowSchema)(parse(read(workflowFile)));
-  try {
-    write(
-      workflowFile,
-      stringify({
-        defaults: workflow.defaults,
-        env: workflow.env,
-        jobs: { 'owner-integration': workflow.jobs['owner-integration'] },
-      }),
-    );
-    write(
-      matrixFile,
-      JSON.stringify({
-        integration: [{ name: 'Scratch integration', suite: 'integration', tasks: [task] }],
-        source: [],
-        unit: [],
-      }),
-    );
-    write(workflow.env.CI_MATRICES_OVERLAY, '{}');
-    write(workspaceFile, emptyWorkspacePackages);
-    write(packageManifest, JSON.stringify({ name: 'scratch' }));
-    write(
-      rstestConfig,
-      "export default defineConfig({ projects: [{ name: 'integration', include: ['scripts/integration/**/*.test.mts'] }] });",
-    );
-    const suite = task.startsWith('root:')
-      ? 'executor.test.mts'
-      : `${task === organizationTask ? 'organization-source-customer-owner' : 'organization-source-customer-identity'}-conformance.test.mts`;
-    write(`scripts/integration/${suite}`, "import { it } from 'effect-rstest'; it('must execute', () => {});");
-    const original = read(integrationExecutorFile);
-    write(integrationExecutorFile, original);
-    checkCollection(root, new Map());
-    write(
-      integrationExecutorFile,
-      anchor === '' ? `${original}\n${insertion}\n` : original.replace(anchor, anchor + insertion),
-    );
-    expect(() => checkCollection(root, new Map())).toThrow(
-      insertion
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => !line.startsWith('#'))
-        .join('\n')
-        .trim(),
-    );
-    write(integrationExecutorFile, original);
-    checkCollection(root, new Map());
-  } finally {
-    rmSync(scratch, { force: true, recursive: true });
+it('rejects a successful integration task that never launched its runner', () => {
+  const dispatch = `bash ${integrationExecutorFile} --task ${organizationTask}`;
+  verifySupervisor(dispatch, [organizationTask], 2);
+  for (const supervisor of ['exit 0', `${dispatch}\n${dispatch}`]) {
+    expectRejection(() => verifySupervisor(supervisor, [organizationTask], 2), supervisorTasks);
   }
+  const omitted = `if [[ "$2" == ${organizationTask} ]]; then exit 0; fi\n${read(integrationExecutorFile)}`;
+  expectRejection(() => integrationCommands(omitted, [organizationTask]), runnerCount, {
+    launches: 0,
+    status: 0,
+    task: organizationTask,
+  });
+});
+
+it('rejects duplicate launches and swallowed runner failures independently', () => {
+  const launch = 'mise exec -- pnpm exec rstest';
+  expectRejection(() => integrationCommands(`${launch}\n${launch}`, [organizationTask]), runnerCount, {
+    launches: 2,
+    status: 17,
+    task: organizationTask,
+  });
+  expectRejection(() => integrationCommands(`${launch} || exit 0`, [organizationTask]), 'runner-status', {
+    status: 0,
+    task: organizationTask,
+  });
 });

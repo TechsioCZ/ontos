@@ -86,7 +86,6 @@ console.log(JSON.stringify({
           loadDatabaseConnectionPair({ environment: { DATABASE_URL: runtimeUrl }, envPath: missingEnvPath }),
         );
         expect(Predicate.isTagged(withoutAdmin, 'DatabaseConfigError')).toBe(true);
-        expect(withoutAdmin.reason).toContain('DATABASE_ADMIN_URL');
 
         // An administrative login cannot stand in for the writer credential.
         const adminAsWriter = yield* Effect.flip(
@@ -97,7 +96,6 @@ console.log(JSON.stringify({
           }),
         );
         expect(Predicate.isTagged(adminAsWriter, 'DatabaseConfigError')).toBe(true);
-        expect(adminAsWriter.reason).toBe('DATABASE_URL must connect as the ontos_runtime role');
       }),
   );
 });

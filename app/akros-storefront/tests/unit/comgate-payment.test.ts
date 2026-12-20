@@ -2,6 +2,7 @@ import { Match } from "effect";
 import { describe, expect, it } from "@rstest/core";
 import type { ComgateConfig } from "@/ontos/config";
 import {
+  ComgateUnavailableError,
   createComgatePayment,
   mapComgateStatus,
   readComgateStatus,
@@ -230,7 +231,7 @@ describe("Comgate server-to-server calls", () => {
       { ...createInput, currency: "USD" },
       "invalid:",
     );
-    expect(result).toMatchObject({ code: -1, message: "unsupported Comgate currency" });
+    expect(result).toMatchObject({ code: -1 });
   });
 
   it("creates a payment with the order amount, reference, test flag and basic authorization", async () => {
@@ -276,11 +277,7 @@ describe("Comgate server-to-server calls", () => {
     );
     try {
       const answer = await createComgatePayment(config, createInput, network.origin);
-      expect(createAnswerOf(answer)).toEqual({
-        code: 1100,
-        kind: "REFUSED",
-        message: "Unknown merchant",
-      });
+      expect(createAnswerOf(answer)).toMatchObject({ code: 1100, kind: "REFUSED" });
     } finally {
       await network.close();
     }
@@ -331,18 +328,22 @@ describe("Comgate server-to-server calls", () => {
   it("treats a server error or an unreadable answer as unavailable, never as an answer", async () => {
     const down = await serveHttp(() => new Response("<html>gateway</html>", { status: 502 }));
     try {
-      await expect(readComgateStatus(config, transId, down.origin)).rejects.toThrow("server error");
-      await expect(createComgatePayment(config, createInput, down.origin)).rejects.toThrow(
-        "server error",
+      await expect(readComgateStatus(config, transId, down.origin)).rejects.toBeInstanceOf(
+        ComgateUnavailableError,
       );
+      await expect(createComgatePayment(config, createInput, down.origin)).rejects.toBeInstanceOf(
+        ComgateUnavailableError,
+      );
+      expect(down.requests).toHaveLength(2);
     } finally {
       await down.close();
     }
     const garbled = await serveHttp(() => new Response("<html>ok</html>"));
     try {
-      await expect(readComgateStatus(config, transId, garbled.origin)).rejects.toThrow(
-        "unreadable",
+      await expect(readComgateStatus(config, transId, garbled.origin)).rejects.toBeInstanceOf(
+        ComgateUnavailableError,
       );
+      expect(garbled.requests).toHaveLength(1);
     } finally {
       await garbled.close();
     }

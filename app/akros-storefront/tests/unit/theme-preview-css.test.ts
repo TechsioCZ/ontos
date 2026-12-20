@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import type { CSSStyleRule } from "happy-dom";
+import { Window } from "happy-dom";
 import { fileURLToPath } from "node:url";
 import { getPostCssPlugins } from "next/dist/build/webpack/config/blocks/css/plugins";
 import { describe, expect, it } from "@rstest/core";
@@ -8,12 +9,35 @@ const appDirectory = fileURLToPath(new URL("../../", import.meta.url));
 
 describe("registered themes do not inherit the legacy raw AKROS palette", () => {
   it("executes the real token import and preserves all token values and their order", async () => {
-    const { css, file, source } = await themeImportRuntime.runPromise(readScopedDefaultTheme);
-    const original = await readFile(file, "utf-8");
-    expect(source).toBe(original);
-    expect(css).toBe(original.replace(":root {", ":root:where(:not([data-theme])) {"));
-    expect(css).not.toContain(":root {");
-    expect(css).toContain(":root:where(:not([data-theme])) {");
+    const { css, source } = await themeImportRuntime.runPromise(readScopedDefaultTheme);
+    const window = new Window();
+    try {
+      const root = window.document.documentElement;
+      const isStyleRule = (rule: InstanceType<typeof window.CSSRule>): rule is CSSStyleRule =>
+        Object.prototype.isPrototypeOf.call(window.CSSStyleRule.prototype, rule);
+      const declarations = (stylesheet: string) => {
+        const sheet = new window.CSSStyleSheet();
+        sheet.replaceSync(stylesheet);
+        return sheet.cssRules.flatMap((rule) => {
+          if (!isStyleRule(rule) || !root.matches(rule.selectorText)) {
+            return [];
+          }
+          return Array.from({ length: rule.style.length }, (_, index) => {
+            const name = rule.style.item(index);
+            return [name, rule.style.getPropertyValue(name), rule.style.getPropertyPriority(name)];
+          });
+        });
+      };
+      const defaults = declarations(source);
+      expect(defaults.length).toBeGreaterThan(0);
+      expect(declarations(css)).toEqual(defaults);
+      for (const theme of ["business", "akros", "n1"]) {
+        root.dataset.theme = theme;
+        expect(declarations(css)).toHaveLength(0);
+      }
+    } finally {
+      await window.happyDOM.close();
+    }
   });
 
   it("loads through Next's actual PostCSS configuration and plugin loader", async () => {
@@ -24,15 +48,5 @@ describe("registered themes do not inherit the legacy raw AKROS palette", () => 
     }
     const plugin = loadPlugin();
     expect(plugin).toMatchObject({ postcssPlugin: "storefront-scoped-default-theme" });
-  });
-
-  it("uses the kit's actual scoped brand registry without editing or copying it", async () => {
-    const css = await readFile(
-      new URL(import.meta.resolve("@techsio/ui-kit/tokens/figma/brand-overrides")),
-      "utf-8",
-    );
-    for (const theme of ["business", "akros", "n1"]) {
-      expect(css).toContain(`[data-theme="${theme}"]`);
-    }
   });
 });

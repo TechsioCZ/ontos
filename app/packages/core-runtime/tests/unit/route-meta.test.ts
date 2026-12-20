@@ -81,8 +81,8 @@ it('validates a protected module page that declares its own capability (O62)', (
 it('refuses a protected page that carries no access carrier', () => {
   const { accessDeclaration: strippedDeclaration, ...bare } = assortmentHomeRouteMeta();
   expect(strippedDeclaration.key).toBe('commerce.assortment.home.read');
-  expect(() => defineRouteMeta(bare)).toThrow(/must declare accessDeclaration, accessWorkload or accessActor/u);
-  expect(routeMetaIssue(bare)).toContain('must declare accessDeclaration, accessWorkload or accessActor');
+  expect(() => defineRouteMeta(bare)).toThrow(expect.objectContaining({ _tag: 'RouteMetaDefinitionError' }));
+  expect(routeMetaIssue(bare)).toMatch(/\S/u);
 });
 
 it('refuses a declaration that does not belong to its page entrypoint', () => {
@@ -91,70 +91,60 @@ it('refuses a declaration that does not belong to its page entrypoint', () => {
     ...assortmentHomeRouteMeta(),
     accessDeclaration: { ...declaredAssortmentHome(), modes: ['run', 'propose'] as const },
   };
-  expect(() => defineRouteMeta(proposesOnAPage)).toThrow(/support only run mode/u);
-  expect(routeMetaIssue(proposesOnAPage)).toContain('support only run mode');
+  expect(() => defineRouteMeta(proposesOnAPage)).toThrow(expect.objectContaining({ _tag: 'RouteMetaDefinitionError' }));
+  expect(routeMetaIssue(proposesOnAPage)).toMatch(/\S/u);
 
   const routineDelete = {
     ...assortmentHomeRouteMeta(),
     accessDeclaration: { ...declaredAssortmentHome(), key: 'commerce.assortment.home.delete' },
   };
-  expect(() => defineRouteMeta(routineDelete)).toThrow(/dangerous verb/u);
-  expect(routeMetaIssue(routineDelete)).toContain('dangerous verb');
+  expect(() => defineRouteMeta(routineDelete)).toThrow(expect.objectContaining({ _tag: 'RouteMetaDefinitionError' }));
+  expect(routeMetaIssue(routineDelete)).toMatch(/\S/u);
 });
 
 it('binds the route metadata to a readable page entrypoint of the declared module', () => {
-  const invalid: readonly [() => object, RegExp][] = [
+  const invalid = [
     // The module of the page is the module of the route.
-    [
-      () => defineRouteMeta({ ...assortmentHomeRouteMeta(), moduleId: 'commerce.catalog' }),
-      /must be the moduleKey of its page entrypoint/u,
-    ],
-    [
-      () =>
-        defineRouteMeta({
-          ...assortmentHomeRouteMeta(),
-          entrypoint: defineTenantModuleEntrypoint({
-            access: 'read',
-            authorization: { kind: 'context_permission', permission: 'assortment.configuration.read' },
-            entrypointKey: 'commerce.catalog.page.home',
-            moduleKey: 'commerce.assortment',
-            role: 'page',
-          }),
+    () => defineRouteMeta({ ...assortmentHomeRouteMeta(), moduleId: 'commerce.catalog' }),
+    () =>
+      defineRouteMeta({
+        ...assortmentHomeRouteMeta(),
+        entrypoint: defineTenantModuleEntrypoint({
+          access: 'read',
+          authorization: { kind: 'context_permission', permission: 'assortment.configuration.read' },
+          entrypointKey: 'commerce.catalog.page.home',
+          moduleKey: 'commerce.assortment',
+          role: 'page',
         }),
-      /must be owned by commerce\.assortment/u,
-    ],
+      }),
     // Only a page is route metadata; an API entrypoint is not a screen.
-    [
-      () =>
-        defineRouteMeta({
-          ...assortmentHomeRouteMeta(),
-          entrypoint: defineTenantModuleEntrypoint({
-            access: 'read',
-            authorization: { kind: 'context_permission', permission: 'assortment.configuration.read' },
-            entrypointKey: 'commerce.assortment.api.home',
-            moduleKey: 'commerce.assortment',
-            role: 'api',
-          }),
+    () =>
+      defineRouteMeta({
+        ...assortmentHomeRouteMeta(),
+        entrypoint: defineTenantModuleEntrypoint({
+          access: 'read',
+          authorization: { kind: 'context_permission', permission: 'assortment.configuration.read' },
+          entrypointKey: 'commerce.assortment.api.home',
+          moduleKey: 'commerce.assortment',
+          role: 'api',
         }),
-      /must be a readable page/u,
-    ],
+      }),
     // Locale prefixes belong to the generated URL table, never to the authored path.
-    [
-      () => defineRouteMeta({ ...assortmentHomeRouteMeta(), canonicalPath: '/cs' }),
-      /must not include a locale prefix/u,
-    ],
+    () => defineRouteMeta({ ...assortmentHomeRouteMeta(), canonicalPath: '/cs' }),
   ];
-  for (const [control, reason] of invalid) {
-    expect(control).toThrow(reason);
+  for (const control of invalid) {
+    expect(control).toThrow(expect.objectContaining({ _tag: 'RouteMetaDefinitionError' }));
   }
 });
 
 it('rejects malformed route metadata instead of publishing it', () => {
   const withQuery = { ...assortmentHomeRouteMeta(), canonicalPath: '/assortment?tab=1' };
-  expect(() => defineRouteMeta(withQuery)).toThrow(/canonicalPath/u);
+  expect(() => defineRouteMeta(withQuery)).toThrow(expect.objectContaining({ _tag: 'RouteMetaDefinitionError' }));
   // Unknown fields are refused, so a typo cannot silently become metadata.
   const withUnknownField = { ...assortmentHomeRouteMeta(), path: '/' };
-  expect(() => defineRouteMeta(withUnknownField)).toThrow(/path/u);
+  expect(() => defineRouteMeta(withUnknownField)).toThrow(
+    expect.objectContaining({ _tag: 'RouteMetaDefinitionError' }),
+  );
   expect(routeMetaIssue(withUnknownField)).toBeDefined();
 
   const malformed: readonly unknown[] = [

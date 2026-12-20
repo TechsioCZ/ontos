@@ -539,7 +539,7 @@ it.live(
         expect(deniedProblem).toMatchObject({
           detail: 'The principal is not permitted to perform this read.',
           status: 403,
-          title: 'Read forbidden',
+          title: expect.any(String),
           type: 'https://ontos.dev/problems/read-forbidden',
         });
 

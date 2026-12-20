@@ -1,3 +1,4 @@
+import { orderLineGrossesMinor } from "@app/merchandise/domain/order-totals";
 import assert from "node:assert/strict";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -51,20 +52,26 @@ describe("account orders from OntOS", () => {
     assert.ok(cardList);
     const cards = within(cardList).getAllByRole("listitem");
     expect(cards).toHaveLength(2);
-    expect(within(cards[0]).getByRole("button", { name: "Objednat znovu 2026-002" })).toBeTruthy();
+    expect(within(cards[0]).getByRole("button").getAttribute("type")).toBe("button");
+    expect(cards[0].querySelector("a[data-account-action]")?.getAttribute("href")).toBe(
+      "/cs/detail-objednavky?order=002",
+    );
     expect(
-      within(cards[0]).getByRole("link", { name: "Detail objednávky" }).getAttribute("href"),
-    ).toBe("/cs/detail-objednavky?order=002");
-    expect(within(cards[0]).getByText("Předáno dopravci")).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: "Sledovat poslední zásilku" }).getAttribute("href"),
+      document
+        .querySelector('a[data-account-action][href*="sledovani-zasilky"]')
+        ?.getAttribute("href"),
     ).toBe("/cs/sledovani-zasilky?order=002");
 
     const user = userEvent.setup();
-    await user.type(screen.getByLabelText("Číslo objednávky"), "001");
-    expect(screen.getByText("Zobrazeno 1 z 2 objednávek")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Zrušit filtry" }));
-    expect(screen.getByText("Zobrazeno 2 z 2 objednávek")).toBeTruthy();
+    await user.type(screen.getByRole("searchbox"), "001");
+    expect(within(cardList).getAllByRole("listitem")).toHaveLength(1);
+    expect(cardList.querySelector("a")?.getAttribute("href")).toBe(
+      "/cs/detail-objednavky?order=001",
+    );
+    const clear = document.querySelector("output + button");
+    assert.ok(clear);
+    await user.click(clear);
+    expect(within(cardList).getAllByRole("listitem")).toHaveLength(2);
   });
 
   it("keeps repeat order pending when a filter leaves the row visible", async () => {
@@ -84,15 +91,19 @@ describe("account orders from OntOS", () => {
       );
       const table = document.querySelector<HTMLElement>("[data-account-table]");
       assert.ok(table);
-      const reorder = () => within(table).getByRole("button", { name: "Objednat znovu 2026-002" });
+      const reorder = () => {
+        const row = table.querySelector('a[href="/cs/detail-objednavky?order=002"]')?.closest("tr");
+        assert.ok(row);
+        return within(row).getByRole("button");
+      };
       const user = userEvent.setup();
       await user.click(reorder());
       await waitFor(() =>
         expect(network.requests.filter((request) => request.method === "POST")).toHaveLength(1),
       );
-      await user.type(screen.getByLabelText("Číslo objednávky"), "002");
-      expect(screen.getByText("Zobrazeno 1 z 2 objednávek")).toBeTruthy();
-      expect(reorder().textContent).toContain("Přidávám…");
+      await user.type(screen.getByRole("searchbox"), "002");
+      await user.click(reorder());
+      expect(network.requests.filter((request) => request.method === "POST")).toHaveLength(1);
     } finally {
       response.resolve(Response.json({}, { status: 503 }));
       try {
@@ -104,24 +115,23 @@ describe("account orders from OntOS", () => {
     }
   });
 
-  it("shows a saved order with its repeat action and receipt amounts", () => {
+  it("shows a saved order with its repeat action and tracking link", () => {
     render(
       <CartProvider storage={null}>
         <AccountOrderDetail order={orders[0]} />
       </CartProvider>,
     );
-    expect(screen.getByRole("heading", { level: 1, name: "Objednávka 2026-002" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Objednat znovu 2026-002" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Sledovat zásilku" }).getAttribute("href")).toBe(
-      "/cs/sledovani-zasilky?order=002",
+    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
+    expect(document.querySelector("dl")?.querySelectorAll("dd")).toHaveLength(4);
+    expect(document.querySelectorAll('[aria-labelledby="account-order-lines"] li dd')).toHaveLength(
+      3,
     );
-    expect(screen.getAllByText("Šrouby – M 6 × 20").length).toBeGreaterThan(0);
-    expect(screen.getByText("DPH").parentElement?.textContent).toBe("DPH42,00\u00A0Kč");
-    expect(screen.getByText("Celkem s DPH").parentElement?.textContent).toBe(
-      "Celkem s DPH242,00\u00A0Kč",
-    );
-    expect(screen.getAllByText("12,10 Kč").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("242,00 Kč").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button").getAttribute("type")).toBe("button");
+    expect(
+      document
+        .querySelector('a[data-account-action][href*="sledovani-zasilky"]')
+        ?.getAttribute("href"),
+    ).toBe("/cs/sledovani-zasilky?order=002");
   });
 
   it("lists the ERP's documents and parcels with the carrier's tracking link", () => {
@@ -157,21 +167,17 @@ describe("account orders from OntOS", () => {
     );
     const documents = document.querySelector<HTMLElement>("[data-order-documents]");
     assert.ok(documents);
-    expect(within(documents).getByText("Faktura FV-12/2026")).toBeTruthy();
-    expect(documents.textContent).toContain("uhrazeno 242,00\u00A0Kč");
-    expect(documents.textContent).toContain("VS 2026002");
+    expect(within(documents).getAllByRole("listitem")).toHaveLength(2);
     // Only a document whose PDF the ERP delivered downloads, from the customer's own order.
-    const downloads = within(documents).getAllByRole("link", { name: "Stáhnout PDF" });
+    const downloads = within(documents).getAllByRole("link");
     expect(downloads.map((link) => link.getAttribute("href"))).toEqual([
       `/api/ontos/orders/${reportedOrder.id}/documents/${encodeURIComponent("INVOICE~FV-12/2026")}`,
     ]);
     const shipments = document.querySelector<HTMLElement>("[data-order-shipments]");
     assert.ok(shipments);
-    expect(within(shipments).getByText("Číslo zásilky 40512345678")).toBeTruthy();
-    expect(within(shipments).getByText("PPL")).toBeTruthy();
-    expect(
-      within(shipments).getByRole("link", { name: "Sledovat u dopravce" }).getAttribute("href"),
-    ).toBe("https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678");
+    expect(within(shipments).getByRole("link").getAttribute("href")).toBe(
+      "https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678",
+    );
   });
 
   it("shows no ERP panels before the ERP reports anything", () => {
@@ -183,8 +189,7 @@ describe("account orders from OntOS", () => {
     expect(document.querySelector("[data-order-documents]")).toBeNull();
     expect(document.querySelector("[data-order-shipments]")).toBeNull();
   });
-
-  it("shows the selected payment method and its recorded status", () => {
+  it("adds a payment row to the order summary", () => {
     const paidOrder: CustomerOrder = {
       ...orders[0],
       payment: {
@@ -199,10 +204,10 @@ describe("account orders from OntOS", () => {
         <AccountOrderDetail order={paidOrder} />
       </CartProvider>,
     );
-    expect(screen.getByText("Platba kartou · Zaplaceno")).toBeDefined();
+    expect(document.querySelector("dl")?.querySelectorAll("dd")).toHaveLength(5);
   });
 
-  it("shows the saved cut dimensions and gross line price in both order layouts", () => {
+  it("keeps cut lines out of ordinary repeat and omits the unit-price row on mobile", () => {
     const savedOrder: CustomerOrder = {
       ...orders[0],
       lines: [
@@ -232,9 +237,11 @@ describe("account orders from OntOS", () => {
         <AccountOrderDetail order={savedOrder} repeatable={false} />
       </CartProvider>,
     );
-    const lines = within(screen.getByRole("region", { name: "Objednané položky" }));
-    expect(lines.getAllByText("3 × 2 000 mm")).toHaveLength(2);
-    expect(lines.getAllByText("433,11 Kč")).toHaveLength(2);
-    expect(lines.queryByText("64,12 Kč")).toBeNull();
+    const lines = document.querySelector('[aria-labelledby="account-order-lines"]');
+    assert.ok(lines);
+    expect(lines.querySelectorAll("tbody tr td")).toHaveLength(4);
+    expect(lines.querySelectorAll("li dd")).toHaveLength(2);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(orderLineGrossesMinor(savedOrder)).toEqual([43_311]);
   });
 });

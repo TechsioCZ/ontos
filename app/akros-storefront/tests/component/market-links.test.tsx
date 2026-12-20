@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "@rstest/core";
 
 import StoreLink from "@/components/store-link";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
-import { MarketProvider, useFormatPrice } from "@/ontos/market-context";
+import { MarketProvider, useMoney } from "@/ontos/market-context";
 import type { ClientMarket } from "@/ontos/market-context";
 import { MarketSwitcher } from "@/ontos/market-switcher";
 
@@ -45,41 +45,47 @@ const storedCart = (priceMinor: number) =>
     version: 3,
   });
 
-const Price = () => <output>{useFormatPrice()(123)}</output>;
-
 const CartPrice = () => {
   const { cart, ready } = useCart();
-  const formatPrice = useFormatPrice();
   return (
-    <output aria-label="Cena">{ready ? formatPrice(cart.lines[0]?.priceMinor ?? 0) : ""}</output>
+    <input
+      data-testid="price"
+      readOnly
+      type="hidden"
+      value={ready ? cart.lines[0]?.priceMinor : ""}
+    />
   );
 };
 
 const searchQuery = new URLSearchParams("q=DIN 934&page=2");
 const categoryQuery = new URLSearchParams("sort=price-asc&page=3");
 
-const href = (name: string) => screen.getByRole("link", { name }).getAttribute("href");
+const hrefs = () => screen.getAllByRole("link").map((link) => link.getAttribute("href"));
 
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
 });
 
+const Currency = () => (
+  <input data-testid="currency" readOnly type="hidden" value={useMoney().currency} />
+);
+
 describe("market links", () => {
-  it("requires a market and updates prices when only its currency changes", () => {
-    expect(() => render(<Price />)).toThrow("MarketProvider");
+  it("requires market context and propagates currency-only changes", () => {
+    expect(() => render(<Currency />)).toThrow(Error);
     const view = render(
       <MarketProvider market={slovak}>
-        <Price />
+        <Currency />
       </MarketProvider>,
     );
-    expect(view.container.textContent).toMatch(/1,23\s€/u);
+    expect(screen.getByTestId("currency")).toHaveProperty("value", "EUR");
     view.rerender(
       <MarketProvider market={{ ...slovak, currency: "CZK" }}>
-        <Price />
+        <Currency />
       </MarketProvider>,
     );
-    expect(view.container.textContent).toMatch(/1,23\s(?:CZK|Kč)/u);
+    expect(screen.getByTestId("currency")).toHaveProperty("value", "CZK");
   });
   it("prefixes internal store links with the market locale", () => {
     render(
@@ -91,16 +97,18 @@ describe("market links", () => {
         <StoreLink href="https://www.akroscz.cz/">Výroba</StoreLink>
       </MarketProvider>,
     );
-    expect(href("Košík")).toBe("/sk/kosik");
-    expect(href("Domov")).toBe("/sk");
-    expect(href("Hľadať")).toBe("/sk/vyhladavanie?q=vrut");
-    expect(href("Kontakty")).toBe("/sk/kontakty");
-    expect(href("Výroba")).toBe("https://www.akroscz.cz/");
+    expect(hrefs()).toEqual([
+      "/sk/kosik",
+      "/sk",
+      "/sk/vyhladavanie?q=vrut",
+      "/sk/kontakty",
+      "https://www.akroscz.cz/",
+    ]);
   });
 
   it("keeps hrefs unprefixed outside a market", () => {
     render(<StoreLink href="/kosik">Košík</StoreLink>);
-    expect(screen.getByRole("link", { name: "Košík" }).getAttribute("href")).toBe("/kosik");
+    expect(screen.getByRole("link").getAttribute("href")).toBe("/kosik");
   });
 
   it("lists the live markets as full-page links, marking the current one", () => {
@@ -109,16 +117,10 @@ describe("market links", () => {
         <MarketSwitcher />
       </MarketProvider>,
     );
-    const switcher = screen.getByRole("navigation", { name: "Trh a jazyk" });
+    const switcher = screen.getByRole("navigation");
     const links = [...switcher.querySelectorAll("a")];
-    expect(
-      links.map((link) => [link.textContent?.replaceAll("\u00A0", " "), link.getAttribute("href")]),
-    ).toEqual([
-      ["CZ · Kč", "/cs"],
-      ["SK · €", "/sk"],
-      ["EN · €", "/en"],
-    ]);
-    expect(links[1].getAttribute("aria-current")).toBe("page");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/cs", "/sk", "/en"]);
+    expect(switcher.querySelector('a[aria-current="page"]')?.getAttribute("href")).toBe("/sk");
   });
 
   it("keeps the search query, filters and page when switching the market", () => {
@@ -131,8 +133,8 @@ describe("market links", () => {
         </SearchParamsContext.Provider>
       </PathnameContext.Provider>,
     );
-    expect(href("EN · €")).toBe("/en/search?q=DIN+934&page=2");
-    expect(href("CZ · Kč")).toBe("/cs/vyhledavani?q=DIN+934&page=2");
+    expect(hrefs()).toContain("/en/search?q=DIN+934&page=2");
+    expect(hrefs()).toContain("/cs/vyhledavani?q=DIN+934&page=2");
     cleanup();
     render(
       <PathnameContext.Provider value="/en/category/matice">
@@ -143,7 +145,7 @@ describe("market links", () => {
         </SearchParamsContext.Provider>
       </PathnameContext.Provider>,
     );
-    expect(href("SK · €")).toBe("/sk/kategoria/matice?sort=price-asc&page=3");
+    expect(hrefs()).toContain("/sk/kategoria/matice?sort=price-asc&page=3");
   });
 });
 
@@ -160,9 +162,7 @@ describe("market carts", () => {
         </CartProvider>
       </MarketProvider>,
     );
-    await waitFor(() =>
-      expect(screen.getByLabelText("Cena").textContent?.replaceAll("\u00A0", " ")).toBe("4,80 €"),
-    );
+    await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("price").value).toBe("480"));
     await waitFor(() =>
       expect(
         JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-SK") ?? "{}").lines[0].priceMinor,

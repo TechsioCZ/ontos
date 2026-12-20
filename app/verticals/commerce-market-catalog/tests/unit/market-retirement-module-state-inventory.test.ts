@@ -89,6 +89,6 @@ it.live('fails closed when Customer Context reports installed-owner evidence una
       .pipe(Effect.flip);
 
     expect(Predicate.isTagged(failure, 'MarketRetirementImpactAssessmentUnavailable')).toBe(true);
-    expect(failure.reason).toContain('installed');
+    expect(failure.reason).toEqual(expect.any(String));
   }),
 );

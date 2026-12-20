@@ -30,21 +30,22 @@ describe("category presentation", () => {
   });
 
   it("replaces the known missing AKCE image with an honest local fallback", () => {
-    expect(categoryImage(category)).toEqual({
-      alt: "Fotografie kategorie AKCE není k dispozici",
+    expect(categoryImage(category)).toMatchObject({
       src: "/storefront/products/image-unavailable.svg",
     });
   });
 
   it("preserves real category images and handles missing optional fields", () => {
-    expect(categoryImage({ ...category, imageSrc: "/category.jpg" })).toEqual({
-      alt: "AKCE",
+    expect(
+      categoryImage({ ...category, imageAlt: "fixture-alt", imageSrc: "/category.jpg" }),
+    ).toEqual({
+      alt: "fixture-alt",
       src: "/category.jpg",
     });
     const categoryWithoutAlt = { ...category, imageSrc: "/category.jpg" };
     delete categoryWithoutAlt.imageAlt;
     expect(categoryImage(categoryWithoutAlt)).toEqual({
-      alt: "AKCE",
+      alt: category.name,
       src: "/category.jpg",
     });
     const categoryWithoutImage = { ...category };

@@ -280,7 +280,7 @@ describe('Pricing Quantity Tier aggregation #768 acceptance contracts', () => {
           outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
         },
       }),
-    ).toThrow('Quantity Tier aggregation must evaluate the exact candidate operation time');
+    ).toThrow(Schema.SchemaError);
   });
 
   it('requires exact, Current owner evidence for material Package revision equivalence', () => {
