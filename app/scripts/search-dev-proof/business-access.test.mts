@@ -1,5 +1,5 @@
 import type { JsonBody } from './http.mts';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -65,6 +65,12 @@ const scenario = (mode: string) =>
       ver: 2,
     };
     const bearer = Redacted.make(`fixture.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`);
+    const renewed = Redacted.make(
+      `fixture.${Buffer.from(JSON.stringify({ ...claims, exp: 1000, iat: 700, principal: { ...claims.principal, tenantId: mode === 'wrongTenant' ? id(99) : tenantId } })).toString('base64url')}.fixture`,
+    );
+    let issued = 0;
+    let logins = 0;
+    const closed: string[] = [];
     const rows = new Map<number, string>();
     const revoked: string[] = [];
     const keys = new Map<string, string>();
@@ -72,6 +78,7 @@ const scenario = (mode: string) =>
     let reads = 0;
     let used = false;
     let writes = 0;
+    const attempts: number[] = [];
     const headers = { 'cache-control': 'no-store' };
     const json = (body: JsonBody, status = 200) => Response.json(body, { headers, status });
     const permissions = ['counterparty.access.read', 'counterparty.access.manage'];
@@ -89,6 +96,7 @@ const scenario = (mode: string) =>
       ) {
         return json({}, 400);
       }
+      attempts.push(logins);
       if (!replay) {
         writes += 1;
       }
@@ -99,9 +107,15 @@ const scenario = (mode: string) =>
         return json({ grant: { ...grant(n), principalId: id(99) }, outcome: 'APPLIED' }, 201);
       }
       if (n === 5 && mode === 'reused') {
+        rows.set(n, id(n + 17));
         return json({ grant: grant(n), outcome: 'ALREADY_ACTIVE' }, 201);
       }
-      rows.set(n, id(n + 17));
+      if (!replay) {
+        rows.set(n, id(n + 17));
+      }
+      if (n === 5 && mode.startsWith('doubleLost') && logins === 1) {
+        throw new Error('lost');
+      }
       if (n === 5 && ((mode === 'lost' && !replay) || mode === 'unknown')) {
         throw new Error('lost');
       }
@@ -159,21 +173,48 @@ const scenario = (mode: string) =>
       const req = new Request(input, init);
       const path = new URL(req.url).pathname;
       if (path.endsWith('/sign-in/email')) {
+        logins += 1;
+      }
+      const cookie = `__Secure-commerce-portal.session_token=admin${logins}`;
+      const authenticationNamespaceId = 'ontos.commerce.portal.better-auth.v1';
+      const session = {
+        authenticationNamespaceId,
+        expiresAt: new Date(logins === 1 ? 690_000 : 990_000).toISOString(),
+        providerSubjectId: mode === 'subject' ? 'wrong' : 'administrator',
+        sessionRef: `better-auth-session:${authenticationNamespaceId}:${logins}`,
+        subjectType: 'user',
+      };
+      if (path.endsWith('/sign-in/email')) {
         return Response.json(
-          {
-            outcome: 'SESSION_CREATED',
-            session: { providerSubjectId: mode === 'subject' ? 'wrong' : 'administrator' },
-          },
-          { headers: { 'set-cookie': '__Secure-commerce-portal.session_token=admin; Path=/; Secure; HttpOnly' } },
+          { outcome: 'SESSION_CREATED', session },
+          { headers: { 'set-cookie': `${cookie}; Path=/; Secure; HttpOnly` } },
         );
       }
+      if (path.endsWith('/get-session')) {
+        return req.headers.get('cookie') === cookie ? json({ session, state: 'authenticated' }) : json({}, 403);
+      }
+      if (req.url === 'https://shell.invalid/shell-super-app-api/auth/identity/external/resolve') {
+        return json({
+          authBindingId: id(40),
+          authenticationNamespaceId,
+          bindingRevision: 1,
+          bindingStatus: 'active',
+          outcome: 'RESOLVED',
+          principalId:
+            (used && mode === 'rebound') || (logins === 2 && mode === 'doubleLostRebound')
+              ? id(99)
+              : administrator.principalId,
+          tenantId,
+        });
+      }
       if (path.endsWith('/sign-out')) {
+        closed.push(req.headers.get('cookie') ?? '');
         out = true;
         return json({ outcome: 'SESSION_REVOKED' });
       }
       if (
         req.headers.get('ontos-channel') !== 'B2B' ||
-        req.headers.get('authorization') !== `Bearer ${Redacted.value(bearer)}`
+        req.headers.get('authorization') !== `Bearer ${Redacted.value(used ? renewed : bearer)}`
       ) {
         return json({}, 403);
       }
@@ -185,7 +226,7 @@ const scenario = (mode: string) =>
           status: 'RESOLVED',
         });
       }
-      if (req.headers.get('ontos-customer-session') !== '__Secure-commerce-portal.session_token=admin') {
+      if (req.headers.get('ontos-customer-session') !== cookie) {
         return json({}, 403);
       }
       if (path === '/storefront/v1/me') {
@@ -199,14 +240,20 @@ const scenario = (mode: string) =>
       }
       return await grants(req, path);
     };
-    const success = yield* Effect.isSuccess(
+    const exit = yield* Effect.exit(
       withBusinessAccess(
         {
           administrator,
           administratorSubject: Redacted.make('administrator'),
-          bearer,
+          apiKey: Redacted.make('resolve-secret'),
           client,
           compositionRevision,
+          issueBearer: Effect.sync(() => {
+            issued += 1;
+            return (used && mode === 'denied') || (issued === 2 && mode === 'doubleLostDenied')
+              ? Option.none()
+              : Option.some(used ? renewed : bearer);
+          }),
           pair: [
             binding(4),
             binding(
@@ -217,17 +264,36 @@ const scenario = (mode: string) =>
               ]).get(mode) ?? 15,
             ),
           ],
-          portal: { authBaseUrl: 'https://portal.invalid', trustedOrigin: 'https://shop.invalid' },
+          portal: {
+            authBaseUrl: 'https://shell.invalid/commerce-customer-context-api/api/portal-auth',
+            trustedOrigin: 'https://shop.invalid',
+          },
           runId: id(80),
+          shellOrigin: 'https://shell.invalid',
           storefrontApi: 'https://edge.invalid',
           tenantId,
         },
         Effect.sync(() => {
           used = true;
-        }).pipe(Effect.andThen(mode === 'failure' ? Effect.fail('stop') : Effect.void)),
+        }).pipe(
+          Effect.andThen(TestClock.setTime(700_000)),
+          Effect.andThen(mode === 'interrupt' ? Effect.interrupt : Effect.void),
+          Effect.andThen(mode === 'failure' ? Effect.fail('stop') : Effect.void),
+        ),
       ).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send)),
     );
-    return { out, reads, revoked, success, used, writes };
+    return {
+      attempts,
+      closed,
+      issued,
+      out,
+      reads,
+      remaining: [...rows.keys()],
+      revoked,
+      success: Exit.isSuccess(exit),
+      used,
+      writes,
+    };
   });
 const invalid = ['self', 'duplicate', 'session', 'impersonated', 'seller', 'wrongShop', 'expired', 'future', 'route'];
 const before = [...invalid, 'subject', 'missing', 'overlap', 'wide'];
@@ -255,9 +321,54 @@ for (const mode of [
       expect(result.revoked).toEqual(
         before.includes(mode) ? [] : [id(22), id(21)].slice(used || mode === 'during' ? 0 : 1),
       );
+      if (mode === 'refused' || mode === 'reused') {
+        expect(result.attempts).toEqual([1, 1]);
+      }
+      if (mode === 'reused' || mode === 'unknown') {
+        expect(result.remaining).toEqual([5]);
+      }
       if (result.success) {
         expect(result.reads).toBe(6);
       }
+    }),
+  );
+}
+
+for (const mode of ['expiredDuringBody', 'denied', 'wrongTenant', 'rebound']) {
+  it.effect(`business cleanup: ${mode}`, () =>
+    Effect.gen(function* verifyRenewal() {
+      const result = yield* scenario(mode);
+      const accepted = mode === 'expiredDuringBody';
+      expect(result.used).toBe(true);
+      expect(result.issued).toBe(2);
+      expect(result.success).toBe(accepted);
+      expect(result.revoked).toEqual(accepted ? [id(22), id(21)] : []);
+      expect(result.reads).toBe(accepted ? 6 : 4);
+      expect(result.closed).toEqual(
+        (accepted || mode === 'rebound' ? [1, 2] : [1]).map((n) => `__Secure-commerce-portal.session_token=admin${n}`),
+      );
+    }),
+  );
+}
+
+for (const mode of ['doubleLost', 'doubleLostDenied', 'doubleLostRebound', 'interrupt']) {
+  it.effect(`business recovery: ${mode}`, () =>
+    Effect.gen(function* verifyRecovery() {
+      const result = yield* scenario(mode);
+      const interrupted = mode === 'interrupt';
+      const recovered = interrupted || mode === 'doubleLost';
+      expect(result.success).toBe(false);
+      expect(result.used).toBe(interrupted);
+      expect(result.issued).toBe(2);
+      if (interrupted) {
+        expect(result.attempts).toEqual([1, 1]);
+        expect(result.reads).toBe(6);
+      } else {
+        expect(result.attempts).toEqual(recovered ? [1, 1, 1, 2] : [1, 1, 1]);
+        expect(result.reads).toBe(recovered ? 4 : 2);
+      }
+      expect(result.revoked).toEqual(recovered ? [id(22), id(21)] : []);
+      expect(result.remaining).toEqual(recovered ? [] : [4, 5]);
     }),
   );
 }

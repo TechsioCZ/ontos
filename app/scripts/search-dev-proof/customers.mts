@@ -1,7 +1,8 @@
 import { Effect, Option, Schema } from 'effect';
 
+import { COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH } from '../../verticals/commerce-customer-context/shared/deployment-paths.ts';
 import { StorefrontClientFileSchema, readJson } from './config.mts';
-import { check, needOnDev, record } from './report.mts';
+import { ProofRunIdSchema, check, needOnDev, record } from './report.mts';
 
 /*
  * The signed-in customers the storefront checks act as on DEV (#1626, #1645, #1691, #1696, #1705): one Retail shopper
@@ -77,6 +78,14 @@ const suppliedCustomers = Schema.Struct({
       companyA: Schema.optionalKey(company),
       companyB: Schema.optionalKey(company),
       languageTag: Schema.optionalKey(nonEmpty),
+      provision: Schema.optionalKey(
+        Schema.Struct({
+          administrator: login,
+          resolveKey: Schema.RedactedFromValue(nonEmpty),
+          runId: ProofRunIdSchema,
+          validFrom: nonEmpty,
+        }),
+      ),
     }),
   ),
 });
@@ -109,11 +118,64 @@ export const BUSINESS_CUSTOMERS_NEED =
   'attempts (ONTOS_STOREFRONT_ROUTE_LIMITS); all written to the `b2b` member of ' +
   '~/.config/ontos-dev/storefront-customers.json (600).';
 
+const devPortal = (shellOrigin: string, devConfig: string) =>
+  Effect.gen(function* deploymentPortal() {
+    const origin = Schema.String.check(
+      Schema.makeFilter(
+        (value) => URL.canParse(value) && value.startsWith('https://') && new URL(value).origin === value,
+      ),
+    );
+    const deployment = yield* readJson(
+      'DEV portal origins',
+      devConfig,
+      Schema.Struct({
+        origins: Schema.Struct({ shell: Schema.Literal(shellOrigin), storefront: origin }),
+      }),
+      false,
+    );
+    if (deployment.reason !== 'read' || !Schema.is(origin)(shellOrigin)) {
+      yield* record(
+        check(PHASE, 'storefront customers', 'FAIL', { expected: 'canonical DEV Shell and storefront origins' }),
+      );
+      return Option.none<PortalEndpoint>();
+    }
+    // Compare the wire strings before URL parsing can erase userinfo, explicit ports or path segments.
+    return Option.some({
+      authBaseUrl: `${shellOrigin}${COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH}`,
+      trustedOrigin: deployment.value.origins.storefront,
+    });
+  });
+
+export const setupPortal = (shellOrigin: string, devConfig: string, flags: PortalEndpoint) =>
+  devPortal(shellOrigin, devConfig).pipe(
+    Effect.map(
+      Option.filter(
+        (expected) => expected.authBaseUrl === flags.authBaseUrl && expected.trustedOrigin === flags.trustedOrigin,
+      ),
+    ),
+  );
+
 /** Reads the customers file; each missing part is MISSING with what DEV lacks, never a failure of the run's inputs. */
-export const loadCustomers = (path: string) =>
+export const loadCustomers = (path: string, shellOrigin: string, devConfig: string) =>
   Effect.gen(function* customers() {
     const step = 'storefront customers';
-    const read = yield* readJson(step, path, suppliedCustomers, true);
+    const expected = yield* devPortal(shellOrigin, devConfig);
+    if (Option.isNone(expected)) {
+      return Option.none<StorefrontCustomers>();
+    }
+    const endpoint = Schema.Struct({
+      authBaseUrl: Schema.Literal(expected.value.authBaseUrl),
+      trustedOrigin: Schema.Literal(expected.value.trustedOrigin),
+    });
+    const read = yield* readJson(
+      step,
+      path,
+      Schema.Struct({
+        ...suppliedCustomers.fields,
+        portal: endpoint.pipe(Schema.decodeTo(StorefrontCustomersFileSchema.fields.portal)),
+      }),
+      true,
+    );
     if (read.reason === 'absent') {
       yield* record(check(PHASE, step, 'MISSING', { expected: 'the DEV storefront customers file', fields: { path } }));
       yield* needOnDev(RETAIL_CUSTOMER_NEED);

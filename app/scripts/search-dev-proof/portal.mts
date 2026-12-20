@@ -1,6 +1,10 @@
+import {
+  CommerceSessionReferenceSchema,
+  ExternalUserSubjectSchema,
+} from '../../verticals/commerce-customer-context/shared/portal-auth-contracts.ts';
 import { CommercePortalAuthProviderSubjectIdSchema } from '../../verticals/commerce-customer-context/api/portal-auth/session/contracts.ts';
-import { Effect, Option, Redacted, Result, Schema } from 'effect';
-import { Cookies, HttpClient, HttpClientRequest } from 'effect/http';
+import { Context, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 
 import {
   StorefrontProductSearchResultsSchema,
@@ -19,6 +23,8 @@ import type { StorefrontRoute } from './storefront.mts';
  * printed: a check only ever reports statuses, problem codes and Product IDs.
  */
 
+const noRedirect = (context: Context.Context<never>) =>
+  Context.add(context, FetchHttpClient.RequestInit, { cache: 'no-store', credentials: 'omit', redirect: 'error' });
 const ROUTES = {
   full: '/storefront/v1/searches',
   listing: '/storefront/v1/product-searches',
@@ -28,6 +34,13 @@ const SESSION_COOKIE = /^(?:__Secure-)?commerce-portal\.session_token$/u;
 const SignedInSchema = Schema.Struct({ outcome: Schema.Literal('SESSION_CREATED') });
 const LoginSubject = Schema.fromJsonString(
   Schema.Struct({ session: Schema.Struct({ providerSubjectId: CommercePortalAuthProviderSubjectIdSchema }) }),
+);
+const loginReference = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      session: Schema.Struct({ ...ExternalUserSubjectSchema.fields, sessionRef: CommerceSessionReferenceSchema }),
+    }),
+  ),
 );
 const SignedOutSchema = Schema.Struct({ outcome: Schema.Literal('SESSION_REVOKED') });
 
@@ -40,9 +53,11 @@ const expiryReceipt = Schema.decodeUnknownOption(
 );
 
 export interface PortalSignIn {
+  readonly authBaseUrl: string;
   readonly expiresAt: Option.Option<Redacted.Redacted<number>>;
   /** The one portal session cookie as a `Cookie` header value, only for a created session. */
   readonly session: Option.Option<Redacted.Redacted>;
+  readonly sessionRef: Option.Option<Redacted.Redacted>;
   /** The portal's HTTP status, or null when no answer arrived. */
   readonly status: number | null;
   readonly subject: Option.Option<Redacted.Redacted>;
@@ -60,11 +75,13 @@ export const signInPerson = (portal: PortalEndpoint, person: Pick<PortalPerson, 
       http
         .execute(request)
         .pipe(Effect.flatMap((response) => response.text.pipe(Effect.map((body) => ({ body, response }))))),
-    ).pipe(Effect.withTracerEnabled(false));
+    ).pipe(Effect.withTracerEnabled(false), Effect.updateContext(noRedirect));
     if (Result.isFailure(answered)) {
       return {
+        authBaseUrl: portal.authBaseUrl,
         expiresAt: Option.none(),
         session: Option.none(),
+        sessionRef: Option.none(),
         status: null,
         subject: Option.none(),
       } satisfies PortalSignIn;
@@ -91,7 +108,18 @@ export const signInPerson = (portal: PortalEndpoint, person: Pick<PortalPerson, 
         ),
       ),
     );
-    return { expiresAt, session, status: response.status, subject } satisfies PortalSignIn;
+    const sessionRef = session.pipe(
+      Option.flatMap(() => loginReference(body)),
+      Option.map(({ session: receipt }) => Redacted.make(receipt.sessionRef)),
+    );
+    return {
+      authBaseUrl: portal.authBaseUrl,
+      expiresAt,
+      session,
+      sessionRef,
+      status: response.status,
+      subject,
+    } satisfies PortalSignIn;
   });
 
 /** The portal's sign-out of this session: it revokes the session itself, not only the browser's cookie. */
@@ -104,7 +132,7 @@ export const signOutPerson = (portal: PortalEndpoint, session: Redacted.Redacted
         HttpClientRequest.setHeaders({ cookie: Redacted.value(session), origin: portal.trustedOrigin }),
         HttpClientRequest.bodyJsonUnsafe({}),
       ),
-    ).pipe(Effect.withTracerEnabled(false));
+    ).pipe(Effect.withTracerEnabled(false), Effect.updateContext(noRedirect));
   });
 
 /** Whether the portal confirmed the revocation. */
@@ -125,7 +153,7 @@ export const verifyEmail = (portal: PortalEndpoint, token: Redacted.Redacted) =>
         HttpClientRequest.setUrlParam('token', Redacted.value(token)),
         HttpClientRequest.setHeader('origin', portal.trustedOrigin),
       ),
-    ).pipe(Effect.withTracerEnabled(false));
+    ).pipe(Effect.withTracerEnabled(false), Effect.updateContext(noRedirect));
   });
 
 /** Whether the portal verified the e-mail. */
@@ -153,7 +181,7 @@ export const askEdge = (caller: EdgeCaller, path: string, body?: JsonBody) =>
       onSome: (session) => base.pipe(HttpClientRequest.setHeader('ontos-customer-session', Redacted.value(session))),
     });
     const request = body === undefined ? withSession : withSession.pipe(HttpClientRequest.bodyJsonUnsafe(body));
-    return yield* exchange(http, request).pipe(Effect.withTracerEnabled(false));
+    return yield* exchange(http, request).pipe(Effect.withTracerEnabled(false), Effect.updateContext(noRedirect));
   });
 
 /** One Search route question as this caller. */

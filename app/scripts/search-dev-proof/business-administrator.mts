@@ -16,6 +16,7 @@ import type { StaffSession } from '../search-local/session.mts';
 import type { withBusinessAccess } from './business-access.mts';
 import type { provisionBusinessCompanies } from './business-companies.mts';
 import { SHELL_API } from './http.mts';
+import type { PortalSignIn } from './portal.mts';
 import { signedOut, signInPerson, signOutPerson } from './portal.mts';
 import { idempotencyKey, reason } from './seed.mts';
 import { withOwnerApiKey } from './storefront.mts';
@@ -128,10 +129,7 @@ const authority = ({ sellingLegalEntityId, session }: Setup, apiKey: Redacted.Re
 // authenticated resolution of this very session before making either permanent grant.
 export const bootstrapBusinessAdministrator = <E, R>(
   setup: Setup,
-  resolve: (
-    session: Redacted.Redacted,
-    subject: Redacted.Redacted,
-  ) => Effect.Effect<typeof PrincipalRefSchema.Type, E, R>,
+  resolve: (login: PortalSignIn) => Effect.Effect<typeof PrincipalRefSchema.Type, E, R>,
 ) =>
   Effect.gen(function* bootstrap() {
     if (!valid(setup)) {
@@ -153,7 +151,7 @@ export const bootstrapBusinessAdministrator = <E, R>(
             ) {
               return yield* failure();
             }
-            return yield* resolve(cookie, login.subject.value);
+            return yield* resolve(login);
           }),
         );
         if (!signedOut(yield* signOutPerson(portal, cookie))) {

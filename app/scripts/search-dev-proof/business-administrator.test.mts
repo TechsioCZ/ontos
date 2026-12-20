@@ -1,4 +1,4 @@
-import { Effect, Redacted, Result, Schema } from 'effect';
+import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -99,7 +99,12 @@ const exercise = (mode = 'ok') =>
         return Response.json(
           {
             outcome: 'SESSION_CREATED',
-            session: { providerSubjectId: loginSubject },
+            session: {
+              authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
+              providerSubjectId: loginSubject,
+              sessionRef: 'better-auth-session:ontos.commerce.portal.better-auth.v1:fixture',
+              subjectType: 'user',
+            },
           },
           { headers: { 'set-cookie': '__Secure-commerce-portal.session_token=admin; Path=/; Secure; HttpOnly' } },
         );
@@ -194,9 +199,14 @@ const exercise = (mode = 'ok') =>
               tenantId,
             },
           },
-          (cookie, subject) =>
-            Redacted.value(cookie) === '__Secure-commerce-portal.session_token=admin' &&
-            Redacted.value(subject) === 'administrator' &&
+          (login) =>
+            Option.isSome(login.sessionRef) &&
+            Redacted.value(login.sessionRef.value) ===
+              'better-auth-session:ontos.commerce.portal.better-auth.v1:fixture' &&
+            Option.isSome(login.session) &&
+            Option.isSome(login.subject) &&
+            Redacted.value(login.session.value) === '__Secure-commerce-portal.session_token=admin' &&
+            Redacted.value(login.subject.value) === 'administrator' &&
             mode !== 'mapping'
               ? Effect.succeed(recipient)
               : Effect.fail('private'),

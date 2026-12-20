@@ -17,6 +17,7 @@ import type {
 import { stepFailed } from '../search-local/outcomes.mts';
 import type { StorefrontClient } from './config.mts';
 import type { PortalEndpoint, PortalPerson } from './customers.mts';
+import { resolveBusinessBinding } from './business-binding.mts';
 import { matchesBinding, matchesMarket } from './business-pair.mts';
 import { decodeAnswer, exchange } from './http.mts';
 import type { Exchange } from './http.mts';
@@ -32,17 +33,20 @@ interface Binding {
 interface Access {
   readonly administrator: PortalPerson;
   readonly administratorSubject: Redacted.Redacted;
-  readonly bearer: Redacted.Redacted;
+  readonly apiKey: Redacted.Redacted;
   readonly client: StorefrontClient;
   readonly compositionRevision: string;
+  readonly issueBearer: Effect.Effect<Option.Option<Redacted.Redacted>, never, HttpClient.HttpClient>;
   readonly pair: readonly [Binding, Binding];
   readonly portal: PortalEndpoint;
   readonly runId: string;
+  readonly shellOrigin: string;
   readonly storefrontApi: string;
   readonly tenantId: string;
 }
 const failure = (step: string) =>
   stepFailed('storefront', step, 'owner-confirmed buyer access in this storefront', 'access not confirmed');
+const unresolved = 'buyer access cleanup unresolved';
 const permission = 'counterparty.profile.read';
 const required = ['counterparty.access.read', 'counterparty.access.manage'] as const;
 const path = (b: Binding) => `/storefront/v1/counterparties/${b.counterpartyRef.resourceId}/access-grants`;
@@ -50,7 +54,8 @@ const privateAnswer = (a: Exchange) =>
   a.headers?.some(([name, value]) => name === 'cache-control' && value === 'no-store') === true;
 const uuid = Schema.is(Schema.String.check(Schema.isUUID()));
 const valid = (
-  { administrator, administratorSubject, bearer, client, compositionRevision, pair, runId, tenantId }: Access,
+  { administrator, administratorSubject, client, compositionRevision, pair, runId, tenantId }: Access,
+  bearer: Redacted.Redacted,
   now: number,
 ) => {
   const token = Redacted.value(bearer);
@@ -97,6 +102,10 @@ interface Owned {
   readonly binding: Binding;
   readonly grantId: string;
 }
+interface Lease {
+  readonly created: Owned[];
+  pending: Binding | null;
+}
 const matches = (row: StorefrontCounterpartyAccessGrant, binding: Binding, created: readonly Owned[]) =>
   row.state === 'ACTIVE' &&
   row.permission === permission &&
@@ -110,8 +119,9 @@ const operations = (
   { administrator, client, pair, runId }: Access,
   caller: EdgeCaller,
   session: Redacted.Redacted,
-  created: Owned[],
+  lease: Lease,
 ) => {
+  const { created } = lease;
   const verify = Effect.gen(function* verifyAdministrator() {
     const query = new URLSearchParams({ marketId: client.marketId, sellingLegalEntityId: client.sellingLegalEntityId });
     const context = yield* askEdge({ ...caller, session: Option.none() }, `/storefront/v1/context?${query}`);
@@ -198,6 +208,9 @@ const operations = (
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const answer = yield* exchange(http, request);
         if (answer.status !== null && answer.status >= 400 && answer.status < 500 && answer.status !== 408) {
+          if (grantId === undefined && attempt === 0) {
+            lease.pending = null;
+          }
           return yield* failure('access change refused');
         }
         if (privateAnswer(answer) && grantId !== undefined && answer.status === 204 && answer.body === '') {
@@ -211,67 +224,100 @@ const operations = (
             continue;
           }
           if (receipt.outcome !== 'APPLIED') {
+            lease.pending = null;
             return yield* failure('grant not applied');
           }
           if (matches(receipt.grant, binding, created)) {
+            lease.pending = null;
             created.push({ binding, grantId: receipt.grant.grantId });
             return yield* Effect.void;
           }
         }
       }
-      return yield* failure('buyer access cleanup unresolved');
+      return yield* failure(unresolved);
     });
   return { change, inspect, verify };
 };
-export const withBusinessAccess = <A, E, R>(access: Access, use: Effect.Effect<A, E, R>) =>
-  Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function* runWithPair() {
-      if (!valid(access, Math.floor((yield* Clock.currentTimeMillis) / 1000))) {
-        return yield* failure('buyer bindings');
+const withAdministrator = (
+  access: Access,
+  lease: Lease,
+  act: (ops: ReturnType<typeof operations>) => ReturnType<ReturnType<typeof operations>['inspect']>,
+) =>
+  Effect.gen(function* authenticate() {
+    const issued = yield* access.issueBearer;
+    if (Option.isNone(issued) || !valid(access, issued.value, Math.floor((yield* Clock.currentTimeMillis) / 1000))) {
+      return yield* failure('buyer bindings');
+    }
+    const { administrator, administratorSubject, portal, storefrontApi } = access;
+    const login = yield* signInPerson(portal, administrator);
+    if (Option.isNone(login.session)) {
+      return yield* failure('administrator sign-in');
+    }
+    const session = login.session.value;
+    const result = yield* Effect.exit(
+      Effect.gen(function* authorized() {
+        const binding = yield* resolveBusinessBinding(access, login);
+        if (
+          String(binding.recipient.principalId) !== administrator.principalId ||
+          Redacted.value(binding.subject) !== Redacted.value(administratorSubject)
+        ) {
+          return yield* failure('administrator subject');
+        }
+        const ops = operations(
+          access,
+          { bearer: issued.value, channel: 'B2B', session: login.session, storefrontApi },
+          session,
+          lease,
+        );
+        yield* ops.verify;
+        return yield* act(ops);
+      }),
+    );
+    if (!signedOut(yield* signOutPerson(portal, session))) {
+      return yield* failure('administrator sign-out');
+    }
+    return yield* result;
+  });
+
+const leaseOperations = (access: Access) => {
+  const lease: Lease = { created: [], pending: null };
+  let started = false;
+  const install = ({ change, inspect }: ReturnType<typeof operations>) =>
+    Effect.gen(function* installPair() {
+      yield* inspect(false);
+      started = true;
+      for (const binding of access.pair) {
+        lease.pending = binding;
+        yield* change(binding);
       }
-      const { administrator, administratorSubject, bearer, pair, portal, storefrontApi } = access;
-      const login = yield* signInPerson(portal, administrator);
-      if (Option.isNone(login.session)) {
-        return yield* failure('administrator sign-in');
-      }
-      const session = login.session.value;
-      const created: Owned[] = [];
-      const { change, inspect, verify } = operations(
-        access,
-        { bearer, channel: 'B2B', session: login.session, storefrontApi },
-        session,
-        created,
-      );
-      let started = false;
-      const result = yield* Effect.exit(
-        Effect.gen(function* installPair() {
-          if (
-            Option.isNone(login.subject) ||
-            Redacted.value(login.subject.value) !== Redacted.value(administratorSubject)
-          ) {
-            return yield* failure('administrator subject');
-          }
-          yield* verify;
-          yield* inspect(false);
-          started = true;
-          for (const binding of pair) {
-            yield* change(binding);
-          }
-          yield* inspect(true);
-          return yield* restore(use);
-        }),
-      );
-      let failed = false;
-      for (const row of created.toReversed()) {
+      return yield* inspect(true);
+    });
+  const cleanup = ({ change, inspect }: ReturnType<typeof operations>) =>
+    Effect.gen(function* revokePair() {
+      // Only a matching APPLIED receipt for the original key establishes ownership, never the list.
+      let failed = lease.pending !== null && Exit.isFailure(yield* Effect.exit(change(lease.pending)));
+      for (const row of lease.created.toReversed()) {
         if (Exit.isFailure(yield* Effect.exit(change(row.binding, row.grantId)))) {
           failed = true;
         }
       }
-      if (started && Exit.isFailure(yield* Effect.exit(inspect(false)))) {
-        failed = true;
+      yield* inspect(false);
+      if (failed) {
+        return yield* failure(unresolved);
       }
-      if (!signedOut(yield* signOutPerson(portal, session)) || failed) {
-        return yield* failure('buyer access cleanup unresolved');
+      return yield* Effect.void;
+    });
+  return { cleanup, install, lease, started: () => started };
+};
+export const withBusinessAccess = <A, E, R>(access: Access, use: Effect.Effect<A, E, R>) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* runWithPair() {
+      const { cleanup, install, lease, started } = leaseOperations(access);
+      const result = yield* Effect.exit(
+        withAdministrator(access, lease, install).pipe(Effect.andThen(() => restore(use))),
+      );
+      if (started() && Exit.isFailure(yield* Effect.exit(withAdministrator(access, lease, cleanup)))) {
+        return yield* failure(unresolved);
       }
       return yield* result;
     }),

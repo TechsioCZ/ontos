@@ -82,6 +82,7 @@ interface ProofOptions {
   readonly isolationClients: readonly string[];
   readonly out: string;
   readonly projectionKey: string;
+  readonly provisionBusiness: boolean;
   readonly samples: number;
   readonly sealAgeSeconds: number;
   readonly storefrontApi: Option.Option<string>;
@@ -235,6 +236,7 @@ const measuredProof = (
       customers,
       groupQueries: options.existingQueries,
       projectionKey,
+      provisionBusiness: options.provisionBusiness,
       timeout: Duration.seconds(options.companyTimeoutSeconds),
       token,
     });
@@ -387,7 +389,7 @@ const prove = (options: ProofOptions) =>
       })),
     );
     const customers = Option.isSome(config)
-      ? yield* loadCustomers(options.customers)
+      ? yield* loadCustomers(options.customers, config.value.shellOrigin, options.devConfig)
       : Option.none<StorefrontCustomers>();
     const projectionKey = Option.isSome(config) ? yield* readProjectionKey(options.projectionKey) : Option.none();
     const logTarget = Option.isSome(config) ? yield* loadLogTarget(options.devConfig, options.zcli) : Option.none();
@@ -506,6 +508,11 @@ const cli = Command.make(
       ),
       Flag.optional,
     ),
+    provisionBusiness: Flag.Boolean('provision-business').pipe(
+      Flag.withDescription(
+        'Create dedicated DEV companies and permanent administrator grants using --customers b2b.provision; revoke temporary buyer grants after the proof',
+      ),
+    ),
     samples: Flag.Int('samples').pipe(Flag.withDescription('Sequential requests per timed kind'), Flag.withDefault(20)),
     sealAgeSeconds: Flag.Int('seal-age-seconds').pipe(
       Flag.withDescription('Seconds the served lane is left alone before the rename (330: older than catch-up)'),
@@ -547,6 +554,7 @@ const cli = Command.make(
         isolationClients: flags.isolationClients,
         out: flags.out,
         projectionKey: yield* orHome(flags.projectionKey, '.config/ontos-dev/search-projection-key.json'),
+        provisionBusiness: flags.provisionBusiness,
         samples: Math.max(1, flags.samples),
         sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
         storefrontApi: flags.storefrontApi,

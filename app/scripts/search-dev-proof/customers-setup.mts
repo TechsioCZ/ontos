@@ -33,6 +33,7 @@ import {
   emailDigest,
 } from './customers-setup-state.mts';
 import type { SetupPerson, SetupRole, SetupState } from './customers-setup-state.mts';
+import { setupPortal } from './customers.mts';
 import type { PortalEndpoint } from './customers.mts';
 import { exchange, problemOf } from './http.mts';
 import { awaitVerificationToken, createInbox, inboxDomain } from './mail-inbox.mts';
@@ -541,6 +542,10 @@ const setup = (options: SetupOptions) =>
         message: 'FAIL: the Demo Storefront Client file is required: every person enrolls on its B2C storefront.',
       });
     }
+    const portal = yield* setupPortal(config.shellOrigin, options.devConfig, options);
+    if (Option.isNone(portal)) {
+      return yield* new CustomersSetupFailed({ message: 'FAIL: portal flags must match the DEV deployment.' });
+    }
     const client = config.storefrontClient.value;
     const bearer = demoBearer(config, client, options);
     yield* bearer;
@@ -548,10 +553,7 @@ const setup = (options: SetupOptions) =>
       bearer,
       client,
       config,
-      portal: {
-        authBaseUrl: new URL(options.authBaseUrl).href.replace(/\/$/u, ''),
-        trustedOrigin: new URL(options.trustedOrigin).origin,
-      },
+      portal: portal.value,
       state: yield* Ref.make(yield* readState(options.state)),
       statePath: options.state,
       verificationTimeout: Duration.seconds(options.verificationTimeoutSeconds),

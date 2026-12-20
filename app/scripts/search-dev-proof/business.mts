@@ -1,3 +1,6 @@
+import { prepareBusinessProjection } from './business-projection.mts';
+import type { VerifyBuyer } from './business-provision.mts';
+import { withProvisionedBusiness } from './business-provision.mts';
 import { assortmentAuthority } from './business-authority.mts';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -284,6 +287,7 @@ interface Journey {
   readonly portal: ReturnType<typeof portalEndpoint>;
   readonly run: BusinessRun;
   readonly timeout: Duration.Duration;
+  readonly verifyBuyer: VerifyBuyer | undefined;
   readonly words: Words;
 }
 
@@ -332,28 +336,39 @@ const ask = (
     });
   });
 
-const signIn = (journey: Journey, label: string, person: BusinessCustomers['buyerA']) =>
-  Effect.gen(function* signInOne() {
-    const signedIn = yield* signInPerson(journey.portal, person);
-    yield* record(
-      check(
-        PHASE,
-        `business: ${label} signs in at the Commerce Portal`,
-        Option.isSome(signedIn.session) ? 'PASS' : 'FAIL',
-        {
-          expected: 'HTTP 200 SESSION_CREATED with one portal session cookie',
-          ...httpStatusField(signedIn.status),
-        },
-      ),
-    );
-    if (Option.isSome(signedIn.session)) {
-      const session = signedIn.session.value;
-      yield* Ref.update(journey.held, (held) => ({ ...held, sessions: [...held.sessions, session] }));
-    }
-    return Option.all({ session: signedIn.session, subject: signedIn.subject }).pipe(
-      Option.map((login) => ({ ...login, expiresAt: signedIn.expiresAt })),
-    );
-  });
+const signIn = (journey: Journey, buyer: 'buyerA' | 'buyerB') =>
+  Effect.uninterruptible(
+    Effect.gen(function* signInOne() {
+      const label = buyer === 'buyerA' ? 'buyer A' : 'buyer B';
+      const signedIn = yield* signInPerson(journey.portal, journey.b2b[buyer]);
+      yield* record(
+        check(
+          PHASE,
+          `business: ${label} signs in at the Commerce Portal`,
+          Option.isSome(signedIn.session) ? 'PASS' : 'FAIL',
+          {
+            expected: 'HTTP 200 SESSION_CREATED with one portal session cookie',
+            ...httpStatusField(signedIn.status),
+          },
+        ),
+      );
+      if (Option.isSome(signedIn.session)) {
+        const session = signedIn.session.value;
+        yield* Ref.update(journey.held, (held) => ({ ...held, sessions: [...held.sessions, session] }));
+      }
+      if (journey.verifyBuyer && !(yield* journey.verifyBuyer(buyer, signedIn))) {
+        yield* record(
+          check(PHASE, `business: ${label} binding`, 'FAIL', {
+            expected: 'original tenant, Core principal and portal subject',
+          }),
+        );
+        return Option.none();
+      }
+      return Option.all({ session: signedIn.session, subject: signedIn.subject }).pipe(
+        Option.map((login) => ({ ...login, expiresAt: signedIn.expiresAt })),
+      );
+    }),
+  );
 
 const pollUntil = <R,>(
   step: string,
@@ -469,8 +484,8 @@ const verifyPair = (journey: Journey) =>
     const { b2b, words } = journey;
     const { client, companyA, companyB } = b2b;
     const sessions = Option.all({
-      buyerA: yield* signIn(journey, 'buyer A', b2b.buyerA),
-      buyerB: yield* signIn(journey, 'buyer B', b2b.buyerB),
+      buyerA: yield* signIn(journey, 'buyerA'),
+      buyerB: yield* signIn(journey, 'buyerB'),
     });
     if (Option.isNone(sessions)) {
       return Option.none();
@@ -567,6 +582,24 @@ const seed = (journey: Journey) =>
     if (Option.isNone(published)) {
       yield* record(check(PHASE, CHECKS_STEP, 'BLOCKED', { expected: 'the publication' }));
       return Option.none();
+    }
+    if (journey.verifyBuyer !== undefined) {
+      const { client, languageTag } = journey.b2b;
+      if (
+        Option.isNone(journey.operator) ||
+        !(yield* prepareBusinessProjection({
+          operator: journey.operator.value,
+          owner: liveConfigurationOwner(run.session, run.runId, client.storefrontAppId, languageTag),
+          tenantId: run.session.tenantId,
+          timeout: journey.timeout,
+          tuple: { languageTag, marketId: client.marketId, storefrontAppId: client.storefrontAppId },
+        }))
+      ) {
+        yield* record(
+          check(PHASE, CHECKS_STEP, 'BLOCKED', { expected: 'authorized B2B enrollment and fresh serving lanes' }),
+        );
+        return Option.none();
+      }
     }
     // The worker also picks the Products up on its own reconciliation; a refused request is reported, not fatal.
     yield* requestCompanyReconcile(journey.operator);
@@ -909,6 +942,7 @@ export interface BusinessProofInput {
   readonly groupQueries?: readonly string[];
   /** The projection integration key (`--projection-key`): the reconcile is asked and the due time read with it. */
   readonly projectionKey: Option.Option<Redacted.Redacted>;
+  readonly provisionBusiness?: boolean;
   readonly timeout: Duration.Duration;
   readonly token: string;
 }
@@ -942,7 +976,7 @@ export const previewBuyers = (customers: Option.Option<StorefrontCustomers>) =>
   });
 
 /** The business-buyer checks; MISSING or BLOCKED, never skipped, when DEV lacks what they need. */
-const openBusiness = (input: BusinessProofInput) =>
+const openBusiness = (input: BusinessProofInput, verifyBuyer?: VerifyBuyer) =>
   Effect.gen(function* businessProof() {
     const step = 'business: company search';
     const b2b = yield* previewBuyers(input.customers);
@@ -1001,6 +1035,7 @@ const openBusiness = (input: BusinessProofInput) =>
       portal: portalEndpoint(input.customers.value),
       run: { client: b2b.value.client, runId, session: input.actor.value, token: input.token },
       timeout: input.timeout,
+      verifyBuyer,
       words: { common: recordMarker(input.token, ORDINAL.common), hidden: recordMarker(input.token, ORDINAL.private) },
     };
     return Option.some(journey);
@@ -1158,18 +1193,9 @@ export const openRaceBuyer = (
     };
   });
 
-export const runBusinessProof = (input: BusinessProofInput) =>
+const runPair = (input: BusinessProofInput, verifyBuyer?: VerifyBuyer) =>
   Effect.gen(function* runBusiness() {
-    const expected =
-      'a separate disposable grant and authorized lifecycle controller for fresh enrolment and confirmed revocation while A stays signed in; never change the provisioned pair';
-    for (const step of [
-      'business: the enrolment notice makes Search serve company A without a request',
-      'business: after the revocation buyer A is refused on every route and its stored cursor',
-      'preview: revoked buyer A refused without Guest fallback',
-    ]) {
-      yield* record(check(PHASE, step, 'BLOCKED', { expected }));
-    }
-    const opened = yield* openBusiness(input);
+    const opened = yield* openBusiness(input, verifyBuyer);
     if (Option.isNone(opened)) {
       return;
     }
@@ -1183,5 +1209,38 @@ export const runBusinessProof = (input: BusinessProofInput) =>
       // Everything seeded is cleaned up on every path, also on a failure or interruption; the run's Assortment rules
       // are removed by the proof scope at the end of the run, after these Products retired.
       Effect.ensuring(cleanUp(journey)),
+    );
+  });
+
+export const runBusinessProof = (input: BusinessProofInput) =>
+  Effect.gen(function* business() {
+    const expected =
+      'a separate disposable grant and authorized lifecycle controller for fresh enrolment and confirmed revocation while A stays signed in; never change the provisioned pair';
+    for (const step of [
+      'business: the enrolment notice makes Search serve company A without a request',
+      'business: after the revocation buyer A is refused on every route and its stored cursor',
+      'preview: revoked buyer A refused without Guest fallback',
+    ]) {
+      yield* record(check(PHASE, step, 'BLOCKED', { expected }));
+    }
+    if (input.provisionBusiness !== true) {
+      return yield* runPair(input);
+    }
+    if (Option.isNone(input.projectionKey)) {
+      return yield* record(
+        check(PHASE, CHECKS_STEP, 'BLOCKED', { expected: 'separate --projection-key for B2B ENROLL and REBUILD' }),
+      );
+    }
+    return yield* withProvisionedBusiness(input, (customers, verifyBuyer) =>
+      runPair({ ...input, customers: Option.some(customers) }, verifyBuyer),
+    ).pipe(
+      Effect.catch((error) =>
+        record(
+          check(PHASE, 'business: dedicated provisioning or cleanup', 'FAIL', {
+            expected: 'verified dedicated companies and confirmed removal of temporary buyer grants',
+            fields: refusalFields(error),
+          }),
+        ),
+      ),
     );
   });

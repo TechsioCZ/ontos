@@ -36,7 +36,7 @@ const nonEmpty = Schema.String.check(Schema.isMinLength(1));
 
 export const PROJECTION_KEY_NEED =
   'An integration Principal of the OntOS Demo tenant bound to the commerce.search.discovery-projection workload with a ' +
-  'managed API key, the only caller Search admits for request-search-projection-work (REBUILD, RECOVER); its key ' +
+  'managed API key, the only caller Search admits for request-search-projection-work (ENROLL, REBUILD, RECONCILE, RECOVER); its key ' +
   'written to ~/.config/ontos-dev/search-projection-key.json (600: {"apiKey": "…"}).';
 
 export const ProjectionKeyFileSchema = Schema.Struct({ apiKey: Schema.RedactedFromValue(nonEmpty) });
@@ -66,7 +66,7 @@ export interface ProjectionTuple {
   readonly storefrontAppId: string;
 }
 
-export const ProjectionWorkKindSchema = Schema.Literals(['REBUILD', 'RECONCILE', 'RECOVER']);
+export const ProjectionWorkKindSchema = Schema.Literals(['ENROLL', 'REBUILD', 'RECONCILE', 'RECOVER']);
 export type ProjectionWorkKind = typeof ProjectionWorkKindSchema.Type;
 
 /** What an operator call may need from the run: HTTP and fresh correlation ids. */
@@ -141,7 +141,7 @@ type Slice = ProjectionStatus['slices'][number];
 /** Which slices a drill waits for: the tuple's own, or every slice of the seller (a RECOVER fences them all). */
 export type SettleScope = { readonly kind: 'seller' } | { readonly kind: 'tuple'; readonly tuple: ProjectionTuple };
 
-const inScope = (scope: SettleScope) => (slice: Slice) =>
+export const inScope = (scope: SettleScope) => (slice: Slice) =>
   scope.kind === 'seller' ||
   (slice.languageTag === scope.tuple.languageTag &&
     slice.marketId === scope.tuple.marketId &&
@@ -155,7 +155,7 @@ export const knownRuns = (status: ProjectionStatus): ReadonlySet<string> =>
  * A slice serves again from work begun after the request: ACTIVE, READY, a serving lane, no run still open, and a run
  * the status did not name before the request that ACTIVATED that very lane.
  */
-const servesAgain = (slice: Slice, before: ReadonlySet<string>) =>
+export const servesAgain = (slice: Slice, before: ReadonlySet<string>) =>
   slice.state === 'ACTIVE' &&
   slice.freshness === 'READY' &&
   slice.servingLaneId !== undefined &&
