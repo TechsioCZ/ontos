@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { aroundEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { proxy as marketProxy } from "@/proxy";
 import { serveHttp } from "../support/http";
 import {
@@ -66,39 +65,42 @@ const expectOwnerRequests = async () => {
   }
 };
 
-aroundEach(async (runTest) => {
+beforeEach(async () => {
   // Each proxy invocation has its own owner operation, separate from a later render.
-  vi.resetModules();
+  rstest.resetModules();
   ownerUnavailable = false;
-  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
   // Match next.config.ts: preserve the real receiving URL in NextRequest.
-  vi.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", "1");
+  rstest.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", "1");
+  network = await serveHttp(
+    ownerDouble(() =>
+      ownerUnavailable
+        ? Response.json({ code: "owner_unavailable" }, { status: 500 })
+        : Response.json(catalog),
+    ),
+  );
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  stubStorefrontClient();
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", appId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  ({ proxy } = await import("@/proxy"));
+});
+
+afterEach(async () => {
   try {
-    network = await serveHttp(
-      ownerDouble(() =>
-        ownerUnavailable
-          ? Response.json({ code: "owner_unavailable" }, { status: 500 })
-          : Response.json(catalog),
-      ),
-    );
-    try {
-      vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-      stubStorefrontClient();
-      vi.stubEnv("ONTOS_STOREFRONT_APP_ID", appId);
-      vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-      ({ proxy } = await import("@/proxy"));
-      await runTest();
-    } finally {
-      await network.close();
-    }
+    await expectOwnerRequests();
   } finally {
-    vi.unstubAllEnvs();
+    try {
+      await network.close();
+    } finally {
+      rstest.unstubAllEnvs();
+    }
   }
 });
 
 describe("market routing proxy", () => {
   it("rejects non-Czech AKROS routes even when the owner lists those markets", async () => {
-    vi.stubEnv("STOREFRONT_BRAND", "akros");
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
     for (const response of await Promise.all([run("/en"), run("/sk"), run("/en/products")])) {
       expect(response.status).toBe(404);
       expect(rewrite(response)).toBe(`${origin}/_unknown-market`);
@@ -107,7 +109,6 @@ describe("market routing proxy", () => {
   });
 
   it("does not start owner work for an already abandoned navigation", async () => {
-    onTestFinished(expectOwnerRequests);
     const caller = new AbortController();
     caller.abort();
     const context = nextRequest(`${origin}/cs`, { signal: caller.signal });
@@ -127,7 +128,6 @@ describe("market routing proxy", () => {
     ["/srouby", "/cs/srouby"],
     ["/kosik/shrnuti", "/cs/kosik/shrnuti"],
   ])("redirects the legacy URL %s permanently into the Czech market", async (path, target) => {
-    onTestFinished(expectOwnerRequests);
     const response = await run(path);
     expect(response.status).toBe(308);
     expect(response.headers.get("location")).toBe(`${origin}${target}`);
@@ -142,7 +142,6 @@ describe("market routing proxy", () => {
     "/akros/logo-akros.png",
     "/commerce-customer-context-api/api/portal-auth/verify-email?token=one-use",
   ])("passes %s through without a market", async (path) => {
-    onTestFinished(expectOwnerRequests);
     const response = await run(path);
     expect(response.headers.get("x-middleware-next")).toBe("1");
     expect(rewrite(response)).toBeNull();
@@ -159,7 +158,6 @@ describe("market routing proxy", () => {
   ])(
     "rewrites %s to the existing route with its market locale",
     async (path, locale, target, store) => {
-      onTestFinished(expectOwnerRequests);
       const response = await run(path);
       expect(await relayedCalls(network.requests)).toHaveLength(1);
       expect(response.status).toBe(200);
@@ -180,7 +178,6 @@ describe("market routing proxy", () => {
     ["/sk/vyhledavani?q=vrut", "/sk/vyhladavanie?q=vrut"],
     ["/en/potvrzeni-objednavky?order=o-1", "/en/order-confirmation?order=o-1"],
   ])("moves the Czech page words %s permanently to the market's own", async (path, target) => {
-    onTestFinished(expectOwnerRequests);
     const response = await run(path);
     expect(response.status).toBe(308);
     expect(response.headers.get("location")).toBe(`${origin}${target}`);
@@ -196,7 +193,6 @@ describe("market routing proxy", () => {
     String.raw`/\evil.com`,
     "/%2F%2Fevil.com",
   ])("never redirects %s off the market's own paths", async (path) => {
-    onTestFinished(expectOwnerRequests);
     // The full URL: `//evil.com` alone would be read as another host by the test's own URL parsing.
     const response = await run(`${origin}${path}`);
     // Either no redirect at all, or only to a same-origin market path: one slash, then the locale.
@@ -207,7 +203,6 @@ describe("market routing proxy", () => {
   });
 
   it("moves a Czech product path and slug under /en to the English words and slug in one redirect", async () => {
-    onTestFinished(expectOwnerRequests);
     const probes: { locale: string | null; path: string | null }[] = [];
     const catalogDouble = await serveHttp((request) => {
       const url = new URL(request.url);
@@ -218,7 +213,7 @@ describe("market routing proxy", () => {
       return Response.json({ slug: "hexagon-nuts-din-934-a2" });
     });
     try {
-      vi.stubEnv("PORT", new URL(catalogDouble.origin).port);
+      rstest.stubEnv("PORT", new URL(catalogDouble.origin).port);
       const response = await run("/en/produkt/matice-sestihranne-din-934-a2?variant=m6");
       expect(response.status).toBe(308);
       expect(response.headers.get("location")).toBe(
@@ -235,7 +230,6 @@ describe("market routing proxy", () => {
   });
 
   it("overwrites a browser-sent market header with the path locale", async () => {
-    onTestFinished(expectOwnerRequests);
     const response = await run("/sk/kosik", { "x-akros-market-locale": "cs" });
     expect(rewrite(response)).toBe(`${origin}/kosik`);
     expect(await relayedCalls(network.requests)).toHaveLength(1);
@@ -245,7 +239,6 @@ describe("market routing proxy", () => {
   it.each(["localhost:3070", "127.0.0.1:3070"])(
     "keeps internal rewrites on the receiving origin when the browser uses %s",
     async (host) => {
-      onTestFinished(expectOwnerRequests);
       const context = nextRequest("http://127.0.0.1:3070/cs", { headers: { host } });
       try {
         const response = await context.run(() => proxy(context.request));
@@ -260,7 +253,6 @@ describe("market routing proxy", () => {
   );
 
   it("sends an unknown locale to the root 404 and an inactive market to its unavailable page", async () => {
-    onTestFinished(expectOwnerRequests);
     const unknown = await run("/de/kategorie/srouby");
     expect(rewrite(unknown)).toBe(`${origin}/_unknown-market`);
     expect(forwarded(unknown, "x-akros-market-locale")).toBe("de");
@@ -272,7 +264,6 @@ describe("market routing proxy", () => {
   });
 
   it("leaves an OntOS outage to the page render instead of reporting an unknown market", async () => {
-    onTestFinished(expectOwnerRequests);
     ownerUnavailable = true;
     const response = await run("/sk/kosik");
     expect(rewrite(response)).toBe(`${origin}/kosik`);

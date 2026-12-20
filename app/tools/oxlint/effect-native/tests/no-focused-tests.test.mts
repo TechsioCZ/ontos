@@ -54,7 +54,7 @@ testEffectNativeRule('no-focused-tests', {
     },
     {
       code: [
-        "import { test } from 'vitest';",
+        "import { test } from 'effect-rstest';",
         "test.only.each([1])('a %s', () => {});",
         "test.concurrent.only('b', () => {});",
       ].join('\n'),

@@ -1,8 +1,7 @@
 import type { CartLine } from "@/features/cart/cart-state";
-// @vitest-environment node
 import { Option, Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 import { testMarket } from "../support/market-fixture";
@@ -147,7 +146,7 @@ let shownTerms: { paymentMinor: number; shippingMinor: number; totalMinor?: numb
 };
 beforeEach(async () => {
   // Reset real isolate-local market/catalog caches; no module is replaced.
-  vi.resetModules();
+  rstest.resetModules();
   shownTerms = { paymentMinor: 0, shippingMinor: 12_900 };
   authenticated = true;
   unmarketed = false;
@@ -342,18 +341,18 @@ beforeEach(async () => {
     }
     return await owners(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
-  vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  rstest.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
 });
 afterEach(async () => {
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -361,9 +360,9 @@ const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
 const comgateMethods = async (code: string) => {
   currency = code;
   onlinePayment = true;
-  vi.stubEnv("AKROS_COMGATE_MERCHANT", "fixture");
-  vi.stubEnv("AKROS_COMGATE_SECRET", "fixture");
-  vi.stubEnv("AKROS_COMGATE_TEST", "true");
+  rstest.stubEnv("AKROS_COMGATE_MERCHANT", "fixture");
+  rstest.stubEnv("AKROS_COMGATE_SECRET", "fixture");
+  rstest.stubEnv("AKROS_COMGATE_TEST", "true");
   const response = await routeRequest("/api/ontos/checkout", {
     headers: { "x-akros-market-locale": marketLocale },
   });
@@ -459,8 +458,8 @@ const verifySubmit = async (attempt: number) => {
 
 describe("real order boundary", () => {
   it("forwards the exact cut and the accepted cutting charge on pilot checkout", async () => {
-    vi.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
-    vi.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", "development");
+    rstest.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
+    rstest.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", "development");
     const cut = { cutLengthMm: 1000, pieceCount: 2 };
     const response = await submit(
       "Company",

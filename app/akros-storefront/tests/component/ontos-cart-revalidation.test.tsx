@@ -1,7 +1,7 @@
 import { settleBrowser } from "../support/browser";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, it, expect, vi } from "vitest";
+import { afterEach, it, expect, rstest } from "@rstest/core";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import { CartNavigation } from "@/features/cart/cart-content";
@@ -49,7 +49,7 @@ const Harness = () => {
 let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
 afterEach(async () => {
   cleanup();
-  vi.useRealTimers();
+  rstest.useRealTimers();
   if (network) {
     await network.idle();
     await network.close();
@@ -135,7 +135,7 @@ it("shows an explicit error with 'Zkusit znovu' and keeps the continue action di
 
 const advance = async (ms: number) => {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
+    await rstest.advanceTimersByTimeAsync(ms);
   });
 };
 
@@ -158,7 +158,7 @@ it("waits for a slow check instead of abandoning it as an outage, and shows its 
     return Response.json(confirmed(cart));
   });
   browserAt(network.origin);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const next = { name: "Vybrat dopravu a platbu" };
   try {
     render(
@@ -177,7 +177,7 @@ it("waits for a slow check instead of abandoning it as an outage, and shows its 
     expect(screen.getByText("Ověřuji aktuální cenu a dostupnost v OntOS…")).toBeTruthy();
     expect(screen.queryByText(/Ceny a dostupnost se teď nepodařilo ověřit/u)).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>("button", next).disabled).toBe(true);
-    vi.useRealTimers();
+    rstest.useRealTimers();
     release.resolve(null);
     await network.idle();
     await waitFor(() => expect(screen.getByRole("link", next)).toBeTruthy());

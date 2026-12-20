@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/inquiries/route";
 import { readProducts } from "@/ontos/catalog-server";
 import { parseInquirySubmission } from "@/ontos/inquiry-model";
@@ -149,10 +149,10 @@ beforeEach(async () => {
     }
   });
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
 });
 afterEach(async () => {
   try {
@@ -160,7 +160,7 @@ afterEach(async () => {
     await network.close();
     assert.deepEqual(httpFailures, []);
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
     browserAt(previousUrl);
   }
 });

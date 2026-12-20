@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 import storefrontConfig from "../../next.config";

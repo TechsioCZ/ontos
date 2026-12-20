@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it } from "@rstest/core";
 import { LoginForm, RegistrationForm } from "@/components/auth-form";
 import { cs } from "@/i18n/cs";
 import { browserAt, serveHttp } from "../support/http";

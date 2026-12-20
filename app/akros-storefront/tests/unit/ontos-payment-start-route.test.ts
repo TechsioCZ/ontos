@@ -1,6 +1,5 @@
-// @vitest-environment node
 import { Match, Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST as completeMockPayment } from "@/app/api/ontos/payments/mock/complete/route";
 import { verifyMockPaymentToken } from "@/ontos/mock-payment";
 import { readOrderStatus } from "@/ontos/order-status";
@@ -218,7 +217,7 @@ const sessionOf = async (response: Response) => {
 };
 
 beforeEach(async () => {
-  vi.resetModules();
+  rstest.resetModules();
   requests = [];
   outage = false;
   held = storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" });
@@ -313,18 +312,18 @@ beforeEach(async () => {
     requests.push(request.clone());
     return await shell(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
 });
 
 afterEach(async () => {
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -472,7 +471,7 @@ describe("opening the demo gateway again for a placed order", () => {
   );
 
   it("opens nothing where the demo gateway is switched off, not even for an unpaid card order", async () => {
-    vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "");
+    rstest.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "");
     held = storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" });
     const response = await ask({ clientRequestId, orderId });
     expect(response.status).toBe(404);
@@ -527,11 +526,11 @@ describe("opening the demo gateway again for a placed order", () => {
     ).toString("base64url");
     expect(verifyMockPaymentToken(`${forged}.${signature}`)).toBeNull();
     expect(verifyMockPaymentToken(`${payload}.${signature.slice(0, -2)}xx`)).toBeNull();
-    vi.useFakeTimers({ now: Date.now() + 30 * 60 * 1000 + 1, toFake: ["Date"] });
+    rstest.useFakeTimers({ now: Date.now() + 30 * 60 * 1000 + 1, toFake: ["Date"] });
     try {
       expect(verifyMockPaymentToken(token)).toBeNull();
     } finally {
-      vi.useRealTimers();
+      rstest.useRealTimers();
     }
   });
 

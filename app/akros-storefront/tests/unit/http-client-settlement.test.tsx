@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { useEffect, useState } from "react";
-import { expect, it } from "vitest";
+import { expect, it } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 
 const readNextPhase = (phase: string) => fetch(`/${phase}`).then((response) => response.json());

@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it } from "@rstest/core";
 import { customerOrderPage, readCustomerInvoices } from "@/ontos/customer-orders";
 
 const account = {

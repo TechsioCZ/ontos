@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { within } from "@testing-library/react";
 import { Window } from "happy-dom";
@@ -11,7 +10,7 @@ import {
 } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import singletonRouter from "next/router";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import ProductPage from "@/app/produkt/[slug]/page";
 import { akros } from "@/brand/akros";
@@ -152,9 +151,9 @@ beforeEach(async () => {
       });
     }),
   );
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("STOREFRONT_BRAND", "akros");
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
 });
 afterEach(async () => {
   cleanup();
@@ -162,7 +161,7 @@ afterEach(async () => {
     await network.idle();
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

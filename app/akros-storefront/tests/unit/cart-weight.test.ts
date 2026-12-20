@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { getCartWeight } from "@/lib/cart-weight";
 import { parseStoredCart } from "@/features/cart/cart-storage";
 import type { CartLine } from "@/features/cart/cart-state";

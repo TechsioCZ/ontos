@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "@rstest/core";
 import { en } from "@/i18n/en";
 import { ownerIssueText } from "@/ontos/owner-issues";
 

@@ -3282,12 +3282,11 @@ interface NativeConsumerContext {
   readonly workspace: string;
 }
 
-/** Reflect only named namespace reads after a proven native Vitest importActual assignment. */
-interface VitestConsumerContext extends NativeConsumerContext {
+/** Reflect only named namespace reads after a proven native Rstest importActual assignment. */
+interface RstestConsumerContext extends NativeConsumerContext {
   readonly aliasPaths: ReadonlyMap<string, string>;
-  readonly included: readonly string[] | undefined;
 }
-const vitestAliasPaths = (
+const rstestAliasPaths = (
   config: SourceFacts,
   options: ObjectExpression,
   evaluate: ReturnType<typeof finiteConsumer>,
@@ -3309,48 +3308,7 @@ const vitestAliasPaths = (
   }
   return aliasPaths;
 };
-const vitestIsInvoked = (manifest: typeof PackageSchema.Type): boolean =>
-  (manifest.dependencies?.vitest ?? manifest.devDependencies?.vitest) !== undefined &&
-  Object.values(manifest.scripts ?? {}).some((command) => /^(?:pnpm exec )?vitest(?: |$)/u.test(command));
-const vitestConfiguration = (
-  factsByPath: ReadonlyMap<string, SourceFacts>,
-  manifest: typeof PackageSchema.Type,
-  prefix: string,
-  workspace: string,
-  appRoot: string,
-  path: Path.Path,
-): VitestConsumerContext | undefined => {
-  if (!vitestIsInvoked(manifest)) {
-    return undefined;
-  }
-  const config = factsByPath.get(`${prefix}vitest.config.ts`);
-  const exported = config?.program.body.find((node) => node.type === 'ExportDefaultDeclaration');
-  if (
-    config === undefined ||
-    exported?.type !== 'ExportDefaultDeclaration' ||
-    exported.declaration.type !== 'CallExpression' ||
-    !isConsumerFunction(config, exported.declaration.callee, 'vitest/config', 'defineConfig', exported.start)
-  ) {
-    return undefined;
-  }
-  const [options] = exported.declaration.arguments;
-  if (options?.type !== 'ObjectExpression') {
-    return undefined;
-  }
-  const test = objectValue(options, 'test');
-  if (test?.type === 'ObjectExpression' && objectValue(test, 'exclude') !== undefined) {
-    return undefined;
-  }
-  const include = test?.type === 'ObjectExpression' ? objectValue(test, 'include') : undefined;
-  const evaluate = finiteConsumer(factsByPath, appRoot, path);
-  const included = include === undefined ? undefined : evaluate(config, include, include.start);
-  if (include !== undefined && included === undefined) {
-    return undefined;
-  }
-  const aliasPaths = vitestAliasPaths(config, options, evaluate);
-  return { aliasPaths, appRoot, evaluate, factsByPath, included, path, workspace };
-};
-const vitestNamespaceState = (facts: SourceFacts) => {
+const rstestNamespaceState = (facts: SourceFacts) => {
   const bindings = new Map<string, Node>();
   for (const statement of facts.program.body) {
     if (statement.type !== 'VariableDeclaration') {
@@ -3374,8 +3332,8 @@ const vitestNamespaceState = (facts: SourceFacts) => {
   }).visit(facts.program);
   return { assignments, bindings };
 };
-const vitestProducer = (
-  context: VitestConsumerContext,
+const rstestProducer = (
+  context: RstestConsumerContext,
   facts: SourceFacts,
   specifier: string,
 ): SourceFacts | undefined => {
@@ -3398,8 +3356,8 @@ const vitestProducer = (
     .find((candidate) => candidate !== undefined);
   return producer;
 };
-const vitestBindingEvidence = (
-  context: VitestConsumerContext,
+const rstestBindingEvidence = (
+  context: RstestConsumerContext,
   facts: SourceFacts,
   name: string,
   binding: Node,
@@ -3419,14 +3377,16 @@ const vitestBindingEvidence = (
     awaited?.type !== 'CallExpression' ||
     awaited.optional ||
     awaited.arguments.length !== 1 ||
-    consumerIdentity(facts, awaited.callee, awaited.start) !== 'vitest#vi.importActual'
+    !['rs.importActual', 'rstest.importActual'].some((method) =>
+      isConsumerFunction(facts, awaited.callee, '@rstest/core', method, awaited.start),
+    )
   ) {
     return [];
   }
   const hook = sourceCalls(facts).some((call) => {
     const [callback] = call.arguments;
     return (
-      isConsumerFunction(facts, call.callee, 'vitest', 'beforeEach', call.start) &&
+      isConsumerFunction(facts, call.callee, '@rstest/core', 'beforeEach', call.start) &&
       callback?.type === 'ArrowFunctionExpression' &&
       callback.async &&
       callback.body.type === 'BlockStatement' &&
@@ -3442,7 +3402,7 @@ const vitestBindingEvidence = (
   if (specifier === undefined) {
     return [];
   }
-  const producer = vitestProducer(context, facts, specifier);
+  const producer = rstestProducer(context, facts, specifier);
   if (producer === undefined) {
     return [];
   }
@@ -3466,43 +3426,13 @@ const vitestBindingEvidence = (
           'export',
           `${producer.file}#${member}`,
           node.start,
-          'Native Vitest beforeEach importActual namespace reads this exact exported member through its configured alias',
+          'Native Rstest beforeEach importActual namespace reads this exact exported member from the actual module',
         ),
       );
     },
   }).visit(facts.program);
   return evidence;
 };
-const vitestActualEvidence = (
-  factsByPath: ReadonlyMap<string, SourceFacts>,
-  manifest: typeof PackageSchema.Type,
-  prefix: string,
-  workspace: string,
-  appRoot: string,
-  path: Path.Path,
-): KnipModelEvidence[] => {
-  const context = vitestConfiguration(factsByPath, manifest, prefix, workspace, appRoot, path);
-  if (context === undefined) {
-    return [];
-  }
-  const evidence: KnipModelEvidence[] = [];
-  for (const facts of factsByPath.values()) {
-    const localFile = path.relative(prefix || '.', facts.file);
-    if (
-      context.included === undefined
-        ? !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(localFile)
-        : !context.included.some((pattern) => nodePath.matchesGlob(localFile, pattern))
-    ) {
-      continue;
-    }
-    const { assignments, bindings } = vitestNamespaceState(facts);
-    for (const [name, binding] of bindings) {
-      evidence.push(...vitestBindingEvidence(context, facts, name, binding, assignments));
-    }
-  }
-  return evidence;
-};
-
 type ModelCall = Extract<Node, { type: 'CallExpression' }>;
 
 const nativeModelCall = (facts: SourceFacts, node: Node | undefined, module: string, name: string): boolean =>
@@ -5698,7 +5628,9 @@ const nativeRstestInvocation = (manifest: typeof PackageSchema.Type, project: st
       const words = part.trim().split(/\s+/u);
       return (
         words[0] === 'rstest' &&
-        (words.length === 1 || (words.length === 3 && words[1] === '--project' && words[2] === project))
+        (words.length === 1 ||
+          (words.length === 2 && words[1] === 'run') ||
+          (words.length === 3 && words[1] === '--project' && words[2] === project))
       );
     }),
   );
@@ -5707,6 +5639,7 @@ const nativeRstestIncludes = (
   manifest: typeof PackageSchema.Type,
   prefix: string,
   workspace: string,
+  appRoot: string,
   path: Path.Path,
 ): KnipModelEvidence[] => {
   const config = factsByPath.get(`${prefix}rstest.config.ts`);
@@ -5730,20 +5663,41 @@ const nativeRstestIncludes = (
   if (patterns.length !== include.elements.length) {
     return [];
   }
-  return [...factsByPath.values()].flatMap((facts) =>
-    patterns.some((pattern) => nodePath.matchesGlob(path.relative(prefix || '.', facts.file), pattern))
-      ? [
-          evidenceAt(
-            config,
-            workspace,
-            'entry',
-            path.relative(prefix || '.', facts.file),
-            include.start,
-            'Native manifest-invoked Rstest defineConfig include selects this exact test source at its proven workspace root',
-          ),
-        ]
-      : [],
-  );
+  const evaluate = finiteConsumer(factsByPath, appRoot, path);
+  const context = {
+    aliasPaths: rstestAliasPaths(config, options, evaluate),
+    appRoot,
+    evaluate,
+    factsByPath,
+    path,
+    workspace,
+  };
+  const core = manifest.dependencies?.['@rstest/core'] ?? manifest.devDependencies?.['@rstest/core'];
+  const evidence: KnipModelEvidence[] = [];
+  for (const facts of factsByPath.values()) {
+    const localFile = path.relative(prefix || '.', facts.file);
+    if (!patterns.some((pattern) => nodePath.matchesGlob(localFile, pattern))) {
+      continue;
+    }
+    evidence.push(
+      evidenceAt(
+        config,
+        workspace,
+        'entry',
+        localFile,
+        include.start,
+        'Native manifest-invoked Rstest defineConfig include selects this exact test source at its proven workspace root',
+      ),
+    );
+    // Mock factories can replace every export. Only importActual proves reads of the original module.
+    if (core !== undefined && facts.source.includes('importActual')) {
+      const { assignments, bindings } = rstestNamespaceState(facts);
+      for (const [name, binding] of bindings) {
+        evidence.push(...rstestBindingEvidence(context, facts, name, binding, assignments));
+      }
+    }
+  }
+  return evidence;
 };
 
 const nativeRouteMetaContract = Effect.fn('QualityAudit.nativeRouteMetaContract')(function* nativeRouteMetaContract(
@@ -5920,8 +5874,7 @@ const workspaceModel = Effect.fn('QualityAudit.knipWorkspaceModel')(function* bu
   for (const fact of nativeCliWrapperEvidence(factsByPath, workspace, path)) {
     add(fact);
   }
-  evidence.push(...vitestActualEvidence(factsByPath, manifest, prefix, workspace, appRoot, path));
-  for (const fact of nativeRstestIncludes(factsByPath, manifest, prefix, workspace, path)) {
+  for (const fact of nativeRstestIncludes(factsByPath, manifest, prefix, workspace, appRoot, path)) {
     add(fact);
   }
   for (const fact of adjacentDeclarationEvidence(factsByPath, workspace, path)) {

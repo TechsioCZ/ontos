@@ -123,6 +123,7 @@ const browserMutationFailure = (mutation: string) => {
   return uncollectedBrowser;
 };
 const unsupportedShellCommands = new Map([
+  ['direct Vitest runner', 'vitest run'],
   ['exit before runner', 'exit 0; pnpm run test:unit'],
   ['short-circuited runner', 'false && pnpm run test:unit'],
   ['subshell runner', '(pnpm run test:unit)'],
@@ -400,19 +401,11 @@ const configProjects = (file: string, readInput = read) => {
     }
   }
   expect(projects.length, `${file}: no discovery config found`).toBeGreaterThan(0);
-  const discovery = projects.map((project) => initializer(project, 'test') ?? project);
-  return discovery.map((project) => {
-    expect(project.type, file).toBe('ObjectExpression');
-    if (project.type !== 'ObjectExpression') {
-      return expect.fail(`${file}: discovery is not an object`);
-    }
-    return {
-      exclude: [...defaultExclude, ...evaluate(initializer(project, 'exclude'))],
-      include:
-        initializer(project, 'include') === undefined ? defaultInclude : evaluate(initializer(project, 'include')),
-      name: evaluate(initializer(project, 'name'))[0] ?? 'default',
-    };
-  });
+  return projects.map((project) => ({
+    exclude: [...defaultExclude, ...evaluate(initializer(project, 'exclude'))],
+    include: initializer(project, 'include') === undefined ? defaultInclude : evaluate(initializer(project, 'include')),
+    name: evaluate(initializer(project, 'name'))[0] ?? 'default',
+  }));
 };
 
 // Every dispatch boundary is closed: credit only fully modelled keys, selectors and shell text; reject the
@@ -509,8 +502,13 @@ const integrationCommand = (executor: string, task: string) => {
   return expect.fail(`No executable CI branch for ${task}`);
 };
 
+const dependencies = Schema.optionalKey(Schema.Record(Schema.String, Schema.String));
 const PackageSchema = Schema.Struct({
+  dependencies,
+  devDependencies: dependencies,
   name: Schema.String,
+  optionalDependencies: dependencies,
+  peerDependencies: dependencies,
   scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 const ConditionSchema = Schema.Union([Schema.String, Schema.Boolean]);
@@ -656,7 +654,7 @@ const unwrapCommand = (input: readonly string[]) => {
 // Single-quoted words containing $ are rejected too, so literal paths cannot masquerade as expanded adapters.
 // Only "$PWD/scripts/ci/rstest-weighted-shard.sh" expands in ordinary commands; only the extracted integration
 // terminal command may additionally use "${BASH_SOURCE[0]}" and a leading exec (never a sequence).
-// Simple commands are pnpm, rstest, vitest, playwright, echo (no credit), the exact node/bash adapters below, and the
+// Simple commands are pnpm, rstest, playwright, echo (no credit), the exact node/bash adapters below, and the
 // shared-contracts typecheck. No other shell executable, expansion, control operator or redirection is accepted.
 // Other AND lists (including the root test:unit script, unused by today's matrices) fail with the complete input.
 // These exact package scripts are the only AND lists in the credited call graph today. They have a known
@@ -692,7 +690,7 @@ const nativeNodeTestFiles = (args: readonly string[]) => {
 const supportedShellCommand = (command: readonly string[]) => {
   const [executable = '', ...args] = unwrapCommand(command);
   return (
-    ['pnpm', 'rstest', 'vitest', 'playwright'].includes(executable) ||
+    ['pnpm', 'rstest', 'playwright'].includes(executable) ||
     creditlessCommand(executable, args) ||
     (executable === 'bash' && [weightedShardScript, absoluteWeightedShardScript].includes(args[0] ?? '')) ||
     (executable === 'node' &&
@@ -785,6 +783,8 @@ for command in "\${failed[@]}"; do
   echo "::error title=Gate command failed::$command"
 done
 [[ \${#failed[@]} -eq 0 ]]`;
+const isMatrixDispatcher = (step: WorkflowInputStep) =>
+  Schema.is(Schema.String)(step['run']) && step['run'].trim() === matrixDispatcher;
 const pnpmTarget = (directory: string, selector: string, packages: ReadonlyMap<string, typeof PackageSchema.Type>) => {
   const target =
     selector === '.' || selector === './' || selector.startsWith('./') || selector.startsWith('../')
@@ -1246,6 +1246,9 @@ const missingExecutableTests = (
   for (const file of collected) {
     const source = parseSync(file, readInput(file));
     for (const dependency of source.module.staticImports) {
+      expect(dependency.moduleRequest.value, `${file}: direct Vitest import`).not.toMatch(
+        /^(?:vitest(?:\/|$)|@vitest\/)/u,
+      );
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), dependency.moduleRequest.value));
       if (
         dependency.moduleRequest.value.startsWith('.') &&
@@ -1289,14 +1292,25 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       ]),
   );
   const projects = new Map(
-    [...packages.keys()].map((directory) => {
+    [...packages].map(([directory, manifest]) => {
+      for (const group of [
+        manifest.dependencies,
+        manifest.devDependencies,
+        manifest.optionalDependencies,
+        manifest.peerDependencies,
+      ]) {
+        for (const [name, version] of Object.entries(group ?? {})) {
+          expect([name, version], `${directory}: direct Vitest dependency`).not.toContainEqual(
+            expect.stringMatching(/^(?:npm:)?(?:vitest|@vitest\/[^@]+)(?:@|$)/u),
+          );
+        }
+      }
+      for (const command of Object.values(manifest.scripts ?? {})) {
+        expect(command, `${directory}: direct Vitest command`).not.toMatch(/(?:^|[\s/;&|])vitest(?:$|[\s;&|])/u);
+      }
       const config = path.posix.join(directory, rstestConfig);
-      const vitest = path.posix.join(directory, 'vitest.config.ts');
       if (existsSync(path.join(root, config))) {
         return [directory, configProjects(config, readInput)];
-      }
-      if (existsSync(path.join(root, vitest))) {
-        return [directory, configProjects(vitest, readInput)];
       }
       return [directory, [{ exclude: defaultExclude, include: defaultInclude, name: 'unit' }]];
     }),
@@ -1414,7 +1428,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
       const nativeFiles = executable === 'node' ? nativeNodeTestFiles(args) : null;
       if (executable === 'pnpm') {
         commands.runPnpm(directory, args, seen);
-      } else if (executable === 'rstest' || executable === 'vitest') {
+      } else if (executable === 'rstest') {
         commands.runRunner(directory, args);
       } else if (nativeFiles !== null) {
         for (const nativeFile of nativeFiles) {
@@ -1480,17 +1494,44 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     expect(job.strategy?.matrix.include, `${jobName}: matrix binding`).toBe(
       `\${{ fromJSON(needs.ci-plan.outputs.${matrixName}) }}`,
     );
-    const dispatch = job.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
+    const dispatch = job.steps?.find(isMatrixDispatcher);
     expect(dispatch, `Missing matrix dispatch step: ${jobName}`).toBeDefined();
     const step = dispatch === undefined ? undefined : modelStep(workflow, job, dispatch);
-    if (step === undefined || !stepEnabled(step)) {
+    const other = 'Unit and Component Tests (every other package)';
+    const exclusion = `matrix.name != '${other}'`;
+    if (step === undefined || !stepEnabled(step, jobName === unitJob ? [exclusion] : [])) {
       return;
     }
     expect(step.env?.['COMMANDS'], `${jobName}: commands binding`).toBe(`\${{ matrix.commands }}`);
-    expect(step.run?.trim(), `Unsupported matrix dispatcher body: ${jobName}`).toBe(matrixDispatcher);
     const { directory } = step;
     expect(directory, `${jobName}: matrix dispatch working directory must be app`).toBe('');
     for (const row of rows) {
+      if (jobName === unitJob && row.name === other) {
+        expect(step.if).toBe(exclusion);
+        expect(row.setup?.trim()).toBeTruthy();
+        expect(job.steps?.find((item) => item['id'] === 'unit-setup')).toMatchObject({
+          env: { SETUP: `\${{ matrix.setup }}` },
+          if: 'matrix.setup',
+          run: 'bash -eo pipefail -c "$SETUP"',
+          'working-directory': 'app',
+        });
+        const selectors = ['unit', 'component'].map((suite) => `run test:${suite} --config`);
+        const lines = row.commands.split('\n').filter(Boolean);
+        const selected = selectors.flatMap((selector) => lines.filter((line) => line.includes(selector)));
+        expect(selected.toSorted()).toEqual(lines.toSorted());
+        const split = job.steps?.filter((item) => String(item['if']).includes(`matrix.name == '${other}'`));
+        expect(split?.map((item) => modelStep(workflow, job, item))).toMatchObject(
+          selectors.map((selector) => {
+            expect(lines.filter((line) => line.includes(selector))).toHaveLength(1);
+            return {
+              directory: '',
+              env: step.env,
+              if: `!cancelled() && steps.unit-setup.outcome == 'success' && matrix.name == '${other}' && contains(matrix.commands, '${selector}')`,
+              run: `command=$(grep -F '${selector}' <<<"$COMMANDS")\nmise exec -- bash -c "$command"\n`,
+            };
+          }),
+        );
+      }
       commands.runCommand('.', row.commands);
     }
   };
@@ -1699,7 +1740,7 @@ it('credits literal native Node source rows and rejects filtered, opaque or unex
   const root = path.join(scratch, 'app');
   const workflow = Schema.decodeUnknownSync(WorkflowSchema)(parse(read(workflowFile)));
   const source = workflow.jobs[sourceJob];
-  const dispatch = source?.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
+  const dispatch = source?.steps?.find(isMatrixDispatcher);
   expect(dispatch).toBeDefined();
   const files = [
     'scripts/zerops/prove-storefront-artifact.test.mjs',
@@ -1786,6 +1827,9 @@ const rootUnitScript =
 
 it.each([
   ...[...unsupportedShellCommands.keys()].map((mutation) => [mutation, unsupportedCiCommand]),
+  ['Vitest import', 'direct Vitest import'],
+  ['unused Vitest dependency', 'direct Vitest dependency'],
+  ['unused Vitest command', 'direct Vitest command'],
   [invalidPackageSelector, 'Unsupported pnpm filter: packages/example'],
   ['matrix step syntax-only shell', unsupportedDispatchShell],
   ['literal step syntax-only shell', unsupportedDispatchShell],
@@ -1794,7 +1838,7 @@ it.each([
   ['echo-only package command', uncollectedCensus],
   ['echo-only runner command', uncollectedCensus],
   ['removed matrix dispatch step', 'Missing matrix dispatch step'],
-  ['echo-only matrix dispatcher', 'Unsupported matrix dispatcher body'],
+  ['echo-only matrix dispatcher', 'Missing matrix dispatch step'],
   ['disabled matrix dispatch step', uncollectedCensus],
   ['disabled literal step', uncollectedCensus],
   ['disabled boolean literal step', uncollectedCensus],
@@ -1816,7 +1860,7 @@ it.each([
   const lint = workflow.jobs[lintJob];
   expect(source).toBeDefined();
   expect(lint).toBeDefined();
-  const dispatch = source?.steps?.find((step) => step['name'] === `Run \${{ matrix.name }}`);
+  const dispatch = source?.steps?.find(isMatrixDispatcher);
   const literal = lint?.steps?.find((step) => step['name'] === 'Test the Effect lint rules');
   expect(dispatch).toBeDefined();
   expect(literal).toBeDefined();
@@ -1881,6 +1925,18 @@ it.each([
       }
     };
     const changes = new Map<string, () => void>([
+      [
+        'Vitest import',
+        () => write('scripts/tests/dispatch.test.mts', "import { it } from 'vitest'; it('case', () => {});"),
+      ],
+      [
+        'unused Vitest dependency',
+        () => write(packageManifest, JSON.stringify({ devDependencies: { vitest: '1' }, name: 'scratch' })),
+      ],
+      [
+        'unused Vitest command',
+        () => write(packageManifest, JSON.stringify({ name: 'scratch', scripts: { local: 'pnpm exec vitest run' } })),
+      ],
       ...[...unsupportedShellCommands].map(([name, command]): [string, () => void] => [
         name,
         () => setCommands(command),

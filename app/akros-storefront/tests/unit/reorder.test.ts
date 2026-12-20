@@ -1,6 +1,5 @@
-// @vitest-environment node
 import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/account/reorder/route";
 import { addCartItems, createEmptyCart } from "@/features/cart/cart-state";
 import { parseReorderResolution, prepareReorder } from "@/features/account/reorder";
@@ -293,7 +292,7 @@ describe("POST /api/ontos/account/reorder", () => {
       }
       return await owners(incoming);
     });
-    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
     stubStorefrontClient();
   });
 
@@ -301,7 +300,7 @@ describe("POST /api/ontos/account/reorder", () => {
     try {
       await network.close();
     } finally {
-      vi.unstubAllEnvs();
+      rstest.unstubAllEnvs();
     }
   });
 

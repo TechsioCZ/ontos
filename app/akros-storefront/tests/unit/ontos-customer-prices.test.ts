@@ -1,7 +1,6 @@
-// @vitest-environment node
 import { createOperation } from "@ontos/storefront-runtime";
 import { Layer, ManagedRuntime } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { projectProducts } from "@/ontos/catalog-projection";
 import { inChannel } from "@/ontos/channel";
 import {
@@ -11,9 +10,9 @@ import {
 } from "@/ontos/customer-prices";
 import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
 
-const portalRequest = vi.fn<CustomerPriceAccountPort["portalRequest"]>();
-const requestPortal = vi.fn<CustomerPriceAccountPort["requestPortal"]>();
-const logError = vi.fn<(...data: readonly unknown[]) => void>();
+const portalRequest = rstest.fn<CustomerPriceAccountPort["portalRequest"]>();
+const requestPortal = rstest.fn<CustomerPriceAccountPort["requestPortal"]>();
+const logError = rstest.fn<(...data: readonly unknown[]) => void>();
 const withCustomerPrices = createCustomerPriceReader({ portalRequest, requestPortal });
 const fixtureOrigin = "https://fixture.invalid";
 
@@ -56,7 +55,7 @@ const refusals = ["PRICING_CONFLICT", "PRICING_CONFIGURATION_ERROR", "PRICING_IN
   (outcome) => ({ outcome, variantId }),
 );
 const answer = (prices: readonly unknown[]) => {
-  vi.mocked(portalRequest).mockResolvedValue(Response.json({ outcome: "PRICED", prices }));
+  rstest.mocked(portalRequest).mockResolvedValue(Response.json({ outcome: "PRICED", prices }));
 };
 const readPrices = async (page: Parameters<typeof withCustomerPrices>[0], failClosed: boolean) => {
   const runtime = ManagedRuntime.make(Layer.empty);
@@ -73,9 +72,9 @@ const readPrices = async (page: Parameters<typeof withCustomerPrices>[0], failCl
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  vi.stubEnv(
+  rstest.clearAllMocks();
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv(
     "ONTOS_STOREFRONT_ERP_OFFERS",
     JSON.stringify({
       [legalEntityId]: {
@@ -87,15 +86,15 @@ beforeEach(() => {
       },
     }),
   );
-  vi.mocked(requestPortal).mockResolvedValue({
+  rstest.mocked(requestPortal).mockResolvedValue({
     cookie: "commerce-portal.session_token=fixture-only",
     origin: fixtureOrigin,
   });
-  vi.spyOn(console, "error").mockImplementation(logError);
+  rstest.spyOn(console, "error").mockImplementation(logError);
 });
 afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
+  rstest.restoreAllMocks();
+  rstest.unstubAllEnvs();
 });
 
 describe("customer catalogue price refusals at the charge boundary", () => {
@@ -235,14 +234,16 @@ describe("customer catalogue price refusals at the charge boundary", () => {
   });
 
   it("refuses a charge for a page the edge did not price", async () => {
-    vi.mocked(portalRequest).mockResolvedValue(Response.json({ outcome: "CURRENCY_NOT_CURRENT" }));
+    rstest
+      .mocked(portalRequest)
+      .mockResolvedValue(Response.json({ outcome: "CURRENCY_NOT_CURRENT" }));
     await expect(readPrices(sharedPage(), true)).rejects.toThrow(
       "Customer group prices unavailable: CURRENCY_NOT_CURRENT",
     );
   });
 
   it("leaves a guest at the shared price without reading customer prices", async () => {
-    vi.mocked(requestPortal).mockResolvedValue({ cookie: null, origin: fixtureOrigin });
+    rstest.mocked(requestPortal).mockResolvedValue({ cookie: null, origin: fixtureOrigin });
     const page = sharedPage();
     await expect(readPrices(page, true)).resolves.toBe(page);
     expect(portalRequest).not.toHaveBeenCalled();
@@ -250,7 +251,7 @@ describe("customer catalogue price refusals at the charge boundary", () => {
 });
 
 it("uses the B2B session's ERP amount and group for the quote claim without changing the shared catalog", async () => {
-  vi.stubEnv(
+  rstest.stubEnv(
     "AKROS_B2B_ERP_OFFERS",
     `{"${legalEntityId}":{"channelId":"B2B","currencyCode":"CZK","marketId":"wholesale","unitId":"${unitId}","unitQuantity":"1"}}`,
   );

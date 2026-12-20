@@ -1,10 +1,9 @@
-// @vitest-environment node
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { once } from "node:events";
 import type { Socket } from "node:net";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { loopbackHttpLayer } from "../support/loopback-http";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
@@ -86,9 +85,9 @@ beforeEach(async () => {
     ...base,
     run: (work) => base.run(work.pipe(Effect.provide(logs))),
   };
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
-  vi.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", "diagnostics-client");
-  vi.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", secret);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", "diagnostics-client");
+  rstest.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", secret);
   // The access token is held before each case: the cases are about the owner requests.
   await storefrontAccessToken();
   paths.length = 0;
@@ -99,8 +98,8 @@ afterEach(async () => {
     operation.dispose();
     await network.close();
   } finally {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
+    rstest.restoreAllMocks();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -199,7 +198,7 @@ it.each([
   "ABORT_ERR",
   secret,
 ])("allowlists a rejected fetch's native cause code: %s", async (code: string) => {
-  const fetch = vi
+  const fetch = rstest
     .spyOn(await import("@/ontos/shell-fetch"), "shellFetch")
     .mockRejectedValue(
       new TypeError(secret, { cause: Object.assign(new Error(secret), { code }) }),
@@ -220,7 +219,7 @@ it("does not let malformed error properties replace the original API error", asy
       throw new Error(secret);
     },
   });
-  const fetch = vi
+  const fetch = rstest
     .spyOn(await import("@/ontos/shell-fetch"), "shellFetch")
     .mockRejectedValue(error);
   await expect(

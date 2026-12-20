@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { Schema } from "effect";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "@rstest/core";
 import { ContactForm } from "@/components/contact-form";
 import { browserAt, serveHttp } from "../support/http";
 import { settleBrowser } from "../support/browser";

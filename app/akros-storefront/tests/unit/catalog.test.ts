@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { createCatalog } from "@/ontos/catalog-model";
 
 import { matchSearchVariants, searchHitPath } from "@/ontos/search-suggestions";

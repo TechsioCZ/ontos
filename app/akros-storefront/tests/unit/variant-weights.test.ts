@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { projectProducts } from "@/ontos/catalog-projection";
 import { sourceUnitWeightKg } from "@/ontos/variant-weights";
 import { buildVariantWeights } from "../../scripts/variant-weights.mjs";

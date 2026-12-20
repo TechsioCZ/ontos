@@ -180,6 +180,21 @@
           "nextjs/no-title-in-document-head": "deny",
           "nextjs/no-typos": "deny",
           "nextjs/no-unwanted-polyfillio": "deny",
+          "no-restricted-imports": [
+            "deny",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "vitest",
+                    "vitest/*",
+                    "@vitest/*"
+                  ],
+                  "message": "Use @rstest/core or effect-rstest for storefront tests."
+                }
+              ]
+            }
+          ],
           "vitest/expect-expect": "deny",
           "vitest/hoisted-apis-on-top": "deny",
           "vitest/no-conditional-expect": "deny",

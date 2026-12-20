@@ -1,9 +1,8 @@
-// @vitest-environment node
 import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { GET, POST, PUT } from "@/app/api/ontos/enrollment/route";
 import { serveHttp } from "../support/http";
 import {
@@ -51,9 +50,9 @@ beforeEach(async () => {
     }
     return await edgeAnswer(answer());
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
 });
 
 const expectOwnerRequests = async (requests: readonly Request[]) => {
@@ -69,7 +68,7 @@ afterEach(async () => {
     await network.close();
   } finally {
     brokenShell = null;
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
   // Assert outside the server callback so its HTTP error handling cannot absorb a failed assertion.
   await expectOwnerRequests(network.requests);
@@ -179,7 +178,7 @@ it.each([1, 3])(
   "never retries an ambiguous gateway transport failure (%s pending failures)",
   async (failures: number) => {
     brokenShell = await serveBrokenShell(failures);
-    vi.stubEnv("ONTOS_SHELL_URL", brokenShell.origin);
+    rstest.stubEnv("ONTOS_SHELL_URL", brokenShell.origin);
     const response = await call(GET, new Request(url, { headers: { cookie } }));
     expect(response.status).toBe(503);
     expect(await response.json()).not.toHaveProperty("state");

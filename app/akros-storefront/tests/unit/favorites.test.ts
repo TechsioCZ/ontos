@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { parseFavorites, replaceProductFavorites } from "@/features/favorites/favorite-references";
 
 const a = { productId: "p", productSlug: "vruty", variantId: "a" };

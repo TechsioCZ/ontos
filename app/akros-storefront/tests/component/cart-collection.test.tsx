@@ -1,6 +1,6 @@
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
 import type { CartCollection } from "@/features/cart/cart-collection";

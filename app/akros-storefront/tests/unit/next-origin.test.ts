@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import { NextRequest } from "next/server";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 import storefrontConfig from "../../next.config";
@@ -27,13 +26,15 @@ const proxied = (submittedOrigin: string) =>
     method: "POST",
   });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  rstest.unstubAllEnvs();
+});
 
 describe("Next request origin preservation", () => {
   it("preserves the loopback IP used by the browser without relaxing the origin guard", () => {
     expect(nextConfig.skipProxyUrlNormalize).toBe(true);
     // Next's build defines this flag from skipProxyUrlNormalize for route handlers.
-    vi.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", String(nextConfig.skipProxyUrlNormalize));
+    rstest.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", String(nextConfig.skipProxyUrlNormalize));
     const submitted = request(origin);
     expect(new URL(submitted.url).origin).toBe(origin);
     expect(() => guard(submitted)).not.toThrow();
@@ -42,7 +43,10 @@ describe("Next request origin preservation", () => {
   it.each(["http://localhost:4925", "http://127.0.0.1:4926", "https://foreign.example.test"])(
     "continues to reject the different origin %s",
     (submittedOrigin) => {
-      vi.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", String(nextConfig.skipProxyUrlNormalize));
+      rstest.stubEnv(
+        "__NEXT_NO_MIDDLEWARE_URL_NORMALIZE",
+        String(nextConfig.skipProxyUrlNormalize),
+      );
       expect(() => guard(request(submittedOrigin))).toThrow(RequestError);
     },
   );

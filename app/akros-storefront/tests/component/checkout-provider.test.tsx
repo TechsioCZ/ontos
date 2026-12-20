@@ -3,7 +3,7 @@ import { useLayoutEffect } from "react";
 import { settleBrowser } from "../support/browser";
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";

@@ -1,13 +1,13 @@
 import { cleanup, render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, rstest } from "@rstest/core";
 import GlobalError from "@/app/global-error";
 
 afterEach(cleanup);
 
 it("does not index an unavailable catalog and lets the customer retry the real render", async () => {
-  const reset = vi.fn<() => void>();
+  const reset = rstest.fn<() => void>();
   // Next's real usePathname reads the router's pathname context; the failed request was for a Czech page.
   const { container } = render(
     <PathnameContext.Provider value="/cs">

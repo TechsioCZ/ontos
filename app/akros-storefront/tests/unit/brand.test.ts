@@ -1,42 +1,44 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import { brandLocale, getBrand, toClientBrand } from "@/brand";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  rstest.unstubAllEnvs();
+});
 
 describe("storefront brand resolution", () => {
   it("serves AKROS when STOREFRONT_BRAND is unset or empty", () => {
-    vi.stubEnv("STOREFRONT_BRAND", "");
+    rstest.stubEnv("STOREFRONT_BRAND", "");
     delete process.env.STOREFRONT_BRAND;
     expect(getBrand().id).toBe("akros");
-    vi.stubEnv("STOREFRONT_BRAND", " ");
+    rstest.stubEnv("STOREFRONT_BRAND", " ");
     expect(getBrand().id).toBe("akros");
   });
 
   it("uses the newsletter consent wording only when the running shop defines one", () => {
-    vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     expect(getBrand().consentWording).toBeTruthy();
-    vi.stubEnv("STOREFRONT_BRAND", "");
+    rstest.stubEnv("STOREFRONT_BRAND", "");
     delete process.env.STOREFRONT_BRAND;
     expect(getBrand().consentWording).toBeUndefined();
   });
 
   it("reads the brand at request time", () => {
-    vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     expect(getBrand().id).toBe("sroubshop");
-    vi.stubEnv("STOREFRONT_BRAND", "akros");
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
     expect(getBrand().id).toBe("akros");
   });
 
   it.each(["AKROS", "shop", "sroub-shop"])(
     "fails loudly on the unknown brand %s",
     (value: string) => {
-      vi.stubEnv("STOREFRONT_BRAND", value);
+      rstest.stubEnv("STOREFRONT_BRAND", value);
       expect(() => getBrand()).toThrow(/STOREFRONT_BRAND=.* is not a storefront brand/u);
     },
   );
 
   it("gives client components the chrome in the market's language, English for other markets", () => {
-    vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     const brand = getBrand();
     expect(brandLocale("cs")).toBe("cs");
     expect(brandLocale("sk")).toBe("sk");
@@ -51,7 +53,7 @@ describe("storefront brand resolution", () => {
   });
 
   it("keeps the AKROS chrome as before", () => {
-    vi.stubEnv("STOREFRONT_BRAND", "");
+    rstest.stubEnv("STOREFRONT_BRAND", "");
     delete process.env.STOREFRONT_BRAND;
     const chrome = toClientBrand(getBrand(), "cs");
     expect(chrome.contact).toEqual({
@@ -69,7 +71,7 @@ describe("storefront brand resolution", () => {
   });
 
   it("holds no AKROS text, link or asset in the ŠroubShop profile data", () => {
-    vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     const { pages, production, ...data } = getBrand();
     expect(production).toBeNull();
     expect(JSON.stringify({ data, pages })).not.toMatch(/akros/iu);

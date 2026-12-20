@@ -202,7 +202,7 @@ jobs:
         run: node --test --test-concurrency=1 'ops/zerops-stable/*.test.mjs' 'ops/zerops-dev/*.test.mjs'
       - name: Test real storefront theme selection and server rendering
         working-directory: app/akros-storefront
-        run: pnpm exec vitest run tests/unit/theme-preview.test.ts tests/unit/theme-preview-css.test.ts tests/unit/theme-preview-proxy.test.ts tests/unit/theme-preview-layout.test.tsx
+        run: pnpm run test --config "$PWD/../scripts/ci/gate.mts" tests/unit/theme-preview.test.ts tests/unit/theme-preview-css.test.ts tests/unit/theme-preview-proxy.test.ts tests/unit/theme-preview-layout.test.tsx
       # build-app.sh keeps a unit whose build digest is unchanged from UNIT_CACHE_DIR (default app/.zerops/unit-cache,
       # ignored by Git); a kept unit keeps the source revision it was built from, an ancestor of this commit.
       - name: Restore the stable unit builds

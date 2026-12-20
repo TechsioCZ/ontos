@@ -18,9 +18,9 @@
 #        succeeded (its own gates, or a proof by these same rules). Red, unfinished or no run at all: the gates run,
 #        because the next planner would compare with the last green push and re-test the unfixed part.
 #   Every failed lookup is no proof: the gates run, and this step never fails the job.
-#   require-full   Before stage delivery: require a successful candidate dispatch of the canonical workspace gates
+#   require-full   Before stage delivery: require a successful demo trunk or candidate dispatch of the canonical workspace gates
 #                  workflow on RELEASE_SHA and its full plan record. A full plan proves the whole commit regardless
-#                  of the base, so no previous push is consulted. While the newest candidate run of the commit is
+#                  of the base, so no previous push is consulted. While the newest eligible run of the commit is
 #                  still queued or running, wait for its verdict (PROOF_WAIT_SECONDS, default 2700, polling every
 #                  PROOF_POLL_SECONDS, default 20), then judge by the same rules. Without proof, fail the delivery
 #                  job. With proof, print run_id=<the proving run> to GITHUB_OUTPUT: the delivery takes that run's
@@ -63,7 +63,8 @@ candidate_runs() {
     if length == 1 and (.[0].workflow_runs | type == "array") then .[0].workflow_runs
     else error("Invalid workflow runs response") end
     | map(select(.workflow_id == $workflow and .event == "workflow_dispatch" and .head_sha == $sha
-      and (.head_branch | strings | test("^candidate/.+"))))
+      and ((.head_branch | strings | test("^candidate/.+"))
+        or ($selection == "all" and .head_branch == "demo/sales-crm"))))
     | if $selection == "all" and any(.[]; ordered_run | not)
       then error("Invalid candidate run identity or chronology") else . end
     | sort_by([.created_at, .id]) | reverse | .[] | select((.id | type) == "number" and .id > 0 and (.id | floor) == .id)
@@ -144,7 +145,7 @@ find_proof() {
 }
 
 full_proof_missing() {
-  echo "::error title=Stage delivery blocked::$1 Require a successful full $GATES_WORKFLOW dispatch on candidate/* for the exact delivery commit." >&2
+  echo "::error title=Stage delivery blocked::$1 Require a successful full $GATES_WORKFLOW dispatch on demo/sales-crm or candidate/* for the exact delivery commit." >&2
   exit 1
 }
 
@@ -163,12 +164,12 @@ require_full_proof() {
   workflow_id="$(jq -ers --arg path ".github/workflows/$GATES_WORKFLOW" 'select(length == 1)
     | .[0] | select(.path == $path) | .id | select(type == "number" and . > 0 and floor == .)' <<<"$workflow")" ||
     full_proof_missing 'The workspace gates workflow is unrecognized.'
-  # The newest candidate run still working gets its verdict before the rules below judge the list.
+  # The newest eligible run still working gets its verdict before the rules below judge the list.
   deadline=$((SECONDS + wait_seconds))
   while :; do
     candidates="$(candidate_runs "$repository" "$workflow_id" "$head" all)" ||
       full_proof_missing "The candidate runs of $head are unreadable."
-    [[ -n "$candidates" ]] || full_proof_missing "No successful workspace gates candidate dispatch ran on $head."
+    [[ -n "$candidates" ]] || full_proof_missing "No successful workspace gates release dispatch ran on $head."
     IFS=$'\t' read -r run_id url status conclusion <<<"${candidates%%$'\n'*}"
     if [[ "$status" == completed ]] || ((SECONDS >= deadline)); then break; fi
     echo "Run $url is $status on $head; waiting for its verdict ($((deadline - SECONDS)) s left)."
@@ -193,7 +194,7 @@ require_full_proof() {
     fi
     echo "$url has no valid full plan record for $head; it does not count." >&2
   done <<<"$candidates"
-  full_proof_missing "No successful candidate run proved all workspace gates on $head."
+  full_proof_missing "No successful release run proved all workspace gates on $head."
 }
 
 case "${1:-}" in

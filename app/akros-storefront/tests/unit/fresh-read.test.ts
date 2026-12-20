@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { createOperation } from "@ontos/storefront-runtime";
 import { clearFreshReads, createFreshReader } from "@/ontos/fresh-read";
 import { storefrontRuntime } from "@/ontos/runtime";
@@ -35,21 +35,23 @@ beforeEach(() => {
   resetLiveChanges();
   owner = "N";
   loads = 0;
-  vi.useFakeTimers({ toFake: ["Date"] });
+  rstest.useFakeTimers({ toFake: ["Date"] });
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  rstest.useRealTimers();
+});
 
 it("answers a save 2 s later with the new state on the first visit, without waiting 15 s or retrying", async () => {
   expect(await read()).toBe("N");
   owner = "N+1";
-  vi.advanceTimersByTime(2000);
+  rstest.advanceTimersByTime(2000);
   expect(await read()).toBe("N+1");
   expect(loads).toBe(2);
 });
 
 it("serves a young answer to every visit without another owner read", async () => {
   expect(await read()).toBe("N");
-  vi.advanceTimersByTime(1000);
+  rstest.advanceTimersByTime(1000);
   await Promise.all(Array.from({ length: 20 }, () => read()));
   expect(loads).toBe(1);
 });
@@ -57,7 +59,7 @@ it("serves a young answer to every visit without another owner read", async () =
 it("never lets a read that started before a newer one replace the newer answer", async () => {
   const { promise, resolve: finishOld } = Promise.withResolvers<string>();
   const old = read(async () => await promise);
-  vi.advanceTimersByTime(2000);
+  rstest.advanceTimersByTime(2000);
   owner = "N+1";
   // The old read is too old to be joined: this visit starts its own, newer read.
   expect(await read()).toBe("N+1");
@@ -69,23 +71,23 @@ it("never lets a read that started before a newer one replace the newer answer",
 
 it("keeps the last answer while the owner is down, and refuses it once it is 10 minutes old", async () => {
   expect(await read()).toBe("N");
-  vi.advanceTimersByTime(20_000);
+  rstest.advanceTimersByTime(20_000);
   expect(await read(down)).toBe("N");
-  vi.advanceTimersByTime(11 * 60_000);
+  rstest.advanceTimersByTime(11 * 60_000);
   await expect(read(down)).rejects.toThrow("owner down");
 });
 
 it("hands a caller that cannot wait the newest answer while a slow read goes on, never one 10 minutes old", async () => {
   expect(latestFreshRead()).toBeUndefined();
   expect(await read()).toBe("N");
-  vi.advanceTimersByTime(20_000);
+  rstest.advanceTimersByTime(20_000);
   const { promise, resolve: finish } = Promise.withResolvers<string>();
   const slow = read(async () => await promise);
   expect(latestFreshRead()).toBe("N");
   finish("N+1");
   expect(await slow).toBe("N+1");
   expect(latestFreshRead()).toBe("N+1");
-  vi.advanceTimersByTime(11 * 60_000);
+  rstest.advanceTimersByTime(11 * 60_000);
   expect(latestFreshRead()).toBeUndefined();
 });
 
@@ -116,7 +118,7 @@ it("preserves an owner failure with no kept answer and retries on the next visit
 it("with waitMs, hands a visit the newest answer once a slow read takes longer, and the read goes on", async () => {
   const bounded = { ...timing, waitMs: 20 };
   expect(await read(load, bounded)).toBe("N");
-  vi.advanceTimersByTime(2000);
+  rstest.advanceTimersByTime(2000);
   const { promise, resolve: finish } = Promise.withResolvers<string>();
   expect(await read(async () => await promise, bounded)).toBe("N");
   finish("N+1");
@@ -133,7 +135,7 @@ it("with waitMs, hands a visit the newest answer once a slow read takes longer, 
 });
 
 it("repeats the read in the background while visits come, so a later visit gets a fresh answer at once", async () => {
-  vi.useRealTimers();
+  rstest.useRealTimers();
   const polled = { intervalMs: 20, keepAliveMs: 1000, maxAgeMs: 400 };
   expect(await read(load, polled)).toBe("N");
   owner = "N+1";
@@ -149,7 +151,7 @@ it("repeats the read in the background while visits come, so a later visit gets 
 });
 
 it("with the change stream open, serves the answer without an owner read until its owner changes, then reads again at once", async () => {
-  vi.useRealTimers();
+  rstest.useRealTimers();
   const streamed = { intervalMs: 20, keepAliveMs: 2000, maxAgeMs: 50, owners: MERCHANDISE_OWNERS };
   setLiveConnected(true, Date.now() - 1);
   expect(await read(load, streamed)).toBe("N");
@@ -182,7 +184,7 @@ it("with the stream open, never serves an answer whose read started before its o
     return await promise;
   }, streamed);
   await started.promise;
-  vi.advanceTimersByTime(1);
+  rstest.advanceTimersByTime(1);
   applyLiveFrame("event: change\ndata: pricing");
   finish("N");
   // The visit that waited gets its own read.
@@ -192,15 +194,15 @@ it("with the stream open, never serves an answer whose read started before its o
   expect(await read(load, streamed)).toBe("N+1");
   // A stream that opens again counts as a change of every owner.
   owner = "N+2";
-  vi.advanceTimersByTime(1);
+  rstest.advanceTimersByTime(1);
   setLiveConnected(true);
-  vi.advanceTimersByTime(1);
+  rstest.advanceTimersByTime(1);
   expect(await read(load, streamed)).toBe("N+2");
   // Without the stream the time bound applies again.
   owner = "N+3";
   setLiveConnected(false);
   expect(await read(load, streamed)).toBe("N+2");
-  vi.advanceTimersByTime(2000);
+  rstest.advanceTimersByTime(2000);
   expect(await read(load, streamed)).toBe("N+3");
 });
 

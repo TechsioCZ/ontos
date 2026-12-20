@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "@rstest/core";
 import { AccountOrderDetail } from "@/features/account/account-order-detail";
 import { AccountOrders } from "@/features/account/account-orders";
 import { CartProvider } from "@/features/cart/cart-provider";

@@ -1,6 +1,5 @@
-// @vitest-environment node
 import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { orderDocumentHref } from "@/ontos/order-model";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -65,7 +64,7 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let proofs: string[];
 
 beforeEach(async () => {
-  vi.resetModules();
+  rstest.resetModules();
   proofs = [];
   const { GET } = await import("@/app/api/ontos/orders/[order]/documents/[document]/route");
   const shell = storefrontApiDouble(
@@ -128,17 +127,17 @@ beforeEach(async () => {
     }
     return await shell(request);
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
 });
 
 afterEach(async () => {
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

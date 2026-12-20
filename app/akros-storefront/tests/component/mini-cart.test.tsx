@@ -2,7 +2,7 @@ import { setTimeout } from "node:timers/promises";
 
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 
 import { renderStorefront as render } from "../support/storefront";
 import { CartProvider } from "@/features/cart/cart-provider";

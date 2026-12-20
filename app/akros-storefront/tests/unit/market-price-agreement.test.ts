@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { projectProducts } from "@/ontos/catalog-projection";
 import { getCartSubtotal, getLineTotal } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";

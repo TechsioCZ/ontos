@@ -1,7 +1,7 @@
 // expect-count: 19
 import { expect } from 'effect-rstest';
 import { expect as check } from '@rstest/core';
-import * as testing from 'vitest';
+import * as testing from 'effect-rstest';
 import jestExpect from 'expect';
 import { expect as jestCheck } from '@jest/globals';
 declare const error: unknown;

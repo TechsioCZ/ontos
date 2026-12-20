@@ -58,6 +58,7 @@ defaults:
 
 # One candidate at a time: every candidate/* run shares one group, so a newer candidate dispatch cancels the older
 # candidate run instead of competing with it for the 20 runners. A run dispatched with `keep` gets a group of its own.
+# Forced demo dispatches prove each SHA independently of the push queue.
 # Every other ref keeps its own group. The trunks are never cancelled: a newer push waits as the group's one pending
 # run (GitHub replaces an older pending run with it), so every run ends with a verdict and runs never pile up. On the
 # demo trunk, where a push came every 3 to 25 minutes, cancelling left the pushes from 12:20 to 21:04 UTC on 17 Nov
@@ -67,6 +68,8 @@ concurrency:
   group: >-
     ${{ startsWith(github.ref, 'refs/heads/candidate/')
     && (inputs.keep && format('ultramodern-workspace-kept-{0}', github.run_id) || 'ultramodern-workspace-candidates')
+    || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full
+    && format('ultramodern-workspace-demo-full-{0}', github.sha))
     || format('ultramodern-workspace-{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/demo/sales-crm' }}
 
@@ -238,7 +241,8 @@ jobs:
         env:
           BUILD_STABLE: >-
             ${{ !contains(fromJSON('["docs","proven"]'), steps.selection.outputs.mode || steps.changes.outputs.mode) &&
-            ((github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm') ||
+            (((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.force-ci-full)) &&
+            github.ref == 'refs/heads/demo/sales-crm') ||
             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
             inputs.base-ref == 'demo/sales-crm')) }}
         run: |
@@ -247,16 +251,20 @@ jobs:
       # A later push of this exact commit to the base branch skips its gates only when this run compared with the
       # commit that push starts from (scripts/ci/commit-proof.sh). The runs API keeps no dispatch inputs and no job
       # outputs, so the record is an artifact of this run, which only this run's jobs can write.
-      - name: Record what this candidate plan compared with
-        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/')
+      - name: Record what this dispatch plan compared with
+        if: >-
+          github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/candidate/') ||
+          (github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full))
         env:
           BASE_REF: ${{ inputs.base-ref }}
           BASE_SHA: ${{ steps.candidate.outputs.base }}
           HEAD_SHA: ${{ github.sha }}
           PLAN_MODE: ${{ steps.selection.outputs.mode || steps.changes.outputs.mode }}
         run: bash app/scripts/ci/commit-proof.sh record "$RUNNER_TEMP/ci-comparison/comparison.json"
-      - name: Publish what this candidate plan compared with
-        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/')
+      - name: Publish what this dispatch plan compared with
+        if: >-
+          github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/candidate/') ||
+          (github.ref == 'refs/heads/demo/sales-crm' && inputs.force-ci-full))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-comparison
@@ -650,6 +658,7 @@ jobs:
 
       # A row may need system tools or provisioned fixtures before its tests run (the matrices' `setup`).
       - name: Run the row's package setup
+        id: unit-setup
         if: matrix.setup
         working-directory: app
         env:
@@ -657,8 +666,9 @@ jobs:
         run: bash -eo pipefail -c "$SETUP"
 
       - name: Run ${{ matrix.name }}
+        if: matrix.name != 'Unit and Component Tests (every other package)'
         working-directory: app
-        env:
+        env: &unit-command-env
           COMMANDS: ${{ matrix.commands }}
           # Leave room for the runner and Effect diagnostics while checking the complete workspace.
           ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
@@ -681,6 +691,27 @@ jobs:
             echo "::error title=Gate command failed::$command"
           done
           [[ ${#failed[@]} -eq 0 ]]
+
+      # The planner can drop either package group and rewrite recursive filters. Match the retained suite, not its position.
+      - name: Recursive package unit tests
+        if: >-
+          !cancelled() && steps.unit-setup.outcome == 'success' &&
+          matrix.name == 'Unit and Component Tests (every other package)' && contains(matrix.commands, 'run test:unit --config')
+        working-directory: app
+        env: *unit-command-env
+        run: |
+          command=$(grep -F 'run test:unit --config' <<<"$COMMANDS")
+          mise exec -- bash -c "$command"
+
+      - name: Recursive package component tests
+        if: >-
+          !cancelled() && steps.unit-setup.outcome == 'success' &&
+          matrix.name == 'Unit and Component Tests (every other package)' && contains(matrix.commands, 'run test:component --config')
+        working-directory: app
+        env: *unit-command-env
+        run: |
+          command=$(grep -F 'run test:component --config' <<<"$COMMANDS")
+          mise exec -- bash -c "$command"
 
       - name: Upload failed test file identifiers
         if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

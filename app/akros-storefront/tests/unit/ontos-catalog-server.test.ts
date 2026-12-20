@@ -16,7 +16,7 @@ import type {
   readProducts,
 } from "@/ontos/catalog-server";
 import type { CatalogCategory } from "@/ontos/catalog-types";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import type { nextRequest } from "../support/next-request";
 import { TEST_ACCESS_TOKEN, ownerDouble, stubStorefrontClient } from "../support/owner-relay";
@@ -333,7 +333,7 @@ const respondToCatalog = (owner: OwnerCall) => {
 };
 
 beforeEach(async () => {
-  vi.resetModules();
+  rstest.resetModules();
   requestMarket.id = czMarketId;
   calls.length = 0;
   ownerUnavailable = false;
@@ -370,11 +370,11 @@ beforeEach(async () => {
   };
   network = await serveHttp(ownerDouble(respondToCatalog));
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   ({ nextRequest: requestContext } = await import("../support/next-request"));
   server = await import("@/ontos/catalog-server");
 });
@@ -389,8 +389,8 @@ afterEach(async () => {
     await network.idle();
     assertStorefrontCalls();
   } finally {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
+    rstest.useRealTimers();
+    rstest.unstubAllEnvs();
     await network.close();
   }
 });
@@ -438,7 +438,7 @@ describe("OntOS catalog server reads", () => {
   it.each(pricedViews)(
     "shows an admin price and stock edit on the first $name read 2 s after the save",
     async ({ read }: (typeof pricedViews)[number]) => {
-      vi.useFakeTimers({ toFake: ["Date"] });
+      rstest.useFakeTimers({ toFake: ["Date"] });
       expect(await read()).toMatchObject({ priceMinor: 121, stockCount: 5 });
       answer = () => ({
         categories: tree,
@@ -449,7 +449,7 @@ describe("OntOS catalog server reads", () => {
         revision: 6,
         total: 1,
       });
-      vi.advanceTimersByTime(2000);
+      rstest.advanceTimersByTime(2000);
       expect(await read()).toMatchObject({ priceMinor: 242, stockCount: 2 });
       await network.idle();
     },
@@ -457,24 +457,24 @@ describe("OntOS catalog server reads", () => {
   it.each(pricedViews)(
     "keeps $name prices while the owner is unavailable, and rejects them once over 10 minutes old",
     async ({ read }: (typeof pricedViews)[number]) => {
-      vi.useFakeTimers({ toFake: ["Date"] });
+      rstest.useFakeTimers({ toFake: ["Date"] });
       await read();
       ownerUnavailable = true;
       await expect(read()).resolves.toMatchObject({ priceMinor: 121 });
-      vi.advanceTimersByTime(20_000);
+      rstest.advanceTimersByTime(20_000);
       await expect(read()).resolves.toMatchObject({ priceMinor: 121 });
-      vi.advanceTimersByTime(11 * 60_000);
+      rstest.advanceTimersByTime(11 * 60_000);
       await expect(read()).rejects.toMatchObject({ code: "PRODUCT_DATA_UNAVAILABLE" });
     },
   );
   it("checks the revision at most every 1.5 s and reads no catalogue again while it is unchanged", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    rstest.useFakeTimers({ toFake: ["Date"] });
     await readCategoryListingPage();
     await network.idle();
     const reads = calls.length;
     expect(revisionReads).toBe(1);
     await Promise.all(Array.from({ length: 5 }, readCategoryListingPage));
-    vi.advanceTimersByTime(2000);
+    rstest.advanceTimersByTime(2000);
     await Promise.all(Array.from({ length: 5 }, readCategoryListingPage));
     await network.idle();
     expect(calls).toHaveLength(reads);
@@ -632,7 +632,7 @@ describe("OntOS catalog server reads", () => {
     ]);
   });
   it("shows a category edit on the first read 2 s after the save", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    rstest.useFakeTimers({ toFake: ["Date"] });
     const first = await inRequest(() => server.getCatalog("srouby"));
     expect(first.getCategoryBySlug("srouby")?.longDescription).toBe("Velmi dlouhý popis kategorie");
     answer = () => ({
@@ -643,7 +643,7 @@ describe("OntOS catalog server reads", () => {
       products: [product("p2")],
       revision: 6,
     });
-    vi.advanceTimersByTime(2000);
+    rstest.advanceTimersByTime(2000);
     const freshModel = await inRequest(() => server.getCatalog("srouby"));
     expect(freshModel.getCategoryBySlug("srouby")?.longDescription).toBe("Fresh source content");
     const listing = await inRequest(() =>

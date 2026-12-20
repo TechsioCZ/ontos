@@ -7,8 +7,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import type { MockInstance } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, rstest } from "@rstest/core";
+import type { MockInstance } from "@rstest/core";
 import { EnrollmentProgress } from "@/components/enrollment-progress";
 import { publicAppRouterInstance as router } from "next/dist/client/components/app-router-instance";
 import { flightResponse, NextRouter } from "../support/router";
@@ -122,7 +122,7 @@ const advance = async (milliseconds: number): Promise<void> => {
   if (milliseconds > 0) {
     const step = Math.min(1000, milliseconds);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(step);
+      await rstest.advanceTimersByTimeAsync(step);
     });
     await advance(milliseconds - step);
   }
@@ -133,8 +133,8 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   // Observation only: every request still executes happy-dom's native fetch.
-  fetchProgress = vi.spyOn(globalThis, "fetch");
-  replaceAccount = vi.spyOn(router, "replace");
+  fetchProgress = rstest.spyOn(globalThis, "fetch");
+  replaceAccount = rstest.spyOn(router, "replace");
   answers = [];
   answer = () => Response.json({ message: "Unexpected enrollment request" }, { status: 500 });
   network = await serveEnrollment();
@@ -149,7 +149,7 @@ afterEach(async () => {
   cleanup();
   fetchProgress.mockRestore();
   replaceAccount.mockRestore();
-  vi.useRealTimers();
+  rstest.useRealTimers();
   await network.close();
 });
 
@@ -179,7 +179,7 @@ it("recovers pending registration after a reload and resumes only on explicit re
 it.each(["FAILED", "TERMINATED", "COMPLETE"])(
   "does not offer to replay a terminal native Attempt (%s)",
   async (state) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     answer = () => Response.json({ state });
     render(<EnrollmentProgress />);
     await advance(10_000);
@@ -259,7 +259,7 @@ it.each(["IN_PROGRESS", "VERIFICATION_REQUIRED"])(
 );
 
 it("bounds read-only rechecks without treating persistent COMPLETE as admission or replaying resume", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answer = () => Response.json({ revision: 12, state: "COMPLETE" });
   answers.push(
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -282,7 +282,7 @@ it("bounds read-only rechecks without treating persistent COMPLETE as admission 
 });
 
 it("observes accepted pending progress beyond worker discovery and routes only on real admission", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -320,7 +320,7 @@ it("observes accepted pending progress beyond worker discovery and routes only o
 });
 
 it("waits out a throttled automatic check instead of showing the shopper a rate-limit error", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -350,7 +350,7 @@ it("waits out a throttled automatic check instead of showing the shopper a rate-
 });
 
 it("lets the shopper act between two automatic checks, replacing the observation", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
@@ -373,7 +373,7 @@ it("lets the shopper act between two automatic checks, replacing the observation
 });
 
 it("bounds pending observation at 100 seconds and preserves manual read-only recovery", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answer = () => Response.json({ revision: 3, state: "IN_PROGRESS" });
   render(<EnrollmentProgress />);
   await advance(99_999);
@@ -405,7 +405,7 @@ it("bounds pending observation at 100 seconds and preserves manual read-only rec
 });
 
 it("keeps both pending and existing COMPLETE admission observation finite", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   for (let read = 0; read < 8; read += 1) {
     answers.push(Response.json({ state: "IN_PROGRESS" }));
   }
@@ -439,7 +439,7 @@ it.each([
   "UNKNOWN",
   undefined,
 ])("stops pending observation on %s without replay or admission", async (state) => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ state: "IN_PROGRESS" }),
     Response.json({ state: "IN_PROGRESS" }),
@@ -458,7 +458,7 @@ it.each([
 });
 
 it("does not observe or replay when the accepted resume still requires verification", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ state: "VERIFICATION_REQUIRED" }),
     Response.json({ state: "VERIFICATION_REQUIRED" }),
@@ -478,7 +478,7 @@ it("does not observe or replay when the accepted resume still requires verificat
 it.each([401, 403, 503])(
   "stops pending observation on an authoritative refusal or error (%s)",
   async (status) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     answers.push(
       Response.json({ state: "IN_PROGRESS" }),
       Response.json({ state: "IN_PROGRESS" }),
@@ -500,7 +500,7 @@ it.each([401, 403, 503])(
 it.each(["http", "transport"])(
   "does not observe or automatically retry an uncertain resume (%s)",
   async (failure) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     answers.push(Response.json({ state: "IN_PROGRESS" }));
     if (failure === "transport") {
       answers.push(disconnect);
@@ -525,7 +525,7 @@ it.each(["http", "transport"])(
 it.each([false, true])(
   "does not restart pending observation after COMPLETE regresses during admission, delayed=%s",
   async (delayed) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     answers.push(
       Response.json({ state: "IN_PROGRESS" }),
       Response.json({ state: "IN_PROGRESS" }),
@@ -608,7 +608,7 @@ it("keeps confirmed completion when admission is unavailable and recovers with a
 });
 
 it("waits for actual delayed admission after one resume, without displaying a premature denial", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ state: "IN_PROGRESS" }),
     Response.json({ state: "COMPLETE" }),
@@ -638,7 +638,7 @@ it("waits for actual delayed admission after one resume, without displaying a pr
 });
 
 it("rechecks actual admission when a reload initially reads COMPLETE", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(Response.json({ state: "COMPLETE" }), Response.json({ state: "ADMITTED" }));
   render(<EnrollmentProgress />);
   await advance(1000);
@@ -655,7 +655,7 @@ it.each([
   "IN_PROGRESS",
   "VERIFICATION_REQUIRED",
 ])("stops read-only rechecks on %s without automatically mutating it", async (state) => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(Response.json({ state: "COMPLETE" }), Response.json({ state }));
   render(<EnrollmentProgress />);
   await advance(60_000);
@@ -671,7 +671,7 @@ it.each([
 it.each([401, 403, 503])(
   "stops on an authoritative refusal or error (%s) during rechecks",
   async (status) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     answers.push(
       Response.json({ state: "COMPLETE" }),
       Response.json({ message: "Přístup není dostupný." }, { status }),
@@ -688,7 +688,7 @@ it.each([401, 403, 503])(
 );
 
 it("uses the same read-only rechecks after an explicit reconciliation resume", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ state: "RECONCILIATION_REQUIRED" }),
     Response.json({ state: "COMPLETE" }),
@@ -711,7 +711,7 @@ it("uses the same read-only rechecks after an explicit reconciliation resume", a
 });
 
 it("observes accepted pending progress after an explicit reconciliation resume", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   answers.push(
     Response.json({ state: "RECONCILIATION_REQUIRED" }),
     Response.json({ state: "IN_PROGRESS" }),
@@ -745,7 +745,7 @@ it("observes accepted pending progress after an explicit reconciliation resume",
 it.each(["COMPLETE", "IN_PROGRESS"])(
   "cancels the %s waiting timer on unmount without issuing another read",
   async (state) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     answers.push(Response.json({ state }));
     if (state === "IN_PROGRESS") {
       answers.push(Response.json({ state }));
@@ -767,7 +767,7 @@ it.each(["COMPLETE", "IN_PROGRESS"])(
 it.each(["COMPLETE", "IN_PROGRESS"])(
   "aborts an in-flight %s recheck and ignores late admission after unmount",
   async (state) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const read = Promise.withResolvers<Response>();
     answers.push(Response.json({ state }));
     if (state === "IN_PROGRESS") {

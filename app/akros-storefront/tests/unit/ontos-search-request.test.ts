@@ -1,7 +1,7 @@
 import { Layer, ManagedRuntime, Schema } from "effect";
 import { createOperation, INGRESS_BYTES } from "@ontos/storefront-runtime";
 import { jsonBody, jsonValue } from "@/ontos/http";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/search/route";
 import { clearSharedReads } from "@/ontos/shared-read";
 import { browserAt, serveHttp } from "../support/http";
@@ -70,7 +70,7 @@ beforeEach(async () => {
     return await owners(request);
   });
   browserAt(network.origin);
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
 });
 
@@ -78,7 +78,7 @@ afterEach(async () => {
   try {
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 

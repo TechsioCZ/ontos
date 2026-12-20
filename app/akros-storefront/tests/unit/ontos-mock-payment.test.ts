@@ -1,6 +1,5 @@
-// @vitest-environment node
 import type { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST as completeMockPayment } from "@/app/api/ontos/payments/mock/complete/route";
 import {
   mockPaymentReference,
@@ -63,11 +62,11 @@ beforeEach(async () => {
     }
     return new Response(null, { status: 404 });
   });
-  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
-  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
-  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
-  vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
+  rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  rstest.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
 });
 
 afterEach(async () => {
@@ -75,7 +74,7 @@ afterEach(async () => {
     await network.idle();
     await network.close();
   } finally {
-    vi.unstubAllEnvs();
+    rstest.unstubAllEnvs();
   }
 });
 
@@ -143,7 +142,7 @@ describe("mock hosted payment", () => {
   });
 
   it("records no payment where the demo gateway is switched off, even with a validly signed session", async () => {
-    vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "false");
+    rstest.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "false");
     const response = await submit(signMockPaymentToken(session), "PAID");
     expect(response.status).toBe(404);
     expect(orderRequests).toEqual([]);

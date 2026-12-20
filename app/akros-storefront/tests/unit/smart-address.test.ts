@@ -1,7 +1,7 @@
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { loopbackHttpLayer } from "../support/loopback-http";
 import { browserAt, serveHttp } from "../support/http";
 import { settleBrowser } from "../support/browser";

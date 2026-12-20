@@ -449,7 +449,6 @@ export const planCiChecks = (input: PlanInput) => {
   // affected plan. So the unit matrix stays complete for it and the integration matrix narrows to the root shards.
   const rootOnly = affected.length > 0 && affected.every(({ directory }) => directory === '.');
   const narrowedUnit = templates.unit.flatMap((entry) => {
-    // A row can mix runners with disjoint package lists. Narrow each command independently.
     const commands = entry.commands
       .split('\n')
       .flatMap((command) => {

@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { StockLocations } from "@/components/stock-locations";
 import { dictionaryFor } from "@/i18n";
 

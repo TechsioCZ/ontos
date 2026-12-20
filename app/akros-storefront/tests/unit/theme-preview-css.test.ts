@@ -1,8 +1,7 @@
-// @vitest-environment node
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { getPostCssPlugins } from "next/dist/build/webpack/config/blocks/css/plugins";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@rstest/core";
 import { readScopedDefaultTheme, themeImportRuntime } from "../../scripts/scoped-default-theme.mts";
 
 const appDirectory = fileURLToPath(new URL("../../", import.meta.url));

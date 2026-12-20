@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "@rstest/core";
 import userEvent from "@testing-library/user-event";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { ProductVariantLink } from "@/components/product-variant-link";

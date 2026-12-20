@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "@rstest/core";
 
 import { publicAppRouterInstance } from "next/dist/client/components/app-router-instance";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";

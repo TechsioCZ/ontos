@@ -1,6 +1,5 @@
-// @vitest-environment node
 import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/cart/import/route";
 import { parseCartImportResolution } from "@/features/cart/cart-import-resolution";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
@@ -190,7 +189,7 @@ describe("POST /api/ontos/cart/import", () => {
       }
       return await owners(incoming);
     });
-    vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
     stubStorefrontClient();
   });
 
@@ -198,7 +197,7 @@ describe("POST /api/ontos/cart/import", () => {
     try {
       await network.close();
     } finally {
-      vi.unstubAllEnvs();
+      rstest.unstubAllEnvs();
     }
   });
 
