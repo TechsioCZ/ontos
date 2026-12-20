@@ -21,9 +21,6 @@ import { CustomerOwnProfileReadApi, CustomerOwnProfileUpdateApi } from './portal
 // <generated-governed-http-api-imports>
 import { AcceptCounterpartyAccessInvitationApi } from './invitation-acceptance/acceptance-api.ts';
 import { AddSavedAddressActionApi } from './apis/add-saved-address-action.ts';
-import { AdministerCommerceQuantityRuleActionApi } from './apis/administer-commerce-quantity-rule-action.ts';
-import { AdministerMarketBootstrapPolicyActionApi } from './apis/administer-market-bootstrap-policy-action.ts';
-import { AdministerPaymentTermPolicyActionApi } from './apis/administer-payment-term-policy-action.ts';
 import { AdministerPurchaseCurrencyPolicyActionApi } from './apis/administer-purchase-currency-policy-action.ts';
 import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-customer-group-membership-snapshot-action.ts';
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
@@ -340,9 +337,6 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CommercePortalAuthStepUpApi
   | typeof CommercePortalAuthEnrollmentApi
   | typeof AddSavedAddressActionApi
-  | typeof AdministerCommerceQuantityRuleActionApi
-  | typeof AdministerMarketBootstrapPolicyActionApi
-  | typeof AdministerPaymentTermPolicyActionApi
   | typeof AdministerPurchaseCurrencyPolicyActionApi
   | typeof AdmitCustomerGroupMembershipSnapshotActionApi
   | typeof ApplyCustomerGroupMembershipSourceActionApi
@@ -546,9 +540,6 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   // <generated-governed-http-api-additions>
   .addHttpApi(AcceptCounterpartyAccessInvitationApi)
   .addHttpApi(AddSavedAddressActionApi)
-  .addHttpApi(AdministerCommerceQuantityRuleActionApi)
-  .addHttpApi(AdministerMarketBootstrapPolicyActionApi)
-  .addHttpApi(AdministerPaymentTermPolicyActionApi)
   .addHttpApi(AdministerPurchaseCurrencyPolicyActionApi)
   .addHttpApi(AdmitCustomerGroupMembershipSnapshotActionApi)
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
