@@ -37,11 +37,12 @@
 // owner-keys (every DEV app install, before the app is pushed; Zerops API only, no VPN): the owner keys the
 //   repository generates (secrets.mjs generatedOwnerKeys) that the app's stored owner secrets lack, generated and
 //   merged in. A stored key is never replaced or printed; the app pushed next starts with the added ones.
-// access-release (every DEV delivery, once every workload runs the release; over `ssh app`): the access catalog step of
-//   a promotion (#2249). authorization-catalog-publish.mts publishes the build's catalog when its declarations differ
-//   and records each tenant's Novinky; untouched full-access roles follow it. Then erp-editor-grants.mts writes the
-//   shop operators' ERP editor roles again against the published release. Without --apply both only check.
-// access-history (DEV, after access-release; over `ssh app`): for each DIR/NNNN.json, oldest first,
+// access-release (every DEV delivery, the first step once every workload runs the release; over `ssh app`): the
+//   access catalog step of a promotion (#2249). authorization-catalog-publish.mts publishes the build's catalog when
+//   its declarations differ and records each tenant's Novinky; untouched full-access roles follow it. Then
+//   erp-editor-grants.mts writes the shop operators' ERP editor roles again against the published release. Without
+//   --apply both only check.
+// access-history (DEV, right before access-release; over `ssh app`): for each DIR/NNNN.json, oldest first,
 //   authorization-catalog-publish.mts --historical-declarations records the field paths of releases published before
 //   releases carried them, so a role pinned on such a release keeps its field-group reads. A catalog that reproduces
 //   no release is skipped. The phase fails while a release stays without paths. Without --apply it only checks.

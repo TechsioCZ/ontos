@@ -447,14 +447,6 @@ jobs:
             routes+=(ontos-akros-b2b.web-revolution.cz "$(jq -er '.services.storefront' "$STABLE_CONFIG")" 3070)
           fi
           bash app/scripts/zerops/route-stage-domains.sh "${routes[@]}"
-      # A running project's Commerce portal, as after-app leaves a fresh one: a tenant whose portal is still a
-      # legacy principal of an earlier release gets its replacement. Idempotent; restarts the app only on a change.
-      - name: Reconcile the Commerce portal
-        if: steps.plan.outputs.bootstrap != 'true'
-        env:
-          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
-        run: node ops/zerops-stable/gha-bootstrap.mjs commerce-portal --config "$STABLE_CONFIG" --apply
       # A new routing answers HTTPS only once Zerops has its certificate: up to fifteen minutes.
       - name: Wait for the Shell origin to answer HTTPS
         if: steps.plan.outputs.bootstrap == 'true'
@@ -510,6 +502,60 @@ jobs:
             sleep 30
           done
           exit 1
+      # The access catalog step of a promotion (#2249), the first step once DEV verifiably serves this release: the
+      # migrator only checks, and every step below calls a governed API of the release (the Commerce portal reads the
+      # managed API keys, the Search address reader is granted by the publication), so nothing that calls one runs
+      # before it. It records the field paths of earlier releases first (until then every read with field groups of
+      # their parents answers 503), then publishes the build's access catalog (untouched full-access roles follow it,
+      # every other role gets its Novinky) and writes the shop operators' ERP editor roles again against it. A failure
+      # stops the delivery here; `mode=access-release` repeats this step on the serving release without a redeploy.
+      - name: Collect the access catalog of every release
+        run: &release-catalogs |
+          set -euo pipefail
+          umask 077
+          catalogs="$RUNNER_TEMP/catalogs"
+          mkdir -p "$catalogs"
+          git for-each-ref --sort=creatordate --format='%(refname)' 'refs/tags/sales-stable/' >"$RUNNER_TEMP/release-tags.txt"
+          n=0
+          while read -r blob; do
+            n=$((n + 1))
+            git cat-file blob "$blob" >"$catalogs/$(printf '%04d' "$n").json"
+          done < <(while read -r ref; do
+              git rev-parse --quiet --verify "$ref^{commit}:app/topology/authorization-catalog.json" || true
+            done <"$RUNNER_TEMP/release-tags.txt" | awk '!seen[$0]++')
+          if [[ "$n" -eq 0 ]]; then
+            echo '::error::No sales-stable tag holds app/topology/authorization-catalog.json.'
+            exit 1
+          fi
+          printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
+      - name: Record earlier field paths, publish the access catalog and rewrite the ERP editor grants
+        env:
+          MODE: access-release
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: &access-release |
+          set -euo pipefail
+          history=(access-history --config "$STABLE_CONFIG" --catalogs "$RUNNER_TEMP/catalogs")
+          publish=(access-release --config "$STABLE_CONFIG")
+          if [[ "$MODE" == access-release ]]; then
+            history+=(--apply)
+            publish+=(--apply)
+          fi
+          status=0
+          node ops/zerops-stable/gha-bootstrap.mjs "${history[@]}" >"$RUNNER_TEMP/access-history.json" || status=$?
+          node ops/zerops-stable/gha-bootstrap.mjs "${publish[@]}" || status=$?
+          if [[ -s "$RUNNER_TEMP/access-history.json" ]]; then
+            jq -r '"### DEV access history (\(if .applied then "recorded" else "check" end))\n", "- Release catalogs read: \(.files)", "- Catalogs that reproduced a release: \(.matchedFiles | join(", ") | if . == "" then "none" else . end)", "- Releases still without field paths: \(.releasesWithoutPaths | join(", ") | if . == "" then "none" else . end)"' "$RUNNER_TEMP/access-history.json" >>"$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      # A running project's Commerce portal, as after-app leaves a fresh one: a tenant whose portal is still a
+      # legacy principal of an earlier release gets its replacement. Idempotent; restarts the app only on a change.
+      # It lists the tenants' managed API keys, a read with field groups, so it follows the access catalog step.
+      - name: Reconcile the Commerce portal
+        if: steps.plan.outputs.bootstrap != 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: node ops/zerops-stable/gha-bootstrap.mjs commerce-portal --config "$STABLE_CONFIG" --apply
       - name: Apply measured DEV resource bounds
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
@@ -522,13 +568,6 @@ jobs:
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: *verify-dev
-      # The access catalog step of a promotion (#2249), once every DEV workload runs this release: the migrator only
-      # checks, so this publishes the build's access catalog (untouched full-access roles follow it, every other role
-      # gets its Novinky), then writes the shop operators' ERP editor roles again against the published release.
-      - name: Publish the access catalog and rewrite the ERP editor grants
-        env:
-          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-        run: node ops/zerops-stable/gha-bootstrap.mjs access-release --config "$STABLE_CONFIG" --apply
       # Commerce Search confirms storefront links with an address reader key (#2244). Created once by the OntOS Demo
       # owner after the publication grants the Registry Action, and added to the app's owner secrets only while missing;
       # the app is restarted with it and DEV verified again. Never printed.
@@ -650,24 +689,7 @@ jobs:
           STABLE_CONFIG_JSON: ${{ secrets.STABLE_CONFIG_JSON }}
         run: *dev-config
       - name: Collect the access catalog of every release
-        run: |
-          set -euo pipefail
-          umask 077
-          catalogs="$RUNNER_TEMP/catalogs"
-          mkdir -p "$catalogs"
-          git for-each-ref --sort=creatordate --format='%(refname)' 'refs/tags/sales-stable/' >"$RUNNER_TEMP/release-tags.txt"
-          n=0
-          while read -r blob; do
-            n=$((n + 1))
-            git cat-file blob "$blob" >"$catalogs/$(printf '%04d' "$n").json"
-          done < <(while read -r ref; do
-              git rev-parse --quiet --verify "$ref^{commit}:app/topology/authorization-catalog.json" || true
-            done <"$RUNNER_TEMP/release-tags.txt" | awk '!seen[$0]++')
-          if [[ "$n" -eq 0 ]]; then
-            echo '::error::No sales-stable tag holds app/topology/authorization-catalog.json.'
-            exit 1
-          fi
-          printf '### Access history inputs\n\n- Distinct release catalogs: %s\n' "$n" >>"$GITHUB_STEP_SUMMARY"
+        run: *release-catalogs
       - name: Wake deployed DEV services
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
@@ -677,25 +699,11 @@ jobs:
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: *vpn-up
-      - name: Check or publish the access catalog and record historical field paths
+      - name: Check or record historical field paths and check or publish the access catalog
         env:
           MODE: ${{ inputs.mode }}
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-        run: |
-          set -euo pipefail
-          publish=(access-release --config "$STABLE_CONFIG")
-          history=(access-history --config "$STABLE_CONFIG" --catalogs "$RUNNER_TEMP/catalogs")
-          if [[ "$MODE" == access-release ]]; then
-            publish+=(--apply)
-            history+=(--apply)
-          fi
-          status=0
-          node ops/zerops-stable/gha-bootstrap.mjs "${publish[@]}" || status=$?
-          node ops/zerops-stable/gha-bootstrap.mjs "${history[@]}" >"$RUNNER_TEMP/access-history.json" || status=$?
-          if [[ -s "$RUNNER_TEMP/access-history.json" ]]; then
-            jq -r '"### DEV access history (\(if .applied then "recorded" else "check" end))\n", "- Release catalogs read: \(.files)", "- Catalogs that reproduced a release: \(.matchedFiles | join(", ") | if . == "" then "none" else . end)", "- Releases still without field paths: \(.releasesWithoutPaths | join(", ") | if . == "" then "none" else . end)"' "$RUNNER_TEMP/access-history.json" >>"$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$status"
+        run: *access-release
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: *vpn-clear-env
