@@ -939,8 +939,13 @@ export const accessHistoryScript = (catalogText, apply) =>
     'CATALOG',
     'status=0',
     `node scripts/authorization-catalog-publish.mts --historical-declarations "$private/catalog.json"${apply ? '' : ' --check'} >"$private/out.txt" 2>&1 || status=$?`,
+    // Invalid catalogs share this refusal code. Only the CLI's entire, unambiguous no-match response is benign.
+    `if [ "$status" -eq 1 ] && echo 'Access catalog publication failed: access_catalog_release_declarations_refused: These declarations did not produce any release that lacks field paths; nothing was recorded' | cmp -s - "$private/out.txt"; then`,
+    "  echo 'no release reproduced'",
+    '  exit 0',
+    'fi',
+    `if [ "$status" -eq 0 ] && grep -q '^Access catalog publication failed:' "$private/out.txt"; then status=1; fi`,
     'if [ "$status" -eq 0 ]; then grep -E \'^(Recorded|Would record) [0-9]+ field path\' "$private/out.txt"; exit 0; fi',
-    'if grep -q access_catalog_release_declarations_refused "$private/out.txt"; then echo \'no release reproduced\'; exit 0; fi',
     'grep \'^Access catalog publication failed: \' "$private/out.txt" >&2 || echo \'the historical field path recording failed\' >&2',
     'exit "$status"',
   ].join('\n');

@@ -259,7 +259,7 @@ test('the access modes are dispatch-only DEV jobs in the delivery queue, with on
   assert.equal(checkout.with['persist-credentials'], false);
 });
 
-test('access-check only checks, access-release applies, field paths come first, and both phases run when one fails', () => {
+test('access-check only checks, access-release applies, field paths come first, and failed history stops publication', () => {
   const step = workflow.jobs.access.steps.find((candidate) => shell(candidate).includes('access-history'));
   assert.ok(step, 'the step that checks or publishes the access catalog');
 
@@ -287,7 +287,8 @@ test('access-check only checks, access-release applies, field paths come first, 
       },
     });
     assert.notEqual(failing.status, 0, phase);
-    assert.equal(failing.nodeCalls.trim().split('\n').length, 2, phase);
+    assert.deepEqual(failing.nodeCalls.trim().split('\n').map((line) => line.split(' ')[1]),
+      phase === 'access-history' ? ['access-history'] : ['access-history', 'access-release']);
   }
 });
 

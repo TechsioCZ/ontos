@@ -541,7 +541,7 @@ jobs:
             publish+=(--apply)
           fi
           status=0
-          node ops/zerops-stable/gha-bootstrap.mjs "${history[@]}" >"$RUNNER_TEMP/access-history.json" || status=$?
+          node ops/zerops-stable/gha-bootstrap.mjs "${history[@]}" >"$RUNNER_TEMP/access-history.json"
           node ops/zerops-stable/gha-bootstrap.mjs "${publish[@]}" || status=$?
           if [[ -s "$RUNNER_TEMP/access-history.json" ]]; then
             jq -r '"### DEV access history (\(if .applied then "recorded" else "check" end))\n", "- Release catalogs read: \(.files)", "- Catalogs that reproduced a release: \(.matchedFiles | join(", ") | if . == "" then "none" else . end)", "- Releases still without field paths: \(.releasesWithoutPaths | join(", ") | if . == "" then "none" else . end)"' "$RUNNER_TEMP/access-history.json" >>"$GITHUB_STEP_SUMMARY"

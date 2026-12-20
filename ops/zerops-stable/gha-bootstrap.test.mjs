@@ -386,7 +386,7 @@ test('the historical recording sends the catalog on stdin, prints only its summa
   assert.equal(readFileSync(`${dir}/catalog.json`, 'utf8'), text);
   writeFileSync(
     `${bin}/node`,
-    '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: nothing" >&2\nexit 1\n',
+    '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: These declarations did not produce any release that lacks field paths; nothing was recorded" >&2\nexit 1\n',
     { mode: 0o755 },
   );
   const refused = run();
