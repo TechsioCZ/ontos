@@ -176,6 +176,7 @@ const OBSERVING_FILES: ReadonlySet<string> = new Set([
   'apps/shell-super-app/tests/integration/core-media-e2e-http-routes.test.ts',
   'apps/shell-super-app/tests/integration/core-media-e2e-integrity-enrolment.test.ts',
   'apps/shell-super-app/tests/integration/core-media-e2e-machine-ingest.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-module-assets.test.ts',
   'apps/shell-super-app/tests/integration/core-media-e2e-recovery-faults.test.ts',
   'apps/shell-super-app/tests/integration/core-media-e2e-restore-hold.test.ts',
   'apps/shell-super-app/tests/integration/core-media-e2e-restore.test.ts',
