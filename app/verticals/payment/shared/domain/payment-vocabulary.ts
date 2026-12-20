@@ -54,7 +54,7 @@ export const PaymentRefundableItemAvailabilitySchema = Schema.Literals(PAYMENT_R
 export type PaymentRefundableItemAvailability = typeof PaymentRefundableItemAvailabilitySchema.Type;
 
 /** Typed applicability outcomes (#1147); absence, incompatibility and unverifiable facts stay distinct. */
-export const PAYMENT_APPLICABILITY_OUTCOMES = [
+const PAYMENT_APPLICABILITY_OUTCOMES = [
   'AVAILABLE',
   'NOT_ENABLED',
   'INCOMPATIBLE_TERM',

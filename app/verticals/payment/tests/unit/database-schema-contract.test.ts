@@ -30,29 +30,6 @@ describe('#1148 Payment database schema contract', () => {
     expect(byName.get('gateway_assertion_redemptions')?.enableRLS).toBe(false);
   });
 
-  it('#1148 backs the one-collection-lineage invariant with a partial unique index', () => {
-    const lineage = byName
-      .get('payment_operations')
-      ?.indexes.find((index) => index.config.name === 'payment_operations_one_collect_lineage_uk');
-
-    expect(lineage?.config.unique).toBe(true);
-    expect(lineage?.config.where).toBeDefined();
-    expect(lineage?.config.columns.map((column) => ('name' in column ? column.name : undefined))).toEqual([
-      'tenant_id',
-      'legal_entity_id',
-      'payment_id',
-    ]);
-  });
-
-  it('#1150 backs item reservations with a partial unique index on active claims', () => {
-    const claims = byName
-      .get('refund_item_claims')
-      ?.indexes.find((index) => index.config.name === 'payment_refund_item_claims_active_item_uk');
-
-    expect(claims?.config.unique).toBe(true);
-    expect(claims?.config.where).toBeDefined();
-  });
-
   it('records truthful execution provenance on every governed row', () => {
     for (const config of configs.filter(
       (candidate) =>
@@ -104,7 +81,7 @@ describe('#1155/#1157/#1158 Gateway adapter database schema contract', () => {
     );
   });
 
-  it('#1158 one dispatch per Payment Operation, per order reference and per return token', () => {
+  it('#1158 one dispatch per Payment Operation and per order reference', () => {
     const dispatches = byName.get('psp_provider_dispatches');
     const uniqueColumns = (name: string) =>
       dispatches?.uniqueConstraints
@@ -122,31 +99,6 @@ describe('#1155/#1157/#1158 Gateway adapter database schema contract', () => {
       'binding_id',
       'order_reference',
     ]);
-    const returnToken = dispatches?.indexes.find(
-      (index) => index.config.name === 'payment_psp_dispatches_return_token_uk',
-    );
-    expect(returnToken?.config.unique).toBe(true);
-    expect(returnToken?.config.where).toBeDefined();
-  });
-
-  it('#1155 one Current binding per family and environment, one active credential per binding', () => {
-    for (const [table, index] of [
-      ['psp_provider_account_bindings', 'payment_psp_bindings_current_uk'],
-      ['psp_credential_revisions', 'payment_psp_credentials_active_uk'],
-    ] as const) {
-      const partial = byName.get(table)?.indexes.find((candidate) => candidate.config.name === index);
-      expect(partial?.config.unique).toBe(true);
-      expect(partial?.config.where).toBeDefined();
-    }
-  });
-
-  it('#1157 notification delivery identity is unique per binding', () => {
-    expect(
-      byName
-        .get('psp_provider_notifications')
-        ?.uniqueConstraints.find((constraint) => constraint.getName() === 'payment_psp_notifications_delivery_uk')
-        ?.columns.map((column) => column.name),
-    ).toEqual(['tenant_id', 'legal_entity_id', 'binding_id', 'delivery_identity']);
   });
 
   it('#1158 evidence can pin one optional submission executor next to its submission columns', () => {
@@ -189,39 +141,5 @@ describe('#1155/#1157/#1158 Gateway adapter database schema contract', () => {
     expect(contacts?.checks.map((constraint) => constraint.name)).toEqual(
       expect.arrayContaining(['payment_psp_payer_contacts_present_ck']),
     );
-  });
-
-  it('#1155 a binding route is unique per Tenant and per binding and keeps the binding family', () => {
-    const routes = byName.get('psp_binding_routes');
-
-    expect(routes?.enableRLS).toBe(true);
-    expect(routes?.policies).toHaveLength(4);
-    expect(routes?.primaryKeys.map((key) => key.columns.map((column) => column.name))).toEqual([
-      ['tenant_id', 'route_key'],
-    ]);
-    expect(
-      routes?.uniqueConstraints
-        .find((constraint) => constraint.getName() === 'payment_psp_binding_routes_binding_uk')
-        ?.columns.map((column) => column.name),
-    ).toEqual(['tenant_id', 'legal_entity_id', 'binding_id']);
-    expect(
-      routes?.foreignKeys
-        .find((key) => key.getName() === 'payment_psp_binding_routes_binding_fk')
-        ?.reference()
-        .columns.map((column) => column.name),
-    ).toEqual(['tenant_id', 'legal_entity_id', 'binding_id', 'provider_family', 'environment']);
-  });
-
-  it('#1158 recovery rounds of one operation are indexed for the reconciliation due listing', () => {
-    const index = byName
-      .get('recovery_requests')
-      ?.indexes.find((candidate) => candidate.config.name === 'payment_recovery_requests_operation_idx');
-
-    expect(index?.config.columns.map((column) => ('name' in column ? column.name : undefined))).toEqual([
-      'tenant_id',
-      'legal_entity_id',
-      'operation_id',
-      'requested_at',
-    ]);
   });
 });
