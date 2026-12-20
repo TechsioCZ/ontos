@@ -140,6 +140,8 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       actions: {
         'activate-storefront-search-configuration': OntosMcpHidden,
         'activate-tenant-search-configuration': OntosMcpHidden,
+        // Only the publication owner can approve what becomes visible to storefront guests.
+        'publish-storefront-search': OntosMcpHidden,
         'request-search-projection-work': OntosMcpHidden,
         'save-storefront-search-configuration-draft': OntosMcpHidden,
         'save-storefront-search-lexicon-draft': OntosMcpHidden,

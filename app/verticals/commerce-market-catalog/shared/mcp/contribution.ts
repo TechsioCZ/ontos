@@ -109,6 +109,8 @@ export const commerceMarketCatalogMcpContribution = defineOntosMcpContribution({
     },
     'pricing-current-market-evidence': 'hidden',
     'resolve-commerce-market': 'hidden',
+    // Only staff may read market eligibility evidence.
+    'staff-market-eligibility': OntosMcpHidden,
     'verify-market-eligibility-v1': 'hidden',
   },
 });
