@@ -53,7 +53,8 @@ import { startNativeHttpServer } from '../support/native-http-server.ts';
  * staff person), and the Media Asset rows, written by the administrator as ready images with no stored object. The
  * bytes, MIME type and digest behind a public id are proven by the Content acceptance suite against an object store,
  * and that another Tenant's ref is treated like a missing one by Core's unit test `core-media-identity.test.ts`.
- * An address Core Media knows therefore answers 503 here (there is no object to stat), and an unknown or revoked one 404.
+ * An address Core Media knows therefore answers 503 here (the recorded object's provider is not this host's store),
+ * and an unknown or revoked one 404.
  */
 
 const { apiPrefix } = shellAuthenticationApiContract;
