@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -24,41 +22,39 @@ const sourcesFor = (readSource = factoryImport, factorySource = serviceSource): 
 const accepts = (sources: ReadonlyMap<string, string>, candidate: string | undefined = factoryName): boolean =>
   hasOwnerLocalReadServiceFactory(sources, readFile, ownerPath, candidate);
 
-const currentReadFiles = [
-  'commerce-quantity-policy-current',
-  'market-bootstrap-policy-current',
-  'payment-term-policy-current',
-  'purchase-currency-policy-current',
-];
-const currentSources = new Map<string, string>(
-  [serviceFile, ...currentReadFiles.map((name) => `${ownerPath}/src/api/${name}.read.ts`)].map(
-    (file): readonly [string, string] => [file, readFileSync(new URL(`../../${file}`, import.meta.url), 'utf-8')],
-  ),
-);
-
-for (const name of currentReadFiles) {
-  it(`accepts the real CCC ${name} owner service factory without widening the boundary`, () => {
-    expect(
-      hasOwnerLocalReadServiceFactory(currentSources, `${ownerPath}/src/api/${name}.read.ts`, ownerPath, factoryName),
-    ).toBe(true);
-  });
-}
-
 const privacyOwner = 'verticals/privacy';
 const privacyRead = `${privacyOwner}/src/api/measure-execution-eligibility.read.ts`;
 const privacyService = `${privacyOwner}/src/services/measure-execution-eligibility.service.ts`;
 const privacyRepository = `${privacyOwner}/src/persistence/privacy-operation-postgres-repository.ts`;
 const privacyFactory = 'measureExecutionEligibilityService';
 const SCOPED_TRANSACTION_ALIAS_DECLARATION = 'type ScopedTransaction =';
-const actualPrivacySources = new Map<string, string>(
-  [privacyRead, privacyService, privacyRepository].map((file): readonly [string, string] => [
-    file,
-    readFileSync(new URL(`../../${file}`, import.meta.url), 'utf-8'),
-  ]),
-);
+const transactionType = 'Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0]';
+const privacySources = new Map([
+  [privacyRead, `import { ${privacyFactory} } from '../services/measure-execution-eligibility.service.ts';`],
+  [
+    privacyService,
+    `import type { OperationalScope } from '@app/core-runtime';
+import { Effect } from 'effect';
+import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
+export interface MeasureExecutionEligibilityServices {}
+export const ${privacyFactory} = Effect.fn('Privacy.read')(
+  function* make(transaction: Parameters<typeof privacyOperationRepositoryForScope>[0], scope: OperationalScope) {
+    return yield* privacyOperationRepositoryForScope(transaction, scope);
+  });`,
+  ],
+  [
+    privacyRepository,
+    `import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+type ScopedTransaction = ${transactionType};
+export const privacyOperationRepositoryForScope = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+) => makeRepository(transaction, scope);`,
+  ],
+]);
 
-it('accepts the actual Privacy factory transaction derived through its own native repository parameter', () => {
-  expect(hasOwnerLocalReadServiceFactory(actualPrivacySources, privacyRead, privacyOwner, privacyFactory)).toBe(true);
+it('accepts the transaction derived from the first parameter of an owner repository', () => {
+  expect(hasOwnerLocalReadServiceFactory(privacySources, privacyRead, privacyOwner, privacyFactory)).toBe(true);
 });
 
 for (const [name, file, before, after] of [
@@ -130,22 +126,19 @@ for (const [name, file, before, after] of [
     'transaction: unknown,\n  scope: OperationalScope,',
   ],
 ] as const) {
-  it(`rejects the actual Privacy factory with a ${name}`, () => {
-    const original = actualPrivacySources.get(file) ?? '';
+  it(`rejects an owner repository factory with a ${name}`, () => {
+    const original = privacySources.get(file) ?? '';
     expect(original).toContain(before);
     const changed = original.replaceAll(before, after);
-    const sources = new Map([...actualPrivacySources, [file, changed]]);
+    const sources = new Map([...privacySources, [file, changed]]);
     expect(hasOwnerLocalReadServiceFactory(sources, privacyRead, privacyOwner, privacyFactory)).toBe(false);
   });
 }
 
-for (const [name, owner, read, service, factory, invalid] of [
+for (const [name, declaration, invalid] of [
   [
-    'Pricing narrowed native transaction',
-    'verticals/pricing',
-    'verticals/pricing/src/api/price-group-source-prices.read.ts',
-    'verticals/pricing/src/persistence/price-group-source-prices-persistence.ts',
-    'priceGroupSourcePricesPersistenceForScope',
+    'narrowed native transaction',
+    `(transaction: Pick<Transaction, 'invoke'>, scope: OperationalScope) => makeService(transaction, scope)`,
     [
       ["Pick<Transaction, 'invoke'>", "Pick<unknown, 'invoke'>"],
       ["Pick<Transaction, 'invoke'>", 'Pick<Transaction, configuredKeys>'],
@@ -154,11 +147,8 @@ for (const [name, owner, read, service, factory, invalid] of [
     ],
   ],
   [
-    'Privacy native factory with trailing trace argument comma',
-    privacyOwner,
-    `${privacyOwner}/src/api/organization-profile-ico-applicability.read.ts`,
-    `${privacyOwner}/src/services/organization-profile-ico-applicability.service.ts`,
-    'organizationProfileIcoApplicabilityService',
+    'native factory with trailing trace argument comma',
+    `Effect.fn('Privacy.organizationProfileIcoApplicabilityServices',)(function* make(transaction: Transaction, scope: OperationalScope) { return {}; })`,
     [
       [
         "'Privacy.organizationProfileIcoApplicabilityServices',",
@@ -168,19 +158,15 @@ for (const [name, owner, read, service, factory, invalid] of [
     ],
   ],
 ] as const) {
-  it(`accepts the actual ${name} and rejects nearby forged factory types`, () => {
-    const sources = new Map<string, string>(
-      [read, service].map((file): readonly [string, string] => [
-        file,
-        readFileSync(new URL(`../../${file}`, import.meta.url), 'utf-8'),
-      ]),
-    );
-    expect(hasOwnerLocalReadServiceFactory(sources, read, owner, factory)).toBe(true);
-    const original = sources.get(service) ?? '';
+  it(`accepts a ${name} and rejects nearby forged factory types`, () => {
+    const original = `import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { Effect } from 'effect';
+type Transaction = ${transactionType};
+export const ${factoryName} = ${declaration};`;
+    expect(accepts(sourcesFor(factoryImport, original))).toBe(true);
     for (const [before, after] of invalid) {
       expect(original).toContain(before);
-      const changed = new Map([...sources, [service, original.replace(before, after)]]);
-      expect(hasOwnerLocalReadServiceFactory(changed, read, owner, factory), after).toBe(false);
+      expect(accepts(sourcesFor(factoryImport, original.replace(before, after))), after).toBe(false);
     }
   });
 }

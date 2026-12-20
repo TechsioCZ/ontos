@@ -47,10 +47,6 @@ const sourcesFor = (source = fixture, dependency = dependencySource): ReadonlyMa
 const accepts = (source = fixture, candidate: string | undefined = resultName): boolean =>
   hasOwnerLocalReadServiceFactoryResult(sourcesFor(source), readFile, ownerPath, candidate);
 
-it('accepts a directly registered local maker result with a genuine Core return annotation', () => {
-  expect(accepts()).toBe(true);
-});
-
 it('accepts both the required-only and complete maker argument lists', () => {
   expect(accepts()).toBe(true);
   expect(accepts(fixture.replace(`${makerName}(loadOwner)`, `${makerName}(loadOwner, ownerFence)`))).toBe(true);
