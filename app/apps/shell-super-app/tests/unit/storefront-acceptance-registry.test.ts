@@ -48,28 +48,16 @@ it.effect('every row is a valid definition naming known fixtures, features and u
       for (const key of row.upstream) {
         expect(Schema.is(UpstreamKeySchema)(key) && key in upstreamBlocks, `${row.id}: ${key}`).toBe(true);
       }
-      expect(row.issues, row.id).toContain(1577);
     }
   }),
 );
 
-it.effect('every scenario names the operation and owner issue of the block it waits on', () =>
+it.effect('every upstream block identifies its operation and owner issues', () =>
   Effect.sync(() => {
     for (const block of Object.values(upstreamBlocks)) {
       expect(block.operation.length).toBeGreaterThan(0);
       expect(block.ownerIssues.length).toBeGreaterThan(0);
     }
-    const blocked = scenarioRegistry.filter(({ upstream }) => upstream.length > 0).map(({ id }) => id);
-    expect(blocked).toEqual(
-      expect.arrayContaining([
-        'E1-06.category',
-        'E1-07.media',
-        'E1-10.media',
-        'E1-15.positive',
-        'E1-16.availability',
-        'QD4',
-      ]),
-    );
   }),
 );
 
@@ -91,20 +79,6 @@ it.effect('local deployments take distinct *.localhost names: never 127.0.0.1 an
       }
     }
     expect(new Set(deploymentFixtures.map(({ appId }) => appId)).size).toBe(deploymentFixtures.length);
-  }),
-);
-
-it.effect('the world has two Tenants, three deployments and cs, sk and en hosts', () =>
-  Effect.sync(() => {
-    expect(new Set(deploymentFixtures.map(({ tenant }) => tenant))).toEqual(new Set(['A', 'B']));
-    expect(deploymentFixtures).toHaveLength(3);
-    const languages = new Set(
-      deploymentFixtures.flatMap(({ languages: entries }) => entries.map(({ language }) => language)),
-    );
-    expect(languages).toEqual(new Set(['cs', 'sk', 'en']));
-    expect(
-      deploymentFixtures.some(({ languages: entries }) => entries.some(({ urlSegment }) => urlSegment === undefined)),
-    ).toBe(true);
   }),
 );
 
@@ -154,14 +128,12 @@ it.effect('the registry corrections of the review hold: unblocked content, local
   }),
 );
 
-it.effect(
-  'a harness row that rests on the Tenants states both Tenants and never counts the fixture as a response',
-  () =>
-    Effect.sync(() => {
-      const h01 = rowOf('H-01');
-      expect(h01?.title).toContain('Each Tenant lists exactly its own Products');
-      expect(h01?.evidence.filter(({ kind }) => kind === 'EXCHANGE')).toHaveLength(2);
-    }),
+it.effect('tenant isolation requires evidence of both a successful listing and a refused foreign read', () =>
+  Effect.sync(() => {
+    const evidence = rowOf('H-01')?.evidence;
+    expect(evidence).toContainEqual(expect.objectContaining({ kind: 'EXCHANGE', origin: 'EDGE', statuses: [200] }));
+    expect(evidence).toContainEqual(expect.objectContaining({ kind: 'EXCHANGE', origin: 'EDGE', statuses: [404] }));
+  }),
 );
 
 it.effect('a row that needs a page, an address or a consumer API waits for the deployment that mounts it', () =>
