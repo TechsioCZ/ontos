@@ -582,6 +582,7 @@ jobs:
           ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
           MODERN_PUBLIC_SITE_URL: http://localhost:8080
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
+          GATE_FAILURE_FILE: ${{ runner.temp }}/gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
         run: |
           failed=()
           while IFS= read -r command; do
@@ -598,6 +599,16 @@ jobs:
             echo "::error title=Gate command failed::$command"
           done
           [[ ${#failed[@]} -eq 0 ]]
+
+      - name: Upload failed test file identifiers
+        if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
 
       # The trunk's own tsrs typecheck build, which the next runs on this branch restore by prefix. A cache is readable
       # from its own ref and the default branch only, so main's warmed build never matches the demo lockfile. Saved only
@@ -653,6 +664,7 @@ jobs:
           ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
           MODERN_PUBLIC_SITE_URL: http://localhost:8080
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
+          GATE_FAILURE_FILE: ${{ runner.temp }}/gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
         run: |
           failed=()
           while IFS= read -r command; do
@@ -669,6 +681,16 @@ jobs:
             echo "::error title=Gate command failed::$command"
           done
           [[ ${#failed[@]} -eq 0 ]]
+
+      - name: Upload failed test file identifiers
+        if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Unit rows that execute public contract fixtures over this run's built outputs wait for the build shards only,
   # never for the Node proof.
@@ -732,6 +754,7 @@ jobs:
           ULTRAMODERN_TYPECHECK_BUILDERS: ${{ matrix.typescript-build && '1' || '' }}
           MODERN_PUBLIC_SITE_URL: http://localhost:8080
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
+          GATE_FAILURE_FILE: ${{ runner.temp }}/gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
         run: |
           failed=()
           while IFS= read -r command; do
@@ -748,6 +771,16 @@ jobs:
             echo "::error title=Gate command failed::$command"
           done
           [[ ${#failed[@]} -eq 0 ]]
+
+      - name: Upload failed test file identifiers
+        if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-failures-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
 
   static-contracts:
     name: Static Contracts (${{ matrix.group }})
