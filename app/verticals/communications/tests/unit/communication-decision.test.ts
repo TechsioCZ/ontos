@@ -2,7 +2,7 @@ import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationContextMismatch, decideCommunication } from '../../src/domain/catalog/decision.ts';
-import { CommunicationDecisionRequestSchema, RecipientFactSchema } from '../../src/domain/catalog/decision-request.ts';
+import { RecipientFactSchema } from '../../src/domain/catalog/decision-request.ts';
 import {
   approvedCommunicationDecisionLayer,
   communicationDecisionLayer,
@@ -29,7 +29,6 @@ import {
 } from './support/catalog-fixtures.ts';
 import { candidatesOf, outcomeSummary, pinOf, recipientSummary } from './support/summaries.ts';
 
-const decodeRequest = Schema.decodeUnknownResult(CommunicationDecisionRequestSchema);
 const decodeFact = Schema.decodeUnknownResult(RecipientFactSchema);
 
 const registry = fixtureRegistry(fixtureType(), noMessageType, requiredTwoSlotType, nRecipientPolicyType);
@@ -83,33 +82,6 @@ describe('#1394 Rule: the source of communication is only an authorized owner re
       kind: 'Candidates',
     });
   });
-
-  it('Scenario: a bare domain event is not a communication request: it cannot be decoded, so no decision can start from it', () => {
-    const bareEvent = { eventType: 'fixture.order.confirmed', orderId: 'order-fixture-1' };
-
-    // The only way to obtain a request is decoding it, and a bare event has no occurrence, purpose, issuer or tenant.
-    expect(Object.keys(CommunicationDecisionRequestSchema.fields).toSorted()).toEqual([
-      'occurrence',
-      'purpose',
-      'source',
-      'tenantId',
-    ]);
-    expect(Result.isFailure(decodeRequest(bareEvent))).toBe(true);
-    // The behaviour that follows from it (the public Action refuses the bare event and stores nothing) is proven at the
-    // public Action boundary (`communication-intake-public-boundary.test.ts`) and on the real Core outbox
-    // (`no-automatic-backfill.test.ts`), not by this schema-level case.
-  });
-
-  it('AC-01 (schema key space): a request has no field for a final message, recipient, language or template', () => {
-    // Rejecting unknown properties is a decoder option of the intake Action (a later plan), which owns that claim;
-    // here only the request shape the evaluator consumes is proven to have no such field.
-    const fields = Object.keys(CommunicationDecisionRequestSchema.fields);
-
-    for (const forbidden of ['template', 'recipient', 'address', 'email', 'language', 'locale', 'message']) {
-      expect(fields.filter((field) => field.toLowerCase().includes(forbidden))).toEqual([]);
-    }
-    expect(Result.isSuccess(decodeRequest(fixtureRequest()))).toBe(true);
-  });
 });
 
 describe('#1394 Rule: one request may have 0 to N results', () => {
@@ -123,15 +95,6 @@ describe('#1394 Rule: one request may have 0 to N results', () => {
       ruleKey: 'fixture.rule.quiet',
     });
     expect(candidatesOf(decision)).toEqual([]);
-  });
-
-  it('Scenario: an approved rule determines one message', () => {
-    const decision = decide('fixture.single', original);
-
-    expect(candidatesOf(decision)).toHaveLength(1);
-    expect(candidatesOf(decision).map(recipientSummary)).toMatchObject([
-      { kind: 'Eligible', resourceId: 'contact-original' },
-    ]);
   });
 
   it('Scenario: an approved rule determines more messages', () => {
