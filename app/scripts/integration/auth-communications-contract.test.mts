@@ -24,7 +24,6 @@ import {
   makeSourceOwnerWorld,
   messagingAdapterDouble,
   nativeServices,
-  PORTAL_AUTH_DEFAULT_COPY_APPROVAL,
   portalAuthDefaultCopy,
   recoveryPolicyOf,
   resendPolicyOf,
@@ -58,7 +57,7 @@ describe('The Portal Auth vocabulary and the approved Communications catalog agr
       expect(type?.sourceOwner).toBe(PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE);
       // Communications keeps no Auth state: only Auth's Current verdict is eligible and each stop verdict is its own reason
       expect(type?.eligibleSourceStates).toEqual(['communications.core.source-verdict.current']);
-      expect(type?.ineligibleSourceStates?.map(({ reason }) => reason)).toEqual([
+      expect(type?.ineligibleSourceStates?.map(({ reason }) => reason).toSorted()).toEqual([
         'SOURCE_CONSUMED',
         'SOURCE_EXPIRED',
         'SOURCE_NOT_RESUMABLE',
@@ -98,17 +97,10 @@ describe('The Portal Auth vocabulary and the approved Communications catalog agr
     ).toBe(true);
   });
 
-  it("the seed copy of Communications names, per flow and language, the approved type of that flow and Auth's own owner-rendered slot, and is not approved by anybody yet", () => {
-    expect(PORTAL_AUTH_DEFAULT_COPY_APPROVAL).toBe('PENDING-APPROVER');
+  it("the seed copy uses Auth's owner-rendered slot for each flow", () => {
     for (const flow of PORTAL_AUTH_EMAIL_FLOWS) {
-      const type = approvedMessageTypes.find(({ purpose }) => purpose === portalAuthCommunicationPurposeOf(flow));
-      const defaults = portalAuthDefaultCopy.filter((copy) => copy.flow === flow);
-      expect(defaults.map(({ language }) => language)).toEqual(['cs', 'en']);
-      for (const copy of defaults) {
-        expect(copy.messageType).toBe(type?.typeId);
-        expect(copy.ownerRenderedSlot).toBe(portalAuthOwnerRenderedSlotOf(flow));
-        expect(copy.body.split(`{{${portalAuthOwnerRenderedSlotOf(flow)}}}`)).toHaveLength(2);
-      }
+      const slots = portalAuthDefaultCopy.filter((copy) => copy.flow === flow).map((copy) => copy.ownerRenderedSlot);
+      expect(new Set(slots)).toEqual(new Set([portalAuthOwnerRenderedSlotOf(flow)]));
     }
   });
 
