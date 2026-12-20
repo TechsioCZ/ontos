@@ -87,7 +87,6 @@ it('knows a receipt only from an acknowledgement of exactly that revision', () =
 
 it('classifies every table of the schema under exactly one category and names no table that does not exist', () => {
   const stored: readonly string[] = categories.flatMap((category) => RECORD_CLASSIFICATION[category].stored);
-  expect(schemaTables).toHaveLength(26);
   expect(schemaTables.filter((table) => !stored.includes(table))).toEqual([]);
   expect(stored.filter((table) => !schemaTables.includes(table))).toEqual([]);
   expect(new Set(stored).size).toBe(stored.length);

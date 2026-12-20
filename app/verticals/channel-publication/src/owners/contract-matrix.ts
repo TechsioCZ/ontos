@@ -49,9 +49,6 @@ export interface ContractRow {
   readonly version: string;
 }
 
-/** The current main revision inspected for this adapter matrix. */
-export const MATRIX_CHECKED = { against: 'main 3501eef8d2', on: '2026-12-17' } as const;
-
 const FEEDS = ['GOOGLE_MERCHANT', 'HEUREKA', 'ZBOZI'] as const;
 const ALL = ['SITEMAP', ...FEEDS] as const;
 export const OWNER_CONTRACT_MATRIX: readonly ContractRow[] = [
