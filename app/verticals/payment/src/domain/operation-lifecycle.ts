@@ -13,15 +13,14 @@ import type { PaymentOperationKind, PaymentOperationOutcome } from '../../shared
  *   flipped silently between EFFECT_CONFIRMED and NOT_EFFECTED_CONFIRMED.
  * - CONFLICT resolves only to a definitive outcome.
  */
-export const PAYMENT_OUTCOME_TRANSITIONS: Readonly<
-  Record<PaymentOperationOutcome, readonly PaymentOperationOutcome[]>
-> = Object.freeze({
-  CONFLICT: ['EFFECT_CONFIRMED', 'NOT_EFFECTED_CONFIRMED'],
-  EFFECT_CONFIRMED: ['CONFLICT'],
-  INDETERMINATE: ['PENDING', 'EFFECT_CONFIRMED', 'NOT_EFFECTED_CONFIRMED', 'CONFLICT'],
-  NOT_EFFECTED_CONFIRMED: ['CONFLICT'],
-  PENDING: ['EFFECT_CONFIRMED', 'NOT_EFFECTED_CONFIRMED', 'INDETERMINATE', 'CONFLICT'],
-});
+const PAYMENT_OUTCOME_TRANSITIONS: Readonly<Record<PaymentOperationOutcome, readonly PaymentOperationOutcome[]>> =
+  Object.freeze({
+    CONFLICT: ['EFFECT_CONFIRMED', 'NOT_EFFECTED_CONFIRMED'],
+    EFFECT_CONFIRMED: ['CONFLICT'],
+    INDETERMINATE: ['PENDING', 'EFFECT_CONFIRMED', 'NOT_EFFECTED_CONFIRMED', 'CONFLICT'],
+    NOT_EFFECTED_CONFIRMED: ['CONFLICT'],
+    PENDING: ['EFFECT_CONFIRMED', 'NOT_EFFECTED_CONFIRMED', 'INDETERMINATE', 'CONFLICT'],
+  });
 
 const unresolvedOutcomes: ReadonlySet<PaymentOperationOutcome> = new Set(UNRESOLVED_PAYMENT_OPERATION_OUTCOMES);
 const definitiveOutcomes: ReadonlySet<PaymentOperationOutcome> = new Set([

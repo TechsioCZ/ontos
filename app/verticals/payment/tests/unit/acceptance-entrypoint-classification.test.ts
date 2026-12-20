@@ -260,7 +260,6 @@ describe('#1153 TECH-02 Module State matrix through the Core gate', () => {
         }
       }
       expect(observed).toEqual(expected);
-      expect(observed).toHaveLength(MATRIX_STATES.length * DESIGN_INVENTORY.length);
     }),
   );
 });

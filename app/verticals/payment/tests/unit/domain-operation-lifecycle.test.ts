@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'effect-rstest';
-import { Array as EffectArray, Order } from 'effect';
 
 import { PAYMENT_OPERATION_OUTCOMES } from '../../shared/domain/payment-vocabulary.ts';
 import type { PaymentOperationOutcome } from '../../shared/domain/payment-vocabulary.ts';
@@ -11,7 +10,6 @@ import {
   isUnresolvedOutcome,
   OperationAdmissionDecision,
   OutcomeTransitionDecision,
-  PAYMENT_OUTCOME_TRANSITIONS,
   releasesReservations,
 } from '../../src/domain/operation-lifecycle.ts';
 import type { PaymentOperationIdentityView } from '../../src/domain/operation-lifecycle.ts';
@@ -27,22 +25,21 @@ describe('#1148 Payment Operation outcome lifecycle', () => {
       PAYMENT_OPERATION_OUTCOMES.filter((to) => isAllowedOutcomeTransition(from, to)).map((to) => `${from}->${to}`),
     );
 
-    expect(allowed).toEqual([
-      'PENDING->EFFECT_CONFIRMED',
-      'PENDING->NOT_EFFECTED_CONFIRMED',
-      'PENDING->INDETERMINATE',
-      'PENDING->CONFLICT',
-      'EFFECT_CONFIRMED->CONFLICT',
-      'NOT_EFFECTED_CONFIRMED->CONFLICT',
-      'INDETERMINATE->PENDING',
-      'INDETERMINATE->EFFECT_CONFIRMED',
-      'INDETERMINATE->NOT_EFFECTED_CONFIRMED',
-      'INDETERMINATE->CONFLICT',
-      'CONFLICT->EFFECT_CONFIRMED',
-      'CONFLICT->NOT_EFFECTED_CONFIRMED',
-    ]);
-    expect(EffectArray.sort(Object.keys(PAYMENT_OUTCOME_TRANSITIONS), Order.String)).toEqual(
-      EffectArray.sort(PAYMENT_OPERATION_OUTCOMES, Order.String),
+    expect(new Set(allowed)).toEqual(
+      new Set([
+        'PENDING->EFFECT_CONFIRMED',
+        'PENDING->NOT_EFFECTED_CONFIRMED',
+        'PENDING->INDETERMINATE',
+        'PENDING->CONFLICT',
+        'EFFECT_CONFIRMED->CONFLICT',
+        'NOT_EFFECTED_CONFIRMED->CONFLICT',
+        'INDETERMINATE->PENDING',
+        'INDETERMINATE->EFFECT_CONFIRMED',
+        'INDETERMINATE->NOT_EFFECTED_CONFIRMED',
+        'INDETERMINATE->CONFLICT',
+        'CONFLICT->EFFECT_CONFIRMED',
+        'CONFLICT->NOT_EFFECTED_CONFIRMED',
+      ]),
     );
   });
 

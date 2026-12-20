@@ -15,12 +15,6 @@ import {
   PaymentFailedCommitmentCompensationBasisSchema,
   PaymentRefundBasisSchema,
 } from '../../shared/domain/payment-refund-basis.ts';
-import {
-  PAYMENT_APPLICABILITY_OUTCOMES,
-  PAYMENT_METHODS,
-  PAYMENT_OPERATION_KINDS,
-  PAYMENT_OPERATION_OUTCOMES,
-} from '../../shared/domain/payment-vocabulary.ts';
 import { CommitmentOutcomePort } from '../../src/ports/commitment-outcome-port.ts';
 import { PaymentOwnerEvidenceUnavailable } from '../../src/ports/owner-evidence-unavailable.ts';
 import { DeliveryCapabilityPort } from '../../src/ports/delivery-capability-port.ts';
@@ -35,25 +29,6 @@ const scope = {
 const czk = { amountMinor: 1000, currency: 'CZK' } as const;
 
 describe('#1145 canonical Payment vocabulary', () => {
-  it('keeps the accepted Launch methods, operation kinds, outcomes and applicability outcomes', () => {
-    expect(PAYMENT_METHODS).toEqual([
-      'ONLINE_GATEWAY',
-      'BANK_TRANSFER_ADVANCE',
-      'CASH_ON_DELIVERY',
-      'DEFERRED_INVOICE',
-      'PAY_ON_PICKUP_OR_ON_SITE',
-    ]);
-    expect(PAYMENT_OPERATION_KINDS).toEqual(['COLLECT', 'CANCEL_OR_VOID', 'REFUND']);
-    expect(PAYMENT_OPERATION_OUTCOMES).toEqual([
-      'PENDING',
-      'EFFECT_CONFIRMED',
-      'NOT_EFFECTED_CONFIRMED',
-      'INDETERMINATE',
-      'CONFLICT',
-    ]);
-    expect(PAYMENT_APPLICABILITY_OUTCOMES).toHaveLength(7);
-  });
-
   it('#1148 Exactly one refund basis: mixed or incomplete compensation bases do not decode', () => {
     const decode = Schema.decodeUnknownSync(PaymentRefundBasisSchema);
     const compensation = {

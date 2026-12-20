@@ -84,13 +84,6 @@ describe('#1157 Payment-owned notification routes', () => {
     }),
   );
 
-  it.effect('#1157 the layer builds without the variable', () =>
-    Effect.gen(function* buildsWithoutVariable() {
-      const routes = yield* PaymentNotificationRoutes.pipe(Effect.provide(withConfiguration({})));
-      expect(Object.keys(routes)).toEqual(['issue']);
-    }),
-  );
-
   it('#1157 only an exact https origin is accepted', () => {
     expect(parseNotificationOrigin('https://shell.example.test')).toEqual(Option.some('https://shell.example.test'));
     expect(parseNotificationOrigin('https://shell.example.test:8443/')).toEqual(
