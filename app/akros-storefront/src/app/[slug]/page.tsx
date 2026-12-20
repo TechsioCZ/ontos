@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
-import { ArticleImage, ContentBlocks } from "@/components/content-blocks";
+import { ArticleImage, PageBlocks } from "@/components/content-blocks";
 import { ContactForm } from "@/components/contact-form";
 import { ContactSlot } from "@/components/contact-slot";
 import { ShippingSlot } from "@/components/shipping-slot";
@@ -73,7 +73,7 @@ const ContentPage = async ({ params, searchParams }: PageProps) => {
         <article className="sf-content-page sf-article" lang={page.language}>
           <h1>{page.title}</h1>
           {page.coverImage && <ArticleImage image={page.coverImage} />}
-          <ContentBlocks blocks={page.blocks} />
+          <PageBlocks blocks={page.blocks} slug={slug} />
         </article>
       </main>
     );
@@ -86,7 +86,7 @@ const ContentPage = async ({ params, searchParams }: PageProps) => {
           <h1>{page.title}</h1>
         </header>
         {page.coverImage && <ArticleImage image={page.coverImage} />}
-        <ContentBlocks blocks={page.blocks} />
+        <PageBlocks blocks={page.blocks} slug={slug} />
         <PageSlot searchParams={searchParams} slug={slug} />
       </article>
     </StorefrontShell>

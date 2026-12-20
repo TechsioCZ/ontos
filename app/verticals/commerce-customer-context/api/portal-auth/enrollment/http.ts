@@ -873,6 +873,16 @@ export const readRestartEnrollmentForIntent = Effect.fn('CommercePortalAuthEnrol
   },
 );
 
+/** A fresh start delegates tenant authority. A restart keeps the seller assertion that located the owned predecessor. */
+export const enrollmentStartScopeMatches = (
+  assertedSeller: string | undefined,
+  requestedSeller: string,
+  restartIntent?: StartPortalEnrollmentPayload,
+) =>
+  restartIntent === undefined
+    ? assertedSeller === undefined
+    : assertedSeller === requestedSeller && restartIntent.targetLegalEntityId === assertedSeller;
+
 const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(function* startEnrollmentEffect(
   payload: Schema.Codec.Encoded<typeof CommercePortalAuthEnrollmentStartInputSchema>,
   idempotencyKey: string | undefined,
@@ -934,9 +944,8 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
-  // The Storefront edge relays a tenant assertion. Start checks the payload seller against the caller's
-  // selectable companies; claim repeats that check against the durable Attempt (ADR-0039).
-  if (principal.legalEntityId !== undefined) {
+  // Both governed Actions check seller authority: selectability for a tenant start, exact match for a restart.
+  if (!enrollmentStartScopeMatches(principal.legalEntityId, input.sellingLegalEntityId, restart?.intent)) {
     return yield* Effect.fail(commercePortalAuthEnrollmentRejectedProblem());
   }
   const runActionHttp = runActionHttpAs(principal);

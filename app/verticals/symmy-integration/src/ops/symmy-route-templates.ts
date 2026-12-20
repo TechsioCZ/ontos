@@ -12,6 +12,7 @@ import { stableUuid } from '@app/core-runtime/access/catalog';
 import { Option, Schema } from 'effect';
 import type { Result } from 'effect';
 
+import { SYMMY_MANAGED_MAPPING_VERSION } from '../../shared/actions/manage-symmy-routes.ts';
 import type { SymmyManagedRouteKey, SymmyRouteSettings } from '../../shared/actions/manage-symmy-routes.ts';
 import { isSymmyErpMembershipNamespace } from '../../shared/domain/symmy-customer-group-batch.ts';
 import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
@@ -27,7 +28,6 @@ type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
 type SymmyRouteConfigurationInput = (typeof SymmyRouteEnrollmentRequestSchema.Encoded)['configuration'];
 /** A route a tenant administrator enrolls is revision `v1`; a replacement at token N is revision `cN`. */
 export const SYMMY_MANAGED_ROUTE_FIRST_REVISION = 'v1';
-const MAPPING_VERSION = 'v1';
 
 /** The record type the route's items name when no operation decides it. */
 const defaultEntityKind = {
@@ -151,7 +151,7 @@ export const symmyManagedRouteConfiguration = (
   const sourceRouteId = symmyManagedSourceRouteId(scope, routeKey);
   const configuration: SymmyRouteConfigurationDraft = {
     items: [itemOf(first), ...rest.map(itemOf)],
-    sourceMappingVersion: MAPPING_VERSION,
+    sourceMappingVersion: SYMMY_MANAGED_MAPPING_VERSION,
     sourceRouteId,
     sourceRouteRevision: SYMMY_MANAGED_ROUTE_FIRST_REVISION,
   };
@@ -200,7 +200,7 @@ export const symmyManagedRouteRequest = (input: {
   const legalEntityId = symmyManagedRouteCompany(routeKey, scope);
   const request: SymmyRouteEnrollmentRequestDraft = {
     configuration: symmyManagedRouteConfiguration(scope, routeKey, settings),
-    mappingVersion: MAPPING_VERSION,
+    mappingVersion: SYMMY_MANAGED_MAPPING_VERSION,
     principalId: scope.principalId,
     routeId: symmyManagedRouteId(scope, routeKey, routeCode),
     routeKey,

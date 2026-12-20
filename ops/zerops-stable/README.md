@@ -27,6 +27,29 @@ B2C markets as each storefront, including an active, priced AKROS market. This s
 uses no browser Origin and does not check or change CORS grants.
 A green website or legacy catalog relay alone is not proof. No accounts, bindings or orders are created by this check.
 
+## Preserved STABLE: the Commerce portal converges on every release
+
+A customer's enrollment that ends FAILED right after a successful sign-in can mean Core refused the portal's binding
+read (HTTP 403) because the tenant's portal key belongs to a legacy portal principal of an earlier release (or to no
+live key at all). `zerops-stage.yml` therefore runs `stage-commerce-portal.mjs` after every delivery, the same reconcile DEV's
+install runs (`gha-bootstrap.mjs commerce-portal`): per storefront tenant a `commerce-identity-provider` principal,
+its key, the workload registration and the deployment secrets; the app restarts only on a change, and the old key is
+revoked last. The old portal is found by what it is, the principal whose key `COMMERCE_TENANT_CREDENTIALS` holds,
+whatever it is named; a stored key that no principal lists is dead and is replaced without a revocation. The new key
+is named `portal-replaces-<first characters of the old key>`, so a run cut off before the revocation still finds the
+old key. Rerunning changes nothing.
+
+The release's owner-map sync (`stage-owner-secrets.mjs`) writes `DEMO_IMMUTABLE_RELEASE_SECRETS` to the app except the
+settings that reconcile writes (`COMMERCE_TENANT_CREDENTIALS`, the portal verification grants and the Shell's external
+identity deployment): the app's own values stay. Do not edit them in the GitHub map.
+
+The `stage-edge` environment needs the secret `STABLE_BOOTSTRAP_JSON`: the bundle DEV reads (kind
+`ontos.stable.bootstrap`, `projectId` STABLE's), holding only the `spec` and `accounts` of STABLE's tenants with their
+owners' sign-ins. Without it the release fails at "Reconcile the Commerce portal", after the delivery. The bundle
+may list a tenant whose owner signs in with a demo fixture login (the preserved demo tenant's `obchod@demo.ontos`):
+the reconcile only signs in to existing accounts, while the first install (`before-app`, `after-app`) still refuses
+such a login, because it would create an account with a published password.
+
 ## DEV delivery
 
 `zerops-dev.yml` deploys `demo/sales-crm` pushes using the existing `sales-stable` GitHub environment. Automatic delivery was verified by [run 47308251036](https://github.com/TechsioCZ/ontos/actions/runs/47308251036) at `787a33591be99495008710ebad13f93388dc05cb`, before the single-storefront consolidation.
@@ -204,6 +227,10 @@ Secret synchronization refuses changed existing values unless rotation is explic
 Owner-secret JSON merges by owner and key, preserving the authentication secret.
 Issue tenant credentials through the native identity flow; random strings are not credentials.
 Configure customer Symmy access only with the customer's authorized key and target company.
+For AKROS on STABLE, Symmy selects production ABRA company `AKROS` for both incoming data and outgoing orders.
+Before cutover, verify the deployed AKROS suite stops at recap and no older runs are pending. Do not replay old
+STABLE test orders into production. A submission can create a real received order, even with a test note.
+
 The existing release configuration disables the demo fixture profile; changing the project's display name does not change that configuration.
 
 ## Legacy services and mail: evidence boundaries
@@ -257,6 +284,8 @@ STABLE cutover (authorized operator only; no new Zerops service):
 
 1. Keep the seller's staff role separate from customer grants. Use the reviewed E-shop AKROS role in `app/scripts/demo/permissions.mts` and `akros-staff-scope.mts`: include Party customer, identity and contact reads (including `contact-point-value.read`), company/contact maintenance, and `commerce.customer-context.` capabilities `counterparty-purchasing-profile.create`, `counterparty-commerce-access.list`, `counterparty-access-invitation.create`, `counterparty-commerce-access.revoke`. Do not grant staff the bootstrap, API key management or Shell access administration. Check role changes as the tenant owner; an ordinary full-access user cannot edit roles.
 2. In **Prodej → Zákazníci**, search by the complete eight-digit IČO. Confirm the organization, address and contact before choosing the counterparty. Resolve collisions manually. For ABRA use the actual Symmy `customers/batch` organization, not a second manually created customer. Symmy persists its source-qualified `customerId` on the Party and purchasing profile; neither IČO nor price group is the ERP key or evidence of B2B access. Import the matching price groups, assignments, discounts and prices separately for this B2B market and pricing unit. No group price can be proved by a no-group offer.
+   - A Symmy customer group is **not** a price group. Enable `priceLists` before `priceListsBatchUpsert` and `priceListPricesBatch` for the same Symmy integration and source. On managed price writes set `priceSource.mapping.mappingContractVersion` to `v1` (not `1`) and match the Pricing source authorization. `POST /api/symmy/v1/price-lists/batch-upsert` needs a future start. Check the job for `completed_all`, wait for the start, then use the returned `GET /api/symmy/v1/price-lists` reference in `POST /api/symmy/v1/price-lists/prices/batch`. Authorize the B2B market, CZK, product/variant, unit and group in Pricing first.
+   - Symmy's price list endpoint does not assign buyers. For a reviewed company use Commerce `assign-counterparty-price-group` with the current profile revision and `counterparty.settings.price_group.manage`, not a customer group membership. Verify `customer-price-group-resolution` answers `ASSIGNED` for the same group. A staff `catalog-page-prices` read with that group proves the imported amount, **not** a customer quote. Check that Merchandise offers the linked variant on the B2B market and that the signed-in cart quotes it at the group price.
 3. A trusted operator provisions **one reviewed counterparty** using `node ops/zerops-dev/akros-b2b-company.mjs` (plan), then the same command with `--apply`. Pipe the JSON input from that environment's private credential store on stdin, never via command arguments or logs: `origin` (Shell HTTPS origin), `tenantId`, `legalEntityId`, `ico` (string), `counterpartyId`, `operator` and `staff`. Each account object supplies `tenantSlug` (`akros`), `principalId`, `email` and `password`; `staff` is `eshop@akros.demo`. Both sessions must already select the seller. Use the same approved operator on reruns. The operator needs the profile create, list, bootstrap, grant and self-key operations. The script uses a temporary self key for the trusted bootstrap only, revokes it, grants read to that administrator, then grants read and manage to shop staff. A conflict or revoked staff grant requires review; never replace the existing administrator. Verify **Načíst přístupy** as shop staff. No staff browser receives an operator key.
 4. **Do not enable delivery until the human operator has completed the [invitation deployment requirements](../../app/docs/architecture/DEPLOYMENT.md#counterparty-invitation-proof-seal-key)**, including OD-6, registered relay and worker identities, Privacy policy, approved active Czech Communications template and sender. The operator supplies the independent `COMMERCE_INVITATION_PROOF_SEAL_KEY` and `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` to `commerce-customer-context`. Configure `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES` for this tenant/seller with the approved display name, and `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` for the same pair, without `storefrontId` for the counterparty-wide grant. The exact template is `https://b2b.akros.cz/cs/pozvanka/{invitationId}#proof={proof}&reference={proofReference}` (replace the origin for DEV). Never place the proof in the query. Restart the affected owners/workers and verify a real receipt; a created invitation alone is not delivery.
 5. Open the mail link on B2B. An account without a password follows the link to the seller's retail registration in a new tab, verifies that same e-mail, then returns to the original B2B tab to sign in and claim. The retail site never receives the proof. Confirm a real group price on a quoted line, revoke all buyer grants as shop staff, then recheck the same B2B session and retail site. Anonymous visitors may still read the Czech information and legal pages; products, search, cart, checkout and account stay gated.

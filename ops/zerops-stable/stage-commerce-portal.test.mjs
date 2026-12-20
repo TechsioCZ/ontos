@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { preservePortalSettings, PORTAL_SETTINGS, STABLE_PORTAL_TARGET, stageCommercePortal } from './stage-commerce-portal.mjs';
+import { syncStageOwnerSecrets } from './stage-owner-secrets.mjs';
+
+const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
+const app = STABLE_PORTAL_TARGET.services.app;
+
+const tokenOnly = JSON.stringify({ tenant: { coreIdentityApiKey: 'token-only-key', gatewayApiKey: 'token-only-key' } });
+const migrated = JSON.stringify({ tenant: { coreIdentityApiKey: 'identity-provider-key', gatewayApiKey: 'identity-provider-key' } });
+
+/** The GitHub owner map of the release: the portal still holds the token-only key. */
+const githubMap = (extra = {}) => ({
+  'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: tokenOnly, ONTOS_PURCHASING_CONTEXT_KEY: 'purchasing', ...extra },
+  'shell-super-app': { BETTER_AUTH_SECRET: 'auth', ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: '{"old":true}' },
+});
+
+/** The app's secret store as Zerops serves it: one variable per key. */
+const fakeStore = (initial) => {
+  const entries = new Map(Object.entries(initial).map(([key, content], index) => [key, { content, id: `entry-${index}` }]));
+  let next = entries.size;
+  return {
+    entries,
+    list: async (serviceId) => {
+      assert.equal(serviceId, app, 'only the STABLE app is read');
+      return [...entries].map(([key, { content, id }]) => ({ content, id, key }));
+    },
+    create: async (serviceId, key, content) => {
+      assert.equal(serviceId, app, 'only the STABLE app is written');
+      entries.set(key, { content, id: `entry-${next++}` });
+    },
+    remove: async (id) => {
+      for (const [key, entry] of entries) if (entry.id === id) entries.delete(key);
+    },
+  };
+};
+
+const sync = (desired, store) => syncStageOwnerSecrets({ assertServices: async () => ({}), desired: JSON.stringify(desired), store });
+const live = (store) => JSON.parse(store.entries.get(OWNER_SECRETS).content);
+
+test('a release keeps the portal settings the app already holds and takes every other setting from the GitHub map', () => {
+  assert.ok(PORTAL_SETTINGS.some(([owner, setting]) => owner === 'commerce-customer-context' && setting === 'COMMERCE_TENANT_CREDENTIALS'));
+  const desired = githubMap({ ONTOS_PURCHASING_CONTEXT_KEY: 'rotated' });
+  const held = { 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: migrated }, 'shell-super-app': { ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: '{"new":true}' } };
+  const owners = preservePortalSettings(desired, held);
+  assert.equal(owners['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, undefined);
+  assert.equal(owners['shell-super-app'].ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT, undefined);
+  assert.equal(owners['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY, 'rotated');
+  assert.equal(owners['shell-super-app'].BETTER_AUTH_SECRET, 'auth');
+  assert.equal(desired['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, tokenOnly, 'the GitHub map is not edited');
+});
+
+test('a portal setting the app does not hold yet comes from the GitHub map', () => {
+  const owners = preservePortalSettings(githubMap(), { 'shell-super-app': { BETTER_AUTH_SECRET: 'auth' } });
+  assert.equal(owners['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, tokenOnly);
+  assert.equal(owners['shell-super-app'].ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT, '{"old":true}');
+});
+
+test('the release sync leaves the migrated portal key in place, release after release, and still delivers the rest', async () => {
+  const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(githubMap()) });
+  // The first release: the app holds what the GitHub map holds, so nothing of the portal changes.
+  await sync(githubMap(), store);
+  assert.equal(live(store)['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, tokenOnly);
+  // The reconcile migrates the credential in the app only.
+  const afterReconcile = live(store);
+  afterReconcile['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS = migrated;
+  store.entries.set(OWNER_SECRETS, { content: JSON.stringify(afterReconcile), id: 'migrated' });
+  // The next release still carries the token-only key and a new setting.
+  const result = await sync(githubMap({ ONTOS_NEW_SETTING: 'new' }), store);
+  assert.equal(live(store)['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, migrated);
+  assert.equal(live(store)['commerce-customer-context'].ONTOS_NEW_SETTING, 'new');
+  assert.deepEqual(result.changes, [{ action: 'replace', key: OWNER_SECRETS, service: 'app' }]);
+  // A release with nothing new writes nothing.
+  const again = await sync(githubMap({ ONTOS_NEW_SETTING: 'new' }), store);
+  assert.deepEqual(again.changes, [{ action: 'unchanged', key: OWNER_SECRETS, service: 'app' }]);
+});
+
+test('the release sync refuses an app without exactly one owner map', async () => {
+  await assert.rejects(sync(githubMap(), fakeStore({})), /Expected one installed owner map/u);
+});
+
+test('the portal reconcile refuses every project and service but the preserved STABLE app, before reading anything', async () => {
+  const log = () => {};
+  const stable = { ZEROPS_APP_SERVICE_ID: app, ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.projectId, ZEROPS_TOKEN: 'token' };
+  await assert.rejects(stageCommercePortal({ env: { ...stable, ZEROPS_PROJECT_ID: STABLE_PORTAL_TARGET.demoProjectId }, log }), /Unexpected STABLE target/u);
+  await assert.rejects(stageCommercePortal({ env: { ...stable, ZEROPS_APP_SERVICE_ID: 'other' }, log }), /Unexpected STABLE target/u);
+  await assert.rejects(stageCommercePortal({ env: { ...stable, STABLE_BOOTSTRAP_JSON: '' }, log }), /STABLE_BOOTSTRAP_JSON is required/u);
+});

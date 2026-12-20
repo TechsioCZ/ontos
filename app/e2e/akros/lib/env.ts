@@ -4,8 +4,8 @@
  *   AKROS_URL            AKROS storefront under test (default: STABLE)
  *   AKROS_STAFF_URL      OntOS back office of the same environment (default: STABLE)
  *   AKROS_N1_URL         N1 storefront of the same environment (default: STABLE)
- *   AKROS_STAFF_EMAIL    back-office login that may read AKROS orders (default: the AKROS e-shop manager)
- *   AKROS_STAFF_PASSWORD back-office password (required by the order check)
+ *   AKROS_STAFF_EMAIL    back-office login that may edit AKROS articles (default: the AKROS e-shop manager)
+ *   AKROS_STAFF_PASSWORD back-office password (required by the article check)
  *   AKROS_CUSTOMER_EMAIL / AKROS_CUSTOMER_PASSWORD  an already e-mail-verified customer for the sign-in tests
  */
 export const STABLE_SHOP_URL = 'https://ontos-stage-akros.web-revolution.cz';

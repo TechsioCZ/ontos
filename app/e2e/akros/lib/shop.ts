@@ -51,14 +51,6 @@ export interface Recap {
   note: string | null;
 }
 
-export interface PlacedOrder {
-  status: number;
-  orderNumber: string;
-  orderId: string;
-  totalMinor: number;
-  totalVatMinor: number;
-}
-
 const LABELS = {
   home: '/cs',
   cart: '/cs/kosik',
@@ -74,7 +66,6 @@ const LABELS = {
   recap: { shipping: 'Způsob dopravy – ', net: 'Cena bez DPH', vat: 'DPH', total: 'Celková cena s DPH' },
   noteField: 'Poznámka k objednávce (volitelné)',
   noteTitle: 'Poznámka k objednávce',
-  saved: /Objednávka č\. (\S+) byla uložena do OntOS/u,
 } as const;
 
 /** The browser cart of the Czech market, as the storefront keeps it (cart-provider.tsx marketStorageKey). */
@@ -82,7 +73,6 @@ const CART_KEY = 'akros-demo-cart-v3:AKROS-CZ';
 const SUMMARY = '[aria-labelledby="checkout-summary-title"]';
 
 export class Shop {
-  private submitted = false;
   private customer = false;
 
   constructor(private readonly ctx: ShopCtx) {}
@@ -367,6 +357,7 @@ export class Shop {
   async toRecap(): Promise<void> {
     await this.ctx.screen.getByRole('button', LABELS.toRecap).last().click();
     await this.ctx.browser.waitForURL(/\/cs\/kosik\/shrnuti(?:[/?#]|$)/u, { timeout: 20_000 });
+    // Symmy exports submitted orders to production ABRA. Wait for the button, never click it.
     await this.ctx.screen.getByRole('button', LABELS.submit).waitFor({ timeout: 20_000 });
   }
 
@@ -432,42 +423,6 @@ export class Shop {
       totalMinor: parseCzk(raw.total),
       note: raw.note,
     };
-  }
-
-  /** Clicks "Odeslat objednávku" once per Shop and returns the parsed POST /api/ontos/orders answer. Never retries. */
-  async submitOrder(): Promise<PlacedOrder> {
-    if (this.submitted)
-      throw new Error('submitOrder was already called for this Shop; a second click could place a second order');
-    this.submitted = true;
-    const response = this.ctx.browser.waitForResponse(
-      { method: 'POST', url: /\/api\/ontos\/orders$/u },
-      { timeout: 60_000 },
-    );
-    await this.ctx.screen.getByRole('button', LABELS.submit).click();
-    const answer = await response;
-    const body = JSON.parse(await answer.text()) as Record<string, unknown>;
-    return {
-      status: answer.status,
-      orderNumber: String(body.orderNumber ?? ''),
-      orderId: String(body.orderId ?? ''),
-      totalMinor: Number(body.totalMinor),
-      totalVatMinor: Number(body.totalVatMinor),
-    };
-  }
-
-  /** The confirmation page of a guest order: the order number in its heading and the note block. */
-  async readConfirmation(): Promise<{ orderNumber: string; note: string | null }> {
-    await this.ctx.browser.waitForURL(/\/cs\/potvrzeni-objednavky(?:[/?#]|$)/u, { timeout: 30_000 });
-    const heading = this.ctx.screen.getByRole('main').getByRole('heading', LABELS.saved, { level: 1 });
-    await heading.waitFor({ timeout: 30_000 });
-    const orderNumber = ((await heading.textContent()) ?? '').match(LABELS.saved)?.[1] ?? '';
-    const note = (await this.ctx.browser.evaluate((title: string) => {
-      const noteHeading = [...document.querySelectorAll('main h2')].find(
-        (candidate) => candidate.textContent?.trim() === title,
-      );
-      return noteHeading ? (noteHeading.closest('section')?.querySelector('p')?.textContent ?? '').trim() : null;
-    }, LABELS.noteTitle)) as string | null;
-    return { orderNumber, note };
   }
 
   // ---------- accounts ----------

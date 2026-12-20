@@ -18,6 +18,7 @@ import {
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { commerceMarketCatalogRuntimeManifest } from '../../vertical.runtime-declaration.ts';
 import { CurrentMarketCatalogRequestSchema } from '../../shared/apis/current-market-catalog.ts';
 import { MarketHistoryRequestSchema } from '../../shared/apis/market-history.ts';
 import { currentMarketCatalogRead, handleCurrentMarketCatalog } from '../../src/api/current-market-catalog.read.ts';
@@ -242,6 +243,7 @@ const marketReadGate = (input: {
   readonly boundKeys?: readonly string[];
   readonly grants?: boolean;
   readonly kind: AccessPrincipalKind;
+  readonly tenantOnly?: boolean;
 }) => {
   const readCells: ReturnType<AccessIntentSource['authorityFor']>['readCells'] = (query) =>
     Effect.succeed(
@@ -270,18 +272,20 @@ const marketReadGate = (input: {
       readCompanyOwnership: () => Effect.succeed(true),
       readConnection: () => Effect.succeed(Option.none()),
       readScope: (query) =>
-        Effect.succeed(
-          Option.some({
-            deadlines: [],
-            holderDeadlines: [],
-            scope:
-              query.legalEntityId === undefined
-                ? { _tag: 'TenantContext', tenantId: query.tenantId }
-                : { _tag: 'LegalEntity', legalEntityId: query.legalEntityId, tenantId: query.tenantId },
-            scopeId: AccessScopeIdSchema.make('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),
-            tenantId: query.tenantId,
-          }),
-        ),
+        input.tenantOnly === true && query.legalEntityId !== undefined
+          ? Effect.succeed(Option.none())
+          : Effect.succeed(
+              Option.some({
+                deadlines: [],
+                holderDeadlines: [],
+                scope:
+                  query.legalEntityId === undefined
+                    ? { _tag: 'TenantContext', tenantId: query.tenantId }
+                    : { _tag: 'LegalEntity', legalEntityId: query.legalEntityId, tenantId: query.tenantId },
+                scopeId: AccessScopeIdSchema.make('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),
+                tenantId: query.tenantId,
+              }),
+            ),
       readTeamIds: () => Effect.succeed([]),
     }),
     check: { checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' }))) },
@@ -370,3 +374,23 @@ describe('Market current-read exact workload authorization', () => {
     }),
   );
 });
+
+it.effect(
+  'opens Feedy through the tenant grant even with a selected seller, without granting company market reads',
+  () =>
+    Effect.gen(function* feedPageAccess() {
+      const { navigation, pages } = commerceMarketCatalogRuntimeManifest.publicSurface.shellContributions;
+      const feeds = Option.getOrThrow(Option.fromUndefinedOr(pages.find((page) => page.routePath === '/prodej/feedy')));
+      expect(navigation.map((item) => item.pageKey)).toContain(feeds.contributionKey);
+      const gate = marketReadGate({ kind: 'human', tenantOnly: true });
+      const question = {
+        carrier: { accessDeclaration: feeds.accessDeclaration },
+        legalEntityScope: feeds.legalEntityScope ?? ('required' as const),
+        now: operationTime,
+        scope,
+      };
+      expect((yield* gate.decide(question)).outcome).toBe('ALLOWED');
+      expect((yield* marketReadGate({ grants: false, kind: 'human' }).decide(question)).outcome).toBe('DENIED');
+      expect((yield* decideMarketRead(gate, scope)).outcome).toBe('DENIED');
+    }),
+);

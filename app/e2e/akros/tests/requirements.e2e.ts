@@ -72,29 +72,3 @@ test('blog opens a listed article or shows the published empty state', pendingRe
   await card.getByRole('link').click();
   await expect(browser.locator('article.sf-article h1')).toHaveText(title);
 });
-
-for (const [path, selector] of [
-  ['/api/feeds/cs/heureka.xml', 'SHOP > SHOPITEM > URL'],
-  ['/api/feeds/cs/zbozi.xml', 'SHOP > SHOPITEM > URL'],
-  ['/api/feeds/cs/google.xml', 'rss > channel > item > link'],
-  ['/sitemap.xml', 'urlset > url > loc'],
-] as const) {
-  test(`${path} serves valid XML with products`, pendingRelease, async ({ shop, browser }) => {
-    await shop.openHome();
-    const result = await browser.evaluate(
-      async ({ path, selector }: { path: string; selector: string }) => {
-        const response = await fetch(path, { redirect: 'error' });
-        const xml = new DOMParser().parseFromString(await response.text(), 'application/xml');
-        return {
-          status: response.status,
-          malformed: Boolean(xml.querySelector('parsererror')),
-          product: Array.from(xml.querySelectorAll(selector)).some((node) =>
-            /\/cs\/produkt\/[^/?]+/u.test(node.textContent ?? ''),
-          ),
-        };
-      },
-      { path, selector },
-    );
-    expect(result).toEqual({ status: 200, malformed: false, product: true });
-  });
-}

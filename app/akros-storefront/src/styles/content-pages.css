@@ -460,6 +460,50 @@
   line-height: 1.65;
 }
 
+.sf-article:has(> .sf-page-body) {
+  width: min(100%, 1000px);
+}
+
+.sf-page-body {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dimension-16);
+}
+
+.sf-page-body :is(p, li, td) {
+  white-space: pre-line;
+}
+
+.sf-page-photos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--dimension-12);
+  align-items: start;
+}
+
+.sf-page-photos figure {
+  min-width: 0;
+}
+
+.sf-page-body[data-page="doprava-a-platba"] figure img {
+  max-height: 85px;
+  object-fit: contain;
+  object-position: left;
+}
+
+.sf-page-body[data-page="o-nas"] > figure:has(figcaption) img {
+  width: var(--dimension-64);
+}
+
+.sf-page-body[data-page="obchodni-podminky-rozcestnik"] p {
+  border-bottom: 1px solid var(--color-border-primary);
+  padding-bottom: var(--dimension-20);
+}
+
+.sf-page-body[data-page="moznosti-vyroby"] h2 {
+  border-left: var(--dimension-4) solid var(--color-primary);
+  padding-left: var(--dimension-12);
+}
+
 .sf-article :is(h2, h3, h4) {
   margin-top: var(--dimension-8);
   font-weight: var(--font-weight-semibold);

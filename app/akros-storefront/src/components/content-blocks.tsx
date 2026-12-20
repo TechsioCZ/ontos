@@ -66,8 +66,25 @@ const linkHref = ({ link }: LinkSpan): { external: boolean; href: string } | und
   return undefined;
 };
 
-const SpanText = ({ span }: { span: Span }) => {
+// Contact details remain editable as plain text. Only a complete address or Czech
+// phone number can become a contact action, never an arbitrary URL or protocol.
+const contactHref = (text: string): string | undefined => {
+  if (/^[\w.+-]+@[\w.-]+\.[a-z]{2,}$/iu.test(text)) {
+    return "mailto:".concat(text);
+  }
+  if (/^(?:\+420 )?[2-9]\d{2} \d{3} \d{3}$/u.test(text)) {
+    const digits = text.replaceAll(" ", "");
+    return "tel:".concat(digits.startsWith("+") ? digits : "+420".concat(digits));
+  }
+  return undefined;
+};
+
+const SpanText = ({ contacts, span }: { contacts?: boolean; span: Span }) => {
   if (span.type === "text") {
+    const contact = contacts === true ? contactHref(span.text) : undefined;
+    if (contact !== undefined) {
+      return <a href={contact}>{span.text}</a>;
+    }
     if (span.emphasis === "strong") {
       return <strong>{span.text}</strong>;
     }
@@ -91,15 +108,23 @@ const SpanText = ({ span }: { span: Span }) => {
 
 /**
  * A published revision never changes, so a part's place in its block is its identity there: `<block>-<position>`.
- * Plain text runs only: Content's text is never read as HTML or Markdown, and nothing is linked automatically.
+ * Content's text is never read as HTML or Markdown.
  */
 const keyed = <Part,>(owner: string, parts: readonly Part[]) =>
   parts.map((part, position) => ({ key: `${owner}-${position}`, part }));
 
-export const Spans = ({ owner, spans }: { owner: string; spans: ArticleSpans }) => (
+export const Spans = ({
+  contacts = false,
+  owner,
+  spans,
+}: {
+  contacts?: boolean;
+  owner: string;
+  spans: ArticleSpans;
+}) => (
   <span>
     {keyed(owner, spans).map(({ key, part }) => (
-      <SpanText key={key} span={part} />
+      <SpanText contacts={contacts} key={key} span={part} />
     ))}
   </span>
 );
@@ -246,28 +271,52 @@ const Banner = ({ block }: { block: Extract<ArticleBlock, { type: "banner" }> })
   </aside>
 );
 
-const Block = ({ block }: { block: ArticleBlock }): ReactNode => {
+/** A page's lone link line is a section title on the legal index, as on akros.cz. */
+const isIndexTitle = (
+  block: Extract<ArticleBlock, { type: "paragraph" }>,
+  page: string | undefined,
+) =>
+  page === "obchodni-podminky-rozcestnik" &&
+  block.spans.length === 1 &&
+  block.spans[0]?.type === "link";
+
+const Paragraph = ({
+  block,
+  page,
+}: {
+  block: Extract<ArticleBlock, { type: "paragraph" }>;
+  page: string | undefined;
+}) => {
+  const body = <Spans contacts={page !== undefined} owner={block.blockId} spans={block.spans} />;
+  return isIndexTitle(block, page) ? <h2>{body}</h2> : <p>{body}</p>;
+};
+
+const BulletList = ({
+  block,
+  page,
+}: {
+  block: Extract<ArticleBlock, { type: "bulletList" }>;
+  page: string | undefined;
+}) => (
+  <ul>
+    {keyed(block.blockId, block.items).map(({ key, part }) => (
+      <li key={key}>
+        <Spans contacts={page !== undefined} owner={key} spans={part} />
+      </li>
+    ))}
+  </ul>
+);
+
+const Block = ({ block, page }: { block: ArticleBlock; page?: string }): ReactNode => {
   if (block.type === "heading") {
     const Heading = HEADINGS[block.level];
     return <Heading>{block.text}</Heading>;
   }
   if (block.type === "paragraph") {
-    return (
-      <p>
-        <Spans owner={block.blockId} spans={block.spans} />
-      </p>
-    );
+    return <Paragraph block={block} page={page} />;
   }
   if (block.type === "bulletList") {
-    return (
-      <ul>
-        {keyed(block.blockId, block.items).map(({ key, part }) => (
-          <li key={key}>
-            <Spans owner={key} spans={part} />
-          </li>
-        ))}
-      </ul>
-    );
+    return <BulletList block={block} page={page} />;
   }
   if (block.type === "procedure") {
     return (
@@ -349,6 +398,39 @@ const Block = ({ block }: { block: ArticleBlock }): ReactNode => {
     );
   }
   return block satisfies never;
+};
+
+/** Keep adjacent page photos in their source order and let them wrap as a gallery. */
+export const PageBlocks = ({ blocks, slug }: { blocks: readonly ArticleBlock[]; slug: string }) => {
+  const groups: ArticleBlock[][] = [];
+  for (const block of blocks) {
+    const previous = groups.at(-1);
+    if (block.type === "mediaPlacement" && previous?.[0]?.type === "mediaPlacement") {
+      previous.push(block);
+    } else {
+      groups.push([block]);
+    }
+  }
+  return (
+    <div className="sf-content-section sf-page-body" data-page={slug}>
+      {groups.map((group) => {
+        const [first] = group;
+        if (first === undefined) {
+          return null;
+        }
+        if (group.length === 1) {
+          return <Block block={first} key={first.blockId} page={slug} />;
+        }
+        return (
+          <div className="sf-page-photos" key={first.blockId}>
+            {group.map((block) => (
+              <Block block={block} key={block.blockId} />
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
 };
 
 /** An article's body as Content published it, block by block. */

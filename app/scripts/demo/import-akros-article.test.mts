@@ -113,6 +113,27 @@ it.effect('places inline images between runs without importing banners or the au
   }),
 );
 
+it.effect('imports page summaries, accordion labels and the withdrawal attachment without copying controls', () =>
+  Effect.gen(function* pageDetails() {
+    const html = `<main><h1>Podmínky</h1><div class="listing-articles row"><article>
+      <h2><a name="formular">Formulář</a></h2><section><p>Odesílatel: <a href="data/attachments/formular.pdf">Více</a></p></section>
+      <button class="accordion-header">CENA</button><p>Podle dohody</p><button>Odeslat</button>
+    </article></div></main>`;
+    const { document } = yield* convertArticle(html, 'obchodni-podminky-rozcestnik', new Map(), () => asset, true);
+    expect(document.blocks).toMatchObject([
+      { text: 'Formulář', type: 'heading' },
+      {
+        spans: [
+          { text: 'Odesílatel: ' },
+          { link: { target: { url: 'https://www.akros.cz/data/attachments/formular.pdf' }, text: 'Více' } },
+        ],
+      },
+      { level: 3, text: 'CENA', type: 'heading' },
+      { spans: [{ text: 'Podle dohody' }] },
+    ]);
+  }),
+);
+
 it.effect('keeps the first image and address text on pages without importing the legacy contact form', () =>
   Effect.gen(function* contacts() {
     const html = `<main><h1>Kontakty</h1><div class="text row"><img src="/data/praha.webp" alt="Praha">

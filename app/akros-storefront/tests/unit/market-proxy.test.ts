@@ -99,8 +99,10 @@ aroundEach(async (runTest) => {
 describe("market routing proxy", () => {
   it("rejects non-Czech AKROS routes even when the owner lists those markets", async () => {
     vi.stubEnv("STOREFRONT_BRAND", "akros");
-    expect(rewrite(await run("/en"))).toBe(`${origin}/_unknown-market`);
-    expect(rewrite(await run("/sk"))).toBe(`${origin}/_unknown-market`);
+    for (const response of await Promise.all([run("/en"), run("/sk"), run("/en/products")])) {
+      expect(response.status).toBe(404);
+      expect(rewrite(response)).toBe(`${origin}/_unknown-market`);
+    }
     expect(rewrite(await run("/cs"))).toBe(`${origin}/`);
   });
 

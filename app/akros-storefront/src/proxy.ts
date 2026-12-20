@@ -100,12 +100,18 @@ const withShownSlug = (internal: string, probe: ItemProbe) =>
       )
     : internal;
 
+const rewriteMarket = (target: URL, headers: Headers) =>
+  NextResponse.rewrite(target, {
+    request: { headers },
+    status: target.pathname === UNKNOWN_MARKET_PATH ? 404 : 200,
+  });
+
 /** A legacy URL without a locale moves permanently into the Czech market; one no market path can hold is unknown. */
 const intoCzechMarket = (request: NextRequest, pathname: string, search: string) => {
   const czech = `/${DEFAULT_MARKET_LOCALE}${pathname === "/" ? "" : pathname}`;
   return isMarketRedirectPath(czech, DEFAULT_MARKET_LOCALE)
     ? NextResponse.redirect(new URL(`${czech}${search}`, requestOrigin(request)), 308)
-    : NextResponse.rewrite(new URL(UNKNOWN_MARKET_PATH, request.url));
+    : NextResponse.rewrite(new URL(UNKNOWN_MARKET_PATH, request.url), { status: 404 });
 };
 
 /**
@@ -178,11 +184,11 @@ const route = async (request: NextRequest, b2b: boolean) => {
     if (!isMarketRedirectPath(canonical, locale)) {
       // Never a redirect off the market's own paths (`/en//evil.com` would name another host): an unknown page.
       target.pathname = UNKNOWN_MARKET_PATH;
-      return NextResponse.rewrite(target, { request: { headers } });
+      return rewriteMarket(target, headers);
     }
     return NextResponse.redirect(new URL(`${canonical}${search}`, requestOrigin(request)), 308);
   }
-  const response = NextResponse.rewrite(target, { request: { headers } });
+  const response = rewriteMarket(target, headers);
   if (themeChoice.kind === "selected") {
     response.headers.set(CACHE_CONTROL, PRIVATE);
     if (themeChoice.remember) {

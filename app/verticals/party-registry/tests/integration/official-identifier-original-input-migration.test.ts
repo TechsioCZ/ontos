@@ -13,9 +13,9 @@ import { partyRegistryBackendRegistration } from '../../vertical.runtime-declara
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { and, eq, getTableColumns, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
-import { DateTime, Effect, FileSystem, Layer, Redacted, Schema, Struct } from 'effect';
+import { DateTime, Effect, FileSystem, Layer, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -29,6 +29,7 @@ import { addPartyOfficialIdentifierAction } from '../../src/actions/add-party-of
 import { partyOfficialIdentifierHistoryRead } from '../../src/api/party-official-identifier-history.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { partyOfficialIdentifiers } from '../../src/db/schema.ts';
+import { historicalIdentifierColumns } from '../fixtures/historical-official-identifier.ts';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
@@ -214,11 +215,8 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
       expect((yield* journalCount())[0]?.count).toBe(4);
       yield* migrate(admin, { ...migrationOptions, migrationsFolder: baselineDirectory });
       expect((yield* journalCount())[0]?.count).toBe(4);
-      // The pinned four-folder chain predates later Party columns (20261219185921_vies-observation adds `vies`), so
-      // both reads of the identifier name every column this chain stores, and the retained row is compared whole.
-      const pinnedIdentifierColumns = Struct.omit(getTableColumns(partyOfficialIdentifiers), ['vies']);
       const [upgraded] = yield* admin
-        .select(pinnedIdentifierColumns)
+        .select(historicalIdentifierColumns)
         .from(partyOfficialIdentifiers)
         .where(eq(partyOfficialIdentifiers.officialIdentifierId, identifierId));
       assert.isOk(upgraded);
@@ -269,7 +267,7 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
       }).pipe(Effect.provideContext(context));
       expect(reused.officialIdentifierRef.resourceId).toBe(identifierId);
       const retained = yield* admin
-        .select(pinnedIdentifierColumns)
+        .select(historicalIdentifierColumns)
         .from(partyOfficialIdentifiers)
         .where(
           and(eq(partyOfficialIdentifiers.tenantId, fixture.tenantId), eq(partyOfficialIdentifiers.partyId, partyId)),

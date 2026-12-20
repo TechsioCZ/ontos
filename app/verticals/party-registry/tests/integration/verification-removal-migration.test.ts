@@ -6,9 +6,9 @@ import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-co
 
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { eq, getTableColumns, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
-import { DateTime, Effect, FileSystem, Layer, Schema, Struct } from 'effect';
+import { DateTime, Effect, FileSystem, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -16,6 +16,7 @@ import { makePartyDatabase } from '../../src/db/client.ts';
 import { partyContactPoints, partyOfficialIdentifiers } from '../../src/db/schema.ts';
 
 import { historicalContactsMigrationFolder } from '../fixtures/historical-contacts-migrations.ts';
+import { historicalIdentifierColumns } from '../fixtures/historical-official-identifier.ts';
 import { makeGovernedContactFixture } from '../support/governed-contact.fixture.ts';
 import {
   makePartyReconciliationGateway,
@@ -226,12 +227,9 @@ it.layer(nativeServices, { excludeTestServices: true })('verification removal up
             '[]'::jsonb,'fixture-acceptance.v1')`,
           'objects',
         );
-        // The pinned chain predates the VIES observation column (20261219185921_vies-observation): the read names
-        // every other column, which is the whole assertion as this chain stores it, before and after the upgrade.
-        const pinnedAssertionColumns = Struct.omit(getTableColumns(partyOfficialIdentifiers), ['vies']);
         const readAssertion = () =>
           admin
-            .select(pinnedAssertionColumns)
+            .select(historicalIdentifierColumns)
             .from(partyOfficialIdentifiers)
             .where(eq(partyOfficialIdentifiers.officialIdentifierId, identifierId));
         const [before] = yield* readAssertion();

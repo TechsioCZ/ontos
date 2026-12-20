@@ -28,6 +28,10 @@ const carts = async (request: Request) => {
     if (request.method === "POST") {
       guard(request, t);
     }
+    const cookie = portalCookie(request.headers.get("cookie"));
+    if (cookie === "") {
+      return Response.json({ message: t.server.orders.signIn }, { headers, status: 401 });
+    }
     const { marketId } = await getActiveMarket(marketReadsFor(operation));
     if (marketId === undefined) {
       throw new RequestError(409, t.server.market.unavailable);
@@ -35,7 +39,7 @@ const carts = async (request: Request) => {
     const options = {
       operation,
       shopper: {
-        cookie: portalCookie(request.headers.get("cookie")),
+        cookie,
         origin: requestOrigin(request),
       },
     };
@@ -61,6 +65,9 @@ const carts = async (request: Request) => {
     const answer = await storefrontAction(path, input.value, `sf-carts-${randomUUID()}`, options);
     return Response.json(answer, { headers });
   } catch (error) {
+    if (OntosError.is(error) && error.status === 401) {
+      return Response.json({ message: t.server.orders.signIn }, { headers, status: 401 });
+    }
     if (OntosError.is(error) && error.status === 409) {
       return Response.json({ message: t.server.outage.cart }, { headers, status: 409 });
     }

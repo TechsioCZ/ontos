@@ -1,5 +1,6 @@
 import { NodeServices } from '@effect/platform-node';
 import { ConfigProvider, DateTime, Effect, Fiber, FileSystem, Layer, Option, Ref, Schema } from 'effect';
+import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse, HttpEffect } from 'effect/http';
@@ -52,6 +53,7 @@ const DURABLE_COMPLETE = 'DURABLE COMPLETE';
 const DURABLE_BLOCKED = 'DURABLE BLOCKED';
 const ROLLBACK_EVENT = 'TRANSACTION ROLLBACK';
 const COMMITTED_ADMISSION_CLOSED = 'COMMITTED admission closed';
+const COMMITTED_ADMISSION_OPEN = 'COMMITTED admission open';
 const LEGACY_TRANSACTION_CHECK = 'LEGACY TRANSACTION CHECK';
 const OWNER_RELEASE = 'OWNER RELEASE';
 const OWNER_ACQUIRE = 'OWNER ACQUIRE';
@@ -138,6 +140,7 @@ const completeSnapshot = Effect.gen(function* deriveLifecycleSnapshot() {
 });
 
 interface MigrationFixtureOptions {
+  readonly contendFirstDurablePoll?: boolean;
   readonly currentSnapshot?: ActiveApplicationCompositionSnapshot;
   readonly durableBlocked?: () => boolean;
   readonly durableBlocks?: readonly boolean[];
@@ -165,6 +168,8 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
   let progressRead = 0;
   let durableRead = 0;
   let durablePoll = false;
+  let busyFence = options.contendFirstDurablePoll ?? false;
+  let localLockTimeout = false;
   const pendingPhases: (typeof phase | undefined)[] = [];
   const pendingAdmissions: (string | undefined)[] = [];
   const statements: string[] = [];
@@ -174,8 +179,11 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
   const legacy = legacyCompletionPublicationFixture(events, options.legacyControl);
   const recordTransaction = (sql: string) => {
     if (sql === 'BEGIN') {
+      localLockTimeout = false;
       pendingPhases.push(undefined);
       pendingAdmissions.push(undefined);
+    } else if (sql.startsWith('set local lock_timeout')) {
+      localLockTimeout = true;
     } else if (sql === 'COMMIT') {
       const changed = pendingPhases.pop();
       const changedAdmission = pendingAdmissions.pop();
@@ -192,6 +200,17 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
       pendingAdmissions.pop();
       events.push(ROLLBACK_EVENT);
     }
+  };
+  const acquireAuthorityLock = () => {
+    authorityLockPositions.push(events.length);
+    if (!busyFence || admission !== 'closed' || phase !== 'active') {
+      return Effect.void;
+    }
+    busyFence = false;
+    // A shared holder outlasts this attempt. Without a transaction-local lock timeout the
+    // pool's statement deadline cancels the query instead of a retryable lock refusal.
+    const code = localLockTimeout ? '55P03' : '57014';
+    return Effect.fail(new SqlError({ reason: new UnknownError({ cause: { code } }) }));
   };
   const blockedWork = (sql: string) => {
     if (sql.includes('pg_stat_activity')) {
@@ -263,11 +282,11 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
     Layer.effect(
       CoreDatabase,
       makeTestDatabase((sql, params) =>
-        Effect.sync(() => {
+        Effect.gen(function* executePublicationStatement() {
           statements.push(sql);
           recordTransaction(sql);
           if (sql.includes('pg_advisory_xact_lock(')) {
-            authorityLockPositions.push(events.length);
+            yield* acquireAuthorityLock();
           }
           const legacyRows = legacy.sqlResponse(sql, params);
           if (legacyRows !== null) {
@@ -436,6 +455,26 @@ it.effect('keeps the drain committed and never migrates when the final seal find
   }),
 );
 
+it.effect('retries a busy durable poll in a fresh transaction without reopening admission or skipping the ledger', () =>
+  Effect.gen(function* retriesBusyDurablePoll() {
+    const fixture = migrationFixture({ contendFirstDurablePoll: true });
+    const fiber = yield* runApplicationCompositionMigration(
+      Effect.void,
+      Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
+    yield* TestClock.adjust('0 seconds');
+    expect(fixture.events.at(-1)).toBe(ROLLBACK_EVENT);
+    expect(fixture.admission()).toBe('closed');
+    expect(fixture.phase()).toBe('active');
+    yield* TestClock.adjust('3 seconds');
+    yield* Fiber.join(fiber);
+    expect(fixture.events.indexOf(DURABLE_COMPLETE)).toBeGreaterThan(fixture.events.indexOf(ROLLBACK_EVENT));
+    expect(fixture.events).not.toContain(COMMITTED_ADMISSION_OPEN);
+    expect(fixture.phase()).toBe('migrated');
+  }),
+);
+
 it.effect('closes new durable admission and leaves existing jobs active until the durable ledger is empty', () =>
   Effect.gen(function* waitsForDurableOwnerCompletion() {
     const fixture = migrationFixture({ durableBlocks: [true, false] });
@@ -539,7 +578,7 @@ const expectAdmissionReopenedByThisRun = (fixture: ReturnType<typeof migrationFi
   expect(fixture.admission()).toBe('open');
   const closedAt = fixture.events.indexOf(COMMITTED_ADMISSION_CLOSED);
   expect(closedAt).toBeGreaterThanOrEqual(0);
-  expect(fixture.events.indexOf('COMMITTED admission open', closedAt)).toBeGreaterThan(closedAt);
+  expect(fixture.events.indexOf(COMMITTED_ADMISSION_OPEN, closedAt)).toBeGreaterThan(closedAt);
   expect(fixture.events).not.toContain(COMMITTED_DRAINING);
   expect(fixture.statements.some((statement) => statement.includes('application_composition_drain_abandonments'))).toBe(
     false,
@@ -612,7 +651,7 @@ it.effect('refuses operator resumption for an expired, different, or already ret
         Effect.flip,
       );
       expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
-      expect(fixture.events).not.toContain('COMMITTED admission open');
+      expect(fixture.events).not.toContain(COMMITTED_ADMISSION_OPEN);
       expect(fixture.events).toContain(ROLLBACK_EVENT);
       expect(fixture.events.at(-1)).toBe(SESSION_UNLOCK);
     }
