@@ -96,7 +96,9 @@ const listingPage = {
     ],
     state: 'ready',
   },
+  metricScope: 'MATCHING_SELECTIONS',
   products: { hits: [publicHit], next: 'opaque-cursor', total: { kind: 'exact', value: 1 } },
+  sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
   state: 'results',
 };
 const fullPage = { ...safeZero, products: { ...ready, hits: [publicHit], total: { kind: 'exact', value: 1 } } };
@@ -409,7 +411,13 @@ describe('truthful public outcomes', () => {
   it.each(['partial', 'omittedCount', 'degraded', 'indexTotal', 'complete', 'hiddenProducts'])(
     'rejects disclosure of internal %s metadata',
     (field) => {
-      const listingBody = { appliedSort: 'RELEVANCE', products: { hits: [publicHit] }, state: 'results' };
+      const listingBody = {
+        appliedSort: 'RELEVANCE',
+        metricScope: 'MATCHING_SELECTIONS',
+        products: { hits: [publicHit] },
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+        state: 'results',
+      };
       const suggestionsBody = { groups: [{ group: 'PRODUCTS', hits: [publicHit] }], state: 'suggestions' };
       expect(Option.isSome(responses.listing(listingBody))).toBe(true);
       expect(Option.isSome(responses.suggestions(suggestionsBody))).toBe(true);

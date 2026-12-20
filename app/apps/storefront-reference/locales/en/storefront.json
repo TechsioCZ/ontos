@@ -73,6 +73,15 @@
     "legend": "Market"
   },
   "search": {
+    "account": {
+      "login": "Sign in",
+      "logout": "Sign out",
+      "company": "Company",
+      "select": "Select company",
+      "email": "Email",
+      "password": "Password",
+      "failed": "Could not confirm the account change."
+    },
     "contextChanged": "Your sign-in or company changed. Reload the page.",
     "box": {
       "label": "Search the shop",
@@ -106,6 +115,8 @@
       "none": "Nothing was found",
       "emptyQuery": "Type what you are looking for",
       "pending": "Loading results",
+      "fromPrice": "Product from {price}",
+      "productPrices": "Prices of each variant and package",
       "noPrice": "No price for you",
       "pricingUnavailable": "Prices cannot be shown right now",
       "packagePrice": "Package price",
@@ -114,6 +125,7 @@
       "historicalCode": "Matched by a former {code}"
     },
     "stock": {
+      "wholeProduct": "Whole product: {state}",
       "IN_STOCK": "In stock",
       "OUT_OF_STOCK": "Out of stock",
       "UNKNOWN": "Stock unknown",
@@ -126,11 +138,13 @@
       "MARKET_REQUIRED": "Choose a market to search.",
       "PRODUCT_DATA_UNAVAILABLE": "Product data is unavailable.",
       "REQUEST_INVALID": "The search request is invalid.",
+      "SEARCH_REFUSED": "This search cannot be answered.",
       "SEARCH_RESTART_REQUIRED": "Start your search again.",
       "SEARCH_UNAVAILABLE": "Search is currently unavailable.",
       "SIGN_IN_REQUIRED": "Sign in to search."
     },
     "facets": {
+      "uncounted": "Product counts not available",
       "inStock": "In stock",
       "heading": "Filters",
       "category": "Category",
@@ -146,6 +160,8 @@
     "sort": {
       "label": "Sort by",
       "RELEVANCE": "Relevance",
+      "PRICE_ASC": "Price low to high",
+      "PRICE_DESC": "Price high to low",
       "TITLE_ASC": "Name A–Z",
       "TITLE_DESC": "Name Z–A"
     },

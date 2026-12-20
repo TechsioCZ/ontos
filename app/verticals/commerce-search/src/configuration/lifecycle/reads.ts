@@ -5,7 +5,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Array as Arr, DateTime, Effect, Option, Order, Schema } from 'effect';
 
 import { ProjectionWorkTupleSchema } from '../../../shared/actions/request-search-projection-work.ts';
-import { ConfigurationRecordIdSchema } from '../../../shared/actions/save-search-configuration-draft.ts';
+import { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
 import {
   SearchConfigurationReadinessRequestSchema,
   SearchConfigurationReadinessResponseSchema,
@@ -49,7 +49,7 @@ import {
 } from '../../database/schema.ts';
 import { makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
 import type { ConfigurationRevision } from '../persistence/configuration-persistence.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../policy/defaults.ts';
 import {
   SUGGESTION_LIMIT_MAXIMA,
   effectiveCapabilityRequirements,
@@ -411,6 +411,7 @@ const captureActive = (
       activationId: configurationActivations.activationId,
       activeGeneration: configurationHeads.activeGeneration,
       draftVersion: configurationHeads.draftVersion,
+      initialDefaultsVersion: configurationHeads.initialDefaultsVersion,
       revisionId: configurationActivations.revisionId,
       sliceActive,
     })
@@ -428,7 +429,7 @@ const captureActive = (
 
 /**
  * The active generation resolved at its revision's pinned business defaults. Without an activation the
- * Tenant runs on the current defaults with no layer, so no value origin can cite a revision.
+ * Tenant runs on its initial defaults with no layer, so no value origin can cite a revision.
  */
 const resolveActive = Effect.fn('CommerceSearch.resolveActiveConfiguration')(function* resolveActive(
   transaction: ScopedTransactionExecutor,
@@ -446,14 +447,16 @@ const resolveActive = Effect.fn('CommerceSearch.resolveActiveConfiguration')(fun
     return yield* unavailable('Missing active configuration activation');
   }
   const revision = revisionId === null ? undefined : yield* missingAsUnavailable(records.loadRevision(revisionId));
-  const businessDefaultsVersion = revision?.businessDefaultsVersion ?? BUSINESS_DEFAULTS_VERSION;
-  if (businessDefaultsVersion !== discoveryDefaultsV1.version) {
+  const businessDefaultsVersion =
+    revision?.businessDefaultsVersion ?? head.initialDefaultsVersion ?? BusinessDefaultsCatalog.currentVersion;
+  const businessDefaults = BusinessDefaultsCatalog.documents.get(businessDefaultsVersion);
+  if (businessDefaults === undefined) {
     return yield* unavailable('Unsupported pinned business defaults version');
   }
   const section =
     revisionId === null ? emptySection : (yield* missingAsUnavailable(records.loadSections(revisionId))).options;
   const policy = yield* resolveEffectivePolicy({
-    businessDefaults: discoveryDefaultsV1,
+    businessDefaults,
     revisionId: revisionId ?? businessDefaultsVersion,
     scope,
     section,

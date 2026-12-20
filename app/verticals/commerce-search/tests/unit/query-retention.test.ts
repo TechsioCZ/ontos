@@ -68,8 +68,10 @@ describe('Commerce Search query retention', () => {
     // `hash_only` is the Core mode that writes `query_hash`; the other modes write neither the input nor a hash of it.
     expect(reads.filter(([, captureMode]) => captureMode === 'hash_only')).toEqual([]);
     const captureModes = new Map(reads);
+    // The four reads a shopper's question reaches, and staff's preview authorization, whose intent carries one.
     const queryReads = [
       'guest-preview',
+      'staff-preview-authorize',
       'storefront-product-search',
       'storefront-search',
       'storefront-search-suggestions',

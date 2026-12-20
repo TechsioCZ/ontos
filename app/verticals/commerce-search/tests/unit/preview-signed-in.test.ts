@@ -8,7 +8,11 @@ import {
   SignedInStorefrontDiscoveryContextSchema,
   signedInStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import {
+  GuestPreviewRequestSchema,
+  GuestPreviewResultSchema,
+  StaffPreviewAuthorizeRequestSchema,
+} from '@app/commerce-search-contracts/domain/preview';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
@@ -75,6 +79,11 @@ const proofOf = (letter: string) => `ccc:discovery:v1:${letter.repeat(16)}.${'q'
 const retailProof = proofOf('r');
 const companyProof = proofOf('b');
 const counterpartyId = id('3');
+const companyBId = id('99');
+const proofB = proofOf('z');
+const encodePreview = Schema.encodeUnknownSync(Schema.fromJsonString(GuestPreviewResultSchema), {
+  onExcessProperty: 'error',
+});
 const clockStart = 1_800_000_000_000;
 const untilMs = 60_000;
 
@@ -109,6 +118,7 @@ const productRef = (resourceId: string): ProductRef => ({
 });
 const liveProduct = productRef(id('4'));
 const proposedProduct = productRef(id('5'));
+const privateB = [productRef(id('96')), productRef(id('97'))];
 const tuple = {
   channel: 'B2C',
   languageTag,
@@ -135,7 +145,9 @@ const deniedAdmission = Schema.decodeUnknownSync(signedInStorefrontDiscoveryCont
 interface Scenario {
   readonly audience?: 'retail' | 'b2b';
   readonly b2bCapability?: 'installed' | 'not_installed';
+  readonly companyB?: boolean;
   readonly denied?: boolean;
+  readonly edge?: 'same' | 'other';
   readonly excludeProposedProduct?: boolean;
   readonly merchandisingRules?: boolean;
   readonly retailCapability?: 'installed' | 'not_installed';
@@ -194,6 +206,12 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
     latestProjectionVersion: '1',
     rebuildVersion: '1',
   };
+  const ownProducts = [liveProduct, proposedProduct];
+  const companies = new Map([[counterpartyId, ownProducts]]);
+  if (scenario.companyB === true) {
+    companies.set(companyBId, privateB);
+  }
+  let products = ownProducts;
   const requests: CoreSearchStructuredPageRequestInput[] = [];
   const lookups: string[] = [];
   const disclosed: { readonly productIds: readonly string[]; readonly proof: string }[] = [];
@@ -220,7 +238,7 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
   const configurationReads: string[] = [];
   const configuration = {
     loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: liveRevisionId })),
-    loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+    loadHead: () => Effect.succeed({ activeGeneration: 1, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
     loadRetirements: () => Effect.succeed([]),
     loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
     loadSections: (selected: string) =>
@@ -288,6 +306,14 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
   });
   const companyAdmission = Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
     context: companyInput,
+    outcome: 'ADMITTED',
+  });
+  const admissionB = Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
+    context: {
+      ...companyInput,
+      principalId: id('91'),
+      subject: { ...companyInput.subject, counterpartyId: companyBId, profileId: id('92') },
+    },
     outcome: 'ADMITTED',
   });
   const disclosure = (request: SignedInDiscoveryDisclosureRequest) => {
@@ -402,6 +428,9 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
           value: deniedAdmission,
         } as const);
       }
+      if (request.channel === 'B2B' && request.discoveryProof === proofB) {
+        return Effect.succeed({ _tag: 'Ok', value: admissionB } as const);
+      }
       return Effect.succeed({
         _tag: 'Ok',
         value: audience === 'retail' && request.channel === 'B2C' ? retailAdmission : companyAdmission,
@@ -418,6 +447,12 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
           Effect.sync(() => {
             lookups.push('lookup');
             steps.push(`lookup:${key.channel}`);
+            if (key.channel === 'B2B') {
+              products = companies.get(key.counterpartyId) ?? [];
+              if (products.length === 0) {
+                return Option.none();
+              }
+            }
             return entry;
           }),
       },
@@ -426,7 +461,7 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
         read: () =>
           Effect.succeed(
             Option.some({
-              indexedResourceIds: [liveProduct.resourceId, proposedProduct.resourceId],
+              indexedResourceIds: products.map(({ resourceId }) => resourceId),
               pin: {
                 activeGenerationKey: generation.activeGenerationKey,
                 activeRevision: generation.activeRevision,
@@ -435,7 +470,7 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
                 invalidationRevision: generation.invalidationRevision,
                 rebuildVersion: generation.rebuildVersion,
               },
-              productRefs: [liveProduct, proposedProduct],
+              productRefs: products,
             }),
           ),
       },
@@ -467,14 +502,17 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
         if (input.pageSize > 24) {
           return yield* Effect.die('unexpected page size');
         }
-        const allowed = new Set(constraint?.resourceIds ?? [liveProduct.resourceId, proposedProduct.resourceId]);
-        const ref = requests.length === 1 ? liveProduct : proposedProduct;
+        const allowed = new Set(constraint?.resourceIds ?? products.map((product) => product.resourceId));
+        const ref = products[(requests.length - 1) % 2];
+        if (ref === undefined) {
+          return yield* Effect.die('No company product');
+        }
         const hit = {
           codeMatches: [],
           document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
             archived: false,
             facets: [],
-            metadata: mixedClassificationMetadata(requests.length),
+            metadata: mixedClassificationMetadata(((requests.length - 1) % 2) + 1),
             ref,
             title: 'Table',
           }),
@@ -506,17 +544,6 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
     readGeneration: () => Effect.succeed(generation),
   });
   const intent = yield* decodeFullSearch({ languageTag, query: 'table' });
-  const selection =
-    audience === 'retail'
-      ? { retail: { discoveryProof: retailProof, marketId } }
-      : { b2b: { counterpartyId, discoveryProof: companyProof, marketId } };
-  const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
-    ...selection,
-    executionNonce: id('9'),
-    intent,
-    revisionId,
-    storefrontAppId,
-  });
   const services: GuestPreviewServices<never, never> = {
     context: { call: standIn.call, scope: guestScope, transaction: standIn.transaction },
     resolveTerms: () =>
@@ -529,12 +556,39 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
           }) as const,
       ),
   };
-  const run = (explain?: ReturnType<typeof productRef>) =>
+  const run = (explain?: ReturnType<typeof productRef>, company = counterpartyId) =>
     Effect.gen(function* runPreview() {
-      const target = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(
+      const selection =
+        audience === 'retail'
+          ? { retail: { discoveryProof: retailProof, marketId } }
+          : {
+              b2b: {
+                counterpartyId: company,
+                discoveryProof: company === companyBId ? proofB : companyProof,
+                marketId,
+              },
+            };
+      const other = scenario.edge === 'other';
+      const selected =
+        audience === 'b2b'
+          ? { channel: 'B2B', counterpartyId: other ? companyBId : company, marketId }
+          : { channel: 'B2C', marketId, retailProfileId: other ? id('99') : retailer.retailProfileId };
+      const request = {
+        audience: selected,
+        executionNonce: company === companyBId ? id('93') : id('9'),
+        intent,
+        revisionId,
+        storefrontAppId,
+      };
+
+      const question = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(
         explain === undefined ? request : { ...request, explain },
       );
-      const receipt = yield* issuePreviewAuthorization(target, staffScope, scenario.merchandisingRules === true);
+      const target = yield* Schema.decodeUnknownEffect(GuestPreviewRequestSchema.fields.request)({
+        ...question,
+        ...selection,
+      });
+      const receipt = yield* issuePreviewAuthorization(question, staffScope, scenario.merchandisingRules === true);
       return yield* previewDiscovery(target, receipt, services);
     }).pipe(
       Effect.provide([capabilities, EffectiveConfigurationCacheLive, NodeCrypto.layer, previewKeysLayer]),
@@ -587,6 +641,43 @@ describe('signed-in real-customer configuration preview', () => {
         proposed: { productRefs: [] },
       });
       expect(test.requests).toHaveLength(2);
+    }),
+  );
+
+  it.effect('accepts fresh owner proofs only for the exact staff-authorized profile or company', () =>
+    Effect.gen(function* edgePreview() {
+      for (const audience of ['retail', 'b2b'] as const) {
+        const allowed = yield* fixture({ audience, edge: 'same' });
+        expect(yield* allowed.run()).toMatchObject({
+          kind: 'comparison',
+          live: { productRefs: [{ resourceId: liveProduct.resourceId }] },
+          proposed: { productRefs: [{ resourceId: proposedProduct.resourceId }] },
+        });
+        const refused = yield* fixture({ audience, edge: 'other' });
+        expect(yield* Effect.flip(refused.run())).toBeInstanceOf(ReadPermissionDenied);
+        expect(refused.requests).toEqual([]);
+      }
+    }),
+  );
+  it.effect('adding another company’s private products changes neither page nor count for buyer A', () =>
+    Effect.gen(function* isolated() {
+      const alone = yield* fixture({ audience: 'b2b', edge: 'same' });
+      const baseline = yield* alone.run();
+      expect(baseline).toMatchObject({ live: { total: 1 }, proposed: { total: 1 } });
+      const together = yield* fixture({ audience: 'b2b', companyB: true, edge: 'same' });
+      const a = yield* together.run();
+      expect(a).toEqual(baseline);
+      // Strict wire encoding also excludes fields the preview does not publish (facets and suggestions).
+      expect(encodePreview(a)).toBe(encodePreview(baseline));
+      expect(together.companyChecks).toEqual(alone.companyChecks);
+      // Same directory, same “table” query and title, but B's own receipt, proof and company key.
+      const b = yield* together.run(undefined, companyBId);
+      expect(b).toMatchObject({
+        kind: 'comparison',
+        live: { productRefs: [privateB[0]], total: 1 },
+        proposed: { productRefs: [privateB[1]], total: 1 },
+      });
+      expect(together.companyChecks.at(-1)).toMatchObject({ counterpartyId: companyBId, proof: proofB });
     }),
   );
 

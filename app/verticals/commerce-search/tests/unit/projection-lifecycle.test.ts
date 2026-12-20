@@ -504,6 +504,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
     readPublication: (claim) =>
       Ref.get(publicationPins).pipe(Effect.map((saved) => Option.fromNullishOr(saved.get(claim.runId)))),
     readReleaseHorizons: () => Effect.succeed([]),
+    recordStall: () => Effect.void,
     state: {
       finishRun: () => Effect.succeed([{ applied: true }]),
       recordRunPage: ({ cursorAfter, documentCount, fingerprint, pageIndex }) =>
@@ -746,6 +747,56 @@ it.effect('keeps the previous generation active until the owner seals the build'
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(previousKey);
     expect(yield* Ref.get(attempts)).toBe(1);
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
+  }),
+);
+
+it.effect('an unavailable second Catalog page preserves the serving index until the same rebuild resumes', () =>
+  Effect.gen(function* verify() {
+    const { browse, installPrevious, pages, ports, projectionStore, seals, unit } = yield* setup('paged');
+    const run = yield* installPrevious();
+    const outage = new CoreSearchProjectionUnavailable({
+      code: 'core_search_projection_unavailable',
+      reason: 'Catalog inventory unavailable',
+    });
+    const offline = yield* Ref.make(true);
+    const staged = yield* Ref.make(0);
+    const finishes = yield* Ref.make(0);
+    const observed: DiscoveryRebuildPorts = {
+      ...ports,
+      owners: {
+        ...ports.owners,
+        catalog: (request) =>
+          Ref.get(offline).pipe(
+            Effect.flatMap((down) =>
+              down && 'afterProductId' in request ? Effect.fail(outage) : ports.owners.catalog(request),
+            ),
+          ),
+        coverage: (request) =>
+          (request.step === pageTag ? Ref.update(staged, (n) => n + 1) : Effect.void).pipe(
+            Effect.andThen(ports.owners.coverage(request)),
+          ),
+      },
+      state: {
+        ...ports.state,
+        finishRun: (input) => Ref.update(finishes, (n) => n + 1).pipe(Effect.andThen(ports.state.finishRun(input))),
+      },
+    };
+    const resume = resumeDiscoveryRun(run, observed);
+    // The typed owner failure is the unfinished run's reason; nothing is sealed, finished or switched live.
+    expect(yield* Effect.flip(resume)).toEqual(outage);
+    expect(yield* Ref.get(seals)).toBe(0);
+    expect(yield* Ref.get(finishes)).toBe(0);
+    expect(yield* Ref.get(pages)).toHaveLength(1);
+    expect(yield* Ref.get(staged)).toBe(1);
+    expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(previousKey);
+    expect(yield* browse()).toEqual([productRef.resourceId]);
+    yield* Ref.set(offline, false);
+    // The same run continues after its staged first page instead of starting the traversal again.
+    expect(yield* resume).toBe(active);
+    expect(yield* Ref.get(staged)).toBe(2);
+    expect(yield* Ref.get(pages)).toHaveLength(2);
+    expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(generationKey);
+    expect(yield* browse()).toEqual([productRef.resourceId]);
   }),
 );
 

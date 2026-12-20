@@ -1,6 +1,10 @@
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
+import {
+  StorefrontApplicationIdSchema,
+  StorefrontChannelSchema,
+} from '@app/storefront-registry-contracts/current-storefront-application';
 import { Schema } from 'effect';
 
 import { StorefrontSearchLinkSchema } from './storefront-link.ts';
@@ -25,6 +29,20 @@ export const CommerceSearchCategoryIdentitySchema = Schema.Struct({
 });
 export type CommerceSearchCategoryIdentity = typeof CommerceSearchCategoryIdentitySchema.Type;
 
+/**
+ * The exact target a page was determined at: the Tenant, the asking storefront's channel, or its own Storefront. The
+ * storefront's address of the page is asked for exactly this target.
+ */
+const CommerceSearchContentScopeSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('TENANT') }),
+  Schema.Struct({ channel: StorefrontChannelSchema, kind: Schema.Literal('CHANNEL') }),
+  Schema.Struct({
+    channel: StorefrontChannelSchema,
+    kind: Schema.Literal('STOREFRONT'),
+    storefrontAppId: StorefrontApplicationIdSchema,
+  }),
+]);
+
 /** The Content reader establishes the publication and language; decoding a reference alone proves neither. */
 export const CommerceSearchContentIdentitySchema = Schema.Struct({
   contentRef: CoreSearchResourceRefSchema,
@@ -32,8 +50,8 @@ export const CommerceSearchContentIdentitySchema = Schema.Struct({
   language: CommerceSearchLanguageSchema,
   pageUse: nonemptyText,
   publicationRevision: nonemptyText,
-  /** Explicit subjectless Tenant selection. Absence establishes no scope. */
-  publicationScope: Schema.optionalKey(Schema.Literal('TENANT')),
+  /** The subjectless selection's exact target. Absence establishes no scope. */
+  publicationScope: Schema.optionalKey(CommerceSearchContentScopeSchema),
   representationId: CommerceSearchContentRepresentationIdSchema,
 });
 export type CommerceSearchContentIdentity = typeof CommerceSearchContentIdentitySchema.Type;

@@ -1,5 +1,5 @@
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
-import { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import { StaffPreviewAuthorizeRequestSchema } from '@app/commerce-search-contracts/domain/preview';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   GuestStorefrontDiscoveryContextSchema,
@@ -9,6 +9,7 @@ import {
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import {
   CoreSearchProjectionStore,
+  CoreSearchProjectionUnavailable,
   ReadPermissionDenied,
   makeInMemoryCoreSearchProjectionStore,
   trustVerifiedGatewayPrincipalContext,
@@ -29,7 +30,7 @@ import type { EffectPgQueryEffectHKT } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import { PgEffectPreparedQuery, PgEffectSession } from 'drizzle-orm/pg-core/effect';
-import { ConfigProvider, DateTime, Effect, Layer, Logger, Option, Result, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Logger, Option, Ref, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import {
@@ -41,12 +42,17 @@ import {
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { MerchandisingSectionSchema } from '../../shared/configuration/merchandising.ts';
 import { OptionsSectionSchema, SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
 import { discoveryProjectionUnit } from '../../src/projection/run/registration.ts';
 import { GroupUnitIdSchema } from '../../src/projection/groups/units.ts';
 import { LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
-import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
-import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
+import {
+  EffectiveConfigurationCache,
+  EffectiveConfigurationCacheLive,
+  readEffectiveConfiguration,
+} from '../../src/query/configuration.ts';
+import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { establishDiscoveryContext, withDiscoveryContext } from '../../src/query/context.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { runGuestPreview } from '../../api/preview-live.ts';
@@ -54,6 +60,7 @@ import { previewKeysLayer } from '../../api/preview-keys.ts';
 import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import {
+  corePageUnavailable,
   decodeServingEntry,
   laneAtRevisions,
   makeSliceDirectory,
@@ -64,6 +71,7 @@ import {
 import type { DiscoveryGroupPointers, SliceDirectory } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { makeGroupHitChecks } from '../../src/query/group-hit-checks.ts';
+import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const sellerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -210,6 +218,23 @@ const expectRetryableUnavailable = (
   expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
   expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
 };
+const rule = (id: string) => ({
+  amount: 10,
+  id,
+  kind: 'BOOST',
+  priority: 0,
+  revision: '1',
+  selector: {
+    kind: 'PRODUCT',
+    ref: {
+      moduleId: 'commerce.catalog',
+      resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      resourceType: 'commerce.catalog.product',
+      tenantId,
+    },
+  },
+});
+
 const empty = { layers: [], schemaVersion: 1 } as const;
 const brandEnabled = (config: Effect.Success<ReturnType<typeof readEffectiveConfiguration>>) =>
   config.options.fields.find(({ key }) => key.kind === 'BRAND_NAME')?.enabled;
@@ -245,6 +270,29 @@ const recordingDatabase = Effect.fnUntraced(function* recordingDatabase(
 });
 
 describe('guest discovery context', () => {
+  it.effect('reports only a known Core page failure stage and keeps the refusal retryable', () =>
+    Effect.gen(function* pageFailures() {
+      for (const [kind, stage] of [
+        ['PageDecode', 'CorePageDecode'],
+        ['PageDatabase', 'CorePageDatabase'],
+        ['private detail', 'CorePageUnavailable'],
+      ] as const) {
+        const messages: string[] = [];
+        const failure = yield* corePageUnavailable(
+          scope,
+          new CoreSearchProjectionUnavailable({
+            cause: { detail: 'private detail', kind },
+            code: 'core_search_projection_unavailable',
+            reason: 'private detail',
+          }),
+        ).pipe(Effect.flip, Effect.provide(captureDiagnostics(messages)));
+        expectRetryableUnavailable(failure);
+        expect(messages).toEqual([diagnostic(stage)]);
+        expect(JSON.stringify(failure)).not.toContain('private detail');
+      }
+    }),
+  );
+
   it.effect('admits before blank handling and never opens a directory transaction for an admitted blank', () =>
     Effect.gen(function* checkBlank() {
       const now = yield* testNow;
@@ -518,11 +566,11 @@ describe('guest discovery context', () => {
         'channel',
         'language_tag',
       ];
-      const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 4})`).join(' and ');
+      const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 5})`).join(' and ');
       expect(statement?.sql).toContain(`where (${where} and `);
       // A Guest key resolves only the Guest slice of the tuple, never a company's slice.
       expect(statement?.sql).toContain(
-        `(((${slice}."subject_class" = $10) and ((${slice}."counterparty_id" is null)))))`,
+        `(((${slice}."subject_class" = $11) and ((${slice}."counterparty_id" is null)))))`,
       );
       const tupleParams = [
         guest.tenantId,
@@ -533,7 +581,7 @@ describe('guest discovery context', () => {
         guest.languageTag,
         guest.subject.kind,
       ];
-      expect(statement?.params).toEqual(['RETIRED', 'SERVING', 'SERVING', ...tupleParams, 2]);
+      expect(statement?.params).toEqual(['RETIRED', 'SERVING', 'SERVING', 'CONTENT', ...tupleParams, 2]);
       expect(statement?.sql).toContain(
         `left join ${lane} on ((${lane}."tenant_id" = ${slice}."tenant_id") and (${lane}."slice_id" = ${slice}."slice_id") and (${lane}."lane_id" = ${slice}."serving_lane_id") and (${slice}."state" <> $1))`,
       );
@@ -541,7 +589,7 @@ describe('guest discovery context', () => {
         `left join ${groups} "category_unit" on (("category_unit"."tenant_id" = ${slice}."tenant_id") and ("category_unit"."unit_id" = ${slice}."category_unit_id") and ("category_unit"."state" = $2))`,
       );
       expect(statement?.sql).toContain(
-        `left join ${groups} "content_unit" on (("content_unit"."tenant_id" = ${slice}."tenant_id") and ("content_unit"."unit_id" = ${slice}."content_unit_id") and ("content_unit"."state" = $3))`,
+        `left join ${groups} "content_unit" on (("content_unit"."tenant_id" = ${slice}."tenant_id") and ("content_unit"."unit_id" = ${slice}."content_unit_id") and ("content_unit"."state" = $3) and ("content_unit"."group_kind" = $4) and ("content_unit"."selling_legal_entity_id" = ${slice}."selling_legal_entity_id") and ("content_unit"."storefront_app_id" = ${slice}."storefront_app_id") and ("content_unit"."language_tag" = ${slice}."language_tag") and ("content_unit"."channel" = ${slice}."channel") and ("content_unit"."storefront_application_id"::text = lower(${slice}."planned_from"->>'storefrontApplicationId')))`,
       );
       expect(statement?.sql).toContain(`left join ${head} on ${head}."tenant_id" = ${slice}."tenant_id"`);
       expect(statement?.sql).toContain(`coalesce(${head}."active_generation", 0)`);
@@ -557,7 +605,7 @@ describe('guest discovery context', () => {
       expect(statements[2]?.sql).toContain(
         `(${lane}."lane_id" = $1) and (${lane}."lane_id" = ${slice}."serving_lane_id")`,
       );
-      expect(statements[1]?.params).toEqual([laneId, 'RETIRED', 'SERVING', 'SERVING', ...tupleParams, 2]);
+      expect(statements[1]?.params).toEqual([laneId, 'RETIRED', 'SERVING', 'SERVING', 'CONTENT', ...tupleParams, 2]);
       expect(statements[2]?.params).toEqual(statements[1]?.params);
       yield* directory.lookup({ ...guest, tenantId: principalId }, { expectedState: 'VERIFIED', laneId });
       yield* directory.lookup({ ...guest, sellingLegalEntityId: principalId }, { expectedState: 'VERIFIED', laneId });
@@ -571,11 +619,12 @@ describe('guest discovery context', () => {
         storefrontAppId: storefront,
         tenantId: tenant,
       });
-      expect(statements[3]?.sql).toContain(`(${slice}."storefront_app_id" = $6) and (${slice}."state" <> $7)`);
+      expect(statements[3]?.sql).toContain(`(${slice}."storefront_app_id" = $7) and (${slice}."state" <> $8)`);
       expect(statements[3]?.params).toEqual([
         'RETIRED',
         'SERVING',
         'SERVING',
+        'CONTENT',
         tenant,
         sellingLegalEntityId,
         storefront,
@@ -589,12 +638,13 @@ describe('guest discovery context', () => {
       const company = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
       yield* directory.lookup({ ...guest, channel: 'B2B', counterpartyId: company.toUpperCase() });
       expect(statements[4]?.sql).toContain(
-        `(((${slice}."subject_class" = $10) and (${slice}."counterparty_id" = $11))))`,
+        `(((${slice}."subject_class" = $11) and (${slice}."counterparty_id" = $12))))`,
       );
       expect(statements[4]?.params).toEqual([
         'RETIRED',
         'SERVING',
         'SERVING',
+        'CONTENT',
         ...tupleParams.slice(0, 4),
         'B2B',
         guest.languageTag,
@@ -644,7 +694,15 @@ describe('guest discovery context', () => {
       const u2 = '99999999-9999-4999-8999-999999999999';
       const observed = yield* checks.observe({
         categories: { ids: [a], labelRevisions: [2], unitId: u1 },
-        content: { revisionIds: [r], unitId: u2, useKeys: ['care'], variantIds: [v] },
+        content: {
+          pageChoice: pageChoiceOf(TEST_STOREFRONT_REGISTRATION),
+          publicationScopes: ['STOREFRONT'],
+          revisionIds: [r],
+          storefrontAppId: 'shop-test',
+          unitId: u2,
+          useKeys: ['care'],
+          variantIds: [v],
+        },
         languageTag: 'cs',
       });
       expect(observed).toEqual({ categories: null, categoryUnit: null, content: null, contentUnit: null });
@@ -657,7 +715,21 @@ describe('guest discovery context', () => {
       ]) {
         expect(sql).toContain(owner);
       }
-      expect(statements[0]?.params).toEqual(expect.arrayContaining(['cs', [a], [2], ['care'], u1, u2]));
+      // Content confirms each page at its own target, for the asking storefront's channel and registration.
+      expect(statements[0]?.params).toEqual(
+        expect.arrayContaining([
+          'cs',
+          [a],
+          [2],
+          ['STOREFRONT'],
+          ['care'],
+          u1,
+          u2,
+          'shop-test',
+          'B2C',
+          TEST_STOREFRONT_REGISTRATION,
+        ]),
+      );
       yield* checks.observe({ categories: { ids: [a], labelRevisions: [2], unitId: u1 }, languageTag: 'cs' });
       expect(statements).toHaveLength(2);
       expect(statements[1]?.sql).not.toContain('published_page_hits');
@@ -678,6 +750,7 @@ describe('guest discovery context', () => {
       });
       const groupUnits: DiscoveryGroupPointers = {
         CATEGORIES: {
+          pageChoice: Option.none(),
           profile,
           profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
           unitId: Schema.decodeUnknownSync(GroupUnitIdSchema)('7c000000-0000-4000-8000-000000000001'),
@@ -870,6 +943,35 @@ describe('guest discovery context', () => {
     }),
   );
 
+  it.effect('applies Tenant and shop B merchandising to B but never shop A rules', () =>
+    Effect.gen(function* scopedRules() {
+      const now = yield* testNow;
+      const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+      const discovery = yield* establishDiscoveryContext('cs', context);
+      const merchandising = Schema.decodeUnknownSync(MerchandisingSectionSchema)({
+        layers: [
+          { kind: 'TENANT', rules: [rule('tenant')] },
+          { kind: 'STOREFRONT', rules: [rule('only-a')], storefrontAppId: 'shop-a' },
+          { kind: 'STOREFRONT', rules: [rule('only-b')], storefrontAppId: 'shop-b' },
+        ],
+        schemaVersion: 1,
+      });
+      const repository: QueryConfigurationReads = {
+        loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: 'revision-1' })),
+        loadHead: () => Effect.succeed({ activeGeneration: 1, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+        loadRetirements: () => Effect.succeed([]),
+        loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+        loadSections: () => Effect.succeed({ lexicon: empty, merchandising, options: empty }),
+      };
+      const config = yield* readEffectiveConfiguration(
+        { ...discovery, guest: { ...discovery.guest, storefrontAppId: 'shop-b' } },
+        repository,
+        scope,
+      );
+      expect(config.merchandising.rules.map(({ id }) => id).toSorted()).toEqual(['only-b', 'tenant']);
+    }).pipe(Effect.provide(configurationLayers)),
+  );
+
   it.effect('caches successful resolution by tenant generation, storefront, locale and capabilities revision', () =>
     Effect.gen(function* checkCache() {
       const now = yield* testNow;
@@ -886,7 +988,8 @@ describe('guest discovery context', () => {
       let sectionLoads = 0;
       const repository: QueryConfigurationReads = {
         loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
-        loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+        loadHead: () =>
+          Effect.sync(() => ({ activeGeneration: generation, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION })),
         loadRetirements: () => Effect.succeed([]),
         loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadSections: () =>
@@ -953,7 +1056,8 @@ describe('guest discovery context', () => {
       let generation: 1 | 2 = 1;
       const repository: QueryConfigurationReads = {
         loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
-        loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+        loadHead: () =>
+          Effect.sync(() => ({ activeGeneration: generation, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION })),
         // The retirement ledger holds the rule from the activation that retired it on.
         loadRetirements: () => Effect.sync(() => (generation === 2 ? [{ ruleId: television.ruleId }] : [])),
         loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
@@ -1009,7 +1113,8 @@ describe('guest discovery context', () => {
           let sectionLoads = 0;
           const repository: QueryConfigurationReads = {
             loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
-            loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+            loadHead: () =>
+              Effect.sync(() => ({ activeGeneration: generation, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION })),
             loadRetirements: () => Effect.succeed([]),
             loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
             loadSections: () =>
@@ -1074,7 +1179,7 @@ describe('guest discovery context', () => {
       };
       const repository: QueryConfigurationReads = {
         loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: activeId })),
-        loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+        loadHead: () => Effect.succeed({ activeGeneration: 1, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadRetirements: () => Effect.succeed([]),
         loadRevision: (id) =>
           Effect.succeed({ businessDefaultsVersion: id === activeId ? currentVersion : BUSINESS_DEFAULTS_VERSION }),
@@ -1106,7 +1211,7 @@ describe('guest discovery context', () => {
     }).pipe(Effect.provide(configurationLayers)),
   );
 
-  it.effect('selects historical defaults by the active revision pin, not the current version', () =>
+  it.effect('selects historical defaults by the active revision pin, and before activation by the head pin', () =>
     Effect.gen(function* checkDefaults() {
       const now = yield* testNow;
       const currentVersion = 'test-defaults-newer';
@@ -1122,30 +1227,46 @@ describe('guest discovery context', () => {
           [currentVersion, newer],
         ]),
       };
-      const read = (generation: number, businessDefaultsVersion: string) =>
+      // Each read is its own request, so no resolved configuration is shared between the Tenants it stands for.
+      const read = (generation: number, businessDefaultsVersion: string, initialDefaultsVersion: string) =>
         Effect.gen(function* readGeneration() {
           const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now, generation))));
           const discovery = yield* establishDiscoveryContext('cs', context);
           const repository: QueryConfigurationReads = {
             loadActive: () => Effect.succeed(Option.some({ generation, revisionId: `revision-${generation}` })),
-            loadHead: () => Effect.succeed({ activeGeneration: generation }),
+            loadHead: () => Effect.succeed({ activeGeneration: generation, initialDefaultsVersion }),
             loadRetirements: () => Effect.succeed([]),
             loadRevision: () => Effect.succeed({ businessDefaultsVersion }),
             loadSections: () => Effect.succeed({ lexicon: empty, merchandising: empty, options: empty }),
           };
           return yield* readEffectiveConfiguration(discovery, repository, scope, defaults);
-        });
-      const historical = yield* read(1, BUSINESS_DEFAULTS_VERSION);
+        }).pipe(
+          Effect.provideServiceEffect(
+            EffectiveConfigurationCache,
+            Ref.make<ReadonlyMap<string, EffectiveSearchConfiguration>>(new Map()),
+          ),
+        );
+      const historical = yield* read(1, BUSINESS_DEFAULTS_VERSION, currentVersion);
       expect(historical.options.wordPrefixEnabled).toBe(true);
       expect(historical.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
       expect(historical.provenance.get('wordPrefixEnabled')).toEqual({
         kind: 'ONTOS_DEFAULTS',
         version: BUSINESS_DEFAULTS_VERSION,
       });
-      const baseline = yield* read(0, BUSINESS_DEFAULTS_VERSION);
-      expect(baseline.options.wordPrefixEnabled).toBe(false);
-      expect(baseline.businessDefaultsVersion).toBe(currentVersion);
-      expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults')));
+      // A Tenant that never activated settings keeps the version its head was created on after a newer one ships.
+      const existing = yield* read(0, currentVersion, BUSINESS_DEFAULTS_VERSION);
+      expect(existing.options.wordPrefixEnabled).toBe(true);
+      expect(existing.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
+      expect(existing.provenance.get('wordPrefixEnabled')).toEqual({
+        kind: 'ONTOS_DEFAULTS',
+        version: BUSINESS_DEFAULTS_VERSION,
+      });
+      // A Tenant whose head was created on the newer version starts there.
+      const fresh = yield* read(0, BUSINESS_DEFAULTS_VERSION, currentVersion);
+      expect(fresh.options.wordPrefixEnabled).toBe(false);
+      expect(fresh.businessDefaultsVersion).toBe(currentVersion);
+      expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults', BUSINESS_DEFAULTS_VERSION)));
+      expectRetryableUnavailable(yield* Effect.flip(read(0, BUSINESS_DEFAULTS_VERSION, 'unsupported-defaults')));
     }).pipe(Effect.provide(configurationLayers)),
   );
 
@@ -1166,7 +1287,7 @@ describe('guest discovery context', () => {
           const discovery = yield* establishDiscoveryContext('cs', context);
           const repository: QueryConfigurationReads = {
             loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: 'revision-old-pin' })),
-            loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+            loadHead: () => Effect.succeed({ activeGeneration: 1, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
             loadRetirements: () => Effect.succeed([]),
             loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
             loadSections: () => Effect.succeed({ lexicon: empty, merchandising: empty, options: empty }),

@@ -65,11 +65,25 @@ export const CounterpartyCoverageVerifyRequestSchema = Schema.Struct({
 }).annotate({ parseOptions: GUEST_COVERAGE_PARSE_OPTIONS });
 export type CounterpartyCoverageVerifyRequest = typeof CounterpartyCoverageVerifyRequestSchema.Type;
 
-/**
- * CURRENT for an interval, CATCHING_UP only while Catalog alone lags (the named Products are dropped), STALE when the
- * set no longer holds (any Assortment policy change after the seal is STALE until the company's set is rebuilt: no
- * Counterparty answer is decided live), UNVERIFIABLE when nothing sealed speaks for this buyer. No count, Product or
- * failed check is ever named.
- */
-export const CounterpartyCoverageVerifyResponseSchema = GuestCoverageVerifyResponseSchema;
+/** A complete, bounded company publication and its currently admitted subset, never a page-only rejection list. */
+export const CounterpartyCoverageVerifyResponseSchema = Schema.Union([
+  GuestCoverageVerifyResponseSchema,
+  Schema.Struct({
+    eligible: CoveragePageProductRefsSchema,
+    policyEpoch: GuestCoverageSealSchema.fields.policyEpoch,
+    published: CoveragePageProductRefsSchema,
+    status: Schema.Literal('RESTRICTED'),
+    validFrom: Schema.DateTimeUtcFromString,
+    validUntil: Schema.DateTimeUtcFromString,
+  }).check(
+    Schema.makeFilter(
+      ({ eligible, published, validFrom, validUntil }) =>
+        validFrom.epochMilliseconds < validUntil.epochMilliseconds &&
+        published.length > 0 &&
+        eligible.every((ref) =>
+          published.some((member) => member.resourceId === ref.resourceId && member.tenantId === ref.tenantId),
+        ),
+    ),
+  ),
+]);
 export type CounterpartyCoverageVerifyResponse = typeof CounterpartyCoverageVerifyResponseSchema.Type;

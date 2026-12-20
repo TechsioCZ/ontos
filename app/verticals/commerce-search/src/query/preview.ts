@@ -22,13 +22,13 @@ import { RELEVANCE } from './order.ts';
 import { QueryInvalid, QueryUnavailable } from './outcome.ts';
 import { verifyPreviewAuthorization } from './preview-authorization.ts';
 import { sameIdentity } from './release.ts';
-import type { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import type { GuestPreviewRequestSchema } from '@app/commerce-search-contracts/domain/preview';
 import { admitStorefrontCompany } from '../services/company-admission.ts';
 import { admitStorefrontRetail } from '../services/retail-admission.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
 import type { DiscoveryGuest, ServingLane, readPreviewProfile } from './slice-directory.ts';
 
-export type PreviewRequest = typeof StaffPreviewAuthorizeRequestSchema.Type;
+export type PreviewRequest = (typeof GuestPreviewRequestSchema.Type)['request'];
 
 type BoundContext = Parameters<typeof runBoundDiscoveryQuery>[2];
 export interface PreviewReads extends DiscoveryContextServices {
@@ -133,6 +133,9 @@ const admitPreviewAudience = Effect.fnUntraced(function* admitPreviewAudience(
     const retail = yield* admitStorefrontRetail(languageTag, request.retail, context).pipe(
       Effect.catchTag('SignedInSelectionDenied', () => Effect.fail(denied())),
     );
+    if (request.audience?.channel === 'B2C' && request.audience.retailProfileId !== retail.context.retailProfileId) {
+      return yield* denied();
+    }
     return {
       boundary: retail.context.nextApplicabilityBoundary,
       context: { ...context, retail },
@@ -248,6 +251,24 @@ const comparisonSide = Effect.fnUntraced(function* comparisonSide(
   };
 });
 
+/** Only a newly minted owner proof is outside the staff receipt. Admission checks its profile/company. */
+const authorizedQuestion = (request: PreviewRequest) => {
+  const { b2b, retail, ...question } = request;
+  const { audience } = question;
+  if (audience === undefined) {
+    return b2b === undefined && retail === undefined ? question : null;
+  }
+  const matches =
+    audience.channel === 'B2C'
+      ? b2b === undefined && retail?.marketId === audience.marketId
+      : retail === undefined && b2b?.marketId === audience.marketId && b2b.counterpartyId === audience.counterpartyId;
+  return matches ? question : null;
+};
+
+const authorizeExecution = (request: PreviewRequest, scope: OperationalScope, receipt: Redacted.Redacted) => {
+  const question = authorizedQuestion(request);
+  return question === null ? Effect.fail(denied()) : verifyPreviewAuthorization(question, scope, receipt);
+};
 export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, R>(
   request: PreviewRequest,
   receipt: Redacted.Redacted,
@@ -265,7 +286,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   }
   const { context } = services;
   const { scope } = context;
-  const { allowsReleaseAt, namesMerchandisingRules } = yield* verifyPreviewAuthorization(request, scope, receipt);
+  const { allowsReleaseAt, namesMerchandisingRules } = yield* authorizeExecution(request, scope, receipt);
   const { intent, revisionId } = request;
   const admitted = yield* admitPreviewAudience(request, context);
   if (intent.purpose === emptyQuery) {

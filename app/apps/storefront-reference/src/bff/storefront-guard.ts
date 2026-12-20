@@ -1,5 +1,5 @@
 import { answerSearch, asksForSearch, SEARCH_CALL_BUDGET } from './search-response.ts';
-import { SEARCH_PATH } from '../search/search-wire.ts';
+import { CATEGORY_PATH, SEARCH_PATH } from '../search/search-wire.ts';
 import type { GateRequest, SecurityHeaderOptions } from '@app/storefront-foundation/bff';
 import {
   answer,
@@ -132,7 +132,7 @@ export const exemptionOf = (
   ) {
     return 'ASSET';
   }
-  return [SEARCH_PATH, ...profile.reservedPaths].some(
+  return [CATEGORY_PATH, SEARCH_PATH, ...profile.reservedPaths].some(
     (reserved) => pathname === reserved || pathname.startsWith(`${reserved}/`),
   )
     ? 'RESERVED'

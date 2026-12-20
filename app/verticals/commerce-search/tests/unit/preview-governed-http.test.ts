@@ -44,7 +44,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import { guestPreviewReadApiLive } from '../../api/guest-preview-read-server.ts';
 import { staffPreviewAuthorizeReadApiLive } from '../../api/staff-preview-authorize-read-server.ts';
 import { commerceSearchApi } from '../../shared/api.ts';
-import { guestPreviewOperation } from '../../shared/apis/guest-preview.ts';
+import { guestPreviewOperation } from '@app/commerce-search-contracts/guest-preview';
 import { staffPreviewAuthorizeOperation } from '../../shared/apis/staff-preview-authorize.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
@@ -385,13 +385,13 @@ it.live('binds a single staff grant to one exact storefront execution before adm
       expect((yield* guest.post(21, payload, correlationId, STOREFRONT_SEARCH_READ_USE)).status).toBe(403);
       expect((yield* other.post(14, payload)).status).toBe(403);
       expect(other.snapshot().routedCalls).toEqual([]);
-      expect((yield* guest.post(15, payload, id(16))).status).toBe(403);
       expect(
         (yield* guest.post(17, yield* encode({ proof, request: { ...request, executionNonce: id(18) } }))).status,
       ).toBe(403);
       expect(guest.snapshot().routedCalls).toEqual([]);
       expect(yield* Ref.get(receipts)).toEqual([]);
-      const answer = yield* guest.post(19, payload);
+      // The edge asks under a correlation id of its own: the receipt is sealed to the request, not to a correlation.
+      const answer = yield* guest.post(19, payload, id(16));
       expect(answer.status).toBe(200);
       expect(yield* Effect.promise(() => answer.json())).toStrictEqual({ kind: 'empty_query' });
       const consumed = yield* Ref.get(receipts);
@@ -403,7 +403,7 @@ it.live('binds a single staff grant to one exact storefront execution before adm
       expect(routedCalls).toHaveLength(1);
       expect(routedCalls[0]?.operation.provider).toEqual(guestStorefrontDiscoveryContextOperation.provider);
       expect(routedCalls[0]?.encodedInput).toStrictEqual(guestInput);
-      expect(routedCalls[0]?.execution.scope).toMatchObject({ ...client, correlationId });
+      expect(routedCalls[0]?.execution.scope).toMatchObject({ ...client, correlationId: id(16) });
     }),
   ),
 );

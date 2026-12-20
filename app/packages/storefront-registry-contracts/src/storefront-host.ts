@@ -150,6 +150,8 @@ const languageRoute = Schema.Struct({
   /** The active application revision serves published, subjectless Tenant Content page uses in this language.
    * Missing or false means unsupported. This grants no authorization and enables neither other scopes nor Category pages. */
   servesTenantContent: Schema.optionalKey(Schema.Boolean),
+  /** Explicit support for subjectless Channel and Storefront Content, independent of Tenant pages. */
+  servesScopedContent: Schema.optionalKey(Schema.Boolean),
   urlSegment: Schema.optionalKey(segment),
 });
 

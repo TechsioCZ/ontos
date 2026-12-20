@@ -65,6 +65,7 @@ import {
   structuredSqlList,
   structuredTenantParam,
   structuredTextArray,
+  structuredTextArrayLiteral,
 } from './candidates.ts';
 import type { StructuredSqlScope } from './candidates.ts';
 
@@ -184,6 +185,8 @@ export interface StructuredEntryRow {
   readonly productNumValues: readonly string[];
   /** Ids of the product-level term values; empty when values are segmented. */
   readonly productValueIds: readonly number[];
+  /** Resource ids of the page's scope the entry requires; empty (stored as null) for none. */
+  readonly requiredResourceIds: readonly string[];
   readonly resourceId: string;
   /** `structuredRoleSpanTriples` of the document lexemes. */
   readonly roleSpans: readonly number[];
@@ -484,7 +487,7 @@ export const structuredEntriesInsertStatement = (
   rows: readonly StructuredPublicEntryRow[],
 ): SQL => {
   const prefix = structuredScopePrefix(scope.scopeId);
-  return sql`insert into ${searchStructuredEntries} (entry_id, tenant_id, scope_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_full, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint) select x.entry_id, ${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, x.resource_id, x.entry_ordinal, x.member_count, x.title_sort, x.title_key, x.segmented, case when x.lex_short_null then null else x.lex_short::tsvector end, case when x.lex_full_null then null else x.lex_full::tsvector end, x.role_spans::integer[], x.has_member_text, x.product_value_ids::integer[], x.product_num_ids::integer[], x.product_num_values::numeric[], x.values_segmented, x.product_metrics::numeric[], x.typo_term_ids::integer[], x.structured_fingerprint from unnest(${structuredSqlList(
+  return sql`insert into ${searchStructuredEntries} (entry_id, tenant_id, scope_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_full, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint, required_resource_ids) select x.entry_id, ${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, x.resource_id, x.entry_ordinal, x.member_count, x.title_sort, x.title_key, x.segmented, case when x.lex_short_null then null else x.lex_short::tsvector end, case when x.lex_full_null then null else x.lex_full::tsvector end, x.role_spans::integer[], x.has_member_text, x.product_value_ids::integer[], x.product_num_ids::integer[], x.product_num_values::numeric[], x.values_segmented, x.product_metrics::numeric[], x.typo_term_ids::integer[], x.structured_fingerprint, nullif(x.required_resource_ids::text[], '{}') from unnest(${structuredSqlList(
     [
       uuidArray(rows.map(({ entryId }) => entryId)),
       structuredTextArray(rows.map(({ resourceId }) => resourceId)),
@@ -504,8 +507,9 @@ export const structuredEntriesInsertStatement = (
       nestedArrays(rows.map(({ productMetrics }) => productMetrics)),
       nestedArrays(rows.map(({ typoTermIds }) => typoTermIds)),
       structuredTextArray(rows.map(({ structuredFingerprint }) => structuredFingerprint)),
+      structuredTextArray(rows.map(({ requiredResourceIds }) => structuredTextArrayLiteral(requiredResourceIds))),
     ],
-  )}) x(entry_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_short_null, lex_full, lex_full_null, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint)`;
+  )}) x(entry_id, resource_id, entry_ordinal, member_count, title_sort, title_key, segmented, lex_short, lex_short_null, lex_full, lex_full_null, role_spans, has_member_text, product_value_ids, product_num_ids, product_num_values, values_segmented, product_metrics, typo_term_ids, structured_fingerprint, required_resource_ids)`;
 };
 
 /** Inserts the member rows of a batch. */
@@ -1134,6 +1138,7 @@ export const structuredDocumentRows = (
         productNumIds: inlineValues ? product.numbers.map(({ keyId }) => keyId) : [],
         productNumValues: inlineValues ? product.numbers.map(({ value }) => value ?? '') : [],
         productValueIds: inlineValues ? product.terms.map(({ keyId }) => keyId) : [],
+        requiredResourceIds: document.requiredResourceIds,
         resourceId: document.resourceId,
         roleSpans,
         segmented: !inlineText,

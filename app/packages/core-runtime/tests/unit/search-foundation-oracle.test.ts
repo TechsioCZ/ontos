@@ -2030,7 +2030,13 @@ describe('occurrence evidence', () => {
       const jacketText = yield* read({ lexical: lexicalOf('bunda') });
       const code = yield* read({ codes: { compatibility: 'strict', prefix: false, probes: [JACKET_CODE] } });
       // Member A and member B each say "modrá" from another fact: two reasons.
-      expect(decision(blue)).toStrictEqual({ kind: 'ambiguous', reasons: 2 });
+      expect(decision(blue)).toStrictEqual({
+        kind: 'ambiguous',
+        occurrences: [
+          expect.objectContaining({ fact: VARIANT_A_COLOR }),
+          expect.objectContaining({ fact: 'variant-b-color' }),
+        ],
+      });
       // Filtered to size S, only member A is a matched path.
       expect(decision(blueSmall)).toMatchObject({ kind: 'unique', occurrence: { fact: VARIANT_A_COLOR } });
       // The care text is one product-level occurrence inherited by both paths: one reason.
@@ -2160,8 +2166,8 @@ describe('occurrence evidence', () => {
       ]);
       const both = yield* store.queryPage(request({ lexical: lexicalOf(MODRA_QUERY) }), authorization, scope);
       expect([decision(both, 0), decision(both, 1)]).toStrictEqual([
-        { kind: 'ambiguous', reasons: 2 },
-        { kind: 'ambiguous', reasons: 2 },
+        { kind: 'ambiguous', occurrences: [expect.any(Object), expect.any(Object)] },
+        { kind: 'ambiguous', occurrences: [expect.any(Object), expect.any(Object)] },
       ]);
       const onlyA = yield* store.queryPage(
         request({ filters: [{ facet: SIZE, kind: TERMS, values: [SMALL] }], lexical: lexicalOf(MODRA_QUERY) }),
@@ -2216,8 +2222,8 @@ describe('occurrence evidence', () => {
       const both = yield* store.queryPage(request({ lexical: lexicalOf(MODRA_QUERY) }), authorization, scope);
       expect(titles(both)).toStrictEqual(['Dva členy', 'Jeden člen']);
       expect([decision(both, 0), decision(both, 1)]).toStrictEqual([
-        { kind: 'ambiguous', reasons: 2 },
-        { kind: 'ambiguous', reasons: 2 },
+        { kind: 'ambiguous', occurrences: [expect.any(Object), expect.any(Object)] },
+        { kind: 'ambiguous', occurrences: [expect.any(Object), expect.any(Object)] },
       ]);
     }),
   );

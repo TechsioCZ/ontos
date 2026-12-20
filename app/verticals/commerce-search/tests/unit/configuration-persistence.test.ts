@@ -283,7 +283,15 @@ const fixture = Effect.fn('CommerceSearch.configurationFixture')(function* confi
     }
     if (sql.includes(heads)) {
       if (sql.startsWith('select')) {
-        return Effect.succeed([{ activeGeneration, draftVersion, tenantId, updatedAt: timestamp }]);
+        return Effect.succeed([
+          {
+            activeGeneration,
+            draftVersion,
+            initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+            tenantId,
+            updatedAt: timestamp,
+          },
+        ]);
       }
       if (sql.startsWith('update') && sql.includes('"active_generation"')) {
         activeGeneration = Number(params[0]);

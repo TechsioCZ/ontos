@@ -19,8 +19,9 @@ import {
 } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 import type { VerifyCounterpartyDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 
+import { decideCompanyPublication } from '../services/guest-coverage-evaluator.ts';
 import { verifyCounterpartyCoverage } from '../services/counterparty-coverage-verification.ts';
-import { readGuestCoverageVerificationSnapshot } from '../services/guest-coverage-verification-snapshot.ts';
+import { readCompanyVerificationSnapshot } from '../services/guest-coverage-verification-snapshot.ts';
 
 const searchApp = 'commerce-search';
 
@@ -98,9 +99,13 @@ const runVerifyCounterpartyDiscoveryCoverage = Effect.fn('AssortmentVerifyCounte
                 fence.status === 'OBSERVED' ? Effect.succeed(fence) : Effect.fail(unavailable()),
               ),
             ),
+        decide: (basis, company, at, refs) =>
+          context
+            .transaction(({ transaction }) => decideCompanyPublication(transaction, basis, company, at, refs))
+            .pipe(Effect.mapError(unavailable)),
         snapshot: (seal, productIds) =>
           context
-            .transaction(({ transaction }) => readGuestCoverageVerificationSnapshot(transaction, seal, productIds))
+            .transaction(({ transaction }) => readCompanyVerificationSnapshot(transaction, seal, productIds))
             .pipe(Effect.mapError(unavailable)),
       },
     ).pipe(Effect.mapError(unavailable));

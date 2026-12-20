@@ -3,7 +3,7 @@ import type { DiscoveryContext } from './context.ts';
 import { GuestStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { CoreSearchProjectionStore } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { CoreSearchProjectionUnavailable, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { coreSearchGenerationCurrentSql } from '@app/core-runtime/search/structured/live';
 import { CoreSearchStructuredProfileSchema } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
@@ -20,6 +20,7 @@ import {
 import { STOREFRONT_REGISTRY_GENERATION_FUNCTION } from '@app/storefront-registry-contracts/storefront-search-read-functions';
 import { configurationHeads, discoveryGroupUnits, discoverySlices, sliceLanes } from '../database/schema.ts';
 import { discoveryGenerationReadRegistration, discoveryProjectionUnit } from '../projection/run/registration.ts';
+import { ContentPageChoiceSchema } from '../projection/groups/page-choice.ts';
 import { GroupUnitIdSchema } from '../projection/groups/units.ts';
 import type { DiscoveryGroupKind } from '../projection/groups/units.ts';
 import { logProductSearchFailure, storefrontEdgeRelay } from '../services/guest-admission.ts';
@@ -27,11 +28,13 @@ import { QueryUnavailable } from './outcome.ts';
 
 type LaneRow = typeof sliceLanes.$inferSelect;
 const DiscoveryGroupPointerSchema = Schema.Struct({
+  /** A Content unit's page choice: the channel and registration whose pages it holds; none for a Category unit. */
+  pageChoice: Schema.OptionFromNullOr(ContentPageChoiceSchema),
   profile: CoreSearchStructuredProfileSchema,
   profileFingerprint: Schema.String,
   unitId: GroupUnitIdSchema,
 });
-/** One serving group unit a slice points at: its id and the profile it was built under. */
+/** One serving group unit a slice points at: its id, the profile it was built under and its shape. */
 export type DiscoveryGroupPointer = typeof DiscoveryGroupPointerSchema.Type;
 /** The serving group units of a slice; a group without a serving unit has no entry. */
 export type DiscoveryGroupPointers = Readonly<Partial<Record<DiscoveryGroupKind, DiscoveryGroupPointer>>>;
@@ -135,6 +138,21 @@ export const queryUnavailable = (
   );
 };
 
+const pageDecodeFailure = Schema.is(Schema.Struct({ cause: Schema.Struct({ kind: Schema.Literal('PageDecode') }) }));
+const pageDatabaseFailure = Schema.is(
+  Schema.Struct({ cause: Schema.Struct({ kind: Schema.Literal('PageDatabase') }) }),
+);
+
+export const corePageUnavailable = (
+  scope: OperationalScope,
+  error: InstanceType<typeof CoreSearchProjectionUnavailable>,
+) => {
+  if (pageDecodeFailure(error)) {
+    return queryUnavailable(scope, 'CorePageDecode', error);
+  }
+  return queryUnavailable(scope, pageDatabaseFailure(error) ? 'CorePageDatabase' : 'CorePageUnavailable', error);
+};
+
 export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' | 'select'>): SliceDirectory => ({
   lookup: (key, selection) => {
     if (tx.scope.tenantId !== key.tenantId || tx.scope.legalEntityId !== key.sellingLegalEntityId) {
@@ -147,12 +165,14 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
         // Both pointers move in the same activation; read them in one statement snapshot.
         .select({
           categoryUnit: {
+            pageChoice: sql<null>`null`,
             profile: categoryUnits.profile,
             profileFingerprint: categoryUnits.profileFingerprint,
             unitId: categoryUnits.unitId,
           },
           configurationGeneration: sql<number>`coalesce(${configurationHeads.activeGeneration}, 0)`,
           contentUnit: {
+            pageChoice: sql<unknown>`case when ${contentUnits.channel} is not null then jsonb_build_object('channel', ${contentUnits.channel}, 'storefrontApplicationId', ${contentUnits.storefrontApplicationId}) end`,
             profile: contentUnits.profile,
             profileFingerprint: contentUnits.profileFingerprint,
             unitId: contentUnits.unitId,
@@ -186,6 +206,12 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
             eq(contentUnits.tenantId, discoverySlices.tenantId),
             eq(contentUnits.unitId, discoverySlices.contentUnitId),
             eq(contentUnits.state, serving),
+            eq(contentUnits.groupKind, 'CONTENT'),
+            eq(contentUnits.sellingLegalEntityId, discoverySlices.sellingLegalEntityId),
+            eq(contentUnits.storefrontAppId, discoverySlices.storefrontAppId),
+            eq(contentUnits.languageTag, discoverySlices.languageTag),
+            eq(contentUnits.channel, discoverySlices.channel),
+            sql`${contentUnits.storefrontApplicationId}::text = lower(${discoverySlices.plannedFrom}->>'storefrontApplicationId')`,
           ),
         )
         .leftJoin(configurationHeads, eq(configurationHeads.tenantId, discoverySlices.tenantId))

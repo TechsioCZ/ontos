@@ -7,14 +7,15 @@ import { StorefrontSearchFiltersSchema, StorefrontSearchSortSchema } from '@app/
 import { Result, Schema } from 'effect';
 
 import type { SearchQuestion } from './search-wire.ts';
-import { isSearchCursor, isSearchText, SEARCH_PATH } from './search-wire.ts';
+import { CATEGORY_PATH, isSearchCursor, isSearchText, SEARCH_PATH } from './search-wire.ts';
 
 export interface SearchUrlState {
+  readonly categoryId?: string;
   readonly cursor?: string;
   readonly filters: StorefrontSearchFilters;
   readonly language: string;
   readonly query: string;
-  readonly sort: StorefrontSearchSort;
+  readonly sort?: StorefrontSearchSort;
 }
 
 export type SearchUrlRead =
@@ -43,9 +44,13 @@ const hasFilterKey = (filters: StorefrontSearchFilters): boolean =>
 /** The address of a state: q, lang, sort, filters, after, always in that order. */
 export const searchUrlOf = (state: SearchUrlState): string => {
   const params = new URLSearchParams();
-  params.set('q', state.query);
+  if (state.categoryId === undefined) {
+    params.set('q', state.query);
+  } else {
+    params.set('category', state.categoryId);
+  }
   params.set('lang', state.language);
-  if (state.sort !== 'RELEVANCE') {
+  if (state.sort !== undefined) {
     params.set('sort', state.sort);
   }
   if (hasFilterKey(state.filters)) {
@@ -54,7 +59,7 @@ export const searchUrlOf = (state: SearchUrlState): string => {
   if (state.cursor !== undefined) {
     params.set('after', state.cursor);
   }
-  return `${SEARCH_PATH}?${params.toString()}`;
+  return `${state.categoryId === undefined ? SEARCH_PATH : CATEGORY_PATH}?${params.toString()}`;
 };
 
 /** Reads a query string exactly: a value the contract does not allow makes the whole address unreadable. */
@@ -65,7 +70,7 @@ export const searchStateOf = (search: string): SearchUrlRead => {
     return { outcome: 'INVALID' };
   }
   const invalid = { language, outcome: 'INVALID' } as const;
-  const sort = decodeUnknownSort(params.get('sort') ?? 'RELEVANCE');
+  const sort = params.has('sort') ? decodeUnknownSort(params.get('sort')) : Result.succeed(null);
   if (Result.isFailure(sort) || sort.success === 'PRICE_ASC' || sort.success === 'PRICE_DESC') {
     return invalid;
   }
@@ -91,21 +96,46 @@ export const searchStateOf = (search: string): SearchUrlRead => {
     filters: filters.success,
     language,
     query,
-    sort: sort.success,
   };
-  return { outcome: 'READ', state: cursor === null ? state : { ...state, cursor } };
+  const ordered = sort.success === null ? state : { ...state, sort: sort.success };
+  return { outcome: 'READ', state: cursor === null ? ordered : { ...ordered, cursor } };
 };
+
+export const listingStateOf = ({ pathname, search }: Pick<URL, 'pathname' | 'search'>): SearchUrlRead => {
+  const read = searchStateOf(search);
+  if (pathname !== CATEGORY_PATH || read.outcome === 'INVALID') {
+    return read;
+  }
+  const params = new URLSearchParams(search);
+  const ids = params.getAll('category');
+  const [categoryId] = ids;
+  if (
+    params.has('q') ||
+    ids.length !== 1 ||
+    categoryId === undefined ||
+    read.state.filters.categoryIds !== undefined ||
+    !Schema.is(StorefrontSearchFiltersSchema)({ categoryIds: ids })
+  ) {
+    return { language: read.state.language, outcome: 'INVALID' };
+  }
+  return { outcome: 'READ', state: { ...read.state, categoryId } };
+};
+
+const scopeOf = ({ categoryId }: SearchUrlState) => (categoryId === undefined ? {} : { categoryId });
+const orderOf = ({ sort }: SearchUrlState) => (sort === undefined ? {} : { sort });
 
 /** A changed filter or order is a new first page: the old cursor belongs to a page that no longer exists. */
 export const withFilters = (state: SearchUrlState, filters: StorefrontSearchFilters): SearchUrlState => ({
   filters,
+  ...scopeOf(state),
   language: state.language,
   query: state.query,
-  sort: state.sort,
+  ...orderOf(state),
 });
 
 export const withSort = (state: SearchUrlState, sort: StorefrontSearchSort): SearchUrlState => ({
   filters: state.filters,
+  ...scopeOf(state),
   language: state.language,
   query: state.query,
   sort,
@@ -115,28 +145,30 @@ export const withSort = (state: SearchUrlState, sort: StorefrontSearchSort): Sea
 export const nextPageOf = (state: SearchUrlState, cursor: string): SearchUrlState => ({
   cursor,
   filters: state.filters,
+  ...scopeOf(state),
   language: state.language,
   query: state.query,
-  sort: state.sort,
+  ...orderOf(state),
 });
 
 export const firstPageOf = (state: SearchUrlState): SearchUrlState => ({
   filters: state.filters,
+  ...scopeOf(state),
   language: state.language,
   query: state.query,
-  sort: state.sort,
+  ...orderOf(state),
 });
 
 const listQuestionOf = (state: SearchUrlState): SearchQuestion | undefined => {
-  if (state.query === '' && !hasFilterKey(state.filters)) {
+  if (state.categoryId === undefined && state.query === '' && !hasFilterKey(state.filters)) {
     return undefined;
   }
   const question: SearchQuestion = {
-    filters: state.filters,
+    filters: state.categoryId === undefined ? state.filters : { ...state.filters, categoryIds: [state.categoryId] },
     kind: 'list',
     language: state.language,
     query: state.query,
-    sort: state.sort,
+    ...orderOf(state),
   };
   return state.cursor === undefined ? question : { ...question, cursor: state.cursor };
 };

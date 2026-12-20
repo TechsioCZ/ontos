@@ -10,9 +10,10 @@ import type {
   ValidationWarningCodeSchema,
 } from '../../../shared/configuration/validation-codes.ts';
 import type { ConfigurationSections, makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
-import { BUSINESS_DEFAULTS_VERSION } from '../policy/defaults.ts';
+
+import { BusinessDefaultsCatalog } from '../policy/defaults.ts';
 import type { ReadinessBasis } from './contracts.ts';
-import { ConfigurationPersistenceUnavailable, StaleDraft } from './errors.ts';
+import { ConfigurationPersistenceUnavailable, InvalidConfigurationWrite, StaleDraft } from './errors.ts';
 
 const TENANT = 'TENANT';
 const STOREFRONT = 'STOREFRONT';
@@ -97,7 +98,7 @@ const loadBase = Effect.fnUntraced(function* loadBase(
   expectedDraftVersion: number,
 ) {
   if (expectedDraftVersion === 0) {
-    return { businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION, sections: emptySections };
+    return { businessDefaultsVersion: (yield* records.loadHead()).initialDefaultsVersion, sections: emptySections };
   }
   const [base] = yield* records.listRevisions(
     1,
@@ -118,6 +119,12 @@ const saveEditedDraft = Effect.fn('CommerceSearch.saveSectionDraft')(function* s
   { actionInvocationId, edit, expectedDraftVersion, target }: SaveSectionDraftInput,
 ) {
   const base = yield* loadBase(records, expectedDraftVersion);
+  if (
+    edit.section === DEFAULTS_ADOPTION &&
+    (edit.version !== BusinessDefaultsCatalog.currentVersion || edit.version === base.businessDefaultsVersion)
+  ) {
+    return yield* new InvalidConfigurationWrite({ reason: 'Adoption requires a newer supported defaults version' });
+  }
   const row = yield* records.saveDraft({
     actionInvocationId,
     businessDefaultsVersion: edit.section === DEFAULTS_ADOPTION ? edit.version : base.businessDefaultsVersion,

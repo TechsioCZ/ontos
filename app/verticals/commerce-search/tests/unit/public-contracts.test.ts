@@ -16,7 +16,7 @@ import {
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
 } from '../../shared/actions/request-search-projection-work.ts';
-import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
+import type { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
 import { ValidateSearchConfigurationResultSchema } from '../../shared/actions/validate-search-configuration.ts';
 import {
   ActivationStatusSchema,
@@ -242,9 +242,17 @@ describe('Commerce Search public contracts', () => {
       expect(Option.isSome<unknown>(decode({ state: 'restart_required' }))).toBe(true);
       expect(Option.isNone<unknown>(decode({ reason: 'generation changed', state: 'restart_required' }))).toBe(true);
     }
-    expect(Option.isSome(listing({ appliedSort: 'RELEVANCE', products: { hits: [hit] }, state: 'results' }))).toBe(
-      true,
-    );
+    expect(
+      Option.isSome(
+        listing({
+          appliedSort: 'RELEVANCE',
+          metricScope: 'MATCHING_SELECTIONS',
+          products: { hits: [hit] },
+          sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+          state: 'results',
+        }),
+      ),
+    ).toBe(true);
   });
 
   it('only accepts explicitly scoped projection work and returns its request ID', () => {

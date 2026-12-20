@@ -1,7 +1,10 @@
 import type { GuestCoverageVerifyRequest } from '@app/assortment-contracts/guest-discovery-coverage';
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
+
+import { guestCoverageMembers, guestCoverageSeals } from '../database/schema.ts';
 
 /** At most this many Products are verified in one request. */
 const maxVerifiedProducts = 30;
@@ -101,4 +104,56 @@ export const readGuestCoverageVerificationSnapshot = Effect.fn('GuestCoverageVer
     policyEpoch: payload.generation.value,
     tenantId,
   };
+});
+
+/** Limit plus one distinguishes a complete small publication from a prefix. Re-read all proofs at the same epoch. */
+export const readCompanyVerificationSnapshot = Effect.fn('CounterpartyCoverage.snapshot')(function* snapshot(
+  tx: ScopedTransactionExecutor,
+  seal: GuestCoverageVerifyRequest['seal'],
+  productIds: readonly string[],
+) {
+  const first = yield* readGuestCoverageVerificationSnapshot(tx, seal, productIds);
+  const { joined, policyEpoch } = first;
+  if (joined === undefined || policyEpoch === seal.policyEpoch || tx.scope.legalEntityId === undefined) {
+    return { ...first, complete: false };
+  }
+  const members = guestCoverageMembers;
+  const ids = yield* tx
+    .select({ id: members.productRef, memberCount: guestCoverageSeals.memberCount })
+    .from(members)
+    .innerJoin(
+      guestCoverageSeals,
+      and(
+        eq(guestCoverageSeals.buildId, members.buildId),
+        eq(guestCoverageSeals.tenantId, members.tenantId),
+        eq(guestCoverageSeals.legalEntityId, members.legalEntityId),
+        eq(guestCoverageSeals.setId, seal.setId),
+        eq(guestCoverageSeals.digest, seal.digest),
+      ),
+    )
+    .where(
+      and(
+        eq(members.tenantId, tx.scope.tenantId),
+        eq(members.legalEntityId, tx.scope.legalEntityId),
+        eq(members.buildId, joined.build.buildId),
+      ),
+    )
+    .orderBy(members.productRef)
+    .limit(maxVerifiedProducts + 1)
+    .pipe(Effect.mapError((cause) => new GuestCoverageSnapshotUnavailable({ cause })));
+  if (ids.length === 0 || ids.length > maxVerifiedProducts || ids[0]?.memberCount !== ids.length) {
+    return { ...first, complete: false };
+  }
+  const all = yield* readGuestCoverageVerificationSnapshot(
+    tx,
+    seal,
+    ids.map(({ id }) => id),
+  );
+  const rows = all.joined?.members ?? [];
+  const complete =
+    all.policyEpoch === policyEpoch &&
+    all.joined?.build.buildId === joined.build.buildId &&
+    rows.length === ids.length &&
+    ids.every(({ id }) => rows.some(({ productRef }) => productRef === id));
+  return complete ? { ...all, complete } : { ...first, complete: false };
 });

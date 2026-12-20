@@ -5,7 +5,11 @@ import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contract
 import { Array as EffectArray, Effect, Option, Order, Schema } from 'effect';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import {
+  BUSINESS_DEFAULTS_VERSION,
+  BusinessDefaultsCatalog,
+  discoveryDefaultsV1,
+} from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
 import {
@@ -29,21 +33,20 @@ import {
   sliceRuns,
 } from '../../src/database/schema.ts';
 import {
-  CONFIGURATION_GROUP_UNIT_ROUTINE_SQL,
   CONFIGURATION_LANE_REPLACEMENT_SQL,
   CONFIGURATION_LANE_ROUTINE_SQL,
   CONFIGURATION_LANE_SNAPSHOT_SQL,
+  CONFIGURATION_CHOICE_FENCES_SQL,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
 import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
+  CONTENT_CHOICE_FENCES_SQL,
+  RETIRE_LEGACY_CONTENT_SQL,
   DISCOVERY_TUPLE_ROUTINE_SQL,
-  GROUP_POINTER_GENERATION_SQL,
-  GROUP_UNIT_ROUTINE_SQL,
-  LANE_RECLAMATION_FENCE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
+  RUN_STALL_SQL,
   LANE_WORK_MERCHANDISING_SQL,
-  RECOVER_SELLER_SQL,
   RUNNER_CLAIM_FENCE_SQL,
   runRoutines,
   SEAL_LANE_TRANSITION_SQL,
@@ -125,12 +128,6 @@ const expectApplied = (folder: string | undefined, sqlDigest: string) =>
       .update(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot)))
       .digest('hex'),
   ).toBe(sqlDigest);
-/** The current rendering of one runner routine as created: its definition, the public revoke and the runtime grant. */
-const routineSql = (name: string) => {
-  const start = COMMERCE_SEARCH_ROUTINE_SQL.indexOf(`CREATE FUNCTION commerce_search.${name}(`);
-  const grant = ' TO ontos_runtime;';
-  return COMMERCE_SEARCH_ROUTINE_SQL.slice(start, COMMERCE_SEARCH_ROUTINE_SQL.indexOf(grant, start) + grant.length);
-};
 const migrationFolders = () => EffectArray.sort(readdirSync(migrationRoot), Order.String);
 const migrationStatements = () =>
   migrationFolders()
@@ -397,7 +394,7 @@ describe('Commerce Search database contract', () => {
       'retire_group_units(uuid, uuid, text, jsonb)',
       'record_group_build(uuid, uuid, text, uuid, jsonb)',
       'record_group_catch_up(uuid, uuid, text, uuid, bigint, bigint, bigint, timestamptz, timestamptz, integer)',
-      'request_group_unit(uuid, uuid, text, uuid, text, text, text, text, jsonb, text)',
+      'request_group_unit(uuid, uuid, text, uuid, text, text, text, text, jsonb, text, text, uuid)',
       'serve_group_unit(uuid, uuid, text, uuid, bigint, bigint, bigint, timestamptz, timestamptz, text, integer)',
       'read_lane_slice(uuid, uuid, uuid)',
       'read_lane_work(uuid, uuid)',
@@ -408,10 +405,12 @@ describe('Commerce Search database contract', () => {
       'read_retired_lanes(uuid, uuid, text, integer)',
       'read_run_pages(uuid, uuid, uuid)',
       'read_run_record(uuid, uuid, uuid)',
+      'read_run_stall(uuid, uuid, uuid)',
       'read_slices(uuid, uuid)',
       'record_discovery_tuple(uuid, uuid, text, text, text)',
       'record_lane_reclamation_attempt(uuid, uuid, text, uuid, text, integer)',
       'record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)',
+      'record_run_stall(uuid, uuid, text, uuid, integer, text, text)',
       'recover_seller(uuid, uuid, text, uuid)',
       'release_runner_lease(uuid, uuid, text)',
       'request_configuration_group_unit(uuid, uuid, uuid, text, text, jsonb, text)',
@@ -582,7 +581,8 @@ describe('Commerce Search database contract', () => {
     expect(installed).toContain(
       `${SEAL_LANE_TRANSITION_SQL}\n--> statement-breakpoint\n${CLAIM_SLICE_RUN_REPLACEMENT_SQL}`,
     );
-    expect(installed.endsWith(`${RECOVER_SELLER_SQL}\n`)).toBe(true);
+    // The run stall migration replaced its recovery routine, so the applied file is pinned byte for byte.
+    expectApplied(folder, '76bfc208506cef4543539a6df8b0e4d48accba5b864b117f819b332a73ac7ff5');
     const ddl = installed.slice(0, installed.indexOf(SEAL_LANE_TRANSITION_SQL));
     expect(ddl.match(/ALTER TABLE /gu)).toHaveLength(6);
     expect(ddl).toContain('"projection_runners" ADD COLUMN "recovery_epoch" bigint DEFAULT 0 NOT NULL;');
@@ -758,11 +758,7 @@ describe('Commerce Search database contract', () => {
     expect(installed).toContain(
       `ALTER TABLE "commerce_search"."discovery_slices" ADD COLUMN "category_unit_id" uuid;--> statement-breakpoint\nALTER TABLE "commerce_search"."discovery_slices" ADD COLUMN "content_unit_id" uuid;`,
     );
-    expect(
-      installed.endsWith(
-        `ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;\n--> statement-breakpoint\nREVOKE ALL ON TABLE ${table} FROM PUBLIC, ontos_runtime;\n--> statement-breakpoint\nGRANT SELECT ON TABLE ${table} TO ontos_runtime;\n--> statement-breakpoint\n${GROUP_UNIT_ROUTINE_SQL}\n`,
-      ),
-    ).toBe(true);
+    expectApplied(folder, '1b9356ef69d5eb3942b366d468eb475743e103f05bfadcbe041752343a8e06f9');
     const predecessor = decodeSnapshot(snapshot(tuples));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -793,7 +789,7 @@ describe('Commerce Search database contract', () => {
     expect(folder).toMatch(/_group_unit_pointers$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
     // Attach and retirement were replaced by later migrations, so the code no longer renders this file: it is pinned
-    // byte for byte as applied. The rebuild is still the current one.
+    // byte for byte as applied.
     expectApplied(folder, '7995df2556a5f92b7ec662656c1f4819d560ea7392db3c4ab0ca968b2e172951');
     expect(installed.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0])).toEqual(
       [
@@ -809,7 +805,7 @@ describe('Commerce Search database contract', () => {
         ];
       }),
     );
-    expect(installed.endsWith(`${routineSql(runRoutines.rebuildGroupUnits.name)}\n`)).toBe(true);
+    expect(CONTENT_CHOICE_FENCES_SQL).toContain(runRoutines.rebuildGroupUnits.source);
     const predecessor = decodeSnapshot(snapshot(units));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -840,30 +836,7 @@ describe('Commerce Search database contract', () => {
     const [serving, folder] = folders.slice(15, 17);
     expect(serving).toMatch(/_group_pointer_serving$/u);
     expect(folder).toMatch(/_group_unit_gates$/u);
-    // Attach was replaced by the group pointer generation, so the code no longer renders this file: it is pinned byte
-    // for byte as applied. Everything else in it is still the current rendering.
     expectApplied(folder, 'b8744874ad929ab461cd3bf148dea9ac0864015e2676bf9ecdf5b792114a31b6');
-    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    const replaced = (name: string) => {
-      const created = `CREATE FUNCTION commerce_search.${name}(`;
-      const definition = routineSql(name).split('\n--> statement-breakpoint\n')[0] ?? '';
-      return `CREATE OR REPLACE FUNCTION commerce_search.${name}(${definition.slice(created.length)}`;
-    };
-    expect(
-      installed.startsWith(
-        [
-          'ALTER TABLE "commerce_search"."discovery_group_units" ADD COLUMN "held_until" timestamp with time zone;',
-          'DROP FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb, integer, text);',
-          routineSql(runRoutines.promoteLane.name),
-          'CREATE OR REPLACE FUNCTION commerce_search.commerce_search_attach_group_units(uuid, uuid, text, jsonb)\n',
-        ].join('\n--> statement-breakpoint\n'),
-      ),
-    ).toBe(true);
-    expect(
-      installed.endsWith(
-        `${replaced(runRoutines.retireGroupUnits.name)}\n--> statement-breakpoint\n${CONFIGURATION_GROUP_UNIT_ROUTINE_SQL}\n`,
-      ),
-    ).toBe(true);
     const predecessor = decodeSnapshot(snapshot(serving));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -921,21 +894,18 @@ describe('Commerce Search database contract', () => {
     const [reclamation, folder] = folders.slice(17, 19);
     expect(reclamation).toMatch(/_lane_reclamation$/u);
     expect(folder).toMatch(/_lane_reclamation_fences$/u);
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclaim_failed_attempts" integer DEFAULT 0 NOT NULL;--> statement-breakpoint\n` +
-        `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclaim_failure" text;--> statement-breakpoint\n` +
-        `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclaim_retry_at" timestamp with time zone;--> statement-breakpoint\n` +
-        `ALTER TABLE "commerce_search"."slice_lanes" ADD CONSTRAINT "commerce_search_slice_lanes_reclaim_attempts_ck" CHECK (("reclaim_failed_attempts" = 0 and "reclaim_failure" is null and "reclaim_retry_at" is null) or (\n` +
+    // The run stall migration replaced the page, finish and retirement routines it recreated: pinned as applied.
+    expectApplied(folder, '65ac63bf1400416a5b730cf2be99ab23f79ea7585c81e735cfc4acee1cb8754c');
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed).toContain(
+      `ALTER TABLE "commerce_search"."slice_lanes" ADD CONSTRAINT "commerce_search_slice_lanes_reclaim_attempts_ck" CHECK (("reclaim_failed_attempts" = 0 and "reclaim_failure" is null and "reclaim_retry_at" is null) or (\n` +
         `        "reclaim_failed_attempts" > 0 and "reclaim_failure" in ('CORE_REFUSED', 'MALFORMED_RECORD', 'UNAVAILABLE')\n` +
-        `        and "reclaim_retry_at" is not null and "state" = 'RETIRED'));\n` +
-        `--> statement-breakpoint\n${LANE_RECLAMATION_FENCE_SQL}\n`,
+        `        and "reclaim_retry_at" is not null and "state" = 'RETIRED'));\n`,
     );
     // The batch size is the runner's: the read takes it as a parameter and writes no literal limit.
-    expect(LANE_RECLAMATION_FENCE_SQL).toContain('LIMIT $4');
+    expect(installed).toContain('LIMIT $4');
     // Retiring a slice abandons its running runs; a run of a retired lane or slice records no page or activation.
-    expect(LANE_RECLAMATION_FENCE_SQL).toContain(
-      `abandoned AS (\n      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED'`,
-    );
+    expect(installed).toContain(`abandoned AS (\n      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED'`);
     const predecessor = decodeSnapshot(snapshot(reclamation));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -975,9 +945,7 @@ describe('Commerce Search database contract', () => {
     const [fences, folder] = folders.slice(18, 20);
     expect(fences).toMatch(/_lane_reclamation_fences$/u);
     expect(folder).toMatch(/_group_pointer_generation$/u);
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `${GROUP_POINTER_GENERATION_SQL}\n`,
-    );
+    expectApplied(folder, '0590cfffa56fbab31d68b0a4a1c20afc8c0966a538b8a2313a16c6b4a91bf544');
     const predecessor = decodeSnapshot(snapshot(fences));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -986,7 +954,7 @@ describe('Commerce Search database contract', () => {
 
   it('creates the unlocked configuration lane snapshot once, after the group pointer generation, without schema changes', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(23);
+    expect(folders).toHaveLength(29);
     const index = folders.indexOf('20261218010000_configuration_lane_snapshot');
     expect(index).toBeGreaterThan(0);
     const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
@@ -1001,6 +969,36 @@ describe('Commerce Search database contract', () => {
     expect(current.ddl).toEqual(predecessor.ddl);
   });
 
+  it('pins existing heads to v1 and initializes new heads under the runner lock', () => {
+    const [folder] = migrationFolders().slice(23, 24);
+    // The run stall migration replaced its retirement and recovery routines, so it is pinned byte for byte as applied.
+    expectApplied(folder, 'e476a7e0550eee8bc27a66d6d4f6999e90d3bd10cad24754a67682082999a2ea');
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toContain(
+      `ADD COLUMN "initial_defaults_version" text DEFAULT '${BUSINESS_DEFAULTS_VERSION}' NOT NULL;`,
+    );
+    // A head the runner creates pins a new Tenant to the version a first configuration save pins, never a literal of
+    // its own: a later defaults version moves both together.
+    const creating = Object.values(runRoutines).filter(({ source }) =>
+      source.includes('INSERT INTO commerce_search.configuration_heads'),
+    );
+    expect(creating.map(({ name }) => name).toSorted()).toEqual(
+      [
+        runRoutines.attachGroupUnits,
+        runRoutines.promoteLane,
+        runRoutines.recoverSeller,
+        runRoutines.retireGroupUnits,
+        runRoutines.retireSlice,
+        runRoutines.upsertSlicePlan,
+      ]
+        .map(({ name }) => name)
+        .toSorted(),
+    );
+    for (const { source } of creating) {
+      expect(source).toContain(
+        `(tenant_id, initial_defaults_version) VALUES ($1, '${BusinessDefaultsCatalog.currentVersion}')`,
+      );
+    }
+  });
   it('replaces the lane work read with the active merchandising section after the configuration snapshot', () => {
     const folders = migrationFolders();
     const index = folders.indexOf('20261218020000_lane_work_merchandising');
@@ -1008,9 +1006,7 @@ describe('Commerce Search database contract', () => {
     const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
     expect(predecessorFolder).toBe('20261218010000_configuration_lane_snapshot');
     expect(folder).toBe('20261218020000_lane_work_merchandising');
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `${LANE_WORK_MERCHANDISING_SQL}\n`,
-    );
+    expectApplied(folder, '5b19097a9d6dbf292838d61a76b6a02f683e1670d3e8f84df6ce53072871ad9d');
     expect(LANE_WORK_MERCHANDISING_SQL).toContain("'merchandising', (");
     const predecessor = decodeSnapshot(snapshot(predecessorFolder));
     const current = decodeSnapshot(snapshot(folder));
@@ -1018,7 +1014,122 @@ describe('Commerce Search database contract', () => {
     expect(current.ddl).toEqual(predecessor.ddl);
   });
 
+  it('adds the run stall columns after the defaults pin, written and cleared only by the run routines it recreates', () => {
+    const folders = migrationFolders();
+    const index = folders.findIndex((name) => /^\d{14}_run_stall$/u.test(name));
+    const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
+    expect(predecessorFolder).toBe('20261220061544_initial_defaults_pin');
+    expect(folder).toMatch(/^\d{14}_run_stall$/u);
+    const columns = [
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stall_attempts" integer;',
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stall_code" text;',
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stall_owner" text;',
+      'ALTER TABLE "commerce_search"."slice_runs" ADD COLUMN "stalled_at" timestamp with time zone;',
+    ];
+    const check =
+      `ALTER TABLE "commerce_search"."slice_runs" ADD CONSTRAINT "commerce_search_slice_runs_stall_ck" CHECK (("stall_attempts" is null and "stall_code" is null and "stall_owner" is null\n` +
+      `        and "stalled_at" is null) or ("status" = 'RUNNING' and "stall_attempts" > 0\n` +
+      `        and "stall_code" in ('CONFLICT', 'INTERNAL', 'INVALID', 'NOT_FOUND', 'REFUSED', 'TIMEOUT', 'UNAVAILABLE', 'UNKNOWN') and "stalled_at" is not null\n` +
+      `        and ("stall_owner" is null or "stall_owner" in ('assortment', 'catalog', 'commerce-customer-context'))));`;
+    // Only nullable columns are added: the release before ignores them, and no existing row changes.
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${columns.join('--> statement-breakpoint\n')}--> statement-breakpoint\n${check}\n--> statement-breakpoint\n${RUN_STALL_SQL}\n`,
+    );
+    // Its own routines are created with their grants; every page and every end of a run clears the stall.
+    expect(RUN_STALL_SQL).toContain(`CREATE FUNCTION commerce_search.${runRoutines.recordRunStall.name}(`);
+    expect(RUN_STALL_SQL).toContain(`CREATE FUNCTION commerce_search.${runRoutines.readRunStall.name}(`);
+    for (const routine of [
+      runRoutines.recordRunPage,
+      runRoutines.finishRun,
+      runRoutines.retireSlice,
+      runRoutines.recoverSeller,
+    ]) {
+      expect(RUN_STALL_SQL).toContain(`CREATE OR REPLACE FUNCTION commerce_search.${routine.name}(`);
+      expect(routine.source).toContain(
+        'stall_attempts = NULL, stall_code = NULL, stall_owner = NULL, stalled_at = NULL',
+      );
+    }
+    // No other routine writes the stall, and none writes it into the run's records.
+    const writers = Object.values(runRoutines).filter(({ source }) => /stall_\w+ =/u.test(source));
+    expect(writers.map(({ name }) => name).toSorted()).toEqual(
+      [
+        runRoutines.finishRun,
+        runRoutines.recordRunPage,
+        runRoutines.recordRunStall,
+        runRoutines.recoverSeller,
+        runRoutines.retireSlice,
+      ]
+        .map(({ name }) => name)
+        .toSorted(),
+    );
+    // The stall routine sets the stall columns alone: never the records, the pages or the lease.
+    expect(runRoutines.recordRunStall.source).toMatch(
+      /SET stall_attempts = coalesce\(\$5, 0\) \+ 1, stall_code = \$6, stall_owner = \$7, stalled_at = statement_timestamp\(\)\n\s+FROM/u,
+    );
+    const predecessor = decodeSnapshot(snapshot(predecessorFolder));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toHaveLength(predecessor.ddl.length + 5);
+    expect(current.ddl).toEqual(
+      expect.arrayContaining([
+        ...['stall_attempts', 'stall_code', 'stall_owner', 'stalled_at'].map((name) =>
+          expect.objectContaining({ entityType: 'columns', name, notNull: false, table: 'slice_runs' }),
+        ),
+        expect.objectContaining({ name: 'commerce_search_slice_runs_stall_ck', table: 'slice_runs' }),
+      ]),
+    );
+  });
+
+  it('records the page choice of a Content unit with additions only', () => {
+    const folders = migrationFolders();
+    const folder = folders.at(-4) ?? '';
+    const predecessorFolder = folders.at(-5) ?? '';
+    expect(predecessorFolder).toMatch(/_run_stall$/u);
+    expect(folder).toMatch(/_content_page_choice$/u);
+    expectApplied(folder, '0f2a7c564cdaad6fb67127ecfd6f4b982ad0de4bff5fb1169e26c642819ea8d2');
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(installed.match(/DROP FUNCTION/gu)).toHaveLength(2);
+    const predecessor = decodeSnapshot(snapshot(predecessorFolder));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toHaveLength(predecessor.ddl.length + 3);
+  });
+
   const fenceFolder = '20261220061543_runner_claim_fence';
+
+  it('fences Content choices by replacing only routines, preserving grants and data', () => {
+    const [previous, folder] = migrationFolders().slice(-4, -2);
+    expect(previous).toMatch(/_content_page_choice$/u);
+    expect(folder).toMatch(/_content_choice_fences$/u);
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expectApplied(folder, '6869d8c4838f8f8dd499609ca0f2568cb9e8e6cd246cc7542ade37b79024d18e');
+    expect(installed.endsWith(`${CONFIGURATION_CHOICE_FENCES_SQL}\n`)).toBe(true);
+    const retirement = migrationFolders().at(-2);
+    expect(retirement).toMatch(/_retire_legacy_content$/u);
+    expect(readFileSync(new URL(`${retirement}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${RETIRE_LEGACY_CONTENT_SQL}\n`,
+    );
+    const last = decodeSnapshot(snapshot(retirement));
+    const join = migrationFolders().at(-1);
+    expect(join).toMatch(/_main_search_convergence$/u);
+    const joined = decodeSnapshot(snapshot(join));
+    expect(joined.prevIds.toSorted()).toEqual([last.id, decodeSnapshot(snapshot(fenceFolder)).id].toSorted());
+    expect(joined.ddl).toHaveLength(last.ddl.length);
+    expect(joined.ddl).toEqual(expect.arrayContaining([...last.ddl]));
+    const fences = decodeSnapshot(snapshot(folder));
+    expect(last.prevIds).toEqual([fences.id]);
+    expect(last.ddl).toEqual(fences.ddl);
+    for (const statement of installed.split('--> statement-breakpoint')) {
+      expect(statement.trim()).toMatch(/^CREATE OR REPLACE FUNCTION /u);
+    }
+    const predecessor = decodeSnapshot(snapshot(previous));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
   const retiredClaimSignature = 'commerce_search.commerce_search_claim_runner_lease(uuid, uuid, text, integer)';
   /**
    * The sales-stable release whose install applied the claim fence on every environment (STABLE and DEV): whoever drops
@@ -1295,6 +1406,7 @@ describe('Commerce Search database contract', () => {
       configuration_heads: [
         'active_generation:integer:true',
         'draft_version:integer:true',
+        'initial_defaults_version:text:true',
         'tenant_id:uuid:true',
         'updated_at:timestamp with time zone:true',
       ],
@@ -1450,6 +1562,7 @@ describe('Commerce Search projection schema', () => {
       [
         'analyzer_identity:text:true',
         'build:jsonb:false',
+        'channel:text:false',
         'core_active_revision:bigint:false',
         'core_invalidation_revision:bigint:false',
         'covered_at:timestamp with time zone:false',
@@ -1465,6 +1578,7 @@ describe('Commerce Search projection schema', () => {
         'skipped_count:integer:true',
         'state:text:true',
         'storefront_app_id:text:true',
+        'storefront_application_id:uuid:false',
         'tenant_id:uuid:true',
         'unit_id:uuid:true',
         'updated_at:timestamp with time zone:true',
@@ -1546,6 +1660,10 @@ describe('Commerce Search projection schema', () => {
         'rebuild_version:bigint:true',
         'recovery_epoch:bigint:true',
         'run_id:uuid:true',
+        'stall_attempts:integer:false',
+        'stall_code:text:false',
+        'stalled_at:timestamp with time zone:false',
+        'stall_owner:text:false',
         'started_at:timestamp with time zone:true',
         'status:text:true',
         'tenant_id:uuid:true',

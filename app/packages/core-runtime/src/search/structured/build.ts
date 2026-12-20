@@ -594,6 +594,7 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
   const [first, ...rest] = built.map(({ member }) => member);
   const members: StructuredIndexDocument['members'] = first === undefined ? [virtualMember(product)] : [first, ...rest];
   const memberWeights = memberLexemeWeights(built);
+  const requiredResourceIds = sortedTexts(structured.requiredResourceIds ?? []);
   return {
     codes: buildCodes(structured),
     facetDictionary: structured.facetDictionary,
@@ -604,12 +605,17 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
     members,
     productMetrics: product.metrics,
     productValueKeys: product.valueKeys,
+    requiredResourceIds,
     resourceId: document.ref.resourceId,
     roleSpans: text.spans,
     short: shortVector(text, memberWeights),
     titleKey: structuredTitleKey(document.title),
     titleSort: document.title,
-    typoTerms: sortedTexts([...text.typoTerms, ...built.flatMap((member) => [...member.text.typoTerms])]),
+    // A document whose readers differ shares no vocabulary with the others: no word of it can be corrected to.
+    typoTerms:
+      requiredResourceIds.length === 0
+        ? sortedTexts([...text.typoTerms, ...built.flatMap((member) => [...member.text.typoTerms])])
+        : [],
   };
 };
 
@@ -637,6 +643,8 @@ const build = ({ binding, document, markers, morphology, structured }: BuildPart
  *   order compares the complete values, and storage narrows on a bounded prefix only.
  * - A member inherits every product term value, numeric value and unstated metric; a document
  *   without members is one virtual member with the product values.
+ * - A document that requires entries of the page's scope keeps their ids, sorted, and enters no
+ *   typo term: readers who may not see it must not be corrected towards its words.
  */
 export const buildStructuredIndexDocument = (input: {
   readonly binding: CoreSearchStructuredBinding;

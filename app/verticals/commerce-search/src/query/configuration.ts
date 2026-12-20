@@ -14,10 +14,10 @@ import type { ConfigurationNotFound, ConfigurationPersistenceUnavailable } from 
 import { validateMerchandising } from '../configuration/merchandising/rules.ts';
 import type { ValidatedMerchandisingRuleSet } from '../configuration/merchandising/rules.ts';
 import type { makeConfigurationRepository } from '../configuration/persistence/configuration-persistence.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../configuration/policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../configuration/policy/defaults.ts';
 import { resolveEffectivePolicy } from '../configuration/policy/effective.ts';
 import type { EffectivePolicy } from '../configuration/policy/effective.ts';
-import type { BusinessDefaults, OptionsSectionSchema } from '../configuration/policy/schema.ts';
+import type { OptionsSectionSchema } from '../configuration/policy/schema.ts';
 import type { DiscoveryContext } from './context.ts';
 import { queryUnavailable } from './slice-directory.ts';
 
@@ -37,7 +37,11 @@ interface ActiveConfigurationRow {
 }
 export interface QueryConfigurationReads {
   readonly loadActive: () => Effect.Effect<Option.Option<ActiveConfigurationRow>, ConfigurationReadError>;
-  readonly loadHead: () => Effect.Effect<{ readonly activeGeneration: number }, ConfigurationReadError>;
+  /** The Tenant's head: its active generation and the business defaults it runs on before its first activation. */
+  readonly loadHead: () => Effect.Effect<
+    { readonly activeGeneration: number; readonly initialDefaultsVersion: string },
+    ConfigurationReadError
+  >;
   readonly loadRetirements: (
     ruleIds: readonly string[],
   ) => Effect.Effect<readonly { readonly ruleId: string }[], ConfigurationReadError>;
@@ -91,16 +95,6 @@ export const EffectiveConfigurationCacheLive = Layer.effect(
 const emptySection = { layers: [], schemaVersion: 1 } as const;
 const cacheKey = (parts: readonly string[]): string => parts.map((part) => `${part.length}:${part}`).join('');
 
-interface BusinessDefaultsCatalog {
-  readonly currentVersion: string;
-  readonly documents: ReadonlyMap<string, BusinessDefaults>;
-}
-
-const productionDefaults: BusinessDefaultsCatalog = {
-  currentVersion: BUSINESS_DEFAULTS_VERSION,
-  documents: new Map([[BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1]]),
-};
-
 export type ConfigurationSelector =
   | { readonly kind: 'active' }
   | { readonly kind: 'revision'; readonly revisionId: string };
@@ -131,14 +125,16 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
     { configurationGeneration, guest }: DiscoveryContext,
     repository: QueryConfigurationReads,
     scope: OperationalScope,
-    defaults: BusinessDefaultsCatalog = productionDefaults,
+    defaults: typeof BusinessDefaultsCatalog = BusinessDefaultsCatalog,
     selector: ConfigurationSelector = activeSelector,
   ) {
     const { revision: capabilitiesRevision } = yield* CommerceSearchCapabilities;
     const { languageTag, storefrontAppId, tenantId } = guest;
     const configurationScope = { languageTag, storefrontAppId, tenantId };
     const unavailable = (cause?: unknown) => queryUnavailable(scope, 'QueryProjectionUnavailable', cause);
-    const { activeGeneration: generation } = yield* repository.loadHead().pipe(Effect.catch(unavailable));
+    const { activeGeneration: generation, initialDefaultsVersion } = yield* repository
+      .loadHead()
+      .pipe(Effect.catch(unavailable));
     if (generation !== configurationGeneration) {
       return yield* unavailable();
     }
@@ -155,12 +151,12 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
     const selectedRevision = Option.getOrUndefined(
       yield* selectRevision(selector, generation, repository, unavailable),
     );
-    const revisionId = selectedRevision ?? defaults.currentVersion;
+    const revisionId = selectedRevision ?? initialDefaultsVersion;
     const revision =
       selectedRevision === undefined
         ? undefined
         : yield* repository.loadRevision(revisionId).pipe(Effect.catch(unavailable));
-    const businessDefaults = defaults.documents.get(revision?.businessDefaultsVersion ?? defaults.currentVersion);
+    const businessDefaults = defaults.documents.get(revision?.businessDefaultsVersion ?? initialDefaultsVersion);
     if (businessDefaults === undefined) {
       return yield* unavailable();
     }

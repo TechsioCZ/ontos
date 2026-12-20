@@ -6,21 +6,24 @@ import {
 } from '@app/core-runtime';
 import type { CoreSearchProjectionHit, OperationalScope } from '@app/core-runtime';
 import { CORE_SEARCH_TIER_MECHANISMS } from '@app/core-runtime/search/structured/contracts';
-import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
+import type { CoreSearchStructuredGroupPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryDefaultsV2 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
 import { buildGroupUnits } from '../../src/projection/groups/build.ts';
 import type { GroupBuildPorts } from '../../src/projection/groups/build.ts';
 import { catchUpGroupUnits } from '../../src/projection/groups/catch-up.ts';
+import { contentDocumentKey } from '../../src/projection/groups/documents.ts';
 import type { GroupCatchUpPorts } from '../../src/projection/groups/catch-up.ts';
 import { groupRegistration, GroupUnitRowSchema } from '../../src/projection/groups/units.ts';
 import type { GroupOwnerReads } from '../../src/projection/groups/units.ts';
+import { productLane } from '../support/content-group-unit.ts';
+import { TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 import { sellerOf } from '../support/group-unit-fakes.ts';
 
 /*
@@ -32,6 +35,7 @@ import { sellerOf } from '../support/group-unit-fakes.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const unitId = '40000000-0000-4000-8000-000000000071';
+const pageLaneId = '40000000-0000-4000-8000-000000000081';
 const storefrontAppId = 'store-one';
 const language = 'cs';
 const useKey = 'pece-o-stul';
@@ -82,8 +86,10 @@ const idsOf = (key: string) =>
 /** The row Content's published-pages read hands over for the use at a revision. */
 const rowOf = (key: string, { revisionId, title }: Published) => ({
   ...idsOf(key),
+  namedCatalog: { productIds: [], variantIds: [] },
+  publicationScope: 'TENANT' as const,
   revisionId,
-  texts: [],
+  texts: revisionId === r3.revisionId ? ['voskovani'] : [],
   title,
   useKey: key,
 });
@@ -95,20 +101,31 @@ const servedOf = (document: CoreSearchProjectionHit) => ({
   title: document.title,
   useKey: document.ref.resourceId,
 });
-const servedHits = (hits: readonly { readonly document: CoreSearchProjectionHit }[]) =>
-  hits.map(({ document }) => servedOf(document));
 
 /** The hit Search serves while Content publishes the use at that revision. */
 const hitOfUse = (key: string, { revisionId, title }: Published) => {
   const ids = idsOf(key);
   return {
-    ids: { 'content-id': ids.contentId, 'revision-id': revisionId, 'variant-id': ids.variantId },
+    ids: {
+      'content-id': ids.contentId,
+      'named-products': [],
+      'revision-id': revisionId,
+      'variant-id': ids.variantId,
+    },
     sourceRevision: revisionId,
     title,
-    useKey: key,
+    useKey: contentDocumentKey('TENANT', key),
   };
 };
 const hitOf = (row: Published) => hitOfUse(useKey, row);
+
+/** The unit reads the pages of exactly the page choice it was requested for. */
+const readFor = (pageChoice: Parameters<GroupOwnerReads['contentChanges']>[0]) =>
+  expect(pageChoice).toEqual({
+    channel: 'B2C',
+    storefrontAppId,
+    storefrontApplicationId: TEST_STOREFRONT_REGISTRATION,
+  });
 
 /** Content as the runner reads it: the use's Current published revision (none once withdrawn) and scripted changes. */
 const contentOwner = () => {
@@ -134,20 +151,22 @@ const contentOwner = () => {
   const owners: GroupOwnerReads = {
     categoryChanges: () => Effect.die('No Catalog read is expected'),
     categoryDocuments: () => Effect.die('No Catalog read is expected'),
-    contentChanges: (after, limit) =>
+    contentChanges: (pageChoice, after, limit) =>
       Effect.sync(() => {
+        readFor(pageChoice);
         reads.push(`changes:${after}:${String(limit)}`);
         const next = changes.shift() ?? { uses: [], watermark: after === '0' ? '10' : after };
         return {
           more: false,
           position: next.watermark,
           restart: false,
-          uses: next.uses.map((key) => ({ language, useKey: key })),
+          uses: next.uses.map((key) => ({ language, publicationScope: 'TENANT' as const, useKey: key })),
           watermark: next.watermark,
         };
       }),
-    contentDocuments: (languageTag, page, limit) =>
+    contentDocuments: (pageChoice, languageTag, page, limit) =>
       Effect.sync(() => {
+        readFor(pageChoice);
         expect(languageTag).toBe(language);
         reads.push(Option.isSome(page.ids) ? `keyed:${page.ids.value.join(',')}` : `page:${String(limit)}`);
         const after = Option.getOrElse(page.after, () => '');
@@ -190,7 +209,7 @@ const contentOwner = () => {
 
 const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void) =>
   Effect.gen(function* contentUnitFixture() {
-    const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+    const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV2.options);
     const profile = yield* discoveryStructuredProfile({
       analyzer: { kind: 'none' },
       group: 'CONTENT',
@@ -201,6 +220,7 @@ const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void
     const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
       analyzerIdentity: 'none',
       build: {},
+      channel: 'B2C',
       coreActiveRevision: null,
       coreInvalidationRevision: null,
       coveredAtMs: null,
@@ -214,15 +234,22 @@ const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void
       skippedCount: 0,
       state: 'REQUESTED',
       storefrontAppId,
+      storefrontApplicationId: TEST_STOREFRONT_REGISTRATION,
       unitId,
     });
     const { registration, unit } = yield* groupRegistration(row, tenantId);
     const binding = yield* Effect.fromNullishOr(
       Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
     );
-    const core = yield* makeInMemoryCoreSearchCatchUp([registration]).pipe(
-      Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([registration])),
+    // The unit is read only as a group beside a Product page: here a lane of the same storefront and language.
+    const lane = yield* productLane({ laneId: pageLaneId, languageTag: language, options, storefrontAppId, tenantId });
+    const registrations = [registration, lane.registration];
+    const core = yield* makeInMemoryCoreSearchCatchUp(registrations).pipe(
+      Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
     );
+    yield* lane.publish(core.projectionStore, [
+      { moduleId: 'commerce.catalog', resourceId: pageLaneId, resourceType: 'commerce.catalog.product', tenantId },
+    ]);
     const content = contentOwner();
     prepare(content);
     const seller = sellerOf(row);
@@ -237,11 +264,10 @@ const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void
       }),
       storeFor: () => Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
     };
-    const titleSearch = (query: string): CoreSearchStructuredPageRequestInput => ({
+    const titleSearch = (
+      query: string,
+    ): Pick<CoreSearchStructuredGroupPageRequestInput, 'binding' | 'lexical' | 'order'> => ({
       binding: 'configuration-1',
-      counts: [],
-      filters: [],
-      include: { matchedMembers: 0, total: true },
       lexical: {
         query,
         request: {
@@ -257,13 +283,25 @@ const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void
         kind: 'relevance',
         priorities: CORE_SEARCH_TIER_MECHANISMS,
       },
-      pageSize: 5,
-      profileFingerprint: binding.fingerprint,
-      unit,
     });
     /** What the unit answers for one title word: each hit's use, title and the revision ids it carries. */
     const found = (query: string) =>
-      core.structuredStore.queryPage(titleSearch(query), scope).pipe(Effect.map(({ hits }) => servedHits(hits)));
+      core.structuredStore
+        .queryPage(
+          {
+            ...titleSearch(query),
+            counts: [],
+            filters: [],
+            include: { matchedMembers: 0, total: false },
+            pageSize: 1,
+            profileFingerprint: lane.profileFingerprint,
+            unit: lane.unit,
+          },
+          scope,
+          undefined,
+          [{ ...titleSearch(query), pageSize: 5, profileFingerprint: binding.fingerprint, unit }],
+        )
+        .pipe(Effect.map(({ groups }) => (groups?.[0]?.hits ?? []).map(servedOf)));
     const catchUp = catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
     const runBuild = () => buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
     yield* runBuild();
@@ -296,11 +334,13 @@ describe('Search Content group revisions', () => {
       expect(seller.current().coveredPosition).toStrictEqual(Option.some('11'));
       expect(yield* found('dubovy')).toStrictEqual([hitOf(r2)]);
 
+      expect(yield* found('voskovani')).toStrictEqual([]);
       // R3 is published: the use's one document now carries R3, and R2's own words no longer find it.
       content.publish(Option.some(r3));
       content.change([useKey], '12');
       yield* catchUp;
       expect(seller.current().coveredPosition).toStrictEqual(Option.some('12'));
+      expect(yield* found('voskovani')).toStrictEqual([hitOf(r3)]);
       expect(yield* found('olejovani')).toStrictEqual([hitOf(r3)]);
       expect(yield* found('pece')).toStrictEqual([]);
       expect(yield* found('duboveho')).toStrictEqual([hitOf(r3)]);

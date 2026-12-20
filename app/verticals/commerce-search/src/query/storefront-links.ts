@@ -60,7 +60,10 @@ const productTarget = (tenantId: string, { exactTarget, identity }: DiscoveryPro
   // Registry can preserve an exact Variant, but a Package Option is only a best-effort hint there.
   return exactTarget.kind === 'variant'
     ? linkTargetOfVariant(tenantId, identity.productRef, exactTarget.variantRef)
-    : Option.none();
+    : Option.map(linkTargetOfProduct(tenantId, identity.productRef), (target) => ({
+        ...target,
+        hint: exactTarget.packageDefinitionRef.resourceId,
+      }));
 };
 const categoryTarget = (tenantId: string, hit: CommerceSearchCategoryHit): Option.Option<LinkTarget> =>
   linkTargetOfCategory(tenantId, hit.identity.categoryRef);
@@ -97,15 +100,20 @@ const pageHitsOf = (response: DiscoveryResponse): PageHits =>
     Match.orElse(() => ({ categories: [], content: [], products: [] })),
   );
 
+const linkedGroupHit = <Hit extends CommerceSearchCategoryHit | CommerceSearchContentHit>(
+  hit: Hit,
+  link: StorefrontSearchLink,
+) => (link.state === 'unavailable' && link.reason === 'NO_ROUTE' ? [] : [{ ...hit, link }]);
+
 interface Linkers {
-  readonly category: (hit: CommerceSearchCategoryHit) => CommerceSearchCategoryHit;
-  readonly content: (hit: CommerceSearchContentHit) => CommerceSearchContentHit;
+  readonly category: (hit: CommerceSearchCategoryHit) => readonly CommerceSearchCategoryHit[];
+  readonly content: (hit: CommerceSearchContentHit) => readonly CommerceSearchContentHit[];
   readonly product: (hit: DiscoveryProductHit) => DiscoveryProductHit;
 }
 
 const linkersOf = (tenantId: string, language: string | undefined, links: Links): Linkers => ({
-  category: (hit) => ({ ...hit, link: linkOf(links, categoryTarget(tenantId, hit)) }),
-  content: (hit) => ({ ...hit, link: linkOf(links, linkTargetOfContent(tenantId, language, hit)) }),
+  category: (hit) => linkedGroupHit(hit, linkOf(links, categoryTarget(tenantId, hit))),
+  content: (hit) => linkedGroupHit(hit, linkOf(links, linkTargetOfContent(tenantId, language, hit))),
   product: (hit) => ({ ...hit, link: linkOf(links, productTarget(tenantId, hit)) }),
 });
 
@@ -114,8 +122,11 @@ const linkedSuggestions = (linkers: Linkers, response: Suggestions): Suggestions
   groups: response.groups.map((group) =>
     Match.value(group).pipe(
       Match.discriminatorsExhaustive('group')({
-        CATEGORIES: (categories) => ({ ...categories, hits: categories.hits.map(linkers.category) }),
-        CONTENT: (content) => ({ ...content, hits: content.hits.map(linkers.content) }),
+        CATEGORIES: (categories) => ({
+          ...categories,
+          hits: categories.hits.flatMap(linkers.category),
+        }),
+        CONTENT: (content) => ({ ...content, hits: content.hits.flatMap(linkers.content) }),
         PRODUCTS: (products) => ({ ...products, hits: products.hits.map(linkers.product) }),
       }),
     ),
@@ -135,11 +146,11 @@ const linkedResults = (linkers: Linkers, response: Results): Results => {
     ...response,
     categories:
       response.categories.state === 'ready'
-        ? { ...response.categories, hits: response.categories.hits.map(linkers.category) }
+        ? { ...response.categories, hits: response.categories.hits.flatMap(linkers.category) }
         : response.categories,
     content:
       response.content.state === 'ready'
-        ? { ...response.content, hits: response.content.hits.map(linkers.content) }
+        ? { ...response.content, hits: response.content.hits.flatMap(linkers.content) }
         : response.content,
     products: linkedProducts(linkers, response.products),
   };
@@ -205,7 +216,7 @@ const confirmPage = <E>(
  * Gives each eligible hit of an answered page the public address of the application that owns it, or the typed
  * reason there is none, confirmed now with one call for the page. Search keeps and composes no address: a hit whose address
  * could not be confirmed (no service installed, a foreign Tenant, a refusal, the deadline) says so and carries no earlier link.
- * Nothing here decides which hits are served: the page is already the verified one.
+ * Only a confirmed absence of a route removes a Category or Content hit.
  */
 export const withStorefrontLinks =
   (page: StorefrontLinkPage) =>

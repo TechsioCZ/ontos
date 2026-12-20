@@ -1,3 +1,5 @@
+import { wantedOf } from '../groups/page-choice.ts';
+import type { WantedGroupUnit } from '../groups/page-choice.ts';
 import {
   GuestCoverageDigestSchema,
   GuestCoverageSetIdSchema,
@@ -18,6 +20,7 @@ import {
 import type { RequestSearchProjectionWorkPayload } from '../../../shared/actions/request-search-projection-work.ts';
 import { SliceMetricLayoutSchema } from '../../configuration/lifecycle/lane-routines.ts';
 import type { LaneReclamationFailure } from '../../database/lane-reclamation-failures.ts';
+import type { RunStallCode, RunStallOwner } from '../../database/run-stall.ts';
 import type { SliceMetricLayout } from '../../configuration/lifecycle/lane-routines.ts';
 import { DiscoverySliceCounterpartyIdSchema, DiscoverySliceKeySchema } from '../slice/identity.ts';
 import type { StoredSlice } from '../slice/planner.ts';
@@ -166,6 +169,10 @@ const RetiredLaneRowSchema = Schema.Struct({
   sliceId: sliceIdSchema,
 });
 export type RetiredLaneRow = typeof RetiredLaneRowSchema.Type;
+// The failed attempts of a run's current stall; none while the run is not stalled.
+const StallRowSchema = Schema.Struct({
+  failedAttempts: Schema.OptionFromNullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+});
 // The retry instant a recorded failure set; none when the record cleared the lane's failures.
 const RetryRowSchema = Schema.Struct({ retryAtMs: Schema.OptionFromNullOr(EpochMillisSchema) });
 
@@ -178,6 +185,7 @@ const decodeRows = {
   retry: Schema.decodeUnknownEffect(Schema.Array(RetryRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   schedule: Schema.decodeUnknownEffect(Schema.Array(ScheduleRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   slices: Schema.decodeUnknownEffect(Schema.Array(SliceRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
+  stall: Schema.decodeUnknownEffect(Schema.Array(StallRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
 };
 
 const definitions = {
@@ -210,10 +218,12 @@ const definitions = {
   readRetiredLanes: define(runRoutines.readRetiredLanes, Schema.toEncoded(RetiredLaneRowSchema)),
   readRunPages: define(runRoutines.readRunPages, pageRow),
   readRunRecord: define(runRoutines.readRunRecord, RunRecordRowSchema),
+  readRunStall: define(runRoutines.readRunStall, Schema.toEncoded(StallRowSchema)),
   readSlices: define(runRoutines.readSlices, SliceWireRowSchema),
   recordDiscoveryTuple: define(runRoutines.recordDiscoveryTuple, applied),
   recordLaneReclamationAttempt: define(runRoutines.recordLaneReclamationAttempt, Schema.toEncoded(RetryRowSchema)),
   recordRunPage: define(runRoutines.recordRunPage, applied),
+  recordRunStall: define(runRoutines.recordRunStall, applied),
   recoverSeller: define(runRoutines.recoverSeller, recoveryReceipt),
   releaseRunnerLease: define(runRoutines.releaseRunnerLease, Schema.toEncoded(ReleaseRowSchema)),
   requestLane: define(runRoutines.requestLane, applied),
@@ -550,14 +560,6 @@ export const stageLaneSuccessor = (
       ])
     : Effect.succeed([]);
 
-/** One group unit a promoted slice must point at: the storefront, language, group and profile the configuration asks. */
-export interface PromotedGroupUnit {
-  readonly group: string;
-  readonly languageTag: string;
-  readonly profileFingerprint: string;
-  readonly storefrontAppId: string;
-}
-
 /**
  * Zero rows: the lane is not current and VERIFIED under this generation, or a group unit it needs does not serve yet.
  * The slice then points at exactly the named units and at none for a group not named.
@@ -568,7 +570,7 @@ export const promoteLane = (
     attributeRoleBindings: Readonly<Record<string, string>>;
     expectedConfigurationGeneration: number;
     expectedProfileFingerprint: string;
-    groupUnits: readonly PromotedGroupUnit[];
+    groupUnits: readonly WantedGroupUnit[];
     laneId: string;
   },
 ) =>
@@ -577,12 +579,7 @@ export const promoteLane = (
     input.attributeRoleBindings,
     input.expectedConfigurationGeneration,
     input.expectedProfileFingerprint,
-    input.groupUnits.map(({ group, languageTag, profileFingerprint, storefrontAppId }) => ({
-      group,
-      languageTag,
-      profileFingerprint,
-      storefrontAppId,
-    })),
+    wantedOf(input.groupUnits),
   ]);
 
 const decodeSliceMetricLayout = Schema.decodeUnknownEffect(SliceMetricLayoutSchema, { onExcessProperty: 'error' });
@@ -680,6 +677,16 @@ export const makeRunState = (
       Effect.mapError(failedRoutine(runRoutines.readRunRecord.routineKey)),
       Effect.flatMap((rows) => atMostOne(rows, runRoutines.readRunRecord.routineKey)),
     ),
+  /** The failed attempts of one run's current stall: none when it is not stalled or not a run of the seller. */
+  readRunStall: (input: { readonly runId: string }) =>
+    invoker.invoke(definitions.readRunStall, [input.runId]).pipe(
+      Effect.mapError(failedRoutine(runRoutines.readRunStall.routineKey)),
+      Effect.flatMap((rows) =>
+        decodeRows.stall(rows).pipe(Effect.mapError(rejectedRow(runRoutines.readRunStall.routineKey))),
+      ),
+      Effect.flatMap((rows) => atMostOne(rows, runRoutines.readRunStall.routineKey)),
+      Effect.map(Option.flatMap(({ failedAttempts }) => failedAttempts)),
+    ),
   /**
    * Retired lanes of the seller's retired slices whose Core unit is not reclaimed yet, at most `limit` under the lease:
    * the lanes due now first, then those still backing off.
@@ -747,6 +754,30 @@ export const makeRunState = (
       ),
     ),
   recordRunPage: (input: Parameters<typeof recordRunPage>[1]) => recordRunPage(invoker, input),
+  /**
+   * Count one more failed attempt of the RUNNING run under this delivery's live lease, over exactly the failed attempts
+   * read before; false when the run is not this runner's, has ended or another write counted first.
+   */
+  recordRunStall: (input: {
+    readonly code: RunStallCode;
+    readonly expected: Option.Option<number>;
+    readonly owner: Option.Option<RunStallOwner>;
+    readonly runId: string;
+  }) =>
+    runnerId === undefined || runnerId.length === 0
+      ? Effect.fail(unboundRunner())
+      : invoker
+          .invoke(definitions.recordRunStall, [
+            runnerId,
+            input.runId,
+            Option.getOrNull(input.expected),
+            input.code,
+            Option.getOrNull(input.owner),
+          ])
+          .pipe(
+            Effect.mapError(failedRoutine(runRoutines.recordRunStall.routineKey)),
+            Effect.map((rows) => rows.length === 1),
+          ),
   recoverSeller: (input: { requestId: string }) => recoverSeller(invoker, runnerId, input.requestId),
   requestLane: (input: {
     attributeRoleBindings: Readonly<Record<string, string>>;

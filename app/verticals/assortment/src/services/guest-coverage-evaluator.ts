@@ -50,6 +50,7 @@ import {
   evaluateCounterpartyBuildBatch,
   evaluateGuestBuildBatch,
   readCounterpartyPolicyValidity,
+  readCounterpartyDecisionSetSnapshot,
   readGuestPolicyValidity,
 } from './discovery-build-decisions.ts';
 import type { CounterpartyPolicyContext, GuestBuildProduct, GuestPolicyContext } from './discovery-build-decisions.ts';
@@ -328,6 +329,49 @@ export const decideSliceVisibilityNow = Effect.fn('GuestCoverageEvaluator.decide
   ) {
     const context = yield* guestPolicyContext(slice, operationAt).pipe(Effect.mapError(rejectWith(BUILD_INCONSISTENT)));
     return yield* decideGuestVisibilityNow(transaction, context, productRefs);
+  },
+);
+
+/** Every possible positive must be covered by an exact Product ALLOW in the immutable publication.
+ * Boundaries can narrow this population, never add to it. Refuse open-ended or unclassified selectors. */
+export const decideCompanyPublication = Effect.fn('GuestCoverageEvaluator.decideCompanyPublication')(
+  function* decideCompanyPublication(
+    transaction: DecisionSetReadTransaction,
+    slice: CoverageSliceBasis,
+    counterpartyId: string,
+    operationAt: DateTime.Utc,
+    productRefs: readonly CatalogProductRef[],
+  ) {
+    const policy = yield* slicePolicyContext(slice, counterpartyId, operationAt);
+    if (policy.audience !== 'COUNTERPARTY') {
+      return Option.none();
+    }
+    const { candidates, decideProduct, policyEpoch, validUntil } = yield* readCounterpartyDecisionSetSnapshot(
+      transaction,
+      policy.context,
+    );
+    const published = new Set<string>(productRefs.map(({ resourceId }) => resourceId));
+    if (
+      candidates.some(
+        ({ effect, selector }) =>
+          selector.kind !== 'PRODUCT' ||
+          selector.productRef.tenantId !== slice.tuple.tenantId ||
+          (effect === 'ALLOW' && !published.has(selector.productRef.resourceId)),
+      )
+    ) {
+      return Option.none();
+    }
+    const decisions = yield* Effect.forEach(productRefs, (product) => decideProduct(product), { concurrency: 1 });
+    if (decisions.some(({ outcome }) => outcome === 'UNESTABLISHED')) {
+      return Option.none();
+    }
+    return Option.some({
+      eligibleProductIds: decisions.flatMap(({ outcome, productRef }) =>
+        outcome === 'ELIGIBLE' ? [productRef.resourceId] : [],
+      ),
+      policyEpoch,
+      validUntil,
+    });
   },
 );
 

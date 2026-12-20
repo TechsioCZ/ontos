@@ -1,4 +1,4 @@
-import { FullSearchIntentSchema, textPurposeMatches } from '../../shared/domain/full-search-intent.ts';
+import { FullSearchIntentSchema, textPurposeMatches } from '@app/commerce-search-contracts/domain/full-search-intent';
 import { Effect, Schema } from 'effect';
 
 import {

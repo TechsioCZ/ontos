@@ -24,7 +24,7 @@ import {
   OptionsSectionSchema,
 } from '../../shared/configuration/policy.ts';
 import type { ConfigurationTarget, SearchOptionsPatchSchema } from '../../shared/configuration/policy.ts';
-import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
+import type { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
 import {
   CommerceSearchCapabilities,
   catalogSearchSourceAttestation,
@@ -56,9 +56,15 @@ import type {
   ConfigurationScopeFacts,
 } from '../../src/configuration/lifecycle/operations.ts';
 import type { SectionEdit } from '../../src/configuration/lifecycle/save.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import {
+  BUSINESS_DEFAULTS_VERSION,
+  BusinessDefaultsCatalog,
+  discoveryDefaultsV1,
+  discoveryDefaultsV2,
+} from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
+import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 
 const fixtureEnrollment = defineDatabaseIdentityEnrollment([]);
 
@@ -309,12 +315,16 @@ const promoteLane = (store: Store, params: readonly Parameter[], refused: Readon
 };
 
 interface GroupUnitRow {
+  readonly channel: string;
   readonly group_kind: string | null;
   readonly profile_fingerprint: string | null;
   readonly slice_id: string;
+  readonly storefront_application_id: string;
   readonly unit_id: string | null;
   readonly unit_state: string | null;
 }
+/** Every slice of these tests is a Guest slice of a storefront whose registration its owner basis names. */
+const slicePageChoice = { channel: 'B2C', storefront_application_id: TEST_STOREFRONT_REGISTRATION } as const;
 const groupUnitRows = (store: Store): GroupUnitRow[] =>
   store.slices
     .filter(({ state }) => state !== 'RETIRED')
@@ -323,8 +333,18 @@ const groupUnitRows = (store: Store): GroupUnitRow[] =>
         (unit) => unit.storefrontAppId === slice.storefrontAppId && unit.languageTag === slice.languageTag,
       );
       return units.length === 0
-        ? [{ group_kind: null, profile_fingerprint: null, slice_id: slice.sliceId, unit_id: null, unit_state: null }]
+        ? [
+            {
+              ...slicePageChoice,
+              group_kind: null,
+              profile_fingerprint: null,
+              slice_id: slice.sliceId,
+              unit_id: null,
+              unit_state: null,
+            },
+          ]
         : units.map((unit) => ({
+            ...slicePageChoice,
             group_kind: unit.group,
             profile_fingerprint: unit.profileFingerprint,
             slice_id: slice.sliceId,
@@ -381,6 +401,7 @@ const pointGroupUnits = (store: Store, params: readonly Parameter[]) => {
 /** A scripted PostgreSQL session over an in-memory store, with BEGIN/ROLLBACK snapshots. */
 const harness = Effect.fn('test.lifecycleHarness')(function* harness(
   currentSeal: (lane: Lane, store: Store) => boolean = () => true,
+  start: 'new' | 'existing' = 'existing',
 ) {
   const statements: Statement[] = [];
   let store: Store = {
@@ -395,6 +416,15 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     rows: emptyRows(),
     slices: initialSlices(),
   };
+  if (start === 'existing') {
+    store.rows.heads.push({
+      activeGeneration: 0,
+      draftVersion: 0,
+      initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+      tenantId,
+      updatedAt: '2026-12-04 10:00:00+00',
+    });
+  }
   // The seller's runner already serves the group units of the default options for every storefront.
   const defaults = yield* resolveEffectivePolicy({
     businessDefaults: discoveryDefaultsV1,
@@ -410,6 +440,7 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
         'content.publication': { adapterRevision: 'v1', kind: 'installed' },
       },
       options: defaults.options,
+      pageChoice: Option.some(pageChoiceOf(TEST_STOREFRONT_REGISTRATION)),
       scope: { languageTag: 'en', storefrontAppId },
     });
     store.groupUnits.push(
@@ -1426,19 +1457,41 @@ describe('configuration lifecycle commands', () => {
     }),
   );
 
+  it.effect('pins the current defaults for a new Tenant', () =>
+    Effect.gen(function* newTenant() {
+      const h = yield* harness(() => true, 'new');
+      const draft = yield* h.save(tenantOptions({}), tenant);
+      expect(h.store().rows.heads[0]).toMatchObject({ initialDefaultsVersion: BusinessDefaultsCatalog.currentVersion });
+      expect(h.store().rows.revisions[0]).toMatchObject({
+        businessDefaultsVersion: BusinessDefaultsCatalog.currentVersion,
+        revisionId: draft.revisionId,
+      });
+    }),
+  );
   it.effect('binds a defaults adoption to the pin of the validated draft head', () =>
     Effect.gen(function* adoptDefaults() {
       const h = yield* harness();
-      const base = yield* h.save(tenantOptions({}), tenant);
-      yield* h.establish(base.revisionId, tenant);
-      const adoption = yield* h.save({ section: 'DEFAULTS_ADOPTION', version: BUSINESS_DEFAULTS_VERSION }, tenant);
+      const base = yield* h.save(summerOptions({ autocompleteEnabled: false }), summerTarget);
+      yield* h.establish(base.revisionId, summerTarget);
+      expect(h.store().rows.revisions[0]).toMatchObject({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION });
+      const version = BusinessDefaultsCatalog.currentVersion;
+      const adoption = yield* h.save({ section: 'DEFAULTS_ADOPTION', version }, tenant);
+      expect(yield* h.run((commands) => commands.draftAuditEvidence(adoption.revisionId))).toMatchObject({
+        businessDefaultsVersion: version,
+        operation: 'DEFAULTS_ADOPTION',
+        previousRevisionId: base.revisionId,
+        target: tenant,
+      });
+      expect(storedSection(h.store(), adoption.revisionId, 'optionsFingerprint')).toEqual(
+        storedSection(h.store(), base.revisionId, 'optionsFingerprint'),
+      );
       const { validationId } = yield* h.readyValidation(adoption.revisionId, tenant);
-      const other = 'ontos-commerce-search-defaults-v2';
+      const other = 'unsupported';
       expect(
         yield* Effect.flip(h.activate({ kind: 'ADOPT_DEFAULTS', validationId, version: other }, tenant)),
       ).toBeInstanceOf(InvalidConfigurationWrite);
       const invocation = crypto.randomUUID();
-      const adopt = { kind: 'ADOPT_DEFAULTS', validationId, version: BUSINESS_DEFAULTS_VERSION } as const;
+      const adopt = { kind: 'ADOPT_DEFAULTS', validationId, version } as const;
       const mark = h.statements.length;
       const adopted = yield* h.activate(adopt, tenant, { actionInvocationId: invocation });
       expectLockedResolution(h.since(mark));
@@ -1452,8 +1505,11 @@ describe('configuration lifecycle commands', () => {
           h.activate({ ...adopt, version: other }, tenant, { actionInvocationId: invocation, expectedGeneration: 1 }),
         ),
       ).toBeInstanceOf(InvocationConflict);
-      const unknownPin = yield* h.save({ section: 'DEFAULTS_ADOPTION', version: other }, tenant);
-      expect(yield* Effect.flip(h.validate(unknownPin.revisionId, tenant))).toBeInstanceOf(InvalidConfigurationWrite);
+      for (const rejected of [other, version, BUSINESS_DEFAULTS_VERSION]) {
+        expect(yield* Effect.flip(h.save({ section: 'DEFAULTS_ADOPTION', version: rejected }, tenant))).toBeInstanceOf(
+          InvalidConfigurationWrite,
+        );
+      }
     }),
   );
 
@@ -1590,6 +1646,45 @@ describe('configuration lifecycle commands', () => {
       });
     }),
   );
+
+  it.effect('reads back the revision before and after each save and activation as its audit evidence', () =>
+    Effect.gen(function* auditEvidence() {
+      const h = yield* harness();
+      const first = yield* h.save(tenantOptions({}), tenant);
+      const live = yield* h.establish(first.revisionId, tenant);
+      const shop = yield* h.save(summerOptions(queryChange), summerTarget);
+      const shopLive = yield* h.establish(shop.revisionId, summerTarget);
+      const evidence = yield* h.run((commands) =>
+        Effect.all(
+          [
+            commands.draftAuditEvidence(first.revisionId),
+            commands.activationAuditEvidence(live.activationId),
+            commands.draftAuditEvidence(shop.revisionId),
+            commands.activationAuditEvidence(shopLive.activationId),
+          ],
+          { concurrency: 1 },
+        ),
+      );
+      expect(evidence).toStrictEqual([
+        { operation: 'OPTIONS', revisionId: first.revisionId, target: tenant },
+        { operation: 'ACTIVATE', revisionId: first.revisionId, target: tenant },
+        {
+          operation: 'OPTIONS',
+          previousRevisionId: first.revisionId,
+          revisionId: shop.revisionId,
+          target: summerTarget,
+        },
+        {
+          operation: 'ACTIVATE',
+          previousRevisionId: first.revisionId,
+          revisionId: shop.revisionId,
+          target: summerTarget,
+        },
+      ]);
+      const unknownRevision = yield* Effect.flip(h.run((commands) => commands.draftAuditEvidence(crypto.randomUUID())));
+      expect(unknownRevision).toBeInstanceOf(ConfigurationPersistenceUnavailable);
+    }),
+  );
 });
 
 const functionSql = (name: string) =>
@@ -1677,6 +1772,68 @@ describe('configuration group units', () => {
       );
       yield* h.establish(off.revisionId, tenant);
       expect(pointers(h.store()).map(({ contentUnitId }) => contentUnitId)).toEqual([null, null, null]);
+    }),
+  );
+
+  it.effect('adopts newer defaults only once the units they change serve, keeping every override as it was', () =>
+    Effect.gen(function* adoptWithRebuild() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions({}), tenant);
+      yield* h.establish(initial.revisionId, tenant);
+      // Summer states the v1 Content text default explicitly and overrides autocomplete; winter inherits everything.
+      const contentTextOff = { enabled: false, key: { kind: 'CONTENT_TEXT' } } as const;
+      const shop = yield* h.save(summerOptions({ autocompleteEnabled: false, fields: [contentTextOff] }), summerTarget);
+      yield* h.establish(shop.revisionId, summerTarget);
+      const [summerContent, winterContent] = [
+        servingUnit(h.store(), summer, 'CONTENT'),
+        servingUnit(h.store(), winter, 'CONTENT'),
+      ];
+      const version = BusinessDefaultsCatalog.currentVersion;
+      const adoption = yield* h.save({ section: 'DEFAULTS_ADOPTION', version }, tenant);
+
+      // Only winter's Content profile changes (its text joins): its unit is requested, no Product lane is, and the
+      // adoption waits while the old units keep answering.
+      const mark = h.statements.length;
+      const blocked = yield* h.validate(adoption.revisionId, tenant);
+      expect([blocked.outcome, blocked.problems]).toEqual(['BLOCKED', ['GROUP_GENERATION_REQUIRED']]);
+      expect(routineCalls(h.since(mark), REQUEST)).toEqual([]);
+      const requested = h.store().groupUnits.filter(({ state }) => state === 'REQUESTED');
+      expect(requested.map(({ group, storefrontAppId }) => `${storefrontAppId}:${group}`)).toEqual([
+        `${winter}:CONTENT`,
+      ]);
+      expect(
+        yield* Effect.flip(h.activate({ kind: 'ADOPT_DEFAULTS', validationId: blocked.validationId, version }, tenant)),
+      ).toBeInstanceOf(StaleValidation);
+      expect(h.generation()).toBe(2);
+
+      yield* h.verifyLanes();
+      const ready = yield* h.validate(adoption.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      yield* h.activate({ kind: 'ADOPT_DEFAULTS', validationId: ready.validationId, version }, tenant);
+      expect(h.generation()).toBe(3);
+      const contentPointer = (sliceId: string) =>
+        pointers(h.store()).find((pointer) => pointer.sliceId === sliceId)?.contentUnitId;
+      expect([contentPointer(sliceA1), contentPointer(sliceB1)]).toEqual([summerContent, requested[0]?.unitId]);
+      expect(contentPointer(sliceB1)).not.toBe(winterContent);
+
+      // The adopted revision resolves the new pin over the very layers the Tenant had.
+      const section = Schema.decodeUnknownSync(OptionsSectionSchema)(
+        storedSection(h.store(), adoption.revisionId, 'optionsFingerprint'),
+      );
+      const effective = (storefrontAppId: string) =>
+        resolveEffectivePolicy({
+          businessDefaults: discoveryDefaultsV2,
+          revisionId: adoption.revisionId,
+          scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag: 'en', storefrontAppId, tenantId }),
+          section,
+        }).pipe(
+          Effect.map(({ options }) => ({
+            autocomplete: options.autocompleteEnabled,
+            contentText: options.fields.find(({ key }) => key.kind === 'CONTENT_TEXT')?.enabled,
+          })),
+        );
+      expect(yield* effective(summer)).toEqual({ autocomplete: false, contentText: false });
+      expect(yield* effective(winter)).toEqual({ autocomplete: true, contentText: true });
     }),
   );
 

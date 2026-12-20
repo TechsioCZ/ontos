@@ -114,7 +114,7 @@ const customerPriceContext = Effect.fn('RetailPricingAlternatives.context')(func
   ) {
     return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }
-  return { customerExpiry: customerExpiry.value, view };
+  return { customerExpiry: customerExpiry.value, market, view };
 });
 
 type Listing = typeof StorefrontProductSearchResponseSchema.Type;
@@ -381,7 +381,10 @@ const askPricing = Effect.fnUntraced(function* askPricing(
     return yield* unavailable();
   }
   const dispatchedAt = DateTime.makeUnsafe(window.dispatchedAt);
-  return { answer, checkedAt, dispatchedAt, pairs, request, retailPricing, validUntil: expires, withoutPrice };
+  // The storefront's display purchasing context of the Market, issued for this request: a stocked listing asks
+  // Availability in it rather than asking Customer Context again.
+  const { market } = context;
+  return { answer, checkedAt, dispatchedAt, market, pairs, request, retailPricing, validUntil: expires, withoutPrice };
 });
 
 /** Three single-use grants from the listing budget: storefront Market, customer context, customer Pricing. */

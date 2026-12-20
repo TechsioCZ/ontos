@@ -171,7 +171,8 @@ const readEnrolment = (read: EnrolmentPageRead, storefrontAppId: string) => {
 /** Customer Context's B2B basis answer in the planner's terms; an unsure owner is UNAVAILABLE. */
 const basisObservation = (answer: B2bDiscoverySliceBasisResponse): CounterpartyBasisObservation => {
   if (answer.outcome === 'ELIGIBLE_PROJECTION_BASIS') {
-    return { basis: { basisKey: answer.basis.basisKey, tuple: answer.basis.tuple }, outcome: answer.outcome };
+    const { basisKey, storefrontApplicationId, tuple } = answer.basis;
+    return { basis: { basisKey, storefrontApplicationId, tuple }, outcome: answer.outcome };
   }
   return answer.outcome === 'NOT_APPLICABLE' ? { outcome: 'NOT_APPLICABLE' } : { outcome: 'UNAVAILABLE' };
 };

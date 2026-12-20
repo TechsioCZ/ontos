@@ -6,6 +6,13 @@ import type {
 } from '@app/storefront-foundation/render/view';
 import type { ComboboxItemGroup } from '@techsio/ui-kit/molecules/combobox';
 import type { Labels } from '../storefront/labels.ts';
+import type { SearchAnswer, SearchRefusal } from './search-wire.ts';
+
+/** The panel's own outage text for an outage, and the specific refusal for every other reason. */
+const refusalTextOf = (reason: SearchRefusal, labels: Labels) =>
+  reason === 'SEARCH_UNAVAILABLE' ? labels.search.box.unavailable : labels.search.refusal[reason];
+export const suggestionErrorOf = (answer: SearchAnswer | undefined, labels: Labels) =>
+  answer?.outcome === 'REFUSED' ? refusalTextOf(answer.reason, labels) : undefined;
 
 export interface SuggestionData {
   readonly exact?: 'variant' | 'package';

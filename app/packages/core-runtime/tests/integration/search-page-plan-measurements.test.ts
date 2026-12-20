@@ -312,8 +312,11 @@ interface PlanNode {
   readonly 'Index Name'?: string;
   readonly 'Node Type': string;
   readonly Output?: readonly string[];
+  readonly 'Plan Rows'?: number;
   readonly Plans?: readonly PlanNode[];
   readonly 'Relation Name'?: string;
+  readonly 'Rows Removed by Filter'?: number;
+  readonly 'Rows Removed by Join Filter'?: number;
   readonly 'Shared Hit Blocks'?: number;
   readonly 'Shared Read Blocks'?: number;
   readonly Strategy?: string;
@@ -329,8 +332,11 @@ const PlanNodeSchema: Schema.Codec<PlanNode> = Schema.Struct({
   'Index Name': Schema.optionalKey(Schema.String),
   'Node Type': Schema.String,
   Output: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+  'Plan Rows': Schema.optionalKey(Schema.Number),
   Plans: Schema.suspend(() => PlanNodeSchema).pipe(Schema.Array, Schema.optionalKey),
   'Relation Name': Schema.optionalKey(Schema.String),
+  'Rows Removed by Filter': Schema.optionalKey(Schema.Number),
+  'Rows Removed by Join Filter': Schema.optionalKey(Schema.Number),
   'Shared Hit Blocks': Schema.optionalKey(Schema.Number),
   'Shared Read Blocks': Schema.optionalKey(Schema.Number),
   Strategy: Schema.optionalKey(Schema.String),
@@ -360,6 +366,10 @@ interface Explained {
   /** Absent for a statement `auto_explain` logged: it reports execution only. */
   readonly planningMs: number | null;
 }
+
+const nodesOf = (node: PlanNode): readonly PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
+const LISTING_FILTERED = 'listing-category-filter';
+const PAGE = 'page';
 
 /** One statement's plan, executed with ANALYZE, BUFFERS and VERBOSE in a read-only snapshot as the runtime role. */
 const explain = (statement: CapturedStatement) =>
@@ -469,8 +479,6 @@ const candidatePlans = (statement: CapturedStatement, settings: readonly string[
     }),
   );
 
-const nodesOf = (node: PlanNode): readonly PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
-
 /** The indexes a plan reads through, once each, in plan order. */
 const indexesOf = (root: PlanNode): readonly string[] => [
   ...new Set(nodesOf(root).flatMap((node) => (node['Index Name'] === undefined ? [] : [node['Index Name']]))),
@@ -528,7 +536,6 @@ interface MeasuredCase {
 }
 
 const LISTING = 'listing';
-const LISTING_FILTERED = 'listing-category-filter';
 const SPARSE = 'sparse-search';
 const COUNTS = [
   { facet: 'brand', kind: 'terms', limit: 20 },
@@ -557,7 +564,6 @@ const CASES: readonly MeasuredCase[] = [
 ];
 
 /** What a captured statement is: the page (hits, total, counts) or the details of its page rows. */
-const PAGE = 'page';
 const DETAILS = 'details';
 const NESTED_CANDIDATES = 'page/candidates';
 type StatementKind = typeof DETAILS | typeof NESTED_CANDIDATES | typeof PAGE;
@@ -595,6 +601,48 @@ interface Measurement {
   readonly kind: StatementKind;
 }
 
+/** PostgreSQL averages rows per loop (rounded), but reports cumulative buffer counts. */
+const listingWork = (root: PlanNode): string => {
+  const ranked = nodesOf(root)
+    .flatMap((node) => {
+      const loops = node['Actual Loops'] ?? 0;
+      const actual = node['Actual Rows'] ?? 0;
+      const rows = actual * loops;
+      const filtered = (node['Rows Removed by Filter'] ?? 0) * loops;
+      const joined = (node['Rows Removed by Join Filter'] ?? 0) * loops;
+      if (loops <= 1 && joined === 0 && filtered === 0) {
+        return [];
+      }
+      const name = node['CTE Name'] ?? node['Relation Name'] ?? node['Index Name'] ?? '';
+      const identifier = /^[a-zA-Z_]\w{0,62}$/u.test(name) ? name : '-';
+      const fields = [
+        node['Node Type'].replaceAll(' ', '_'),
+        identifier,
+        node['Plan Rows'] ?? '-',
+        actual,
+        loops,
+        rows,
+        joined,
+        filtered,
+        node['Shared Hit Blocks'] ?? '-',
+        node['Shared Read Blocks'] ?? '-',
+      ];
+      return [{ node, text: fields.join(':'), work: rows + joined + filtered }];
+    })
+    .toSorted((a, b) => b.work - a.work);
+  // Keep the busiest rescan and index probe visible even when joins dominate the ranking.
+  const selected = new Set(ranked.slice(0, 8));
+  const cte = ranked.find(({ node }) => node['Node Type'] === 'CTE Scan' && (node['Actual Loops'] ?? 0) > 1);
+  const probe = ranked.find(({ node }) => node['Index Name'] !== undefined && (node['Actual Loops'] ?? 0) > 1);
+  if (cte !== undefined) {
+    selected.add(cte);
+  }
+  if (probe !== undefined) {
+    selected.add(probe);
+  }
+  return `work_type_name_est_actual_loops_rows_join_removed_filter_removed_hit_read=${listed([...selected].map(({ text }) => text))}`;
+};
+
 /** Logs one line for one statement and returns its measurement. */
 const report = (corpus: number, caseKey: string, kind: StatementKind, rows: number, explained: Explained) =>
   Effect.gen(function* reportStatement() {
@@ -624,6 +672,7 @@ const report = (corpus: number, caseKey: string, kind: StatementKind, rows: numb
         `seq_scans=${listed(scans)}`,
         `indexes=${listed(indexesOf(plan))}`,
         ...counted,
+        ...(kind === PAGE && (caseKey === LISTING || caseKey === LISTING_FILTERED) ? [listingWork(plan)] : []),
       ].join(' '),
     );
     return {

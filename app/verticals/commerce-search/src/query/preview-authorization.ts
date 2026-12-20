@@ -14,7 +14,9 @@ import type { Scope } from 'effect';
 import { Aead, CryptoError, SecureRandom } from 'effect/crypto';
 import { storefrontEdgeRelay } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
-import type { PreviewRequest } from './preview.ts';
+import type { StaffPreviewAuthorizeRequestSchema } from '@app/commerce-search-contracts/domain/preview';
+
+type StaffQuestion = typeof StaffPreviewAuthorizeRequestSchema.Type;
 
 interface PreviewRing {
   readonly activeKeyId: string;
@@ -65,17 +67,20 @@ const keyFor = Effect.fnUntraced(function* keyFor(ring: PreviewRing, id: string)
   }
   return yield* Aead.fromCryptoKey(Aead.aes256Gcm, key).pipe(Effect.catchTag('CryptoError', failUnavailable));
 });
-const binding = (request: PreviewRequest, scope: OperationalScope, composition: string, id: string) =>
-  utf8(
-    coreSearchStableJson([purpose, id, scope.tenantId, scope.legalEntityId, scope.correlationId, composition, request]),
-  );
+/**
+ * What a receipt is sealed to: the Tenant, the selling company, the release and the exact request, its nonce included.
+ * Not the correlation id: each read takes it unverified from its own caller's header, so it names a request in the logs
+ * and proves nothing about who asks.
+ */
+const binding = (request: StaffQuestion, scope: OperationalScope, composition: string, id: string) =>
+  utf8(coreSearchStableJson([purpose, id, scope.tenantId, scope.legalEntityId, composition, request]));
 
 /**
  * Called only after the protected staff read has authorized the operation. Query text is AAD, never payload.
  * `namesMerchandisingRules` is the access gate's answer for the same staff member and scope, sealed into the receipt.
  */
 export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePreviewAuthorization(
-  request: PreviewRequest,
+  request: StaffQuestion,
   staff: OperationalScope,
   namesMerchandisingRules: boolean,
 ) {
@@ -86,7 +91,6 @@ export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePrevie
     staff.authMethod !== 'session' ||
     staff.authenticationNamespaceId !== STAFF_AUTHENTICATION_NAMESPACE_ID ||
     !Schema.is(Schema.NonEmptyString)(staff.legalEntityId) ||
-    !Schema.is(Schema.NonEmptyString)(staff.correlationId) ||
     !Schema.is(Schema.NonEmptyString)(composition) ||
     'cursor' in request.intent
   ) {
@@ -118,7 +122,7 @@ export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePrevie
 }, Effect.scoped);
 
 export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPreviewAuthorization(
-  request: PreviewRequest,
+  request: StaffQuestion,
   guest: OperationalScope,
   proof: Redacted.Redacted,
 ) {
@@ -126,9 +130,9 @@ export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPrev
   const relay = storefrontEdgeRelay(guest);
   if (
     !Schema.is(Schema.NonEmptyString)(composition) ||
-    !Schema.is(Schema.NonEmptyString)(guest.correlationId) ||
     !Schema.is(Schema.NonEmptyString)(guest.legalEntityId) ||
-    // The shared storefront admission can carry an earlier correlation. Preview requires a fresh delegation.
+    // The shared storefront search read serves search.list, search.full and search.suggestions alone (ADR-0034,
+    // amendment of 11 December 2026): the edge relays a preview on a fresh delegation of its own.
     readVerifiedStorefrontSearchRead(guest) !== undefined ||
     relay === undefined ||
     relay.storefrontAppId !== request.storefrontAppId ||

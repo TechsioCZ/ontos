@@ -19,6 +19,8 @@ import { Clock, DateTime, Effect, Option, Predicate, Result, Schema } from 'effe
 import { buildDiscoveryDocument } from '../document/build.ts';
 import type { DiscoveryDocumentInput } from '../document/build.ts';
 import { completeCatalogRows } from '../owner-sources/catalog-rows.ts';
+import type { RunStallCode, RunStallOwner } from '../../database/run-stall.ts';
+import { DiscoveryOwnerUnavailable } from '../owner-sources/discovery-owner-unavailable.ts';
 import type { makeDiscoveryBuildSources } from '../owner-sources/clients.ts';
 import { beginRequest, statusRequest } from '../slice/coverage.ts';
 import type { DiscoveryCoverageBuildRequest, DiscoveryCoverageSlice } from '../slice/coverage.ts';
@@ -111,6 +113,8 @@ export interface DiscoveryRebuildPorts {
     basis: CatalogPage['basis'],
     proof: GuestCoverageSeal,
   ) => Effect.Effect<readonly DateTime.Utc[], ReturnType<typeof unavailable>>;
+  /** Count one more failed attempt of the run's current stall: staff evidence that never fails the run. */
+  readonly recordStall: (runId: string, stall: RunStall) => Effect.Effect<void>;
   readonly state: {
     readonly finishRun: (input: Parameters<RunState['finishRun']>[0]) => RunStateWrite<'finishRun'>;
     readonly recordRunPage: (
@@ -911,8 +915,21 @@ const continueDiscoveryStage = Effect.fn('CommerceSearch.continueDiscoveryStage'
   return staged;
 });
 
+/** The class and owner of one failed attempt; a failure that is not an owner's declared one is UNKNOWN. */
+export interface RunStall {
+  readonly code: RunStallCode;
+  readonly owner: Option.Option<RunStallOwner>;
+}
+
+// It shares the tag of every projection unavailability, so its own fields tell it apart.
+const isOwnerFailure = Schema.is(Schema.Struct(DiscoveryOwnerUnavailable.fields));
+const stallOf = (failure: Effect.Error<ReturnType<typeof advanceRun>>): RunStall =>
+  isOwnerFailure(failure)
+    ? { code: failure.failure, owner: Option.some(failure.owner) }
+    : { code: 'UNKNOWN', owner: Option.none() };
+
 /** Work on one already claimed lane; the delivery owns allocating versions, claiming and scheduling continuation. */
-export const resumeDiscoveryRun = Effect.fn('CommerceSearch.resumeDiscoveryRun')(function* resume(
+const advanceRun = Effect.fn('CommerceSearch.resumeDiscoveryRun')(function* resume(
   run: ClaimedDiscoveryRun,
   ports: DiscoveryRebuildPorts,
 ) {
@@ -984,3 +1001,7 @@ export const resumeDiscoveryRun = Effect.fn('CommerceSearch.resumeDiscoveryRun')
   const completed = yield* activateDiscoveryRun(run, ports, fence, checkpoint, progress);
   return completed === deferred ? deferred : yield* finish(completed);
 });
+
+/** A failed attempt also records why the run stalls; that record never changes the attempt's own failure. */
+export const resumeDiscoveryRun = (run: ClaimedDiscoveryRun, ports: DiscoveryRebuildPorts) =>
+  advanceRun(run, ports).pipe(Effect.tapError((failure) => ports.recordStall(run.runId, stallOf(failure))));

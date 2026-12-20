@@ -27,6 +27,7 @@ const retiredLane = {
   state: 'RETIRED',
 };
 const run = {
+  failure: { code: 'UNAVAILABLE', failedAttempts: 1, lastAttemptAt: instant, owner: 'catalog', pagesStaged: 0 },
   finishedAt: instant,
   laneId,
   runId: '22222222-2222-4222-8222-222222222222',

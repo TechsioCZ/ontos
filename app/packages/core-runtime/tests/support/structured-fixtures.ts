@@ -40,6 +40,8 @@ import { testDatabaseClients } from './database.ts';
 import type { makeTestDatabaseFromClient } from './database.ts';
 
 const projection = { projectionKey: 'test.products', sliceKey: 'store-one/cs', writerModuleKey: 'test.discovery' };
+/** The slice of a second unit of the same projection, read only as a group beside the fixture unit's page. */
+const requiringSlice = 'store-one/cs/requiring';
 const moduleId = 'test.catalog';
 const resourceType = 'test.catalog.product';
 const topic = 'test.catalog.changed.v1';
@@ -145,6 +147,12 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     resourceType,
     tenantId,
   });
+  const requiringUnit = yield* Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema)({
+    moduleId,
+    projection: { ...projection, sliceKey: requiringSlice },
+    resourceType,
+    tenantId,
+  });
 
   const lexicalScopeInput = {
     actualLanguage: 'cs',
@@ -165,7 +173,14 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
       profileInput.roles[1],
     ],
   });
-  const slice = { lexicalScope: () => lexicalScope, profile: () => fixtureProfile };
+  const requiringProfile = yield* Schema.decodeEffect(CoreSearchStructuredProfileSchema)({
+    ...profileInput,
+    requiresPageEntries: true,
+  });
+  const slice = {
+    lexicalScope: () => lexicalScope,
+    profile: (of: typeof unit) => (of.projection.sliceKey === requiringSlice ? requiringProfile : fixtureProfile),
+  };
   const registration: CoreSearchProjectionRegistration = {
     projectionKey: projection.projectionKey,
     sources: [{ moduleId, resourceType }],
@@ -296,6 +311,8 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     product,
     relevance,
     requestOf,
+    /** A second unit whose profile `requiresPageEntries`: Core reads it only as a group beside `unit`'s page. */
+    requiring: { profileFingerprint: coreSearchStructuredProfileFingerprint(requiringProfile), unit: requiringUnit },
     runtime,
     scope,
     switchStorefront,

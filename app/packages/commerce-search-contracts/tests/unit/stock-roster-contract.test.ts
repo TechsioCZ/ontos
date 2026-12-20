@@ -35,21 +35,19 @@ const unit = (n: number) => ref('product-unit', n);
 const strict = <Type, Encoded>(schema: Schema.Codec<Type, Encoded>) =>
   Schema.decodeUnknownOption(schema, STOREFRONT_SEARCH_PARSE_OPTIONS);
 
-it('asks for current stock on the internal listing hop only for a Guest or unpriced Retail shopper', () => {
+it('asks for current stock on the internal listing hop for a Guest or a Retail shopper, priced or not (#1767)', () => {
   const schema = storefrontProductSearchOperation.request;
   const stocked = { ...request, stock: 'current' };
   for (const input of [
     stocked,
     { ...stocked, retail },
+    { ...stocked, retail: { ...retail, pricing: 'one_unit' } },
     { filters: { categories: [ref('product-category', 9)] }, languageTag, stock: 'current' },
   ]) {
     expect(Schema.decodeUnknownOption(schema)(input)).toEqual(Option.some(input));
     expect(Schema.encodeUnknownOption(schema)(input)).toEqual(Option.some(input));
     expect(Schema.decodeUnknownOption(Schema.toType(schema))(input)).toEqual(Option.some(input));
   }
-  expect(Schema.decodeUnknownOption(schema)({ ...stocked, retail: { ...retail, pricing: 'one_unit' } })).toEqual(
-    Option.none(),
-  );
   expect(Schema.decodeUnknownOption(schema)({ ...stocked, b2b })).toEqual(Option.none());
   expect(Schema.decodeUnknownOption(schema)({ ...request, stock: 'live' })).toEqual(Option.none());
 });

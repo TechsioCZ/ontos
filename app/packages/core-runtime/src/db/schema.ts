@@ -2271,6 +2271,11 @@ export const searchStructuredEntries = enableCoreGovernedRls(
        */
       relatedRefs: text('related_refs').array(),
       /**
+       * The resource ids of the page's scope a public entry of a group unit requires (`requiredResourceIds`): a group
+       * read beside a page sees the entry only while that scope holds an entry of each. Null for none.
+       */
+      requiredResourceIds: text('required_resource_ids').array(),
+      /**
        * The resource id of a public entry; null for a staff entry, which has no index row. Declared
        * last: it is computed from `unit_id` and `resource_id`.
        */

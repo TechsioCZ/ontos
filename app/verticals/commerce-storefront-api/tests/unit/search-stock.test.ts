@@ -20,13 +20,20 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
-import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from '../../api/ingress/channel-routes.ts';
+import {
+  AdmittedRouteDeadline,
+  channelRouteOwnerAttempts,
+  listingQuestionOwnerAttempts,
+} from '../../api/ingress/channel-routes.ts';
 import {
   answerSearchFull,
   answerSearchList,
   productSearchQuestion,
   searchQuestion,
 } from '../../api/ingress/search-ingress.ts';
+
+/** What Search states of every listing: the storefront's price policy and the orders it offers this question. */
+const searchOffer = { metricScope: 'MATCHING_SELECTIONS', sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'] };
 
 const tenantId = '50000000-0000-4000-8000-000000000001';
 const sellerId = '70000000-0000-4000-8000-000000000001';
@@ -239,6 +246,8 @@ interface StockScenario {
   readonly availability?: 'outage';
   readonly customer?: boolean;
   readonly facets?: boolean;
+  /** Search's facet hypotheses of the page (`metricFacets`), when the edge asked them. */
+  readonly metricFacets?: Schema.Json;
   readonly next?: string;
   readonly roster?: Schema.Json;
 }
@@ -266,7 +275,9 @@ const searchAnswerBody = (
   if (route === 'search.list') {
     return {
       appliedSort: 'RELEVANCE' as const,
+      ...searchOffer,
       ...(scenario.facets === true ? { facets: { groups: [], state: 'ready' as const } } : undefined),
+      ...(scenario.metricFacets === undefined ? undefined : { metricFacets: scenario.metricFacets }),
       products,
       state: 'results' as const,
     };
@@ -453,6 +464,20 @@ describe('Stock in the Product listing (#1687, #1696, #1767)', () => {
     }),
   );
 
+  it.effect(
+    'answers a stocked listing on a route budgeted for a priced listing alone, as before stock beside prices',
+    () =>
+      Effect.gen(function* pricedListingBudget() {
+        // A deployment not yet raised for the priced and stocked listing still answers every question it answered.
+        const attempts = listingQuestionOwnerAttempts({ priced: true, stocked: false });
+        expect(attempts).toBe(channelRouteOwnerAttempts('search.list') - 1);
+        expect(listingQuestionOwnerAttempts({ priced: false, stocked: true })).toBe(attempts);
+        const { audiences, outcome } = yield* exchange('search.list', stocked, { attempts });
+        expect(listedItems(outcome)[0]?.stock?.state).toBe('IN_STOCK');
+        expect(audiences).toEqual(['commerce-search', 'commerce-customer-context', 'availability']);
+      }),
+  );
+
   it.effect('refuses stock on a route allowed only three attempts before asking any owner', () =>
     Effect.gen(function* tooFewAttempts() {
       const { audiences, calls, outcome } = yield* exchange('search.list', stocked, { attempts: 3 });
@@ -521,7 +546,7 @@ describe('Stock in the Product listing (#1687, #1696, #1767)', () => {
   );
 
   it.effect(
-    'adds the in_stock facet count to a complete faceted answer and turns facets unavailable under a filter',
+    'adds the in_stock count to a complete faceted answer and, under a filter, counts each value by its own answer',
     () =>
       Effect.gen(function* inStockFacet() {
         const faceted = yield* exchange('search.list', { ...stocked, facets: true }, { facets: true });
@@ -529,14 +554,45 @@ describe('Stock in the Product listing (#1687, #1696, #1767)', () => {
           items: [{ count: 1, key: { kind: 'stock' }, kind: 'in_stock' }],
           state: 'ready',
         });
-        const filtered = yield* exchange(
-          'search.list',
-          { ...stocked, facets: true, filters: { stock: { inStock: true } } },
-          { facets: true },
-        );
-        const filteredAnswer = listingAnswerOf(filtered.outcome);
-        expect(filteredAnswer.facets).toStrictEqual({ state: 'unavailable' });
-        expect(filteredAnswer.total).toBe(1);
+        expect(searchCallOf(faceted.calls)).not.toHaveProperty('metricFacets');
+        const filteredPayload = { ...stocked, facets: true, filters: { stock: { inStock: true } } } as const;
+        // Without Search's hypotheses no count can be stated under the filter: never Search's unfiltered counts.
+        const unnamed = yield* exchange('search.list', filteredPayload, { facets: true });
+        expect(searchCallOf(unnamed.calls)).toMatchObject({ facets: 'include', metricFacets: 'evaluate' });
+        expect(listingAnswerOf(unnamed.outcome).facets).toStrictEqual({ state: 'unavailable' });
+        expect(listingAnswerOf(unnamed.outcome).total).toBe(1);
+        // Brand 1 holds both Products; only A is in stock. Brand 2 holds only B, which is not. The Category group could
+        // bring in Products outside the answer.
+        const brand = (resourceId: string) => ({ brandRef: catalogRef('brand', resourceId), kind: 'brand' });
+        const holds = (...products: readonly (typeof a)[]) =>
+          products.map(({ productRef, unitRef: unit, variantRef }) => ({
+            productRef,
+            variants: [{ unitRef: unit, variantRef }],
+          }));
+        const otherBrand = '10000000-0000-4000-8000-00000000000e';
+        const category = { categoryRef: catalogRef('product-category', otherBrand), kind: 'category' };
+        const metricFacets = [
+          {
+            key: { kind: 'brand' },
+            state: 'evaluated',
+            values: [
+              { products: holds(a, b), value: brand(brandId) },
+              { products: holds(b), value: brand(otherBrand) },
+            ],
+          },
+          { key: { kind: 'category' }, state: 'uncounted', values: [{ value: category }] },
+        ];
+        const counted = yield* exchange('search.list', filteredPayload, { facets: true, metricFacets });
+        const answer = listingAnswerOf(counted.outcome);
+        expect(answer.total).toBe(1);
+        expect(answer.facets).toStrictEqual({
+          items: [
+            { key: { kind: 'brand' }, kind: 'values', values: [{ count: 1, value: { brandId, kind: 'brand' } }] },
+            { count: 1, key: { kind: 'stock' }, kind: 'in_stock' },
+          ],
+          state: 'ready',
+          uncounted: [{ key: { kind: 'category' }, values: [{ value: { categoryId: otherBrand, kind: 'category' } }] }],
+        });
       }),
   );
 

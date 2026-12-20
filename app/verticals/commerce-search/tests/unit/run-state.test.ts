@@ -2,7 +2,7 @@ import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catal
 import { ScopedRoutineInvocationError, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -13,6 +13,7 @@ import {
   GROUP_POINTER_GENERATION_SQL,
   runRoutines,
 } from '../../src/projection/run/routines.sql.ts';
+import { contentPageChoice } from '../../src/projection/groups/page-choice.ts';
 import { groupUnitState } from '../../src/projection/groups/units.ts';
 import {
   claimRunnerLease,
@@ -115,7 +116,7 @@ describe('projection run state', () => {
         attributeRoleBindings: binding,
         expectedConfigurationGeneration: 7,
         expectedProfileFingerprint: 'profile',
-        groupUnits,
+        groupUnits: groupUnits.map((unit) => ({ ...unit, pageChoice: Option.none() })),
         laneId,
       };
       const plan = {
@@ -194,7 +195,15 @@ describe('projection run state', () => {
           seal.coreInvalidationRevision,
           deadlineIso,
         ],
-        [tenantId, legalEntityId, laneId, boundJson(binding), 7, 'profile', boundJson(groupUnits)],
+        [
+          tenantId,
+          legalEntityId,
+          laneId,
+          boundJson(binding),
+          7,
+          'profile',
+          boundJson(groupUnits.map((unit) => ({ ...unit, channel: null, storefrontApplicationId: null }))),
+        ],
         [
           tenantId,
           legalEntityId,
@@ -375,7 +384,7 @@ describe('projection run state', () => {
   it('locks the tenant configuration head after admission and before seller membership or publication', () => {
     for (const operation of ['upsertSlicePlan', 'retireSlice'] as const) {
       expect(sqlFor(operation)).toMatch(
-        /END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;[\s\S]*RETURN QUERY/u,
+        /END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id, initial_defaults_version\) VALUES \(\$1, 'ontos-commerce-search-defaults-v2'\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;[\s\S]*RETURN QUERY/u,
       );
     }
   });
@@ -383,10 +392,10 @@ describe('projection run state', () => {
   it('guards scope and rejects SQL NULL before initializing the head, then fences seller promotion', () => {
     const promotion = sqlFor('promoteLane');
     expect(promotion).toMatch(
-      /USING ERRCODE = '42501';\s+END IF;\s+IF \$4 IS NULL OR jsonb_typeof\(\$7\) IS DISTINCT FROM 'array' THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads/u,
+      /USING ERRCODE = '42501';\s+END IF;\s+IF \$4 IS NULL THEN RETURN; END IF;\s+IF jsonb_typeof\(\$7\) IS DISTINCT FROM 'array' THEN RETURN; END IF;\s+IF EXISTS \(\s+SELECT 1 FROM jsonb_array_elements\(\$7\) AS wanted\(w\)[^;]*w->>'channel' IN \('B2B', 'B2C'\)[^;]*IS NOT TRUE\s+\) THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.projection_runners runner\s+WHERE runner\.tenant_id = \$1 AND runner\.selling_legal_entity_id = \$2\s+FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads/u,
     );
     expect(promotion).toMatch(
-      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices s[^;]*FOR UPDATE OF s;/u,
+      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id, initial_defaults_version\) VALUES \(\$1, 'ontos-commerce-search-defaults-v2'\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.discovery_slices s[^;]*FOR UPDATE OF s;/u,
     );
     expect(promotion).toMatch(
       /FOR UPDATE OF s;\s+IF NOT FOUND THEN RETURN; END IF;\s+PERFORM 1 FROM commerce_search\.slice_lanes l[^;]*l\.lane_id IN \(\$3, s\.serving_lane_id\)\s+ORDER BY l\.lane_id FOR UPDATE OF l;\s+PERFORM 1 FROM commerce_search\.slice_runs r[^;]*FOR UPDATE OF r;\s+RETURN QUERY\s+WITH wanted AS \([^;]*\),\s+target AS MATERIALIZED/u,
@@ -430,9 +439,30 @@ describe('projection run state', () => {
       'integer',
     ]);
     expect(attach).toMatch(
-      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.projection_runners runner WHERE [^;]*runner\.lease_owner = \$3[^;]*\) THEN RETURN; END IF;\s+IF jsonb_typeof\(\$4\) IS DISTINCT FROM 'array' THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+RETURN QUERY/u,
+      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.projection_runners runner WHERE [^;]*runner\.lease_owner = \$3[^;]*\) THEN RETURN; END IF;\s+IF jsonb_typeof\(\$4\) IS DISTINCT FROM 'array' THEN RETURN; END IF;\s+IF EXISTS \(\s+SELECT 1 FROM jsonb_array_elements\(\$4\) AS wanted\(w\)[^;]*w->>'channel' IN \('B2B', 'B2C'\)[^;]*IS NOT TRUE\s+\) THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads/u,
+    );
+    expect(attach).toMatch(
+      /INSERT INTO commerce_search\.configuration_heads \(tenant_id, initial_defaults_version\) VALUES \(\$1, 'ontos-commerce-search-defaults-v2'\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+RETURN QUERY/u,
     );
   });
+
+  it.effect('passes the Content choice through lane promotion', () =>
+    Effect.gen(function* promotionChoice() {
+      const { scoped, statements } = recording();
+      const unit = { group: 'CONTENT', languageTag: 'cs', profileFingerprint: 'profile', storefrontAppId: 'shop' };
+      const pageChoice = contentPageChoice('B2C', sliceA);
+      yield* makeRunState(scoped(legalEntityId)).promoteLane({
+        attributeRoleBindings: binding,
+        expectedConfigurationGeneration: 7,
+        expectedProfileFingerprint: 'profile',
+        groupUnits: [{ ...unit, pageChoice }],
+        laneId,
+      });
+      expect(statements.at(-1)?.params.at(-1)).toEqual(
+        boundJson([{ channel: 'B2C', ...unit, storefrontApplicationId: sliceA }]),
+      );
+    }),
+  );
 
   it.effect('passes the generation the wanted units were computed under to attach', () =>
     Effect.gen(function* attachGeneration() {
@@ -452,7 +482,7 @@ describe('projection run state', () => {
   it('promotes a lane only with serving group units, which attach moves and retirement keeps while held', () => {
     const promote = sqlFor('promoteLane');
     expect(promote).toMatch(
-      /AND NOT EXISTS \(\s+SELECT 1 FROM wanted w\s+WHERE w\.storefront = s\.storefront_app_id AND w\.language = s\.language_tag AND NOT EXISTS \([^;]*u\.profile_fingerprint = w\.fingerprint AND u\.state = 'SERVING'\s+\)\s+\)\s+\), retired AS/u,
+      /AND NOT EXISTS \(\s+SELECT 1 FROM wanted w\s+WHERE w\.storefront = s\.storefront_app_id AND w\.language = s\.language_tag\s+AND \(w\.grp = 'CATEGORIES' OR \(w\.channel = s\.channel AND w\.registration = lower\(s\.planned_from->>'storefrontApplicationId'\)\)\) AND NOT EXISTS \([^;]*u\.profile_fingerprint = w\.fingerprint AND u\.state = 'SERVING'\s+\)\s+\)\s+\), retired AS/u,
     );
     expect(promote).toContain('category_unit_id = t.category, content_unit_id = t.content');
     expect(promote).toContain("w.grp = 'CATEGORIES'");
@@ -460,9 +490,14 @@ describe('projection run state', () => {
     const attach = sqlFor('attachGroupUnits');
     // The serving unit of the wanted profile wins; the current pointer stays only while that one is not serving yet.
     expect(attach).toMatch(
-      /THEN coalesce\(\(\s+SELECT u\.unit_id FROM wanted w JOIN commerce_search\.discovery_group_units u[^;]*u\.profile_fingerprint = w\.fingerprint AND u\.state = 'SERVING'\s+WHERE w\.storefront = s\.storefront_app_id AND w\.language = s\.language_tag AND w\.grp = 'CATEGORIES'\s+\), \(\s+SELECT u\.unit_id FROM commerce_search\.discovery_group_units u\s+WHERE u\.tenant_id = s\.tenant_id AND u\.unit_id = s\.category_unit_id AND u\.state = 'SERVING'\s+\)\) END/u,
+      /THEN coalesce\(\(\s+SELECT u\.unit_id FROM wanted w JOIN commerce_search\.discovery_group_units u[^;]*u\.profile_fingerprint = w\.fingerprint AND u\.state = 'SERVING'\s+WHERE w\.storefront = s\.storefront_app_id AND w\.language = s\.language_tag\s+AND \(w\.grp = 'CATEGORIES' OR \(w\.channel = s\.channel AND w\.registration = lower\(s\.planned_from->>'storefrontApplicationId'\)\)\) AND w\.grp = 'CATEGORIES'\s+\), \(\s+SELECT u\.unit_id FROM commerce_search\.discovery_group_units u\s+WHERE u\.tenant_id = s\.tenant_id AND u\.unit_id = s\.category_unit_id AND u\.state = 'SERVING'\s+AND u\.group_kind = 'CATEGORIES'[^;]*u\.channel = s\.channel AND u\.storefront_application_id::text = lower\(s\.planned_from->>'storefrontApplicationId'\)\)\)\s+\)\) END/u,
     );
     expect(sqlFor('retireGroupUnits')).toContain('AND (u.held_until IS NULL OR u.held_until <= clock_timestamp())');
+    // A Content unit is the one of the slice's own page choice: its channel and the registration its basis names.
+    expect(sqlFor('requestGroupUnit')).toContain("WHERE ($7 = 'CONTENT') = ($11 IS NOT NULL AND $12 IS NOT NULL)");
+    expect(sqlFor('readSlices')).toContain(
+      "CASE WHEN s.planned_from ? 'storefrontApplicationId' THEN s.planned_from->>'basisKey' END",
+    );
   });
 
   it('releases only the stale VERIFIED key on a new request for the same slice, profile and bindings', () => {
@@ -671,7 +706,7 @@ describe('projection run state', () => {
         .source;
     expect(page).toMatch(
       new RegExp(
-        String.raw`RETURN QUERY\s+INSERT INTO commerce_search\.slice_run_pages[\s\S]*\) AND r\.run_id = \$3 AND r\.status = 'RUNNING' AND \$4 >= 0 AND \$7 >= 0\s+AND r\.lease_owner = \$8 AND r\.lease_expires_at > clock_timestamp\(\) AND ${liveRunLane}\s+ON CONFLICT DO NOTHING\s+RETURNING true;`,
+        String.raw`RETURN QUERY\s+WITH staged AS \(\s+INSERT INTO commerce_search\.slice_run_pages[\s\S]*\) AND r\.run_id = \$3 AND r\.status = 'RUNNING' AND \$4 >= 0 AND \$7 >= 0\s+AND r\.lease_owner = \$8 AND r\.lease_expires_at > clock_timestamp\(\) AND ${liveRunLane}\s+ON CONFLICT DO NOTHING\s+RETURNING run_id\s+\), progressed AS \(\s+UPDATE commerce_search\.slice_runs r SET stall_attempts = NULL, stall_code = NULL, stall_owner = NULL, stalled_at = NULL\s+FROM staged WHERE r\.tenant_id = \$1 AND r\.run_id = staged\.run_id AND r\.stall_attempts IS NOT NULL\s+\)\s+SELECT true FROM staged;`,
         'u',
       ),
     );

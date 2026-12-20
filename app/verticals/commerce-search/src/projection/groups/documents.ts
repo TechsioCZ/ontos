@@ -1,5 +1,10 @@
 import type { PublicCategoryDocumentRow } from '@app/catalog-selection-contracts/public-category-documents';
-import type { PublishedSearchDocumentRow } from '@app/content-contracts/published-search-documents';
+import { PublishedSearchScopeSchema } from '@app/content-contracts/published-search-documents';
+import type {
+  PublishedSearchScope,
+  PublishedStorefrontDocumentRow,
+} from '@app/content-contracts/published-search-documents';
+import { UseKeySchema } from '@app/content-contracts/use';
 import { CoreSearchProjectionDocumentSchema, validateCoreSearchStructuredDocument } from '@app/core-runtime';
 import type { CoreSearchProjectionDocument, CoreSearchStructuredBinding } from '@app/core-runtime';
 import { coreSearchDisplayTitle, coreSearchFieldTexts } from '@app/core-runtime/search/structured/contracts';
@@ -20,6 +25,25 @@ export const CATEGORY_GROUP_MODULE = 'commerce.catalog';
 export const CATEGORY_GROUP_RESOURCE_TYPE = 'commerce.catalog.product-category';
 export const CONTENT_GROUP_MODULE = 'commerce.content';
 export const CONTENT_GROUP_RESOURCE_TYPE = 'commerce.content.page-use';
+/** The Content hit metadata naming the Products its page's title unit names. */
+export const CONTENT_NAMED_PRODUCTS = 'named-products';
+
+/**
+ * The document key of one page a storefront shows: its target and its use. A use determined at two of the storefront's
+ * targets is two pages, each with its own key.
+ */
+export const contentDocumentKey = (publicationScope: PublishedSearchScope, useKey: string) =>
+  `${publicationScope}:${useKey}`;
+
+const decodeContentKey = Schema.decodeUnknownOption(
+  Schema.Struct({ publicationScope: PublishedSearchScopeSchema, useKey: UseKeySchema }),
+);
+
+/** The target and use a Content document key names; none for a key no page has. */
+export const contentDocumentOf = (key: string) => {
+  const [publicationScope, useKey, ...rest] = key.split(':');
+  return rest.length === 0 ? decodeContentKey({ publicationScope, useKey }) : Option.none();
+};
 
 const CATEGORY_ROLE = discoveryFieldRole({ kind: 'CATEGORY_TITLE' });
 const CONTENT_TITLE_ROLE = discoveryFieldRole({ kind: 'CONTENT_TITLE' });
@@ -27,9 +51,15 @@ const CONTENT_TEXT_ROLE = discoveryFieldRole({ kind: 'CONTENT_TEXT' });
 
 /**
  * Why an owner row has no document in the unit: the row does not decode (the reader skips it), the page has no title,
- * or Core's validation refuses the document. Never owner text.
+ * its title unit names a Variant (the storefront's page read refuses every such page), or Core's validation refuses
+ * the document. Never owner text.
  */
-export const GroupDocumentSkipReasonSchema = Schema.Literals(['CORE_REFUSED', 'MISSING_TITLE', 'UNDECODABLE_ROW']);
+export const GroupDocumentSkipReasonSchema = Schema.Literals([
+  'CORE_REFUSED',
+  'MISSING_TITLE',
+  'NAMES_VARIANT',
+  'UNDECODABLE_ROW',
+]);
 export type GroupDocumentSkipReason = typeof GroupDocumentSkipReasonSchema.Type;
 
 export type GroupDocumentOutcome =
@@ -117,20 +147,36 @@ export const categoryGroupDocument = (
 };
 
 /**
- * A published page use's document, keyed by the use: the published title in role `t` and the seo summary and
+ * A published page's document, keyed by its target and use: the published title in role `t` and the seo summary and
  * description in role `d`, each only while its field is on. The Content, variant and revision ids are the hit identity
- * the fence check presents back to Content; the revision is also the source revision.
+ * the fence check presents back to Content; the revision is also the source revision. The Products the title unit
+ * names are required entries of the reader's Product page (Core reads the page for an audience only beside a
+ * Product generation holding each) and the `named-products` metadata the release check verifies; a page whose title
+ * unit names a Variant is no document, because the storefront never shows it.
  */
 export const contentGroupDocument = (
-  { contentId, revisionId, texts, title, useKey, variantId }: PublishedSearchDocumentRow,
+  {
+    contentId,
+    namedCatalog,
+    publicationScope,
+    revisionId,
+    texts,
+    title,
+    useKey,
+    variantId,
+  }: PublishedStorefrontDocumentRow,
   { binding, projectionVersion }: GroupDocumentContext,
 ): GroupDocumentOutcome => {
+  const key = contentDocumentKey(publicationScope, useKey);
   if (Option.isNone(title) || title.value.trim().length === 0) {
-    return skippedGroupDocument(useKey, 'MISSING_TITLE');
+    return skippedGroupDocument(key, 'MISSING_TITLE');
+  }
+  if (namedCatalog.variantIds.length > 0) {
+    return skippedGroupDocument(key, 'NAMES_VARIANT');
   }
   const roles = declaredRoles(binding);
   return validated(
-    useKey,
+    key,
     {
       archived: false,
       facets: [],
@@ -138,11 +184,12 @@ export const contentGroupDocument = (
         metadataId('content-id', contentId),
         metadataId('variant-id', variantId),
         metadataId('revision-id', revisionId),
+        { key: CONTENT_NAMED_PRODUCTS, kind: 'strings', value: namedCatalog.productIds },
       ],
       projectionVersion,
       ref: {
         moduleId: CONTENT_GROUP_MODULE,
-        resourceId: useKey,
+        resourceId: key,
         resourceType: CONTENT_GROUP_RESOURCE_TYPE,
         tenantId: binding.lexicalScope.tenantId,
       },
@@ -157,6 +204,7 @@ export const contentGroupDocument = (
         ],
         members: [],
         metrics: [],
+        requiredResourceIds: namedCatalog.productIds,
       },
       title: title.value,
     },

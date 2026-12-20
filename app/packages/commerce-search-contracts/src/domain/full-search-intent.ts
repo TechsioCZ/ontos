@@ -1,4 +1,4 @@
-import { StorefrontFullSearchRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
+import { StorefrontFullSearchRequestSchema } from './storefront-search.ts';
 import { Schema } from 'effect';
 
 export const textPurposeMatches = Schema.makeFilter(

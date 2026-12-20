@@ -48,10 +48,11 @@ export type D24Result<Answer> =
   | { readonly outcome: 'REFUSED'; readonly refusal: OwnerRefusal }
   | { readonly code: StorefrontProblemCode; readonly outcome: 'SESSION_REFUSED'; readonly ownerCorrelation?: string };
 
-/** What of the API's answer the page keeps: its own request id and how long it asked to wait. */
+/** What of the API's answer the page keeps: its HTTP status, its own request id and how long it asked to wait. */
 interface Observed {
   readonly ownerCorrelation?: string;
   readonly retryAfterSeconds?: number;
+  readonly status?: number;
 }
 
 /** What one attempt sends. Nothing of it comes from the browser's request: it is the deployment's and the context's. */
@@ -86,7 +87,7 @@ const observationOf = (headers: Headers.Headers): Observed =>
   withOptional(
     withOptional({}, 'ownerCorrelation', Option.getOrUndefined(Headers.get(headers, 'x-correlation-id'))),
     'retryAfterSeconds',
-    retryAfterOf(Option.getOrUndefined(Headers.get(headers, 'retry-after'))),
+    Headers.get(headers, 'retry-after').pipe(Option.getOrUndefined, retryAfterOf),
   );
 
 const refusalFrom = (failure: ClientFailure, observed: Observed): ApiRefusal | undefined => {
@@ -99,7 +100,7 @@ const refusalFrom = (failure: ClientFailure, observed: Observed): ApiRefusal | u
     failure.correlationId ?? observed.ownerCorrelation,
   );
   return withOptional(
-    withOptional(stated, 'retryAfterSeconds', observed.retryAfterSeconds),
+    withOptional(withOptional(stated, 'retryAfterSeconds', observed.retryAfterSeconds), 'status', observed.status),
     'storefrontLifecycle',
     'storefrontLifecycle' in failure ? failure.storefrontLifecycle : undefined,
   );
@@ -140,8 +141,13 @@ const recordObservation = (
   response: Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError>,
 ) =>
   Effect.tap(response, (received) =>
-    Effect.flatMap(Effect.service(D24CallScope), ({ observed }) =>
-      observed === undefined ? Effect.void : Ref.set(observed, observationOf(received.headers)),
+    D24CallScope.pipe(
+      Effect.service,
+      Effect.flatMap(({ observed }) =>
+        observed === undefined
+          ? Effect.void
+          : Ref.set(observed, { ...observationOf(received.headers), status: received.status }),
+      ),
     ),
   );
 
@@ -152,12 +158,13 @@ interface Position {
 }
 
 /** One call of the page's budget; a read outside any page is refused. */
-const spend: Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> = Effect.flatMap(
-  Effect.service(D24PageScope),
-  (page): Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> =>
+const spend: Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> = D24PageScope.pipe(
+  Effect.service,
+  Effect.flatMap((page): Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> =>
     Option.isNone(page)
       ? Effect.fail(new OwnerConfigurationError({ reason: 'A read of the Storefront API was made outside a page' }))
       : spendFrom(page.value),
+  ),
 );
 
 /** The issuer's answers about the client itself; any other refusal is about the request the deployment sent. */
@@ -184,7 +191,11 @@ const tokenFailure = (error: StorefrontTokenError): OwnerFactsError =>
 
 /** A failure that is not one of the API's declared answers: the answer was off the contract, or never came. */
 const unexpected = (failure: ClientFailure, observed: Observed): OwnerFactsError => {
-  const evidence = withOptional({ cause: withheldCause(failure) }, 'correlationId', observed.ownerCorrelation);
+  const evidence = withOptional(
+    withOptional({ cause: withheldCause(failure) }, 'correlationId', observed.ownerCorrelation),
+    'status',
+    observed.status,
+  );
   return Match.value(failure).pipe(
     Match.tag(
       'SchemaError',
@@ -286,7 +297,7 @@ export class D24Reader extends Context.Service<D24Reader, D24ReaderService>()(
             if (!worthRepeating) {
               return yield* failureOf(disposition.failure, refusal);
             }
-            yield* Effect.sleep(Option.getOrElse(pause, noPause));
+            yield* pause.pipe(Option.getOrElse(noPause), Effect.sleep);
             return yield* step({ attempts: position.attempts + 1, renewed: position.renewed });
           });
           return step({ attempts: 1, renewed: false });

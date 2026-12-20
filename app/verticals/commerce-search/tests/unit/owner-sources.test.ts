@@ -7,7 +7,7 @@ import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outb
 import type { GatewayDelegationRequest } from '@app/shared-contracts/gateway-context-server';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClientError } from 'effect/http';
 
 import { makeDiscoveryBuildSources } from '../../src/projection/owner-sources/clients.ts';
 import {
@@ -214,5 +214,86 @@ it.effect('uses the delivery message ID for both delegation and the owner read w
 
     expect(delegation).toEqual([delivery.messageId]);
     expect(requests.map(({ headers }) => headers.get(correlationHeader))).toEqual([delivery.messageId]);
+  }),
+);
+
+const problem = (status: number) => ({
+  detail: 'owner detail',
+  retryable: true,
+  status,
+  title: 'Owner problem',
+  type: `https://owner.example.test/problems/${status}`,
+});
+const catalogSources = () =>
+  makeDiscoveryBuildSources({ context, legalEntityId }, () =>
+    Effect.succeed({
+      apiBaseUrl: 'https://catalog.example.test/owner-api',
+      authorization: 'Bearer delegated' as const,
+      compositionRevision: 'resolved-release',
+      expiresAt: 1_800_000_000,
+    }),
+  );
+const failedCatalogRead = (fetch: typeof globalThis.fetch) =>
+  Schema.decodeUnknownEffect(CatalogSearchSourceRequestSchema)({ _tag: 'ROOT', limit: 2, locale: 'cs-CZ' }).pipe(
+    Effect.flatMap((input) => catalogSources().catalog(input)),
+    Effect.provideService(FetchHttpClient.Fetch, fetch),
+    Effect.flip,
+  );
+
+it.effect(
+  'classifies every status an owner answers where its client returns it, and keeps that failure as the cause',
+  () =>
+    Effect.gen(function* classifyOwnerStatuses() {
+      const classes = [
+        [400, 'INVALID'],
+        [401, 'REFUSED'],
+        [403, 'REFUSED'],
+        [404, 'NOT_FOUND'],
+        [405, 'INVALID'],
+        [409, 'CONFLICT'],
+        [410, 'NOT_FOUND'],
+        [411, 'INVALID'],
+        [422, 'REFUSED'],
+        [428, 'CONFLICT'],
+        [429, 'UNAVAILABLE'],
+        [500, 'INTERNAL'],
+        [502, 'UNAVAILABLE'],
+        [503, 'UNAVAILABLE'],
+        [504, 'TIMEOUT'],
+        [418, 'UNKNOWN'],
+      ] as const;
+      for (const [status, failure] of classes) {
+        const answer = yield* failedCatalogRead(() =>
+          Promise.resolve(
+            Response.json(problem(status), { headers: { 'content-type': 'application/problem+json' }, status }),
+          ),
+        );
+        expect(answer, String(status)).toMatchObject({
+          code: 'core_search_projection_unavailable',
+          failure,
+          owner: 'catalog',
+        });
+        // The owner's own failure stays the cause: here the client's status error with the owner's response.
+        expect(HttpClientError.isHttpClientError(answer.cause), String(status)).toBe(true);
+      }
+      const declared = yield* failedCatalogRead(() =>
+        Promise.resolve(
+          Response.json(
+            { ...problem(503), _tag: 'CatalogSearchSourceUnavailableProblem' },
+            { headers: { 'content-type': 'application/problem+json' }, status: 503 },
+          ),
+        ),
+      );
+      expect(declared.cause).toMatchObject(problem(503));
+    }),
+);
+
+it.effect('classifies an owner that cannot be reached as unavailable and a malformed answer as invalid', () =>
+  Effect.gen(function* classifyTransport() {
+    const unreachable = yield* failedCatalogRead(() => Promise.reject(new TypeError('connection refused')));
+    expect(unreachable).toMatchObject({ failure: 'UNAVAILABLE', owner: 'catalog' });
+    expect(HttpClientError.isHttpClientError(unreachable.cause)).toBe(true);
+    const malformed = yield* failedCatalogRead(() => Promise.resolve(Response.json({ unexpected: true })));
+    expect(malformed).toMatchObject({ failure: 'INVALID', owner: 'catalog' });
   }),
 );

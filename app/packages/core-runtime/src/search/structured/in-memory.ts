@@ -102,9 +102,11 @@ import type {
 } from './contracts.ts';
 import { evaluateStructuredPage } from './evaluate.ts';
 import {
+  STRUCTURED_GROUP_ONLY_REASON,
   STRUCTURED_MAX_PAGE_CODES,
   STRUCTURED_MAX_PAGE_MEMBERS,
   STRUCTURED_MAX_RETIRE_ROWS,
+  STRUCTURED_WITHHELD_UNREQUIRED_REASON,
   StructuredMorphologyLexicons,
 } from './model.ts';
 import type { MorphologyLexicon, StructuredIndexDocument, TypoCandidateSource } from './model.ts';
@@ -1105,17 +1107,37 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       return { basis, entries: facetManifestEntries(view.facetManifest, request.binding) };
     });
 
-    /** One page of a public unit at its active revision; the hits are the reader's own copies. */
+    /**
+     * One page of a public unit at its active revision, and the resource ids of the entries it read from; the hits are
+     * the reader's own copies. A group read beside a page names that page's entries (`pageEntries`): a document is a
+     * candidate only while each resource id it requires is one of them and none is one the group withholds
+     * (`withheld`). A unit that requires page entries is never read as the page, and only such a unit withholds any.
+     */
     const readPublicPage = Effect.fnUntraced(function* readPublicPage(
       request: CoreSearchStructuredPageRequest,
       scope: OperationalScope,
       constraint?: CoreSearchStructuredReadConstraint,
+      beside?: { readonly pageEntries: ReadonlySet<string>; readonly withheld: ReadonlySet<string> | undefined },
     ) {
       const { binding, generation, keyIds, lexicon, profile, scopeId, view } = yield* openPublicScope(
         request,
         scope,
         constraint,
       );
+      if (profile.requiresPageEntries === true && beside === undefined) {
+        return yield* invalid(STRUCTURED_GROUP_ONLY_REASON);
+      }
+      if (profile.requiresPageEntries !== true && beside?.withheld !== undefined) {
+        return yield* invalid(STRUCTURED_WITHHELD_UNREQUIRED_REASON);
+      }
+      const documents =
+        beside === undefined
+          ? view.documents
+          : view.documents.filter(
+              ({ requiredResourceIds }) =>
+                requiredResourceIds.every((id) => beside.pageEntries.has(id)) &&
+                !requiredResourceIds.some((id) => beside.withheld?.has(id) === true),
+            );
       const compiled = yield* compileStructuredQuery({
         approvedResourceIds: constraint?.resourceIds,
         lexicalScope: binding.lexicalScope,
@@ -1132,7 +1154,7 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         evaluateStructuredPage(
           {
             activeRevision: generation.activeRevision,
-            documents: view.documents,
+            documents,
             invalidationRevision: generation.invalidationRevision,
             profile,
             scopeId,
@@ -1143,7 +1165,10 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         ),
       );
       // The evaluator returns the documents of the index itself; a reader gets its own copies.
-      return { ...page, hits: structuredClone(page.hits) };
+      return {
+        entries: new Set(view.documents.map(({ resourceId }) => resourceId)),
+        page: { ...page, hits: structuredClone(page.hits) },
+      };
     });
 
     const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
@@ -1159,13 +1184,17 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
         ],
         { concurrency: 1 },
       );
-      const page = yield* readPublicPage(request, scope, constraint);
+      const { entries, page } = yield* readPublicPage(request, scope, constraint);
       if (groups.length === 0) {
         return page;
       }
       const groupPages = yield* Effect.forEach(
         groups,
-        (group) => readPublicPage(coreSearchStructuredGroupPageRequest(group), scope).pipe(Effect.map(groupPageOf)),
+        (group) =>
+          readPublicPage(coreSearchStructuredGroupPageRequest(group), scope, undefined, {
+            pageEntries: entries,
+            withheld: group.withheld === undefined ? undefined : new Set(group.withheld),
+          }).pipe(Effect.map((read) => groupPageOf(read.page))),
         { concurrency: 1 },
       );
       return { ...page, groups: groupPages };

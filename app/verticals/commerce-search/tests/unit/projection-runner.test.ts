@@ -332,7 +332,11 @@ it.effect('plans only explicitly enrolled tuples with fresh exact owner proof', 
     const apply = rs.fn(() => Effect.void);
     const readBasis = rs.fn(() =>
       Effect.succeed({
-        basis: { basisKey: 'basis/tenant/seller/market/revision-1', tuple: basisTuple },
+        basis: {
+          basisKey: 'basis/tenant/seller/market/revision-1',
+          storefrontApplicationId: '5e000000-0000-4000-8000-000000000001',
+          tuple: basisTuple,
+        },
         outcome: 'ELIGIBLE_PROJECTION_BASIS' as const,
       }),
     );
@@ -376,7 +380,11 @@ it.effect('a B2B-only tuple enrolled while its companies are unknown gets its co
         companiesKnown
           ? {
               basis: {
-                basis: { basisKey: 'b2b-basis', tuple: { ...enrollment, ...scope, channel: 'B2B' as const } },
+                basis: {
+                  basisKey: 'b2b-basis',
+                  storefrontApplicationId: '5e000000-0000-4000-8000-000000000001',
+                  tuple: { ...enrollment, ...scope, channel: 'B2B' as const },
+                },
                 outcome: 'ELIGIBLE_PROJECTION_BASIS' as const,
               },
               enrolled: { counterpartyIds: [company], generation: 'g1', outcome: 'ENROLLED' as const },
@@ -817,7 +825,11 @@ const slowPlanner = () => {
         }
         return Effect.sleep(1500).pipe(
           Effect.as({
-            basis: { basisKey: 'fresh-basis', tuple: { ...request, ...scope } },
+            basis: {
+              basisKey: 'fresh-basis',
+              storefrontApplicationId: '5e000000-0000-4000-8000-000000000001',
+              tuple: { ...request, ...scope },
+            },
             outcome: 'ELIGIBLE_PROJECTION_BASIS' as const,
           }),
         );

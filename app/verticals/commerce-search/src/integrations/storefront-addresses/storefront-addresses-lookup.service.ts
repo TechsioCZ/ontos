@@ -79,12 +79,28 @@ type LinksAnswer = Extract<
   typeof StorefrontAddressesResponseSchema.Type,
   { readonly _tag: 'LINKS' | 'CATEGORY_LINKS' }
 >;
-type ContentUse = Pick<Extract<LinkTarget['target'], { kind: 'CONTENT' }>, 'contentId' | 'useKey'>;
-const tenantUse = (target: LinkTarget['target']): ContentUse | undefined =>
-  target.kind === 'CONTENT' && target.scope?.kind === 'TENANT' && target.subject === undefined
-    ? { contentId: target.contentId, useKey: target.useKey }
-    : undefined;
-const contentKey = ({ contentId, useKey }: ContentUse) => `${contentId}/${useKey}`;
+type ContentTarget = Extract<LinkTarget['target'], { kind: 'CONTENT' }>;
+type ContentUse = Pick<ContentTarget, 'contentId' | 'useKey'> & { readonly publicationScope?: ContentTarget['scope'] };
+const contentUseOf = (request: ConfirmLinksRequest, target: LinkTarget['target']): ContentUse | undefined => {
+  if (target.kind !== 'CONTENT' || target.subject !== undefined || target.scope === undefined) {
+    return undefined;
+  }
+  const { contentId, scope, useKey } = target;
+  if (request.market === undefined) {
+    return scope.kind === 'TENANT' ? { contentId, useKey } : undefined;
+  }
+  if (
+    scope.kind !== 'TENANT' &&
+    (scope.channel !== 'B2C' || (scope.kind === 'STOREFRONT' && scope.storefrontAppId !== request.storefrontAppId))
+  ) {
+    return undefined;
+  }
+  return { contentId, publicationScope: scope, useKey };
+};
+const contentKey = ({ contentId, publicationScope, useKey }: ContentUse) => {
+  const app = publicationScope?.kind === 'STOREFRONT' ? publicationScope.storefrontAppId : '';
+  return `${contentId}/${useKey}/${publicationScope?.kind ?? ''}/${app}`;
+};
 type Batch =
   | { readonly contentUses: readonly ContentUse[]; readonly expected: 'CONTENT_LINKS' }
   | {
@@ -111,7 +127,7 @@ const settleContent =
     }
     const next = new Map(previous);
     for (const { reference, target } of request.targets) {
-      const use = tenantUse(target);
+      const use = contentUseOf(request, target);
       if (use === undefined) {
         continue;
       }
@@ -185,30 +201,35 @@ const validComposition = Schema.is(GatewayContextRequestSchema.fields.compositio
 const validCorrelation = Schema.is(Schema.String.check(Schema.isUUID()));
 const validRequest = Schema.is(StorefrontAddressesRequestSchema);
 const validAnswer = Schema.is(StorefrontAddressesResponseSchema);
-const batchTargets = (batch: Batch) => {
+const batchTargets = (batch: Batch, market: ConfirmLinksRequest['market']) => {
   if (batch.expected === 'CONTENT_LINKS') {
-    return { contentUses: batch.contentUses };
+    return market === undefined
+      ? { contentUses: batch.contentUses }
+      : { scopedContentUses: batch.contentUses, sellingLegalEntityId: market.sellingLegalEntityId };
   }
   return batch.expected === 'CATEGORY_LINKS' ? { categoryIds: batch.ids } : { productIds: batch.ids };
 };
 const payloadOf = (
-  { language, storefrontAppId, storefrontApplicationId, tenantId }: ConfirmLinksRequest,
+  { language, market, storefrontAppId, storefrontApplicationId, tenantId }: ConfirmLinksRequest,
   batch: Batch,
 ) => ({
   application: { storefrontAppId, storefrontApplicationId, tenantId },
   query: {
     _tag: 'LINKS',
     language,
-    ...batchTargets(batch),
+    ...batchTargets(batch, market),
   },
 });
-const batchesOf = (targets: readonly LinkTarget[]): Batch[] => {
+const batchesOf = (request: ConfirmLinksRequest): Batch[] => {
   const products = new Set<string>();
   const categories = new Set<string>();
-  const content = new Map<string, ContentUse>();
-  for (const { target } of targets) {
-    const use = tenantUse(target);
+  const tenantContent = new Map<string, ContentUse>();
+  const scopedContent = new Map<string, ContentUse>();
+  for (const { target } of request.targets) {
+    const use = contentUseOf(request, target);
     if (use !== undefined) {
+      const content =
+        use.publicationScope === undefined || use.publicationScope.kind === 'TENANT' ? tenantContent : scopedContent;
       content.set(contentKey(use), use);
     }
     if (target.kind === 'PRODUCT' || target.kind === 'VARIANT') {
@@ -228,9 +249,12 @@ const batchesOf = (targets: readonly LinkTarget[]): Batch[] => {
       batches.push({ expected, ids: ids.slice(start, start + 100) });
     }
   }
-  const uses = [...content.values()];
-  for (let start = 0; start < uses.length; start += 100) {
-    batches.push({ contentUses: uses.slice(start, start + 100), expected: 'CONTENT_LINKS' });
+  // Registry refuses the entire batch if its language lacks either requested capability.
+  for (const content of [tenantContent, scopedContent]) {
+    const uses = [...content.values()];
+    for (let start = 0; start < uses.length; start += 100) {
+      batches.push({ contentUses: uses.slice(start, start + 100), expected: 'CONTENT_LINKS' });
+    }
   }
   return batches;
 };
@@ -245,11 +269,11 @@ const lookup = Effect.gen(function* install() {
     !Option.exists(composition, validComposition) ||
     !Option.exists(correlation, validCorrelation) ||
     !registry.hasUniqueKey(request.tenantId) ||
-    !batchesOf(request.targets).some((batch) => validRequest(payloadOf(request, batch)));
+    !batchesOf(request).some((batch) => validRequest(payloadOf(request, batch)));
 
   const confirm = Effect.fn('SearchRegistry.confirm')(function* confirm(request: ConfirmLinksRequest) {
     const results = yield* Ref.make<ReadonlyMap<string, StorefrontSearchLink>>(new Map());
-    const batches = batchesOf(request.targets);
+    const batches = batchesOf(request);
     const run = Effect.gen(function* readPage() {
       const compositionRevision = yield* Effect.fromOption(
         (yield* StorefrontLinkComposition).pipe(Option.filter(validComposition)),

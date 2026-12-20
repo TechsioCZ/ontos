@@ -1,6 +1,6 @@
 import { withNewD24Page } from '@app/storefront-foundation/d24';
 import { json, referenceApiRules } from '@app/storefront-foundation/testing';
-import { Effect } from 'effect';
+import { Effect, Logger } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { answerSearch, asksForSearch } from '../../src/bff/search-response.ts';
 import { exemptionOf } from '../../src/bff/storefront-guard.ts';
@@ -9,6 +9,9 @@ import { storefrontWorld } from '../support/world.ts';
 
 const company = '3f7a2e4c-1b2d-4c3e-8a9f-0b1c2d3e4f5a';
 const session = '__Host-ontos-session=abcdefgh';
+const retailCookie = `${session}; ontos-market=cs-CZ:${company}`;
+const profileId = '93ae00b4-9c89-4453-a3aa-9b48ca21c023';
+const active = { profileId, state: 'ACTIVE' };
 const question = { kind: 'suggestions', language: 'cs-CZ', query: 'klad' };
 const groups = [
   { group: 'CONTENT', items: [] },
@@ -25,28 +28,40 @@ const run = Effect.fn('test.search')(function* run(
   req: Request,
   channel: 'B2B' | 'B2C' = 'B2C',
   reply = json(200, { groups, state: 'suggestions' }),
+  me = json(
+    200,
+    channel === 'B2B'
+      ? { counterparties: [{ counterpartyId: company, permissions: [], profileId }] }
+      : { retailProfiles: [active] },
+  ),
 ) {
   const world = storefrontWorld({ channel }, [
     [(s) => s.url.pathname.endsWith('/storefront/v1/search-suggestions'), reply],
     [(s) => s.url.pathname.endsWith('/storefront/v1/searches'), reply],
     [(s) => s.url.pathname.endsWith('/storefront/v1/product-searches'), reply],
+    [(s) => s.url.pathname.endsWith('/storefront/v1/me'), me],
     ...referenceApiRules,
   ]);
   const response = yield* answerSearch(req).pipe(withNewD24Page(3), Effect.provide(world.layer));
   const body: unknown = yield* Effect.promise(() =>
     response.headers.get('content-type')?.includes(SEARCH_MEDIA_TYPE) === true ? response.json() : response.text(),
   );
-  return { body, calls: world.network.seen.filter((s) => s.url.pathname.includes('search')), response };
+  return {
+    body,
+    calls: world.network.seen.filter((s) => s.url.pathname.includes('search')),
+    response,
+    subjects: world.network.seen.filter((s) => s.url.pathname.endsWith('/me')),
+  };
 });
-it.effect('echoes the signed-in identity but asks as Guest on B2C', () =>
+it.effect('after logout a Guest sends neither session nor profile', () =>
   Effect.gen(function* check() {
-    const { body, calls, response } = yield* run(request(session));
+    const { body, calls, response } = yield* run(request());
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain(SEARCH_MEDIA_TYPE);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(body).toEqual({
       answer: { groups, state: 'suggestions' },
-      identity: { audience: { company: null, market: null, signedIn: true }, question },
+      identity: { audience: { company: null, market: null, signedIn: false }, question },
       kind: 'suggestions',
       outcome: 'ANSWER',
     });
@@ -93,12 +108,17 @@ it.effect('refuses unsupported languages and missing sessions before reading', (
     expect([...invalid.calls, ...anonymous.calls]).toEqual([]);
   }),
 );
-for (const [status, code, tag] of [
-  [400, 'REQUEST_INVALID', 'StorefrontInvalidRequestProblem'],
-  [413, 'REQUEST_TOO_LARGE', 'StorefrontRequestTooLargeProblem'],
-  [503, 'SEARCH_UNAVAILABLE', 'StorefrontUnavailableProblem'],
+// #1647: a refusal of the question keeps its text; an outage, a rate limit, a server or shop fault is unavailable.
+for (const [status, code, tag, reason] of [
+  [400, 'REQUEST_INVALID', 'StorefrontInvalidRequestProblem', 'REQUEST_INVALID'],
+  [413, 'REQUEST_TOO_LARGE', 'StorefrontRequestTooLargeProblem', 'REQUEST_TOO_LARGE'],
+  [409, 'PROFILE_RECONCILIATION_REQUIRED', 'StorefrontConflictProblem', 'SEARCH_REFUSED'],
+  [503, 'SEARCH_UNAVAILABLE', 'StorefrontUnavailableProblem', 'SEARCH_UNAVAILABLE'],
+  [429, 'REQUEST_LIMIT_EXCEEDED', 'StorefrontRetryableRateLimitedProblem', 'SEARCH_UNAVAILABLE'],
+  [500, 'INTERNAL_ERROR', 'StorefrontInternalProblem', 'SEARCH_UNAVAILABLE'],
+  [403, 'STOREFRONT_NOT_CURRENT', 'StorefrontForbiddenProblem', 'SEARCH_UNAVAILABLE'],
 ] as const) {
-  it.effect(`reports ${code}`, () =>
+  it.effect(`reports ${code} as ${reason}`, () =>
     Effect.gen(function* check() {
       const { body } = yield* run(
         request(),
@@ -113,16 +133,16 @@ for (const [status, code, tag] of [
           status,
           title: 'search',
           type: 'https://ontos.dev/problems/search',
-          ...(status === 503 ? { retryable: true } : undefined),
+          ...(status === 503 || status === 429 ? { retryable: true } : undefined),
         }),
       );
-      expect(body).toMatchObject({ outcome: 'REFUSED', reason: code });
+      expect(body).toMatchObject({ outcome: 'REFUSED', reason });
     }),
   );
 }
 for (const [asked, reason] of [
   [{ ...question, cursor: 'abc', filters: {}, kind: 'list', sort: 'RELEVANCE' }, 'SEARCH_RESTART_REQUIRED'],
-  [question, 'SEARCH_UNAVAILABLE'],
+  [question, 'SEARCH_REFUSED'],
 ] as const) {
   it.effect(`reports ${reason} for a restart conflict on ${asked.kind}`, () =>
     Effect.gen(function* check() {
@@ -145,6 +165,76 @@ for (const [asked, reason] of [
     }),
   );
 }
+for (const asked of [
+  question,
+  { ...question, kind: 'full' },
+  { ...question, filters: {}, kind: 'list', sort: 'RELEVANCE' },
+]) {
+  for (const [status, problem, reason] of [
+    [400, { code: 'PRIVATE_CODE' }, 'SEARCH_REFUSED'],
+    [422, {}, 'SEARCH_REFUSED'],
+    [502, { code: 'PRIVATE_CODE' }, 'SEARCH_UNAVAILABLE'],
+    [200, { code: 'PRIVATE_CODE' }, 'SEARCH_UNAVAILABLE'],
+  ] as const) {
+    it.effect(`${asked.kind} exposes only the reason for an unexpected ${status} answer`, () =>
+      Effect.gen(function* check() {
+        const { body, calls } = yield* run(
+          request('', JSON.stringify(asked)),
+          'B2C',
+          json(status, { ...problem, correlationId: 'private trace', detail: 'private detail' }),
+        );
+        expect(calls).toHaveLength(1);
+        expect(body).toEqual({
+          identity: { audience: { company: null, market: null, signedIn: false }, question: asked },
+          outcome: 'REFUSED',
+          reason,
+        });
+      }),
+    );
+  }
+}
+it.effect('tells the operator why a search was refused, and the browser only the reason', () =>
+  Effect.gen(function* check() {
+    const records: unknown[] = [];
+    const { body } = yield* run(
+      request(),
+      'B2C',
+      json(403, {
+        _tag: 'StorefrontForbiddenProblem',
+        code: 'STOREFRONT_NOT_CURRENT',
+        correlationId: 'edge-correlation',
+        detail: 'private detail',
+        messageKey: 'storefront.search',
+        severity: 'error',
+        status: 403,
+        title: 'search',
+        type: 'https://ontos.dev/problems/search',
+      }),
+    ).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => records.push(message))])));
+    expect(body).toEqual({
+      identity: { audience: { company: null, market: null, signedIn: false }, question },
+      outcome: 'REFUSED',
+      reason: 'SEARCH_UNAVAILABLE',
+    });
+    expect(records).toContainEqual([
+      'A search was not answered',
+      {
+        correlationId: 'edge-correlation',
+        failure: 'OwnerConfigurationError',
+        ownerCode: 'STOREFRONT_NOT_CURRENT',
+        reason: 'SEARCH_UNAVAILABLE',
+        status: 403,
+      },
+    ]);
+  }),
+);
+it.effect('a network failure leaves search unavailable', () =>
+  Effect.gen(function* check() {
+    const { body, calls } = yield* run(request(), 'B2C', Response.error());
+    expect(calls).toHaveLength(1);
+    expect(body).toMatchObject({ outcome: 'REFUSED', reason: 'SEARCH_UNAVAILABLE' });
+  }),
+);
 it('recognizes only the search POST and reserves the path segment', () => {
   expect(asksForSearch(request())).toBe(true);
   expect(asksForSearch(new Request(url))).toBe(false);
@@ -219,7 +309,10 @@ for (const [name, changes, channel] of [
 ] as const) {
   it.effect(`refuses ${name} before reading`, () =>
     Effect.gen(function* check() {
-      const cookie = `${session}; ontos-company=${company}; ontos-market=cs-CZ:${company}`;
+      const cookie =
+        channel === 'B2C'
+          ? `ontos-market=cs-CZ:${company}`
+          : `${session}; ontos-company=${company}; ontos-market=cs-CZ:${company}`;
       const list = { ...question, filters: {}, kind: 'list', sort: 'RELEVANCE', ...changes };
       const { body, calls } = yield* run(request(cookie, JSON.stringify(list)), channel);
       expect(body).toMatchObject({ outcome: 'REFUSED', reason: 'REQUEST_INVALID' });
@@ -289,6 +382,92 @@ it.effect('rejects unrepresentable text and cursors before searching', () =>
         expect(response.status).toBe(400);
         expect(calls).toEqual([]);
       }
+    }
+  }),
+);
+for (const asked of [
+  question,
+  { ...question, kind: 'full' },
+  { ...question, filters: {}, kind: 'list', sort: 'PRICE_ASC' },
+  { ...question, cursor: 'abc', filters: {}, kind: 'list', sort: 'RELEVANCE' },
+]) {
+  it.effect(
+    `verifies the customer and selects Retail for ${asked.kind} ${'cursor' in asked ? 'cursor' : 'first page'}`,
+    () =>
+      Effect.gen(function* check() {
+        const { body, calls, subjects } = yield* run(
+          request(retailCookie, JSON.stringify({ ...asked, retail: { retailProfileId: company } })),
+          'B2C',
+          asked.kind === 'list' ? json(200, { items: [], sort: 'RELEVANCE', state: 'results' }) : undefined,
+        );
+        expect(subjects).toHaveLength(1);
+        expect(subjects[0]?.headers['ontos-customer-session']).toBe('abcdefgh');
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.headers['ontos-customer-session']).toBe('abcdefgh');
+        const retail = { marketId: 'cs-CZ', retailProfileId: profileId };
+        expect(JSON.parse(calls[0]?.body ?? '').retail).toEqual(
+          asked.kind === 'list' && !('cursor' in asked) ? { ...retail, pricing: 'one_unit' } : retail,
+        );
+        expect(body).toMatchObject({ identity: { audience: { company: null, market: 'cs-CZ', signedIn: true } } });
+        expect(JSON.stringify(body)).not.toContain(profileId);
+        expect(JSON.stringify(body)).not.toContain('abcdefgh');
+      }),
+  );
+}
+for (const profiles of [[], [{ ...active, state: 'SUSPENDED' }], [active, { ...active, profileId: company }]]) {
+  it.effect(`refuses ${profiles.length} unusable or ambiguous profiles`, () =>
+    Effect.gen(function* check() {
+      const { body, calls } = yield* run(
+        request(retailCookie),
+        'B2C',
+        undefined,
+        json(200, { retailProfiles: profiles }),
+      );
+      expect(body).toMatchObject({ outcome: 'REFUSED', reason: 'ACCESS_DENIED' });
+      expect(calls).toEqual([]);
+    }),
+  );
+}
+it.effect('never retries expired sessions as Guest', () =>
+  Effect.gen(function* check() {
+    const { body, calls } = yield* run(
+      request(retailCookie),
+      'B2C',
+      undefined,
+      json(401, {
+        _tag: 'StorefrontAuthenticationProblem',
+        code: 'CUSTOMER_SESSION_EXPIRED',
+        correlationId: 'edge-correlation',
+        detail: 'expired',
+        messageKey: 'storefront.search',
+        severity: 'error',
+        status: 401,
+        title: 'expired',
+        type: 'https://ontos.dev/problems/search',
+      }),
+    );
+    expect(body).toMatchObject({ outcome: 'REFUSED', reason: 'SIGN_IN_REQUIRED' });
+    expect(calls).toEqual([]);
+  }),
+);
+
+it.effect('a forged, suspended or ambiguously granted company never reaches Search', () =>
+  Effect.gen(function* check() {
+    const row = { counterpartyId: company, permissions: [], profileId };
+    for (const counterparties of [
+      [],
+      [row, row],
+      [{ ...row, state: 'SUSPENDED' }],
+      [{ ...row, counterpartyId: profileId }],
+    ]) {
+      const { body, calls } = yield* run(
+        request(`${retailCookie}; ontos-company=${company}`),
+        'B2B',
+        undefined,
+        json(200, { counterparties }),
+      );
+      expect(body).toMatchObject({ outcome: 'REFUSED', reason: 'ACCESS_DENIED' });
+      expect(calls).toEqual([]);
     }
   }),
 );

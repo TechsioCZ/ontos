@@ -3,6 +3,7 @@ import { expect, it } from 'effect-rstest';
 import type { SearchUrlState } from '../../src/search/search-url.ts';
 import {
   firstPageOf,
+  listingStateOf,
   nextPageOf,
   questionsOf,
   searchStateOf,
@@ -33,9 +34,9 @@ it('round trips text, language, order, filters and the cursor', () => {
   expect(read).toEqual({ outcome: 'READ', state });
 });
 
-it('leaves out the order when it is relevance and the filters when none is set', () => {
+it('preserves explicit relevance and omits empty filters', () => {
   const url = searchUrlOf({ filters: {}, language: 'cs-CZ', query: '', sort: 'RELEVANCE' });
-  expect(url).toBe('/search?q=&lang=cs-CZ');
+  expect(url).toBe('/search?q=&lang=cs-CZ&sort=RELEVANCE');
   expect(readBack(url)).toEqual({
     outcome: 'READ',
     state: { filters: {}, language: 'cs-CZ', query: '', sort: 'RELEVANCE' },
@@ -115,5 +116,45 @@ for (const [name, invalid] of [
 it('rejects NUL in the query or cursor', () => {
   for (const search of ['?q=%00&lang=cs', '?q=abc&lang=cs&after=%00']) {
     expect(searchStateOf(search)).toEqual({ language: 'cs', outcome: 'INVALID' });
+  }
+});
+
+it('lets the shop choose the order when the URL asks for none', () => {
+  const read = searchStateOf('?q=a&lang=cs');
+  expect(read).toEqual({ outcome: 'READ', state: { filters: {}, language: 'cs', query: 'a' } });
+  if (read.outcome === 'READ') {
+    expect(questionsOf(read.state).list).not.toHaveProperty('sort');
+  }
+});
+
+it('pins category browse across filter, sort and history changes without asking for full text', () => {
+  const category = { categoryId, filters: {}, language: 'cs-CZ', query: '' };
+  const filtered = withFilters(nextPageOf(category, 'page-two'), { brandIds: [valueId] });
+  const sorted = withSort(filtered, 'TITLE_ASC');
+  const url = new URL(searchUrlOf(sorted), 'https://x.test');
+  expect(url.pathname).toBe('/category');
+  expect(url.searchParams.has('q')).toBe(false);
+  expect(listingStateOf(url)).toEqual({ outcome: 'READ', state: sorted });
+  expect(questionsOf(sorted)).toEqual({
+    list: {
+      filters: { brandIds: [valueId], categoryIds: [categoryId] },
+      kind: 'list',
+      language: 'cs-CZ',
+      query: '',
+      sort: 'TITLE_ASC',
+    },
+  });
+  expect(questionsOf(withFilters(sorted, {})).list).toMatchObject({ filters: { categoryIds: [categoryId] } });
+});
+
+it('rejects missing, conflicting or widened category scope', () => {
+  for (const search of [
+    '',
+    '&category=bad',
+    `&category=${categoryId}&q=x`,
+    `&category=${categoryId}&category=${valueId}`,
+    `&category=${categoryId}&filters=${JSON.stringify({ categoryIds: [valueId] })}`,
+  ]) {
+    expect(listingStateOf(new URL(`https://x.test/category?lang=en${search}`)).outcome).toBe('INVALID');
   }
 });

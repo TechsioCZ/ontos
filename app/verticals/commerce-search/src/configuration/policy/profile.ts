@@ -59,8 +59,9 @@ export interface DiscoveryProfileInput {
  * Only field enablement, class and typo eligibility enter from options (R5). No query-time switches. A Category group
  * indexes each word of a connector-joined label token (`Mikiny/svetry`) as Catalog's own search did; a Category or Content
  * group ranks a title that begins with the query first inside its tier, as its owner search did, while its title
- * field is on. The Product profile (which indexes Category labels too) has neither option, so its fingerprint is
- * unchanged.
+ * field is on. A Content group requires its pages' named Products in the reader's Product page (`requiresPageEntries`):
+ * a page naming a Product the audience may not see is no candidate of that audience. The Product profile (which
+ * indexes Category labels too) has none of these options, so its fingerprint is unchanged.
  */
 export const discoveryStructuredProfile = Effect.fn('CommerceSearch.discoveryStructuredProfile')(
   function* discoveryStructuredProfile({ analyzer, group, language, metrics, options }: DiscoveryProfileInput) {
@@ -79,10 +80,11 @@ export const discoveryStructuredProfile = Effect.fn('CommerceSearch.discoveryStr
         return group === CATEGORIES && key.kind === CATEGORY_TITLE ? { ...role, connectorWords: true } : role;
       }),
     };
+    const titled = group !== PRODUCTS && titleOn ? { ...base, leadingTitle: true } : base;
     // Core accepts an empty Product profile (every text field off, exact codes still match) and rejects
     // duplicate roles (including shortened UUID collisions) and excessive roles.
     return yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })(
-      group !== PRODUCTS && titleOn ? { ...base, leadingTitle: true } : base,
+      group === CONTENT ? { ...titled, requiresPageEntries: true } : titled,
     ).pipe(Effect.mapError((cause) => new EffectivePolicyInvalid({ cause, reason: 'INVALID_EFFECTIVE_OPTIONS' })));
   },
 );

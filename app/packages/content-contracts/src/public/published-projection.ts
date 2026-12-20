@@ -190,3 +190,5 @@ export const PublishedContentSchema = Schema.Struct({
   variantRef: ContentVariantRefSchema,
 });
 export type PublishedContent = typeof PublishedContentSchema.Type;
+
+export { namedCatalog, type ContentValue } from '../catalog-references.ts';

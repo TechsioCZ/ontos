@@ -237,7 +237,7 @@ it.effect(
       });
       const request = { channel: 'B2B', languageTag: 'cs-CZ', marketId, storefrontAppId } as const;
       expect(yield* run(sources.sliceBasis(request))).toEqual({
-        basis: { basisKey: basis.basisKey, tuple: basis.tuple },
+        basis: { basisKey: basis.basisKey, storefrontApplicationId: basis.storefrontApplicationId, tuple: basis.tuple },
         outcome: 'ELIGIBLE_PROJECTION_BASIS',
       });
       expect(yield* run(sources.sliceBasis(request))).toEqual({ outcome: 'NOT_APPLICABLE' });

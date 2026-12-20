@@ -26,7 +26,7 @@ import { saveTenantSearchConfigurationDraftAction } from './src/actions/save-ten
 import { saveTenantSearchLexiconDraftAction } from './src/actions/save-tenant-search-lexicon-draft.action.ts';
 import { saveStorefrontSearchMerchandisingDraftAction } from './src/actions/save-storefront-search-merchandising-draft.action.ts';
 import { saveTenantSearchMerchandisingDraftAction } from './src/actions/save-tenant-search-merchandising-draft.action.ts';
-import { GuestPreviewApi } from './shared/apis/guest-preview.ts';
+import { GuestPreviewApi } from '@app/commerce-search-contracts/guest-preview';
 import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { SearchConfigurationActivationStatusApi } from './shared/apis/search-configuration-activation-status.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';

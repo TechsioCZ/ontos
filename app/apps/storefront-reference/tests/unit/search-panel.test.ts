@@ -180,3 +180,17 @@ it('rejects a different market echo for the current request', () => {
   expect(panel).toEqual({ identity, phase: 'CONTEXT_CHANGED', request: 1 });
   expect(panel).not.toHaveProperty('answer');
 });
+
+const browse = (id: string, brandIds: string[]): SearchIdentity => ({
+  audience: guest,
+  question: { filters: { brandIds, categoryIds: [id] }, kind: 'list', language: 'cs-CZ', query: '' },
+});
+it('keeps controls during rapid changes but never carries a page across categories', () => {
+  const first = browse(brandA, []);
+  const answer = listAnswer(first);
+  const shown = receive(ask(idle, first, 1), 1, answer);
+  const pending = ask(shown, browse(brandA, [brandA]), 2);
+  const latest = ask(pending, browse(brandA, [brandB]), 3);
+  expect(asked(latest).stale).toEqual(answer);
+  expect(asked(ask(latest, browse(brandB, []), 4)).stale).toBeUndefined();
+});

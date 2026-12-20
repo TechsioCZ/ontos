@@ -1,6 +1,6 @@
 import { hydrateRoot } from 'react-dom/client';
 import { SearchResultsPage } from '../../src/search/search-results-page.tsx';
-import { searchStateOf } from '../../src/search/search-url.ts';
+import { listingStateOf } from '../../src/search/search-url.ts';
 import { decodeAudience } from '../../src/search/search-wire.ts';
 import { SiteHeader } from '../../src/storefront/site-header.tsx';
 
@@ -22,7 +22,7 @@ if (stated !== undefined && stated !== null && root !== null) {
         </main>
       </>
     ) : (
-      <SearchResultsPage audience={decodeAudience(audience)} initial={searchStateOf(search)} />
+      <SearchResultsPage audience={decodeAudience(audience)} initial={listingStateOf(new URL(search))} />
     ),
   );
 }

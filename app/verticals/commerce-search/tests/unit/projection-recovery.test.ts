@@ -163,7 +163,7 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
     validUntilMs: 20_000,
   };
   const ports: DiscoveryReconciliationPorts = {
-    maintainCompanies: Effect.void,
+    maintainSlices: Effect.void,
     owners: {
       catalog: (request) => {
         if (Predicate.isTagged(request, 'BY_REFS')) {
@@ -1128,6 +1128,7 @@ const retirementFixture = Effect.fnUntraced(function* fixture(
     readPages: (runId) => Ref.get(pages).pipe(Effect.map((saved) => saved.get(runId) ?? [])),
     readPublication: ({ runId }) => Ref.get(pins).pipe(Effect.map((saved) => Option.fromNullishOr(saved.get(runId)))),
     readReleaseHorizons: () => Effect.succeed([]),
+    recordStall: () => Effect.void,
     state: {
       finishRun: () => Effect.succeed([{ applied: true }]),
       recordRunPage: ({ cursorAfter, documentCount, fingerprint, pageIndex, runId }) =>

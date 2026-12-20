@@ -743,19 +743,28 @@ const reasonOf = ({ fact, grants, locale, locus, members, revision, target }: Co
 /**
  * The evidence decision over ALL qualifying occurrences of one reason request: none, unique (one
  * distinct reason; the first qualifying occurrence is its witness) or ambiguous (several distinct
- * reasons, counted). Occurrences that differ only in positions or value slot are one reason; a
- * different member incidence or DISPLAY grant is another reason, so the decision never depends on
- * member order. The caller passes every qualifying occurrence; nothing is truncated.
+ * reasons, each with its first qualifying occurrence as witness, in document order). Occurrences
+ * that differ only in positions or value slot are one reason; a different member incidence or
+ * DISPLAY grant is another reason, so which reasons qualify never depends on member order. The
+ * caller passes every qualifying occurrence and receives a witness for every reason: nothing is
+ * truncated, so a consumer can set aside what its caller may not see before it names the rest.
  */
 export const decideCoreSearchOccurrences = (
   qualifying: readonly CoreSearchStructuredOccurrence[],
 ): CoreSearchStructuredOccurrenceDecision => {
-  const [first] = qualifying;
+  const witnesses = new Map<string, CoreSearchStructuredOccurrence>();
+  for (const occurrence of qualifying) {
+    const key = reasonOf(occurrence);
+    if (!witnesses.has(key)) {
+      witnesses.set(key, occurrence);
+    }
+  }
+  const occurrences = [...witnesses.values()];
+  const [first] = occurrences;
   if (first === undefined) {
     return { kind: 'none' };
   }
-  const reasons = new Set(qualifying.map(reasonOf)).size;
-  return reasons === 1 ? { kind: 'unique', occurrence: first } : { kind: 'ambiguous', reasons };
+  return occurrences.length === 1 ? { kind: 'unique', occurrence: first } : { kind: 'ambiguous', occurrences };
 };
 
 /* 3. The staff corpus ------------------------------------------------------------------------ */

@@ -1,4 +1,5 @@
 import { CATALOG_SEARCH_PRICING_TARGET_LIMIT } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
@@ -12,6 +13,7 @@ import {
   FacetBrandRefSchema,
   FacetDecimalSchema,
   FacetGroupsSchema,
+  FacetKeySchema,
   FacetUnitRefSchema,
   FacetValueSchema,
   compareFacetDecimals,
@@ -140,6 +142,15 @@ export const StorefrontSortKeySchema = Schema.Literals([
   ...StorefrontPriceSortSchema.literals,
 ]);
 export type StorefrontSortKey = typeof StorefrontSortKeySchema.Type;
+export const isStorefrontSortKey = Schema.is(StorefrontSortKeySchema);
+
+/**
+ * The effective price and availability policy of a listing (#1767 I4-PRICE): the relevant selections of each Product
+ * that its prices, its stock and their filters follow. MATCHING_SELECTIONS takes only the selections that match every
+ * other condition; PRODUCT_LEVEL takes the whole Product.
+ */
+export const StorefrontMetricScopeSchema = Schema.Literals(['MATCHING_SELECTIONS', 'PRODUCT_LEVEL']);
+export type StorefrontMetricScope = typeof StorefrontMetricScopeSchema.Type;
 
 /** Whether a listing asks for the price metric, which only a priced signed-in listing can answer. */
 export const asksForPrice = ({
@@ -164,9 +175,23 @@ export const StorefrontListingRequestSchema = Schema.Struct({
   ...storefrontSearchPageFields,
   facets: Schema.optionalKey(Schema.Literals(['include', 'omit'])),
   filters: Schema.optionalKey(StorefrontListingFiltersSchema),
+  /**
+   * The storefront edge narrows the complete first page by a filter Search cannot evaluate (a customer's price range
+   * or stock filter) and asks Search to name, for each counted facet value, the Products and their relevant
+   * selections the answer would have with that value added (`metricFacets`), so the edge counts each value exactly.
+   */
+  metricFacets: Schema.optionalKey(Schema.Literal('evaluate')),
   query: Schema.optionalKey(StorefrontSearchQueryTextSchema),
   sort: Schema.optionalKey(StorefrontSortKeySchema),
-}).check(Schema.makeFilter(({ filters, query }) => query !== undefined || hasFilter(filters)));
+}).check(
+  Schema.makeFilter(({ filters, query }) => query !== undefined || hasFilter(filters)),
+  Schema.makeFilter(
+    ({ cursor, facets, metricFacets }) =>
+      metricFacets === undefined ||
+      (facets === 'include' && cursor === undefined) ||
+      'Facet hypotheses are asked of a faceted first page only',
+  ),
+);
 export type StorefrontListingRequest = typeof StorefrontListingRequestSchema.Type;
 
 export const StorefrontSuggestionsRequestSchema = Schema.Struct({
@@ -184,6 +209,8 @@ export const StorefrontSearchRestartSchema = Schema.Struct({ state: Schema.Liter
 /** Only an explicit effective Tenant or Storefront setting turns a group off; readiness never does. */
 export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Literal(disabledState) });
 
+const StockedVariantSchema = Schema.Struct({ unitRef: ProductUnitRefSchema, variantRef: VariantRefSchema });
+
 /**
  * Catalog's catalog-retail-search-pricing roster for the listed Products: each Product's Variants and their Units,
  * which the storefront edge hands to Availability. Control states state why there is no roster, never an empty one.
@@ -193,7 +220,7 @@ export const StorefrontStockRosterSchema = Schema.Union([
     products: Schema.Array(
       Schema.Struct({
         productRef: ProductRefSchema,
-        variants: Schema.Array(Schema.Struct({ unitRef: ProductUnitRefSchema, variantRef: VariantRefSchema })),
+        variants: Schema.Array(StockedVariantSchema),
       }),
     ).check(Schema.isMaxLength(24)),
     state: Schema.Literal('named'),
@@ -296,10 +323,64 @@ export const StorefrontListingFacetsSchema = Schema.Union([
 ]);
 export type StorefrontListingFacets = typeof StorefrontListingFacetsSchema.Type;
 
+/** The most hypothetical Core reads one listing answer makes to name its facet hypotheses (#1599 B5). */
+export const METRIC_FACET_READS_MAXIMUM = 24;
+
+/** One Product of a hypothetical answer: its relevant priced selections, its relevant stocked Variants, or both. */
+const MetricFacetProductSchema = Schema.Struct({
+  productRef: ProductRefSchema,
+  /** Present on a priced answer: the selections of its price cohort under the hypothetical filters. */
+  selections: CatalogSelectionSchema.pipe(Schema.Array, Schema.optionalKey),
+  /** Present on a stocked answer: the Variants of its stock roster under the hypothetical filters. */
+  variants: StockedVariantSchema.pipe(Schema.Array, Schema.optionalKey),
+});
+export type StorefrontMetricFacetProduct = typeof MetricFacetProductSchema.Type;
+
+/**
+ * One counted facet group of a complete first page narrowed by a filter Search cannot evaluate, in the order of the
+ * answer's counted groups. `evaluated`: per value, either `selected` (the answer itself) or the Products of the
+ * answer the hypothetical filters with that value added would have, read from the same snapshot under the same
+ * access, with their relevant selections under the effective policies. `uncounted`: no exact count can be stated
+ * from this answer alone, because a value could bring in Products outside it, its selections differ beyond what the
+ * answer read, or the answer's hypothetical reads would exceed `METRIC_FACET_READS_MAXIMUM`; a range group lists no
+ * values.
+ */
+export const StorefrontMetricFacetSchema = Schema.Union([
+  Schema.Struct({
+    key: FacetKeySchema,
+    state: Schema.Literal('evaluated'),
+    values: Schema.Array(
+      Schema.Struct({
+        products: Schema.optionalKey(Schema.Array(MetricFacetProductSchema).check(Schema.isMaxLength(24))),
+        selected: Schema.optionalKey(Schema.Literal(true)),
+        value: FacetValueSchema,
+      }).check(
+        Schema.makeFilter(
+          ({ products, selected }) =>
+            (selected === undefined) !== (products === undefined) || 'A value is selected or names its Products',
+        ),
+      ),
+    ),
+  }),
+  Schema.Struct({
+    key: FacetKeySchema,
+    state: Schema.Literal('uncounted'),
+    values: Schema.Struct({ value: FacetValueSchema }).pipe(Schema.Array, Schema.optionalKey),
+  }),
+]);
+export type StorefrontMetricFacet = typeof StorefrontMetricFacetSchema.Type;
+
 export const StorefrontListingResultsSchema = Schema.Struct({
   appliedSort: StorefrontSortKeySchema,
   facets: Schema.optionalKey(StorefrontListingFacetsSchema),
+  /** The policy each Product's prices, stock and their filters follow in this answer. */
+  metricScope: StorefrontMetricScopeSchema,
   products: StorefrontSearchProductPageSchema,
+  /**
+   * The orders the storefront offers this question: its allowed orders a storefront may ask, the price orders only on a
+   * priced Retail question.
+   */
+  sorts: Schema.Array(StorefrontSortKeySchema).check(Schema.isUnique()),
   state: StorefrontFullSearchResultsSchema.fields.state,
 });
 

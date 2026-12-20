@@ -69,8 +69,7 @@ const product = (n: number): ProductRef => ({
 const products = [product(11), product(12), product(13)];
 const indexedResourceIds = products.map(({ resourceId }) => resourceId);
 
-const observe = Effect.fnUntraced(function* observe(hiddenTitle: string) {
-  const { options } = discoveryDefaultsV1;
+const observe = Effect.fnUntraced(function* observe(hiddenTitle: string, options: typeof discoveryDefaultsV1.options) {
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'PRODUCTS',
@@ -190,22 +189,33 @@ const observe = Effect.fnUntraced(function* observe(hiddenTitle: string) {
   return { control, visible: { first, second, stale } };
 });
 
-it.effect(
-  'H2-03 UNIT_REFERENCE: hidden matches cannot change relevance, counts, page boundaries or stale-read errors',
-  () =>
-    Effect.gen(function* hiddenPair() {
-      const before = yield* observe('Chair');
-      const after = yield* observe('Table');
-      expect(before.control.total).toBe(2);
-      expect(after.control.total).toBe(3);
-      expect(after.visible).toStrictEqual(before.visible);
-      const { first, second } = before.visible;
-      for (const page of [first, second]) {
-        expect(page.total).toBe(2);
-        expect(page.hits).toHaveLength(1);
-        expect(page.counts).toMatchObject([{ values: [{ count: 2 }] }]);
-      }
-      expect([...first.hits, ...second.hits].map(({ document }) => document.ref)).toEqual([products[1], products[0]]);
-      expect(second.next).toBeUndefined();
-    }),
-);
+const defaults = discoveryDefaultsV1.options;
+const individual: typeof defaults = {
+  ...defaults,
+  classWeights: { A: 100, B: 200, C: 400, D: 1000 },
+  fields: defaults.fields.map((field) =>
+    field.key.kind === 'PRODUCT_DESCRIPTION' ? { ...field, enabled: false } : field,
+  ),
+  tierOrder: ['exact_title', 'typo', 'synonym', 'morphology', 'direct', 'historical_code', 'semantic_only'],
+};
+for (const [name, options] of Object.entries({ defaults, individual })) {
+  it.effect(
+    `H2-03 UNIT_REFERENCE (${name}): hidden matches cannot change relevance, counts, page boundaries or stale-read errors`,
+    () =>
+      Effect.gen(function* hiddenPair() {
+        const before = yield* observe('Chair', options);
+        const after = yield* observe('Table', options);
+        expect(before.control.total).toBe(2);
+        expect(after.control.total).toBe(3);
+        expect(after.visible).toStrictEqual(before.visible);
+        const { first, second } = before.visible;
+        for (const page of [first, second]) {
+          expect(page.total).toBe(2);
+          expect(page.hits).toHaveLength(1);
+          expect(page.counts).toMatchObject([{ values: [{ count: 2 }] }]);
+        }
+        expect([...first.hits, ...second.hits].map(({ document }) => document.ref)).toEqual([products[1], products[0]]);
+        expect(second.next).toBeUndefined();
+      }),
+  );
+}

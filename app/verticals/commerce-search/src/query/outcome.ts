@@ -8,6 +8,7 @@ import {
   StorefrontFullSearchResponseSchema,
   StorefrontListingFacetsSchema,
   StorefrontListingResponseSchema,
+  StorefrontListingResultsSchema,
   StorefrontProductSuggestionsSchema,
   StorefrontSearchCategoriesReadySchema,
   StorefrontSearchContentReadySchema,
@@ -81,7 +82,9 @@ const ListingOutcomeSchema = Schema.Struct({
   appliedSort: StorefrontSortKeySchema,
   facets: Schema.optionalKey(StorefrontListingFacetsSchema),
   kind: Schema.Literal('listing'),
+  metricScope: StorefrontListingResultsSchema.fields.metricScope,
   products: StorefrontSearchProductPageSchema,
+  sorts: StorefrontListingResultsSchema.fields.sorts,
 });
 const ZeroLimitSuppressionSchema = Schema.Struct({ limit: Schema.Literal(0), state: Schema.Literal(disabledState) });
 type SuggestionResult<Hits> =
@@ -167,9 +170,9 @@ const mapDecodedOutcome = Effect.fnUntraced(function* mapDecodedOutcome(outcome:
         });
       },
       invalid: () => Effect.fail(new QueryInvalid({ code: 'commerce_search_invalid' })),
-      listing: ({ appliedSort, facets, products }) => {
-        const page = { appliedSort, products, state: resultsState };
-        return Effect.succeed(facets === undefined ? page : { appliedSort, facets, products, state: resultsState });
+      listing: ({ appliedSort, facets, metricScope, products, sorts }) => {
+        const page = { appliedSort, metricScope, products, sorts, state: resultsState };
+        return Effect.succeed(facets === undefined ? page : { ...page, facets });
       },
       restart_required: () => Effect.succeed({ state: restartState }),
       suggestions: ({ groups }) =>

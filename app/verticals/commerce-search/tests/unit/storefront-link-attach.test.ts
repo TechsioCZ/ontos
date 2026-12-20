@@ -47,7 +47,7 @@ const contentHit = (n: number) => ({
 });
 const tenantContent = (language = 'cs-CZ') => ({
   ...contentHit(50),
-  identity: { ...contentHit(50).identity, language, publicationScope: 'TENANT' },
+  identity: { ...contentHit(50).identity, language, publicationScope: { kind: 'TENANT' } },
 });
 const contentReference = `content:${id(50)}/about-us/tenant`;
 const url = (n: number) => `https://shop.example.test/p-${n}`;
@@ -156,7 +156,13 @@ const variantHit = (n: number, variant: number) => {
   });
 };
 const listingWith = (...hits: readonly object[]) =>
-  listingOf({ appliedSort: 'RELEVANCE', products: { hits }, state: 'results' });
+  listingOf({
+    appliedSort: 'RELEVANCE',
+    metricScope: 'MATCHING_SELECTIONS',
+    products: { hits },
+    sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
+    state: 'results',
+  });
 const productLinksOf = (response: DiscoveryResponse) => {
   if (response.state !== 'results' || !('products' in response)) {
     throw new Error('not results');
@@ -185,7 +191,7 @@ it.effect('keeps the exact Variant answer or refusal even when the Product has a
   }),
 );
 
-it.effect('never weakens an exact Package Option to a Variant or Product', () =>
+it.effect('keeps an exact Package Option while linking to the Product without preselection', () =>
   Effect.gen(function* exactPackage() {
     const exactTarget = {
       kind: 'package_option',
@@ -196,10 +202,12 @@ it.effect('never weakens an exact Package Option to a Variant or Product', () =>
       exactTarget,
       matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: exactTarget }],
     });
-    const service = scripted(() => new Map());
+    const reference = `product:${id(10)}`;
+    const link = { navigationHint: 'not_applied', state: 'available', url: url(10) } as const;
+    const service = scripted(() => new Map([[reference, link]]));
     const response = yield* run(listingWith(hit), service);
-    expect(service.asked).toHaveLength(0);
-    expect(productLinksOf(response)).toStrictEqual([unavailable]);
+    expect(service.asked).toMatchObject([{ targets: [{ hint: id(88), reference }] }]);
+    expect(productLinksOf(response)).toStrictEqual([link]);
     expect(response).toMatchObject({ products: { hits: [{ exactTarget }] } });
   }),
 );
@@ -276,6 +284,7 @@ it.effect('asks nothing of the application for a Product of another Tenant', () 
     const response = yield* run(
       listingOf({
         appliedSort: 'RELEVANCE',
+        metricScope: 'MATCHING_SELECTIONS',
         products: {
           hits: [
             {
@@ -284,6 +293,7 @@ it.effect('asks nothing of the application for a Product of another Tenant', () 
             },
           ],
         },
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
         state: 'results',
       }),
       service,
@@ -293,5 +303,69 @@ it.effect('asks nothing of the application for a Product of another Tenant', () 
       throw new Error('not results');
     }
     expect(response.products.hits[0]?.link).toStrictEqual(unavailable);
+  }),
+);
+
+it.effect('omits unroutable Categories and Content but keeps Products and unconfirmed links', () =>
+  Effect.gen(function* routes() {
+    const missing = { reason: 'NO_ROUTE', state: 'unavailable' } as const;
+    const service = scripted(({ targets }) => new Map(targets.map(({ reference }) => [reference, missing])));
+    const full = yield* run(results(), service);
+    expect(full).toMatchObject({
+      categories: { hits: [], state: 'ready' },
+      content: { hits: [{ link: unavailable }, { link: unavailable }], state: 'ready' },
+      products: { hits: [{ link: missing }, { link: missing }] },
+    });
+    const suggestions = yield* run(
+      suggestionsOf({
+        groups: [
+          { group: 'PRODUCTS', hits: [productHit(10)] },
+          { group: 'CATEGORIES', hits: [categoryHit(40)] },
+          { group: 'CONTENT', hits: [tenantContent()] },
+        ],
+        state: 'suggestions',
+      }),
+      service,
+    );
+    expect(suggestions).toMatchObject({
+      groups: [
+        { group: 'PRODUCTS', hits: [{ link: missing }] },
+        { group: 'CATEGORIES', hits: [] },
+        { group: 'CONTENT', hits: [] },
+      ],
+    });
+  }),
+);
+
+it.effect('keeps a Category and Content hit whose owner could not confirm a route', () =>
+  Effect.gen(function* outage() {
+    const service = scripted(
+      () =>
+        new Map<string, StorefrontSearchLink>([
+          [`category:${id(40)}`, unavailable],
+          [contentReference, unavailable],
+        ]),
+    );
+    const full = yield* run(results(), service);
+    expect(full).toMatchObject({
+      categories: { hits: [{ link: unavailable }], state: 'ready' },
+      content: { hits: [{ link: unavailable }, { link: unavailable }, { link: unavailable }], state: 'ready' },
+    });
+    const suggestions = yield* run(
+      suggestionsOf({
+        groups: [
+          { group: 'CATEGORIES', hits: [categoryHit(40)] },
+          { group: 'CONTENT', hits: [tenantContent()] },
+        ],
+        state: 'suggestions',
+      }),
+      service,
+    );
+    expect(suggestions).toMatchObject({
+      groups: [
+        { group: 'CATEGORIES', hits: [{ link: unavailable }] },
+        { group: 'CONTENT', hits: [{ link: unavailable }] },
+      ],
+    });
   }),
 );

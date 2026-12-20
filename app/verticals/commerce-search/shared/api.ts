@@ -4,7 +4,7 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 // <generated-governed-http-api-imports>
 import { ActivateStorefrontSearchConfigurationActionApi } from './apis/activate-storefront-search-configuration-action.ts';
 import { ActivateTenantSearchConfigurationActionApi } from './apis/activate-tenant-search-configuration-action.ts';
-import { GuestPreviewApi } from './apis/guest-preview.ts';
+import { GuestPreviewApi } from '@app/commerce-search-contracts/guest-preview';
 import { RequestSearchProjectionWorkActionApi } from './apis/request-search-projection-work-action.ts';
 import { SaveStorefrontSearchConfigurationDraftActionApi } from './apis/save-storefront-search-configuration-draft-action.ts';
 import { SaveTenantSearchConfigurationDraftActionApi } from './apis/save-tenant-search-configuration-draft-action.ts';

@@ -369,6 +369,140 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
     }),
   );
 
+  suite.effect('reads a group that requires page entries only among documents the page holds, in both stores', () =>
+    Effect.gen(function* requiredEntries() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, memory, postgres, product, relevance, requestOf, requiring, scope } = fixture;
+      const shown = 'p-shown';
+      const other = 'p-other';
+      // The page's scope holds two Products; `p-hidden` is in no generation this reader is served.
+      yield* seedStores(fixture, [product(shown, 'Lampa'), product(other, 'Stůl')]);
+      const requires = (resourceId: string, title: string, required: readonly string[]) =>
+        product(resourceId, title, { requiredResourceIds: required });
+      // `g-hidden` would rank first (an exact title) and `g-kabal` would take one of the six typo terms of `kabel`.
+      const group = [
+        requires('g-hidden', 'Židle', ['p-hidden']),
+        requires('g-shown', 'Židle stará', [shown]),
+        requires('g-both', 'Židle nová', [shown, other]),
+        product('g-free', 'Židle levná'),
+        requires('g-kabal', 'Kabal', ['p-hidden']),
+        ...['Kabek', 'Kabem', 'Kaben', 'Kaber', 'Kabes', 'Kabet'].map((title) => product(`g-${title}`, title)),
+      ];
+      yield* Effect.forEach([postgres, memory], ({ projectionStore }) =>
+        Effect.gen(function* stageGroup() {
+          const ops = generationOps({ ...fixture, unit: requiring.unit }, projectionStore, generationTwo);
+          yield* ops.begin('1');
+          yield* ops.activate(yield* ops.stage(group));
+        }),
+      );
+      const read = (query: string, pageSize: number, typo: boolean, approved?: readonly string[]) =>
+        Effect.gen(function* readBeside() {
+          const lexical = lexicalOf(query, { prefix: false, typo });
+          const request = requestOf({ include: { matchedMembers: 0, total: false }, lexical, order: relevance });
+          const groups = [{ binding: request.binding, lexical, order: relevance, pageSize, ...requiring }];
+          const constraint =
+            approved === undefined
+              ? undefined
+              : {
+                  activeGenerationKey: generationOne,
+                  activeRevision: '1',
+                  invalidationRevision: '0',
+                  publishedResourceIds: [other, shown],
+                  resourceIds: approved,
+                };
+          const actual = yield* postgres.structuredStore.queryPage(request, scope, constraint, groups);
+          const oracle = yield* memory.structuredStore.queryPage(request, scope, constraint, groups);
+          expect(groupIds(actual), query).toEqual(groupIds(oracle));
+          return groupIds(actual)[0] ?? [];
+        });
+      // The withheld document takes no slot: the next ones fill the limit, before and under a read constraint.
+      const ranked = yield* read('židle', 24, false);
+      expect(ranked.toSorted()).toEqual(['g-both', 'g-free', 'g-shown']);
+      expect(yield* read('židle', 2, false)).toEqual(ranked.slice(0, 2));
+      expect(yield* read('židle', 24, false, [other])).toEqual(['g-free']);
+      // Its words are no typo term, so `kabet` keeps its place among the six.
+      expect((yield* read('kabel', 24, true)).toSorted()).toEqual(
+        ['Kabek', 'Kabem', 'Kaben', 'Kaber', 'Kabes', 'Kabet'].map((title) => `g-${title}`),
+      );
+      // A unit that requires page entries is never read as the page.
+      const asPage = requestOf({ ...requiring, include: { matchedMembers: 0, total: false } });
+      for (const store of [postgres, memory]) {
+        expect(
+          Schema.is(CoreSearchProjectionInvalid)(yield* Effect.flip(store.structuredStore.queryPage(asPage, scope))),
+        ).toBe(true);
+      }
+    }),
+  );
+
+  suite.effect('withholds the documents requiring a withheld resource before the limit, in both stores', () =>
+    Effect.gen(function* withheldEntries() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, memory, postgres, product, relevance, requestOf, requiring, scope, unit } = fixture;
+      const shown = 'p-shown';
+      const other = 'p-other';
+      yield* seedStores(fixture, [product(shown, 'Lampa'), product(other, 'Stůl')]);
+      const requires = (resourceId: string, title: string, required: readonly string[]) =>
+        product(resourceId, title, { requiredResourceIds: required });
+      // `g-shown` ranks first (an exact title): withheld, it must leave its slot to the next document.
+      const group = [
+        requires('g-shown', 'Židle', [shown]),
+        requires('g-other', 'Židle stará', [other]),
+        requires('g-both', 'Židle nová', [shown, other]),
+        product('g-free', 'Židle levná'),
+      ];
+      yield* Effect.forEach([postgres, memory], ({ projectionStore }) =>
+        Effect.gen(function* stageGroup() {
+          const ops = generationOps({ ...fixture, unit: requiring.unit }, projectionStore, generationTwo);
+          yield* ops.begin('1');
+          yield* ops.activate(yield* ops.stage(group));
+        }),
+      );
+      const lexical = lexicalOf('židle', { prefix: false, typo: false });
+      const request = requestOf({ include: { matchedMembers: 0, total: false }, lexical, order: relevance });
+      const groupOf = (pageSize: number, withheld?: readonly [string, ...string[]]) => {
+        const base = { binding: request.binding, lexical, order: relevance, pageSize, ...requiring };
+        return withheld === undefined ? base : { ...base, withheld };
+      };
+      const read = (pageSize: number, withheld?: readonly [string, ...string[]], approved?: readonly string[]) =>
+        Effect.gen(function* readBeside() {
+          const constraint =
+            approved === undefined
+              ? undefined
+              : {
+                  activeGenerationKey: generationOne,
+                  activeRevision: '1',
+                  invalidationRevision: '0',
+                  publishedResourceIds: [other, shown],
+                  resourceIds: approved,
+                };
+          const groups = [groupOf(pageSize, withheld)];
+          const actual = yield* postgres.structuredStore.queryPage(request, scope, constraint, groups);
+          const oracle = yield* memory.structuredStore.queryPage(request, scope, constraint, groups);
+          expect(groupIds(actual)).toEqual(groupIds(oracle));
+          return groupIds(actual)[0] ?? [];
+        });
+      const everything = yield* read(24);
+      expect(everything.toSorted()).toEqual(['g-both', 'g-free', 'g-other', 'g-shown']);
+      // A document requiring a withheld id is no candidate; one requiring it among others neither.
+      const kept = yield* read(24, [shown]);
+      expect(kept.toSorted()).toEqual(['g-free', 'g-other']);
+      expect(yield* read(1, [shown])).toEqual(kept.slice(0, 1));
+      expect(yield* read(24, [shown, other])).toEqual(['g-free']);
+      // An id the page's scope does not hold withholds nothing more; under a read constraint both rules hold.
+      expect(yield* read(24, ['p-absent'])).toEqual(everything);
+      expect(yield* read(24, [shown], [shown])).toEqual(['g-free']);
+      // Only a unit that requires page entries withholds: any other group unit refuses the request in both stores.
+      const plain = { ...groupOf(2, [shown]), profileFingerprint: request.profileFingerprint, unit };
+      for (const store of [postgres, memory]) {
+        expect(
+          Schema.is(CoreSearchProjectionInvalid)(
+            yield* Effect.flip(store.structuredStore.queryPage(request, scope, undefined, [plain])),
+          ),
+        ).toBe(true);
+      }
+    }),
+  );
+
   suite.effect('checks sibling text beyond the returned member cap even when Product text wins the first slot', () =>
     Effect.gen(function* siblingEvidence() {
       const fixture = yield* fixtureEffect();

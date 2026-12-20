@@ -22,6 +22,7 @@ export const D24_OPERATIONS = [
   'contents.read',
   'contents.variant-read',
   'markets.list',
+  'me.read',
   'products.availability',
   'products.detail',
   'products.list',
@@ -148,6 +149,8 @@ export interface ApiRefusal {
   /** The id the API gave its own answer, for the server's logs. */
   readonly ownerCorrelation?: string;
   readonly retryAfterSeconds?: number;
+  /** The HTTP status the refusal came with, for a reader that must tell a refusal from an outage. */
+  readonly status?: number;
   readonly storefrontLifecycle?: StorefrontLifecycle;
 }
 
@@ -166,7 +169,11 @@ export const failureOf = (
   failure: Extract<Disposition, { kind: 'FAILURE' }>['failure'],
   refusal: ApiRefusal,
 ): OwnerFactsError => {
-  const stated = { ...evidence(refusal), reason: `The Storefront API refused with ${refusal.code}` };
+  const stated = withOptional(
+    { ...evidence(refusal), reason: `The Storefront API refused with ${refusal.code}` },
+    'status',
+    refusal.status,
+  );
   return Match.value(failure).pipe(
     Match.when(
       'CONFIGURATION',

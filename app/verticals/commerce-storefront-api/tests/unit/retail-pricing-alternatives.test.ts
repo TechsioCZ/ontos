@@ -44,6 +44,9 @@ import {
   readRetailPricingAlternatives,
 } from '../../api/ingress/retail-pricing-alternatives.ts';
 
+/** What Search states of every listing: the storefront's price policy and the orders it offers this question. */
+const searchOffer = { metricScope: 'MATCHING_SELECTIONS', sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'] };
+
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const profileId = '22222222-2222-4222-8222-222222222222';
 const marketId = '33333333-3333-4333-8333-333333333333';
@@ -136,6 +139,7 @@ const retail = { marketId, retailProfileId: profileId };
 const languageTag = 'cs-CZ';
 const pageWire = {
   appliedSort: 'RELEVANCE',
+  ...searchOffer,
   products: {
     hits: [
       {
@@ -1053,6 +1057,7 @@ it.effect('releases only customer fields and pairs reversed prices with the bare
         },
       ],
       sort: 'RELEVANCE',
+      ...searchOffer,
       state: 'results',
       total: 2,
     });
@@ -1069,7 +1074,12 @@ interface SearchedProducts {
   readonly next?: string;
   readonly total: { readonly kind: 'exact'; readonly value: number };
 }
-const searchedPage = (products: SearchedProducts) => ({ appliedSort: 'RELEVANCE', products, state: 'results' });
+const searchedPage = (products: SearchedProducts) => ({
+  appliedSort: 'RELEVANCE',
+  ...searchOffer,
+  products,
+  state: 'results',
+});
 
 it.effect('orders by the cohort Search named only after Pricing released every price, unpriced last', () =>
   Effect.gen(function* priceOrder() {
@@ -1081,6 +1091,7 @@ it.effect('orders by the cohort Search named only after Pricing released every p
         { name: 'Saw', prices: [] },
       ],
       sort: 'PRICE_DESC',
+      ...searchOffer,
       total: 2,
     });
   }),
@@ -1092,7 +1103,13 @@ it.effect('answers a verified empty priced listing as no results and too many ma
     const empty = yield* verifyCustomerListing(renewedPage, {
       mismatch: { page: searchedPage({ hits: [], total: { kind: 'exact', value: 0 } }), request: { limit: 1 } },
     });
-    expect(Result.getOrThrow(empty.result)).toStrictEqual({ items: [], sort: 'RELEVANCE', state: 'results', total: 0 });
+    expect(Result.getOrThrow(empty.result)).toStrictEqual({
+      items: [],
+      ...searchOffer,
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: 0,
+    });
     const complete = searchedPage({ hits, total: { kind: 'exact', value: hits.length } });
     for (const tooLarge of [
       searchedPage({ hits, next: 'more', total: { kind: 'exact', value: 2 } }),
@@ -1181,6 +1198,7 @@ const pricesUnavailable = {
   ],
   pricing: { state: 'unavailable' },
   sort: 'RELEVANCE',
+  ...searchOffer,
   state: 'results',
   total: 1,
 };
@@ -1248,6 +1266,7 @@ it.effect('answers a choice Pricing proved has no price without it, beside the p
         { ...drillItem, prices: [{ ...displayed, amount: '12.50' }] },
       ],
       sort: 'RELEVANCE',
+      ...searchOffer,
       state: 'results',
       total: 2,
     });
@@ -1264,6 +1283,7 @@ it.effect('answers every Product without a price when Pricing proved none, and n
         { ...drillItem, prices: [] },
       ],
       sort: 'RELEVANCE',
+      ...searchOffer,
       state: 'results',
       total: 2,
     });
@@ -1272,6 +1292,7 @@ it.effect('answers every Product without a price when Pricing proved none, and n
     expect(Result.getOrThrow(ordered.result)).toStrictEqual({
       items: [{ ...drillItem, prices: [] }],
       sort: 'PRICE_DESC',
+      ...searchOffer,
       state: 'results',
       total: 1,
     });
@@ -1284,6 +1305,7 @@ it.effect('answers every Product without a price when Pricing proved none, and n
         { ...sawItem, prices: [] },
       ].toSorted((left, right) => Order.String(left.productId, right.productId)),
       sort: 'PRICE_DESC',
+      ...searchOffer,
       state: 'results',
       total: 2,
     });
@@ -1299,6 +1321,7 @@ it.effect('keeps a Product whose relevant choice has no price in a price order w
     expect(Result.getOrThrow(result)).toStrictEqual({
       items: [{ ...drillItem, prices: [{ ...displayed, amount: '12.50' }] }],
       sort: 'PRICE_DESC',
+      ...searchOffer,
       state: 'results',
       total: 1,
     });
@@ -1336,6 +1359,7 @@ it.effect('shows exactly the prices it is ordered and ranged by: those of its re
     expect(Result.getOrThrow(ordered.result)).toStrictEqual({
       items: [{ ...drillItem, prices: [] }],
       sort: 'PRICE_DESC',
+      ...searchOffer,
       state: 'results',
       total: 1,
     });

@@ -224,6 +224,10 @@ describe('configuration action contracts', () => {
     const draft = { expectedDraftVersion: 0, options: [{ kind: 'TENANT', options: {} }] };
     const lexiconDraft = { changes: [], expectedDraftVersion: 0 };
     const merchandisingDraft = { expectedDraftVersion: 0, rules: [] };
+    const adoption = { adoptDefaults: 'ontos-commerce-search-defaults-v2', expectedDraftVersion: 1, target: tenant };
+    expect(Result.isSuccess(saveTenantOptions(adoption))).toBe(true);
+    expect(Result.isFailure(saveTenantOptions({ ...adoption, options: [] }))).toBe(true);
+    expect(Result.isFailure(saveTenantOptions({ ...adoption, target: storefront }))).toBe(true);
     expect(Result.isSuccess(saveTenantOptions({ ...draft, target: tenant }))).toBe(true);
     expect(Result.isFailure(saveTenantOptions({ ...draft, target: storefront }))).toBe(true);
     expect(

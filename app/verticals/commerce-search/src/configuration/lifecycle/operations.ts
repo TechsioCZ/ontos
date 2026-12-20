@@ -20,11 +20,12 @@ import type { CommerceSearchCapabilityStates } from '../../../shared/configurati
 import type { LexiconBoundsSchema } from '../lexicon/validate.ts';
 import { makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
 import type { RecordValidationInput } from '../persistence/configuration-persistence.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../policy/defaults.ts';
 import { activateConfiguration } from './activate.ts';
 import type { ActivateConfigurationInput, CandidateAssessment, ConfigurationCandidate } from './activate.ts';
 import { collectConfigurationAssessmentInputs } from './assessment-inputs.ts';
 import { assessConfigurationReadiness } from './assessment.ts';
+import { activationAuditEvidence, draftAuditEvidence } from './audit-evidence.ts';
 import type { AssessConfigurationReadinessInput } from './assessment.ts';
 import { GROUP_GENERATION_REQUIRED, PROFILE_GENERATION_REQUIRED, ReadinessBasisSchema } from './contracts.ts';
 import { ConfigurationPersistenceUnavailable, InvalidConfigurationWrite } from './errors.ts';
@@ -38,9 +39,9 @@ import {
   requestConfigurationLane,
 } from './lane-routines.ts';
 import type {
-  ConfigurationGroupUnit,
   ConfigurationLaneInventoryReader,
   ConfigurationLaneSlice,
+  SliceGroupUnitEvidence,
 } from './lane-routines.ts';
 import { isTargetLayer, saveSectionDraft } from './save.ts';
 import type { ConfigurationCommandRecords, ConfigurationCommandSections, SaveSectionDraftInput } from './save.ts';
@@ -132,7 +133,7 @@ const verifyEligibility = Effect.fnUntraced(function* verifyEligibility(
       : yield* Effect.all([records.loadRevision(active.revisionId), records.loadSections(active.revisionId)], {
           concurrency: 1,
         });
-  const activePin = activeRevision?.businessDefaultsVersion ?? BUSINESS_DEFAULTS_VERSION;
+  const activePin = activeRevision?.businessDefaultsVersion ?? (yield* records.loadHead()).initialDefaultsVersion;
   const unchanged =
     (yield* nonTargetFingerprint(sections, target)) === (yield* nonTargetFingerprint(activeSections, target)) &&
     (!samePin || revision.businessDefaultsVersion === activePin);
@@ -147,7 +148,7 @@ const retirementRevision = (rows: readonly { readonly recordedAt: Date }[]) => {
 
 const scopeKey = ({ languageTag, storefrontAppId }: ConfigurationLaneSlice) => `${storefrontAppId} ${languageTag}`;
 
-type SliceGroupUnits = (sliceId: string) => readonly ConfigurationGroupUnit[];
+type SliceGroupUnits = (sliceId: string) => SliceGroupUnitEvidence;
 
 const sliceEvidence = (
   sliceLayout: ConfigurationScopeFacts['sliceLayout'],
@@ -162,7 +163,8 @@ const sliceEvidence = (
         currentLanes: lanes.flatMap(({ state: laneState, ...lane }) =>
           laneState === 'REQUESTED' ? [] : [{ ...lane, state: laneState }],
         ),
-        groupUnits: groupUnits(sliceId),
+        groupUnits: groupUnits(sliceId).units,
+        pageChoice: groupUnits(sliceId).pageChoice,
         servingLaneId: Option.getOrNull(servingLaneId),
         sliceId,
         state,
@@ -226,7 +228,8 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
   collect: AssessmentInputSource<Inputs, R>,
   readInventory: ConfigurationLaneInventoryReader,
 ) {
-  if (revision.businessDefaultsVersion !== BUSINESS_DEFAULTS_VERSION) {
+  const businessDefaults = BusinessDefaultsCatalog.documents.get(revision.businessDefaultsVersion);
+  if (businessDefaults === undefined) {
     return yield* invalid('Unsupported business defaults version');
   }
   const retirements = yield* records.loadRetirements();
@@ -241,7 +244,7 @@ const assessCandidate = Effect.fn('CommerceSearch.assessConfigurationCandidate')
     capabilities: inputs.capabilities,
     lexiconBounds: inputs.lexiconBounds,
     lexiconSection: sections.lexicon,
-    policy: { businessDefaults: discoveryDefaultsV1, revisionId: revision.revisionId, section: sections.options },
+    policy: { businessDefaults, revisionId: revision.revisionId, section: sections.options },
     retiredRuleIds: retirements.map(({ ruleId }) => ruleId),
     retirementRevision: retirementRevision(retirements),
     scopes: yield* scopeEvidence(inventory, groupUnits, sections, inputs),
@@ -372,6 +375,10 @@ export interface ConfigurationCommands {
     Effect.Error<ReturnType<typeof activateConfiguration<AssessmentFailure>>>,
     CommerceSearchCapabilities | SecureRandom.SecureRandom
   >;
+  /** The audit evidence of an activation this transaction wrote (#1599). */
+  readonly activationAuditEvidence: (activationId: string) => ReturnType<typeof activationAuditEvidence>;
+  /** The audit evidence of a draft revision this transaction wrote (#1599). */
+  readonly draftAuditEvidence: (revisionId: string) => ReturnType<typeof draftAuditEvidence>;
   readonly saveSectionDraft: (input: SaveSectionDraftInput) => ReturnType<typeof saveSectionDraft>;
   readonly validateRevision: (
     input: RecordValidationInput,
@@ -414,6 +421,8 @@ export const configurationCommandsForContext = (context: ConfigurationCommandCon
         );
       },
     ),
+    activationAuditEvidence: (activationId) => activationAuditEvidence(records, activationId),
+    draftAuditEvidence: (revisionId) => draftAuditEvidence(records, revisionId),
     saveSectionDraft: (input) => saveSectionDraft(records, input),
     validateRevision: (input, inputs) => validateRevision(context, input, inputs),
     validateWithLocalAssessment: Effect.fn('CommerceSearch.validateWithLocalAssessment')(

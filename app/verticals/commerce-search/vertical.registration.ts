@@ -81,7 +81,7 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
-      'guest-preview': () => import('./src/api/guest-preview-client.ts'),
+      'guest-preview': () => import('@app/commerce-search-contracts/guest-preview/client'),
       'search-configuration-activation-status': () =>
         import('./src/api/search-configuration-activation-status-client.ts'),
       'search-configuration-capabilities': () => import('./src/api/search-configuration-capabilities-client.ts'),

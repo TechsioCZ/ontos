@@ -234,7 +234,8 @@ const withPriceBounds = (
   priceFacet: RetailListingPricing['priceFacet'],
 ): StorefrontProductSearchResults | undefined => {
   const { facets } = answer;
-  if (priceFacet === undefined || facets?.state !== 'ready') {
+  // The published answer states a price range only beside Products that show prices.
+  if (priceFacet === undefined || facets?.state !== 'ready' || answer.items.length === 0) {
     return answer;
   }
   const bounds = retailPriceBounds({ cohorts: shown, prices });
@@ -248,10 +249,6 @@ const withPriceBounds = (
   const group = { currencyCode, key: { kind: 'price' }, kind: 'range', max, min, unitId } as const;
   return { ...answer, facets: { ...facets, items: [...facets.items, group] } };
 };
-
-/** A narrowed answer whose facet groups, if asked, can no longer be counted. */
-const withoutCounts = (answer: StorefrontProductSearchResults): StorefrontProductSearchResults =>
-  answer.facets === undefined ? answer : { ...answer, facets: { state: 'unavailable' } };
 
 /** One price domain per Product of the complete answer, and none of another. */
 const coversAnswer = (
@@ -316,14 +313,43 @@ interface PriceQuestion {
 }
 
 /**
+ * The Products of the given domains that a price range keeps, in the price order asked (or the domains' order without
+ * one), by the lowest of exactly the prices each shows: the one comparison of a priced answer and of every count of it.
+ * `undefined` for a price that cannot be paired or a selection Pricing answered neither way; `productIds: null` when
+ * the minima share no basis, so no single range or order can be claimed.
+ */
+export const rangedProducts = (
+  domains: readonly RetailPriceCohort[],
+  pairs: readonly ReleasedPrice[],
+  withoutPrice: readonly AskedPurchase[],
+  range: NonNullable<StorefrontProductSearchRequest['filters']>['price'],
+  sort?: 'PRICE_ASC' | 'PRICE_DESC',
+):
+  | {
+      readonly prices: NonNullable<ReturnType<typeof releasedPrices>>;
+      readonly productIds: readonly string[] | null;
+      readonly shown: readonly RetailPriceCohort[];
+    }
+  | undefined => {
+  const prices = releasedPrices(pairs);
+  const unpriced = unpricedSelections(withoutPrice);
+  const shown = unpriced === null ? null : shownDomains(domains, pairs, unpriced);
+  if (prices === null || shown === null) {
+    return undefined;
+  }
+  const order = orderRetailListingByPrice({ cohorts: shown, prices, range, sort });
+  return { prices, productIds: claimedOrder(order, domains, range), shown };
+};
+
+/**
  * A price range, price order or Price facet of a priced Retail answer, applied once Pricing answered every selection
  * of the complete answer (E-PRICE-BASIS/A): with its price, or as having no applicable price for this customer. Each
  * Product is compared by the lowest of the prices it shows, those of its price domain (`retailPriceDomains`); the order
  * states none of its own. A Product that shows no price, because Pricing proved none or its domain is empty, comes last
- * and matches no range, in every answer. A range keeps the facet groups from counting Products it removed, so they
- * answer `unavailable`. Only where Search says the storefront offers the Price facet (`priceFacet`) does a counted
- * answer state its range: that of the same Product minima before any range narrows them. `undefined` when the answer
- * cannot be ordered or bounded in one price basis: never a partial or guessed order.
+ * and matches no range, in every answer. The facet groups it is given are those of the narrowed answer, counted under
+ * its live filters or `unavailable`. Only where Search says the storefront offers the Price facet (`priceFacet`) does a
+ * counted answer state its range: that of the same Product minima before any range narrows them. `undefined` when the
+ * answer cannot be ordered or bounded in one price basis: never a partial or guessed order.
  */
 export const orderRetailPrices = (
   results: StorefrontProductSearchResults,
@@ -342,18 +368,15 @@ export const orderRetailPrices = (
   if (results.nextCursor !== undefined || results.sort !== (priceSort ?? results.sort)) {
     return undefined;
   }
-  const prices = releasedPrices(pairs);
-  const unpriced = unpricedSelections(withoutPrice);
-  const shown = unpriced === null ? null : shownDomains(domains, pairs, unpriced);
+  const ranged = rangedProducts(domains, pairs, withoutPrice, range, priceSort);
   const byProduct = new Map(results.items.map((item) => [item.productId, item]));
-  if (prices === null || shown === null || !coversAnswer(domains, byProduct, results.total)) {
+  if (ranged === undefined || !coversAnswer(domains, byProduct, results.total)) {
     return undefined;
   }
+  const { prices, productIds, shown } = ranged;
   if (!asked) {
     return withPriceBounds(results, shown, prices, priceFacet);
   }
-  const order = orderRetailListingByPrice({ cohorts: shown, prices, range, sort: priceSort });
-  const productIds = claimedOrder(order, domains, range);
   if (productIds === null) {
     return undefined;
   }
@@ -361,7 +384,6 @@ export const orderRetailPrices = (
   if (items.length !== productIds.length) {
     return undefined;
   }
-  const answer = { ...results, items, total: items.length };
-  // A range keeps the facet groups from counting Products it removed; without one they may gain the Price facet.
-  return range === undefined ? withPriceBounds(answer, shown, prices, priceFacet) : withoutCounts(answer);
+  // The bounds are those of the Product minima before any range narrows them.
+  return withPriceBounds({ ...results, items, total: items.length }, shown, prices, priceFacet);
 };

@@ -12,6 +12,7 @@ import {
 } from '@app/storefront-foundation/render/view';
 import { Result, Schema } from 'effect';
 
+export const CATEGORY_PATH = '/category';
 export const SEARCH_PATH = '/search';
 export const SEARCH_MEDIA_TYPE = 'application/vnd.ontos.search+json';
 
@@ -53,7 +54,7 @@ export const SearchQuestionSchema = Schema.Union([
     kind: Schema.Literal('list'),
     language,
     query: text,
-    sort: StorefrontSearchSortSchema,
+    sort: Schema.optionalKey(StorefrontSearchSortSchema),
   }),
 ]);
 export type SearchQuestion = typeof SearchQuestionSchema.Type;
@@ -77,6 +78,7 @@ export const SearchRefusalSchema = Schema.Literals([
   'PRODUCT_DATA_UNAVAILABLE',
   'REQUEST_INVALID',
   'REQUEST_TOO_LARGE',
+  'SEARCH_REFUSED',
   'SEARCH_RESTART_REQUIRED',
   'SEARCH_UNAVAILABLE',
   'SIGN_IN_REQUIRED',

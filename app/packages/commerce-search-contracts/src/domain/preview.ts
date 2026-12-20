@@ -1,45 +1,57 @@
+import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { InitialFullSearchIntentSchema } from './full-search-intent.ts';
-import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
-import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
+import { DiscoveryProductHitSchema } from './discovery-result.ts';
+import { MatchReasonSchema } from './match-reasons.ts';
 import {
   StorefrontCompanySelectionSchema,
   StorefrontRetailSelectionSchema,
   oneSignedInAudience,
-} from '@app/commerce-search-contracts/domain/company-selection';
+} from './company-selection.ts';
 import {
   StorefrontFullSearchResultsSchema,
   StorefrontSearchEmptySchema,
   StorefrontSearchProductPageSchema,
-} from '@app/commerce-search-contracts/domain/storefront-search';
+} from './storefront-search.ts';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Schema } from 'effect';
-import { ConfigurationRecordIdSchema } from '../actions/save-search-configuration-draft.ts';
-import { MerchandisingRuleIdSchema } from '../configuration/merchandising.ts';
+import { ConfigurationRecordIdSchema, MerchandisingRuleIdSchema } from './configuration-identity.ts';
 
-export { STOREFRONT_SEARCH_PARSE_OPTIONS as PREVIEW_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
+export { STOREFRONT_SEARCH_PARSE_OPTIONS as PREVIEW_PARSE_OPTIONS } from './storefront-search.ts';
 
 const { productRef } = DiscoveryProductHitSchema.fields.identity.fields;
 const pageSize = 24;
 
-/**
- * The trusted edge issues a fresh nonce and carries this exact request across both reads. An optional signed-in
- * selection is the internal storefront hop's opaque Customer Context proof of the real person signed in for the test;
- * it is never an arbitrary customer id, and the receipt binds it with the rest of the request.
- */
+/** Staff select the audience. Only the storefront relay supplies Customer Context's fresh proof. */
 export const StaffPreviewAuthorizeRequestSchema = Schema.Struct({
-  b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
+  audience: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        channel: Schema.Literal('B2C'),
+        marketId: StorefrontRetailSelectionSchema.fields.marketId,
+        retailProfileId: SignedInStorefrontDiscoveryContextSchema.fields.retailProfileId,
+      }),
+      Schema.Struct({
+        channel: Schema.Literal('B2B'),
+        counterpartyId: StorefrontCompanySelectionSchema.fields.counterpartyId,
+        marketId: StorefrontCompanySelectionSchema.fields.marketId,
+      }),
+    ]),
+  ),
   executionNonce: Schema.String.check(Schema.isUUID()),
   /** Explain where this Product stands in both answers and why, instead of listing them. */
   explain: Schema.optionalKey(productRef),
   intent: InitialFullSearchIntentSchema,
-  retail: Schema.optionalKey(StorefrontRetailSelectionSchema),
   revisionId: ConfigurationRecordIdSchema.pipe(Schema.brand('ConfigurationRevisionId')),
   storefrontAppId: StorefrontApplicationIdSchema,
-}).check(oneSignedInAudience);
+});
 export const StaffPreviewAuthorizeResultSchema = Schema.RedactedFromValue(Schema.NonEmptyString);
 export const GuestPreviewRequestSchema = Schema.Struct({
   proof: StaffPreviewAuthorizeResultSchema,
-  request: StaffPreviewAuthorizeRequestSchema,
+  request: Schema.Struct({
+    ...StaffPreviewAuthorizeRequestSchema.fields,
+    b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
+    retail: Schema.optionalKey(StorefrontRetailSelectionSchema),
+  }).check(oneSignedInAudience),
 });
 
 /** One side's Products and the group order of the configuration that side was computed under. */

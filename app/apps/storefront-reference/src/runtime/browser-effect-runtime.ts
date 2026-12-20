@@ -12,6 +12,7 @@ const browserTracer = Tracer.make({
 export const browserRuntime = ManagedRuntime.make(
   Layer.mergeAll(
     FetchHttpClient.layer,
+    Layer.succeed(FetchHttpClient.RequestInit, { mode: 'same-origin', redirect: 'error' }),
     Logger.layer([Logger.defaultLogger]),
     Layer.succeed(Tracer.Tracer, browserTracer),
     Layer.succeed(References.MinimumLogLevel, 'Info'),

@@ -61,6 +61,7 @@ const projectionTables = [
   'discovery_slices',
   'projection_runners',
   'slice_lanes',
+  'slice_run_pages',
   'slice_runs',
 ];
 
@@ -159,6 +160,7 @@ const headRow = (
   activationId,
   activeGeneration,
   draftVersion,
+  initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
   revisionId,
   sliceActive,
 });
@@ -923,7 +925,30 @@ const laneRow = (laneId: string, sliceId: string, state: string, validUntil: str
   validFrom: validUntil === null ? null : verifiedAt,
   validUntil,
 });
-const runRow = (runId: string, status: string, startedAt: string, updatedAt: string) => ({
+const catalogStall = {
+  pagesStaged: 1,
+  stallAttempts: 2,
+  stallCode: 'UNAVAILABLE',
+  stalledAt: verifiedAt,
+  stallOwner: 'catalog',
+};
+/** The stall columns of a run row: all of them, or none while the run is not stalled. */
+type StallColumns = { readonly [Column in keyof typeof catalogStall]: (typeof catalogStall)[Column] | null };
+const noStall: StallColumns = {
+  pagesStaged: null,
+  stallAttempts: null,
+  stallCode: null,
+  stalledAt: null,
+  stallOwner: null,
+};
+const runRow = (
+  runId: string,
+  status: string,
+  startedAt: string,
+  updatedAt: string,
+  stall: StallColumns = noStall,
+) => ({
+  ...stall,
   laneId: laneOne,
   runId,
   sliceId: sliceOne,
@@ -970,7 +995,7 @@ const projectionRows: Respond = ({ sql }) => {
       ],
       runners: [{ heartbeatAt: heartbeat, nextReconcileAt: nextReconcile }],
       runs: [
-        runRow(runTwo, 'RUNNING', '2026-12-04T09:00:00.000000Z', '2026-12-04T09:30:00.000000Z'),
+        runRow(runTwo, 'RUNNING', '2026-12-04T09:00:00.000000Z', '2026-12-04T09:30:00.000000Z', catalogStall),
         runRow(runOne, 'ACTIVATED', '2026-12-04T07:00:00.000000Z', verifiedAt),
       ],
       slices: [
@@ -1029,7 +1054,19 @@ describe('projection status', () => {
               lastVerifiedAt: instant(verifiedAt),
               marketId: 'cz-retail',
               runs: [
-                { laneId: laneOne, runId: runTwo, startedAt: instant('2026-12-04T09:00:00.000Z'), status: 'RUNNING' },
+                {
+                  failure: {
+                    code: 'UNAVAILABLE',
+                    failedAttempts: 2,
+                    lastAttemptAt: instant(verifiedAt),
+                    owner: 'catalog',
+                    pagesStaged: 1,
+                  },
+                  laneId: laneOne,
+                  runId: runTwo,
+                  startedAt: instant('2026-12-04T09:00:00.000Z'),
+                  status: 'RUNNING',
+                },
                 {
                   finishedAt: instant(verifiedAt),
                   laneId: laneOne,

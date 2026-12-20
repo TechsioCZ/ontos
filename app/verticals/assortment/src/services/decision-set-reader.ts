@@ -971,7 +971,7 @@ export const readOrdinaryCandidatePopulation = Effect.fn('AssortmentDecisionSetR
       yield* assertQueryScope(transaction, query);
       return yield* ordinaryDecisionSet(query, yield* prove(query), materialized);
     });
-    return { fenceToken, setFor };
+    return { candidates: materialized.map(({ candidate }) => candidate), fenceToken, setFor };
   },
 );
 

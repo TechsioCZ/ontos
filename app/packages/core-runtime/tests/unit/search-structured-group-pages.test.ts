@@ -19,6 +19,7 @@ import {
 } from '../../src/search/structured/contracts.ts';
 import { readGroupPages } from '../../src/search/structured/persistence-read.ts';
 import type { StructuredGroupRead } from '../../src/search/structured/persistence-read.ts';
+import type { StructuredSqlScope } from '../../src/search/structured/sql/candidates.ts';
 
 /*
  * The group read of the Postgres store (`readGroupPages`), statement by statement, over a transaction that records
@@ -46,13 +47,19 @@ const lexicalScopeInput = {
   tenantId,
 } as const;
 const lexicalScope = Schema.decodeSync(LexicalScopeSchema)(lexicalScopeInput);
-const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
+const profileInput = {
   analyzer: { kind: 'none' },
   exactTitle: true,
   formatVersion: 2,
   language: 'cs',
   metrics: [],
   roles: [{ key: 'c', typo: true, weightClass: 'A' }],
+} as const;
+const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)(profileInput);
+/** A unit whose documents may require entries of the page beside which it is read. */
+const requiringProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
+  ...profileInput,
+  requiresPageEntries: true,
 });
 const unitOf = (projectionKey: string): CoreSearchProjectionUnit =>
   Schema.decodeSync(CoreSearchProjectionUnitSchema)({
@@ -61,10 +68,13 @@ const unitOf = (projectionKey: string): CoreSearchProjectionUnit =>
     resourceType: 'test.catalog.category',
     tenantId,
   });
-const registrationOf = (projectionKey: string): CoreSearchProjectionRegistration => ({
+const registrationOf = (
+  projectionKey: string,
+  unitProfile: typeof profile = profile,
+): CoreSearchProjectionRegistration => ({
   projectionKey,
   sources: [{ moduleId: 'test.catalog', resourceType: 'test.catalog.category' }],
-  structured: { lexicalScope: () => lexicalScope, profile: () => profile },
+  structured: { lexicalScope: () => lexicalScope, profile: () => unitProfile },
   validateCoverage: () => Effect.void,
   workers: [
     { producerModuleKey: 'test.catalog', topic: 'test.catalog.changed.v1', workerKey: 'test.discovery.groups' },
@@ -72,9 +82,16 @@ const registrationOf = (projectionKey: string): CoreSearchProjectionRegistration
   writerModuleKey: 'test.discovery',
 });
 
-const groupRead = (projectionKey: string, query: string, typo: boolean): StructuredGroupRead => {
+const groupRead = (
+  projectionKey: string,
+  query: string,
+  typo: boolean,
+  unitProfile: typeof profile = profile,
+): StructuredGroupRead => {
   const unit = unitOf(projectionKey);
-  const binding = Result.getOrThrow(resolveCoreSearchStructuredProfile(registrationOf(projectionKey), unit));
+  const binding = Result.getOrThrow(
+    resolveCoreSearchStructuredProfile(registrationOf(projectionKey, unitProfile), unit),
+  );
   if (binding === undefined) {
     throw new Error('The test registration is structured');
   }
@@ -101,7 +118,7 @@ const groupRead = (projectionKey: string, query: string, typo: boolean): Structu
       priorities: CORE_SEARCH_TIER_MECHANISMS,
     },
     pageSize: 2,
-    profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+    profileFingerprint: coreSearchStructuredProfileFingerprint(unitProfile),
     unit,
   });
   return {
@@ -166,13 +183,23 @@ const recordingTransaction = (reads: readonly StructuredGroupRead[], settings: F
 };
 
 const decodeDocument = () => Effect.die('No hit is decoded here');
+/** The Product page's scope the group read runs beside. */
+const page: StructuredSqlScope = { scopeId: '7', tenantId };
 
-const run = (reads: readonly StructuredGroupRead[], settings: FenceSettings = {}) =>
+const run = (reads: readonly StructuredGroupRead[], settings: FenceSettings = {}, beside = page) =>
   Effect.gen(function* readGroups() {
     const { run: runStatement, statements } = recordingTransaction(reads, settings);
-    const result = yield* Effect.result(readGroupPages(runStatement, { decodeDocument, reads, scope }));
+    const result = yield* Effect.result(readGroupPages(runStatement, { decodeDocument, page: beside, reads, scope }));
     return { kinds: statements.map(kindOf), result, statements };
   });
+
+const REQUIREMENT = 'unnest(e.required_resource_ids)';
+const WITHHELD = 'e.required_resource_ids is null or not (e.required_resource_ids && ';
+/** The page statement among a read's statements. */
+const pagesOf = (statements: readonly string[]) => statements.find((text) => kindOf(text) === 'pages') ?? '';
+/** A statement's text with its placeholders unnumbered, so statements with different parameters compare. */
+const placeholders = (text: string) => text.replaceAll(/\$\d+/gu, '$?');
+const occurrences = (text: string, part: string) => text.split(part).length - 1;
 
 describe('group pages of the Postgres store', () => {
   it.effect('reads two group units in at most three statements, the typo lookup only when a token probes', () =>
@@ -195,6 +222,47 @@ describe('group pages of the Postgres store', () => {
 
       const one = yield* run([groupRead('test.categories', 'telefony', true)]);
       expect(one.kinds).toEqual(['fence', 'typo', 'pages']);
+    }),
+  );
+
+  it.effect('reads a unit that requires page entries only among entries whose requirements the page holds', () =>
+    Effect.gen(function* requiredEntries() {
+      const reads = [
+        groupRead('test.categories', 'telefony', false),
+        groupRead('test.content', 'telefony', false, requiringProfile),
+      ];
+      const whole = yield* run(reads);
+      const pages = whole.statements.find((text) => kindOf(text) === 'pages') ?? '';
+      // Only the requiring unit's population checks requirements, against the page's own scope, before its limit.
+      expect(occurrences(pages, REQUIREMENT)).toBe(1);
+      expect(pages).toContain('pe.unit_id is null and pe.resource_id = r.resource_id)');
+      expect(pages.indexOf(REQUIREMENT)).toBeLessThan(pages.lastIndexOf(' limit '));
+      expect(pages).not.toContain('pe.entry_id = any(');
+      // Under a read constraint the page holds only its approved entries.
+      const approved = yield* run(reads, {}, { ...page, approvedEntryIds: ['50000000-0000-4000-8000-000000000001'] });
+      const constrained = approved.statements.find((text) => kindOf(text) === 'pages') ?? '';
+      expect(occurrences(constrained, REQUIREMENT)).toBe(1);
+      expect(constrained).toContain('pe.entry_id = any(');
+      const plain = yield* run([groupRead('test.categories', 'telefony', false)]);
+      expect(plain.statements.some((text) => text.includes(REQUIREMENT))).toBe(false);
+    }),
+  );
+
+  it.effect('withholds named resource ids of a requiring unit before its limit, and only when a read names them', () =>
+    Effect.gen(function* withheldEntries() {
+      const content = groupRead('test.content', 'telefony', false, requiringProfile);
+      const categories = groupRead('test.categories', 'telefony', false);
+      const plain = pagesOf((yield* run([categories, content])).statements);
+      const withheld = pagesOf((yield* run([categories, { ...content, withheld: ['p-1', 'p-2'] }])).statements);
+      // A read that names none runs the statement it ran before the request could name any: the one that names some,
+      // without the exclusion (placeholders renumbered).
+      expect(occurrences(plain, WITHHELD)).toBe(0);
+      expect(placeholders(withheld).replace(` and (${WITHHELD}$?::text[]))`, '')).toBe(placeholders(plain));
+      // Named, only the requiring unit's population excludes them, beside its requirements and before its limit.
+      expect(occurrences(withheld, WITHHELD)).toBe(1);
+      expect(occurrences(withheld, REQUIREMENT)).toBe(1);
+      expect(withheld.indexOf(WITHHELD)).toBeGreaterThan(withheld.indexOf(REQUIREMENT));
+      expect(withheld.indexOf(WITHHELD)).toBeLessThan(withheld.lastIndexOf(' limit '));
     }),
   );
 

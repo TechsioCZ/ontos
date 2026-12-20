@@ -8,6 +8,11 @@ import { labelsOf } from '../../src/storefront/labels.ts';
 
 const labels = labelsOf('en');
 const noop = () => {};
+const textOf = (html: string) =>
+  html
+    .split('<')
+    .map((part) => part.slice(part.indexOf('>') + 1))
+    .join('');
 it('keeps values, counts, stable ids and checked state', () => {
   const html = renderToString(
     createElement(SearchFacetsView, {
@@ -63,4 +68,47 @@ it('renders the supplied in-stock count', () => {
   );
   expect(html).toContain(labels.search.facets.inStock);
   expect(html).toContain('137');
+});
+
+it('offers exactly the answered orders and the original three for an older answer', () => {
+  const menu = (sorts?: readonly ('PRICE_DESC' | 'RELEVANCE' | 'TITLE_ASC' | 'TITLE_DESC')[]) =>
+    renderToString(createElement(SearchSortView, { labels, onSort: noop, sort: 'RELEVANCE', sorts }));
+  const offered = menu(['TITLE_DESC', 'RELEVANCE']);
+  expect(offered).toMatch(new RegExp(`${labels.search.sort.TITLE_DESC}.*${labels.search.sort.RELEVANCE}`, 'u'));
+  expect(offered).not.toContain(labels.search.sort.TITLE_ASC);
+  expect(menu([])).toBe('');
+  expect(menu()).toBe(menu(['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC']));
+});
+
+it('lists uncounted values without a number and leaves a counted group as it is', () => {
+  const html = renderToString(
+    createElement(SearchFacetsView, {
+      facets: {
+        items: [
+          {
+            key: { kind: 'category' },
+            kind: 'values',
+            values: [{ count: 57, value: { categoryId: 'Tools', kind: 'category' } }],
+          },
+        ],
+        state: 'ready',
+        uncounted: [
+          {
+            key: { kind: 'brand' },
+            values: [{ value: { brandId: 'Zulu', kind: 'brand' } }, { value: { brandId: 'Alpha', kind: 'brand' } }],
+          },
+        ],
+      },
+      filters: { brandIds: ['Zulu'] },
+      labels,
+      onFilters: noop,
+    }),
+  );
+  const [counted = '', uncounted = ''] = html.split('</fieldset>');
+  expect(textOf(counted)).toContain('Tools 57');
+  expect(counted).not.toContain(labels.search.facets.uncounted);
+  expect(textOf(uncounted)).toContain(labels.search.facets.uncounted);
+  expect(textOf(uncounted)).toMatch(/Zulu.*Alpha/u);
+  expect(textOf(uncounted)).not.toMatch(/\d/u);
+  expect(uncounted).toMatch(/id="facet-1-0"[^>]*checked/u);
 });

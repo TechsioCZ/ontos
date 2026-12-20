@@ -18,6 +18,7 @@ import type {
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const sellingLegalEntityId = '22222222-2222-4222-8222-222222222222';
+const registration = '5e000000-0000-4000-8000-000000000001';
 const anotherSeller = '33333333-3333-4333-8333-333333333333';
 const anotherTenant = '44444444-4444-4444-8444-444444444444';
 const scope = { sellingLegalEntityId, tenantId };
@@ -41,7 +42,11 @@ const eligible = (
   key = basisKey('a'),
   owner: Partial<GuestDiscoverySliceKey> = {},
 ): SliceBasisObservation => ({
-  basis: { basisKey: key, tuple: { ...enrollment, channel: 'B2C', sellingLegalEntityId, tenantId, ...owner } },
+  basis: {
+    basisKey: key,
+    storefrontApplicationId: registration,
+    tuple: { ...enrollment, channel: 'B2C', sellingLegalEntityId, tenantId, ...owner },
+  },
   outcome: 'ELIGIBLE_PROJECTION_BASIS',
 });
 const notApplicable: SliceBasisObservation = { outcome: 'NOT_APPLICABLE' };
@@ -154,25 +159,51 @@ describe('slice natural key', () => {
 describe('enrollment planner', () => {
   it('keeps a live slice whose basis is still eligible', () => {
     expect(plan(eligible(czech))).toStrictEqual([
-      { basisChanged: false, basisKey: basisKey('a'), key: keyOf(czech), kind: 'KEEP', sliceId: 'slice-cz' },
+      {
+        basisChanged: false,
+        basisKey: basisKey('a'),
+        key: keyOf(czech),
+        kind: 'KEEP',
+        sliceId: 'slice-cz',
+        storefrontApplicationId: registration,
+      },
     ]);
   });
 
   it('keeps the slice and reports a revised owner basis', () => {
     expect(plan(eligible(czech, basisKey('b')))).toStrictEqual([
-      { basisChanged: true, basisKey: basisKey('b'), key: keyOf(czech), kind: 'KEEP', sliceId: 'slice-cz' },
+      {
+        basisChanged: true,
+        basisKey: basisKey('b'),
+        key: keyOf(czech),
+        kind: 'KEEP',
+        sliceId: 'slice-cz',
+        storefrontApplicationId: registration,
+      },
     ]);
   });
 
   it('plans a slice on enrollment before any traffic exists', () => {
     expect(plan(eligible(czech), [])).toStrictEqual([
-      { basisKey: basisKey('a'), key: keyOf(czech), kind: 'PLAN', retiredSliceId: null },
+      {
+        basisKey: basisKey('a'),
+        key: keyOf(czech),
+        kind: 'PLAN',
+        retiredSliceId: null,
+        storefrontApplicationId: registration,
+      },
     ]);
   });
 
   it('plans again a retired slice that became eligible', () => {
     expect(plan(eligible(czech), [stored(czech, 'slice-old', { retired: true })])).toStrictEqual([
-      { basisKey: basisKey('a'), key: keyOf(czech), kind: 'PLAN', retiredSliceId: 'slice-old' },
+      {
+        basisKey: basisKey('a'),
+        key: keyOf(czech),
+        kind: 'PLAN',
+        retiredSliceId: 'slice-old',
+        storefrontApplicationId: registration,
+      },
     ]);
   });
 
@@ -236,7 +267,14 @@ describe('enrollment planner', () => {
     expect(
       planEnrolledSlices({ candidates: [{ enrollment: mixed, observation }], scope: upperScope, slices }),
     ).toStrictEqual([
-      { basisChanged: false, basisKey: basisKey('a'), key: lowerKey, kind: 'KEEP', sliceId: 'slice-mixed' },
+      {
+        basisChanged: false,
+        basisKey: basisKey('a'),
+        key: lowerKey,
+        kind: 'KEEP',
+        sliceId: 'slice-mixed',
+        storefrontApplicationId: registration,
+      },
     ]);
   });
 
@@ -290,7 +328,13 @@ describe('enrollment planner', () => {
       slices: [czechSlice],
     });
     expect(decisions).toStrictEqual([
-      { basisKey: basisKey('c'), key: keyOf(slovak), kind: 'PLAN', retiredSliceId: null },
+      {
+        basisKey: basisKey('c'),
+        key: keyOf(slovak),
+        kind: 'PLAN',
+        retiredSliceId: null,
+        storefrontApplicationId: registration,
+      },
     ]);
   });
 });
@@ -299,7 +343,11 @@ const b2bBasis = (
   key = basisKey('b'),
   owner: Partial<Omit<GuestDiscoverySliceKey, 'channel' | 'subjectClass'>> = {},
 ): CounterpartyBasisObservation => ({
-  basis: { basisKey: key, tuple: { ...czech, channel: 'B2B', sellingLegalEntityId, tenantId, ...owner } },
+  basis: {
+    basisKey: key,
+    storefrontApplicationId: registration,
+    tuple: { ...czech, channel: 'B2B', sellingLegalEntityId, tenantId, ...owner },
+  },
   outcome: 'ELIGIBLE_PROJECTION_BASIS',
 });
 const enrolled = (...counterpartyIds: string[]) =>
@@ -325,8 +373,20 @@ describe('company slice planner', () => {
   it('plans one slice per enrolled company, never a shared one and never the Guest slice', () => {
     expect(planCompanies({ enrolled: enrolled(companyA, companyB), slices: [czechSlice] })).toStrictEqual({
       decisions: [
-        { basisKey: basisKey('b'), key: companyKey(czech, companyA), kind: 'PLAN', retiredSliceId: null },
-        { basisKey: basisKey('b'), key: companyKey(czech, companyB), kind: 'PLAN', retiredSliceId: null },
+        {
+          basisKey: basisKey('b'),
+          key: companyKey(czech, companyA),
+          kind: 'PLAN',
+          retiredSliceId: null,
+          storefrontApplicationId: registration,
+        },
+        {
+          basisKey: basisKey('b'),
+          key: companyKey(czech, companyB),
+          kind: 'PLAN',
+          retiredSliceId: null,
+          storefrontApplicationId: registration,
+        },
       ],
       kind: 'DECIDED',
     });
@@ -344,8 +404,15 @@ describe('company slice planner', () => {
           key: companyKey(czech, companyA),
           kind: 'KEEP',
           sliceId: 'slice-a',
+          storefrontApplicationId: registration,
         },
-        { basisKey: basisKey('c'), key: companyKey(czech, companyB), kind: 'PLAN', retiredSliceId: 'slice-b' },
+        {
+          basisKey: basisKey('c'),
+          key: companyKey(czech, companyB),
+          kind: 'PLAN',
+          retiredSliceId: 'slice-b',
+          storefrontApplicationId: registration,
+        },
       ],
       kind: 'DECIDED',
     });
@@ -361,6 +428,7 @@ describe('company slice planner', () => {
           key: companyKey(czech, companyB),
           kind: 'KEEP',
           sliceId: 'slice-b',
+          storefrontApplicationId: registration,
         },
         { key: companyKey(czech, companyA), kind: 'RETIRE', sliceId: 'slice-a' },
       ],

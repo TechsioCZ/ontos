@@ -13,6 +13,7 @@ import {
   STRUCTURED_MAX_FIELD_TEXT_LENGTH,
   STRUCTURED_MAX_LEVEL_FACETS,
   STRUCTURED_MAX_MEMBERS,
+  STRUCTURED_MAX_REQUIRED_RESOURCES,
 } from './model.ts';
 import type {
   CoreSearchGenerationState,
@@ -402,6 +403,14 @@ export const CoreSearchStructuredProfileSchema = Schema.Struct({
     Schema.isMaxLength(32),
     Schema.makeFilter((roles) => hasUniqueTexts(roles.map(({ key }) => key))),
   ),
+  /**
+   * The unit is read only as a group beside a page, and a document may require entries of that page's scope
+   * (`requiredResourceIds`): it is a candidate of a reader only while each one it requires has an entry in the scope
+   * as the page reads it, decided before the group's order and limit. Such a document's visibility depends on the
+   * reader, so its text enters no typo vocabulary of the unit. Absent (the only other spelling) keeps every existing
+   * profile's fingerprint.
+   */
+  requiresPageEntries: Schema.optionalKey(Schema.Literal(true)),
 }).check(Schema.makeFilter(({ analyzer, language }) => analyzer.kind === 'none' || language === MORPHOLOGY_LANGUAGE));
 export type CoreSearchStructuredProfile = typeof CoreSearchStructuredProfileSchema.Type;
 export type CoreSearchStructuredProfileInput = typeof CoreSearchStructuredProfileSchema.Encoded;
@@ -520,6 +529,13 @@ export const CoreSearchStructuredDocumentSchema = Schema.Struct({
     }),
   ).check(Schema.isMaxLength(STRUCTURED_MAX_MEMBERS)),
   metrics: structuredMetrics,
+  /** Resource ids of the page's scope the document requires; only under a profile with `requiresPageEntries`. */
+  requiredResourceIds: Schema.optionalKey(
+    Schema.Array(structuredResourceId).check(
+      Schema.isMaxLength(STRUCTURED_MAX_REQUIRED_RESOURCES),
+      Schema.makeFilter(hasUniqueTexts),
+    ),
+  ),
 });
 export type CoreSearchStructuredDocument = typeof CoreSearchStructuredDocumentSchema.Type;
 export type CoreSearchStructuredDocumentInput = typeof CoreSearchStructuredDocumentSchema.Encoded;
@@ -615,6 +631,9 @@ export const coreSearchStructuredDocumentViolation = (
   }
   if (deniesMatch(document)) {
     return 'Core Search structured document indexes a value or code whose source denies MATCH';
+  }
+  if (document.requiredResourceIds !== undefined && profile.requiresPageEntries !== true) {
+    return 'Core Search structured document requires page entries its profile does not read';
   }
   return undefined;
 };
@@ -928,6 +947,8 @@ export type CoreSearchStructuredPageRequestInput = typeof CoreSearchStructuredPa
 export const CORE_SEARCH_MAX_GROUP_PAGES = 2;
 /** The most hits one group page returns. */
 export const CORE_SEARCH_MAX_GROUP_PAGE_SIZE = 24;
+/** The most resource ids one group page withholds (`withheld`): as many as one document may require. */
+export const CORE_SEARCH_MAX_GROUP_WITHHELD = STRUCTURED_MAX_REQUIRED_RESOURCES;
 
 /**
  * One group page read beside a page, in the same snapshot (`CoreSearchStructuredStoreService.queryPage`): a
@@ -948,6 +969,17 @@ export const CoreSearchStructuredGroupPageRequestSchema = Schema.Struct({
   pageSize: Schema.Int.check(Schema.isBetween({ maximum: CORE_SEARCH_MAX_GROUP_PAGE_SIZE, minimum: 1 })),
   profileFingerprint: CoreSearchDigestSchema,
   unit: CoreSearchProjectionUnitSchema,
+  /**
+   * Resource ids of the page's scope the reader withholds: a document that requires any of them is no candidate,
+   * excluded before order and limit exactly as one whose requirement the page's scope does not hold. Only a unit whose
+   * profile `requiresPageEntries` takes it; absent, the read is the one without it.
+   */
+  withheld: Schema.optionalKey(
+    Schema.NonEmptyArray(structuredResourceId).check(
+      Schema.isMaxLength(CORE_SEARCH_MAX_GROUP_WITHHELD),
+      Schema.makeFilter(hasUniqueTexts),
+    ),
+  ),
 });
 export type CoreSearchStructuredGroupPageRequest = typeof CoreSearchStructuredGroupPageRequestSchema.Type;
 export type CoreSearchStructuredGroupPageRequestInput = typeof CoreSearchStructuredGroupPageRequestSchema.Encoded;
@@ -960,14 +992,27 @@ export const CoreSearchStructuredGroupPageRequestsSchema = Schema.Array(
   Schema.makeFilter((groups) => hasUniqueTexts(groups.map(({ unit }) => coreSearchStableJson(unit)))),
 );
 
-/** The page request of one group: the group request with no cursor, total, counts, filters or details. */
-export const coreSearchStructuredGroupPageRequest = (
-  group: CoreSearchStructuredGroupPageRequest,
-): CoreSearchStructuredPageRequest => ({
-  ...group,
+/**
+ * The page request of one group: the group request with no cursor, total, counts, filters or details. What it
+ * withholds is no part of a page request; the store applies it to the group's candidates.
+ */
+export const coreSearchStructuredGroupPageRequest = ({
+  binding,
+  lexical,
+  order,
+  pageSize,
+  profileFingerprint,
+  unit,
+}: CoreSearchStructuredGroupPageRequest): CoreSearchStructuredPageRequest => ({
+  binding,
   counts: [],
   filters: [],
   include: { matchedMembers: 0, total: false },
+  lexical,
+  order,
+  pageSize,
+  profileFingerprint,
+  unit,
 });
 
 /** One group page: its basis and its hits, best first, at most the requested page size. */
@@ -1032,11 +1077,13 @@ export interface CoreSearchStructuredOccurrence {
  * matched path, satisfying the consulted operand), never over a truncated sample. Occurrences that
  * differ only in their positions or in their value slot are one reason; a different member
  * incidence or a different DISPLAY grant is another reason. `unique` carries the first qualifying
- * occurrence in document order; whether it may be shown is its DISPLAY grant. `ambiguous` names
- * how many distinct reasons qualified.
+ * occurrence in document order; whether it may be shown is its DISPLAY grant. `ambiguous` carries
+ * the first qualifying occurrence of EVERY distinct reason (two or more), in document order: Core
+ * does not know which of them the consumer's caller may see, so it never bounds them, and a
+ * consumer that names some must first set aside those its caller may not see.
  */
 export type CoreSearchStructuredOccurrenceDecision =
-  | { readonly kind: 'ambiguous'; readonly reasons: number }
+  | { readonly kind: 'ambiguous'; readonly occurrences: readonly CoreSearchStructuredOccurrence[] }
   | { readonly kind: 'none' }
   | { readonly kind: 'unique'; readonly occurrence: CoreSearchStructuredOccurrence };
 
@@ -1233,7 +1280,9 @@ export interface CoreSearchStructuredStoreService {
    * Reads one page of the active generation. A closed fence, a profile or analyzer mismatch is
    * `CoreSearchProjectionUnavailable`; a foreign or stale cursor is `CoreSearchProjectionInvalid`.
    * `groups` names up to two group pages of other units, read in the same snapshot after the page
-   * (`page.groups`); any closed group unit fails the whole read the same way. The constraint binds the page only.
+   * (`page.groups`); any closed group unit fails the whole read the same way. The constraint binds the page, and a
+   * group unit whose profile `requiresPageEntries` keeps only the documents whose required entries the page's scope
+   * holds as the constraint narrows it. A unit with `requiresPageEntries` is never read as the page.
    */
   readonly queryPage: (
     request: CoreSearchStructuredPageRequestInput,

@@ -17,6 +17,7 @@ import { commerceStorefrontApiApi, commerceStorefrontApiApiContract } from '../.
  * the route, so an endpoint cannot be mounted with facts its handler does not keep.
  */
 
+const discoveryQuestions = new Set<string>(['search.full', 'search.list', 'search.preview', 'search.suggestions']);
 const { endpoints, gaps } = readStorefrontEndpoints(commerceStorefrontApiApi);
 
 const declarationOf = (operationId: string) => {
@@ -39,7 +40,7 @@ describe('Commerce Storefront API definition', () => {
     expect(annotations.audience.channels).toStrictEqual(route.channels);
     expect(annotations.ownerOperations).toStrictEqual(route.ownerCalls);
     // A Guest or a signed-in Retail shopper of B2C, or on B2B the signed-in buyer of one company, on every question.
-    if (operationId.startsWith('search.')) {
+    if (discoveryQuestions.has(operationId)) {
       expect(route.form).toBe('publicRead');
       expect(annotations.audience).toStrictEqual({ actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] });
       return;
@@ -60,7 +61,7 @@ describe('Commerce Storefront API definition', () => {
       const codes = annotations.errorCodes;
       // Only a signed-in search (a Retail shopper's or a business buyer's question) asks Customer Context for a
       // discovery proof on an otherwise public read.
-      const readsCustomer = form === 'customerRead' || operationId.startsWith('search.');
+      const readsCustomer = form === 'customerRead' || discoveryQuestions.has(operationId);
       const sessionFailures = ['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID'];
       const expectedSessions = () => {
         if (readsCustomer) {

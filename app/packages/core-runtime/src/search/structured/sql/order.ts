@@ -595,6 +595,7 @@ export const structuredIsNameBrowse = (plan: StructuredSqlPlan): boolean => {
   const { order } = compiled;
   return (
     visibility === undefined &&
+    plan.requiredIn === undefined &&
     plan.scope.approvedEntryIds === undefined &&
     structuredIsBrowse(compiled) &&
     prefilter === undefined &&

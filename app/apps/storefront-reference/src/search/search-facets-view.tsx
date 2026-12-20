@@ -6,7 +6,7 @@ import type {
   StorefrontSearchFacetValue,
   StorefrontSearchFilters,
 } from '@app/storefront-foundation/render/view';
-import { Button } from '@techsio/ui-kit/atoms/button';
+
 import { Checkbox } from '@techsio/ui-kit/atoms/checkbox';
 import { Input } from '@techsio/ui-kit/atoms/input';
 import { Match, Schema } from 'effect';
@@ -73,69 +73,96 @@ const Range = ({
   };
   return (
     <>
-      <Input aria-label={labels.search.facets.min} defaultValue={current?.min} placeholder={facet.min} ref={lower} />
-      <Input aria-label={labels.search.facets.max} defaultValue={current?.max} placeholder={facet.max} ref={upper} />
-      <Button onClick={apply} type="button">
-        {labels.search.facets.apply}
-      </Button>
+      <Input
+        aria-label={labels.search.facets.min}
+        defaultValue={current?.min}
+        onChange={apply}
+        placeholder={facet.min}
+        ref={lower}
+      />
+      <Input
+        aria-label={labels.search.facets.max}
+        defaultValue={current?.max}
+        onChange={apply}
+        placeholder={facet.max}
+        ref={upper}
+      />
     </>
   );
 };
+type Ready = Extract<StorefrontSearchFacets, { state: 'ready' }>;
+const groupId = (key: StorefrontSearchFacet['key']) =>
+  key.kind === 'attribute' ? `attribute:${key.attributeId}` : key.kind;
+/** The counted groups, then the groups the answer could not count, whose values carry no number. */
+const visibleGroups = ({ items, uncounted = [] }: Ready) => [
+  ...items,
+  ...uncounted.map(({ key, values }) => ({ key, kind: 'uncounted' as const, values: values ?? [] })),
+];
 export const SearchFacetsView = ({
+  categoryScoped = false,
   facets,
   filters,
   labels,
   onFilters,
-}: Props & { readonly facets: StorefrontSearchFacets | undefined }) => {
+}: Props & { readonly categoryScoped?: boolean; readonly facets: StorefrontSearchFacets | undefined }) => {
   const words = labels.search.facets;
-  if (facets === undefined) {
+  const stock = facets?.state === 'ready' ? facets.items.find((item) => item.kind === 'in_stock') : undefined;
+  if (facets === undefined && filters.stock === undefined) {
     return null;
-  }
-  if (facets.state === 'unavailable') {
-    return <p>{words.unavailable}</p>;
   }
   return (
     <section>
-      <h2>{words.heading}</h2>
-      {facets.items.map((facet, index) => {
-        if (facet.kind === 'in_stock') {
-          if (filters.stock !== undefined) {
+      {facets?.state === 'unavailable' && <p>{words.unavailable}</p>}
+      {facets?.state === 'ready' && <h2>{words.heading}</h2>}
+      {facets?.state === 'ready' &&
+        visibleGroups(facets).map((facet, index) => {
+          if (facet.kind === 'in_stock') {
             return null;
           }
-          const id = `facet-${index}-stock`;
+          const { key } = facet;
+          if (categoryScoped && key.kind === 'category') {
+            return null;
+          }
           return (
-            <Label htmlFor={id} key={facet.key.kind}>
-              <Checkbox checked={false} id={id} onChange={() => onFilters(toggleInStock(filters))} />
-              {words.inStock} {words.count.replace('{count}', () => String(facet.count))}
-            </Label>
+            <fieldset key={groupId(key)}>
+              <legend>
+                {words[key.kind]} {key.kind === 'attribute' && key.attributeId}
+                {facet.kind === 'uncounted' && ` ${words.uncounted}`}
+              </legend>
+              {facet.kind === 'range' ? (
+                <Range facet={facet} filters={filters} labels={labels} onFilters={onFilters} />
+              ) : (
+                facet.values.map(
+                  (entry: { readonly count?: number; readonly value: StorefrontSearchFacetValue }, position) => {
+                    const { value } = entry;
+                    const id = `facet-${index}-${position}`;
+                    return (
+                      <Label htmlFor={id} key={`${value.kind}:${facetText(value, labels)}`}>
+                        <Checkbox
+                          checked={isValueSelected(filters, facet.key, value)}
+                          id={id}
+                          onChange={() => onFilters(toggleValue(filters, facet.key, value))}
+                        />
+                        {facetText(value, labels)}{' '}
+                        {entry.count !== undefined && words.count.replace('{count}', () => String(entry.count))}
+                      </Label>
+                    );
+                  },
+                )
+              )}
+            </fieldset>
           );
-        }
-        const { key } = facet;
-        return (
-          <fieldset key={key.kind === 'attribute' ? key.attributeId : key.kind}>
-            <legend>
-              {words[key.kind]} {key.kind === 'attribute' && key.attributeId}
-            </legend>
-            {facet.kind === 'range' ? (
-              <Range facet={facet} filters={filters} labels={labels} onFilters={onFilters} />
-            ) : (
-              facet.values.map(({ count, value }, position) => {
-                const id = `facet-${index}-${position}`;
-                return (
-                  <Label htmlFor={id} key={`${value.kind}:${facetText(value, labels)}`}>
-                    <Checkbox
-                      checked={isValueSelected(filters, facet.key, value)}
-                      id={id}
-                      onChange={() => onFilters(toggleValue(filters, facet.key, value))}
-                    />
-                    {facetText(value, labels)} {words.count.replace('{count}', () => String(count))}
-                  </Label>
-                );
-              })
-            )}
-          </fieldset>
-        );
-      })}
+        })}
+      {(stock !== undefined || filters.stock !== undefined) && (
+        <Label htmlFor="facet-stock">
+          <Checkbox
+            checked={filters.stock !== undefined}
+            id="facet-stock"
+            onChange={() => onFilters(toggleInStock(filters))}
+          />
+          {words.inStock} {stock !== undefined && words.count.replace('{count}', () => String(stock.count))}
+        </Label>
+      )}
     </section>
   );
 };

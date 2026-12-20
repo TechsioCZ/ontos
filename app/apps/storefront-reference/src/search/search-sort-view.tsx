@@ -6,10 +6,15 @@ interface Props {
   readonly labels: Labels;
   readonly onSort: (sort: StorefrontSearchSort) => void;
   readonly sort: StorefrontSearchSort;
+  readonly sorts?: readonly StorefrontSearchSort[] | undefined;
 }
-const orders = ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'] as const;
-export const SearchSortView = ({ labels, onSort, sort }: Props) => {
+const legacyOrders = ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'] as const;
+/** The answer's offered orders; an answer that names none keeps the menu it always had. */
+export const SearchSortView = ({ labels, onSort, sort, sorts: orders = legacyOrders }: Props) => {
   const items = orders.map((value) => ({ label: labels.search.sort[value], value }));
+  if (items.length === 0) {
+    return null;
+  }
   return (
     <Select
       items={items}

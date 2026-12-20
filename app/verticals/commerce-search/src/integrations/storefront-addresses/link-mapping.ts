@@ -81,7 +81,7 @@ export const linkTargetOfContent = (
 ): Option.Option<LinkTarget> => {
   const { contentRef, pageUse, publicationScope } = identity;
   if (
-    publicationScope !== 'TENANT' ||
+    publicationScope === undefined ||
     'subject' in identity ||
     contentRef.moduleId !== 'commerce.content' ||
     contentRef.resourceType !== 'commerce.content.content' ||
@@ -94,7 +94,7 @@ export const linkTargetOfContent = (
   return decodeTarget({
     contentId: contentRef.resourceId,
     kind: 'CONTENT',
-    scope: { kind: publicationScope },
+    scope: publicationScope,
     useKey: pageUse,
   }).pipe(Option.map((target) => ({ reference: encodeTargetReference(target), target })));
 };

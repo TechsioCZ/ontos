@@ -1,5 +1,5 @@
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
-import { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import { StaffPreviewAuthorizeRequestSchema } from '@app/commerce-search-contracts/domain/preview';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   CoreSearchProjectionStore,

@@ -41,7 +41,8 @@ import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
 import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { PublicCategoryChangesRowSchema } from '@app/catalog-selection-contracts/public-category-documents';
-import { PublishedSearchChangesRowSchema } from '@app/content-contracts/published-search-documents';
+import { PublishedStorefrontChangesRowSchema } from '@app/content-contracts/published-search-documents';
+import { pageChoiceOf, TEST_STOREFRONT_REGISTRATION } from '../support/group-page-fakes.ts';
 import { catalogOf, categoryIdOf, changesAnswer, inventoryOf, sellerOf } from '../support/group-unit-fakes.ts';
 
 /*
@@ -95,6 +96,7 @@ const fixture = Effect.gen(function* groupUnitFixture() {
   const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
     analyzerIdentity: 'none',
     build: {},
+    channel: null,
     coreActiveRevision: null,
     coreInvalidationRevision: null,
     coveredAtMs: null,
@@ -108,6 +110,7 @@ const fixture = Effect.gen(function* groupUnitFixture() {
     skippedCount: 0,
     state: 'REQUESTED',
     storefrontAppId,
+    storefrontApplicationId: null,
     unitId,
   });
   const { registration, unit } = yield* groupRegistration(row, tenantId);
@@ -256,7 +259,7 @@ describe('Category group unit', () => {
         categoryDocuments: () => Effect.succeed([]),
         contentChanges: () =>
           Effect.succeed(
-            Schema.decodeUnknownSync(PublishedSearchChangesRowSchema)({
+            Schema.decodeUnknownSync(PublishedStorefrontChangesRowSchema)({
               more: false,
               position: '3',
               restart: false,
@@ -274,9 +277,11 @@ describe('Category group unit', () => {
           metrics: [],
           options,
         });
+        const content = group === 'CONTENT';
         const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
           analyzerIdentity: 'none',
           build: {},
+          channel: content ? 'B2C' : null,
           coreActiveRevision: null,
           coreInvalidationRevision: null,
           coveredAtMs: null,
@@ -290,6 +295,7 @@ describe('Category group unit', () => {
           skippedCount: 0,
           state: 'REQUESTED',
           storefrontAppId,
+          storefrontApplicationId: content ? TEST_STOREFRONT_REGISTRATION : null,
           unitId,
         });
         const { registration, unit } = yield* groupRegistration(row, tenantId);
@@ -641,6 +647,7 @@ describe('group units of an owner the host does not install', () => {
         const work = yield* decodeLaneWork({
           activeGeneration: 0,
           configuration: null,
+          initialDefaultsVersion: 'ontos-commerce-search-defaults-v1',
           slices: [
             {
               channel: 'B2C',
@@ -652,6 +659,7 @@ describe('group units of an owner the host does not install', () => {
               sliceId: '70000000-0000-4000-8000-000000000001',
               state: 'ACTIVE',
               storefrontAppId,
+              storefrontApplicationId: TEST_STOREFRONT_REGISTRATION,
             },
           ],
         });
@@ -775,12 +783,17 @@ describe('group catch-up within its budget', () => {
         coveredPosition: Option.some('5'),
         state: 'SERVING',
       };
+      const { storefrontApplicationId } = pageChoiceOf(TEST_STOREFRONT_REGISTRATION);
       const content: GroupUnitRow = {
         ...categories,
+        channel: Option.some('B2C'),
         groupKind: 'CONTENT',
+        storefrontApplicationId: Option.some(storefrontApplicationId),
         unitId: idOf('51'),
       };
-      const seller = servingUnits([categories, content]);
+      // A Content unit of an earlier release names no page choice: it reads no storefront's pages and only retires.
+      const earlier: GroupUnitRow = { ...categories, groupKind: 'CONTENT', unitId: idOf('52') };
+      const seller = servingUnits([categories, content, earlier]);
       const ports: GroupCatchUpPorts = {
         context: worker,
         leased: (work) =>
@@ -798,6 +811,7 @@ describe('group catch-up within its budget', () => {
       expect(yield* catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER })).toEqual({ pending: false });
       expect(seller.units.get(content.unitId)?.coveredPosition).toEqual(Option.some('7'));
       expect(seller.units.get(categories.unitId)?.coveredPosition).toEqual(Option.some('5'));
+      expect(seller.units.get(earlier.unitId)?.coveredPosition).toEqual(Option.some('5'));
     }),
   );
 });

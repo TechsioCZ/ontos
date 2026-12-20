@@ -17,7 +17,7 @@ import { Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
-import type { ConfigurationRecordIdSchema } from '../../shared/actions/save-search-configuration-draft.ts';
+import type { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
 import {
   ConfigurationScopeSchema,
   ConfigurationTargetSchema,
@@ -37,7 +37,6 @@ import {
   pointConfigurationGroupUnits,
   readConfigurationLaneInventory,
   requestConfigurationGroupUnit,
-  SliceMetricLayoutSchema,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { configurationStorageCodecs, makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
@@ -46,11 +45,13 @@ import type {
   ConfigurationCommands,
 } from '../../src/configuration/lifecycle/operations.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
-import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
-import { discoveryProfileFingerprint } from '../../src/configuration/policy/profile.ts';
-import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
+import {
+  BusinessDefaultsCatalog,
+  discoveryDefaultsV2 as currentDefaults,
+} from '../../src/configuration/policy/defaults.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { verifyCommerceSearchSchema } from '../../scripts/verify-db-schema.mts';
+import { configurationLaneSeeding, emptySliceLayout } from '../support/configuration-lanes.ts';
 
 const principalId = 'b7aef147-023e-450e-889b-df0650604500';
 const firstInvocation = '5584903d-2331-4832-9070-027242943585';
@@ -89,7 +90,7 @@ const codecs: ConfigurationStorageCodecs<
 type Draft = SaveDraftInput<typeof lexicon.Type, typeof ruleList.Type>;
 const input: Draft = {
   actionInvocationId: firstInvocation,
-  businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+  businessDefaultsVersion: BusinessDefaultsCatalog.currentVersion,
   editedSection: 'OPTIONS',
   editedTarget: { kind: 'TENANT' },
   expectedDraftVersion: 0,
@@ -286,17 +287,11 @@ it.live('persists draft, validation and activation with CAS and denies rewriting
 
 const stamp = 'lane-proof';
 const languageTag = 'en';
-const emptyLayout = { metricBindings: {}, metrics: [] } satisfies SliceMetricLayout;
-const profileForLayout = ({ metrics }: SliceMetricLayout) =>
-  discoveryProfileFingerprint({
-    analyzer: { kind: 'none' },
-    group: 'PRODUCTS',
-    language: languageTag,
-    metrics,
-    options: discoveryDefaultsV1.options,
-  });
-const defaultProfile = profileForLayout(emptyLayout);
-const encodeMetricLayout = Schema.encodeSync(Schema.fromJsonString(SliceMetricLayoutSchema));
+const { profileForLayout, seedConfigurationLane } = configurationLaneSeeding({
+  defaults: currentDefaults,
+  languageTag,
+});
+const defaultProfile = profileForLayout(emptySliceLayout);
 const clearConfigurationFixture = (admin: PgClient.PgClient, tenantId: string) =>
   Effect.all(
     [
@@ -317,68 +312,6 @@ const clearConfigurationFixture = (admin: PgClient.PgClient, tenantId: string) =
     { concurrency: 1, discard: true },
   ).pipe(Effect.orDie);
 const encodeProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
-/**
- * The seller's runner serves the Category and Content units of the shipped defaults for the storefront (D26): a
- * configuration answering those groups is ready only where they serve.
- */
-const seedServingGroupUnits = Effect.fn('CommerceSearch.seedServingGroupUnits')(function* seedServingGroupUnits(
-  admin: PgClient.PgClient,
-  tenantId: string,
-  seller: string,
-  storefront: string,
-) {
-  const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
-  const units = yield* groupUnitsOfOptions({
-    analyzer: { kind: 'none' },
-    installed: {
-      ...commerceSearchCapabilityStates,
-      'catalog.category-public': installed,
-      'content.publication': installed,
-    },
-    options: discoveryDefaultsV1.options,
-    scope: { languageTag, storefrontAppId: storefront },
-  });
-  yield* Effect.forEach(
-    units,
-    (unit) => admin`insert into commerce_search.discovery_group_units
-        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
-         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
-        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefront}, ${languageTag}, ${unit.group},
-         ${unit.profileFingerprint}, ${encodeProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING', 1, 0, 0,
-         clock_timestamp())
-        on conflict do nothing`,
-    { concurrency: 1, discard: true },
-  );
-});
-const seedConfigurationLane = Effect.fn('CommerceSearch.seedConfigurationLane')(function* seedConfigurationLane(
-  admin: PgClient.PgClient,
-  tenantId: string,
-  seller: string,
-  storefront: string,
-  p1: string,
-  serving: boolean,
-  metricLayout: SliceMetricLayout = emptyLayout,
-) {
-  const slice = crypto.randomUUID();
-  const lane = crypto.randomUUID();
-  yield* admin`insert into commerce_search.discovery_slices
-        (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel,
-         subject_class, state, planned_from)
-        values (${tenantId}, ${seller}, ${slice}, ${storefront}, 'sample-market', ${languageTag}, 'B2C', 'GUEST', 'PLANNED',
-         jsonb_build_object('metricLayout', ${encodeMetricLayout(metricLayout)}::jsonb))`;
-  yield* admin`insert into commerce_search.slice_lanes
-        (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings, analyzer_identity,
-         catalog_basis, classification_basis, coverage_digest, coverage_set_id, policy_epoch, slice_basis_key,
-         valid_from, valid_until, core_active_revision, core_invalidation_revision)
-        values (${tenantId}, ${slice}, ${lane}, ${p1}, ${serving ? 'SERVING' : 'VERIFIED'}, '{}'::jsonb, ${stamp}, '{}'::jsonb, ${stamp},
-         ${stamp}, ${crypto.randomUUID()}, ${stamp}, ${stamp}, clock_timestamp(), clock_timestamp() + interval '1 week', 1, 0)`;
-  if (serving) {
-    yield* admin`update commerce_search.discovery_slices set serving_lane_id = ${lane}, state = 'ACTIVE'
-          where tenant_id = ${tenantId} and slice_id = ${slice}`;
-  }
-  yield* seedServingGroupUnits(admin, tenantId, seller, storefront);
-  return { lane, slice };
-});
 const assessmentInputs = Effect.fn('CommerceSearch.postgresAssessmentInputs')(function* postgresAssessmentInputs(
   tenantId: string,
   storefronts: readonly string[],
@@ -387,7 +320,7 @@ const assessmentInputs = Effect.fn('CommerceSearch.postgresAssessmentInputs')(fu
     storefronts,
     (storefrontAppId) =>
       resolveEffectivePolicy({
-        businessDefaults: discoveryDefaultsV1,
+        businessDefaults: currentDefaults,
         revisionId: stamp,
         scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag, storefrontAppId, tenantId }),
         section: { layers: [], schemaVersion: 1 },
@@ -490,7 +423,11 @@ it.live(
         fresh((executor) =>
           Effect.gen(function* readPublished() {
             const records = makeConfigurationRepository(executor, { codecs: configurationStorageCodecs, principalId });
-            expect(yield* records.loadHead()).toEqual({ activeGeneration: generation, draftVersion: generation });
+            expect(yield* records.loadHead()).toEqual({
+              activeGeneration: generation,
+              draftVersion: generation,
+              initialDefaultsVersion: BusinessDefaultsCatalog.currentVersion,
+            });
             const active = yield* records.loadActive();
             assert.isDefined(active);
             expect(active).toMatchObject({ activationId, generation, revisionId, validationId });
@@ -576,7 +513,7 @@ it.live('reads each persisted metric layout through tenant-wide lane inventory',
     ).toEqual(
       expect.arrayContaining([
         [priced.slice, 'store-priced', languageTag, priceLayout],
-        [empty.slice, 'store-empty', languageTag, emptyLayout],
+        [empty.slice, 'store-empty', languageTag, emptySliceLayout],
       ]),
     );
     expect(inventory).toHaveLength(2);

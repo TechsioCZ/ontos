@@ -2,7 +2,8 @@ import { Schema } from 'effect';
 
 import { StorefrontConfigurationTargetSchema, TenantConfigurationTargetSchema } from '../configuration/policy.ts';
 import { ValidationProblemCodeSchema, ValidationWarningCodeSchema } from '../configuration/validation-codes.ts';
-import { ConfigurationCounterSchema, ConfigurationRecordIdSchema } from './save-search-configuration-draft.ts';
+import { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
+import { ConfigurationCounterSchema } from './save-search-configuration-draft.ts';
 
 export const ValidateTenantSearchConfigurationPayloadSchema = Schema.Struct({
   expectedGeneration: ConfigurationCounterSchema,

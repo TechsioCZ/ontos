@@ -1,8 +1,3 @@
-/**
- * The API question a browser question becomes, and the refusal a failure or an API refusal becomes (#1647 #1646). Only
- * the B2B channel sends a session; this application holds no Retail profile choice, so retail pricing is never asked and
- * no price is ever answered.
- */
 import { DECLARED_CODES } from '@app/storefront-foundation/d24';
 import type { D24Result } from '@app/storefront-foundation/d24';
 import type { OwnerFactsError } from '@app/storefront-foundation/resolution';
@@ -13,7 +8,7 @@ import type {
   StorefrontSearchSort,
   StorefrontSearchSuggestionsResponse,
 } from '@app/storefront-foundation/render/view';
-import { Option, Schema } from 'effect';
+import { Option } from 'effect';
 import type { Redacted } from 'effect';
 
 import type {
@@ -30,30 +25,40 @@ export interface SearchCompany {
   readonly marketId: string;
 }
 
-/** Who the channel lets ask: a Guest, the signed-in company, or a refusal before the API is asked at all. */
+interface RetailSelection {
+  readonly marketId: string;
+  readonly retailProfileId: string;
+}
 export type SearchSeat =
   | { readonly marketId?: string; readonly outcome: 'GUEST' }
+  | { readonly outcome: 'RETAIL'; readonly retail: RetailSelection; readonly session: Redacted.Redacted }
   | { readonly b2b: SearchCompany; readonly outcome: 'COMPANY'; readonly session: Redacted.Redacted }
   | { readonly outcome: 'REFUSED'; readonly reason: SearchRefusal };
 
-export type AnsweredSeat = Extract<SearchSeat, { outcome: 'GUEST' | 'COMPANY' }>;
+export type AnsweredSeat = Extract<SearchSeat, { outcome: 'GUEST' | 'COMPANY' | 'RETAIL' }>;
 
-/**
- * The seat of a request. B2C is always a Guest: no session is sent and no retail field is asked, because the application
- * holds no Retail profile choice. B2B needs a session, the company it acts for and a Market, and says which is missing.
- */
+/** Only the current request's me.read may supply a Retail profile. */
 export const seatOf = (
   channel: 'B2B' | 'B2C',
   audience: SearchAudience,
   session: Option.Option<Redacted.Redacted>,
   configuredMarketId?: string,
+  retailProfileId?: string,
 ): SearchSeat => {
   const marketId = Option.getOrElse(audience.market, () => configuredMarketId);
-  if (channel === 'B2C') {
+  if (channel === 'B2C' && Option.isNone(session)) {
     return marketId === undefined ? { outcome: 'GUEST' } : { marketId, outcome: 'GUEST' };
   }
   if (Option.isNone(session)) {
     return { outcome: 'REFUSED', reason: 'SIGN_IN_REQUIRED' };
+  }
+  if (channel === 'B2C') {
+    if (marketId === undefined) {
+      return { outcome: 'REFUSED', reason: 'MARKET_REQUIRED' };
+    }
+    return retailProfileId === undefined
+      ? { outcome: 'REFUSED', reason: 'ACCESS_DENIED' }
+      : { outcome: 'RETAIL', retail: { marketId, retailProfileId }, session: session.value };
   }
   if (Option.isNone(audience.company)) {
     return { outcome: 'REFUSED', reason: 'COMPANY_REQUIRED' };
@@ -68,6 +73,7 @@ export interface SearchSuggestionsPayload {
   readonly b2b?: SearchCompany;
   readonly locale: string;
   readonly query: string;
+  readonly retail?: RetailSelection;
 }
 
 interface StockRequest {
@@ -77,6 +83,7 @@ export interface SearchFullPayload {
   readonly b2b?: SearchCompany;
   readonly locale: string;
   readonly query: string;
+  readonly retail?: RetailSelection;
 }
 
 export interface SearchListPayload extends StockRequest {
@@ -85,8 +92,9 @@ export interface SearchListPayload extends StockRequest {
   readonly facets: true;
   readonly filters?: StorefrontSearchFilters;
   readonly locale: string;
-  readonly query: string;
-  readonly sort: StorefrontSearchSort;
+  readonly query?: string;
+  readonly retail?: RetailSelection & { readonly pricing?: 'one_unit' };
+  readonly sort?: StorefrontSearchSort;
 }
 
 export interface SearchPayloads {
@@ -95,8 +103,15 @@ export interface SearchPayloads {
   readonly suggestions: SearchSuggestionsPayload;
 }
 
-const companyOf = (seat: AnsweredSeat): { readonly b2b?: SearchCompany } =>
-  seat.outcome === 'COMPANY' ? { b2b: seat.b2b } : {};
+const selectionOf = (seat: AnsweredSeat, priced = false) => {
+  if (seat.outcome === 'COMPANY') {
+    return { b2b: seat.b2b };
+  }
+  if (seat.outcome === 'RETAIL') {
+    return { retail: priced ? { ...seat.retail, pricing: 'one_unit' as const } : seat.retail };
+  }
+  return {};
+};
 
 const hasFilterKey = (filters: StorefrontSearchFilters): boolean => Object.keys(filters).length > 0;
 
@@ -108,38 +123,41 @@ type PayloadBuilders = {
   ) => SearchPayloads[P];
 };
 
-const stockOf = (seat: AnsweredSeat): StockRequest =>
-  seat.outcome === 'GUEST' && seat.marketId !== undefined ? { stock: { marketId: seat.marketId } } : {};
+const stockOf = (seat: AnsweredSeat): StockRequest => {
+  if (seat.outcome === 'RETAIL') {
+    return { stock: { marketId: seat.retail.marketId } };
+  }
+  return seat.outcome === 'GUEST' && seat.marketId !== undefined ? { stock: { marketId: seat.marketId } } : {};
+};
 
 export const forbiddenListQuestion = (
   seat: AnsweredSeat,
   question: Extract<SearchQuestion, { readonly kind: 'list' }>,
 ): boolean =>
-  question.filters.price !== undefined ||
-  question.sort === 'PRICE_ASC' ||
-  question.sort === 'PRICE_DESC' ||
+  ((seat.outcome !== 'RETAIL' || question.cursor !== undefined) &&
+    (question.filters.price !== undefined || question.sort === 'PRICE_ASC' || question.sort === 'PRICE_DESC')) ||
   (question.filters.stock !== undefined && (question.cursor !== undefined || stockOf(seat).stock === undefined));
 
 const payloadBuilders: PayloadBuilders = {
   full: (question, seat) => ({
     locale: question.language,
     query: question.query,
-    ...companyOf(seat),
+    ...selectionOf(seat),
   }),
   list: (question, seat) => {
-    const base = {
+    const browse = {
       ...stockOf(seat),
       facets: true as const,
       locale: question.language,
-      query: question.query,
-      sort: question.sort,
     };
-    const filtered = hasFilterKey(question.filters) ? { ...base, filters: question.filters } : base;
+    const base = question.query === '' ? browse : { ...browse, query: question.query };
+    const ordered = question.sort === undefined ? base : { ...base, sort: question.sort };
+    const filtered = hasFilterKey(question.filters) ? { ...ordered, filters: question.filters } : ordered;
     return question.cursor === undefined
-      ? { ...filtered, ...companyOf(seat) }
-      : { ...filtered, ...companyOf(seat), cursor: question.cursor };
+      ? { ...filtered, ...selectionOf(seat, true) }
+      : { ...filtered, ...selectionOf(seat), cursor: question.cursor };
   },
-  suggestions: (question, seat) => ({ locale: question.language, query: question.query, ...companyOf(seat) }),
+  suggestions: (question, seat) => ({ locale: question.language, query: question.query, ...selectionOf(seat) }),
 };
 
 /**
@@ -151,38 +169,49 @@ export const searchPayloadOf = <K extends SearchQuestion['kind']>(
   seat: AnsweredSeat,
 ): SearchPayloads[K] => payloadBuilders[question.kind](question, seat);
 
-const REFUSAL_CODES = Schema.Literals([
-  'PRODUCT_DATA_UNAVAILABLE',
-  'PROFILE_ACCESS_DENIED',
-  'REQUEST_INVALID',
-  'REQUEST_TOO_LARGE',
-  'SEARCH_RESTART_REQUIRED',
+/**
+ * What the customer is told for each code the operation declares. A problem of the customer's question has its own
+ * text; an outage, a rate limit, a server error and every fault of the shop's own client or configuration is
+ * `SEARCH_UNAVAILABLE`, because no other question would be answered either. Product outages keep their results wording.
+ */
+const reasons: ReadonlyMap<string, SearchRefusal> = new Map([
+  ['AUTHORIZATION_UNAVAILABLE', 'SEARCH_UNAVAILABLE'],
+  ['CUSTOMER_DATA_UNAVAILABLE', 'SEARCH_UNAVAILABLE'],
+  ['INTERNAL_ERROR', 'SEARCH_UNAVAILABLE'],
+  ['ORIGIN_NOT_ALLOWED', 'SEARCH_UNAVAILABLE'],
+  ['OWNER_SERVICE_TIMEOUT', 'SEARCH_UNAVAILABLE'],
+  ['PRODUCT_DATA_UNAVAILABLE', 'PRODUCT_DATA_UNAVAILABLE'],
+  ['PROFILE_ACCESS_DENIED', 'ACCESS_DENIED'],
+  ['REQUEST_INVALID', 'REQUEST_INVALID'],
+  ['REQUEST_LIMIT_EXCEEDED', 'SEARCH_UNAVAILABLE'],
+  ['REQUEST_TOO_LARGE', 'REQUEST_TOO_LARGE'],
+  ['SEARCH_RESTART_REQUIRED', 'SEARCH_RESTART_REQUIRED'],
+  ['SEARCH_UNAVAILABLE', 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_AUTHENTICATION_FAILED', 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_CHANNEL_FORBIDDEN', 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_CONFIGURATION_UNAVAILABLE', 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_NOT_CURRENT', 'SEARCH_UNAVAILABLE'],
+  ['STOREFRONT_NOT_PERMITTED', 'SEARCH_UNAVAILABLE'],
 ]);
-const decodeRefusalCode = Schema.decodeUnknownOption(REFUSAL_CODES);
 
-/** The refusal each known owner code becomes. */
-const REFUSAL_OF_CODE = {
-  PRODUCT_DATA_UNAVAILABLE: 'PRODUCT_DATA_UNAVAILABLE',
-  PROFILE_ACCESS_DENIED: 'ACCESS_DENIED',
-  REQUEST_INVALID: 'REQUEST_INVALID',
-  REQUEST_TOO_LARGE: 'REQUEST_TOO_LARGE',
-  SEARCH_RESTART_REQUIRED: 'SEARCH_RESTART_REQUIRED',
-} as const satisfies Record<typeof REFUSAL_CODES.Type, SearchRefusal>;
-
-/** The refusal an owner code names, or `SEARCH_UNAVAILABLE` when the code is not one this application knows. */
-const refusalOfCode = (code: string): SearchRefusal => {
-  const known = decodeRefusalCode(code);
-  return Option.isNone(known) ? 'SEARCH_UNAVAILABLE' : REFUSAL_OF_CODE[known.value];
-};
-
-/** Why a failed ask could not be answered. A failure is never shown as zero hits. */
+/**
+ * Why a failed ask could not be answered. A declared code says it; any other `4xx` is a refusal of this question,
+ * never an outage; any other answer, or none at all, is an outage. A failure is never shown as zero hits.
+ */
 export const refusalOfFailure = (
   operation: `search.${SearchQuestion['kind']}`,
   error: OwnerFactsError,
-): SearchRefusal =>
-  error.ownerCode === undefined || DECLARED_CODES.get(operation)?.has(error.ownerCode) !== true
-    ? 'SEARCH_UNAVAILABLE'
-    : refusalOfCode(error.ownerCode);
+): SearchRefusal => {
+  const { ownerCode, status } = error;
+  const stated =
+    ownerCode !== undefined && DECLARED_CODES.get(operation)?.has(ownerCode) === true
+      ? reasons.get(ownerCode)
+      : undefined;
+  if (stated !== undefined) {
+    return stated;
+  }
+  return status !== undefined && status >= 400 && status < 500 ? 'SEARCH_REFUSED' : 'SEARCH_UNAVAILABLE';
+};
 
 interface AnswerBody {
   readonly full: StorefrontSearchResponse;

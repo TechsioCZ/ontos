@@ -3,7 +3,7 @@
 // @ontos-action-slug activate-tenant-search-configuration
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import {
   ActivateTenantSearchConfigurationPayloadSchema,
@@ -18,6 +18,7 @@ import {
   StaleValidation,
   ConfigurationNotFound,
 } from '../configuration/lifecycle/errors.ts';
+import { ConfigurationAuditEvidenceSchema } from '../configuration/lifecycle/audit-evidence.ts';
 import { makeConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 import type { ConfigurationCommands } from '../configuration/lifecycle/operations.ts';
 
@@ -30,12 +31,18 @@ const handleActivateTenantSearchConfiguration = (
   payload: ActivateTenantSearchConfigurationPayload,
   context: ActionHandlerContext<typeof domainEvents, ConfigurationCommands>,
 ) =>
-  context.services.activateWithLocalAssessment({
-    actionInvocationId: context.actionInvocationId,
-    expectedGeneration: payload.expectedGeneration,
-    operation: payload.operation,
-    target: { kind: 'TENANT' },
-  });
+  context.services
+    .activateWithLocalAssessment({
+      actionInvocationId: context.actionInvocationId,
+      expectedGeneration: payload.expectedGeneration,
+      operation: payload.operation,
+      target: { kind: 'TENANT' },
+    })
+    .pipe(
+      Effect.tap(({ activationId }) =>
+        context.services.activationAuditEvidence(activationId).pipe(Effect.flatMap(context.recordAuditEvidence)),
+      ),
+    );
 
 export const activateTenantSearchConfigurationAction = defineAction(
   {
@@ -52,6 +59,7 @@ export const activateTenantSearchConfigurationAction = defineAction(
       policyKey: 'commerce.search.activate-tenant-search-configuration.access.v1',
     },
     actionKey: 'commerce.search.activate-tenant-search-configuration',
+    auditEvidenceSchema: ConfigurationAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: Schema.Union([
       ConfigurationPersistenceUnavailable,

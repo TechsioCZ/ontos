@@ -17,7 +17,7 @@ import {
 import type { CoreSearchGenerationState } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Deferred, Effect, Fiber, Option, Predicate, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Option, Predicate, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -38,9 +38,13 @@ import type {
   LanePromotion,
   LaneTarget,
 } from '../../src/projection/lane-build/build.ts';
-import { BUSINESS_DEFAULTS_VERSION } from '../../src/configuration/policy/defaults.ts';
+import { BUSINESS_DEFAULTS_VERSION, BusinessDefaultsCatalog } from '../../src/configuration/policy/defaults.ts';
 import { FacetMappingOptionsSchema } from '../../src/facets/evidence.ts';
-import { decodeLaneWork, laneMerchandisingHorizons } from '../../src/projection/lane-build/descriptor.ts';
+import {
+  decodeLaneWork,
+  effectiveOptions,
+  laneMerchandisingHorizons,
+} from '../../src/projection/lane-build/descriptor.ts';
 import type { LaneDescriptor, LaneWork, LaneWorkLane } from '../../src/projection/lane-build/descriptor.ts';
 import { deliveryLaneBuildPorts } from '../../src/projection/lane-build/live.ts';
 import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
@@ -88,6 +92,7 @@ const lane = (overrides: Readonly<Record<string, Schema.Json>> = {}) => ({
 const workJson = (servingLane = lane()) => ({
   activeGeneration: 0,
   configuration: null,
+  initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
   slices: [
     {
       ...tuple,
@@ -97,6 +102,7 @@ const workJson = (servingLane = lane()) => ({
       servingLaneId: null,
       sliceId: plannedSliceId,
       state: 'PLANNED',
+      storefrontApplicationId: null,
     },
     {
       ...servingTuple,
@@ -106,6 +112,7 @@ const workJson = (servingLane = lane()) => ({
       servingLaneId,
       sliceId: servingSliceId,
       state: 'ACTIVE',
+      storefrontApplicationId: null,
     },
   ],
 });
@@ -826,6 +833,7 @@ it.effect('the lane release horizons carry the earliest future merchandising edg
         options: { layers: [], schemaVersion: 1 },
         revisionId: 'revision-1',
       },
+      initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
       slices: [],
     });
     const horizons = yield* laneMerchandisingHorizons({
@@ -878,6 +886,7 @@ const merchandisingBuildWork = (activeGeneration: number) => ({
     options: { layers: [], schemaVersion: 1 },
     revisionId: 'revision-1',
   },
+  initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
   slices: [
     {
       ...tuple,
@@ -904,6 +913,7 @@ const merchandisingBuildWork = (activeGeneration: number) => ({
       servingLaneId: null,
       sliceId: plannedSliceId,
       state: 'PLANNED',
+      storefrontApplicationId: null,
     },
   ],
 });
@@ -1344,4 +1354,44 @@ it.effect('Core unavailability keeps the pass pending without requesting a rebui
 );
 it.effect('reconciliation compares published revisions with Catalog BY_REFS even at stable epochs', () =>
   Effect.forEach(['matching', 'changed'] as const, reconcileServing, { discard: true }),
+);
+
+it.effect(
+  'builds a Tenant that never activated settings at its head pin, and an activated one at its revision pin',
+  () =>
+    Effect.gen(function* buildAtPin() {
+      const scope = { languageTag: tuple.languageTag, storefrontAppId: tuple.storefrontAppId, tenantId };
+      const contentText = (initialDefaultsVersion: string | null, configuration: Schema.Json = null) =>
+        decodeLaneWork({
+          ...workJson(),
+          activeGeneration: configuration === null ? 0 : 1,
+          configuration,
+          initialDefaultsVersion,
+        }).pipe(
+          Effect.flatMap((work) => effectiveOptions(work, scope)),
+          Effect.map(({ fields }) => fields.find(({ key }) => key.kind === 'CONTENT_TEXT')?.enabled),
+        );
+      // A head created before the newer defaults shipped keeps building v1: Content text stays unsearched.
+      expect(yield* contentText(BUSINESS_DEFAULTS_VERSION)).toBe(false);
+      // A head created on the current version, or none yet, builds the current defaults.
+      expect(BusinessDefaultsCatalog.currentVersion).not.toBe(BUSINESS_DEFAULTS_VERSION);
+      expect(yield* contentText(BusinessDefaultsCatalog.currentVersion)).toBe(true);
+      expect(yield* contentText(null)).toBe(true);
+      // After an activation the revision's pin decides, whatever the head was created on.
+      const activated = {
+        businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+        merchandising: { layers: [], schemaVersion: 1 },
+        options: { layers: [], schemaVersion: 1 },
+        revisionId: 'revision-1',
+      };
+      expect(yield* contentText(BusinessDefaultsCatalog.currentVersion, activated)).toBe(false);
+      expect(
+        yield* contentText(BUSINESS_DEFAULTS_VERSION, {
+          ...activated,
+          businessDefaultsVersion: BusinessDefaultsCatalog.currentVersion,
+        }),
+      ).toBe(true);
+      // A pin this release does not know builds nothing.
+      expect(Result.isFailure(yield* Effect.result(contentText('unknown-defaults')))).toBe(true);
+    }),
 );

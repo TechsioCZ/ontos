@@ -58,6 +58,7 @@ interface PricedEdge {
 }
 
 const decodeAnswer = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
+const decodeSorts = Schema.decodeUnknownSync(Schema.Array(Schema.String));
 
 export const pricingOutageScenario = <Failure>(
   pricedEdge: () => Effect.Effect<PricedEdge, Failure, Scope.Scope>,
@@ -69,8 +70,13 @@ export const pricingOutageScenario = <Failure>(
       const { ask, listing } = yield* pricedEdge();
       const { marketId, pricing, retailProfileId } = listing.body.retail;
       expect(pricing).toBe('one_unit');
-      const { retailPricing, ...searchedPage } = listing.original;
+      const { retailPricing, sorts, ...pricedPage } = listing.original;
       expect(retailPricing).toBeDefined();
+      // Search offers no price order to a question that asks no price.
+      const searchedPage = {
+        ...pricedPage,
+        sorts: decodeSorts(sorts).filter((sort) => sort !== 'PRICE_ASC' && sort !== 'PRICE_DESC'),
+      };
       // What the same customer sees of the same verified page without asking for prices.
       const unpriced = yield* ask(listing.reads(outage, searchedPage).slice(0, 2), {
         ...listing.body,
@@ -89,9 +95,11 @@ export const pricingOutageScenario = <Failure>(
       const [refused, unavailable] = degraded;
       // A refusal and an outage are one answer.
       expect([refused?.status, refused?.text]).toStrictEqual([unavailable?.status, unavailable?.text]);
-      // Exactly the verified page: the same Products in the same order and the same exact count, with the stated gap.
+      // Exactly the verified page: the same Products in the same order and the same exact count, with the stated gap,
+      // the price policy the priced question asked about, and no price order.
       expect(decodeAnswer(unavailable?.text ?? '')).toStrictEqual({
         ...verifiedPage,
+        metricScope: 'MATCHING_SELECTIONS',
         pricing: { state: 'unavailable' },
       });
       for (const answer of degraded) {

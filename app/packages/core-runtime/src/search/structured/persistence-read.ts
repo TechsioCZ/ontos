@@ -1288,6 +1288,8 @@ export interface StructuredGroupRead {
   /** `coreSearchStructuredGroupPageRequest` of the group request. */
   readonly request: CoreSearchStructuredPageRequest;
   readonly unit: StructuredUnitColumns;
+  /** The group request's `withheld`: only for a unit whose profile `requiresPageEntries`. */
+  readonly withheld?: readonly string[];
 }
 
 /** Runs one statement in the snapshot of the read (`executeStructured` over its transaction). */
@@ -1298,6 +1300,8 @@ export type StructuredStatementRunner = (
 /** The group pages of one read, and what their hits are decoded with. */
 export interface StructuredGroupPagesRead {
   readonly decodeDocument: StructuredPublicCorpus['decodeDocument'];
+  /** The page's scope as the page reads it: a unit whose profile `requiresPageEntries` needs its entries. */
+  readonly page: StructuredSqlScope;
   readonly reads: readonly StructuredGroupRead[];
   readonly scope: OperationalScope;
 }
@@ -1362,12 +1366,19 @@ interface GroupPlan {
   readonly plan: StructuredSqlPlan;
 }
 
-/** The page plan of one compiled group query: no dictionary keys, since a group request names none. */
-const groupPlan = (open: OpenGroup, compiled: CompiledStructuredQuery) =>
+/** The plan of a unit whose profile `requiresPageEntries`: its requirements held in `page`, none of them withheld. */
+const requiringPlan = (plan: StructuredSqlPlan, page: StructuredSqlScope, withheld: readonly string[] | undefined) =>
+  withheld === undefined ? { ...plan, requiredIn: page } : { ...plan, requiredIn: page, withheld };
+
+/**
+ * The page plan of one compiled group query: no dictionary keys, since a group request names none. A unit whose
+ * profile `requiresPageEntries` reads only the entries whose requirements `page` holds and that require none of the
+ * resource ids the read withholds.
+ */
+const groupPlan = (open: OpenGroup, compiled: CompiledStructuredQuery, page: StructuredSqlScope) =>
   Effect.fromResult(finalizeStructuredPrefilter({ compiled, keyIds: new Map() })).pipe(
-    Effect.map((prefilter): GroupPlan => ({
-      ordinal: open.ordinal,
-      plan: {
+    Effect.map((prefilter): GroupPlan => {
+      const plan: StructuredSqlPlan = {
         compiled,
         exactTitle: open.read.binding.profile.exactTitle,
         numberKeyIds: new Map(),
@@ -1375,8 +1386,13 @@ const groupPlan = (open: OpenGroup, compiled: CompiledStructuredQuery) =>
         scope: open.scope,
         termKeyIds: new Map(),
         window: open.read.request,
-      },
-    })),
+      };
+      return {
+        ordinal: open.ordinal,
+        plan:
+          open.read.binding.profile.requiresPageEntries === true ? requiringPlan(plan, page, open.read.withheld) : plan,
+      };
+    }),
   );
 
 /** The hits of one group page row, at most its page size, decoded as the page's public hits are. */
@@ -1423,7 +1439,7 @@ const groupPage = Effect.fnUntraced(function* groupPage(
  */
 export const readGroupPages = Effect.fn('CoreSearchStructuredPersistence.readGroupPages')(function* readGroupPages(
   run: StructuredStatementRunner,
-  { decodeDocument, reads, scope }: StructuredGroupPagesRead,
+  { decodeDocument, page, reads, scope }: StructuredGroupPagesRead,
 ) {
   const fences = yield* run(structuredGroupFenceStatement(reads.map(({ unit }) => unit))).pipe(
     Effect.flatMap(decodeGroupFenceRows),
@@ -1468,7 +1484,7 @@ export const readGroupPages = Effect.fn('CoreSearchStructuredPersistence.readGro
               mode: 'public',
               source: { lookup: () => Effect.succeed(termsOf(open.ordinal)) },
             });
-      return yield* groupPlan(open, query);
+      return yield* groupPlan(open, query, page);
     }),
     { concurrency: 1 },
   );

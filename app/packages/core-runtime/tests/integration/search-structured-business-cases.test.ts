@@ -79,13 +79,14 @@ const metric = (amount: number | null) => ({
   key: price,
   value: amount === null ? { kind: 'unknown' as const } : { kind: 'known' as const, value: String(amount) },
 });
+const freight = 'freight';
 const english = 'en';
 const englishProfile = Schema.decodeSync(CoreSearchStructuredProfileSchema)({
   analyzer: { kind: 'none' },
   exactTitle: true,
   formatVersion: 2,
   language: english,
-  metrics: [price],
+  metrics: [price, freight],
   roles: [{ key: title, typo: true, weightClass: 'A' }],
 });
 const englishFingerprint = coreSearchStructuredProfileFingerprint(englishProfile);
@@ -116,8 +117,10 @@ const acquireFixture = (language: 'cs' | 'en' = 'cs') => {
       makeCoreSearchProjectionStoreLive(registrationsFor(registrations)),
     makeCoreSearchStructuredStoreLive: (registrations) =>
       makeCoreSearchStructuredStoreLive(registrationsFor(registrations)),
-    makeInMemoryCoreSearchProjectionStore,
-    makeInMemoryCoreSearchStructuredSearch,
+    makeInMemoryCoreSearchProjectionStore: (registrations?: readonly CoreSearchProjectionRegistration[]) =>
+      makeInMemoryCoreSearchProjectionStore(registrationsFor(registrations ?? [])),
+    makeInMemoryCoreSearchStructuredSearch: (registrations) =>
+      makeInMemoryCoreSearchStructuredSearch(registrationsFor(registrations)),
     makeTestDatabaseFromClient,
   }).pipe(
     Effect.map((fixture) =>
@@ -492,6 +495,51 @@ const checkCombination = (
   });
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL business cases', (suite) => {
+  suite.effect('D26: carried terms agree with the reference under fixed freight and matching price filters', () =>
+    Effect.gen(function* carriedMetrics() {
+      const fixture = yield* acquire(english);
+      const { memory, postgres, product, requestOf, scope } = fixture;
+      const member = (key: string, hue: string, amount: number | null, fee: number | null) => ({
+        facets: [facet(color, [hue]), facet(size, [medium])],
+        fields: [],
+        key,
+        metrics: [metric(amount), { ...metric(fee), key: freight }],
+      });
+      const documents = [
+        product('overlap', 'Overlap', {
+          facets: [facet(size, [medium]), facet(color, [red])],
+          members: [member('one', red, 100, 0), member('two', blue, 120, 10)],
+        }),
+        product('zero', 'Zero', { members: [member('three', red, 100, 10), member('four', blue, 0, 0)] }),
+        product('unknown', 'Unknown', { members: [member('five', red, null, 0), member('six', blue, 100, 0)] }),
+        product('blocked', 'Blocked', { members: [member('seven', red, 100, null)] }),
+        product('alternative', 'Alternative', { members: [member('eight', blue, 100, 0)] }),
+      ];
+      for (const { projectionStore } of [postgres, memory]) {
+        const ops = generationOps(fixture, projectionStore, generationOne);
+        yield* ops.begin('1');
+        yield* ops.activate(yield* ops.stage(documents));
+      }
+      const filters = [
+        { kind: 'metric-range', max: { inclusive: true, value: '0' }, members: 'all', metric: freight },
+        { kind: 'metric-range', members: 'matching', metric: price, min: { inclusive: true, value: '50' } },
+      ] as const;
+      for (const selection of [terms(color, [red]), []]) {
+        const request = requestOf({
+          counts: [
+            { facet: color, kind: 'terms', limit: 3, values: [red, blue, 'absent'] },
+            { facet: size, kind: 'terms', limit: 2, values: [medium, large] },
+          ],
+          filters: [...selection, ...filters],
+        });
+        const actual = yield* postgres.structuredStore.queryPage(request, scope);
+        const reference = yield* memory.structuredStore.queryPage(request, scope);
+        expect(actual.counts).toEqual(reference.counts);
+        expect(actual.total).toBe(reference.total);
+      }
+    }),
+  );
+
   suite.effect('D26: distinct prospective counts keep failures on separate member paths across pages', () =>
     Effect.gen(function* distinctTermCounts() {
       const fixture = yield* acquire();

@@ -10,10 +10,7 @@ import {
 } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { SignedInStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import {
-  CommerceSearchCategoryHitSchema,
-  CommerceSearchContentHitSchema,
-} from '@app/commerce-search-contracts/domain/identity';
+import { CommerceSearchCategoryHitSchema } from '@app/commerce-search-contracts/domain/identity';
 import { StorefrontSearchRequestSchema } from '@app/commerce-search-contracts/storefront-search';
 import type { StorefrontSearchResponseSchema } from '@app/commerce-search-contracts/storefront-search';
 import { StorefrontSearchSuggestionsRequestSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
@@ -68,12 +65,15 @@ import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import type { DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { RetailAdmission } from '../../src/services/retail-admission.ts';
+import { contentGroupUnit, publishedContentHit } from '../support/content-group-unit.ts';
+import type { PublishedPage } from '../support/content-group-unit.ts';
 import {
   categoryIndexHit,
-  contentIndexHit,
+  CONTENT_UNIT_ID,
   groupPointersOf,
   ownerGroupChecks,
-  withGroupPages,
+  pageChoiceOf,
+  withCategoryPages,
 } from '../support/group-page-fakes.ts';
 
 /*
@@ -149,27 +149,20 @@ const publicCategoryHit = Schema.decodeUnknownSync(CommerceSearchCategoryHitSche
   identity: category,
   title: 'Tables',
 });
-/** A published Content hit every audience is shown the same way. */
-const publicContentHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
-  identity: {
-    contentRef: {
-      moduleId: 'commerce.content',
-      resourceId: id(12),
-      resourceType: 'commerce.content.content',
-      tenantId,
-    },
-    kind: 'content',
-    language: languageTag,
-    pageUse: 'guide',
-    publicationRevision: '1',
-    publicationScope: 'TENANT',
-    representationId: 'page',
-  },
-  title: 'Table guide',
-});
+/** A published page every audience is shown the same way, read from a real Content unit beside the lane. */
+const guide: PublishedPage = { title: 'Table guide', useKey: 'guide' };
+const publicContentHit = publishedContentHit(tenantId, languageTag, guide);
 
-const activate = Effect.fnUntraced(function* activate() {
+const activate = Effect.fnUntraced(function* activate(contentPages: readonly PublishedPage[]) {
   const { options } = discoveryDefaultsV1;
+  const content = yield* contentGroupUnit({
+    languageTag,
+    options,
+    pageChoice: pageChoiceOf(storefrontApplicationId),
+    storefrontAppId,
+    tenantId,
+    unitId: CONTENT_UNIT_ID,
+  });
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'PRODUCTS',
@@ -188,6 +181,7 @@ const activate = Effect.fnUntraced(function* activate() {
       }),
       validateCoverage: () => Effect.void,
     },
+    content.registration,
   ];
   const memory = yield* makeInMemoryCoreSearchStructuredSearch(registrations).pipe(
     Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore(registrations)),
@@ -240,6 +234,8 @@ const activate = Effect.fnUntraced(function* activate() {
     },
     worker,
   );
+  // Core holds the storefront's Content unit beside the lane; a group read runs beside the lane's page.
+  yield* content.publish(memory.projectionStore, contentPages);
   const generation = yield* readGeneration(unit, scope);
   const { activeGenerationKey, activeRevision, invalidationRevision, rebuildVersion } = generation;
   const pin = { activeGenerationKey, activeRevision, digest, documentCount, invalidationRevision, rebuildVersion };
@@ -347,17 +343,20 @@ interface Scenario {
 }
 
 interface Configured {
+  /** What Content publishes for the storefront and language, built into the Content unit the lane is read beside. */
+  readonly contentPages?: readonly PublishedPage[];
   /** The Tenant's options over the defaults, served as configuration generation 1. */
   readonly patch?: { readonly autocompleteLimits?: { readonly products?: number } };
 }
 
 const emptySection = { layers: [], schemaVersion: 1 } as const;
 
-const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) {
+const fixture = Effect.fnUntraced(function* fixture({ contentPages = [guide], patch }: Configured = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
   const configurationGeneration = patch === undefined ? 0 : 1;
-  const { generation, pin, profile, profileFingerprint, projectionStore, structuredStore } = yield* activate();
+  const { generation, pin, profileFingerprint, projectionStore, structuredStore } = yield* activate(contentPages);
+  const pointers = yield* groupPointersOf(languageTag, undefined, pageChoiceOf(storefrontApplicationId));
   const lane = {
     analyzerIdentity: 'none',
     attributeRoleBindings: {},
@@ -386,7 +385,7 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
   };
   const entry = Option.some({
     configurationGeneration,
-    groupUnits: groupPointersOf(profile),
+    groupUnits: pointers,
     lane,
     marketId,
     sliceState: 'ACTIVE',
@@ -420,12 +419,7 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
   const memo = Context.get(services, StorefrontFastPathMemo);
   const initialMemo = yield* Ref.get(memo);
   const stores = DiscoveryReadStores.of({
-    forLane: () =>
-      Effect.succeed(
-        withGroupPages(structuredStore, (group) =>
-          group === 'CATEGORIES' ? [categoryIndexHit(publicCategoryHit)] : [contentIndexHit(publicContentHit)],
-        ),
-      ),
+    forLane: () => Effect.succeed(withCategoryPages(structuredStore, () => [categoryIndexHit(publicCategoryHit)])),
   });
   // No signed-in request reads or fills the anonymous memo of the storefront fast path.
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -448,14 +442,16 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
         patch === undefined
           ? {
               loadActive: () => Effect.succeed(Option.none()),
-              loadHead: () => Effect.succeed({ activeGeneration: 0 }),
+              loadHead: () =>
+                Effect.succeed({ activeGeneration: 0, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
               loadRetirements: () => Effect.die('Unexpected retirements'),
               loadRevision: () => Effect.die('Unexpected revision'),
               loadSections: () => Effect.die('Unexpected sections'),
             }
           : {
               loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: 'options' })),
-              loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+              loadHead: () =>
+                Effect.succeed({ activeGeneration: 1, initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
               loadRetirements: () => Effect.succeed([]),
               loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
               loadSections: () =>
@@ -475,9 +471,9 @@ const fixture = Effect.fnUntraced(function* fixture({ patch }: Configured = {}) 
       groupHits: ownerGroupChecks(
         {
           categories: () => [publicCategoryHit],
-          content: () => [publicContentHit],
+          content: () => contentPages.map((page) => publishedContentHit(tenantId, languageTag, page)),
         },
-        groupPointersOf(profile),
+        pointers,
       ),
       releasedPopulation: {
         read: (input) =>
@@ -879,5 +875,43 @@ it.effect('never serves an admitted shopper from the storefront fast path, even 
     };
     expect(yield* attempt.fastPath(retail)).toBe('full');
     expect(attempt.ownerCalls()).toEqual([]);
+  }),
+);
+
+/*
+ * Content hits never name a hidden Product (#1609, #1627) for a Retail shopper: the Content unit is read beside the
+ * shopper's own approved Products (the read constraint), and the Products a page names are renewed with the shopper's
+ * disclosure. The narrow shopper's answers are compared with a Content unit in which the page does not exist.
+ */
+const aboutOwn: PublishedPage = { productIds: [ownProduct.resourceId], title: 'Table', useKey: 'own-table' };
+const publicPages: readonly PublishedPage[] = [
+  guide,
+  ...Array.from({ length: 24 }, (_, index) => {
+    const number = String(index + 1).padStart(2, '0');
+    return { title: `Table guide ${number}`, useKey: `guide-${number}` };
+  }),
+];
+/** What a shopper is shown of the groups and Products, without the sealed continuation each fixture keys anew. */
+const shownOf = (answer: ReadResult) => {
+  if (answer.state === 'suggestions') {
+    return answer.groups;
+  }
+  return answer.state === 'results' && 'content' in answer
+    ? { categories: answer.categories, content: answer.content, products: answer.products.hits }
+    : answer;
+};
+
+it.effect("a Content page naming a Product outside a Retail shopper's approval is no hit and leaves no gap", () =>
+  Effect.gen(function* retailContent() {
+    const withPage = (yield* fixture({ contentPages: [aboutOwn, ...publicPages] }))();
+    const without = (yield* fixture({ contentPages: publicPages }))();
+    const narrow = { ...searchRequest, ...shopper('narrow') };
+    expect(shownOf(yield* withPage.search(narrow))).toStrictEqual(shownOf(yield* without.search(narrow)));
+    expect(shownOf(yield* withPage.suggest(narrow))).toStrictEqual(shownOf(yield* without.suggest(narrow)));
+    // The shopper Assortment approves the Product for finds the page first.
+    const wide = yield* withPage.search({ ...searchRequest, ...shopper('wide') });
+    expect(
+      wide.state === 'results' && 'content' in wide && wide.content.state === 'ready' && wide.content.hits[0],
+    ).toMatchObject({ identity: publishedContentHit(tenantId, languageTag, aboutOwn).identity });
   }),
 );

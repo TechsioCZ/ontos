@@ -492,9 +492,14 @@ describe('discovery document evidence', () => {
         const read = yield* serve(document);
         const shared = yield* read.text(words['cs-CZ'].blue);
         const [sharedHit] = shared.hits;
-        // 1,000 Variants each say "modrá" from their own axis fact: the page lists 50, evidence counts all.
+        // 1,000 Variants each say "modrá" from their own axis fact: the page lists 50, evidence witnesses all.
         expect(sharedHit?.matchedMembers.length).toBe(50);
-        expect(roleDecision(sharedHit, 'v')).toStrictEqual({ kind: 'ambiguous', reasons: MEMBERS });
+        expect(roleDecision(sharedHit, 'v')).toStrictEqual({
+          kind: 'ambiguous',
+          occurrences: Array.from({ length: MEMBERS }, (_, index) =>
+            expect.objectContaining({ locus: memberKey(index) }),
+          ),
+        });
 
         const size = yield* read.text('vel999');
         expect(size.hits[0]?.matchedMembers).toEqual([memberKey(999)]);
@@ -640,7 +645,10 @@ describe('discovery document evidence', () => {
       // Two controlled values on the same Variant and axis are two reasons, not one assignment.
       expect(roleDecision((yield* distinct.text('azurová')).hits[0], 'v')).toStrictEqual({
         kind: 'ambiguous',
-        reasons: 2,
+        occurrences: [
+          expect.objectContaining({ locus: memberKey(0) }),
+          expect.objectContaining({ locus: memberKey(0) }),
+        ],
       });
       const repeated = yield* serve(yield* withAxisValues([azure(1), azure(1)]));
       const [repeatedHit] = (yield* repeated.text('azurová')).hits;

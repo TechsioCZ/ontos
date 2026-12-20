@@ -242,8 +242,26 @@ it('answers only the declared result states', () => {
     expect(Option.isSome<unknown>(decode({ state: 'restart_required' }))).toBe(true);
     expect(Option.isSome<unknown>(decode({ state: 'empty_query' }))).toBe(true);
   }
-  expect(Option.isSome(listing({ appliedSort: 'RELEVANCE', products: { hits: [hit] }, state: 'results' }))).toBe(true);
-  expect(Option.isNone(listing({ appliedSort: 'NEWEST', products: { hits: [hit] }, state: 'results' }))).toBe(true);
+  const offer = { metricScope: 'MATCHING_SELECTIONS', sorts: ['RELEVANCE'] };
+  expect(
+    Option.isSome(listing({ appliedSort: 'RELEVANCE', ...offer, products: { hits: [hit] }, state: 'results' })),
+  ).toBe(true);
+  expect(Option.isNone(listing({ appliedSort: 'NEWEST', ...offer, products: { hits: [hit] }, state: 'results' }))).toBe(
+    true,
+  );
+  // An answer names its price policy and offers each order once.
+  expect(Option.isNone(listing({ appliedSort: 'RELEVANCE', products: { hits: [hit] }, state: 'results' }))).toBe(true);
+  expect(
+    Option.isNone(
+      listing({
+        appliedSort: 'RELEVANCE',
+        ...offer,
+        products: { hits: [hit] },
+        sorts: ['RELEVANCE', 'RELEVANCE'],
+        state: 'results',
+      }),
+    ),
+  ).toBe(true);
   const group = { group: 'PRODUCTS', hits: [hit] };
   expect(Option.isSome(suggestions({ groups: [{ group: 'CONTENT', hits: [] }, group], state: 'suggestions' }))).toBe(
     true,
@@ -287,7 +305,13 @@ const options = [
 
 it.effect('sends the query only as the JSON body of one POST, never in the URL or a header', () =>
   Effect.gen(function* queryInBody() {
-    const listingAnswer = { appliedSort: 'RELEVANCE', products: { hits: [hit] }, state: 'results' };
+    const listingAnswer = {
+      appliedSort: 'RELEVANCE',
+      metricScope: 'MATCHING_SELECTIONS',
+      products: { hits: [hit] },
+      sorts: ['RELEVANCE'],
+      state: 'results',
+    };
     const calls = [
       [
         executeStorefrontProductSearchWithAuthorization(request, ...options),
@@ -434,7 +458,14 @@ const pricedPage = () => {
   };
   const hits = [{ ...hit, identity: { ...hit.identity, productRef } }];
   const products = { hits, total: { kind: 'exact', value: 1 } };
-  const result = { appliedSort: 'RELEVANCE', products, retailPricing, state: 'results' };
+  const result = {
+    appliedSort: 'RELEVANCE',
+    metricScope: 'MATCHING_SELECTIONS',
+    products,
+    retailPricing,
+    sorts: ['RELEVANCE'],
+    state: 'results',
+  };
   return {
     assessedAt,
     catalog: pairedCatalog,
@@ -478,6 +509,38 @@ it('states a declined Retail pricing only on a complete, nonempty page without p
     { ...declined, products: { ...products, next: 'more' } },
     { ...declined, products: { ...products, total: { kind: 'exact', value: 2 } } },
     { ...declined, products: { hits: [], total: { kind: 'exact', value: 0 } } },
+  ]) {
+    expect(Option.isNone(decode(invalid))).toBe(true);
+  }
+});
+
+it('names facet hypotheses of a complete counted page only, and only its own Products and selections (#1599 B5)', () => {
+  const decode = strict(storefrontProductSearchOperation.response);
+  const { id, result, retailPricing } = pricedPage();
+  const [cohort] = retailPricing.priceCohorts;
+  const productRef = cohort?.productRef;
+  const [own] = cohort?.selections ?? [];
+  const counted = { ...result, facets: { groups: [], state: 'ready' } };
+  const value = {
+    brandRef: { ...productRef, resourceId: id(30), resourceType: 'commerce.catalog.brand' },
+    kind: 'brand',
+  };
+  const hypothesis = (products: readonly unknown[]) => [
+    { key: { kind: 'brand' }, state: 'evaluated', values: [{ products, value }] },
+  ];
+  expect(Option.isSome(decode({ ...counted, metricFacets: hypothesis([{ productRef, selections: [own] }]) }))).toBe(
+    true,
+  );
+  const stranger = { ...productRef, resourceId: id(31) };
+  for (const invalid of [
+    // A Product the answer does not hold, which this customer may not see.
+    { ...counted, metricFacets: hypothesis([{ productRef: stranger, selections: [] }]) },
+    // A selection outside the Product's own priced roster.
+    { ...counted, metricFacets: hypothesis([{ productRef, selections: [{ ...own, productRef: stranger }] }]) },
+    // A priced answer names each Product's selections.
+    { ...counted, metricFacets: hypothesis([{ productRef }]) },
+    // Only beside counted facets.
+    { ...result, metricFacets: hypothesis([{ productRef, selections: [own] }]) },
   ]) {
     expect(Option.isNone(decode(invalid))).toBe(true);
   }

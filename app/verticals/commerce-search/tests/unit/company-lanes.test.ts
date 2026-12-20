@@ -110,9 +110,17 @@ const sliceRow = (sliceId: string, counterpartyId: string | null) => ({
   servingLaneId: null,
   sliceId,
   state: 'PLANNED',
+  storefrontApplicationId: null,
 });
 const decodeWork = (row: ReturnType<typeof sliceRow>) =>
-  Effect.result(decodeLaneWork({ activeGeneration: 0, configuration: null, slices: [row] }));
+  Effect.result(
+    decodeLaneWork({
+      activeGeneration: 0,
+      configuration: null,
+      initialDefaultsVersion: 'ontos-commerce-search-defaults-v1',
+      slices: [row],
+    }),
+  );
 const guestSliceId = '00000000-0000-4000-8000-000000000001';
 const companySliceA = '00000000-0000-4000-8000-0000000000ca';
 const companySliceB = '00000000-0000-4000-8000-0000000000cb';
@@ -131,6 +139,7 @@ it.effect('a rebuild of one company index rebuilds only that slice; an Action re
     const work = yield* decodeLaneWork({
       activeGeneration: 0,
       configuration: null,
+      initialDefaultsVersion: 'ontos-commerce-search-defaults-v1',
       slices: [sliceRow(guestSliceId, null), sliceRow(companySliceA, companyA), sliceRow(companySliceB, companyB)],
     });
     const rebuilt = (requests: readonly RunnerRequest[]) =>
@@ -192,7 +201,7 @@ it.effect('a company seal that no longer verifies rebuilds that company index an
     const basisReads: string[] = [];
     let maintained = 0;
     const ports: DiscoveryReconciliationPorts = {
-      maintainCompanies: Effect.sync(() => {
+      maintainSlices: Effect.sync(() => {
         maintained += 1;
       }),
       owners: {
@@ -256,7 +265,7 @@ it.effect('an unavailable company owner leaves a company lane as it is: no rebui
     });
     const rebuilt: string[] = [];
     const ports: DiscoveryReconciliationPorts = {
-      maintainCompanies: Effect.void,
+      maintainSlices: Effect.void,
       owners: {
         catalog: () => Effect.fail(unavailable),
         coverage: () => Effect.fail(unavailable),

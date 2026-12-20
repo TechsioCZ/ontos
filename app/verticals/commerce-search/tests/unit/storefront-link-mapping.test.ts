@@ -212,7 +212,7 @@ it('builds the targets of a Product and a Category', () => {
   });
 });
 
-it('only identifies a verified subjectless Tenant page for the exact owner and canonical language', () => {
+it('only identifies a verified subjectless page at its exact target for the exact owner and canonical language', () => {
   const decodeHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema);
   const hit = decodeHit({
     identity: {
@@ -226,7 +226,7 @@ it('only identifies a verified subjectless Tenant page for the exact owner and c
       language: 'cs-CZ',
       pageUse: 'about-us',
       publicationRevision: 'r1',
-      publicationScope: 'TENANT',
+      publicationScope: { kind: 'TENANT' },
       representationId: 'v1',
     },
     title: 'O nás',
@@ -235,6 +235,30 @@ it('only identifies a verified subjectless Tenant page for the exact owner and c
   expect(Option.getOrThrow(linkTargetOfContent(tenantId, 'cs-CZ', hit))).toStrictEqual({
     reference: `content:${productId}/about-us/tenant`,
     target: { contentId: productId, kind: 'CONTENT', scope: { kind: 'TENANT' }, useKey: 'about-us' },
+  });
+  // A page of the asking storefront's channel or own Storefront is asked for at exactly that target.
+  const scoped = (
+    publicationScope: NonNullable<(typeof CommerceSearchContentHitSchema.Encoded)['identity']['publicationScope']>,
+  ) => decodeHit({ ...hit, identity: { ...identity, publicationScope } });
+  expect(
+    Option.getOrThrow(linkTargetOfContent(tenantId, 'cs-CZ', scoped({ channel: 'B2B', kind: 'CHANNEL' }))).reference,
+  ).toBe(`content:${productId}/about-us/channel:B2B`);
+  expect(
+    Option.getOrThrow(
+      linkTargetOfContent(
+        tenantId,
+        'cs-CZ',
+        scoped({ channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'shop-east' }),
+      ),
+    ),
+  ).toStrictEqual({
+    reference: `content:${productId}/about-us/storefront:B2C:shop-east`,
+    target: {
+      contentId: productId,
+      kind: 'CONTENT',
+      scope: { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'shop-east' },
+      useKey: 'about-us',
+    },
   });
   for (const change of [
     { tenantId: variantId },

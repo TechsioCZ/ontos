@@ -126,6 +126,51 @@ export const maintainCompanySlices = Effect.fn('CommerceSearch.maintainCompanySl
   yield* Effect.forEach(tuples, decideTuple, { concurrency: 1, discard: true });
 });
 
+/** A decision that records the basis a live slice has now, and no other. */
+const keptWithNewBasis = (decision: SliceDecision): readonly SliceMutation[] =>
+  decision.kind === 'KEEP' && decision.basisChanged ? [decision] : [];
+
+/**
+ * Keep the basis recorded on the live Guest slice of every tuple an ENROLL of the seller was ever acknowledged for
+ * current at each reconciliation pass (periodic, explicit or after a Storefront Registry notice): an owner answer that
+ * names another basis, or a registration the slice does not record, is recorded, so the slice's Content unit is read
+ * for the registration the storefront has now. Only a live slice's basis moves: planning stays with ENROLL and
+ * retiring with RETIRE, and an unavailable owner changes nothing. Each tuple commits on its own.
+ */
+export const maintainGuestSlices = Effect.fn('CommerceSearch.maintainGuestSlices')(function* maintain<E, R>(input: {
+  readonly apply: (decisions: readonly SliceMutation[]) => Effect.Effect<void, E, R>;
+  readonly deadlineMs: number;
+  readonly readBasis: PlanSlicesInput<E, R>['readBasis'];
+  readonly readSlices: Effect.Effect<readonly StoredSlice[], E, R>;
+  readonly readTuples: Effect.Effect<readonly SliceEnrollment[], E, R>;
+  readonly scope: SlicePlanningScope;
+}) {
+  const tuples = groupEnrollments(yield* input.readTuples, (enrollment) => enrollment).flatMap((group) =>
+    group.slice(0, 1),
+  );
+  const keepTuple = Effect.fn('CommerceSearch.maintainTupleGuest')(function* keepTuple(enrollment: SliceEnrollment) {
+    if ((yield* Clock.currentTimeMillis) >= input.deadlineMs) {
+      return;
+    }
+    const observation = yield* input.readBasis({
+      channel: 'B2C',
+      languageTag: enrollment.languageTag,
+      marketId: enrollment.marketId,
+      storefrontAppId: enrollment.storefrontAppId,
+    });
+    const decisions = planEnrolledSlices({
+      candidates: [{ enrollment, observation }],
+      scope: input.scope,
+      slices: yield* input.readSlices,
+    });
+    const kept = decisions.flatMap(keptWithNewBasis);
+    if (kept.length > 0) {
+      yield* input.apply(kept);
+    }
+  });
+  yield* Effect.forEach(tuples, keepTuple, { concurrency: 1, discard: true });
+});
+
 /** An explicit enrollment is a hint, never a proof of eligibility or a complete seller inventory. */
 export const planSlicesStep = Effect.fn('CommerceSearch.planSlicesStep')(function* plan<E, R>(
   input: PlanSlicesInput<E, R>,

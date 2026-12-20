@@ -587,9 +587,18 @@ describe('prospective counts', () => {
     );
     expect(tc?.query).toEqual({
       params: [],
-      sql: 'select tv.key_id, count(*) filter (where (true)) as hyp, count(*) filter (where tv.own_bit <> 0 and a.matched_count > 0 and true) as carried from tv join agg a on a.entry_id = tv.entry_id group by tv.key_id',
+      sql: 'select a.key_id, count(*) filter (where (true)) as hyp, count(*) filter (where a.own_bit <> 0 and a.matched_count > 0 and true) as carried from (select key_id, own_bit, max(matched_count) over w as matched_count from (select entry_id, key_id, own_bit, null as matched_count from tv union all select entry_id, null, null, matched_count from agg) tv window w as (partition by entry_id)) a where a.key_id is not null group by a.key_id',
     });
     expect(structuredTermsCountRelations(planOf(browseQuery))).toEqual([]);
+  });
+
+  it('counts distinct carriers directly when no selection or metric needs real membership', () => {
+    const compiled = { ...browseQuery, counts: filtered.counts.slice(1) };
+    const [tv, tc] = structuredTermsCountRelations(planOf(compiled))
+      .slice(2)
+      .map(({ body }) => render(body));
+    expect(tv?.sql).toContain('group by x.key_id, x.own_bit, x.entry_id');
+    expect(tc?.sql).toBe('select key_id, count(*) as hyp, 0::bigint as carried from tv group by key_id');
   });
 
   it('keeps the per-bit fold for a single requested own bit', () => {
@@ -654,11 +663,13 @@ describe('prospective counts', () => {
     );
     expect(tv?.sql).toContain('select x.key_id, x.own_bit, x.entry_id, bool_and(x.k0) as k0, min(x.m0) as m0 from (');
     expect(tc?.sql).toContain(
-      'count(*) filter (where (true and (case when tv.own_bit <> 0 and a.matched_count > 0 then a.u0 is not null and tv.k0 and (least(tv.m0, a.u0) is not null and least(tv.m0, a.u0) <= $1::numeric) else tv.k0 and (tv.m0 is not null and tv.m0 <= $2::numeric) end))) as hyp',
+      'count(*) filter (where (true and (case when a.own_bit <> 0 and a.matched_count > 0 then a.u0 is not null and a.k0 and (least(a.m0, a.u0) is not null and least(a.m0, a.u0) <= $1::numeric) else a.k0 and (a.m0 is not null and a.m0 <= $2::numeric) end))) as hyp',
     );
     expect(tc?.sql).toContain(
-      'count(*) filter (where tv.own_bit <> 0 and a.matched_count > 0 and ((a.u0 is not null and a.u0 <= $3::numeric))) as carried',
+      'count(*) filter (where a.own_bit <> 0 and a.matched_count > 0 and ((a.u0 is not null and a.u0 <= $3::numeric))) as carried',
     );
+    expect(tc?.sql).toContain('max(u0) over w as u0');
+    expect(tc?.sql).toContain('from tv union all select entry_id, null, null, null, null, matched_count, u0 from agg');
     expect(tc?.params).toEqual(['500', '500', '500']);
   });
 
@@ -1175,14 +1186,14 @@ describe('page statement', () => {
     expect(new Set(paramsAt(details, /substr\(u\.lexeme, \$(?<param>\d+)::integer\)/gu))).toEqual(new Set([4, 1]));
   });
 
-  it('renders a shopper read with boosts and buries to the exact statements it ran before Explain named them', () => {
+  it('pins the shopper statements with boosts and buries without Explain attribution', () => {
     const shopper = planOf(boosted, { window: shopperWindow });
-    // SHA-256 of the text and parameters of this read's statements, recomputed after F05 read each page entry once and counted the result once (e85f3c0d55, 0c38a64c76); before that they were the statements of 3ef17c50ad, from before rank attribution existed. A read that does not ask for the attribution must keep exactly these.
+    // The page digest includes the terms membership window; the details statement is unchanged.
     expect([
       digest(structuredPageStatement(shopper)),
       digest(structuredPageDetailsStatement(shopper, [anchorRowId])),
     ]).toEqual([
-      'fb7dad7f761414446deab2224da3c6f980f004f30640b10e4a0dff3e84015e83',
+      'cac565f754dae07dc7c227cae6588a23766f80c59ed5b98704a9eb7372547414',
       '27ad01b66a5de0637709877dd599575d2c23489bcb320bf1012d6308b7e6f88d',
     ]);
   });
@@ -1452,6 +1463,7 @@ describe('writes', () => {
     ],
     productMetrics: [null],
     productValueKeys: [RED],
+    requiredResourceIds: [],
     resourceId: 'product-7',
     roleSpans: [
       { from: 1, role: 'title', to: 2 },
@@ -1532,6 +1544,7 @@ describe('writes', () => {
       productNumIds: [],
       productNumValues: [],
       productValueIds: [4],
+      requiredResourceIds: [],
       resourceId: 'product-7',
       roleSpans: [0, 1, 2, 1, 4, 4],
       segmented: false,
@@ -1693,7 +1706,14 @@ describe('writes', () => {
       '{"{NULL}"}',
       '{"{31,30}"}',
       `{"${'a'.repeat(64)}"}`,
+      '{"{}"}',
     ]);
+    // A group document's required resource ids are one text array per entry, stored as null when there are none.
+    expect(entries.sql).toContain("nullif(x.required_resource_ids::text[], '{}')");
+    const requiring = render(
+      structuredEntriesInsertStatement(scope, [{ ...rows.entry, requiredResourceIds: ['p-1', 'p"2'], typoTermIds }]),
+    );
+    expect(requiring.params.at(-1)).toBe(String.raw`{"{\"p-1\",\"p\\\"2\"}"}`);
 
     const members = render(structuredMembersInsertStatement(scope, rows.members));
     expect(members.params).toEqual([
@@ -2085,6 +2105,7 @@ describe('statement grammar', () => {
     ],
     productMetrics: [null],
     productValueKeys: [RED],
+    requiredResourceIds: [],
     resourceId: 'product-7',
     roleSpans: [{ from: 1, role: 'title', to: 1 }],
     short: new Map([

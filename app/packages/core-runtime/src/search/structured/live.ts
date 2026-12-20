@@ -72,9 +72,19 @@ import type {
   CoreSearchStructuredRetireResult,
   CoreSearchStructuredStoreService,
 } from './contracts.ts';
-import { STRUCTURED_MAX_RETIRE_ROWS, StructuredMorphologyLexicons } from './model.ts';
+import {
+  STRUCTURED_GROUP_ONLY_REASON,
+  STRUCTURED_MAX_RETIRE_ROWS,
+  STRUCTURED_WITHHELD_UNREQUIRED_REASON,
+  StructuredMorphologyLexicons,
+} from './model.ts';
 import type { MorphologyLexicon } from './model.ts';
-import { executeStructured, readStructuredScope, resolveStructuredLexicon } from './persistence.ts';
+import {
+  executeStructured,
+  readStructuredScope,
+  resolveStructuredLexicon,
+  structuredUnavailable,
+} from './persistence.ts';
 import type { CoreSearchStructuredEnvironment } from './persistence.ts';
 import {
   readGroupPages,
@@ -85,7 +95,7 @@ import {
 import { decodeFacetRequest, snapshotStructuredReadConstraint } from './read-constraint.ts';
 import { readAuthorizedFacetManifest } from './authorized-manifest.ts';
 import { FacetManifestSchema, facetManifestEntries } from './facet-manifest.ts';
-import type { StructuredHitDocumentRow, StructuredPageRead } from './persistence-read.ts';
+import type { StructuredGroupRead, StructuredHitDocumentRow, StructuredPageRead } from './persistence-read.ts';
 import { retireStaffEpochs, retireStructuredGenerations, staffRetirableScopes } from './persistence-write.ts';
 
 /*
@@ -174,6 +184,20 @@ const INVALID_CODE = 'core_search_projection_invalid';
 
 const invalid = (reason: string): CoreSearchProjectionInvalid =>
   new CoreSearchProjectionInvalid({ code: INVALID_CODE, reason });
+// Rebuild the failure at the public page boundary; never forward a driver or decoder payload.
+const pageDecodeFailure = Schema.is(Schema.Struct({ cause: Schema.Struct({ kind: Schema.Literal('SchemaError') }) }));
+const pageDatabaseFailure = Schema.is(
+  Schema.Struct({ cause: Schema.Struct({ kind: Schema.Literals(['SqlError', 'EffectDrizzleQueryError']) }) }),
+);
+const privatePageFailure = (failure: CoreSearchProjectionUnavailableError) => {
+  if (pageDecodeFailure(failure)) {
+    return structuredUnavailable('PageDecode');
+  }
+  return pageDatabaseFailure(failure)
+    ? structuredUnavailable('PageDatabase')
+    : coreSearchPrivateQueryUnavailable(failure);
+};
+
 const unavailable = (): CoreSearchProjectionUnavailableError =>
   new CoreSearchProjectionUnavailable({
     code: 'core_search_projection_unavailable',
@@ -353,16 +377,23 @@ export const makePostgresCoreSearchStructuredStore = (
       { concurrency: 1 },
     );
     const { binding, lexicon } = yield* admit(request, scope);
+    if (binding.profile.requiresPageEntries === true) {
+      return yield* invalid(STRUCTURED_GROUP_ONLY_REASON);
+    }
     const groupReads = yield* Effect.forEach(
       groups,
-      (group) =>
-        admit(group, scope).pipe(
-          Effect.map((admitted) => ({
-            ...admitted,
-            request: coreSearchStructuredGroupPageRequest(group),
-            unit: coreSearchStructuredUnitColumns(group.unit),
-          })),
-        ),
+      Effect.fnUntraced(function* admitGroup(group: (typeof groups)[number]) {
+        const admitted = yield* admit(group, scope);
+        if (group.withheld !== undefined && admitted.binding.profile.requiresPageEntries !== true) {
+          return yield* invalid(STRUCTURED_WITHHELD_UNREQUIRED_REASON);
+        }
+        const read: StructuredGroupRead = {
+          ...admitted,
+          request: coreSearchStructuredGroupPageRequest(group),
+          unit: coreSearchStructuredUnitColumns(group.unit),
+        };
+        return group.withheld === undefined ? read : { ...read, withheld: group.withheld };
+      }),
       { concurrency: 1 },
     );
     return yield* runOwnedTransaction(
@@ -395,15 +426,14 @@ export const makePostgresCoreSearchStructuredStore = (
         }
         const groupPages = yield* readGroupPages((statement) => executeStructured(transaction, statement), {
           decodeDocument: decodeHitDocument,
+          page: structuredScope,
           reads: groupReads,
           scope,
         });
         return { ...page, groups: groupPages };
       }),
     ).pipe(
-      Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
-        failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
-      ),
+      Effect.catchTag('CoreSearchProjectionUnavailable', (failure) => failure.pipe(privatePageFailure, Effect.fail)),
     );
   });
 

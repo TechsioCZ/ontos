@@ -1,6 +1,7 @@
 import type { MorphologyIdentity } from '@app/core-runtime/search/lexical/contracts';
 import { compareCoreSearchText, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Schema } from 'effect';
+import type { Option } from 'effect';
 
 import type { ConfigurationScope, ConfigurationTarget } from '../../../shared/configuration/policy.ts';
 import {
@@ -15,6 +16,7 @@ import type { CommerceSearchCapabilityStates } from '../../../shared/configurati
 import { validateCapabilityRequirements } from '../../capabilities/validation.ts';
 import { groupUnitsOfOptions } from '../../projection/groups/units.ts';
 import type { DesiredGroupUnit } from '../../projection/groups/units.ts';
+import type { ContentPageChoice } from '../../projection/groups/page-choice.ts';
 import type { DiscoveryMetricBindings } from '../../query/order.ts';
 import { LEXICON_PARSE_OPTIONS, LexiconSectionSchema, resolveEffectiveLexicon } from '../lexicon/rules.ts';
 import type { LexiconLayer } from '../lexicon/rules.ts';
@@ -74,6 +76,8 @@ interface Slice {
   readonly groupUnits: readonly ConfigurationGroupUnit[];
   readonly metricBindings: DiscoveryMetricBindings;
   readonly metrics: DiscoveryProfileInput['metrics'];
+  /** The slice's Content page choice: its channel and the registration its owner basis names, once recorded. */
+  readonly pageChoice: Option.Option<ContentPageChoice>;
   readonly servingLaneId: LaneId | null;
   readonly sliceId: SliceId;
   readonly state: typeof ACTIVE | typeof BUILDING | typeof PLANNED | typeof RETIRED;
@@ -331,27 +335,31 @@ const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScop
   const lanes = yield* requiredProfileLanes({ options: policy.options, scope: evidence }).pipe(
     Effect.catchTag('EffectivePolicyInvalid', () => Effect.succeed(null)),
   );
-  // A policy that cannot go live (an unmatchable group, a missing capability) needs no group unit.
-  const wanted =
-    policyProblems.length > 0
-      ? []
-      : yield* groupUnitsOfOptions({
+  // A policy that cannot go live (an unmatchable group, a missing capability) needs no group unit. Each slice needs the
+  // Content unit of its own page choice; a slice whose registration is not recorded yet has none to wait for.
+  const wantedOf = (slice: Slice | undefined) =>
+    policyProblems.length > 0 || slice === undefined
+      ? Effect.succeed([])
+      : groupUnitsOfOptions({
           analyzer: evidence.profileAnalyzer,
           installed: input.capabilities,
           options: policy.options,
+          pageChoice: slice.pageChoice,
           scope: evidence.scope,
-        }).pipe(Effect.catchTag('CoreSearchProjectionUnavailable', () => Effect.succeed(null)));
-  if (lanes === null || wanted === null) {
+        });
+  const evidenceOf = (sliceId: string) => evidence.slices.find((candidate) => candidate.sliceId === sliceId);
+  const wantedBySlice = yield* Effect.forEach(lanes ?? [], ({ sliceId }) => wantedOf(evidenceOf(sliceId)), {
+    concurrency: 1,
+  }).pipe(Effect.catchTag('CoreSearchProjectionUnavailable', () => Effect.succeed(null)));
+  if (lanes === null || wantedBySlice === null) {
     problems.add(INVALID_OPTIONS);
     return { ...basis, slices };
   }
   return {
     ...basis,
-    slices: lanes.map(({ sliceId, ...lane }) => {
-      const units = sliceGroupUnits(
-        wanted,
-        evidence.slices.find((candidate) => candidate.sliceId === sliceId),
-      );
+    slices: lanes.map(({ sliceId, ...lane }, index) => {
+      const wanted = wantedBySlice[index] ?? [];
+      const units = sliceGroupUnits(wanted, evidenceOf(sliceId));
       if (units.missing.length > 0) {
         problems.add(GROUP_GENERATION_REQUIRED);
       }

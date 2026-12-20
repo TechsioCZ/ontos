@@ -95,6 +95,7 @@ import {
   contentIndexHit,
   groupPointersOf,
   ownerGroupChecks,
+  pageChoiceOf,
   withGroupPages,
 } from '../support/group-page-fakes.ts';
 
@@ -124,6 +125,7 @@ const scope = trustVerifiedGatewayPrincipalContext(
     principalId,
     tenantId,
     trustedStorefrontId: storefrontAppId,
+    trustedStorefrontResourceId: storefrontApplicationId,
   },
   'a'.repeat(64),
   undefined,
@@ -450,7 +452,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     metrics: [],
     options,
   });
-  const pointers = groupPointersOf(profile);
+  const pointers = yield* groupPointersOf(languageTag, options, pageChoiceOf(storefrontApplicationId));
   const ownerGroups: OwnerGroups = { categories: [], content: [] };
   const groupRequests: CoreSearchStructuredGroupPageRequestInput[] = [];
   const groupPages = (group: 'CATEGORIES' | 'CONTENT') =>
@@ -896,6 +898,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           record('configuration', {
             activeGeneration:
               activeGeneration() + (catalogAnswered && settings.afterCatalog === 'configuration' ? 1 : 0),
+            initialDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
           }),
         loadRetirements: () => Effect.die('Unexpected retirements read'),
         loadRevision: (selectedRevision) => {
@@ -1603,6 +1606,7 @@ describe('shared discovery pipeline', () => {
       const response = yield* mapDiscoveryOutcome(intent, {
         appliedSort: requestInput.sort,
         kind: 'listing',
+        metricScope: 'MATCHING_SELECTIONS',
         products: {
           hits: page.hits.map(({ document }) => ({
             identity: { kind: productKind, productRef: document.ref },
@@ -1612,6 +1616,7 @@ describe('shared discovery pipeline', () => {
           next: page.next,
           total: { kind: 'exact', value: 2 },
         },
+        sorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC'],
       });
       const wire = yield* Schema.decodeUnknownEffect(DiscoveryResponseSchema, parse)(response);
       if (wire.state !== 'results' || wire.products.next === undefined) {
@@ -2176,9 +2181,11 @@ describe('shared discovery pipeline', () => {
     }),
   );
 
-  for (const [groupLimits, products, categories, content] of [
-    ['default', 5, 2, 2],
-    ['configured', 4, 1, 3],
+  // A group reads twice its limit (at most 24 candidates) so that a hit its owner does not confirm can be replaced;
+  // the customer still gets the limit, and every served suggestion is a Full Search hit in the same order.
+  for (const [groupLimits, products, categories, content, categoryRead, contentRead] of [
+    ['default', 5, 2, 2, 4, 4],
+    ['configured', 4, 1, 3, 2, 6],
   ] as const) {
     it.effect(`UNIT_REFERENCE #1708 H5-R08 Full and autocomplete share membership with ${groupLimits} limits`, () =>
       Effect.gen(function* checkGroupLimits() {
@@ -2214,7 +2221,7 @@ describe('shared discovery pipeline', () => {
               language: languageTag,
               pageUse: `discovery-${digit}`,
               publicationRevision: '1',
-              publicationScope: 'TENANT',
+              publicationScope: { kind: 'TENANT' },
               representationId: 'page',
             },
             title: `Table page ${digit}`,
@@ -2245,7 +2252,7 @@ describe('shared discovery pipeline', () => {
           state: 'suggestions',
         });
         expect(requests.map(({ pageSize }) => pageSize)).toEqual([24, products]);
-        expect(groupRequests.map(({ pageSize }) => pageSize)).toEqual([24, 24, categories, content]);
+        expect(groupRequests.map(({ pageSize }) => pageSize)).toEqual([24, 24, categoryRead, contentRead]);
       }),
     );
   }

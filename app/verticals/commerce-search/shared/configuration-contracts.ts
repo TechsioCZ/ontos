@@ -4,9 +4,11 @@ import type { SchemaAST } from 'effect';
 import { CapabilityKeySchema, CommerceSearchCapabilityStatesSchema } from './configuration/capabilities.ts';
 import { ValueOriginSchema } from '../src/configuration/policy/effective.ts';
 import { LANE_RECLAMATION_FAILURES } from '../src/database/lane-reclamation-failures.ts';
+import { RUN_STALL_CODES, RUN_STALL_OWNERS } from '../src/database/run-stall.ts';
 import { ActivateTenantSearchConfigurationPayloadSchema } from './actions/activate-tenant-search-configuration.ts';
 import { ProjectionWorkTupleSchema } from './actions/request-search-projection-work.ts';
-import { ConfigurationCounterSchema, ConfigurationRecordIdSchema } from './actions/save-search-configuration-draft.ts';
+import { ConfigurationRecordIdSchema } from '@app/commerce-search-contracts/domain/configuration-identity';
+import { ConfigurationCounterSchema } from './actions/save-search-configuration-draft.ts';
 import { ValidationVerdictSchema } from './actions/validate-search-configuration.ts';
 import {
   ConfigurationScopeSchema,
@@ -154,7 +156,19 @@ export const ActivationStatusSchema = Schema.Union([
   Schema.Struct({ state: Schema.Literal('UNVERIFIED'), target: ConfigurationTargetSchema }),
 ]);
 
+/**
+ * The current stall of a RUNNING run (#1697 section D): failed attempts since its last staged page, the class and owner
+ * of the last failure, when it happened and the pages the run keeps. Staff evidence only; no storefront read uses it.
+ */
+const ProjectionRunStallSchema = Schema.Struct({
+  code: Schema.Literals(RUN_STALL_CODES),
+  failedAttempts: Schema.Int.check(Schema.isGreaterThan(0)),
+  lastAttemptAt: Instant,
+  owner: Schema.optionalKey(Schema.Literals(RUN_STALL_OWNERS)),
+  pagesStaged: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
 const ProjectionRunSchema = Schema.Struct({
+  failure: Schema.optionalKey(ProjectionRunStallSchema),
   finishedAt: Schema.optionalKey(Instant),
   laneId: Id,
   runId: Id,

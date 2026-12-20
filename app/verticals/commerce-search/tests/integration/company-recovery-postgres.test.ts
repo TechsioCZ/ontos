@@ -72,7 +72,7 @@ import {
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { runStorefrontProductSearch } from '../../src/api/storefront-product-search.read.ts';
 import { CommerceSearchCapabilitiesLive, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
-import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { BusinessDefaultsCatalog } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
@@ -82,6 +82,7 @@ import {
   discoveryProjectionUnit,
   discoveryProjectionWorker,
 } from '../../src/projection/run/registration.ts';
+import { contentPageChoice } from '../../src/projection/groups/page-choice.ts';
 import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import { claimRunnerLease, makeRunState } from '../../src/projection/run/run-state.ts';
 import { maintainCompanySlices } from '../../src/projection/runner/plan-step.ts';
@@ -209,7 +210,13 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
     }).pipe(Effect.orDie),
   );
 
-  const { options } = discoveryDefaultsV1;
+  // The Tenant is new and never saves a configuration: its reads resolve the current business defaults, so its lanes are
+  // those of the current version, which the group reads require of every Category and Content unit they read.
+  const currentDefaults = BusinessDefaultsCatalog.documents.get(BusinessDefaultsCatalog.currentVersion);
+  if (currentDefaults === undefined) {
+    return yield* Effect.die('The defaults catalog names no current document');
+  }
+  const { options } = currentDefaults;
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'PRODUCTS',
@@ -218,7 +225,8 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
     options,
   });
   const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
-  // The seller's runner serves the storefront's Category and Content units of the shipped defaults (D26).
+  // The seller's runner serves the storefront's Category unit and the Content unit of its B2B page choice (its
+  // registration) of the shipped defaults (D26): every company slice of the storefront shares them.
   const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
   const groupUnits = yield* groupUnitsOfOptions({
     analyzer: { kind: 'none' },
@@ -228,6 +236,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
       'content.publication': installed,
     },
     options,
+    pageChoice: contentPageChoice('B2B', storefrontApplicationId),
     scope: { languageTag, storefrontAppId },
   });
   const lexicalScope = yield* discoveryLexicalScope({ language: languageTag, storefrontAppId, tenantId });
@@ -443,7 +452,10 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
     return generation;
   });
 
-  /** One company's slice of the B2B tuple, planned from the eligible basis, with its first requested lane. */
+  /**
+   * One company's slice of the B2B tuple, planned from the eligible basis and the registration it names, with its first
+   * requested lane and the storefront's serving group units, the Content unit with its page choice.
+   */
   const enrollCompany = Effect.fn('CommerceSearchTest.enrollCompany')(function* enrollCompany(counterpartyId: string) {
     const sliceId = crypto.randomUUID();
     const laneId = crypto.randomUUID();
@@ -451,6 +463,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
       basis: 'eligible',
       basisKey: sliceBasisKey,
       metricLayout: { metricBindings: {}, metrics: [] },
+      storefrontApplicationId,
     });
     yield* admin`insert into commerce_search.discovery_slices
       (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class,
@@ -462,13 +475,18 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
       values (${tenantId}, ${sliceId}, ${laneId}, ${profileFingerprint}, 'REQUESTED', '{}'::jsonb)`;
     yield* Effect.forEach(
       groupUnits,
-      (unit) => admin`insert into commerce_search.discovery_group_units
-        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
-         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
-        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefrontAppId}, ${languageTag}, ${unit.group},
-         ${unit.profileFingerprint}, ${encodeGroupProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING',
-         1, 0, 0, clock_timestamp())
-        on conflict do nothing`,
+      (unit) => {
+        const choice = Option.getOrNull(unit.pageChoice);
+        return admin`insert into commerce_search.discovery_group_units
+          (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+           profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at,
+           channel, storefront_application_id)
+          values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefrontAppId}, ${languageTag}, ${unit.group},
+           ${unit.profileFingerprint}, ${encodeGroupProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING',
+           1, 0, 0, clock_timestamp(), ${choice?.channel ?? null},
+           ${choice?.storefrontApplicationId ?? null}::uuid)
+          on conflict do nothing`;
+      },
       { concurrency: 1, discard: true },
     );
     return { laneId, sliceId };
@@ -486,6 +504,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
       principalId,
       tenantId,
       trustedStorefrontId: storefrontAppId,
+      trustedStorefrontResourceId: storefrontApplicationId,
     },
     'a'.repeat(64),
     undefined,
@@ -746,6 +765,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
           basis: {
             basis: {
               basisKey: sliceBasisKey,
+              storefrontApplicationId,
               tuple: { channel: 'B2B', languageTag, marketId, sellingLegalEntityId: seller, storefrontAppId, tenantId },
             },
             outcome: 'ELIGIBLE_PROJECTION_BASIS',
@@ -930,6 +950,10 @@ it.live(
         expect(refusal.error).toBeInstanceOf(ReadPermissionDenied);
       }
 
+      // A real proof for X cannot authorize Y's selection in the admission shared with preview.
+      const mismatched = { ...buyers.x, counterpartyId: buyers.y.counterpartyId };
+      expect((yield* answers(mismatched)).map(refusalOf)).toEqual(neverEnrolled);
+
       // T2: Search catches up with the owner's Current fact and retires X's slice; Y keeps its own.
       yield* companies.removeX;
       expect(yield* fixture.reconcileCompanies).toEqual([
@@ -957,7 +981,11 @@ it.live(
       for (const answer of yAfter) {
         expect(exposedIds(answer, ids)).toEqual([sharedId, yId]);
       }
-      expect(yAfter[0]).toMatchObject({ products: { total: { kind: 'exact', value: 2 } } });
+      // Y's buyer reads the Content unit of the storefront's B2B page choice, for the registration the Shell verified.
+      expect(yAfter[0]).toMatchObject({
+        content: { hits: [], state: 'ready' },
+        products: { total: { kind: 'exact', value: 2 } },
+      });
       expect(yAfter[2]).toMatchObject({ facets: { state: 'ready' }, products: { total: { kind: 'exact', value: 2 } } });
     }).pipe(
       Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),

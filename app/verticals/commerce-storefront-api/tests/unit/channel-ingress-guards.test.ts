@@ -158,8 +158,8 @@ describe('Commerce Storefront route table', () => {
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxBodyBytes: -1 } })).toBe(true);
       // The attempt budget cannot be smaller than the declared owner calls of the route.
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxOwnerAttempts: 1 } })).toBe(true);
-      expect(channelRouteOwnerAttempts('search.list')).toBe(8);
-      for (const maxOwnerAttempts of [8, 3, 2]) {
+      expect(channelRouteOwnerAttempts('search.list')).toBe(9);
+      for (const maxOwnerAttempts of [9, 3, 2]) {
         const search = { ...limits['search.list'], maxOwnerAttempts };
         expect(yield* rejectsLimits({ ...limits, 'search.list': search })).toBe(maxOwnerAttempts < 3);
         expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit('search.list')(search)))).toBe(maxOwnerAttempts < 3);

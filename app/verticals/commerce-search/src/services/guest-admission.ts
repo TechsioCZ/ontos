@@ -55,6 +55,14 @@ const SearchFailureStageSchema = Schema.Literals([
   'CoverageStale',
   'CatalogStale',
   'CoreUnavailable',
+  'CorePageDatabase',
+  'CorePageDecode',
+  'CorePageUnavailable',
+  'CorePageLexical',
+  'ListingOutcomeUnavailable',
+  'PagePricingUnavailable',
+  'WithdrawalCompleteInput',
+  'WithdrawalProofChanged',
   'CursorRestart',
   // The storefront fast path (query/fast-path.ts): its memoized lane or admission moved (the read runs again), or its
   // fence statement could not decide (the read takes the full path); a governed transaction that did not run; a
