@@ -135,11 +135,15 @@ export interface DrainWorkVerdict {
 
 export const classifyDrainWork = (row: DrainWorkRow): DrainWorkVerdict => {
   if (row.carriesOver) {
+    const firstAttempt =
+      row.trackedRevision === null
+        ? "Core's own untouched work under a proven-identical descriptor"
+        : 'unclaimed first attempt with transferable completion debt under identical delivery terms';
     return {
       outcome: 'carry-over',
       why:
         row.attemptsCount === 0 && !row.waiting
-          ? "Core's own untouched work under a proven-identical descriptor"
+          ? firstAttempt
           : 'tried or scheduled and not running, under a proven-identical descriptor; the next release runs its next attempt',
     };
   }
