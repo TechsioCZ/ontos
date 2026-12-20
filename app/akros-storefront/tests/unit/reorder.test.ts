@@ -1,3 +1,4 @@
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/account/reorder/route";
@@ -191,14 +192,22 @@ const decodeGatewayRead = Schema.decodeUnknownSync(
           Schema.Struct({
             storefront: Schema.optionalKey(Schema.Boolean),
             storefrontCatalog: Schema.optionalKey(
-              Schema.Struct({
-                fields: Schema.String,
-                includeCategories: Schema.Boolean,
-                pageSize: Schema.Number,
-                productIds: Schema.Array(Schema.String),
-                storefrontAppId: Schema.String,
-                variantIds: Schema.Array(Schema.String),
-              }),
+              Schema.Union([
+                Schema.Struct({
+                  includeCategories: Schema.Literal(false),
+                  marketId: Schema.Literal(catalogMarket.marketId),
+                  mode: Schema.Literal("categories"),
+                }),
+                Schema.Struct({
+                  fields: Schema.String,
+                  includeCategories: Schema.Boolean,
+                  marketId: Schema.String,
+                  pageSize: Schema.Number,
+                  productIds: Schema.Array(Schema.String),
+                  storefrontAppId: Schema.String,
+                  variantIds: Schema.Array(Schema.String),
+                }),
+              ]),
             ),
             storefrontCustomerOrders: Schema.optionalKey(
               Schema.Struct({
@@ -240,7 +249,7 @@ describe("POST /api/ontos/account/reorder", () => {
       if (owner.readName !== undefined) {
         const payload = decodeGatewayRead({ audience: owner.owner, query: owner.query });
         if (payload.audience === "commerce-market-catalog") {
-          return Response.json({ associations: [], markets: [] });
+          return Response.json(activeMarketCatalog);
         }
         if (payload.audience === "merchandise") {
           const view = payload.query?.view;
@@ -251,7 +260,7 @@ describe("POST /api/ontos/account/reorder", () => {
             return Response.json({ orders: found ? [order] : [], totalOrders: found ? 1 : 0 });
           }
           if (view?.storefrontCatalog !== undefined) {
-            return Response.json(catalogRecords(variantRecord("a")));
+            return Response.json({ market: catalogMarket, ...catalogRecords(variantRecord("a")) });
           }
         }
       }
@@ -351,6 +360,7 @@ describe("POST /api/ontos/account/reorder", () => {
             storefrontCatalog: {
               fields: "full",
               includeCategories: false,
+              marketId: catalogMarket.marketId,
               pageSize: 1,
               productIds: ["p"],
               storefrontAppId: "akros-storefront",

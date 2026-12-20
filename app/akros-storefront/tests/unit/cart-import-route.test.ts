@@ -1,3 +1,4 @@
+import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/cart/import/route";
@@ -94,13 +95,6 @@ const offer = ({
   currency: "CZK",
   displayPriceExcludingVatMinor: variant.priceMinor,
 });
-const market = {
-  configured: true,
-  currency: "CZK",
-  marketCode: "CZ",
-  marketId: "71000000-0000-4000-8000-000000000025",
-};
-
 const decodeCatalogQuery = Schema.decodeUnknownSync(
   Schema.Struct({
     view: Schema.Struct({
@@ -119,7 +113,7 @@ describe("POST /api/ontos/cart/import", () => {
     () => Response.json({ state: "anonymous" }),
     ownerDouble((owner) => {
       if (owner.owner === "commerce-market-catalog") {
-        return Response.json({ associations: [], markets: [] });
+        return Response.json(activeMarketCatalog);
       }
       if (owner.owner === "merchandise" && owner.readName !== undefined) {
         const query = decodeCatalogQuery(owner.query).view.storefrontCatalog;
@@ -135,7 +129,7 @@ describe("POST /api/ontos/cart/import", () => {
               ? groupHit
               : [{ ...product, searchMatch: { kind: "single", variant: offer(hit) } }];
           return Response.json({
-            market,
+            market: catalogMarket,
             page: 1,
             pageSize: 6,
             products,
@@ -147,6 +141,7 @@ describe("POST /api/ontos/cart/import", () => {
           (variant) => query.variantIds?.includes(variant.id) === true,
         );
         return Response.json({
+          market: catalogMarket,
           products:
             query.productIds?.includes("p") === true
               ? [{ ...product, variantRecords: records }]
