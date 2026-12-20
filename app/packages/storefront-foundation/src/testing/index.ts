@@ -9,7 +9,6 @@ export {
   honestContentAnswer,
   marketFactsDouble,
   priceFactsDouble,
-  productFactsDouble,
   urlResolutionDouble,
 } from './resolution.ts';
 export { fakeNetwork, json } from './d24-network.ts';

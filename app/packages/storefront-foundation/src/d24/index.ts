@@ -1,8 +1,5 @@
 import './server-only.ts';
 
-/** Consumes the public Storefront API. */
-export const STOREFRONT_D24_ENTRY = '@app/storefront-foundation/d24' as const;
-
 export { STOREFRONT_SERVER_ONLY_MARKER } from './server-only.ts';
 export { StorefrontCredentialRejectedError } from './storefront-credential-rejected-error.ts';
 export { StorefrontTokenUnavailableError } from './storefront-token-unavailable-error.ts';

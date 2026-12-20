@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -346,35 +347,34 @@ describe('D4: what the logs and traces of the server show of a request', () => {
   );
 });
 
-describe('D5: the server-only marker is in every module of the server-only subpaths', () => {
+it('D5: a browser can load the host profile but every credential-bearing module stops with the server marker', () => {
   const source = fileURLToPath(new URL('../../src/', import.meta.url));
-  const modulesOf = (subpath: 'bff' | 'd24') =>
-    readdirSync(`${source}${subpath}`)
-      .filter((name) => name.endsWith('.ts') && name !== 'server-only.ts')
-      .map((name) => [`${subpath}/${name}`, readFileSync(`${source}${subpath}/${name}`, 'utf-8')] as const);
-
-  it('each module imports it for its side effect, so a client build that bundles one carries the marker', () => {
-    const modules = [...modulesOf('d24'), ...modulesOf('bff')];
-    expect(modules.length).toBeGreaterThan(20);
-    const missing = modules
-      .filter(([, text]) => !/^import '(?:\.\.\/d24|\.)\/server-only\.ts';$/mu.test(text))
-      .map(([name]) => name);
-    expect(missing).toEqual([]);
-  });
-
-  it('the module of the host subpath that reads the client secret imports it too', () => {
-    expect(readFileSync(`${source}host/deployment.ts`, 'utf-8')).toContain("import '../d24/server-only.ts';");
-  });
-
-  it('the host barrel, which browser-like code loads for the profile schema, does not pull that module in', () => {
-    expect(readFileSync(`${source}host/index.ts`, 'utf-8')).not.toContain("'./deployment.ts'");
-  });
-
-  it('the marker file states its own value, and refuses to run where there is a window', () => {
-    const text = readFileSync(`${source}d24/server-only.ts`, 'utf-8');
-    expect(text).toContain(STOREFRONT_SERVER_ONLY_MARKER);
-    expect(text).toContain("'window' in globalThis");
-  });
+  const modules = ['bff', 'd24'].flatMap((area) =>
+    readdirSync(`${source}${area}`)
+      .filter((name) => name.endsWith('.ts'))
+      .map((name) => `./${area}/${name}`),
+  );
+  // Use a fresh module cache: this suite already loaded the server modules without a window.
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `
+    import { rejects } from 'node:assert/strict';
+    globalThis.window = {};
+    await import('./host/index.ts');
+    const [, marker, ...modules] = process.argv;
+    for (const path of modules) {
+      await rejects(import(path), { _tag: 'ServerOnlyModuleInBrowserError', marker }, path);
+    }
+  `,
+      STOREFRONT_SERVER_ONLY_MARKER,
+      './host/deployment.ts',
+      ...modules,
+    ],
+    { cwd: source },
+  );
 });
 
 describe('D7 and D8: cookies are read as sent', () => {
