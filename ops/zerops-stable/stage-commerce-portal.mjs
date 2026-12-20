@@ -2,7 +2,7 @@
 // The STABLE release's Commerce portal: what zerops-dev.yml's "Reconcile the Commerce portal" step does for DEV, for the
 // preserved STABLE project, on every delivery (.github/workflows/zerops-stage.yml).
 //
-// A tenant whose portal is still the token-only `commerce-portal` principal of an earlier release is refused by Core on
+// A tenant whose portal is still a legacy principal of an earlier release (or holds a key no principal lists) is refused by Core on
 // every binding read (HTTP 403), so each of its customers' enrollments ends FAILED however often it restarts.
 // gha-bootstrap.mjs `commercePortal` gives the tenant the `commerce-identity-provider` principal, a new key, the
 // workload registration and the deployment secrets, restarts the app only when something changed and revokes the old

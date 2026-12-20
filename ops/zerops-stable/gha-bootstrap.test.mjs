@@ -18,7 +18,7 @@ import {
   sharedAccessFiles,
   parseBundleAccounts,
   reconcileAccounts,
-  retireTokenOnlyPortals,
+  retireLegacyPortals,
   beforeApp,
   commercePortal,
   ensureCommercePortal,
@@ -502,7 +502,7 @@ const portalShell = () => {
     events,
     issueManagedKey: async (cookie, principalId, name) => {
       const secret = `new-key-${cookie}`;
-      find(cookie, principalId).key = { authBindingId: `new-binding-${cookie}`, bindingStatus: 'active', start: secret.slice(0, 6) };
+      find(cookie, principalId).key = { authBindingId: `new-binding-${cookie}`, bindingStatus: 'active', name, start: secret.slice(0, 6) };
       events.push(`issue ${name} ${cookie}`);
       return secret;
     },
@@ -602,7 +602,7 @@ test('a tenant on the token-only commerce-portal principal gets a new principal 
   }
   assert.equal(persisted.length, owners.length, 'each new key is stored as soon as it is issued');
   assert.equal(shell.events.filter((event) => event.startsWith('revoke')).length, 0, 'nothing is revoked while planning');
-  await retireTokenOnlyPortals({ log: () => {}, retired: plan.retired, shellClient: shell });
+  await retireLegacyPortals({ log: () => {}, retired: plan.retired, shellClient: shell });
   const lastStore = shell.events.lastIndexOf('store');
   const firstRevoke = shell.events.findIndex((event) => event.startsWith('revoke'));
   assert.ok(lastStore < firstRevoke, `every new key is stored before the first old key is revoked: ${shell.events.join(', ')}`);
@@ -615,7 +615,7 @@ test('a tenant on the token-only commerce-portal principal gets a new principal 
 test('the Commerce portal reconcile is idempotent: once reconciled, a rerun issues, stores and revokes nothing', async () => {
   const project = legacyPortal();
   const plan = await reconcile(project);
-  await retireTokenOnlyPortals({ log: () => {}, retired: plan.retired, shellClient: project.shell });
+  await retireLegacyPortals({ log: () => {}, retired: plan.retired, shellClient: project.shell });
   const before = [...project.shell.events];
   const persisted = [];
   const again = await reconcile(project, persisted);
@@ -638,7 +638,7 @@ test('a reconcile cut off after storing the new keys goes on to revoke the old o
   assert.deepEqual(persisted, []);
 });
 
-test('a disabled token-only key is revoked with the status the Shell reports', async () => {
+test('a disabled legacy key is revoked with the status the Shell reports', async () => {
   const bundle = parse(bundleValue());
   const shell = portalShell();
   const credentials = {};
@@ -648,7 +648,7 @@ test('a disabled token-only key is revoked with the status the Shell reports', a
   }
   const project = { bundle, shell, state: portalStore(credentials) };
   const plan = await reconcile(project);
-  await retireTokenOnlyPortals({ log: () => {}, retired: plan.retired, shellClient: shell });
+  await retireLegacyPortals({ log: () => {}, retired: plan.retired, shellClient: shell });
   assert.equal(shell.events.filter((event) => event.startsWith('revoke')).length, plan.retired.length);
 });
 
@@ -667,10 +667,6 @@ test('the Commerce portal reconcile refuses stored credentials that do not match
   const set = (project, tenantId, value) => {
     project.state = portalStore({ ...project.credentials, [tenantId]: value });
   };
-  // A stored key that is not the token-only principal's key.
-  await refuse((project) => set(project, first.tenantId, { coreIdentityApiKey: 'unrelated-key', gatewayApiKey: 'unrelated-key' }), /another key .* than commerce-portal's/u);
-  // The two stored fields must both be that key.
-  await refuse((project) => set(project, first.tenantId, { coreIdentityApiKey: `legacy-key-${first.email}`, gatewayApiKey: 'unrelated-key' }), /another key/u);
   // A malformed entry or value is never guessed at.
   await refuse((project) => set(project, first.tenantId, { coreIdentityApiKey: '', gatewayApiKey: '' }), /not a core identity and gateway key pair/u);
   await refuse((project) => set(project, first.tenantId, 'a string'), /not a core identity and gateway key pair/u);
@@ -680,15 +676,15 @@ test('the Commerce portal reconcile refuses stored credentials that do not match
   await refuse((project) => {
     project.state.store = { list: async () => [{ content: JSON.stringify({ 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: '[]' } }), id: 'o', key: 'ONTOS_OWNER_SECRETS_JSON' }] };
   }, /must be an object/u);
-  // The Shell names no prefix to confirm the stored key against.
+  // A key the Shell names no prefix for could be the stored one; it is never guessed at.
   await refuse((project) => {
     for (const principals of project.shell.principals.values()) for (const principal of principals) principal.key.start = null;
   }, /names no key prefix/u);
-  // Credentials the Shell has no key for, and two keyed token-only principals.
+  // Two principals whose keys the stored credential could be, and a principal that is no active service principal.
+  await refuse((project) => project.shell.seed(first.email, 'other-service', 'legacy-second-key'), /matches 2 managed keys/u);
   await refuse((project) => {
-    for (const principals of project.shell.principals.values()) for (const principal of principals) principal.key = null;
-  }, /the Shell has no key for it/u);
-  await refuse((project) => project.shell.seed(first.email, 'commerce-portal', 'second-legacy-key'), /2 keyed principals named commerce-portal/u);
+    for (const principal of project.shell.principals.get(first.email)) principal.kind = 'agent';
+  }, /not an active service principal/u);
   // A key of the new principal that the app does not hold, and a held key that is not the new principal's.
   await refuse((project) => {
     project.state = portalStore({});
@@ -697,10 +693,106 @@ test('the Commerce portal reconcile refuses stored credentials that do not match
   await refuse((project) => project.shell.seed(first.email, 'commerce-identity-provider', 'someone-elses-key'), /another key .* than commerce-identity-provider's/u);
 });
 
+/**
+ * STABLE as it is: the portal principals carry the names their creators gave them, and the demo tenant's owner signs in
+ * with a demo fixture login. Each tenant also holds storefront principals and a keyless one, which are never touched.
+ */
+const stableLikeProject = () => {
+  const demoOwner = 'obchod@demo.ontos';
+  const stableSpec = {
+    ...spec,
+    tenants: spec.tenants.map((tenant) =>
+      tenant.slug === 'sroubshop'
+        ? { ...tenant, accounts: tenant.accounts.map((account) => (account.owner ? { ...account, email: demoOwner } : account)) }
+        : tenant,
+    ),
+  };
+  const stablePasswords = new Map(stableSpec.tenants.flatMap(({ accounts: list }) => list.map(({ email }) => [email, `secret-password-of-${email}`])));
+  const stableAccounts = buildAccountsFile(
+    { schemaVersion: 1, tenants: stableSpec.tenants.map((tenant) => ({ ...tenant, storefronts: tenant.storefronts ?? [] })) },
+    stablePasswords,
+    undefined,
+    { demoIdentities: new Set(), newId },
+  );
+  const text = JSON.stringify(bundleValue({ accounts: stableAccounts, spec: stableSpec }));
+  const bundle = parsePortalBundle(text, { catalog, config });
+  const shell = portalShell();
+  const credentials = {};
+  const legacyNames = { akros: 'akros-playground-commerce-portal', n1: 'n1-commerce-portal', sroubshop: 'Commerce · zákaznický portál' };
+  for (const { email, tenantId } of portalOwnerEmails(bundle)) {
+    const slug = stableAccounts.tenants.find((tenant) => tenant.tenantId === tenantId).slug;
+    shell.seed(email, `${slug}-storefront`, `storefront-key-${email}`);
+    shell.seed(email, legacyNames[slug], `legacy-key-${email}`);
+    shell.seed(email, 'unused-service', 'unused-key');
+    shell.principals.get(email).at(-1).key = null;
+    credentials[tenantId] = { coreIdentityApiKey: `legacy-key-${email}`, gatewayApiKey: `legacy-key-${email}` };
+  }
+  return { bundle, credentials, demoOwner, legacyNames, shell, state: portalStore(credentials), text };
+};
+
+test('the portal bundle may sign in to an existing demo fixture login that provisioning refuses', () => {
+  const { demoOwner, text } = stableLikeProject();
+  assert.throws(() => parseBootstrapBundle(text, { catalog, config }), /is a demo fixture login/u);
+  const bundle = parsePortalBundle(text, { catalog, config });
+  assert.equal(bundle.passwords.get(demoOwner), `secret-password-of-${demoOwner}`);
+  assert.throws(() => parseBootstrapBundle(text.replace('obchod@demo.ontos', 'obchod@ontos.demo'), { catalog, config }), /is a demo fixture login/u);
+  assert.ok(parsePortalBundle(text.replaceAll('obchod@demo.ontos', 'admin@n1.ontos.demo'), { catalog, config }), 'a subdomain of the demo domain is no demo fixture login');
+});
+
+test('each tenant\'s legacy portal is the principal holding the stored key, whatever it is named, and nothing else is revoked', async () => {
+  const project = stableLikeProject();
+  const { bundle, legacyNames, shell } = project;
+  const plan = await reconcile(project);
+  assert.equal(plan.changed, true);
+  assert.deepEqual(
+    plan.retired.map(({ principal }) => principal.displayName).sort(),
+    Object.values(legacyNames).sort(),
+  );
+  assert.deepEqual(
+    shell.events.filter((event) => event.startsWith('create')).map((event) => event.split(' ')[1]),
+    ['commerce-identity-provider', 'commerce-identity-provider', 'commerce-identity-provider'],
+  );
+  await retireLegacyPortals({ log: () => {}, retired: plan.retired, shellClient: shell });
+  const revoked = shell.events.filter((event) => event.startsWith('revoke')).map((event) => event.slice('revoke '.length, event.lastIndexOf(' ')));
+  assert.deepEqual(revoked.sort(), Object.values(legacyNames).sort());
+  for (const { email } of portalOwnerEmails(bundle)) {
+    const keyed = shell.principals.get(email).filter(({ key }) => key !== null).map(({ displayName }) => displayName);
+    assert.equal(keyed.length, 2, 'the storefront principal and the new portal principal keep their keys');
+    assert.ok(keyed.some((name) => name.endsWith('-storefront')) && keyed.includes('commerce-identity-provider'));
+  }
+  const again = await reconcile(project);
+  assert.deepEqual([again.changed, again.retired], [false, []], 'a rerun after the revocation changes nothing');
+});
+
+test('a reconcile cut off before the old key is revoked still finds that key by the name of the new one', async () => {
+  const project = stableLikeProject();
+  await reconcile(project);
+  const issued = project.shell.events.filter((event) => event.startsWith('issue')).length;
+  const again = await reconcile(project);
+  assert.equal(again.changed, true);
+  assert.deepEqual(
+    again.retired.map(({ principal }) => principal.displayName).sort(),
+    Object.values(project.legacyNames).sort(),
+  );
+  assert.equal(project.shell.events.filter((event) => event.startsWith('issue')).length, issued);
+});
+
+test('stored credentials that no listed key is are dead: a fresh key replaces them and nothing is revoked', async () => {
+  const project = legacyPortal();
+  const [first] = portalOwnerEmails(project.bundle);
+  project.state = portalStore({ ...project.credentials, [first.tenantId]: { coreIdentityApiKey: 'unrelated-key', gatewayApiKey: 'unrelated-key' } });
+  const plan = await reconcile(project);
+  assert.deepEqual(plan.credentials[first.tenantId], { coreIdentityApiKey: `new-key-${first.email}`, gatewayApiKey: `new-key-${first.email}` });
+  assert.equal(plan.retired.some(({ slug }) => slug === project.bundle.accounts.tenants.find(({ tenantId }) => tenantId === first.tenantId).slug), false);
+  assert.equal(plan.retired.length, portalOwnerEmails(project.bundle).length - 1, 'the other tenants still retire their legacy portals');
+  const again = await reconcile(project);
+  assert.equal(again.credentials[first.tenantId].coreIdentityApiKey, `new-key-${first.email}`);
+});
+
 test('a revocation without a managed key to revoke is refused', async () => {
   const principal = { key: { authBindingId: '', bindingStatus: 'revoked' }, principalId: 'p' };
   await assert.rejects(
-    retireTokenOnlyPortals({ log: () => {}, retired: [{ cookie: 'c', principal, slug: 'akros' }], shellClient: { revokeManagedKey: async () => assert.fail('revoked') } }),
+    retireLegacyPortals({ log: () => {}, retired: [{ cookie: 'c', principal, slug: 'akros' }], shellClient: { revokeManagedKey: async () => assert.fail('revoked') } }),
     /not an active or disabled managed key/u,
   );
 });
@@ -734,7 +826,7 @@ const commercePortalDeps = (project, calls) => ({
   waitForShell: async () => calls.push('shell'),
 });
 
-test('commercePortal stores, registers and restarts first, revokes the token-only keys last, and then does nothing', async () => {
+test('commercePortal stores, registers and restarts first, revokes the legacy keys last, and then does nothing', async () => {
   const project = legacyPortal();
   const calls = [];
   const deps = commercePortalDeps(project, calls);
@@ -768,7 +860,7 @@ test('commercePortal stores, registers and restarts first, revokes the token-onl
   );
 });
 
-test('a failed restart leaves the token-only keys live, so the running app keeps its working key', async () => {
+test('a failed restart leaves the legacy keys live, so the running app keeps its working key', async () => {
   const project = legacyPortal();
   const calls = [];
   const deps = { ...commercePortalDeps(project, calls), restartApp: async () => { throw new Error('Zerops refused the restart'); } };

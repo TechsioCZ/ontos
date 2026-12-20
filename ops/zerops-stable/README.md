@@ -30,11 +30,14 @@ A green website or legacy catalog relay alone is not proof. No accounts, binding
 ## Preserved STABLE: the Commerce portal converges on every release
 
 A customer's enrollment that ends FAILED right after a successful sign-in can mean Core refused the portal's binding
-read (HTTP 403) because the tenant's portal key belongs to the token-only `commerce-portal` principal of an earlier
-release. `zerops-stage.yml` therefore runs `stage-commerce-portal.mjs` after every delivery, the same reconcile DEV's
+read (HTTP 403) because the tenant's portal key belongs to a legacy portal principal of an earlier release (or to no
+live key at all). `zerops-stage.yml` therefore runs `stage-commerce-portal.mjs` after every delivery, the same reconcile DEV's
 install runs (`gha-bootstrap.mjs commerce-portal`): per storefront tenant a `commerce-identity-provider` principal,
 its key, the workload registration and the deployment secrets; the app restarts only on a change, and the old key is
-revoked last. Rerunning changes nothing.
+revoked last. The old portal is found by what it is, the principal whose key `COMMERCE_TENANT_CREDENTIALS` holds,
+whatever it is named; a stored key that no principal lists is dead and is replaced without a revocation. The new key
+is named `portal-replaces-<first characters of the old key>`, so a run cut off before the revocation still finds the
+old key. Rerunning changes nothing.
 
 The release's owner-map sync (`stage-owner-secrets.mjs`) writes `DEMO_IMMUTABLE_RELEASE_SECRETS` to the app except the
 settings that reconcile writes (`COMMERCE_TENANT_CREDENTIALS`, the portal verification grants and the Shell's external
@@ -42,7 +45,10 @@ identity deployment): the app's own values stay. Do not edit them in the GitHub 
 
 The `stage-edge` environment needs the secret `STABLE_BOOTSTRAP_JSON`: the bundle DEV reads (kind
 `ontos.stable.bootstrap`, `projectId` STABLE's), holding only the `spec` and `accounts` of STABLE's tenants with their
-owners' sign-ins. Without it the release fails at "Reconcile the Commerce portal", after the delivery.
+owners' sign-ins. Without it the release fails at "Reconcile the Commerce portal", after the delivery. The bundle
+may list a tenant whose owner signs in with a demo fixture login (the preserved demo tenant's `obchod@demo.ontos`):
+the reconcile only signs in to existing accounts, while the first install (`before-app`, `after-app`) still refuses
+such a login, because it would create an account with a published password.
 
 ## DEV delivery
 

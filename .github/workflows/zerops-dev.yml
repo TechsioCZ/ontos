@@ -406,8 +406,8 @@ jobs:
             routes+=(ontos-akros-b2b.web-revolution.cz "$(jq -er '.services.storefront' "$STABLE_CONFIG")" 3070)
           fi
           bash app/scripts/zerops/route-stage-domains.sh "${routes[@]}"
-      # A running project's Commerce portal, as after-app leaves a fresh one: a tenant whose portal is still the
-      # token-only principal of an earlier release gets its replacement. Idempotent; restarts the app only on a change.
+      # A running project's Commerce portal, as after-app leaves a fresh one: a tenant whose portal is still a
+      # legacy principal of an earlier release gets its replacement. Idempotent; restarts the app only on a change.
       - name: Reconcile the Commerce portal
         if: steps.plan.outputs.bootstrap != 'true'
         env:

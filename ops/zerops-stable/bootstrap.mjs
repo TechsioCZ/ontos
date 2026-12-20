@@ -32,7 +32,7 @@ import {
 } from './provision.mjs';
 
 export const CATALOG_PATH = fileURLToPath(new URL('../../app/topology/authorization-catalog.json', import.meta.url));
-/** Demo fixture login domains; a stable account never signs in as one. */
+/** Demo fixture login domains; a stable account is never provisioned as one (its password is public). */
 const DEMO_EMAIL_DOMAINS = ['demo.ontos', 'ontos.demo'];
 /** The storefront key variable each storefront service reads at start (`app/zerops.yaml`). */
 export const STOREFRONT_KEY_VARIABLES = {
@@ -73,9 +73,11 @@ export const loadCatalog = (file = CATALOG_PATH) => {
 
 /**
  * The bootstrap spec: tenants by slug, their companies, accounts (no IDs, no passwords) and storefronts. A tenant's
- * storefront runs on one stable storefront service and acts for the tenant's own company.
+ * storefront runs on one stable storefront service and acts for the tenant's own company. Accounts with a demo fixture
+ * login are refused, because provisioning one on a stable project would publish a known password; `existingLogins`
+ * is for readers that only sign in to accounts that already exist.
  */
-export const parseBootstrapSpec = (value, catalog) => {
+export const parseBootstrapSpec = (value, catalog, { existingLogins = false } = {}) => {
   keysOnly(value, ['schemaVersion', 'tenants'], 'spec');
   if (value.schemaVersion !== 1) refuse('spec.schemaVersion must be 1');
   if (!Array.isArray(value.tenants) || value.tenants.length === 0) refuse('spec.tenants must list at least one tenant');
@@ -99,7 +101,7 @@ export const parseBootstrapSpec = (value, catalog) => {
       keysOnly(account, ['email', 'displayName', 'owner', 'roles'], accountAt);
       const email = text(account.email, `${accountAt}.email`).toLowerCase();
       if (!EMAIL.test(email)) refuse(`${accountAt}.email must be an email address`);
-      if (DEMO_EMAIL_DOMAINS.some((domain) => email.endsWith(`@${domain}`))) {
+      if (!existingLogins && DEMO_EMAIL_DOMAINS.some((domain) => email.endsWith(`@${domain}`))) {
         refuse(`${accountAt}.email is a demo fixture login`);
       }
       if (typeof account.owner !== 'boolean') refuse(`${accountAt}.owner must be true or false`);

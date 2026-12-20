@@ -32,7 +32,7 @@
 //   app container: dry run, a plan check that refuses a replaced password or anybody leaving, a native db18 backup,
 //   the commit and the verifying dry run, then each extra tenant's modules, activated by its owner.
 // commerce-portal (every install of a running project, after the app install): each storefront tenant's Commerce
-//   portal as after-app leaves it (commercePortal). It replaces the token-only portal principal of earlier releases.
+//   portal as after-app leaves it (commercePortal). It replaces the legacy portal principal of earlier releases, found by the key the tenant's credentials hold.
 //   It reads only the bundle's spec and accounts, so a reduced DEV topology accepts the full STABLE bundle.
 // Every step is idempotent and no issued key exists only in memory, so after-app reruns until it completes (the
 // workflow runs it again on a `bootstrap-fronts` install).
@@ -159,7 +159,9 @@ const accountPasswordsForSpec = (accounts, spec) => {
  */
 export const parsePortalBundle = (text, { catalog, config }) => {
   const value = bundleEnvelope(text, config);
-  const spec = parseBootstrapSpec(value.spec, catalog);
+  // The portal only signs in as each tenant's owner and creates no account, so an owner who already exists may sign in
+  // with a demo fixture login (the demo tenant's `obchod@demo.ontos`); the first install never provisions one.
+  const spec = parseBootstrapSpec(value.spec, catalog, { existingLogins: true });
   return { accounts: value.accounts, passwords: accountPasswordsForSpec(value.accounts, spec), spec };
 };
 
@@ -588,12 +590,6 @@ export const runSalesData = (input, { run = spawnSync } = {}) => {
  */
 export const COMMERCE_PORTAL_PRINCIPAL = 'commerce-identity-provider';
 export const COMMERCE_PORTAL_WORKLOADS = Object.freeze(['core.identity-provider']);
-/**
- * The portal principal of the releases that also registered it for `commerce.storefront-client`. Workload bindings are
- * additive and the Shell keeps such a Principal token-only for good, so its key can never call the external identity
- * endpoints again: ensureCommercePortal gives the tenant a new principal and key and revokes this one's key.
- */
-export const TOKEN_ONLY_PORTAL_PRINCIPAL = 'commerce-portal';
 const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
 
 /**
@@ -661,27 +657,41 @@ const storedCredentialOf = (credentials, tenantId, slug) => {
 };
 
 /**
- * Confirms the stored key pair is the managed key the Shell lists. The list names only the key's first characters
- * (`start`) and one key serves as both fields; no prefix or another prefix is refused, never taken as a match.
+ * Whether the stored key pair is this managed key. The Shell's list names only the key's first characters (`start`)
+ * and one key serves as both fields; a key without a prefix is never taken as a match.
  */
-const assertStoredMatchesKey = (stored, key, message) => {
-  if (typeof key?.start !== 'string' || key.start.length === 0) {
-    return fail(`${message}; the Shell names no key prefix to confirm it`);
-  }
-  if (!stored.coreIdentityApiKey.startsWith(key.start) || !stored.gatewayApiKey.startsWith(key.start)) {
-    return fail(message);
-  }
-};
+const storedIsKey = (stored, key) =>
+  typeof key?.start === 'string' &&
+  key.start.length > 0 &&
+  stored.coreIdentityApiKey.startsWith(key.start) &&
+  stored.gatewayApiKey.startsWith(key.start);
+
+/**
+ * A new portal key replacing a legacy one is named after it (the Shell lists key names, up to 32 characters), so the
+ * legacy key stays known once the credentials hold the new one: a run cut off before the revocation finishes it.
+ */
+const REPLACES_KEY_PREFIX = 'portal-replaces-';
+const replacedKeyName = (legacyKey) =>
+  legacyKey === undefined
+    ? COMMERCE_PORTAL_PRINCIPAL
+    : `${REPLACES_KEY_PREFIX}${legacyKey.start}`.length <= 32
+      ? `${REPLACES_KEY_PREFIX}${legacyKey.start}`
+      : fail('the legacy portal key has a longer prefix than a key name can record');
+const replacedStart = (key) =>
+  typeof key.name === 'string' && key.name.startsWith(REPLACES_KEY_PREFIX) ? key.name.slice(REPLACES_KEY_PREFIX.length) : undefined;
 
 /**
  * Each storefront tenant's Commerce portal principal and managed key, issued natively through the Shell as the tenant
  * owner. One key serves as both the Core identity and the gateway key (commerce-portal.mts). A key already in the
  * app's COMMERCE_TENANT_CREDENTIALS is kept; a principal with a key that is not stored there, or another key than the
- * stored one, is refused, because rotating it is a deliberate act. A tenant set up by an earlier release stores the key
- * of its token-only principal (TOKEN_ONLY_PORTAL_PRINCIPAL): it gets the new principal and key in its place, and the
- * old principal is returned in `retired` for retireTokenOnlyPortals. Each new key is handed to `persist` with the whole
- * map before the next tenant, so a failure never leaves an issued key unstored. Returns the credentials map, the portal
- * workloads and whether anything is left to apply.
+ * stored one, is refused, because rotating it is a deliberate act. A tenant set up by an earlier release or by the demo
+ * seed stores the key of another service principal, whatever that principal is named (`commerce-portal`,
+ * `<tenant>-commerce-portal`, `Commerce · zákaznický portál`): the principal whose key the stored credential is, is the
+ * portal that is replaced. The tenant gets the new principal and key in its place, and the old principal is returned in
+ * `retired` for retireLegacyPortals. Stored credentials that no listed key is are dead and are replaced without a
+ * revocation. Each new key is handed to `persist` with the whole map before the next tenant, so a
+ * failure never leaves an issued key unstored. Returns the credentials map, the portal workloads and whether anything
+ * is left to apply.
  */
 export const ensureCommercePortal = async ({ bundle, config, log, persist, shellClient, store }) => {
   const owners = await readOwnerSecrets(store, config);
@@ -701,32 +711,35 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
     if (found[0] !== undefined && (found[0].kind !== 'service' || found[0].principalStatus !== 'active')) {
       fail(`${COMMERCE_PORTAL_PRINCIPAL} of ${tenant.slug} is not an active service principal`);
     }
-    const tokenOnly = managed.filter(
-      ({ displayName, key }) =>
-        displayName === TOKEN_ONLY_PORTAL_PRINCIPAL && key !== null && key !== undefined,
-    );
-    if (tokenOnly.length > 1) fail(`tenant ${tenant.slug} has ${tokenOnly.length} keyed principals named ${TOKEN_ONLY_PORTAL_PRINCIPAL}`);
     const current = found[0]?.key ?? null;
     const stored = storedCredentialOf(credentials, written.tenantId, tenant.slug);
     if (current !== null && stored === undefined) {
       fail(`${COMMERCE_PORTAL_PRINCIPAL} of ${tenant.slug} has a key that COMMERCE_TENANT_CREDENTIALS lacks; rotate it deliberately`);
     }
-    if (current !== null && stored !== undefined) {
-      assertStoredMatchesKey(
-        stored,
-        current,
-        `COMMERCE_TENANT_CREDENTIALS holds another key of ${tenant.slug} than ${COMMERCE_PORTAL_PRINCIPAL}'s; rotate it deliberately`,
-      );
+    if (current !== null && !storedIsKey(stored, current)) {
+      fail(`COMMERCE_TENANT_CREDENTIALS holds another key of ${tenant.slug} than ${COMMERCE_PORTAL_PRINCIPAL}'s; rotate it deliberately`);
     }
-    if (current === null && stored !== undefined && tokenOnly.length === 0) {
-      fail(`COMMERCE_TENANT_CREDENTIALS holds ${tenant.slug} but the Shell has no key for it`);
+    // The portal this one replaces: the principal whose key the tenant's stored credential is, or, once the new key is
+    // stored, the one its name records (a cut-off run still revokes it).
+    const replaced = current === null ? undefined : replacedStart(current);
+    const legacy = managed.filter(
+      ({ key, principalId }) =>
+        key !== null &&
+        key !== undefined &&
+        principalId !== found[0]?.principalId &&
+        (current === null ? stored !== undefined && storedIsKey(stored, key) : replaced !== undefined && key.start === replaced),
+    );
+    // Stored credentials that no listed key is are dead (the Shell lists every active and disabled key): a fresh key
+    // replaces them. Only a key the Shell names no prefix for could still be that credential, and is never guessed at.
+    if (current === null && stored !== undefined && legacy.length === 0) {
+      if (managed.some(({ key }) => key !== null && key !== undefined && !(typeof key.start === 'string' && key.start.length > 0))) {
+        fail(`COMMERCE_TENANT_CREDENTIALS holds ${tenant.slug}, and the Shell names no key prefix to tell whether one of its keys is it; rotate it deliberately`);
+      }
+      log(`COMMERCE_TENANT_CREDENTIALS of ${tenant.slug} holds a key no principal lists; replacing it`);
     }
-    if (current === null && stored !== undefined) {
-      assertStoredMatchesKey(
-        stored,
-        tokenOnly[0].key,
-        `COMMERCE_TENANT_CREDENTIALS holds another key of ${tenant.slug} than ${TOKEN_ONLY_PORTAL_PRINCIPAL}'s; rotate it deliberately`,
-      );
+    if (legacy.length > 1) fail(`the portal key of ${tenant.slug} matches ${legacy.length} managed keys; rotate it deliberately`);
+    if (legacy[0] !== undefined && (legacy[0].kind !== 'service' || legacy[0].principalStatus !== 'active')) {
+      fail(`the portal key of ${tenant.slug} is the key of a principal that is not an active service principal; rotate it deliberately`);
     }
     const principalId =
       found[0]?.principalId ??
@@ -736,17 +749,17 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
         `stable-${COMMERCE_PORTAL_PRINCIPAL}-${config.projectId}-${written.tenantId}`,
       ));
     if (current === null) {
-      const key = await shellClient.issueManagedKey(cookie, principalId, COMMERCE_PORTAL_PRINCIPAL);
+      const key = await shellClient.issueManagedKey(cookie, principalId, replacedKeyName(legacy[0]?.key));
       credentials[written.tenantId] = { coreIdentityApiKey: key, gatewayApiKey: key };
       await persist(credentials);
       changed = true;
       log(
-        stored === undefined
+        legacy[0] === undefined
           ? `issued the Commerce portal key of ${tenant.slug} (value withheld)`
-          : `replaced the token-only ${TOKEN_ONLY_PORTAL_PRINCIPAL} key of ${tenant.slug} with ${COMMERCE_PORTAL_PRINCIPAL}'s (value withheld)`,
+          : `replaced the key of ${legacy[0].displayName ?? legacy[0].principalId} of ${tenant.slug} with ${COMMERCE_PORTAL_PRINCIPAL}'s (value withheld)`,
       );
     }
-    retired.push(...tokenOnly.map((principal) => ({ cookie, principal, slug: tenant.slug })));
+    retired.push(...legacy.map((principal) => ({ cookie, principal, slug: tenant.slug })));
     workloads.push({
       apiKeyName: COMMERCE_PORTAL_PRINCIPAL,
       displayName: COMMERCE_PORTAL_PRINCIPAL,
@@ -759,10 +772,10 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
 };
 
 /**
- * Revokes the keys of the token-only portal principals ensureCommercePortal replaced. It runs only once the app runs
- * the new key, and it is the last step: until it has run, every rerun still finds them and restarts the app again.
+ * Revokes the keys of the legacy portal principals ensureCommercePortal replaced. It runs only once the app runs the
+ * new key, and it is the last step.
  */
-export const retireTokenOnlyPortals = async ({ log, retired, shellClient }) => {
+export const retireLegacyPortals = async ({ log, retired, shellClient }) => {
   for (const { cookie, principal, slug } of retired) {
     const { authBindingId, bindingStatus } = principal.key;
     if (
@@ -770,15 +783,15 @@ export const retireTokenOnlyPortals = async ({ log, retired, shellClient }) => {
       authBindingId.length === 0 ||
       (bindingStatus !== 'active' && bindingStatus !== 'disabled')
     ) {
-      fail(`the key of the token-only ${TOKEN_ONLY_PORTAL_PRINCIPAL} of ${slug} is not an active or disabled managed key`);
+      fail(`the key of the legacy portal principal of ${slug} is not an active or disabled managed key`);
     }
     await shellClient.revokeManagedKey(cookie, {
       authBindingId,
       expectedStatus: bindingStatus,
       principalId: principal.principalId,
-      reason: `Token-only Commerce portal principal; ${COMMERCE_PORTAL_PRINCIPAL} replaces it`,
+      reason: `Legacy Commerce portal principal; ${COMMERCE_PORTAL_PRINCIPAL} replaces it`,
     });
-    log(`revoked the key of the token-only ${TOKEN_ONLY_PORTAL_PRINCIPAL} of ${slug}`);
+    log(`revoked the key of the legacy portal principal of ${slug}`);
   }
 };
 
@@ -856,9 +869,10 @@ const storeCommercePortal = async ({ bundle, config, deps, log }) => {
 
 /**
  * Every install of a running project (the first install runs after-app instead): each storefront tenant's Commerce
- * portal principal, key, secrets and workload, as after-app leaves them. A tenant whose portal is still the token-only
- * principal of an earlier release gets its replacement here, so an upgraded project completes registrations again
- * without an operator. The app restarts only when something changed, and the token-only keys are revoked last.
+ * portal principal, key, secrets and workload, as after-app leaves them. A tenant whose portal is still a legacy
+ * principal (the key its credentials hold, whatever the principal is named) gets its replacement here, so an upgraded
+ * project completes registrations again without an operator. The app restarts only when something changed, and the
+ * legacy keys are revoked last.
  */
 export const commercePortal = async ({ bundle, config, deps, log }) => {
   const services = await deps.assertServices(config);
@@ -883,7 +897,7 @@ export const commercePortal = async ({ bundle, config, deps, log }) => {
   log('restarting app so it runs the stored Commerce portal secrets');
   await deps.restartApp();
   await deps.waitForShell();
-  await retireTokenOnlyPortals({ log, retired: portal.retired, shellClient: deps.shellClient });
+  await retireLegacyPortals({ log, retired: portal.retired, shellClient: deps.shellClient });
   return { changed: true, retired: portal.retired.map(({ slug }) => slug) };
 };
 
@@ -924,7 +938,7 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
   log('restarting app so it runs the stored owner secrets');
   await deps.restartApp();
   await deps.waitForShell();
-  await retireTokenOnlyPortals({ log, retired: portal.retired, shellClient: deps.shellClient });
+  await retireLegacyPortals({ log, retired: portal.retired, shellClient: deps.shellClient });
   const selling = Object.entries(bundle.modules)
     .filter(([, keys]) => keys.includes('demo.merchandise') || keys.includes('finance.billing') || keys.includes('commerce.tax'))
     .map(([slug]) => slug);

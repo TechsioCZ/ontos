@@ -365,7 +365,7 @@ jobs:
           zerops-shared-ipv4: ${{ vars.ZEROPS_SHARED_IPV4 }}
           upload-warmup: ${{ inputs.upload_warmup && 'true' || 'false' }}
 
-      # A tenant whose Commerce portal is still the token-only principal of an earlier release is refused by Core on every
+      # A tenant whose Commerce portal is still a legacy principal of an earlier release is refused by Core on every
       # binding read, so its customers' enrollments end FAILED. Each delivery converges every storefront tenant's portal
       # (stage-commerce-portal.mjs): idempotent, restarts the app only on a change, and the release's owner-map sync keeps
       # the result. It needs the project VPN again (the app container over ssh) and the bundle's spec and accounts.
