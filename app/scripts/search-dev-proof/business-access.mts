@@ -1,5 +1,6 @@
 import type { StorefrontCounterpartyAccessGrant } from '../../packages/commerce-storefront-api-contracts/src/counterparty-access-grant.ts';
 import { randomUUID } from 'node:crypto';
+import type { FileSystem } from 'effect';
 import { Clock, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 import { StorefrontCounterpartyAccessListResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/counterparty-access.ts';
@@ -150,8 +151,9 @@ const operations = (
     return yield* Effect.void;
   });
   // The admitted list covers this storefront and enclosing COUNTERPARTY grants, not other storefronts.
-  const inspect = (active: boolean) =>
+  const inspect = (active: 'both' | 'B' | 'none') =>
     Effect.gen(function* inspectPair() {
+      const byCompany = new Map(created.map((row) => [row.binding, row] as const));
       for (const company of pair) {
         const answer = yield* askEdge(caller, path(company));
         const list = Option.getOrUndefined(decodeAnswer(StorefrontCounterpartyAccessListResponseSchema, answer));
@@ -167,9 +169,9 @@ const operations = (
           const rows = list.grants.filter(
             (g) => g.state === 'ACTIVE' && g.principalId.toLowerCase() === buyer.recipient.principalId.toLowerCase(),
           );
-          const owned = created[pair.indexOf(company)];
+          const owned = byCompany.get(company);
           if (
-            active && buyer === company
+            (active === 'both' || (active === 'B' && company === pair[1])) && buyer === company
               ? rows.length !== 1 ||
                 !rows.some(
                   (g) => g.grantId === owned?.grantId && g.scope === 'STOREFRONT' && g.permission === permission,
@@ -285,13 +287,24 @@ const leaseOperations = (access: Access) => {
   let started = false;
   const install = ({ change, inspect }: ReturnType<typeof operations>) =>
     Effect.gen(function* installPair() {
-      yield* inspect(false);
+      yield* inspect('none');
       started = true;
       for (const binding of access.pair) {
         lease.pending = binding;
         yield* change(binding);
       }
-      return yield* inspect(true);
+      return yield* inspect('both');
+    });
+  const revokeA = ({ change, inspect }: ReturnType<typeof operations>) =>
+    Effect.gen(function* removeOwnedA() {
+      const owned = lease.created.find((row) => row.binding === access.pair[0]);
+      if (!owned) {
+        return yield* failure('missing owned buyer A grant');
+      }
+      yield* inspect('both');
+      yield* change(owned.binding, owned.grantId);
+      lease.created.splice(lease.created.indexOf(owned), 1);
+      return yield* inspect('B');
     });
   const cleanup = ({ change, inspect }: ReturnType<typeof operations>) =>
     Effect.gen(function* revokePair() {
@@ -302,20 +315,25 @@ const leaseOperations = (access: Access) => {
           failed = true;
         }
       }
-      yield* inspect(false);
+      yield* inspect('none');
       if (failed) {
         return yield* failure(unresolved);
       }
       return yield* Effect.void;
     });
-  return { cleanup, install, lease, started: () => started };
+  return { cleanup, install, lease, revokeA, started: () => started };
 };
-export const withBusinessAccess = <A, E, R>(access: Access, use: Effect.Effect<A, E, R>) =>
+export type RevokeBuyerA = Effect.Effect<boolean, never, HttpClient.HttpClient | FileSystem.FileSystem>;
+export const withBusinessAccess = <A, E, R>(access: Access, use: (revoke: RevokeBuyerA) => Effect.Effect<A, E, R>) =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* runWithPair() {
-      const { cleanup, install, lease, started } = leaseOperations(access);
+      const { cleanup, install, lease, revokeA, started } = leaseOperations(access);
+      const removeA = withAdministrator(access, lease, revokeA).pipe(
+        Effect.uninterruptible,
+        Effect.match({ onFailure: () => false, onSuccess: () => true }),
+      );
       const result = yield* Effect.exit(
-        withAdministrator(access, lease, install).pipe(Effect.andThen(() => restore(use))),
+        withAdministrator(access, lease, install).pipe(Effect.andThen(() => restore(use(removeA)))),
       );
       if (started() && Exit.isFailure(yield* Effect.exit(withAdministrator(access, lease, cleanup)))) {
         return yield* failure(unresolved);

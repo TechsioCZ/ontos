@@ -7,7 +7,7 @@ import { Result, Schema } from 'effect';
  * API and Commerce Search behind it, and nothing answered by the test. It runs only when STOREFRONT_LIVE_BASE_URL names
  * the deployment (on DEV the OntOS Demo shop's origin, supplied by the operator), STOREFRONT_LIVE_LANGUAGE the
  * language its search form sends (`cs` there) and STOREFRONT_LIVE_QUERY a word that finds at least one Product the
- * deployment publishes (the DEV search proof's `--existing-query`). Without all three every case is skipped, as in CI,
+ * deployment publishes (the DEV search proof's `--existing-query`). Unless a SKU is requested, missing inputs skip the suite, as in CI,
  * which has no deployment to ask; `search.spec.ts` proves the browser behaviour that needs no real answer.
  */
 // RUN_PRODUCT_NAME is the first enabled suggestion. STOREFRONT_LIVE_OTHER_LANGUAGE serves a different
@@ -30,6 +30,23 @@ import {
 import type { HeldAnswer } from './live-shop.ts';
 
 const PRODUCTS = 'Produkty';
+const { env } = process.getBuiltinModule('node:process');
+const { STOREFRONT_LIVE_SKU: sku } = Result.getOrThrow(
+  Schema.decodeUnknownResult(Schema.Struct({ STOREFRONT_LIVE_SKU: Schema.optionalKey(Schema.Trim) }))(env),
+);
+if (sku !== undefined) {
+  const missing = [
+    'STOREFRONT_LIVE_SKU',
+    'STOREFRONT_LIVE_BASE_URL',
+    'STOREFRONT_LIVE_LANGUAGE',
+    'STOREFRONT_LIVE_QUERY',
+    'RUN_PRODUCT_NAME',
+    'STOREFRONT_LIVE_VARIANT',
+  ].filter((key) => !/\S/u.test(env[key] ?? ''));
+  if (missing.length > 0) {
+    throw new Error(`Missing inputs for exact SKU search: ${missing.join(', ')}`);
+  }
+}
 deployment();
 test('the first HTML searches without JavaScript', async ({ page }, info) => {
   test.skip(info.project.name !== 'no-javascript', 'native form');
@@ -73,10 +90,10 @@ const suggestions = (page: Page) =>
     const decoded = Schema.decodeUnknownResult(SearchQuestionSchema)(request.postDataJSON());
     return Result.isSuccess(decoded) && decoded.success.kind === 'suggestions';
   });
-const openPanel = async (page: Page) => {
+const openPanel = async (page: Page, words = query) => {
   await page.goto(resultsOf(START));
   const pending = suggestions(page);
-  await boxOf(page).fill(query);
+  await boxOf(page).fill(words);
   const response = await pending;
   const result = Result.getOrThrow(Schema.decodeUnknownResult(SearchAnswerSchema)(await response.json()));
   if (result.outcome !== 'ANSWER' || result.kind !== 'suggestions' || result.answer.state !== 'suggestions') {
@@ -114,6 +131,22 @@ test.describe('live suggestion boundaries', () => {
     await box.press('Enter');
     await expect(page).toHaveURL(new URL(product.link.url, base).href);
     await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  });
+  // STOREFRONT_LIVE_SKU identifies the non-default option labelled STOREFRONT_LIVE_VARIANT.
+  test('keyboard selection of a unique SKU opens its selected Variant', async ({ page }) => {
+    test.skip(sku === undefined, 'Set STOREFRONT_LIVE_SKU for this journey');
+    const name = productName();
+    const value = required('STOREFRONT_LIVE_VARIANT');
+    const groups = await openPanel(page, sku);
+    const products = groups.find((group) => group.group === 'PRODUCTS');
+    expect(products?.items).toMatchObject([{ exactTarget: { kind: 'variant' }, name }]);
+    const box = boxOf(page);
+    await box.press('ArrowDown');
+    await expect(page.getByRole('option').filter({ hasText: name })).toHaveAttribute('data-highlighted', '');
+    await box.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+    const option = page.getByRole('navigation', { name: 'Varianta' }).getByRole('link', { exact: true, name: value });
+    await expect(option).toHaveAttribute('aria-current', 'true');
   });
   test('Escape dismisses options without moving focus', async ({ page }) => {
     await openPanel(page);

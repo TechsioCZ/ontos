@@ -166,9 +166,12 @@ const lexicalDefaults = {
 // Content title is the only Content field the shipped v1 defaults turn on. With it off, the Content group must be
 // off too unless Content text is enabled.
 const unmatchableContent = { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }] } as const;
+const relevanceOrder = { ...productsOnly, defaultSort: 'RELEVANCE' } as const;
 const policies = {
+  afterHidden: relevanceOrder,
   contentField: { ...unmatchableContent, autocompleteLimits: { content: 0 }, fullSearch: { content: false } },
   defaults: lexicalDefaults,
+  hiddenDefaults: lexicalDefaults,
   maximum: {
     ...lexicalDefaults,
     autocompleteLimits: { categories: 24, content: 24, products: 24 },
@@ -176,13 +179,15 @@ const policies = {
     variantPolicy: 'BROAD_PRODUCT',
   },
   productsOnly,
-  relevanceOrder: { ...productsOnly, defaultSort: 'RELEVANCE' },
+  relevanceOrder,
   titleOrder: { ...productsOnly, defaultSort: 'TITLE_ASC' },
   unmatchableContent,
 } as const;
 const generations = {
+  afterHidden: 6,
   contentField: 0,
   defaults: 1,
+  hiddenDefaults: 5,
   maximum: 0,
   private: 3,
   productsOnly: 2,
@@ -199,7 +204,10 @@ interface Prior {
 type ReadyDraft =
   | { readonly policy: 'contentField' | 'maximum'; readonly prior?: never }
   | { readonly policy: 'productsOnly'; readonly prior: Prior }
-  | { readonly policy: 'defaults' | 'titleOrder' | 'relevanceOrder'; readonly prior: Prior };
+  | {
+      readonly policy: 'defaults' | 'hiddenDefaults' | 'afterHidden' | 'titleOrder' | 'relevanceOrder';
+      readonly prior: Prior;
+    };
 const publish = 'activate-storefront-search-configuration';
 /** A fresh buyer authorization and idempotency key for every owner Action. */
 const ownerCredentials = (input: ActivationAccess) =>
@@ -233,7 +241,9 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   // The lexicon edit and the refused drafts advance the draft without advancing the generation.
   const expectedDraftVersion = {
     ...generations,
+    afterHidden: 8,
     contentField: 1,
+    hiddenDefaults: 7,
     private: 4,
     relevanceOrder: 6,
     titleOrder: 5,
@@ -576,6 +586,22 @@ export const observeDiscoveryTitleOrder = Effect.fn('Discovery.observeTitleOrder
   };
 });
 
+// Restore shipped listing defaults for the hidden cursor pair, then return to relevance order.
+export const observeDiscoveryHiddenDefaults = Effect.fnUntraced(function* observeHiddenDefaults<A, E, R>(
+  input: DiscoveryConfigurationAccess,
+  configurationProof: DiscoveryConfigurationProof,
+  observe: Effect.Effect<A, E, R>,
+) {
+  const prior = receipts.get(configurationProof);
+  if (!prior || !matches(prior, input.groupsProof, input)) {
+    return yield* unexpected('hidden policy prerequisites');
+  }
+  const defaults = yield* activateReady(input, { policy: 'hiddenDefaults', prior });
+  const observation = yield* observe;
+  const restored = yield* activateReady(input, { policy: 'afterHidden', prior: defaults });
+  return { hiddenRevision: defaults.revision, observation, restoredRevision: restored.revision };
+});
+
 /** A Czech synonym that only the retirement scenario uses: its alias matches nothing directly. */
 export const discoveryRetiredSynonym = Object.freeze({
   alias: 'vulkan',
@@ -593,14 +619,14 @@ const retiredRule = {
     to: [discoveryRetiredSynonym.target],
   },
 } as const;
-// Both steps follow the restored relevance order (draft 7, generation 5). Saving the lexicon replaces the
+// Both steps follow the post-hidden relevance order (draft 9, generation 7). Saving the lexicon replaces the
 // storefront layer, so it repeats every rule. Only the defining layer may retire a rule, and it keeps the ADD.
 const lexiconSteps = {
-  add: { changes: [...discoveryLexiconRules, retiredRule], expectedDraftVersion: 7, generation: 5 },
+  add: { changes: [...discoveryLexiconRules, retiredRule], expectedDraftVersion: 9, generation: 7 },
   retire: {
     changes: [...discoveryLexiconRules, retiredRule, { kind: 'RETIRE', ruleId: discoveryRetiredSynonym.ruleId }],
-    expectedDraftVersion: 8,
-    generation: 6,
+    expectedDraftVersion: 10,
+    generation: 8,
   },
 } as const;
 /** The storefront lexicon layer saved by the synonym-add step, including the potentially retired rule's ADD. */

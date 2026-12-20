@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Order } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -143,4 +145,16 @@ it('reserves no unused effect ledger intents', () => {
     'PHYSICAL_ISSUE',
   ]);
   expect(inventoryEffectLedgerExactScopeContract.reservedKinds).toEqual([]);
+});
+
+it('uses PostgreSQL GREATEST in the active deferred shortage decision check', () => {
+  const migrations = new URL('../../drizzle/', import.meta.url);
+  const decisionCheckDefinition =
+    /CREATE (?:OR REPLACE )?FUNCTION "inventory"\."verify_reservation_shortage_impact_decisions"\(/u;
+  const folders = EffectArray.sort(readdirSync(migrations), Order.String);
+  const latestDecisionCheck = EffectArray.reverse(folders)
+    .filter((folder) => /^\d{14}_/u.test(folder))
+    .map((folder) => readFileSync(new URL(`${folder}/migration.sql`, migrations), 'utf-8'))
+    .find((migration) => decisionCheckDefinition.test(migration));
+  expect(latestDecisionCheck).toContain('<= GREATEST(impact.available_amount - impact.fenced_amount, 0)');
 });

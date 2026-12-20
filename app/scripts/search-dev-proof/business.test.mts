@@ -762,6 +762,12 @@ for (const scenario of [
         expect(paths.at(-3)).toBe(explainPath);
       }
       const checks = yield* (yield* ProofRecorder).checks;
+      expect(
+        checks
+          .filter(({ step }) => step.includes('after the revocation') || step.includes('revoked buyer A'))
+          .map(({ verdict }) => verdict),
+      ).toEqual(['BLOCKED', 'BLOCKED']);
+      expect(paths.some((path) => path.includes('/access-grants'))).toBe(false);
       if (scenario === 'guest') {
         expect(checks).toContainEqual(
           expect.objectContaining({

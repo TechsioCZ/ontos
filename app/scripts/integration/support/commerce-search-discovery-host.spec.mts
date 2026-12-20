@@ -935,17 +935,6 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     tenants,
   });
   yield* verifyUnaffected;
-  // Keep A's sealed lane serving across one draft insert, before any A policy activation.
-  const hiddenProof = yield* runDiscoveryHidden({
-    ...access,
-    ...groups,
-    ...fenceProbe,
-    ...reconciled,
-    axis,
-    composition: host.composition,
-    groupsProof,
-    tenants,
-  });
   const observeGuestVisibility = Effect.gen(function* observeVisibility() {
     const first = yield* observeDiscoveryGuestVisibility({
       ...tenants.first,
@@ -1034,7 +1023,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     productsOnlyProof,
     refusedPolicyProof,
   });
-  const rankingProof = yield* verifyDiscoveryRanking({
+  const ranking = {
     ...groups,
     configurationProof,
     englishProjectionRevision,
@@ -1045,6 +1034,21 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     refusedPolicyProof,
     tenants,
     tenantsProof,
+  };
+  const rankingProof = yield* verifyDiscoveryRanking(ranking);
+  // Signed Retail requires exact Catalog epochs. Only Guest can serve the sealed lane across a draft insert.
+  const hiddenProof = yield* runDiscoveryHidden({
+    ...access,
+    ...groups,
+    ...fenceProbe,
+    ...reconciled,
+    ...(yield* mintDiscoveryGuestClient(guest)),
+    axis,
+    composition: host.composition,
+    groupsProof,
+    ranking,
+    rankingProof,
+    tenants,
   });
   const finishOrder = yield* startDiscoveryOrder(cursorProof);
   // Query-only settings must not swap or invalidate the serving publication underneath these observations.

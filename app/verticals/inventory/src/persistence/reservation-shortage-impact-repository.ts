@@ -1,7 +1,7 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import {
@@ -185,7 +185,17 @@ export const reservationShortageImpactPersistenceForScope = (
       return yield* unavailable(trigger);
     }
     const [position] = yield* transaction
-      .select()
+      .select({
+        onHandAmount: sql<string | null>`pg_catalog.trim_scale(${inventoryStockPositions.onHandAmount})::text`,
+        onHandEvidenceRef: inventoryStockPositions.onHandEvidenceRef,
+        onHandObservedAt: inventoryStockPositions.onHandObservedAt,
+        onHandState: inventoryStockPositions.onHandState,
+        revision: inventoryStockPositions.revision,
+        stockUnitModuleId: inventoryStockPositions.stockUnitModuleId,
+        stockUnitResourceId: inventoryStockPositions.stockUnitResourceId,
+        stockUnitResourceType: inventoryStockPositions.stockUnitResourceType,
+        stockUnitTenantId: inventoryStockPositions.stockUnitTenantId,
+      })
       .from(inventoryStockPositions)
       .where(
         and(

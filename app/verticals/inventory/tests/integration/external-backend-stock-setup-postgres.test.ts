@@ -1,9 +1,12 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 
 import {
+  ActionTransactionError,
+  findPostgresFailure,
   GatewayAssertionRedemptionService,
   GatewayAssertionReplayError,
   makeActiveApplicationCompositionService,
+  runAction,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
@@ -14,7 +17,19 @@ import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { and, eq, sql } from 'drizzle-orm';
-import { ConfigProvider, Context, DateTime, Deferred, Effect, Fiber, Layer, Redacted, Result, Schema } from 'effect';
+import {
+  ConfigProvider,
+  Context,
+  DateTime,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Redacted,
+  Result,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
@@ -62,6 +77,7 @@ import {
 } from '../../shared/apis/register-stock-item-action.ts';
 import { InventorySourceAssertionProposalSchema } from '../../shared/domain/inventory-source-assertion.ts';
 import { InventorySourceImportActionInvocationIdSchema } from '../../shared/domain/inventory-source-import-outcome.ts';
+import { StockCorrectionUnavailable } from '../../shared/domain/stock-correction.ts';
 import { transitionStockLocation } from '../../shared/domain/stock-location.ts';
 import { UnknownOnHandEvidenceSchema } from '../../shared/domain/stock-position.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -80,6 +96,7 @@ import { executeRegisterStockItemWithAuthorization } from '../../src/api/registe
 import { executeSelectInventoryBackendWithAuthorization } from '../../src/api/select-inventory-backend-action-client.ts';
 import {
   inventoryBackendConfigurations,
+  inventoryReservationShortageImpacts,
   inventoryStockCorrections,
   inventoryStockCorrectionSourceEvidence,
   inventoryStockCorrectionSourceEvidenceCurrent,
@@ -673,7 +690,7 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
       expectedPositionRevision: 1,
       observedAt: DateTime.formatIso(yield* DateTime.now),
       positionRef: opening.ref,
-      quantity: { amount: '12', unitRef },
+      quantity: { amount: '12.00000001', unitRef },
     });
     const record = Effect.fn('OpeningCountTest.record')(function* record(input: typeof count) {
       return yield* run(
@@ -699,6 +716,10 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
               .select()
               .from(inventoryStockCorrections)
               .where(eq(inventoryStockCorrections.positionId, opening.ref.resourceId));
+            const impacts = yield* transaction
+              .select({ amount: inventoryReservationShortageImpacts.availableAmount })
+              .from(inventoryReservationShortageImpacts)
+              .where(eq(inventoryReservationShortageImpacts.positionId, opening.ref.resourceId));
             const [row] = yield* transaction
               .select()
               .from(inventoryStockPositions)
@@ -707,6 +728,7 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
               corrections: corrections.length,
               evidence: evidence.length,
               heads: heads.length,
+              impacts,
               revision: row?.revision,
             };
           }),
@@ -720,12 +742,49 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
       }).pipe(Effect.flip),
     ).toMatchObject({ status: 422 });
     fixture.faultNextTransaction('rollback');
-    yield* record(count).pipe(Effect.flip);
-    expect(yield* inspectCount()).toEqual({ corrections: 0, evidence: 0, heads: 0, revision: 1 });
+    // HTTP hides the transaction reason. Only flushSuccess injects this fault, after the owner has executed.
+    const rollback = yield* runAction({
+      payload: count,
+      principal: fixture.manager,
+      registration: recordOpeningCountAction,
+      transport: { correlationId: yield* nextId, idempotencyKey: yield* nextId },
+    }).pipe(
+      Effect.provide(ownerRuntimeLayer),
+      Effect.match({
+        onFailure: (error) => {
+          if (Schema.is(ActionTransactionError)(error) && error.reason === 'Controlled precommit rollback') {
+            return { code: error.code, stage: 'flushSuccess' };
+          }
+          const postgres = findPostgresFailure(error, ({ code }) => /^[A-Z0-9]{5}$/u.test(code));
+          const stage = Schema.is(StockCorrectionUnavailable)(error)
+            ? [
+                'Opening count fence',
+                'Opening count owner evidence',
+                'Stock Correction persistence',
+                'Stock Position update',
+              ].find((label) => error.reason.startsWith(label))
+            : undefined;
+          return {
+            code: error.code,
+            sqlState: Option.getOrUndefined(postgres)?.code,
+            stage: stage ?? error._tag,
+          };
+        },
+        onSuccess: () => ({ stage: 'unexpected commit' }),
+      }),
+    );
+    expect(rollback).toEqual({ code: 'action_transaction_failed', stage: 'flushSuccess' });
+    expect(yield* inspectCount()).toEqual({ corrections: 0, evidence: 0, heads: 0, impacts: [], revision: 1 });
     const results = yield* Effect.all([record(count), record(count)], { concurrency: 2 });
     expect(results.map((result) => result.outcome).toSorted()).toEqual(['APPLIED', 'EXACT_REPLAY']);
     expect(results[0].correction).toEqual(results[1].correction);
     expect(yield* record({ ...count, countReference: 'different' }).pipe(Effect.flip)).toMatchObject({ status: 409 });
-    expect(yield* inspectCount()).toEqual({ corrections: 1, evidence: 1, heads: 1, revision: 2 });
+    expect(yield* inspectCount()).toEqual({
+      corrections: 1,
+      evidence: 1,
+      heads: 1,
+      impacts: [{ amount: '12.000000010' }],
+      revision: 2,
+    });
   }).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(NodeServices.layer)),
 );

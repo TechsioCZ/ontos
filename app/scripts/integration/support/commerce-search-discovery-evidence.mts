@@ -48,7 +48,11 @@ import { isDiscoveryGtinProof } from './commerce-search-discovery-code-evidence.
 import type { DiscoveryGtinProof } from './commerce-search-discovery-code-evidence.mts';
 import { isDiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
 import type { DiscoveryGuestProof } from './commerce-search-discovery-guest.mts';
-import { isDiscoveryHiddenProof } from './commerce-search-discovery-hidden.mts';
+import {
+  discoveryAfterHiddenRevision,
+  discoveryHiddenRevision,
+  isDiscoveryHiddenProof,
+} from './commerce-search-discovery-hidden.mts';
 import type { DiscoveryHiddenProof } from './commerce-search-discovery-hidden.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import type { verifyDiscoveryListing } from './commerce-search-discovery-host-assertions.mts';
@@ -361,7 +365,7 @@ type DiscoveryJourney = TenantObservation &
 type RestoredObservation = RankingObservation &
   TenantObservation &
   ProductsOnlyObservation &
-  Pick<DiscoveryJourney, 'englishProjectionRevision' | 'limitProductIds'>;
+  Pick<DiscoveryJourney, 'englishProjectionRevision' | 'hiddenProof' | 'limitProductIds'>;
 type DiscoveryAnswers = Pick<DiscoveryBasis, 'catalog' | 'projectionRevision'> &
   (
     | (Pick<
@@ -765,6 +769,9 @@ const usesProductsOnlyPolicy = (input: DiscoveryAnswers) =>
   input.scenario === 'localeChanged';
 
 const verifiedConfiguration = (input: ConfigurationInput) => {
+  if (input.scenario === 'hidden') {
+    return discoveryHiddenRevision(input.hiddenProof, input);
+  }
   if (input.scenario === 'preview') {
     return discoveryPreviewRevision(input.configurationProof, input.groupsProof, {
       compositionRevision: input.composition.revision,
@@ -784,9 +791,10 @@ const verifiedConfiguration = (input: ConfigurationInput) => {
     input.scenario === 'allOmitted'
   ) {
     const restored = discoveryRankingRestoredConfiguration(input.rankingProof, input);
-    return restored === null
+    return restored === null ||
+      discoveryConfigurationRevision(restored, input.groupsProof, input.composition.revision) === null
       ? null
-      : discoveryConfigurationRevision(restored, input.groupsProof, input.composition.revision);
+      : discoveryAfterHiddenRevision(input.hiddenProof, restored);
   }
   if (input.scenario === 'maximum') {
     return discoveryMaximumPolicyRevision(input.maximumPolicyProof, input);

@@ -87,6 +87,9 @@ const scenario = (mode: string) =>
     let out = false;
     let reads = 0;
     let used = false;
+    let confirmed: boolean | undefined;
+    const deletes: number[] = [];
+    let during: number[] = [];
     let writes = 0;
     const attempts: number[] = [];
     const headers = { 'cache-control': 'no-store' };
@@ -142,13 +145,16 @@ const scenario = (mode: string) =>
         return issue(req, n, replay);
       }
       if (req.method === 'DELETE' && path === `${base}/${id(n + 17)}`) {
+        deletes.push(n);
         if (!replay) {
           revoked.push(id(n + 17));
         }
         if (mode === 'protected' && n === 5) {
           return json({}, 403);
         }
-        rows.delete(n);
+        if (mode !== 'earlyStale' || n !== 4) {
+          rows.delete(n);
+        }
         if (mode === 'lost' && !replay) {
           throw new Error('lost');
         }
@@ -280,13 +286,25 @@ const scenario = (mode: string) =>
           storefrontApi: 'https://edge.invalid',
           tenantId,
         },
-        Effect.sync(() => {
-          used = true;
-        }).pipe(
-          Effect.andThen(TestClock.setTime(700_000)),
-          Effect.andThen(mode === 'interrupt' ? Effect.interrupt : Effect.void),
-          Effect.andThen(mode === 'failure' ? Effect.fail('stop') : Effect.void),
-        ),
+        (revoke) =>
+          Effect.sync(() => {
+            used = true;
+          }).pipe(
+            Effect.andThen(TestClock.setTime(700_000)),
+            Effect.andThen(
+              mode.startsWith('early')
+                ? revoke.pipe(
+                    Effect.map((removed) => {
+                      confirmed = removed;
+                      during = [...rows.keys()];
+                      return removed;
+                    }),
+                  )
+                : Effect.void,
+            ),
+            Effect.andThen(mode === 'interrupt' ? Effect.interrupt : Effect.void),
+            Effect.andThen(mode === 'failure' || mode === 'earlyFailure' ? Effect.fail('stop') : Effect.void),
+          ),
       ).pipe(
         Effect.provide(NodeFileSystem.layer),
         Effect.provide(FetchHttpClient.layer),
@@ -296,6 +314,9 @@ const scenario = (mode: string) =>
     return {
       attempts,
       closed,
+      confirmed,
+      deletes,
+      during,
       issued,
       out,
       reads,
@@ -380,6 +401,19 @@ for (const mode of ['doubleLost', 'doubleLostDenied', 'doubleLostRebound', 'inte
       }
       expect(result.revoked).toEqual(recovered ? [id(22), id(21)] : []);
       expect(result.remaining).toEqual(recovered ? [] : [4, 5]);
+    }),
+  );
+}
+
+for (const mode of ['early', 'earlyFailure', 'earlyStale']) {
+  it.effect(`removes only owned A before teardown and verifies the remaining pair: ${mode}`, () =>
+    Effect.gen(function* earlyRemoval() {
+      const result = yield* scenario(mode);
+      expect(result.confirmed).toBe(mode !== 'earlyStale');
+      expect(result.during).toEqual(mode === 'earlyStale' ? [4, 5] : [5]);
+      expect(result.deletes).toEqual([4, 5]);
+      expect(result.remaining).toEqual(mode === 'earlyStale' ? [4] : []);
+      expect(result.success).toBe(mode === 'early');
     }),
   );
 }

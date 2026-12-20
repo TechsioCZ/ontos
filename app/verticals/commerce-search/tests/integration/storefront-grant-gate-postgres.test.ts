@@ -217,12 +217,12 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
     const [roleId, roleRevisionId, incarnationId] = yield* Effect.all([randomUuid, randomUuid, randomUuid], {
       concurrency: 1,
     });
-    yield* insertMembership(admin, tenantId, {
-      kind: 'member',
-      principalId,
-      recordedBy: ownerId,
-      scopeId,
-    });
+    // A seller grant requires membership in both scopes, but the role belongs only to the seller.
+    const membership = { kind: 'member', principalId, recordedBy: ownerId } as const;
+    yield* insertMembership(admin, tenantId, { ...membership, scopeId: tenantScopeId });
+    if (seller !== undefined) {
+      yield* insertMembership(admin, tenantId, { ...membership, scopeId });
+    }
     const role = {
       capabilityKeys,
       catalogSnapshotId,

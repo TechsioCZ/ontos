@@ -1,4 +1,5 @@
 import { prepareBusinessProjection } from './business-projection.mts';
+import type { RevokeBuyerA } from './business-access.mts';
 import type { VerifyBuyer } from './business-provision.mts';
 import { withProvisionedBusiness } from './business-provision.mts';
 import { assortmentAuthority } from './business-authority.mts';
@@ -39,7 +40,7 @@ import { Outcome, classifyAnswer } from './outcomes.mts';
 import { liveProjectionOperator } from './projection.mts';
 import type { ProjectionOperator } from './projection.mts';
 import { judgeRevokedSession, liveControl } from './retail.mts';
-import { check, needOnDev, record } from './report.mts';
+import { ProofRecorder, check, needOnDev, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
 import { STOREFRONT_LOCALE, ownerStep, refusalFields } from './seed.mts';
 import { issueToken, publishOnStorefront } from './storefront.mts';
@@ -830,7 +831,9 @@ const compareBuyer = (journey: Journey, seeded: Seeded) =>
     );
   });
 
-const prove = (journey: Journey, seeded: Seeded) =>
+const revokedRoutes = 'business: after the revocation buyer A is refused on every route and its stored cursor';
+const revokedPreview = 'preview: revoked buyer A refused without Guest fallback';
+const prove = (journey: Journey, seeded: Seeded, revoke?: RevokeBuyerA) =>
   Effect.gen(function* proveCompanies() {
     const { common, hidden: hiddenWord } = journey.words;
     const { a, b, buyerA, buyerB, hidden, shared } = seeded;
@@ -848,7 +851,7 @@ const prove = (journey: Journey, seeded: Seeded) =>
       yield* record(check(PHASE, CHECKS_STEP, 'BLOCKED', { expected: "company A's index" }));
       return;
     }
-    yield* compareBuyer(journey, seeded);
+    const draft = yield* compareBuyer(journey, seeded);
     // #1645 and #1691: A finds its own private Product on every route, by its own word.
     for (const route of ROUTES) {
       const answer = yield* ask(journey, asA, route, hiddenWord, a.counterpartyId);
@@ -907,7 +910,7 @@ const prove = (journey: Journey, seeded: Seeded) =>
       'business: buyer A naming company B is refused exactly like an unknown company',
       judgeLikeUnknown(other, absent, [...hiddenValues, shared.productId]),
     );
-    // Cross-company cursor replay is independent of the blocked grant-revocation check.
+    // Keep the original A cursor for replay in the same session after removal.
     const firstPage = yield* ask(journey, asA, 'listing', common, a.counterpartyId, { limit: 1 });
     const cursor = readSearch('listing', firstPage).pipe(Option.flatMap(({ nextCursor }) => nextCursor));
     const replayStep = "business: B cannot reuse A's cursor";
@@ -920,6 +923,38 @@ const prove = (journey: Journey, seeded: Seeded) =>
         { expected: 'A first page with cursor for two Products', fields: {}, verdict: 'FAIL' },
         firstPage,
       );
+    }
+    if (revoke) {
+      const confirmed = yield* revoke;
+      yield* record(
+        check(PHASE, 'business: remove only the run grant for A', verdictOf(confirmed), {
+          expected: 'confirmed removal of A with B still active',
+        }),
+      );
+      if (confirmed) {
+        const answers: Exchange[] = [];
+        for (const route of ROUTES) {
+          answers.push(yield* ask(journey, asA, route, common, a.counterpartyId));
+        }
+        if (Option.isSome(cursor)) {
+          answers.push(
+            yield* ask(journey, asA, 'listing', common, a.counterpartyId, { cursor: cursor.value, limit: 1 }),
+          );
+        }
+        yield* recordVerdict(
+          Option.isSome(cursor) ? revokedRoutes : 'business: revoked A refused on every route',
+          judgeRefused(answers, [...hiddenValues, shared.productId]),
+        );
+        const isolated = yield* ask(journey, asB, 'listing', common, b.counterpartyId);
+        yield* recordJudgement(
+          'business: B still lists only the shared Product after A removal',
+          judgeExactListing(isolated, [shared.productId]),
+          isolated,
+        );
+        if (Option.isSome(draft)) {
+          yield* previewBuyer(journey, seeded, draft.value, true);
+        }
+      }
     }
     yield* checkSignOut(journey, seeded);
   });
@@ -1205,7 +1240,7 @@ export const openRaceBuyer = (
     };
   });
 
-const runPair = (input: BusinessProofInput, verifyBuyer?: VerifyBuyer) =>
+const runPair = (input: BusinessProofInput, verifyBuyer?: VerifyBuyer, revoke?: RevokeBuyerA) =>
   Effect.gen(function* runBusiness() {
     const opened = yield* openBusiness(input, verifyBuyer);
     if (Option.isNone(opened)) {
@@ -1215,7 +1250,7 @@ const runPair = (input: BusinessProofInput, verifyBuyer?: VerifyBuyer) =>
     yield* Effect.gen(function* journeyRun() {
       const seeded = yield* seed(journey);
       if (Option.isSome(seeded)) {
-        yield* prove(journey, seeded.value);
+        yield* prove(journey, seeded.value, revoke);
       }
     }).pipe(
       // Everything seeded is cleaned up on every path, also on a failure or interruption; the run's Assortment rules
@@ -1228,24 +1263,36 @@ export const runBusinessProof = (input: BusinessProofInput) =>
   Effect.gen(function* business() {
     const expected =
       'a separate disposable grant and authorized lifecycle controller for fresh enrolment and confirmed revocation while A stays signed in; never change the provisioned pair';
-    for (const step of [
-      'business: the enrolment notice makes Search serve company A without a request',
-      'business: after the revocation buyer A is refused on every route and its stored cursor',
-      'preview: revoked buyer A refused without Guest fallback',
-    ]) {
-      yield* record(check(PHASE, step, 'BLOCKED', { expected }));
-    }
+    yield* record(
+      check(PHASE, 'business: the enrolment notice makes Search serve company A without a request', 'BLOCKED', {
+        expected,
+      }),
+    );
+    const missing = Effect.gen(function* missingRevocation() {
+      const checks = yield* (yield* ProofRecorder).checks;
+      for (const [step, prerequisite] of [
+        [revokedRoutes, 'confirmed disposable A removal and a stored A cursor'],
+        [revokedPreview, 'confirmed disposable A removal and a validated successful A draft preview'],
+      ] as const) {
+        if (!checks.some((row) => row.step === step)) {
+          yield* record(check(PHASE, step, 'BLOCKED', { expected: prerequisite }));
+        }
+      }
+    });
     if (input.provisionBusiness !== true) {
+      yield* missing;
       return yield* runPair(input);
     }
     if (Option.isNone(input.projectionKey)) {
+      yield* missing;
       return yield* record(
         check(PHASE, CHECKS_STEP, 'BLOCKED', { expected: 'separate --projection-key for B2B ENROLL and REBUILD' }),
       );
     }
-    return yield* withProvisionedBusiness(input, (customers, verifyBuyer) =>
-      runPair({ ...input, customers: Option.some(customers) }, verifyBuyer),
+    return yield* withProvisionedBusiness(input, (customers, verifyBuyer, revoke) =>
+      runPair({ ...input, customers: Option.some(customers) }, verifyBuyer, revoke),
     ).pipe(
+      Effect.ensuring(missing),
       Effect.catch((error) =>
         record(
           check(PHASE, 'business: dedicated provisioning or cleanup', 'FAIL', {

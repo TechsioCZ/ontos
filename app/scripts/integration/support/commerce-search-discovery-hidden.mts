@@ -5,6 +5,13 @@ import { guestSearchFenceVerdict } from '@app/catalog-selection-contracts/guest-
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
+import { observeDiscoveryHiddenDefaults } from './commerce-search-discovery-configuration.mts';
+import type {
+  DiscoveryConfigurationAccess,
+  DiscoveryConfigurationProof,
+} from './commerce-search-discovery-configuration.mts';
+import { discoveryRankingRestoredConfiguration } from './commerce-search-discovery-ranking.mts';
+import type { DiscoveryRankingProof } from './commerce-search-discovery-ranking.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { isDiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
 import {
@@ -26,14 +33,23 @@ type Basis = Pick<Pair, 'axis' | 'catalog' | 'limitProductIds' | 'projectionRevi
     readonly tenants: DiscoveryTenantPair;
   };
 type Input = Basis &
-  Pair &
+  DiscoveryConfigurationAccess & {
+    readonly ranking: Parameters<typeof discoveryRankingRestoredConfiguration>[1];
+    readonly rankingProof: DiscoveryRankingProof;
+  } & Pair &
   Mutation &
   Pick<Parameters<typeof startDiscoveryInventory>[0], 'expectedCatalogBasis' | 'observeFence'>;
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryHiddenProof'));
 export type DiscoveryHiddenProof = typeof Proof.Type;
 const receipts = new WeakMap<
   object,
-  Basis & { readonly mutation: DiscoveryHiddenMutationProof; readonly snapshot: Basis['catalog'] }
+  Basis & {
+    readonly hiddenRevision: string;
+    readonly mutation: DiscoveryHiddenMutationProof;
+    readonly prior: DiscoveryConfigurationProof;
+    readonly restoredRevision: string;
+    readonly snapshot: Basis['catalog'];
+  }
 >();
 export const isDiscoveryHiddenProof = (proof: typeof Schema.Unknown.Type, input: Basis) => {
   const saved = Schema.is(Proof)(proof) ? receipts.get(proof) : undefined;
@@ -50,6 +66,13 @@ export const isDiscoveryHiddenProof = (proof: typeof Schema.Unknown.Type, input:
     isDiscoveryGroupsProof(input.groupsProof, input.catalog, input.projectionRevision) &&
     isDiscoveryHiddenMutationProof(saved.mutation, input.groupsProof)
   );
+};
+
+export const discoveryHiddenRevision = (proof: DiscoveryHiddenProof, input: Basis) =>
+  isDiscoveryHiddenProof(proof, input) ? (receipts.get(proof)?.hiddenRevision ?? null) : null;
+export const discoveryAfterHiddenRevision = (proof: DiscoveryHiddenProof, prior: DiscoveryConfigurationProof) => {
+  const saved = receipts.get(proof);
+  return saved?.prior === prior ? saved.restoredRevision : null;
 };
 
 const failure = () => new Error('D26 hidden pair: unverified draft-only Catalog advance');
@@ -79,8 +102,8 @@ const observe = Effect.fnUntraced(function* observe(input: Input, classification
   return { basis, classification: verdict.classificationBasis, impacts };
 });
 
-export const runDiscoveryHidden = Effect.fn('Discovery.hidden')(function* hidden(input: Input) {
-  const { axis, catalog, composition, groupsProof, limitProductIds, projectionRevision, tenants } = input;
+const observeHidden = Effect.fnUntraced(function* observeHidden(input: Input) {
+  const { catalog, composition, groupsProof, projectionRevision, tenants } = input;
   const { first } = tenants;
   if (
     input.tenantId !== first.tenantId ||
@@ -120,15 +143,32 @@ export const runDiscoveryHidden = Effect.fn('Discovery.hidden')(function* hidden
     return yield* Effect.fail(failure());
   }
   yield* verifyDiscoveryHiddenMutation(input, during.mutation);
+  return during.mutation;
+});
+
+export const runDiscoveryHidden = Effect.fn('Discovery.hidden')(function* hidden(input: Input) {
+  const { axis, catalog, composition, groupsProof, limitProductIds, projectionRevision, tenants } = input;
+  const prior = discoveryRankingRestoredConfiguration(input.rankingProof, input.ranking);
+  if (!prior) {
+    return yield* Effect.fail(failure());
+  }
+  const {
+    hiddenRevision,
+    observation: mutation,
+    restoredRevision,
+  } = yield* observeDiscoveryHiddenDefaults(input, prior, observeHidden(input));
   const proof = Proof.make(Object.freeze({}));
   receipts.set(proof, {
     axis: { ...axis },
     catalog,
     composition: { revision: composition.revision },
     groupsProof,
+    hiddenRevision,
     limitProductIds: [...limitProductIds],
-    mutation: during.mutation,
+    mutation,
+    prior,
     projectionRevision,
+    restoredRevision,
     snapshot: { ...catalog },
     tenants: structuredClone(tenants),
   });

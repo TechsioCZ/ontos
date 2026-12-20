@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { PrincipalRefSchema } from '../../verticals/commerce-customer-context/shared/domain/access-contract.ts';
 import { stepFailed } from '../search-local/outcomes.mts';
+import type { RevokeBuyerA } from './business-access.mts';
 import { withBusinessAccess } from './business-access.mts';
 import { bootstrapBusinessAdministrator } from './business-administrator.mts';
 import { assortmentAuthority } from './business-authority.mts';
@@ -115,7 +116,11 @@ const dedicatedInputs = (input: BusinessProofInput) =>
   });
 export const withProvisionedBusiness = <R,>(
   input: BusinessProofInput,
-  use: (customers: StorefrontCustomers, verifyBuyer: VerifyBuyer) => Effect.Effect<void, never, R>,
+  use: (
+    customers: StorefrontCustomers,
+    verifyBuyer: VerifyBuyer,
+    revoke: RevokeBuyerA,
+  ) => Effect.Effect<void, never, R>,
 ) =>
   Effect.gen(function* provision() {
     const { config, projectionKey } = input;
@@ -224,8 +229,7 @@ export const withProvisionedBusiness = <R,>(
         storefrontApi,
         tenantId,
       },
-      Effect.suspend(() =>
-        use({ ...customers, b2b }, (buyer, login) => verifyBusinessBuyer(authority, bindings[buyer], login)),
-      ),
+      (revoke) =>
+        use({ ...customers, b2b }, (buyer, login) => verifyBusinessBuyer(authority, bindings[buyer], login), revoke),
     );
   }).pipe(Effect.withTracerEnabled(false));

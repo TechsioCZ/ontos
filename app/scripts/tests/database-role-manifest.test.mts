@@ -71,15 +71,19 @@ it('reserves the Catalog source impact sequence for the owner fence', () => {
 it('records the shared runtime owner read functions', () => {
   const entry = manifestEntryForRole('ontos_runtime');
   const functions = entry?.kind === 'legacy_shared' ? (entry.ownerReadFunctions ?? []) : [];
-  expect(functions.map(({ signature }) => signature.split('(')[0])).toEqual([
-    'catalog.guest_search_fence',
-    'catalog.guest_search_fence_v2',
-    'catalog.public_category_hits',
-    'content.published_page_hits',
-    'assortment.decision_set_generation',
-    'storefront_registry.registry_generation',
-    'commerce_market_catalog.completeness_generation',
-    'commerce_customer_context.guest_admission_generation',
+  expect(functions).toEqual([
+    { security: 'invoker', signature: 'catalog.guest_search_fence(bigint,uuid[])' },
+    { security: 'invoker', signature: 'catalog.guest_search_fence_v2(bigint,uuid[])' },
+    { security: 'invoker', signature: 'catalog.public_category_hits(text,uuid[],integer[],bigint)' },
+    { security: 'invoker', signature: 'content.published_page_hits(text,text[],uuid[],uuid[],bigint)' },
+    {
+      security: 'invoker',
+      signature: 'content.published_page_hits(text,text[],text[],uuid[],uuid[],bigint,text,text,uuid)',
+    },
+    { security: 'definer', signature: 'assortment.decision_set_generation()' },
+    { security: 'definer', signature: 'storefront_registry.registry_generation()' },
+    { security: 'definer', signature: 'commerce_market_catalog.completeness_generation()' },
+    { security: 'definer', signature: 'commerce_customer_context.guest_admission_generation()' },
   ]);
 });
 
