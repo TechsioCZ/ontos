@@ -1102,7 +1102,16 @@ export const world = Effect.gen(function* admissionWorld() {
     taxReads,
     tenantId,
   };
-});
+}).pipe(
+  // A deployment process reads its environment once: Effect's default provider is one snapshot of the process
+  // environment, taken at the first read. The Action API's principal verifier reads its issuer and keys from that
+  // default, so it may be taken only after `stubDeploymentEnvironment` states them. The world's own pools read the
+  // pool budget as they open, so the world reads the test process's environment through a provider of its own.
+  Effect.provideServiceEffect(
+    ConfigProvider.ConfigProvider,
+    Effect.sync(() => ConfigProvider.fromEnv()),
+  ),
+);
 
 export type World = Effect.Success<typeof world>;
 
