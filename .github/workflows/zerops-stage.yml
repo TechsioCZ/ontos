@@ -23,6 +23,10 @@ run-name: ${{ inputs.mode == 'outbox-dead-delivery' && 'STABLE operator mode out
 on:
   workflow_dispatch:
     inputs:
+      reviewed_transition:
+        description: 'deliver only: independently reviewed STABLE publisher transition JSON (empty keeps superseded)'
+        type: string
+        default: ''
       # Another push to the trunk after the proof does not void it: the proven commit, still on the trunk, releases.
       sha:
         description: Expected CI-proven commit at the dispatch ref (empty = that ref's head)
@@ -299,6 +303,10 @@ jobs:
           done
           echo 'current=true' >>"$GITHUB_OUTPUT"
 
+      - name: Refuse a reviewed transition without a current app delivery
+        if: inputs.reviewed_transition != '' && (steps.head.outputs.current != 'true' || steps.plan.outputs.app != 'true')
+        run: exit 1
+
       - name: Mark the actual deployment attempt
         id: mark
         if: steps.head.outputs.current == 'true'
@@ -466,6 +474,7 @@ jobs:
       - name: Record earlier field paths and publish the access catalog
         if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
+          STABLE_REVIEWED_TRANSITION: ${{ inputs.reviewed_transition }}
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: mise exec -- node ops/zerops-stable/stage-access-release.mjs --catalogs "$RUNNER_TEMP/catalogs"
 
@@ -533,6 +542,9 @@ jobs:
       ZEROPS_PROJECT_ID: ${{ vars.ZEROPS_PROJECT_ID }}
       ZEROPS_APP_SERVICE_ID: ${{ vars.ZEROPS_APP_SERVICE_ID }}
     steps:
+      - name: Refuse a reviewed transition outside delivery
+        if: inputs.reviewed_transition != ''
+        run: exit 1
       - name: Check the operator request
         env:
           ACTION: ${{ inputs.action }}

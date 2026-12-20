@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from 'effect';
+import { Predicate, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { KnipModelEvidenceSchema } from '../../quality-audit/knip-model.mts';
@@ -36,7 +36,7 @@ it.effect('audit and gate reject nonfinite, negative and fractional report count
       ).pipe(Effect.result);
       expect(Result.isFailure(gate)).toBe(true);
       if (Result.isFailure(gate)) {
-        expect(gate.failure.message).toMatch(/Malformed audit summary/u);
+        expect(Predicate.isTagged(gate.failure, 'QualityAuditGateError')).toBe(true);
       }
     }
   }),

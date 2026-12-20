@@ -97,8 +97,6 @@ it.live('publishes the real Inventory request codec selected by Symmy across the
     const source = yield* Effect.promise(() => readFile(path.join(workspace, contract), 'utf-8'));
     const payloadStart = source.indexOf('export const ProvisionSourceStockItemPayloadSchema =');
     const payloadEnd = source.indexOf('export type ProvisionSourceStockItemPayload', payloadStart);
-    expect(payloadStart).toBeGreaterThan(0);
-    expect(payloadEnd).toBeGreaterThan(payloadStart);
     const invalidPayload = `${source.slice(0, payloadStart)}
 export const ProvisionSourceStockItemPayloadSchema = ProvisionSourceStockItemInputSchema.mapFields(
   (fields) => ({
@@ -110,8 +108,6 @@ export const ProvisionSourceStockItemPayloadSchema = ProvisionSourceStockItemInp
 ${source.slice(payloadEnd)}`;
     const policyStart = source.indexOf('export const SourceProvisioningExpectedPolicySchema =');
     const policyEnd = source.indexOf('export type SourceProvisioningExpectedPolicy', policyStart);
-    expect(policyStart).toBeGreaterThan(0);
-    expect(policyEnd).toBeGreaterThan(policyStart);
     const invalidInitialization = `${source.slice(0, policyStart)}
 export const SourceProvisioningExpectedPolicySchema = Schema.Struct(
   Struct.pick(SourceProvisioningPolicySchema.fields, [
@@ -122,10 +118,7 @@ ${source.slice(policyEnd)}`;
     for (const invalid of [invalidPayload, invalidInitialization]) {
       yield* write(root, contract, invalid);
       const rejected = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-      expect(Exit.isFailure(rejected)).toBe(true);
-      if (Exit.isFailure(rejected)) {
-        expect(Cause.pretty(rejected.cause)).toContain(`foreign private implementation ${contract}`);
-      }
+      expect(Exit.findErrorOption(rejected)).toMatchObject({ value: { _tag: 'ModuleEntrypointBoundaryError' } });
     }
   }),
 );

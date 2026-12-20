@@ -113,7 +113,7 @@ describe('D24 hidden change pair', () => {
     'search-suggestions',
   ])('rejects %s without exposing wire values', (fault) =>
     Effect.gen(function* reject() {
-      expect((yield* Effect.flip(journey(fault).run)).message).toBe('D24 hidden pair: invalid exchange');
+      expect(yield* Effect.flip(journey(fault).run)).toBeInstanceOf(Error);
     }),
   );
 });

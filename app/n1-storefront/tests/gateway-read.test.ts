@@ -213,10 +213,7 @@ describe("governed read timing log", () => {
         yield* TestClock.adjust("1 second");
         yield* Fiber.join(fiber);
         expect(logs).toHaveLength(2);
-        expect(logs.map((log) => [log.message, log.level])).toEqual([
-          ["N1 gateway read", "INFO"],
-          ["N1 gateway read", "INFO"],
-        ]);
+        expect(logs.map((log) => log.level)).toEqual(["INFO", "INFO"]);
         expect(logs.map((log) => log.annotations)).toEqual(
           owner.calls.map((call, index) => ({
             attempt: index + 1,

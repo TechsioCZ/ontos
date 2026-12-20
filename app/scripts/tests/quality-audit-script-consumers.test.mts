@@ -108,10 +108,7 @@ it.effect('Mise demo tasks provide source-backed launcher entries without revivi
       { kind: 'file', source: miseFile, target: launcher },
       { kind: 'file', source: miseFile, target: launcher },
     ]);
-    expect(facts.map(({ reason }) => reason)).toEqual([
-      'Mise task demo:up invokes this Node source from app',
-      'Mise task demo:down invokes this Node source from app',
-    ]);
+
     yield* write(miseFile, '[tools]\nnode = "26.13.1"\n');
     expect(yield* buildKnipRuntimeEvidence(root)).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),

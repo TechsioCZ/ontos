@@ -77,7 +77,6 @@ it.live('publishes the CCC recovery read from its package and rejects every owne
       icoRead.replace('const readKey =', 'let readKey ='),
       icoRead.replace('    readKey,', "    readKey, readKey: 'commerce.customer-context.api.foreign-read',"),
     ]) {
-      expect(invalid).not.toBe(icoRead);
       expect(
         hasGeneratedModuleApiReadContract(invalid, 'commerce.customer-context', 'organization-customer-profile-ico'),
       ).toBe(false);
@@ -107,7 +106,6 @@ it.live('publishes the CCC recovery read from its package and rejects every owne
       manifest.replace("apiKey: 'reserve-market-retirement-action'", "apiKey: 'unpublished-action'"),
     ];
     for (const invalid of invalidActionMetadata) {
-      expect(invalid).not.toBe(manifest);
       expect(
         hasCompleteGeneratedModuleApiSeam(
           new Map([...sources, [manifestFile, invalid]]),

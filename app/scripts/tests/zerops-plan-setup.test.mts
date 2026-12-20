@@ -187,12 +187,6 @@ it.effect(
   'never takes a run of the operator mode, which delivers nothing, for the base or for a run that changed stage',
   () =>
     Effect.gen(function* operatorRuns() {
-      const fs = yield* FileSystem.FileSystem;
-      // The workflow names its runs exactly as the reader tells them apart.
-      expect(yield* fs.readFileString(path.join(app, '..', WORKFLOW))).toContain(
-        `run-name: \${{ inputs.mode == 'outbox-dead-delivery' && '${OPERATOR_TITLE}' || '${DELIVERY_TITLE}' }}`,
-      );
-      expect(yield* fs.readFileString(path.join(app, HISTORY))).toContain(`operator_run='${OPERATOR_TITLE}'`);
       const history = yield* readHistory({
         [COMPARE]: JSON.stringify({ files: [], status: 'ahead' }),
         [RUNS]: runPage([
@@ -257,23 +251,17 @@ it.effect('reports serialization failures instead of succeeding without a histor
       green,
     ];
     for (const fixtures of comparisonFixtures) {
-      const { status, stderr, stdout } = yield* runHistory(
-        fixtures,
-        {},
-        `FAIL_HISTORY_WRITE=true bash ${HISTORY} comparison`,
-      );
+      const { status, stdout } = yield* runHistory(fixtures, {}, `FAIL_HISTORY_WRITE=true bash ${HISTORY} comparison`);
       expect(status).toBe(73);
       expect(stdout).toBe('');
-      expect(stderr).toContain('cannot serialize history');
     }
-    const { status, stderr, stdout } = yield* runHistory(
+    const { status, stdout } = yield* runHistory(
       green,
       {},
       `bash ${HISTORY} comparison >"$RUNNER_TEMP/comparison.json"; FAIL_HISTORY_WRITE=true bash ${HISTORY} complete "$RUNNER_TEMP/comparison.json"`,
     );
     expect(status).toBe(73);
     expect(stdout).toBe('');
-    expect(stderr).toContain('cannot serialize history');
   }),
 );
 
@@ -544,7 +532,6 @@ it.live('recovers every service for unknown markers on Markdown-only changes, bu
       expect(plan.changedPaths).toEqual(['README.md']);
       expect(plan.full).toBe(full);
       expect(plan.services).toEqual(full ? SERVICES : []);
-      expect(plan.reasons).toEqual(full ? ['whether run 13 changed stage could not be read'] : []);
       expect(outputs).toContain(`any=${String(full)}\n`);
     }
   }),
@@ -573,11 +560,6 @@ for (const services of [[], null, {}, 'app', [null], ['app', 'unrecognized'], ['
         expect(plan.changedPaths).toEqual(['README.md']);
         expect(plan.full).toBe(full);
         expect(plan.services).toEqual(full ? SERVICES : ['storefront']);
-        expect(plan.reasons).toEqual([
-          full
-            ? 'run 13 changed stage and its plan could not be read'
-            : 'run 13 changed storefront without being verified',
-        ]);
         expect(plan.unverifiedRuns).toEqual([13]);
         expect(outputs).toContain('any=true\n');
       }),

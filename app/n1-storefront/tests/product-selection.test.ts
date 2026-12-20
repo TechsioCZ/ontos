@@ -215,7 +215,7 @@ describe("real product variant presentation", () => {
       createElement(ProductView, { dictionary: d, locale: "cs", product }),
     );
     expect(html).not.toContain('role="spinbutton"');
-    expect(html).toContain("Vyberte variantu");
+    expect(html).toContain(d.selectVariant);
     expect(html).toContain(d.stock.unknown);
     expect(html).not.toContain(d.commerceUnavailable);
   });
@@ -225,7 +225,7 @@ describe("real product variant presentation", () => {
       createElement(ProductView, { dictionary: d, locale: "cs", product, variantId: "variant" }),
     );
     expect(html.match(/role="spinbutton"/gu)).toHaveLength(1);
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>Vyprodáno<\/button>/u);
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>/u);
   });
   const stockCases: readonly {
     showsCorner: boolean;

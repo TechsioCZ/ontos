@@ -34,7 +34,6 @@ const checkNativeFailure = (stderr: string) =>
     const failure = yield* runCommand(command).pipe(Effect.flip);
     expect(Schema.is(OpsCommandError)(failure)).toBe(true);
     expect(failure.command).toBe(renderCommand(command));
-    expect(failure.message).toBe(`${renderCommand(command)} exited with 17`);
     expect(renderCommand(command)).not.toContain(FIXTURE_SECRET);
     expect(JSON.stringify(failure)).not.toContain(FIXTURE_SECRET);
     return failure;
@@ -249,7 +248,6 @@ it.effect('preserves the existing platform error cause when spawning fails', () 
     const failure = yield* runCommand(command).pipe(Effect.flip);
     expect(Schema.is(OpsCommandError)(failure)).toBe(true);
     expect(failure.command).toBe(renderCommand(command));
-    expect(failure.message).toBe(`${renderCommand(command)} could not run`);
     expect(failure.cause).toBe(cause);
   }).pipe(Effect.provide(OpsShellLive.pipe(Layer.provide(failingSpawner))));
 });

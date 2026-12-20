@@ -920,14 +920,46 @@ const accessCheckCommands = () => {
   ];
 };
 
+// The deployed publisher alone decides whether this evidence matches the live transition.
+export const catalogPublication = (review) => {
+  if (!review) return 'node scripts/authorization-catalog-publish.mts --keep-superseded --application-live';
+  let evidence;
+  try {
+    evidence = JSON.parse(review);
+  } catch {
+    fail('Invalid reviewed transition JSON');
+  }
+  const nonempty = (value) => typeof value === 'string' && value.trim() !== '';
+  if (!nonempty(evidence?.approvedRevision) || !nonempty(evidence.predecessorDigest) ||
+      !nonempty(evidence.successorDigest) || !Array.isArray(evidence.missingFromBuild) ||
+      !evidence.missingFromBuild.length || !evidence.missingFromBuild.every(nonempty) || Object.keys(evidence).length !== 4) {
+    fail('Invalid reviewed transition evidence');
+  }
+  return [
+    `review="$(printf %s ${quoted(base64(review))} | base64 -d)"`,
+    'node scripts/authorization-catalog-publish.mts --application-live --reviewed-transition "$review"',
+  ].join('\n');
+};
+
+// Reviewed evidence authorizes catalog publication, not additional grant writes.
+const verifyEditorGrants = [
+  'grants="$(node scripts/demo/erp-editor-grants.mts --dry-run)"',
+  'case "$grants" in',
+  `  *'[erp-editor-grants] would '*) echo 'ERP editor grants require reconciliation; reviewed publication cannot apply them' >&2; exit 1 ;;`,
+  `  *'[erp-editor-grants] dry run: nothing is written'*'[erp-editor-grants] done') ;;`,
+  `  *) echo 'Incomplete ERP editor grant dry run' >&2; exit 1 ;;`,
+  'esac',
+];
+
 /**
  * The access catalog step on the app container, with the container's own administrative database identity and the
  * app host's active composition. Applied: the publication (`--application-live`: every workload already runs this
- * release), then the ERP editor grants against the published release. Otherwise the publication check and the grants'
+ * release), then reconcile ERP editor grants (verify only for reviewed publication). Otherwise the publication check and the grants'
  * dry run; the check exits non-zero while the build still has to be published.
  */
-export const accessReleaseScript = (apply) =>
-  [
+export const accessReleaseScript = (apply, review) => {
+  if (review && !apply) fail('Reviewed publication cannot run as a check');
+  return [
     'set -eu',
     'umask 077',
     `cd ${REMOTE_APP_ROOT}`,
@@ -936,16 +968,17 @@ export const accessReleaseScript = (apply) =>
     // Finite commands own their pools, as the app host runs its one-shot children (finiteProcessEnvironment).
     'export ONTOS_DATABASE_POOL_SHARED=false',
     ...(apply
-      ? ['node scripts/authorization-catalog-publish.mts --keep-superseded --application-live', 'node scripts/demo/erp-editor-grants.mts']
+      ? [catalogPublication(review), ...(review ? verifyEditorGrants : ['node scripts/demo/erp-editor-grants.mts'])]
       : accessCheckCommands()),
   ].join('\n');
+};
 
 /** Proves the project and that the app runs, then the access catalog step on the app container. */
-export const publishAccessRelease = async ({ apply, config, deps, log }) => {
+export const publishAccessRelease = async ({ apply, config, deps, log, review }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail('the app must be active before its access catalog is published');
-  log(`access release: ${apply ? 'publish the access catalog, then the ERP editor grants' : 'check only'}`);
-  deps.remote(accessReleaseScript(apply));
+  log(`access release: ${review ? 'publish reviewed catalog, then verify ERP editor grants' : apply ? 'publish the access catalog, then the ERP editor grants' : 'check only'}`);
+  await deps.remote(accessReleaseScript(apply, review));
   return { applied: apply };
 };
 
@@ -1442,6 +1475,12 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   });
   if (!values.config || UNTAGGED_PHASES.includes(phase) === Boolean(values.tag)) fail(USAGE);
   if ((phase === 'access-history') !== Boolean(values.catalogs)) fail(USAGE);
+  const review = env.DEV_REVIEWED_TRANSITION;
+  if (review) {
+    if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.DEV_RESUME !== 'apply' || !values.apply ||
+        !['access-history', 'access-release'].includes(phase)) fail('Reviewed publication requires a verified DEV resume');
+    if (phase === 'access-history') catalogPublication(review);
+  }
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
@@ -1456,7 +1495,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     });
   }
   if (phase === 'access-release') {
-    return publishAccessRelease({ apply: values.apply, config, deps: { assertServices, remote: (script) => runRemote(script) }, log });
+    return publishAccessRelease({ apply: values.apply, review, config, deps: { assertServices, remote: (script) => runRemote(script) }, log });
   }
   if (phase === 'access-history') {
     return recordAccessHistory({

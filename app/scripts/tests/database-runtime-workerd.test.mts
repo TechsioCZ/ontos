@@ -35,7 +35,7 @@ const read = (identity) =>
         Effect.all([Config.String(identity.urlKey).parse(provider), Config.String('DATABASE_ADMIN_URL').parse(provider)]),
       ),
       Effect.match({
-        onFailure: (failure) => ({ failure: { reason: failure.reason, tag: failure._tag } }),
+        onFailure: (failure) => ({ failure: { tag: failure._tag } }),
         onSuccess: (urls) => ({ urls }),
       }),
     ),
@@ -76,7 +76,7 @@ export default {
 `;
 
 const ReadSchema = Schema.Union([
-  Schema.Struct({ failure: Schema.Struct({ reason: Schema.String, tag: Schema.String }) }),
+  Schema.Struct({ failure: Schema.Struct({ tag: Schema.String }) }),
   Schema.Struct({ urls: Schema.Tuple([Schema.String, Schema.String]) }),
 ]);
 const LoadedSchema = Schema.Struct({
@@ -148,10 +148,10 @@ it.live('each Worker identity reads only its own native Hyperdrive binding and f
       expect(loaded.keys).toEqual(['connectionString', 'expectedRole']);
     }
     expect(result.missing).toEqual({
-      failure: { reason: 'The PARTY_REGISTRY_HYPERDRIVE Worker binding is required', tag: 'DatabaseConfigError' },
+      failure: { tag: 'DatabaseConfigError' },
     });
     expect(result.workerOnly).toEqual({
-      failure: { reason: 'This database identity has no Cloudflare Worker binding', tag: 'DatabaseConfigError' },
+      failure: { tag: 'DatabaseConfigError' },
     });
   }).pipe(Effect.scoped),
 );

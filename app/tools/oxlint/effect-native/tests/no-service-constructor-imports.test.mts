@@ -36,11 +36,11 @@ const foreignEffectConstructorSource =
   "import { Effect } from 'foreign-effect'; export const makeService = Effect.fn('service')(function* (dependency: unknown) { return dependency; });";
 const serviceRuleTitle = 'anti-slop-effect/no-service-constructor-imports';
 const serviceRule = antiSlopEffectRule('no-service-constructor-imports');
-const serviceConstructorMessage =
-  'Do not import Effect service constructor "makeCustomerSchema" into runtime code. Import the owning Layer, yield the contextual service, and allow its requirements to propagate to the composition root.';
-
 // Both imports of the constructor in the shared consumer report.
-const serviceReports = [{ message: serviceConstructorMessage }, { message: serviceConstructorMessage }];
+const serviceReports = Array.from({ length: 2 }, () => ({
+  data: { name: 'makeCustomerSchema' },
+  messageId: 'serviceConstructorImport',
+}));
 
 /**
  * Records an on-disk scenario. The rule follows imports into neighbouring files, so every case
@@ -2442,9 +2442,7 @@ describe('uses the owning Shell runtime Layer and rejects direct composition con
       directRunMain,
     ].join('\n'),
   );
-  reject(consumer, [
-    { message: serviceConstructorMessage.replace('makeCustomerSchema', 'makeShellAuthenticationApiRuntime') },
-  ]);
+  reject(consumer, [{ data: { name: 'makeShellAuthenticationApiRuntime' }, messageId: 'serviceConstructorImport' }]);
   write(
     consumer,
     [
@@ -3063,8 +3061,8 @@ describe('passive local state proof integration', () => {
   const scenario = recordScenario('passive local state', serviceRule);
   const errors = [
     {
-      message:
-        'Do not import Effect service constructor "makeController" into runtime code. Import the owning Layer, yield the contextual service, and allow its requirements to propagate to the composition root.',
+      data: { name: 'makeController' },
+      messageId: 'serviceConstructorImport',
     },
   ];
   const declarationModuleSource = 'export const makeController=()=>({get:()=>1});';

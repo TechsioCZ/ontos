@@ -239,11 +239,20 @@ it('keeps every stage-delivery file out of everything a scoped plan skips', () =
 it('lints both whole storefront trees through the shared hook instead of repeating package lint in a source row', () => {
   const row = templates.source.find(({ name }) => name === 'Typecheck and OntOS API Boundary Rules');
   expect(STOREFRONTS.source).toContain(row?.name);
-  for (const directory of rootLevelPackageDirectories) {
-    expect(templates.source.flatMap(({ commands }) => commands.split('\n'))).not.toContain(
-      `pnpm --filter ./${directory} run lint`,
-    );
-  }
+  const packageLint = templates.source
+    .flatMap(({ commands }) => commands.split('\n'))
+    .flatMap((command) => {
+      const [runner, flag, directory, run, task] = command.trim().split(/\s+/u);
+      return runner === 'pnpm' &&
+        flag === '--filter' &&
+        directory !== undefined &&
+        directory.startsWith('./') &&
+        run === 'run' &&
+        task === 'lint'
+        ? [directory.slice(2)]
+        : [];
+    });
+  expect(packageLint.filter((directory) => rootLevelPackageDirectories.includes(directory))).toEqual([]);
 
   const lintJobs = readPreCommitJobs().filter((job) => job['name'] === 'lint');
   expect(lintJobs).toHaveLength(1);
@@ -374,11 +383,24 @@ it('keeps every scoped storefront file out of everything a scoped plan skips', (
   );
   expect(reads).toEqual([]);
   // No workspace package depends on a storefront, so a storefront change selects no other package's rows.
+  const dependencies = Schema.optional(Schema.Record(Schema.String, Schema.String));
+  const decodeManifest = Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Struct({
+        dependencies,
+        devDependencies: dependencies,
+        optionalDependencies: dependencies,
+        peerDependencies: dependencies,
+      }),
+    ),
+  );
   const dependents = tracked
     .filter((file) => /^app\/(?:apps|packages|verticals)\/[^/]+\/package\.json$/u.test(file))
     .filter((file) => {
-      const manifest = readFileSync(path.join(repository, file), 'utf-8');
-      return rootLevelPackageDirectories.some((name) => manifest.includes(`"${name}"`));
+      const manifest = decodeManifest(readFileSync(path.join(repository, file), 'utf-8'));
+      return Object.values(manifest).some(
+        (group) => group !== undefined && rootLevelPackageDirectories.some((name) => Object.hasOwn(group, name)),
+      );
     });
   expect(dependents).toEqual([]);
   // The generated catalogue a Merchandise script reads stays outside the scope.

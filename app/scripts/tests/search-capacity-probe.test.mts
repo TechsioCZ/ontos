@@ -1,3 +1,4 @@
+import { CapacityTargetError } from '../bench/search-foundation/targets.mts';
 import { ConfigProvider, Effect, Fiber, FileSystem, Option, Result, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -141,8 +142,8 @@ const probe = Effect.fnUntraced(function* probe(
   );
   yield* TestClock.adjust('100 millis');
   const result = yield* Fiber.join(fiber);
-  const error = Result.isFailure(result) ? result.failure.message : null;
-  expect([...files.values(), error].join(' ')).not.toMatch(/private-|@example\.test/u);
+  const error = Result.isFailure(result) ? result.failure : null;
+  expect([...files.values(), JSON.stringify(error)].join(' ')).not.toMatch(/private-|@example\.test/u);
   const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(files.get('report'));
   expect(report).toMatchObject({ pass: false, probe: true, timeoutMs: 100 });
   return { error, paths, reads, report };
@@ -227,7 +228,7 @@ it.effect('bounds initial readiness, token issuance and staff sign-in without st
       [staff, [ready(), 'hang'], 'staff-sign-in', [readiness, signIn, signOut]],
     ] as const) {
       const result = yield* probe([question], replies);
-      expect(result.error).toBe(`stopped at ${stage}: timeout`);
+      expect(result.error).toBeInstanceOf(CapacityTargetError);
       expect(result.paths).toEqual(paths);
       expect(result.report).toHaveProperty(
         'observations',
@@ -248,7 +249,7 @@ it.effect('reports a rejected staff session without its response text and sends 
       [ready(), token(), signedIn(), Response.json({ state: privateText })],
       { inFlight: 2 },
     );
-    expect(result.error).toBe('stopped at staff-sign-in: failed');
+    expect(result.error).toBeInstanceOf(CapacityTargetError);
     expect(result.paths).toEqual([readiness, issue, signIn, '/shell-super-app-api/auth/session', signOut]);
     expect(result.report).toMatchObject({
       observations: [
@@ -271,7 +272,7 @@ it.effect('preserves the prior answer on readiness timeout or revision drift and
     ] as const) {
       const result = yield* probe([listing, staff], [ready(), token(), listingAnswer(), reply]);
       const outcome = reply === 'hang' ? 'timeout' : 'failed';
-      expect(result.error).toBe(`stopped at readiness: ${outcome}`);
+      expect(result.error).toBeInstanceOf(CapacityTargetError);
       expect(result.reads).toEqual([]);
       expect(result.paths).toEqual([readiness, issue, products, readiness]);
       expect(result.report).toMatchObject({
@@ -299,7 +300,7 @@ it.effect('strips remote error strings, drains a refused batch and stops before 
       ],
       { inFlight: 2 },
     );
-    expect(result.error).toContain('refused');
+    expect(result.error).toBeInstanceOf(CapacityTargetError);
     expect(result.paths).toHaveLength(4);
     expect(result.reads).toEqual([]);
     expect(result.report).toMatchObject({

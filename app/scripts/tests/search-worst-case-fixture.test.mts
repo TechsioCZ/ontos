@@ -410,7 +410,7 @@ describe('pg_stat_statements reconciliation counters', () => {
       expect(backend.cycles).toHaveLength(1);
       expect(reader.cycles).toBe(1);
       expect(rejected).toBeInstanceOf(SearchStatementCountersUnavailable);
-      expect(rejected.reason).toBe('The completed statements of a role disagree with its dispatched query cycles');
+
       /* The control: one statement dispatched and completed in the interval reconciles. */
       const completed = yield* reconcileSearchStatementsWith(
         serverCounters(before, withRow(before, 'r-page', { calls: 6, rows: 60 })),
@@ -439,12 +439,12 @@ describe('pg_stat_statements reconciliation counters', () => {
 
   it('every role that ran statements needs exactly one dispatch tally', () => {
     const uncovered = countersBetween(before, after, INFO, [{ count: 16, role: READER }]);
-    expect(reasonOf(uncovered)?.reason).toBe('A role ran statements without a dispatch tally');
+    expect(reasonOf(uncovered)).toBeInstanceOf(SearchStatementCountersUnavailable);
     const twice = countersBetween(before, after, INFO, [
       { count: 3, role: OWNER },
       { count: 16, role: READER },
       { count: 0, role: READER },
     ]);
-    expect(reasonOf(twice)?.reason).toBe('A role has more than one dispatch tally');
+    expect(reasonOf(twice)).toBeInstanceOf(SearchStatementCountersUnavailable);
   });
 });

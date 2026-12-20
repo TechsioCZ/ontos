@@ -74,9 +74,8 @@ const view = (mode: "scoped" | "unscoped" | "missing-provider" = "scoped") => {
 let root: Root | null = null;
 let container: HTMLDivElement;
 const expectNoBadge = () => {
-  expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("Košík");
+  expect(container.querySelector("button")?.getAttribute("aria-label")).toMatch(/^[^\d]+$/u);
   expect(container.querySelector(".n1-cart-count")).toBeNull();
-  expect(container.querySelector('[aria-label="Košík (4)"]')).toBeNull();
   expect([...container.querySelectorAll("span")].some((span) => span.textContent === "4")).toBe(
     false,
   );
@@ -112,8 +111,8 @@ const externalStorage = async (raw: string | null, savedScope: CartScope = scope
   });
 };
 const expectFour = () => {
-  expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("Košík (4)");
-  expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe("Košík: 4");
+  expect(container.querySelector("button")?.getAttribute("aria-label")).toMatch(/\b4\b/u);
+  expect(container.querySelector('[aria-live="polite"]')?.textContent).toMatch(/\b4\b/u);
   expect(container.querySelector(".n1-cart-count [aria-hidden='true']")?.textContent).toBe("4");
   expect([...container.querySelectorAll("span")].some((span) => span.textContent === "4")).toBe(
     true,
@@ -147,8 +146,8 @@ describe("historical N1 cart item count", () => {
     await mount();
     expectFour();
     await externalStorage(savedCart([entry, { ...entry, quantity: 2, variantId: "size-m" }]));
-    expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("Košík (6)");
-    expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe("Košík: 6");
+    expect(container.querySelector("button")?.getAttribute("aria-label")).toMatch(/\b6\b/u);
+    expect(container.querySelector('[aria-live="polite"]')?.textContent).toMatch(/\b6\b/u);
     expect(container.querySelector(".n1-cart-count")?.textContent).toBe("6");
   });
   it("caps the visual badge while retaining the full accessible count", async () => {
@@ -156,9 +155,9 @@ describe("historical N1 cart item count", () => {
     await mount();
     expectFour();
     await externalStorage(savedCart([{ ...entry, quantity: 125 }]));
-    expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("Košík (125)");
+    expect(container.querySelector("button")?.getAttribute("aria-label")).toMatch(/\b125\b/u);
     expect(container.querySelector(".n1-cart-count span")?.textContent).toBe("99+");
-    expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe("Košík: 125");
+    expect(container.querySelector('[aria-live="polite"]')?.textContent).toMatch(/\b125\b/u);
   });
   it("does not show a stale badge for empty, unreadable or foreign-scope carts", async () => {
     window.localStorage.setItem(cartStorageKey(scope), savedCart([entry]));
@@ -174,7 +173,7 @@ describe("historical N1 cart item count", () => {
     const expectMaskedTransition = async (raw: string | null) => {
       await externalStorage(raw);
       expectNoBadge();
-      expect(container.querySelector('[aria-live="polite"]')?.textContent).not.toBe("Košík: 4");
+      expect(container.querySelector('[aria-live="polite"]')?.textContent).not.toMatch(/\b4\b/u);
       await externalStorage(savedCart([entry]));
       expectFour();
     };

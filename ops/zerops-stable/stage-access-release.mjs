@@ -12,16 +12,37 @@
 //
 // On the app container over the project VPN (`ssh app`), as gha-bootstrap.mjs runs it for DEV: first the field paths
 // of earlier releases from DIR/NNNN.json, oldest first (recordAccessHistory), then catalog publication only.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { REMOTE_APP_ROOT, REMOTE_COMPOSITION_URL, readCatalogs, recordAccessHistory, runRemote } from './gha-bootstrap.mjs';
+import { REMOTE_APP_ROOT, REMOTE_COMPOSITION_URL, catalogPublication, readCatalogs, recordAccessHistory, runRemote } from './gha-bootstrap.mjs';
 import { assertProjectServices, createZeropsClient } from './maintenance.mjs';
 import { STABLE_PORTAL_TARGET } from './stage-commerce-portal.mjs';
 
 const refuse = (message) => {
   throw new Error(message);
+};
+
+// Only the protected publisher's kept-release refusal warrants a candidate check.
+const protectedPublication = (publish) => {
+  const publisher = 'scripts/authorization-catalog-publish.mts';
+  const digest = createHash('sha256').update(readFileSync(new URL(`../../app/${publisher}`, import.meta.url))).digest('hex');
+  return [
+    'private="$(mktemp -d)"',
+    `trap 'rm -rf "$private"' EXIT`,
+    'status=0',
+    `${publish} 2>"$private/refusal" || status=$?`,
+    'cat "$private/refusal" >&2',
+    `if [ "$status" -eq 1 ] && grep -q '^Access catalog publication failed: The current release was kept, so these capabilities reach no tenant as this build declares them: .*run again without --keep-superseded$' "$private/refusal"; then`,
+    `  if printf '%s\\n' '${digest}  ${publisher}' | sha256sum -c - >/dev/null; then`,
+    `    node ${publisher} --check || :`,
+    '  fi',
+    'fi',
+    'exit "$status"',
+  ].join('\n');
 };
 
 /** The app container of the live project, as the Commerce portal reconcile reaches it. */
@@ -46,6 +67,9 @@ export const stageAccessRelease = async ({
     refuse('Unexpected STABLE target');
   }
   if (!env.ZEROPS_TOKEN) refuse('ZEROPS_TOKEN is required');
+  const review = env.STABLE_REVIEWED_TRANSITION;
+  if (review && env.GITHUB_EVENT_NAME !== 'workflow_dispatch') refuse('Reviewed publication requires STABLE dispatch');
+  const publish = catalogPublication(review);
   const catalogs = readCatalogs(values.catalogs);
   const live = deps ?? liveDependencies(env.ZEROPS_TOKEN);
   const history = await recordAccessHistory({
@@ -64,7 +88,7 @@ export const stageAccessRelease = async ({
     'export NODE_ENV=production ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage',
     `export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`,
     'export ONTOS_DATABASE_POOL_SHARED=false',
-    'node scripts/authorization-catalog-publish.mts --keep-superseded --application-live',
+    review ? publish : protectedPublication(publish),
   ].join('\n'));
   return { history, release: { applied: true } };
 };

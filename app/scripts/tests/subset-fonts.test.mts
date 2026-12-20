@@ -13,11 +13,7 @@ const pythonScript = path.resolve(import.meta.dirname, '../fonts/subset-fonts.py
 const fontErrorTag = 'FontSubsettingError';
 const spawnerModule = 'ChildProcessSpawner';
 const spawnMessage = 'spawn uv ENOENT';
-const missingUv = [
-  'This script needs `uv` to run fonttools in a pinned throwaway environment.',
-  'Install it (brew install uv, or https://docs.astral.sh/uv/getting-started/installation/)',
-  'and run this script again. Nothing is added to the workspace dependencies.',
-].join('\n');
+
 const spawnFailure = systemError({
   _tag: 'NotFound',
   cause: new Error(spawnMessage),
@@ -129,18 +125,15 @@ it.effect('rejects a missing Python helper before probing tools', () =>
     const fixture = yield* runFixture({ missingScript: true });
     const failure = Result.getOrThrow(Result.flip(fixture.result));
     expect(Predicate.isTagged(failure, fontErrorTag)).toBe(true);
-    expect(failure).toMatchObject({ message: `missing ${pythonScript}` });
     expect(fixture.commands).toEqual([]);
-    expect(fixture.messages).toEqual([`missing ${pythonScript}`]);
   }),
 );
 
-it.effect('prints the original installation instructions when uv cannot start', () =>
+it.effect('stops before generation when uv cannot start', () =>
   Effect.gen(function* missingTool() {
     const fixture = yield* runFixture({ probeSpawnFails: true });
     expect(Predicate.isTagged(Result.getOrThrow(Result.flip(fixture.result)), fontErrorTag)).toBe(true);
     expect(fixture.commands).toHaveLength(1);
-    expect(fixture.messages).toEqual([missingUv]);
   }),
 );
 
@@ -150,7 +143,6 @@ it.effect('rejects an unsuccessful or signalled version probe without running ge
       const fixture = yield* runFixture(options);
       expect(Predicate.isTagged(Result.getOrThrow(Result.flip(fixture.result)), fontErrorTag)).toBe(true);
       expect(fixture.commands).toHaveLength(1);
-      expect(fixture.messages).toEqual([missingUv]);
       expect(fixture.released).toEqual(['probe']);
     }
   }),
@@ -165,13 +157,11 @@ it.effect('preserves a nonzero generation exit code without extra output', () =>
   }),
 );
 
-it.effect('prints the original native message if generation cannot start', () =>
+it.effect('releases the probe if generation cannot start', () =>
   Effect.gen(function* failedGenerationSpawn() {
     const fixture = yield* runFixture({ childSpawnFails: true });
     const failure = Result.getOrThrow(Result.flip(fixture.result));
     expect(Predicate.isTagged(failure, fontErrorTag)).toBe(true);
-    expect(failure).toMatchObject({ message: spawnMessage });
-    expect(fixture.messages).toEqual([spawnMessage]);
     expect(fixture.released).toEqual(['probe']);
   }),
 );

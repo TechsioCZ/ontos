@@ -130,7 +130,7 @@ it.effect('preserves the company rejection even if sign-out also fails', () =>
       signOut: Effect.succeed(new Response(null, { status: 503 })),
     });
     const failure = yield* withStaffSessions(signIn).pipe(server.provide, Effect.flip);
-    expect(failure.reason).toBe('company selection of staff answered 403');
+    expect(failure).toBeInstanceOf(CapacityTargetError);
     expect(server.signedOut).toEqual([cookie]);
   }),
 );

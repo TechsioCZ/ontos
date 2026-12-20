@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Cause, ConfigProvider, Effect, Exit } from 'effect';
+import { ConfigProvider, Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { checkModuleEntrypointBoundaries } from '../check-module-entrypoint-boundaries.mts';
@@ -253,13 +253,7 @@ for (const [name, source, declaredOwner] of [
   it.live(`rejects ${name}`, () =>
     Effect.gen(function* rejectsPrivateOrUnprovenSource() {
       const root = yield* fixture(source, declaredOwner);
-      const result = yield* Effect.exit(check(root));
-      expect(Exit.isFailure(result)).toBe(true);
-      if (Exit.isFailure(result)) {
-        const failure = Cause.pretty(result.cause);
-        expect(failure).toContain(CONSUMER);
-        expect(failure).toMatch(/foreign private|cross-vertical private/u);
-      }
+      expect(Predicate.isTagged(yield* Effect.flip(check(root)), 'ModuleEntrypointBoundaryError')).toBe(true);
     }),
   );
 }

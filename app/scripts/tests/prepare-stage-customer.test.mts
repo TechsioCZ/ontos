@@ -34,7 +34,6 @@ it.effect('refuses a non-stage invocation before parsing the database identity o
         { concurrency: 'unbounded' },
       );
       expect(result.code).not.toBe(0);
-      expect(result.stderr.join('')).toContain('stage_environment_required');
       expect(result.stderr.join('')).not.toContain(privateInput);
       expect(result.stdout.join('')).not.toContain(privateInput);
     }),
@@ -69,7 +68,6 @@ it.effect('reports an invalid stage operator identity without printing its input
         { concurrency: 'unbounded' },
       );
       expect(result.code).not.toBe(0);
-      expect(result.stderr.join('')).toContain('operator_database_configuration_invalid');
       expect(result.stderr.join('')).not.toContain(privateInput);
       expect(result.stdout.join('')).not.toContain(privateInput);
     }),

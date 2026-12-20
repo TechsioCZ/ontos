@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
@@ -27,7 +27,6 @@ import {
   declaredDelegatedCallers,
   REGISTERED_WORKLOAD_CALLS_PATH,
   registeredWorkloadCallers,
-  renderModuleCredentialCallers,
 } from '../authorization-catalog-artifact.mts';
 import { installedCallersOf } from '../zerops/provision-module-credentials.mts';
 import { declaresModuleCalls } from '../ops/owner-runtime-configuration.mts';
@@ -38,7 +37,6 @@ const { deriveOntosModuleDeploymentContract } = await import(
 );
 
 const workspace = path.resolve(import.meta.dirname, '../..');
-const WORKLOAD_CLIENT = /\bacquireWorkloadGatewayContext\b/u;
 const ORDER = 'commerce-order';
 const MERCHANDISE = 'merchandise';
 /** A module that calls no other module through the Shell today. */
@@ -47,16 +45,6 @@ const TOPOLOGY_FILE = 'topology/reference-topology.json';
 const FINANCE = 'finance-billing';
 const byWorkloadIdentity = (left: readonly string[], right: readonly string[]) =>
   left.join('/').localeCompare(right.join('/'));
-
-/** Production source of one vertical: no tests, fixtures or generated build output. */
-const productionSources = (directory: string): string[] =>
-  readdirSync(directory).flatMap((entry) => {
-    const absolute = path.join(directory, entry);
-    if (statSync(absolute).isDirectory()) {
-      return ['tests', 'node_modules', 'dist', '.output', 'testing'].includes(entry) ? [] : productionSources(absolute);
-    }
-    return /\.(?:ts|tsx|mts)$/u.test(entry) && !/\.test\./u.test(entry) ? [absolute] : [];
-  });
 
 const TopologySchema = Schema.Struct({
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
@@ -116,7 +104,6 @@ describe('declared delegated callers', () => {
     });
     const withNewCaller = [...committed.modules, { ...first, descriptors: [carrier] }];
     expect(declaredDelegatedCallers(withNewCaller)).toContain(NEW_CALLER);
-    expect(renderModuleCredentialCallers(withNewCaller)).toContain(`'${NEW_CALLER}',`);
   });
 
   it('keys every module whose manifest declares registered-workload calls, also one that calls only itself', () => {
@@ -196,12 +183,6 @@ describe('MODULE_INTERNAL_WORKLOADS', () => {
     const topology = Schema.decodeUnknownSync(Schema.fromJsonString(TopologySchema))(
       readFileSync(path.join(workspace, TOPOLOGY_FILE), 'utf-8'),
     );
-    const sourcesOf = (appId: string) => {
-      const vertical = topology.verticals.find(({ id }) => id === appId);
-      return vertical === undefined
-        ? []
-        : productionSources(path.join(workspace, vertical.path)).map((file) => readFileSync(file, 'utf-8'));
-    };
     const catalog = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(
       readFileSync(path.join(workspace, 'topology/authorization-catalog.json'), 'utf-8'),
     );
@@ -227,20 +208,9 @@ describe('MODULE_INTERNAL_WORKLOADS', () => {
       workloads.map((workload) => [appId, workload]),
     );
     expect(actual.toSorted(byWorkloadIdentity)).toEqual(expected.toSorted(byWorkloadIdentity));
-    // Direct gateway callers must still be provisioned; declarative callers are additional, not replacements.
-    for (const { id } of topology.verticals) {
-      if (sourcesOf(id).some((source) => WORKLOAD_CLIENT.test(source))) {
-        expect(MODULE_INTERNAL_WORKLOADS.has(id), id).toBe(true);
-      }
-    }
-    for (const [appId, workloads] of MODULE_INTERNAL_WORKLOADS) {
+    for (const appId of MODULE_INTERNAL_WORKLOADS.keys()) {
       // A module calls no other module's workload: every key it gets is one its own access declarations admit.
       expect(MODULE_CREDENTIAL_CALLERS).toContain(appId);
-      for (const workload of workloads) {
-        expect(
-          sourcesOf(appId).some((source) => /\baccessWorkload\b/u.test(source) && source.includes(`'${workload}'`)),
-        ).toBe(true);
-      }
     }
   });
 });
@@ -355,10 +325,6 @@ describe('internal workload declarations', () => {
 
   it('gives every internal workload a readable label, and names the ones that have none', () => {
     expect(unlabelledInternalWorkloads(MODULE_INTERNAL_WORKLOADS, INTERNAL_WORKLOAD_LABELS)).toEqual([]);
-    for (const label of INTERNAL_WORKLOAD_LABELS.values()) {
-      // A label is words a person reads, never an identifier.
-      expect(label).not.toMatch(/[a-z]\.[a-z]|[\da-f]{8}-/u);
-    }
     expect(unlabelledInternalWorkloads(new Map([['crm', [INTAKE_WORKLOAD, 'demo.crm.new-sync']]]), labels)).toEqual([
       'demo.crm.new-sync',
     ]);

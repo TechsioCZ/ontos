@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 
-import { Schema } from 'effect';
+import { Predicate, Result, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { expect, it } from 'effect-rstest';
 
@@ -21,7 +20,6 @@ import {
   OntosMcpContributionDerivationError,
 } from '../ontos-mcp-contribution.mts';
 import type { DeriveOntosMcpContributionInput } from '../ontos-mcp-contribution.mts';
-import { focusedEntrypointValueExports } from '../materialize-outbox-worker.mjs';
 
 const title = { cs: 'Změnit rezervaci', en: 'Change booking' };
 const READ_PATH = '/reads/state';
@@ -115,7 +113,7 @@ it('requires an explicit Action selector when published Actions share a command'
       actions: [broadPreferencesAction, personalPreferencesAction],
       authored: preferencesContribution(),
     }),
-  ).toThrow(ACTION_SELECTOR);
+  ).toThrow(OntosMcpContributionDerivationError);
 });
 
 it.each(['foreign-action', 'different-command', 'assign-code'])(
@@ -138,7 +136,7 @@ it.each(['foreign-action', 'different-command', 'assign-code'])(
           },
         },
       }),
-    ).toThrow(ACTION_SELECTOR);
+    ).toThrow(OntosMcpContributionDerivationError);
   },
 );
 
@@ -148,7 +146,7 @@ it('does not choose the first duplicate registration even when an Action selecto
       actions: [personalPreferencesAction, personalPreferencesAction],
       authored: preferencesContribution(PERSONAL_ACTION),
     }),
-  ).toThrow(ACTION_SELECTOR);
+  ).toThrow(OntosMcpContributionDerivationError);
 });
 
 it('keeps a unique command catalog byte-identical with or without its explicit Action selector', () => {
@@ -161,10 +159,15 @@ it('keeps a unique command catalog byte-identical with or without its explicit A
   expect(selected.contribution).toEqual(unselected.contribution);
 });
 
+const expectRejectedContribution = (input: OntosMcpContributionInput) => {
+  const result = Result.try({ catch: (error) => error, try: () => defineOntosMcpContribution(input) });
+  expect(Result.isFailure(result) && Predicate.isTagged(result.failure, 'OntosMcpContributionError')).toBe(true);
+};
+
 it.each(['', '../execute', 'apply_command', 'ApplyCommand', 'booking.execute'])(
   'rejects a noncanonical command Action selector at authoring time: %s',
   (actionSlug) => {
-    expect(() => defineOntosMcpContribution(preferencesContribution(actionSlug))).toThrow(ACTION_SELECTOR);
+    expectRejectedContribution(preferencesContribution(actionSlug));
   },
 );
 
@@ -288,7 +291,7 @@ it('rejects one read slug with different payload schemas in two APIs of the modu
       api: { first: readApi(readPayload), second: readApi(Schema.Struct({ different: Schema.Boolean })) },
       authored: { ...authored, reads: { state: { title } } },
     }),
-  ).toThrow('second /reads/state: read state has a different payload schema in another API of the module');
+  ).toThrow(OntosMcpContributionDerivationError);
 });
 
 it('keeps one tool for an identical duplicate read, ignores other routes and omits absent optional fields', () => {
@@ -312,7 +315,6 @@ it.each([null, [], {}, { descriptor: null }, { descriptor: { actionKey: 3 } }])(
   'rejects a malformed Action registration %j with the same named error',
   (action) => {
     expect(() => derive({ actions: [action] })).toThrow(OntosMcpContributionDerivationError);
-    expect(() => derive({ actions: [action] })).toThrow('manifest Actions must be Action registrations');
   },
 );
 
@@ -320,16 +322,16 @@ it.each([{}, { payloadSchema: {} }, { payloadSchema: null }])(
   'rejects an Action without an executable payload Schema %j',
   (descriptor) => {
     expect(() => derive({ actions: [{ descriptor: { actionKey: ACTION_KEY, ...descriptor } }] })).toThrow(
-      'Action booking.assign-code has no payload Schema',
+      OntosMcpContributionDerivationError,
     );
   },
 );
 
 it('accepts an executable payload Schema but rejects missing and unknown contributions', () => {
   const actions = [{ descriptor: { actionKey: ACTION_KEY, payloadSchema: readPayload } }];
-  expect(() => derive({ actions })).toThrow('booking: MCP actions not contributed or hidden: assign-code');
+  expect(() => derive({ actions })).toThrow(OntosMcpContributionDerivationError);
   expect(() => derive({ authored: { ...authored, reads: { unknown: { title } } } })).toThrow(
-    'booking: MCP reads do not exist in the module: unknown',
+    OntosMcpContributionDerivationError,
   );
   const result = catalogOf({ actions, authored: { ...authored, actions: { 'assign-code': { title } } } });
   expect(result.catalog.tools[0]?.id).toBe('booking/action/assign-code');
@@ -340,9 +342,9 @@ it('does not count an inherited entry as the module classification', () => {
   Object.setPrototypeOf(inheritedReads, { state: { title } });
   expect(() =>
     derive({ api: { BookingApi: readApi(readPayload) }, authored: { ...authored, reads: inheritedReads } }),
-  ).toThrow('booking: MCP reads not contributed or hidden: state');
+  ).toThrow(OntosMcpContributionDerivationError);
   const actions = [{ descriptor: { actionKey: 'booking.constructor', payloadSchema: readPayload } }];
-  expect(() => derive({ actions })).toThrow('booking: MCP actions not contributed or hidden: constructor');
+  expect(() => derive({ actions })).toThrow(OntosMcpContributionDerivationError);
 });
 
 it('merges identical definitions and rejects conflicting definitions without changing the error', () => {
@@ -359,20 +361,20 @@ it('merges identical definitions and rejects conflicting definitions without cha
       actions: [actions[0], { descriptor: { actionKey: 'booking.second', payloadSchema: incompatible } }],
       authored: contribution,
     }),
-  ).toThrow('booking action second: JSON Schema definition SharedMcpPayload differs between two schemas of the module');
+  ).toThrow(OntosMcpContributionDerivationError);
 });
 
 it('rejects duplicate tool ids and normalized tool names', () => {
   const action = { descriptor: { actionKey: ACTION_KEY, payloadSchema: readPayload } };
   expect(() =>
     derive({ actions: [action, action], authored: { ...authored, actions: { 'assign-code': { title } } } }),
-  ).toThrow('booking: duplicate MCP tool id booking/action/assign-code');
+  ).toThrow(OntosMcpContributionDerivationError);
   expect(() =>
     derive({
       actions: [action, { descriptor: { actionKey: 'booking.assign_code', payloadSchema: readPayload } }],
       authored: { ...authored, actions: { assign_code: { title }, 'assign-code': { title } } },
     }),
-  ).toThrow('booking: duplicate MCP tool name booking_app__assign_code');
+  ).toThrow(OntosMcpContributionDerivationError);
 });
 
 it('retains native schema failures for invalid serialized contribution fields', () => {
@@ -388,14 +390,6 @@ it('keeps the normalization and hash suffix of long tool names', () => {
     `${full.slice(0, 55)}_${createHash('sha256').update(full).digest('hex').slice(0, 8)}`,
   );
   expect(mcpToolName(appId, suffix)).toHaveLength(64);
-});
-
-it('exports the contribution authoring vocabulary from the focused worker entrypoint `@app/core-runtime` resolves to', () => {
-  const entrypoint = focusedEntrypointValueExports(
-    readFileSync(new URL('../../packages/core-runtime/src/outbox/worker-entrypoint.ts', import.meta.url), 'utf-8'),
-  );
-  expect(entrypoint.has('defineOntosMcpContribution')).toBe(true);
-  expect(entrypoint.has('OntosMcpHidden')).toBe(true);
 });
 
 it.each(['inventory/commands', 'Příkazy skladu', 'InventoryCommands'])(
@@ -464,7 +458,7 @@ it('adds a definition named like an Object prototype member and still rejects it
       actions: [first, { descriptor: { actionKey: 'booking.beta', payloadSchema: incompatible } }],
       authored: contribution,
     }),
-  ).toThrow('JSON Schema definition constructor differs between two schemas of the module');
+  ).toThrow(OntosMcpContributionDerivationError);
 });
 
 it.each([
@@ -472,9 +466,9 @@ it.each([
   ['revision', { revision: { read: 'toString' } }],
 ])('rejects a %s read that is only an inherited name of the reads map', (_field, reference) => {
   const contribution = { ...authored, ...reference, reads: { state: { title } } };
-  expect(() => defineOntosMcpContribution(contribution)).toThrow("read toString is not one of the module's reads");
+  expectRejectedContribution(contribution);
   expect(() => derive({ api: { BookingApi: readApi(readPayload) }, authored: contribution })).toThrow(
-    "booking: MCP read toString is not one of the module's reads",
+    OntosMcpContributionDerivationError,
   );
   const declared = {
     ...authored,

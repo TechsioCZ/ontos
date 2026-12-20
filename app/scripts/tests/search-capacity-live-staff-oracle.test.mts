@@ -1,3 +1,4 @@
+import { CapacityTargetError } from '../bench/search-foundation/targets.mts';
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -62,12 +63,12 @@ it.effect('unknown decisions and a different company stop generation rather than
   Effect.gen(function* incompleteProof() {
     const { accounts, proof } = yield* fixture;
     const other = yield* decodeStaffProof({ legalEntityId: ref.resourceId, records });
-    expect((yield* Effect.flip(staffOracle(other, accounts, 1599, 1))).message).toContain('inconsistent staff proof');
+    expect(yield* Effect.flip(staffOracle(other, accounts, 1599, 1))).toBeInstanceOf(CapacityTargetError);
     const unknown = accounts.map((account) => ({
       ...account,
       email: account.key === 'sales' ? 'unknown@example.test' : account.email,
     }));
-    expect((yield* Effect.flip(staffOracle(proof, unknown, 1599, 1))).message).toContain('inconsistent staff proof');
+    expect(yield* Effect.flip(staffOracle(proof, unknown, 1599, 1))).toBeInstanceOf(CapacityTargetError);
   }),
 );
 

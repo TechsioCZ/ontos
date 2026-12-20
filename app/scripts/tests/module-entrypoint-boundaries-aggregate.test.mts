@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Cause, Effect, Exit } from 'effect';
+import { Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   CUSTOMER_CONTEXT_PRIVATE_CONTRACT_PATH,
@@ -27,9 +27,6 @@ it.live('rejects a private handler re-exported by the actual Customer Context pu
       "import { privateAggregateHandler } from '@app/commerce-customer-context/api';\n",
     );
     const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-    expect(Exit.isFailure(result), Exit.isFailure(result) ? Cause.pretty(result.cause) : privateOrigin).toBe(true);
-    if (Exit.isFailure(result)) {
-      expect(Cause.pretty(result.cause)).toContain(privateOrigin);
-    }
+    expect(Exit.findErrorOption(result)).toMatchObject({ value: { _tag: 'ModuleEntrypointBoundaryError' } });
   }),
 );

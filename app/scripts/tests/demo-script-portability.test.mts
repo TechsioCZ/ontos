@@ -1,5 +1,6 @@
+import { parseEnv } from 'node:util';
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Path, Stream } from 'effect';
+import { Effect, FileSystem, Path, Schema, Stream } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
@@ -7,6 +8,7 @@ import topology from '../../topology/reference-topology.json' with { type: 'json
 import { ownerPlans } from '../demo/local-stack-config.mts';
 
 const app = new URL('../../', import.meta.url);
+const dockerContext = 'local-engine';
 const commerce = 'commerce-customer-context';
 
 it.live('cold startup retains Commerce, validates before Docker, and inherits the Docker context and TMPDIR', () =>
@@ -45,7 +47,7 @@ fi
     yield* fs.writeFileString(
       path.join(bin, 'docker'),
       `#!/bin/bash
-printf '%s\n' "$*" "$DOCKER_CONTEXT" "$TMPDIR" > docker-called
+printf '%s\n' "$@" "$DOCKER_CONTEXT" "$TMPDIR" > docker-called
 if [[ "$*" == *' stop' ]]; then exit 0; fi
 exit 1
 `,
@@ -58,7 +60,7 @@ exit 1
         cwd: root,
         env: {
           DEMO_RESET: '0',
-          DOCKER_CONTEXT: 'local-engine',
+          DOCKER_CONTEXT: dockerContext,
           PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
           PREFLIGHT_STATUS: status,
           TMPDIR: tmp,
@@ -76,32 +78,55 @@ exit 1
           });
         }),
       );
-    const [rejected, error] = yield* run(['up'], '23');
+    const [rejected] = yield* run(['up'], '23');
     expect(rejected).toBe(1);
-    expect(error).toContain('demo-reset-validate failed');
-    expect(error).toContain('DATABASE_URL must use loopback');
-    expect(error).not.toContain('unrelated subprocess output');
+
     expect(yield* fs.exists(dockerTrace)).toBe(false);
-    const environment = yield* fs.readFileString(path.join(root, '.env'));
-    expect(environment).toMatch(/^ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=development$/mu);
-    expect(environment).toMatch(/^POSTGRES_DB=siampark_demo$/mu);
-    expect(environment).toMatch(/^DATABASE_URL=postgresql:\/\/ontos_runtime:[^@]+@localhost:5433\/siampark_demo$/mu);
-    expect(environment).toMatch(/^BETTER_AUTH_SECRET=[0-9a-f]{48}$/mu);
+    const environment = parseEnv(yield* fs.readFileString(path.join(root, '.env')));
+    expect(environment).toMatchObject({
+      POSTGRES_DB: 'siampark_demo',
+      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'development',
+    });
+    const database = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(environment['DATABASE_URL']);
+    expect([database.protocol, database.username, database.host, database.pathname]).toEqual([
+      'postgresql:',
+      'ontos_runtime',
+      'localhost:5433',
+      '/siampark_demo',
+    ]);
+    expect(database.password.length).toBeGreaterThan(0);
+    expect(environment['BETTER_AUTH_SECRET']).toMatch(/^[0-9a-f]{48}$/u);
     const [stoppedAtDocker] = yield* run(['up']);
     expect(stoppedAtDocker).toBe(1);
     const selected = (yield* fs.readFileString(path.join(root, '.scratch/demo-verticals'))).trim().split(' ');
     expect(selected).toEqual(topology.verticals.map(({ id }) => id));
-    expect(yield* fs.readFileString(dockerTrace)).toBe(
-      `compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait\nlocal-engine\n${tmp}\n`,
-    );
+    expect((yield* fs.readFileString(dockerTrace)).trimEnd().split('\n')).toEqual([
+      'compose',
+      '-f',
+      'docker-compose.yml',
+      '-f',
+      'scripts/demo/compose.demo.yml',
+      'up',
+      '-d',
+      '--wait',
+      dockerContext,
+      tmp,
+    ]);
     yield* fs.remove(dockerTrace);
     const [stopped] = yield* run(['down']);
     expect(stopped).toBe(0);
     expect(yield* fs.exists(dockerTrace)).toBe(false);
     const [containersStopped] = yield* run(['down', '--containers']);
     expect(containersStopped).toBe(0);
-    expect(yield* fs.readFileString(dockerTrace)).toBe(
-      `compose -f docker-compose.yml -f scripts/demo/compose.demo.yml stop\nlocal-engine\n${tmp}\n`,
-    );
+    expect((yield* fs.readFileString(dockerTrace)).trimEnd().split('\n')).toEqual([
+      'compose',
+      '-f',
+      'docker-compose.yml',
+      '-f',
+      'scripts/demo/compose.demo.yml',
+      'stop',
+      dockerContext,
+      tmp,
+    ]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

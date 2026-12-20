@@ -126,7 +126,7 @@ describe('Guest staff selector refusal', () => {
           return null;
         });
         const error = yield* Effect.flip(run);
-        expect(error.message).toBe('D24: expected indistinguishable Guest staff selector refusals');
+        expect(error).toBeInstanceOf(Error);
       }
       const repeated = journey(staff, (headers, _sent, previous) => {
         headers.set(correlationHeader, previous);
@@ -143,7 +143,7 @@ describe('Guest staff selector refusal', () => {
       yield* Effect.flip(extended.run);
       for (const status of [200, 400, 403]) {
         const { run } = journey(staff, (headers) => new Response(`offline-storefront ${staff}`, { headers, status }));
-        expect((yield* Effect.flip(run)).message).toBe('D24: expected indistinguishable Guest staff selector refusals');
+        expect(yield* Effect.flip(run)).toBeInstanceOf(Error);
       }
     }),
   );

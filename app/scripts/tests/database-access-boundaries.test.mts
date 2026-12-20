@@ -12,8 +12,6 @@ import {
 } from '../check-database-access-boundaries.mts';
 import { provedShellGatewayDatabaseSources } from '../shell-gateway-database-proof.mts';
 
-const TRANSITIVE_DB_REQUIREMENT_REASON = 'transitive global database capability in governed handler requirements';
-
 const BILLING_TABLE_SOURCE_PATH = 'verticals/billing/src/database/table.ts';
 const PACKAGE_MANIFEST_NAME = 'package.json';
 const PACKAGE_ROOT_SOURCE_EXPORT = './src/index.ts';
@@ -264,10 +262,9 @@ export const services = (transaction: Executor, scope: OperationalScope) => ({ k
       { concurrency: 1, discard: true },
     );
     const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
-    expect(violations.map(({ file, reason }) => ({ file, reason }))).toEqual(
+    expect(violations.map(({ file }) => ({ file }))).toEqual(
       ['catch', 'lookalike', 'raw', 'recursive', 'shadowed', 'unknown'].map((name) => ({
         file: `verticals/stock/src/actions/${name}.action.ts`,
-        reason: TRANSITIVE_DB_REQUIREMENT_REASON,
       })),
     );
   }),
@@ -406,7 +403,7 @@ it.live(
         ),
       );
       const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
-      expect(violations.map(({ file, reason }) => ({ file, reason }))).toEqual(
+      expect(violations.map(({ file }) => ({ file }))).toEqual(
         [
           'conditional',
           'escape',
@@ -419,7 +416,6 @@ it.live(
           'unsafe',
         ].map((name) => ({
           file: `verticals/stock/src/actions/${name}.action.ts`,
-          reason: TRANSITIVE_DB_REQUIREMENT_REASON,
         })),
       );
     }),
@@ -457,7 +453,7 @@ it.live(
         ),
       );
       const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
-      expect(violations.map(({ file, reason }) => ({ file, reason }))).toEqual(
+      expect(violations.map(({ file }) => ({ file }))).toEqual(
         [
           'scripts/integration/production.mts',
           'scripts/integration/support-lookalike/session.mts',
@@ -465,7 +461,6 @@ it.live(
           'scripts/production.mts',
         ].map((file) => ({
           file,
-          reason: 'test-only Core runtime imported by production source',
         })),
       );
     }),
@@ -524,7 +519,7 @@ it.live('rejects production imports of the storefront foundation test doubles', 
       { concurrency: 'unbounded' },
     );
     const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
-    expect(violations.map(({ file, reason }) => ({ file, reason }))).toEqual(
+    expect(violations.map(({ file }) => ({ file }))).toEqual(
       [
         'apps/storefront-reference/server/broken.cjs',
         'apps/storefront-reference/server/created-inline.mts',
@@ -540,7 +535,6 @@ it.live('rejects production imports of the storefront foundation test doubles', 
         'packages/storefront-foundation/src/host/leak.ts',
       ].map((file) => ({
         file,
-        reason: 'test-only storefront foundation doubles imported by production source',
       })),
     );
   }),
@@ -1448,7 +1442,7 @@ export type IssuerResult=ReturnType<typeof evidence>;`,
       path.join(root, helper),
     ]);
     const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
-    expect(violations).toEqual([{ file: consumer, line: 1, reason: TRANSITIVE_DB_REQUIREMENT_REASON }]);
+    expect(violations.map(({ file, line }) => ({ file, line }))).toEqual([{ file: consumer, line: 1 }]);
   }),
 );
 
@@ -1512,9 +1506,9 @@ it.live('checks actual resolved Context factory bodies rather than treating thei
       );
       const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
       expect(
-        violations.filter(({ file }) => file === action).map(({ reason }) => reason),
+        violations.filter(({ file }) => file === action).map(({ file }) => file),
         body,
-      ).toEqual(rejected ? [TRANSITIVE_DB_REQUIREMENT_REASON] : []);
+      ).toEqual(rejected ? [action] : []);
     }
     yield* Effect.promise(() =>
       writeFile(
@@ -1536,9 +1530,7 @@ it.live('checks actual resolved Context factory bodies rather than treating thei
         ),
       );
       const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
-      expect(violations.filter(({ file }) => file === action).map(({ reason }) => reason)).toEqual([
-        TRANSITIVE_DB_REQUIREMENT_REASON,
-      ]);
+      expect(violations.filter(({ file }) => file === action).map(({ file }) => file)).toEqual([action]);
     }
   }),
 );

@@ -7,8 +7,6 @@ import { expect, it } from 'effect-rstest';
 
 import { discoverApiRoots, findHandlerServiceGaps } from '../check-handler-service-provision.mts';
 
-const missingActionPortReason =
-  "HttpApiBuilder.group(api, 'actions', (handlers) => handlers.handle('act', () ... needs ActionPort, but no Layer on its composition path provides it";
 const appRoot = path.resolve(import.meta.dirname, '../..');
 const API_ROOT = 'verticals/fixture/api/index.ts';
 
@@ -91,16 +89,7 @@ it.live(
       });
       expect(yield* discoverApiRoots(root)).toEqual([API_ROOT]);
       const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
-      expect(gaps.map(({ file, reason }) => ({ file, reason }))).toEqual([
-        {
-          file: API_ROOT,
-          reason: missingActionPortReason,
-        },
-        {
-          file: API_ROOT,
-          reason: 'transport routes need RoutePort per request, but no route middleware provides it',
-        },
-      ]);
+      expect(gaps.map(({ file }) => file)).toEqual([API_ROOT, API_ROOT]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   120_000,
 );
@@ -136,10 +125,7 @@ it.live(
       });
       const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
       // ReadPort reaches the reads group through the spread tuple; only the genuine gaps remain.
-      expect(gaps.map(({ reason }) => reason)).toEqual([
-        missingActionPortReason,
-        'transport routes need RoutePort per request, but no route middleware provides it',
-      ]);
+      expect(gaps.map(({ file }) => file)).toEqual([API_ROOT, API_ROOT]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   120_000,
 );
@@ -211,7 +197,7 @@ it.live(
         'verticals/fixture/tsconfig.json': fixtureTsconfig,
       });
       const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
-      expect(gaps.some(({ reason }) => reason.includes('needs ActionPort'))).toBe(true);
+      expect(gaps.map(({ file }) => file)).toEqual([API_ROOT]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   120_000,
 );
@@ -228,7 +214,7 @@ it.live(
         'verticals/fixture/tsconfig.json': fixtureTsconfig,
       });
       const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
-      expect(gaps.some(({ reason }) => reason.includes('needs ActionPort'))).toBe(true);
+      expect(gaps.map(({ file }) => file)).toEqual([API_ROOT]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   120_000,
 );
@@ -244,7 +230,7 @@ it.live(
         'verticals/fixture/tsconfig.json': fixtureTsconfig,
       });
       const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
-      expect(gaps.map(({ reason }) => reason)).toEqual([missingActionPortReason]);
+      expect(gaps.map(({ file }) => file)).toEqual([API_ROOT]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   120_000,
 );

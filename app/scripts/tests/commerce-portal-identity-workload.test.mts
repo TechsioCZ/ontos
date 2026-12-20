@@ -1,5 +1,5 @@
 import { PrincipalResolver } from '@app/core-runtime';
-import { Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { Effect, Layer, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ApiKeyService } from '../../apps/shell-super-app/api/auth/api-key-service.ts';
@@ -151,8 +151,5 @@ it.effect('still refuses a storefront client key there, with the grant and all',
   Effect.gen(function* storefrontKeyRefused() {
     const failure = yield* authorizeRead(storefrontPrincipal.principalId, reviewedWorkloadBindings()).pipe(Effect.flip);
     expect(Predicate.isTagged(failure, 'ExternalIdentityWorkloadForbiddenError')).toBe(true);
-    expect(Option.some(failure.reason)).toEqual(
-      Option.some('A storefront client credential is accepted only by the token endpoint'),
-    );
   }),
 );

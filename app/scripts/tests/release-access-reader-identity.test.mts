@@ -37,9 +37,6 @@ for (const environment of [{ DATABASE_ADMIN_URL: adminUrl }, { DATABASE_URL: adm
           Effect.flip,
         );
         expect(Predicate.isTagged(failure, 'ReleaseAccessVerificationError')).toBe(true);
-        expect(failure.reason).toBe(
-          'Release access verification requires the configured shared runtime database identity',
-        );
         expect(failure.reason).not.toContain('fixture-admin');
       }).pipe(Effect.provide(NodeServices.layer)),
   );

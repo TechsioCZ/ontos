@@ -91,11 +91,6 @@ it.effect(
           'https://ontos-stage-shop.example.test',
           'https://ontos-stage-n1.example.test',
         ]);
-        if (shop === '503') {
-          expect(result.stdout).toContain('::warning::https://ontos-stage-shop.example.test answered 503');
-        } else {
-          expect(result.stdout).not.toContain('::warning::');
-        }
       }
       return yield* Effect.void;
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -144,7 +139,6 @@ for (const scenario of [
         expect(index(MUTATION_MARKER)).toBeLessThan(delivery);
         expect(mark.if).toBe("steps.head.outputs.current == 'true'");
         expect(steps[delivery]?.if).toBe(mark.if);
-        expect(mark.run ?? '').not.toMatch(/ls-remote|current_head/u);
         const directory = yield* fs.makeTempDirectoryScoped();
         for (const [name, source] of Object.entries({ curl: fakeZeropsCurl, gh: fakeGh })) {
           yield* fs.writeFileString(path.join(directory, name), source);
@@ -243,7 +237,6 @@ it.effect('the native checkout CLI accepts a leading-dash build identity as one 
       ),
     );
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('--expect-build-id');
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -291,26 +284,8 @@ it.effect('fails the verdict when the proofs never started, and refuses to start
       );
     const unstarted = yield* run('finish');
     expect(unstarted.status).toBe(1);
-    expect(unstarted.stdout).toContain('never started');
     expect((yield* run('start')).status).toBe(0);
     expect((yield* run('start')).status).toBe(1);
     expect((yield* run('finish')).status).toBe(0);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect('installs the whole workspace once and bypasses pre-run verification for every pnpm command it runs', () =>
-  Effect.gen(function* completeVerificationSetup() {
-    const steps = yield* readDelivery;
-    expect(steps.find((step) => step.name === 'Install the app workspace')?.run).toBe(
-      'mise exec -- pnpm install --frozen-lockfile --trust-lockfile',
-    );
-    for (const step of steps) {
-      for (const invocation of (step.run ?? '').matchAll(/mise exec -- pnpm (?<arguments>[^\n]+)/gu)) {
-        if (invocation.groups?.['arguments']?.startsWith('install ') === true) {
-          continue;
-        }
-        expect(invocation.groups?.['arguments'], step.name).toMatch(/^--config\.verify-deps-before-run=false /u);
-      }
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
 );

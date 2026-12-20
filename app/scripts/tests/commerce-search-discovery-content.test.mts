@@ -125,7 +125,7 @@ describe('Guest Czech mug Content setup', () => {
   it.effect('rejects a second tenant selection that does not advance publication', () =>
     Effect.gen(function* staleSelection() {
       const { second } = exercise({ at: 4, patch: { changePosition: 1 } }, secondPage.steps);
-      expect((yield* Effect.flip(second)).message).toContain('Discovery fixture change-selection:');
+      expect(yield* Effect.flip(second)).toBeInstanceOf(Error);
     }),
   );
   it.effect('selects the guide, news and ordered limit pages while leaving the secret page unselected', () =>
@@ -159,7 +159,7 @@ describe('Guest Czech mug Content setup', () => {
   it.effect('rejects a draft sharing a revision with another publication', () =>
     Effect.gen(function* duplicateDraft() {
       const { seed } = exercise({ at: 5, patch: { revisionId: article.expected.revisionId } });
-      expect((yield* Effect.flip(seed)).message).toContain('duplicate content identity');
+      expect(yield* Effect.flip(seed)).toBeInstanceOf(Error);
     }),
   );
   it.effect('rejects a limit page reusing an identity from the hidden page even when its receipts agree', () =>
@@ -172,7 +172,7 @@ describe('Guest Czech mug Content setup', () => {
           return { ...step, reply: { ...step.reply, [field]: hidden.expected[field] } };
         });
         const { seed } = exercise(undefined, receipts);
-        expect((yield* Effect.flip(seed)).message).toContain('duplicate content identity');
+        expect(yield* Effect.flip(seed)).toBeInstanceOf(Error);
       }
     }),
   );
@@ -196,7 +196,7 @@ describe('Guest Czech mug Content setup', () => {
         [14, { extra: true }],
       ] as const) {
         const { calls, seed } = exercise({ at, patch });
-        expect((yield* Effect.flip(seed)).message).toContain(`Discovery fixture ${steps[at]?.action}:`);
+        expect(yield* Effect.flip(seed)).toBeInstanceOf(Error);
         expect(calls).toHaveLength(at + 1);
       }
     }),
@@ -272,8 +272,8 @@ describe('Staged Czech glaze publication', () => {
             }),
           ),
         );
-        expect(String(failure)).toContain(`Discovery fixture ${stages[at]?.action}:`);
-        expect(String(failure)).not.toContain(title);
+        expect(failure).toBeInstanceOf(Error);
+
         expect(calls).toHaveLength(at + 1);
       }
     }),

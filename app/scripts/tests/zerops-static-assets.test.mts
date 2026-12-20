@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 
@@ -105,7 +105,10 @@ for (const format of ['cjs', 'esm', 'esm-node']) {
           }),
         );
         expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout).toContain('"passed":true');
+        expect(
+          Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ passed: Schema.Boolean })))(result.stdout)
+            .passed,
+        ).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   }

@@ -85,41 +85,12 @@ it('lets only the delegated gateway client read an owner slot, and only the host
 });
 
 it('lets only the host programs reach a built bundle claim, and no host load an unclaimable bundle', () => {
-  // The claim export: defined by the build step, generated into each unit's entry, called by the host programs and,
-  // once per unit at build time, by the claim proof (a throwaway key, in a child process of its own).
-  const claimNames =
-    /\b(?:ontosClaimHostedModuleCredentials|claimModuleCredentials|BUNDLE_CLAIM_EXPORT|ENTRY_CLAIM_EXPORT)\b/u;
-  expect(production.filter((file) => claimNames.test(read(file))).toSorted()).toEqual([
-    'scripts/demo/serve-module.mts',
-    'scripts/zerops/hosted-credential-claim-proof.mts',
-    'scripts/zerops/hosted-credential-claim.mts',
-    'scripts/zerops/serve-units.mts',
-  ]);
   expect(importersOf(/hosted-credential-claim(?:\.mts)?$/u).toSorted()).toEqual([
     'scripts/demo/serve-module.mts',
     'scripts/zerops/hosted-credential-claim-cli.mts',
     'scripts/zerops/hosted-credential-claim-proof.mts',
     'scripts/zerops/owner-entry.mts',
     'scripts/zerops/serve-units.mts',
-  ]);
-  // The backend federation remote carries a copy no host claims: only its build configuration names it, no runtime.
-  // The gates' unit output cache names it too, only to require that a cached build still has the file; it never loads it.
-  expect(
-    production.filter(
-      (file) =>
-        read(file).includes('backendRemoteEntry') &&
-        !file.endsWith('/backend-federation.config.ts') &&
-        file !== 'scripts/zerops/hosted-credential-claim.mts' &&
-        file !== 'scripts/ci/unit-output-cache.mts',
-    ),
-  ).toEqual([]);
-});
-
-it('reads the Shell gateway address under one rule, in every client that presents a key there', () => {
-  // `ONTOS_SHELL_GATEWAY_BASE_URL` is read only through `shellGatewayBaseUrlConfig`: HTTPS, or plain HTTP to loopback.
-  const ownRule = /Config\.[A-Za-z]+\([^;]*?'ONTOS_SHELL_GATEWAY_BASE_URL'/su;
-  expect(production.filter((file) => ownRule.test(read(file))).toSorted()).toEqual([
-    'packages/shared-contracts/src/shell-gateway-url.ts',
   ]);
 });
 

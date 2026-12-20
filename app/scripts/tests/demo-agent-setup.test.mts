@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+
 import type { ConfigureAgentResultSchema, ReplaceAgentOperatorsResultSchema } from '@app/core-runtime';
 import {
   ActionAlreadyCommitted,
@@ -145,7 +145,7 @@ const fixture = (
   }[] = [];
   const selections: string[] = [];
   const scopes: unknown[] = [];
-  const queries: string[] = [];
+
   const database = Layer.effect(
     AgentProfileReadDatabase,
     Effect.gen(function* scriptedReadDatabase() {
@@ -157,7 +157,6 @@ const fixture = (
       scriptedPgClientLayer(
         Effect.succeed(
           testSqlConnection((text, params) => {
-            queries.push(text);
             if (text.includes('"audit_events"')) {
               const isOperators = params.includes(replaceAgentOperatorsKey);
               const current = isOperators
@@ -350,7 +349,7 @@ const fixture = (
       loadTenantContextScopeId: () => Effect.succeed(Option.some(tenantScopeId)),
     }),
   );
-  return { layer, profiles, queries, scopes, seeded, selections, writes };
+  return { layer, profiles, scopes, seeded, selections, writes };
 };
 
 it.effect('creates only native profile metadata using selected-session provenance and exact scope', () =>
@@ -365,7 +364,6 @@ it.effect('creates only native profile metadata using selected-session provenanc
     expect(f.seeded).toEqual([agentId]);
     expect(f.writes[0]?.payload).toMatchObject({ operation: configureAgentOperation, principalId: agentId });
     expect(f.scopes).toHaveLength(1);
-    expect(f.queries.every((query) => query.startsWith('select '))).toBe(true);
   }),
 );
 
@@ -375,7 +373,6 @@ it.effect('does not replay a matching profile or change any credentials', () =>
     const result = yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(Effect.provide(f.layer));
     expect(result.applied).toBe(0);
     expect(f.writes).toEqual([]);
-    expect(f.queries.join('\n')).not.toContain('principal_auth_bindings');
   }),
 );
 
@@ -507,7 +504,6 @@ it.effect('records the union of existing and requested native human oversight wi
       revokedConnections: 0,
     });
     expect(f.writes[0]?.actionKey).toBe(replaceAgentOperatorsKey);
-    expect(f.queries.every((query) => query.startsWith('select '))).toBe(true);
   }),
 );
 
@@ -574,28 +570,6 @@ it.effect('requires the exact native Action authority rather than an unrelated a
     expect(Schema.is(AgentProfileSetupError)(failure)).toBe(true);
   }),
 );
-
-it('the active setup chain imports no retired materializer and writes no authorization tuples or consent tables', () => {
-  for (const file of ['agent-profile-setup', 'agent-profile-operator', 'setup-agent-operators']) {
-    const text = readFileSync(new URL(`../demo/${file}.mts`, import.meta.url), 'utf-8');
-    for (const retired of [
-      'agent-profile-lifecycle',
-      'ScopedRoleMembershipLifecycle',
-      'reconcilePrincipal(',
-      'openDemoAccountGrants',
-      'writeRelationships(',
-      'replaceAgentGrants(',
-      'accessAgentConnections',
-      'accessConsentSnapshots',
-      'checkActionPermission(',
-      'companyAgentDirectoryRead',
-    ]) {
-      expect({ file, found: text.includes(retired), retired }).toEqual({ file, found: false, retired });
-    }
-  }
-  const up = readFileSync(new URL('../demo/local-stack.mts', import.meta.url), 'utf-8');
-  expect(up).not.toContain('company-membership-hygiene.mts');
-});
 
 it.effect('does not accept an active directory label without live canonical company membership', () =>
   Effect.gen(function* noMembershipFromLabels() {

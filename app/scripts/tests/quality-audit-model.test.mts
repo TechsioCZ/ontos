@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Array as EffectArray, Effect, Order, Schema } from 'effect';
+import { Predicate, Array as EffectArray, Effect, Order, Schema } from 'effect';
 import { expect, it, layer } from 'effect-rstest';
 
 import { buildKnipModel, KnipConfigSchema } from '../../quality-audit/knip-model.mts';
@@ -14,7 +14,7 @@ import { runPinnedKnip } from './quality-audit-test-support.mts';
 const nativePlatformModule = '@effect/platform-node';
 const counterfeitModule = './counterfeit.mts';
 const nativeProgramMain = 'NodeRuntime.runMain(program);';
-const nativeRstestReason = 'Native Rstest beforeEach';
+
 const fakeMtsImport = "from './counterfeit.mts'";
 const fakeTsImport = "from './counterfeit.ts'";
 const operatorFile = 'scripts/operator.mts';
@@ -40,7 +40,7 @@ const moduleFederationConfigFile = 'module-federation.config.ts';
 const operatorScriptPattern = 'scripts/**/*.mts';
 const rstestConfigFile = 'rstest.config.ts';
 const auditConsumersFile = '.audit/consumers.mts';
-const rstestEnvironmentReason = 'Rstest testEnvironment consumer';
+
 const appRoot = path.resolve(import.meta.dirname, '../..');
 const nativeRoutesWorkspace = 'apps/native-routes';
 const nativeRoutesRoot = `${nativeRoutesWorkspace}/src/routes/[lang]`;
@@ -56,8 +56,7 @@ const nativeEffectProcessImport = "import { ChildProcess as Process } from 'effe
 const sourceScriptsPattern = 'scripts/**/*.mts';
 const esbuildRootDeclaration = "const rootDirectory = paths.resolve(import.meta.dirname, '..', '..', '..', '..');";
 const esbuildCwdOptions = '{ cwd: rootDirectory }';
-const nativeSubprocessReason = 'Native Node subprocess';
-const nativePlaywrightReason = 'Native Playwright webServer.command';
+
 const playwrightPackageName = '@playwright/test';
 const playwrightConfigFile = 'playwright.config.ts';
 const playwrightImportSource = `import { defineConfig } from '${playwrightPackageName}';`;
@@ -96,6 +95,8 @@ const expectPageDuplicatePolicy = (
   const ignored = model.config.workspaces?.[owner]?.ignoreIssues?.[String.raw`src/routes/\[lang\]/page.tsx`] ?? [];
   expect(ignored.includes('duplicates')).toBe(allowed);
 };
+const exportedNames = (report: typeof ReportSchema.Type) =>
+  report.issues.flatMap((issue) => issue.exports.map(({ name }) => name));
 const unusedDevDependencies = (report: typeof ReportSchema.Type, file: string): readonly string[] =>
   report.issues.find((issue) => issue.file === file)?.devDependencies.map((finding) => finding.name) ?? [];
 const stringify = (value: Schema.Json) =>
@@ -388,7 +389,7 @@ it.live(
       return {
         model: built,
         targets: built.evidence
-          .filter(({ reason }) => reason === 'Rstest setupFiles consumer')
+          .filter((fact) => fact.kind === 'file' && fact.source.endsWith(rstestConfigFile))
           .map(({ target }) => target),
       };
     });
@@ -524,7 +525,7 @@ walk({ dirname: process.argv[2], rootDir: process.argv[2], entryName: 'index', i
         write(root, packagePath, '{"name":"@fixture/native-routes"}');
       }
       const disconnected = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
-      expect(disconnected.evidence.some((fact) => fact.reason.startsWith('Modern native'))).toBe(false);
+      expect(disconnected.evidence.some((fact) => fact.target.includes(nativeRoutesRoot))).toBe(false);
     }
   }),
 );
@@ -575,7 +576,9 @@ it.live(
       `${workspace}/${fixtureFile}`,
     );
     const modeled = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
-    const processSources = modeled.evidence.filter((fact) => fact.reason.startsWith(nativePlaywrightReason));
+    const processSources = modeled.evidence.filter(
+      (fact) => fact.kind === 'file' && fact.source.endsWith(playwrightConfigFile),
+    );
     expect(processSources.map((fact) => ({ owner: fact.owningManifest, target: fact.target }))).toEqual([
       { owner: manifestFile, target: fixtureFile },
     ]);
@@ -598,7 +601,9 @@ it.live(
       write(root, configFile, playwrightConfigSource(server));
       const positive = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
       expect(
-        positive.evidence.filter((fact) => fact.reason.startsWith(nativePlaywrightReason)).map((fact) => fact.target),
+        positive.evidence
+          .filter((fact) => fact.kind === 'file' && fact.source.endsWith(playwrightConfigFile))
+          .map((fact) => fact.target),
       ).toEqual([fixtureFile]);
     }
     const command = `node ${fixtureFile}`;
@@ -633,7 +638,7 @@ it.live(
       write(root, configFile, source);
       const rejected = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
       expect(
-        rejected.evidence.some((fact) => fact.reason.startsWith(nativePlaywrightReason)),
+        rejected.evidence.some((fact) => fact.kind === 'file' && fact.source.endsWith(playwrightConfigFile)),
         source,
       ).toBe(false);
     }
@@ -646,13 +651,17 @@ it.live(
     ]) {
       write(root, manifestFile, yield* stringify(owner));
       const rejected = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
-      expect(rejected.evidence.some((fact) => fact.reason.startsWith(nativePlaywrightReason))).toBe(false);
+      expect(rejected.evidence.some((fact) => fact.kind === 'file' && fact.source.endsWith(playwrightConfigFile))).toBe(
+        false,
+      );
     }
     write(root, manifestFile, manifestSource);
     write(root, configFile, 'export default {};');
     write(root, `${workspace}/tests/${playwrightConfigFile}`, actualSource);
     const foreignConfig = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
-    expect(foreignConfig.evidence.some((fact) => fact.reason.startsWith(nativePlaywrightReason))).toBe(false);
+    expect(
+      foreignConfig.evidence.some((fact) => fact.kind === 'file' && fact.source.endsWith(playwrightConfigFile)),
+    ).toBe(false);
   }),
 );
 
@@ -1195,7 +1204,7 @@ it.live(
     };
     const consumerPath = path.join(root, auditConsumersFile);
     const model = yield* buildKnipModel(root, config, consumerPath).pipe(Effect.provide(NodeServices.layer));
-    const bundled = model.evidence.filter((fact) => fact.reason.startsWith('Native esbuild subprocess'));
+    const bundled = model.evidence.filter((fact) => fact.kind === 'file');
     for (const [source, target, workspace] of [
       [shellConsumer, shellInput, shell],
       [shellConsumer, crossInput, shell],
@@ -1273,7 +1282,6 @@ it.live(
         actual.evidence.some(
           (fact) =>
             fact.kind === 'file' &&
-            fact.reason.startsWith('Native esbuild subprocess') &&
             [actualShell, actualReceiver].includes(fact.source) &&
             path.resolve(root, fact.workspace, fact.target) === path.join(root, target),
         ),
@@ -1447,7 +1455,7 @@ it.live(
       },
       consumerPath,
     ).pipe(Effect.provide(NodeServices.layer));
-    const subprocesses = model.evidence.filter((fact) => fact.reason.startsWith(nativeSubprocessReason));
+    const subprocesses = model.evidence.filter((fact) => fact.kind === 'file');
     expect(
       subprocesses.some((fact) => fact.workspace === shell && fact.target === '../../scripts/native.fixture.mts'),
     ).toBe(true);
@@ -1496,7 +1504,7 @@ it.live(
       actual.evidence.some(
         (fact) =>
           fact.source === shellSource &&
-          fact.reason.startsWith(nativeSubprocessReason) &&
+          fact.kind === 'file' &&
           fact.target === '../../scripts/integration/fixtures/native-owner-process.mts',
       ),
     ).toBe(true);
@@ -1504,7 +1512,7 @@ it.live(
       actual.evidence.some(
         (fact) =>
           fact.source === coreSource &&
-          fact.reason.startsWith(nativeSubprocessReason) &&
+          fact.kind === 'file' &&
           fact.target === 'tests/fixtures/outbox-worker-process.fixture.ts',
       ),
     ).toBe(true);
@@ -1636,7 +1644,7 @@ it.live(
     write(root, 'src/schema.ts', "export { inventoryStockItems, unrelatedSchemaHelper } from './inventory-table.ts';");
     const model = yield* buildKnipModel(root, { entry: [indexFile] }).pipe(Effect.provide(NodeServices.layer));
     const reflected = model.evidence
-      .filter((fact) => fact.reason.startsWith('Drizzle reflective schema consumer'))
+      .filter((fact) => fact.target.startsWith('src/schema.ts#'))
       .map((fact) => fact.target);
     expect(reflected).toContain('src/schema.ts#inventoryStockItems');
     expect(reflected).not.toContain('src/schema.ts#unrelatedSchemaHelper');
@@ -1652,11 +1660,7 @@ it.live(
       .pipe(Effect.provide(NodeServices.layer))
       .pipe(
         Effect.flip,
-        Effect.map((error) =>
-          expect(Schema.decodeUnknownSync(Schema.Struct({ reason: Schema.String }))(error).reason).toMatch(
-            /Invalid quality model source/u,
-          ),
-        ),
+        Effect.map((error) => expect(Predicate.isTagged(error, 'KnipModelError')).toBe(true)),
       );
   }),
 );
@@ -1785,11 +1789,9 @@ it.live(
         (fact) => fact.kind === 'type' && fact.target.endsWith('shared/actions/orphan.ts#OrphanPayload'),
       ),
     ).toBe(true);
-    expect(
-      model.evidence.some(
-        (fact) => fact.reason.includes('shared contract leaf') && fact.source.endsWith('src/internal-alias.ts'),
-      ),
-    ).toBe(false);
+    expect(model.evidence.some((fact) => fact.kind === 'export' && fact.source.endsWith('src/internal-alias.ts'))).toBe(
+      false,
+    );
     expect(model.evidence.some((fact) => fact.target.endsWith('src/api/status.read.ts#readStatus'))).toBe(true);
     expect(model.evidence.some((fact) => fact.target.endsWith('src/api/status.read.ts#StatusOwner'))).toBe(true);
     expect(model.evidence.some((fact) => fact.target.endsWith('src/api/status.read.ts#unusedReadNeighbor'))).toBe(
@@ -1940,7 +1942,6 @@ it.live(
     expect(mismatch.producerManifest).toBe(path.join(root, producer, packageFile));
     expect(mismatch.producerResolved).toBe(realpathSync(path.join(root, producerTarget, 'index.js')));
     expect(mismatch.resolved).toBe(realpathSync(path.join(root, ownerTarget, 'index.js')));
-    expect(mismatch.reason).toMatch(/different canonical target/u);
     const run = yield* runPinnedKnip(root, consumerPath, differentCopies).pipe(Effect.provide(NodeServices.layer));
     expect(run.status, run.stderr).toBe(1);
     const report = Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(run.stdout);
@@ -2177,7 +2178,9 @@ it.live(
       ].join('\n'),
     );
     const model = yield* buildKnipModel(root, { entry: [configFile] }).pipe(Effect.provide(NodeServices.layer));
-    const environments = model.evidence.filter((fact) => fact.reason === rstestEnvironmentReason);
+    const environments = model.evidence.filter(
+      (fact) => fact.kind === 'dependency' && ['happy-dom', 'jsdom'].includes(fact.target),
+    );
     expect(environments.map((fact) => fact.target)).toEqual(['happy-dom', 'jsdom', 'happy-dom']);
     expect(environments[0]).toEqual(
       expect.objectContaining({
@@ -2196,7 +2199,9 @@ it.live(
       );
       const dynamic = yield* buildKnipModel(root, { entry: [configFile] }).pipe(Effect.provide(NodeServices.layer));
       expect(
-        dynamic.evidence.filter((fact) => fact.reason === rstestEnvironmentReason).map((fact) => fact.target),
+        dynamic.evidence
+          .filter((fact) => fact.kind === 'dependency' && ['happy-dom', 'jsdom'].includes(fact.target))
+          .map((fact) => fact.target),
       ).toEqual(['happy-dom']);
     }
   }),
@@ -2228,9 +2233,12 @@ it.live(
       },
       consumerPath,
     ).pipe(Effect.provide(NodeServices.layer));
-    expect(model.evidence.some((fact) => fact.reason === rstestEnvironmentReason && fact.target === 'happy-dom')).toBe(
-      true,
-    );
+    expect(
+      model.evidence.some(
+        (fact) =>
+          fact.kind === 'dependency' && ['happy-dom', 'jsdom'].includes(fact.target) && fact.target === 'happy-dom',
+      ),
+    ).toBe(true);
     for (const [consumerFiles, expectedUnused] of [
       [model.consumerFiles, false],
       [model.consumerFiles.map((file) => ({ ...file, source: '' })), true],
@@ -2291,10 +2299,7 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
       };
       const consumerPath = path.join(root, auditConsumersFile);
       const model = yield* buildKnipModel(root, config, consumerPath);
-      const aliases = model.evidence.filter(
-        (fact) =>
-          (fact.source === action || fact.source === message) && fact.reason.startsWith('Generated Outbox Message'),
-      );
+      const aliases = model.evidence.filter((fact) => fact.source === action || fact.source === message);
       expect(aliases).toHaveLength(9);
       const run = yield* runPinnedKnip(root, consumerPath, model);
       const report = yield* Schema.decodeEffect(Schema.fromJsonString(ReportSchema))(run.stdout);
@@ -2449,7 +2454,11 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
       expectPageDuplicatePolicy(duplicateImportedPreload, owner, false);
       yield* runPinnedKnip(root, consumerPath, duplicateImportedPreload);
       const duplicatedImportRun = yield* readKnipReport();
-      expect(duplicatedImportRun.stdout).toContain('OtherPreload');
+      expect(
+        Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(duplicatedImportRun.stdout).issues.flatMap(
+          (issue) => issue.exports.map(({ name }) => name),
+        ),
+      ).toContain('OtherPreload');
       write(
         root,
         page,
@@ -2538,7 +2547,9 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
           ).not.toContain('duplicates');
           yield* runPinnedKnip(root, consumerPath, extraLoaderAlias);
           const aliasRun = yield* readKnipReport();
-          expect(aliasRun.stdout).toContain('HiddenAlias');
+          expect(
+            exportedNames(Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(aliasRun.stdout)),
+          ).toContain('HiddenAlias');
         }
       });
       yield* verifyLoaderAliasControls();
@@ -2555,8 +2566,16 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
       yield* runPinnedKnip(root, consumerPath, neighbor);
       const invalidRun = yield* readKnipReport();
       expect(invalidRun.status).toBe(1);
-      expect(invalidRun.stdout).toContain('Unused');
-      expect(invalidRun.stdout).toContain('OtherUnused');
+      expect(
+        Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(invalidRun.stdout).issues.flatMap((issue) =>
+          issue.exports.map(({ name }) => name),
+        ),
+      ).toContain('Unused');
+      expect(
+        Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(invalidRun.stdout).issues.flatMap((issue) =>
+          issue.exports.map(({ name }) => name),
+        ),
+      ).toContain('OtherUnused');
       write(
         root,
         page,
@@ -2571,7 +2590,11 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
       yield* runPinnedKnip(root, consumerPath, extraPageAlias);
       const extraAliasRun = yield* readKnipReport();
       expect(extraAliasRun.status).toBe(1);
-      expect(extraAliasRun.stdout).toContain('OtherPage');
+      expect(
+        Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(extraAliasRun.stdout).issues.flatMap((issue) =>
+          issue.exports.map(({ name }) => name),
+        ),
+      ).toContain('OtherPage');
       write(
         root,
         `${owner}/vertical.manifest.ts`,
@@ -2614,7 +2637,11 @@ layer(NodeServices.layer)('finite dynamic quality consumers', (testing) => {
       yield* runPinnedKnip(root, consumerPath, noPublicComponent);
       const noComponentRun = yield* readKnipReport();
       expect(noComponentRun.status).toBe(1);
-      expect(noComponentRun.stdout).toContain('RecordsPage');
+      expect(
+        Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(noComponentRun.stdout).issues.flatMap((issue) =>
+          issue.exports.map(({ name }) => name),
+        ),
+      ).toContain('RecordsPage');
     }),
   );
 });
@@ -2666,7 +2693,7 @@ it.live(
     expect(
       EffectArray.sort(
         model.evidence
-          .filter((fact) => fact.reason.startsWith('Native top-level NodeRuntime'))
+          .filter((fact) => fact.kind === 'entry' && fact.target.startsWith('scripts/'))
           .map((fact) => fact.target),
         Order.String,
       ),
@@ -2699,12 +2726,7 @@ it.live(
       workspaces: { '.': { entry: [], project: [] }, 'verticals/*': { entry: [], project: ['**/*.mts'] } },
     }).pipe(Effect.provide(NodeServices.layer));
     for (const file of operators) {
-      expect(
-        real.evidence.some(
-          (fact) =>
-            fact.source === file && fact.kind === 'entry' && fact.reason.startsWith('Native top-level NodeRuntime'),
-        ),
-      ).toBe(true);
+      expect(real.evidence.some((fact) => fact.source === file && fact.kind === 'entry')).toBe(true);
     }
   }),
 );
@@ -2748,7 +2770,9 @@ it.live(
     };
     const model = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
     const targets = EffectArray.sort(
-      model.evidence.filter((fact) => fact.reason.startsWith(nativeRstestReason)).map((fact) => fact.target),
+      model.evidence
+        .filter((fact) => fact.kind === 'export' && fact.target.startsWith(`${producer}#`))
+        .map((fact) => fact.target),
       Order.String,
     );
     expect(targets).toEqual(
@@ -2790,7 +2814,9 @@ it.live(
     ]) {
       write(root, consumer, invalid);
       const control = yield* buildKnipModel(root, base).pipe(Effect.provide(NodeServices.layer));
-      expect(control.evidence.some((fact) => fact.reason.startsWith(nativeRstestReason))).toBe(false);
+      expect(control.evidence.some((fact) => fact.kind === 'export' && fact.target.startsWith(`${producer}#`))).toBe(
+        false,
+      );
     }
     write(root, consumer, source);
     for (const invalid of [
@@ -2802,7 +2828,9 @@ it.live(
     ]) {
       write(root, config, invalid);
       const control = yield* buildKnipModel(root, base).pipe(Effect.provide(NodeServices.layer));
-      expect(control.evidence.some((fact) => fact.reason.startsWith(nativeRstestReason))).toBe(false);
+      expect(control.evidence.some((fact) => fact.kind === 'export' && fact.target.startsWith(`${producer}#`))).toBe(
+        false,
+      );
     }
   }),
 );
@@ -2840,7 +2868,9 @@ it.live(
     ).pipe(Effect.provide(NodeServices.layer));
     expect(
       EffectArray.sort(
-        model.evidence.filter((fact) => fact.reason.startsWith('Native import.meta.main')).map((fact) => fact.target),
+        model.evidence
+          .filter((fact) => fact.kind === 'entry' && fact.target.startsWith('scripts/'))
+          .map((fact) => fact.target),
         Order.String,
       ),
     ).toEqual(['scripts/exit.mts', operatorFile, 'scripts/runtime.mts']);
@@ -2903,11 +2933,7 @@ it.live(
     const consumerPath = path.join(root, auditConsumersFile);
     const base = { entry: [], node: false, project: [operatorScriptPattern] };
     const model = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
-    const roots = model.evidence.filter(
-      (fact) =>
-        fact.reason.startsWith('Native top-level Command CLI') ||
-        fact.reason.startsWith('Documented direct-node wrapper'),
-    );
+    const roots = model.evidence.filter((fact) => fact.kind === 'entry' && fact.target.startsWith('scripts/'));
     expect(
       EffectArray.sort(
         roots.map((fact) => fact.target),
@@ -3047,7 +3073,11 @@ it.live(
     const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(run.stdout);
     expect(report.issues.filter((issue) => issue.files.length > 0).map((issue) => issue.file)).not.toContain(file);
     for (const [index] of invalid.entries()) {
-      expect(run.stdout).toContain(`scripts/not-generator-${index}.mts`);
+      expect(
+        Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(run.stdout).issues.flatMap((issue) =>
+          issue.files.map(({ name }) => name),
+        ),
+      ).toContain(`scripts/not-generator-${index}.mts`);
     }
     const actual = 'verticals/facility-operations/scripts/seed/assets-sql.mts';
     write(root, 'verticals/facility-operations/package.json', '{"name":"@fixture/facility","type":"module"}');
@@ -3094,7 +3124,7 @@ it.live(
     const model = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
     expect(
       model.evidence
-        .filter((fact) => fact.reason.startsWith('Native manifest-invoked Rstest'))
+        .filter((fact) => fact.kind === 'entry' && fact.target.endsWith('.test.ts'))
         .map((fact) => fact.target),
     ).toEqual(['src/routes/[lang]/documents.test.ts']);
     const run = yield* runPinnedKnip(root, consumerPath, model).pipe(Effect.provide(NodeServices.layer));
@@ -3115,7 +3145,7 @@ it.live(
     ] satisfies [string, string][]) {
       write(root, file, invalid);
       const control = yield* buildKnipModel(root, base).pipe(Effect.provide(NodeServices.layer));
-      expect(control.evidence.some((fact) => fact.reason.startsWith('Native manifest-invoked Rstest'))).toBe(false);
+      expect(control.evidence.some((fact) => fact.kind === 'entry' && fact.target.endsWith('.test.ts'))).toBe(false);
       write(root, config, source);
       write(root, manifest, script);
     }
@@ -3207,7 +3237,7 @@ it.live(
     };
     const consumerPath = path.join(root, auditConsumersFile);
     const model = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
-    const evidence = model.evidence.filter((fact) => fact.reason.startsWith('TypeScript consumes the adjacent'));
+    const evidence = model.evidence.filter((fact) => fact.kind === 'export' && fact.target.includes('.d.mts#'));
     expect(evidence).toHaveLength(2);
     expect(evidence[0]).toMatchObject({
       kind: 'export',
@@ -3265,7 +3295,7 @@ it.live(
     const model = yield* buildKnipModel(root, {
       workspaces: { '.': { entry: [], project: [] }, 'verticals/*': { entry: [], project: ['**/*.{ts,mjs,mts}'] } },
     }).pipe(Effect.provide(NodeServices.layer));
-    expect(model.evidence.filter((fact) => fact.reason.startsWith('TypeScript consumes the adjacent'))).toMatchObject([
+    expect(model.evidence.filter((fact) => fact.kind === 'export' && fact.target.includes('.d.mts#'))).toMatchObject([
       {
         kind: 'export',
         source: `${owner}/tests/unit/variant-weights.test.ts`,
@@ -3387,9 +3417,7 @@ it.live(
       nativeReport.issues.find((issue) => issue.file === sourcePath(original))?.exports.map(({ name }) => name),
     ).toContain(proposal);
     const model = yield* buildKnipModel(root, base, consumerPath).pipe(Effect.provide(NodeServices.layer));
-    const evidence = model.evidence.filter(
-      (fact) => fact.reason === 'Generated Action HTTP parked-proposal public contract',
-    );
+    const evidence = model.evidence.filter((fact) => fact.kind === 'export' && fact.target.endsWith(`#${proposal}`));
     expect(evidence.map(({ target }) => target)).toEqual([`${sourcePath(original)}#${proposal}`]);
     expect(evidence[0]).toMatchObject({ kind: 'export', source: sourcePath(original), workspace: owner });
     expect(evidence[0]?.line).toBeGreaterThan(0);

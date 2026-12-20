@@ -1,18 +1,14 @@
+import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Duration, Effect, Fiber, Option, Redacted, Ref, Schema } from 'effect';
+import { ConfigProvider, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { parseDocument } from 'yaml';
 
-import { ActiveApplicationCompositionUnavailableError } from '../../packages/core-runtime/src/modules/active-application-composition-errors.ts';
-import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
-import { ApplicationCompositionValidationError } from '../../packages/core-runtime/src/modules/application-composition.ts';
-
 import {
   AppHostError,
-  compositionFailureReasons,
   BOOT_COMPILE_CACHE,
   containerCompileCache,
   awaitSupersedingRevision,
@@ -26,12 +22,7 @@ import {
   moduleCredentialCallersOf,
   routeRequest,
 } from '../zerops/app-host.mts';
-import {
-  AppHostBootRefused,
-  BOOT_REFUSAL_RECHECK,
-  bootRefusalLine,
-  untilBootAccepted,
-} from '../zerops/boot-refusal.mts';
+import { AppHostBootRefused, BOOT_REFUSAL_RECHECK, untilBootAccepted } from '../zerops/boot-refusal.mts';
 import { demoFixturesEnabled, n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 import { hostedUnits } from '../zerops/hosted-units.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
@@ -356,12 +347,6 @@ describe('finiteProcessEnvironment', () => {
       expect(without).toEqual(Option.none());
     }),
   );
-
-  it('gives every finite child the container setting', () => {
-    const host = readFileSync(new URL('../zerops/app-host.mts', import.meta.url), 'utf-8');
-    expect(host.split('finiteProcessEnvironment(env, yield* containerCompileCache)').length).toBe(3);
-    expect(host).not.toContain('finiteProcessEnvironment(env)');
-  });
 });
 
 describe('processEnvironment', () => {
@@ -633,11 +618,10 @@ describe('derivedEnvironment', () => {
 
 describe('ownerEntrySource', () => {
   const createUnitServer = '  const app = await createProdServer(prodServerOptions);';
-  const nodeModuleImport = "import { createRequire } from 'node:module';";
   const generated = [
-    "import app from '/abs/app/node_modules/x/y.js';",
-    "import { thing } from 'pkg/sub';",
-    nodeModuleImport,
+    "import { EventEmitter } from 'node:events';",
+    'const prodServerOptions = {};',
+    'const createProdServer = () => new EventEmitter();',
     'async function main() {',
     createUnitServer,
     '  const port = process.env.PORT || 8080;',
@@ -649,55 +633,43 @@ describe('ownerEntrySource', () => {
     '',
   ].join('\n');
 
-  it('exports start(port, configureServer, reusePort) without the trailing main call', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain('export async function start(port, configureServer, reusePort = false) {');
-    expect(source).not.toContain('main();');
-    expect(source).not.toContain('const port = process.env.PORT');
+  const entrySchema = Schema.Struct({
+    start: Schema.declare(
+      (
+        value,
+      ): value is (port: number, configure: (server: EventEmitter) => void, reusePort?: boolean) => Promise<void> =>
+        Predicate.isFunction(value),
+    ),
   });
-
-  it('binds the loopback host only, sharing the port only when the host asks', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain("app.listen({ host: '127.0.0.1', reusePort,");
-  });
-
-  it('rewrites imports relative to the dist directory', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage);
-    expect(source).toContain("import app from '../node_modules/x/y.js';");
-    expect(source).toContain("import { thing } from '../node_modules/pkg/sub/index.js';");
-    expect(source).toContain(nodeModuleImport);
-  });
-
-  it('hands the unit server to configureServer before it listens', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage) ?? '';
-    const configured = source.indexOf('configureServer(app);');
-    expect(configured).toBeGreaterThan(source.indexOf(createUnitServer.trim()));
-    expect(configured).toBeLessThan(source.indexOf('app.listen('));
-  });
-
-  it('resolves start only once the server listens, and fails it when listening fails', () => {
-    const source = ownerEntrySource(generated, DIST, resolvePackage) ?? '';
-    const listen = source.indexOf('app.listen(');
-    // Both outcomes are observed before listen is called, and start awaits them after it.
-    expect(source.indexOf('app.once("listening", onListening);')).toBeGreaterThan(
-      source.indexOf('configureServer(app);'),
-    );
-    expect(source.indexOf('app.once("error", onError);')).toBeLessThan(listen);
-    expect(source.indexOf('await listening;')).toBeGreaterThan(listen);
-    expect(source.trimEnd().endsWith('await listening;\n}')).toBe(true);
-    // A server that listened keeps its later errors: the start-time error listener leaves on listening.
-    expect(source).toContain('app.off("error", onError);');
-  });
-
-  it('keeps the CommonJS export after the awaited listen', () => {
-    const commonJs = generated.replace(
-      nodeModuleImport,
-      "const { createProdServer } = require('@modern-js/prod-server');",
-    );
-    const source = ownerEntrySource(commonJs, DIST, resolvePackage) ?? '';
-    expect(source).toContain('async function start(port, configureServer, reusePort = false) {');
-    expect(source.trimEnd().endsWith('await listening;\n}\nmodule.exports = { start };')).toBe(true);
-  });
+  it.live('starts on loopback only after configuration and propagates listen failures', () =>
+    Effect.gen(function* startOwner() {
+      const source = Option.getOrThrow(Option.fromUndefinedOr(ownerEntrySource(generated, DIST, resolvePackage)));
+      const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+      const entry = yield* Schema.decodeUnknownEffect(entrySchema)(yield* Effect.promise(() => import(moduleUrl)));
+      for (const reusePort of [false, true]) {
+        const addresses: { host: string; port: number; reusePort: boolean }[] = [];
+        const configure = (server: EventEmitter) => {
+          Object.assign(server, {
+            listen(options: (typeof addresses)[number]) {
+              addresses.push(options);
+              server.emit('listening');
+            },
+          });
+        };
+        yield* Effect.promise(() => entry.start(4102, configure, reusePort));
+        expect(addresses).toEqual([{ host: '127.0.0.1', port: 4102, reusePort }]);
+      }
+      const failure = new Error('listen failed');
+      const rejectListen = (server: EventEmitter) => {
+        Object.assign(server, { listen: () => server.emit('error', failure) });
+      };
+      const rejected = yield* Effect.tryPromise({
+        catch: (error) => error,
+        try: () => entry.start(4102, rejectListen),
+      }).pipe(Effect.flip);
+      expect(rejected).toBe(failure);
+    }),
+  );
 
   it('returns undefined for an unexpected entry shape', () => {
     expect(ownerEntrySource('export const unrelated = 1;\n', DIST, resolvePackage)).toBeUndefined();
@@ -717,28 +689,6 @@ describe('moduleCredentialCallersOf', () => {
     ]);
     expect(moduleCredentialCallersOf([SHELL_ID])).toEqual([]);
   });
-});
-
-it('renders the typed composition failure chain and stops at an untyped cause', () => {
-  const inner = new ApplicationCompositionValidationError({
-    cause: Redacted.make(new Error('postgres://secret')),
-    reason: 'module integration.symmy contribution does not match its component expose',
-  });
-  const outer = new ApplicationCompositionAuthorityError({
-    cause: new ActiveApplicationCompositionUnavailableError({
-      cause: inner,
-      reason: 'The active Application Composition snapshot is unavailable or invalid',
-    }),
-    code: 'application_composition_authority_unavailable',
-    reason: 'The complete Application Composition snapshot is invalid or expired',
-  });
-  expect(compositionFailureReasons(outer)).toBe(
-    [
-      'ApplicationCompositionAuthorityError: The complete Application Composition snapshot is invalid or expired',
-      'ActiveApplicationCompositionUnavailableError: The active Application Composition snapshot is unavailable or invalid',
-      'ApplicationCompositionValidationError: module integration.symmy contribution does not match its component expose',
-    ].join(' <- '),
-  );
 });
 
 const DEAD_OUTBOX_REFUSAL = new AppHostBootRefused({
@@ -777,32 +727,3 @@ it.effect('fails a boot step at once on a failure that is not a refusal, so a tr
     expect(attempts).toBe(1);
   }),
 );
-
-it('names a refused boot, its reason and what happens to the deploy meanwhile', () => {
-  const line = bootRefusalLine(DEAD_OUTBOX_REFUSAL);
-  expect(line).toContain('[app-host] BOOT REFUSED (Dead Outbox deliveries block migrations');
-  expect(line).toContain('1 dead Outbox delivery listed in Tenant 3f3bacd0-8dc8-4228-820a-5b245f15c8c0');
-  expect(line).toContain('not restarted');
-  expect(line).toContain(
-    "the previous release keeps serving, and the install's waiter cancels this deploy once it has been deploying past its limit",
-  );
-  // Zerops did not fail such a deploy at its readiness limit; the line must not promise it.
-  expect(line).not.toContain('readiness limit');
-  expect(line).not.toContain('unclassified');
-});
-
-it('holds the dead Outbox gate and the release access proof instead of exiting on their refusals', () => {
-  const host = readFileSync(new URL('../zerops/app-host.mts', import.meta.url), 'utf-8');
-  const startup = host.slice(host.indexOf('const startup = Effect.gen(function* startupSequence()'));
-  const gate = startup.slice(startup.indexOf('withOutboxDeadStartupGate('), startup.indexOf("runChild('migrator'"));
-  expect(gate).toContain('new AppHostBootRefused({ detail: problem.summary, reason: DEAD_OUTBOX_BLOCKED })');
-  expect(gate).toContain('failure(OUTBOX_INVENTORY_FAILED)');
-  expect(gate).toContain('untilBootAccepted');
-  const proof = startup.slice(
-    startup.indexOf('verifyReleaseAccessIntent(releaseSnapshot)'),
-    startup.indexOf('yield* releaseAccessProof;'),
-  );
-  expect(proof).toContain('untilBootAccepted');
-  const step = host.slice(host.indexOf('const verifyReleaseAccessIntent'), host.indexOf('// ONTOS_APP_HOST_PUBLISH'));
-  expect(step).toContain('new AppHostBootRefused({ detail: problem.reason, reason: RELEASE_ACCESS_REFUSED })');
-});

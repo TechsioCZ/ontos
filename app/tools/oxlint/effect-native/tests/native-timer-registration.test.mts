@@ -17,7 +17,7 @@ testEffectNativeRule(
           "import { it as register } from 'effect-rstest';",
           "register.effect('clock', () => Clock.currentTimeMillis);",
         ].join('\n'),
-        errors: [{ message: /Clock\.currentTimeMillis/u }],
+        errors: [{ messageId: 'realTimeInTest' }],
         filename: factory,
         name: 'aliased test registration reading the clock',
         ...options,
@@ -35,7 +35,7 @@ testEffectNativeRule(
       },
       {
         code: 'export const unmanaged = () => setTimeout(() => {}, 5);',
-        errors: [{ message: /Native timer/u }],
+        errors: [{ messageId: 'nativeTimerCall' }],
         filename: factory,
         name: 'native timer in a shared factory',
         ...options,

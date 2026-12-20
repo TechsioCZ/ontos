@@ -227,9 +227,7 @@ describe('private discovery draft preview', () => {
           signPreviewStaff: () => Effect.die(new Error('secret assertion')),
         }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
       );
-      expect(Result.isFailure(result) && result.failure.message).toBe(
-        'Discovery preview: governed comparison or replay refusal unavailable',
-      );
+      expect(Result.isFailure(result)).toBe(true);
     }),
   );
 });

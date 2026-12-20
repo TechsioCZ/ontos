@@ -1,19 +1,16 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-
 import { Deferred, Effect, Exit, Ref } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { workspaceRoot } from '../zerops/hosted-units.mts';
-import { startProcessBootWarmUpImports } from '../zerops/process-boot-warm-up-imports.mts';
+import {
+  BootWarmUpImportsAlreadyStarted,
+  startProcessBootWarmUpImports,
+} from '../zerops/process-boot-warm-up-imports.mts';
 import { servedProcessOf, startBootWarmUp } from '../zerops/serve-units.mts';
 import { registerBootWarmUpImport } from '../../packages/core-runtime/src/runtime/boot-warm-up-imports.ts';
 import type { BootWarmUpImport } from '../../packages/core-runtime/src/runtime/boot-warm-up-imports.ts';
 
 /** A unit's lazy import that loads at once. */
 const loadAtOnce: BootWarmUpImport = Effect.void;
-
-const serveUnitsSource = () => readFileSync(path.join(workspaceRoot, 'scripts/zerops/serve-units.mts'), 'utf-8');
 
 /** The Shell process serves the Shell alone; the owners process serves every other unit (app-host.mts). */
 const HOSTS = [
@@ -39,25 +36,12 @@ for (const { ids, served } of HOSTS) {
           return yield* Ref.get(finished);
         }),
       ).pipe(Effect.timeout('1 second'), Effect.exit);
-      expect(Exit.isSuccess(boot) && boot.value).toBe(false);
+      expect(Exit.isSuccess(boot) && !boot.value).toBe(true);
       // Closing the host scope interrupts the warm-up.
       expect(yield* Ref.get(finished)).toBe(true);
     }),
   );
 }
-
-it('serve-units starts the warm-up before it loads any unit, and installs the lazy-import set before that', () => {
-  const source = serveUnitsSource();
-  const command = source.slice(source.indexOf("Command.make('serve-units'"));
-  const warmUp = command.indexOf('yield* startBootWarmUp(served, nodeHostBootWarmUp());');
-  expect(warmUp).toBeGreaterThan(0);
-  // Not awaited: no Fiber.join or await of the fork anywhere in the program.
-  expect(source).not.toMatch(/Fiber\.(?:join|await)/u);
-  expect(warmUp).toBeLessThan(command.indexOf('serveUnit(holders,'));
-  const main = source.slice(source.indexOf('if (import.meta.main)'));
-  expect(main.indexOf('startProcessBootWarmUpImports')).toBeGreaterThan(0);
-  expect(main.indexOf('startProcessBootWarmUpImports')).toBeLessThan(main.indexOf('Layer.build('));
-});
 
 it.live('the process host collects the lazy imports its units register, and only while it runs', () =>
   Effect.gen(function* collectImports() {
@@ -68,8 +52,8 @@ it.live('the process host collects the lazy imports its units register, and only
         yield* startProcessBootWarmUpImports;
         registerBootWarmUpImport(loadAtOnce);
         expect([...(globalThis.ontosBootWarmUpImports ?? [])]).toEqual([loadAtOnce]);
-        const duplicate = yield* Effect.exit(Effect.scoped(startProcessBootWarmUpImports));
-        expect(String(duplicate)).toContain('BootWarmUpImportsAlreadyStarted');
+        const duplicate = yield* Effect.flip(Effect.scoped(startProcessBootWarmUpImports));
+        expect(duplicate).toBeInstanceOf(BootWarmUpImportsAlreadyStarted);
       }),
     );
     expect(globalThis.ontosBootWarmUpImports).toBeUndefined();

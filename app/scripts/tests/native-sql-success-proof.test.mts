@@ -71,7 +71,7 @@ const exercisePublicCaptures = (
   const entry = database.executor.captures?.values().next().value;
   expect(entry).toBeDefined();
   if (entry !== undefined) {
-    expect(() => Object.assign(entry, { file: '/forged.ts' })).toThrow();
+    expect(() => Object.assign(entry, { file: '/forged.ts' })).toThrow(TypeError);
   }
   if (captureBinding !== undefined && Schema.is(Schema.instanceOf(Map))(database.executor.captures)) {
     database.executor.captures.set(captureBinding, replacement);
@@ -199,7 +199,7 @@ const fixtureProof = (
       file,
     });
     if (forged === 'parameter' && descriptor !== undefined) {
-      expect(() => Object.assign(descriptor.parameter, { file: '/forged.ts' })).toThrow();
+      expect(() => Object.assign(descriptor.parameter, { file: '/forged.ts' })).toThrow(TypeError);
     }
     return descriptor === undefined
       ? undefined

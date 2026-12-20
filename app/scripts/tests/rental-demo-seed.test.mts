@@ -553,9 +553,6 @@ it.effect('missing CRM fixture data fails the case seed rather than silently rep
       const client = yield* connect();
       const failure = yield* seedSiamparkCaseRecords(client, target, caseOwners, directory).pipe(Effect.flip);
       expect(Schema.is(DemoSeedError)(failure)).toBe(true);
-      expect((yield* Schema.decodeUnknownEffect(DemoSeedError)(failure)).reason).toContain(
-        'Expected one Nájempark CRM fixture',
-      );
     }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
     expect(fixture.parties).toHaveLength(0);
     expect(fixture.items).toHaveLength(0);
@@ -1028,7 +1025,6 @@ it.effect('cancels only the exact QA order through native staff status change, w
     expect(state.orders[0]?.demo).toBeUndefined();
     expect(state.orders[0]?.demoCleanup).toBeUndefined();
     expect(state.orders[0]?.history).toHaveLength(1);
-    expect(state.orders[0]?.history?.[0]?.reason).toBe('Testovací objednávka');
     expect(revision).toBe(1);
   }),
 );

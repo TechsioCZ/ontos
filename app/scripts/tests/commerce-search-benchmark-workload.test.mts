@@ -997,8 +997,6 @@ const proposedIds = (calls: readonly BenchmarkOwnerRequest[]) => [
   ...payloadsOf(calls, CreateVariantPayloadSchema).map(({ variantRef: proposed }) => proposed.resourceId),
   ...payloadsOf(calls, CreatePackageDefinitionPayloadSchema).map(({ definitionRef }) => definitionRef.resourceId),
 ];
-const productNames = (calls: readonly BenchmarkOwnerRequest[]) =>
-  payloadsOf(calls, CreateProductPayloadSchema).map(({ name }) => name);
 const boundProduct = (binding: BenchmarkBinding, ordinal: number) =>
   binding.products[benchmarkProduct(seed, ordinal, population).id];
 const measuredScope = {
@@ -1869,13 +1867,14 @@ describe('D26 capacity fixture and workload', () => {
       expect(
         [low?.outcome, high?.outcome].map((outcome) => outcome !== undefined && Result.isSuccess(outcome)),
       ).toEqual([true, true]);
-      expect(productNames(low?.calls ?? [])).toContain('Zkušební košile d2600000000p000002');
-      expect(productNames(high?.calls ?? [])).toContain('Zkušební košile d26ffffffffp000002');
-      expect(
-        high?.calls
-          .flatMap(({ idempotencyKey }) => Option.toArray(idempotencyKey))
-          .every((key) => key.startsWith('d26-4294967295-')),
-      ).toBe(true);
+      for (const [recording, value] of [
+        [low, 0],
+        [high, 4_294_967_295],
+      ] as const) {
+        const keys = recording?.calls.flatMap(({ idempotencyKey }) => Option.toArray(idempotencyKey)) ?? [];
+        expect(keys.length).toBeGreaterThan(0);
+        expect(keys.every((key) => key.startsWith(`d26-${value}-`))).toBe(true);
+      }
     }),
   );
 

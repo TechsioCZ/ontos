@@ -67,6 +67,7 @@ const readWorkload = (legalEntityId: string) =>
     Effect.map((key) => (Option.isSome(key) ? Redacted.value(key.value) : undefined)),
   );
 const decoder = new TextDecoder();
+const decodeHandover = Schema.decodeUnknownSync(Schema.fromJsonString(HostedModuleCredentialsSchema));
 
 /** What one owner of this process reads as its module credential, per call. */
 const readOwnerCredential = (appId: string) =>
@@ -172,7 +173,9 @@ describe('a process receiving handovers on its channel', () => {
           // Another module's workload is never handed to an owner that does not serve it.
           [PRICING_WORKLOAD_ENTRY]: Redacted.make(PRICING_WORKLOAD_KEY),
         });
-        expect(decoder.decode(withWorkloads)).not.toContain(PRICING_WORKLOAD_KEY);
+        expect(Object.keys(decodeHandover(decoder.decode(withWorkloads)).workloads ?? {}).toSorted()).toEqual(
+          [ORDER_WORKLOAD_ELSEWHERE, ORDER_WORKLOAD_ENTRY].toSorted(),
+        );
         yield* applyModuleCredentialHandovers(receiver, Stream.make(withWorkloads));
         expect(yield* readWorkload(COMPANY)).toBe(WORKLOAD_KEY_ONE);
         expect(yield* readWorkload(OTHER_COMPANY)).toBe(WORKLOAD_KEY_ELSEWHERE);
@@ -410,10 +413,10 @@ describe('module credential healing', () => {
       yield* TestClock.setTime(nowMillis);
       const state = yield* Ref.make(start);
       const issues: (readonly string[])[] = [];
-      const messages: string[] = [];
+      const messages: (typeof HostedModuleCredentialsSchema.Type)[] = [];
       const retirements: (readonly string[])[] = [];
       const holder = {
-        handOver: (message: Uint8Array) => Effect.sync(() => messages.push(decoder.decode(message))),
+        handOver: (message: Uint8Array) => Effect.sync(() => messages.push(decodeHandover(decoder.decode(message)))),
       };
       const healthy = yield* healModuleCredentialsOnce(
         {
@@ -441,7 +444,12 @@ describe('module credential healing', () => {
       const renewal = Ref.makeUnsafe(true);
       const result = yield* healing(Effect.succeed(live), fresh, current, HOUR, undefined, renewal);
       expect(result.issues).toEqual([[ORDER, PARTY]]);
-      expect(result.messages.every((message) => message.includes(WORKLOAD_KEY_ONE))).toBe(true);
+
+      const delivered = handoverLine(
+        { [ORDER]: ORDER_KEY_TWO, [PARTY]: PARTY_KEY_TWO },
+        { [ORDER_WORKLOAD_ENTRY]: WORKLOAD_KEY_ONE },
+      );
+      expect(result.messages).toEqual([delivered, delivered]);
       expect(result.retirements).toEqual([providerKeyIdsOf(current)]);
       expect(yield* Ref.get(renewal)).toBe(false);
       // Asked once: the next step, with nothing new, renews nothing.
@@ -472,8 +480,11 @@ describe('module credential healing', () => {
       expect(result.issues).toEqual([[ORDER, PARTY]]);
       expect(result.held).toEqual(fresh);
       // Each holder gets one handover line with both fresh keys; nothing restarts.
-      expect(result.messages).toHaveLength(2);
-      expect(result.messages.every((message) => message.includes(PARTY_KEY_TWO))).toBe(true);
+      expect(result.messages).toEqual([
+        handoverLine({ [ORDER]: ORDER_KEY_TWO, [PARTY]: PARTY_KEY_TWO }),
+        handoverLine({ [ORDER]: ORDER_KEY_TWO, [PARTY]: PARTY_KEY_TWO }),
+      ]);
+
       // Exactly the key it replaced; the caller that held none replaced nothing.
       expect(result.retirements).toEqual([[ORDER_PROVIDER_KEY]]);
       // A revocation renewal backs off like a failure, so a store that keeps saying "not live" is not hit every minute.
@@ -496,7 +507,9 @@ describe('module credential healing', () => {
       const late = yield* healing(Effect.succeed(live), rotated, current, 17 * HOUR);
       expect(late.issues).toEqual([[ORDER, PARTY]]);
       expect(late.held).toEqual(rotated);
-      expect(late.messages.every((message) => message.includes(ORDER_KEY_TWO))).toBe(true);
+
+      const delivered = handoverLine({ [ORDER]: ORDER_KEY_TWO, [PARTY]: PARTY_KEY_TWO }, {});
+      expect(late.messages).toEqual([delivered, delivered]);
       expect(late.retirements).toEqual([providerKeyIdsOf(current)]);
       expect(late.healthy).toBe(true);
     }),
@@ -510,8 +523,10 @@ describe('module credential healing', () => {
       const result = yield* healing(Effect.succeed(live), partial, current, 17 * HOUR);
       expect(result.held.failedAppIds).toEqual([]);
       expect(result.held.keys[ORDER]?.providerKeyId).toBe(ORDER_PROVIDER_KEY);
-      expect(result.messages.every((message) => !message.includes(ORDER))).toBe(true);
+
       // Only the key that was replaced: the order key it could not rotate stays in use and is not retired.
+      const delivered = handoverLine({ [PARTY]: PARTY_KEY_TWO }, {});
+      expect(result.messages).toEqual([delivered, delivered]);
       expect(result.retirements).toEqual([[`${PARTY}-provider-key`]]);
       expect(result.healthy).toBe(false);
       const nothing = yield* healing(
@@ -539,8 +554,12 @@ describe('module credential healing', () => {
       });
       const result = yield* healing(Effect.succeed(live), rotated, current, 17 * HOUR);
       expect(result.held).toEqual(rotated);
-      expect(result.messages.every((message) => message.includes(WORKLOAD_KEY_TWO))).toBe(true);
-      expect(result.messages.some((message) => message.includes(WORKLOAD_KEY_ELSEWHERE))).toBe(false);
+
+      const delivered = handoverLine(
+        { [ORDER]: ORDER_KEY_TWO, [PARTY]: PARTY_KEY_TWO },
+        { [ORDER_WORKLOAD_ENTRY]: WORKLOAD_KEY_TWO },
+      );
+      expect(result.messages).toEqual([delivered, delivered]);
       expect(result.retirements).toEqual([providerKeyIdsOf(current)]);
       // Nothing left behind ends, so the next step renews nothing.
       expect(
@@ -565,7 +584,9 @@ describe('module credential healing', () => {
       expect(result.issues).toEqual([[PARTY]]);
       expect(Object.keys(result.held.credentials).toSorted()).toEqual([ORDER, PARTY]);
       expect(result.held.failedAppIds).toEqual([]);
-      expect(result.messages[0]?.includes(ORDER)).toBe(false);
+
+      const delivered = handoverLine({ [PARTY]: PARTY_KEY_ONE }, {});
+      expect(result.messages).toEqual([delivered, delivered]);
       expect(result.retirements).toEqual([]);
     }),
   );
@@ -645,7 +666,7 @@ describe("a container's record of its host boots", () => {
           chmodSync(file, 0o400);
           chmodSync(state, 0o500);
           expect(yield* recordHostBoot(file, boot(2))).toEqual([boot(1)]);
-          expect(readFileSync(file, 'utf-8')).toBe(JSON.stringify([boot(1)]));
+          expect(JSON.parse(readFileSync(file, 'utf-8'))).toEqual([boot(1)]);
           // A directory it may not create in fails the same way: no earlier boot, and no failure.
           expect(yield* recordHostBoot(path.join(state, 'nested', BOOTS_FILE), boot(3))).toEqual([]);
         }),

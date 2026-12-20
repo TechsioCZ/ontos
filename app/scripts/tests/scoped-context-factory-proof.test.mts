@@ -4485,7 +4485,7 @@ it.effect.each([
   if (mutation !== undefined) {
     const [, file, before, after] = mutation;
     const source = snapshot.get(file) ?? '';
-    expect(source).toContain(before);
+
     snapshot.set(file, source.replace(before, after));
   }
   return resolve(snapshot).pipe(

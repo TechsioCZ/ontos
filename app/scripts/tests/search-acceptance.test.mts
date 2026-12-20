@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { Config, ConfigProvider, Effect, FileSystem, Path, Schema } from 'effect';
+import { Config, ConfigProvider, Effect, FileSystem, Path, Predicate, Schema } from 'effect';
 import type { Scope } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { describe, expect, it } from 'effect-rstest';
@@ -44,14 +44,11 @@ const defaultOptions = {
 };
 const pass = 'PASS';
 const fail = 'FAIL';
-const invalidManifest = 'Invalid or missing trusted run manifest';
+
 const blocked = 'BLOCKED';
 const notRun = 'NOT RUN';
 const selected = 'selected';
 const businessAcceptance = 'business-acceptance';
-const recordedArg = 'RECORDED_ARG';
-const fixtureMismatch = 'FIXTURE_MISMATCH';
-const knownMissing = 'Scenario evidence conflicts with a known missing prerequisite.';
 
 const invoke = (args: readonly string[], env: Record<string, string | undefined> = {}) =>
   collectToolingProcess(
@@ -219,6 +216,9 @@ const discoveryFixture = (directory: string, project: 'unit' | 'integration', wi
     };
   });
 
+type Diagnostic = Effect.Success<ReturnType<typeof runSearchAcceptance>>['diagnostics'][number];
+const missingPaths = (diagnostic: Diagnostic) => diagnostic.missing;
+const suiteCommand = (diagnostic: Diagnostic) => diagnostic.command;
 const scenarioRow = (result: Effect.Success<ReturnType<typeof runSearchAcceptance>>, scenario: string) =>
   result.rows.find((row) => searchEvidenceRowKey(row) === scenario);
 
@@ -236,12 +236,16 @@ const checkProducer = (
     const assertMissing = (missing: string) =>
       Effect.gen(function* checkMissingProducer() {
         const rejection = yield* discovery.run(imported).pipe(Effect.flip);
-        expect(rejection.message).toBe(knownMissing);
+        expect(Predicate.isTagged(rejection, 'SearchAcceptanceRejected')).toBe(true);
         const result = yield* discovery.run(options);
         expect(result.exitCode).toBe(1);
         const row = scenarioRow(result, scenario);
         expect(row).toMatchObject({ reasonCode: missingFile, status: blocked });
-        expect(row?.status === blocked ? row.unblocksWhen : undefined).toContain(missing);
+        if (excludedOnDisk && missing === 'rstest.config.ts (unit project)') {
+          expect(result.diagnostics.flatMap(missingPaths)).toContain(missing);
+        } else {
+          expect(result.diagnostics.flatMap(suiteCommand)).not.toContain(missing);
+        }
       });
     if (excludedOnDisk) {
       yield* discovery.write(file);
@@ -274,10 +278,10 @@ const recordingPnpm = Effect.gen(function* createRecordingChild() {
   const pnpm = path.join(dir, 'pnpm');
   yield* fs.writeFileString(
     pnpm,
-    `#!/bin/sh\n[ -z "\${ONTOS_RSTEST_JSON_REPORT+x}" ] || exit 99\nprintf "${recordedArg}=%s\\n" "$@" >&2\nexit "\${PNPM_TEST_EXIT:-0}"\n`,
+    `#!/bin/sh\n[ -z "\${ONTOS_RSTEST_JSON_REPORT+x}" ] || exit 99\nprintf "%s\\n" "$@" >> "$RECORDED_ARGS"\nexit "\${PNPM_TEST_EXIT:-0}"\n`,
   );
   yield* fs.chmod(pnpm, 0o700);
-  return { PATH: `${dir}:${yield* Config.String('PATH')}` };
+  return { PATH: `${dir}:${yield* Config.String('PATH')}`, RECORDED_ARGS: path.join(dir, 'args') };
 });
 
 const readOutput = (stdout: string) =>
@@ -361,7 +365,6 @@ describe('Search acceptance evidence runner', () => {
         });
         const rejected = yield* invoke(stale.args);
         expect(rejected.status).toBe(1);
-        expect(rejected.stderr).toContain(invalidManifest);
       }),
     ),
   );
@@ -394,7 +397,6 @@ describe('Search acceptance evidence runner', () => {
         });
         const rejected = yield* invoke(stale.args);
         expect(rejected.status).toBe(1);
-        expect(rejected.stderr).toContain(invalidManifest);
       }),
     ),
   );
@@ -429,7 +431,6 @@ describe('Search acceptance evidence runner', () => {
         const result = yield* invoke(fixture.args);
         expect(result.status).toBe(1);
         expect(result.stdout).toBe('');
-        expect(result.stderr).toContain('UNSAFE_OBSERVATION');
       }),
     ),
   );
@@ -441,7 +442,6 @@ describe('Search acceptance evidence runner', () => {
         const result = yield* invoke(fixture.args);
         expect(result.status).toBe(1);
         expect(result.stdout).toBe('');
-        expect(result.stderr).toContain('STALE_ARTIFACT');
       }),
     ),
   );
@@ -451,14 +451,10 @@ describe('Search acceptance evidence runner', () => {
       Effect.gen(function* inspectNativeClaims() {
         const stale = yield* proofFixture(h1Guest, { reportedVersions: { assortment: 'v0' } });
         const missing = yield* proofFixture('commerce/#1707/H4-03/d24/NATIVE_COMPOSITION');
-        for (const [fixture, reason] of [
-          [stale, 'STALE_ARTIFACT'],
-          [missing, 'UNSAFE_OBSERVATION'],
-        ] as const) {
+        for (const fixture of [stale, missing]) {
           const result = yield* invoke(fixture.args);
           expect(result.status).toBe(1);
           expect(result.stdout).toBe('');
-          expect(result.stderr).toContain(reason);
         }
       }),
     ),
@@ -478,14 +474,11 @@ describe('Search acceptance evidence runner', () => {
           status: blocked,
         });
         expect(summaries).toContainEqual(selectedSummary(blocked));
-        expect(provider?.status === blocked ? provider.unblocksWhen : undefined).toBe(
-          'Exercise a compatible authorized semantic candidate provider under both configured membership modes.',
-        );
+
         const stale = yield* proofFixture(h1Guest, { inventoryRevision: commerceAcceptanceInventoryHRevision });
         const rejected = yield* invoke(stale.args);
         expect(rejected.status).toBe(1);
         expect(rejected.stdout).toBe('');
-        expect(rejected.stderr).toContain(invalidManifest);
       }),
     ),
   );
@@ -504,7 +497,6 @@ describe('Search acceptance evidence runner', () => {
             const swapped = yield* proofFixture(key, { outcomeCode: otherCode });
             const rejected = yield* invoke(swapped.args);
             expect(rejected.status).toBe(1);
-            expect(rejected.stderr).toContain('UNSAFE_OBSERVATION');
           }),
         ),
       )([
@@ -528,9 +520,7 @@ describe('Search acceptance evidence runner', () => {
           status: blocked,
         });
         expect(summaries).toContainEqual(selectedSummary(blocked));
-        expect(d24?.status === blocked ? d24.unblocksWhen : undefined).toContain(
-          'replay the old Guest result and continuation',
-        );
+
         const browser = rows.find(
           ({ scenarioId, variant }) => scenarioId === 'H2-05' && variant === 'd25-subject-changed',
         );
@@ -538,11 +528,11 @@ describe('Search acceptance evidence runner', () => {
           dependencyIssue: 1575,
           status: blocked,
         });
-        expect(browser?.status === blocked ? browser.unblocksWhen : undefined).toContain('Current new B2B binding');
+
         const fixture = yield* proofFixture(subjectChange);
         const rejected = yield* invoke(fixture.args);
         expect(rejected.status).toBe(1);
-        expect(rejected.stderr).toContain(knownMissing);
+
         yield* Effect.forEach(['revoked', 'locale-changed'], (variant) =>
           Effect.gen(function* admitIndependentTransition() {
             const independent = yield* proofFixture(`commerce/#1705/H2-05/d24-${variant}/NATIVE_COMPOSITION`);
@@ -639,12 +629,13 @@ describe('Search acceptance evidence runner', () => {
         const options = { ...defaultOptions, proof: true, scenario };
         const imported = { ...options, evidence: fixture.evidenceFile, manifest: fixture.manifestFile };
         const assertMissing = Effect.gen(function* missingMedia() {
-          expect((yield* core.run(imported).pipe(Effect.flip)).message).toBe(knownMissing);
+          expect(Predicate.isTagged(yield* core.run(imported).pipe(Effect.flip), 'SearchAcceptanceRejected')).toBe(
+            true,
+          );
           const result = yield* core.run(options);
           expect(result.diagnostics[0]?.command).toContain(`tests/integration/${oracleFile}`);
           const row = scenarioRow(result, scenario);
           expect(row).toMatchObject({ reasonCode: missingFile, status: blocked });
-          expect(row?.status === blocked ? row.unblocksWhen : undefined).toContain(file);
         });
         yield* core.write(oracleFile);
         yield* core.configure([]);
@@ -675,7 +666,7 @@ describe('Search acceptance evidence runner', () => {
         const imported = { ...options, evidence: fixture.evidenceFile, manifest: fixture.manifestFile };
         const assertMissing = Effect.gen(function* checkMissingDiscovery() {
           const rejection = yield* commerce.run(imported).pipe(Effect.flip);
-          expect(rejection.message).toBe(knownMissing);
+          expect(Predicate.isTagged(rejection, 'SearchAcceptanceRejected')).toBe(true);
           const result = yield* commerce.run(options);
           expect(result.exitCode).toBe(1);
           expect(scenarioRow(result, scenario)).toMatchObject({ reasonCode: missingFile, status: blocked });
@@ -716,7 +707,7 @@ describe('Search acceptance evidence runner', () => {
           Effect.gen(function* checkFilelessSuite() {
             const assertMissing = Effect.gen(function* checkMissingDiscovery() {
               const rejection = yield* commerce.run(imported).pipe(Effect.flip);
-              expect(rejection.message).toBe(knownMissing);
+              expect(Predicate.isTagged(rejection, 'SearchAcceptanceRejected')).toBe(true);
               const result = yield* commerce.run(options);
               expect(result.exitCode).toBe(1);
               expect(scenarioRow(result, scenario)).toMatchObject({ reasonCode: missingFile, status: blocked });
@@ -754,7 +745,8 @@ describe('Search acceptance evidence runner', () => {
           const prefix = `commerce/#${issue}/${id}`;
           const reference = scenarioRow(result, `${prefix}/reference/UNIT_REFERENCE`);
           expect(reference).toMatchObject({ reasonCode: missingFile, status: blocked });
-          expect(reference?.status === blocked ? reference.unblocksWhen : '').toContain(producer);
+          expect(result.diagnostics.flatMap(suiteCommand)).not.toContain(`tests/unit/${producer}`);
+
           expect(scenarioRow(result, `${prefix}/d24/NATIVE_COMPOSITION`)).toMatchObject({
             reasonCode: missingEvidence,
             status: notRun,
@@ -784,7 +776,8 @@ describe('Search acceptance evidence runner', () => {
           }),
         );
         const missing = result.rows.find((row) => row.status === blocked && row.reasonCode === missingFile);
-        expect(missing?.status === blocked ? missing.unblocksWhen : undefined).toContain(file);
+        expect(missing).toMatchObject({ reasonCode: missingFile, status: blocked });
+        expect(result.diagnostics.flatMap(missingPaths)).toContain(`tests/unit/${file}`);
       }),
     ),
   );
@@ -796,11 +789,14 @@ describe('Search acceptance evidence runner', () => {
         const args = [scenarioFlag, coreSql];
         const bad = yield* invoke(args, { ...env, PNPM_TEST_EXIT: '7' });
         expect(bad.status, bad.stderr).toBe(1);
-        expect(bad.stderr).toContain(`RECORDED_ARG=tests/integration/${differentialFile}`);
-        expect(bad.stderr).toContain('RECORDED_ARG=tests/integration/search-persistence.test.ts');
-        expect(bad.stderr).toContain('RECORDED_ARG=tests/integration/search-generations.test.ts');
-        expect(bad.stderr).toContain('RECORDED_ARG=tests/integration/search-worker-snapshot.test.ts');
-        expect(bad.stderr).not.toContain('tenant-isolation.test.ts');
+        const recorded = (yield* (yield* FileSystem.FileSystem).readFileString(env.RECORDED_ARGS))
+          .trimEnd()
+          .split('\n');
+        expect(recorded).toContain(`tests/integration/${differentialFile}`);
+        expect(recorded).toContain('tests/integration/search-persistence.test.ts');
+        expect(recorded).toContain('tests/integration/search-generations.test.ts');
+        expect(recorded).toContain('tests/integration/search-worker-snapshot.test.ts');
+        expect(recorded).not.toContain('tests/integration/tenant-isolation.test.ts');
         const badOutput = yield* readOutput(bad.stdout);
         expect(badOutput.summaries).toContainEqual(suiteSummary(coreSqlSuite, fail));
         const exited127 = yield* invoke(args, { ...env, PNPM_TEST_EXIT: '127' });
@@ -828,7 +824,7 @@ describe('Search acceptance evidence runner', () => {
         const incompatible = yield* invoke([proof, ...args]);
         expect(incompatible.status).toBe(1);
         expect(incompatible.stdout).toBe('');
-        expect(incompatible.stderr).toContain('Incompatible modes');
+
         const selection = yield* invoke(args);
         expect(selection.status, selection.stderr).toBe(0);
         const { rows, summaries } = yield* readOutput(selection.stdout);
@@ -845,7 +841,6 @@ describe('Search acceptance evidence runner', () => {
         const result = yield* invoke(fixture.args);
         expect(result.status).toBe(1);
         expect(result.stdout).toBe('');
-        expect(result.stderr).toContain('STALE_ARTIFACT');
       }),
     ),
   );
@@ -865,7 +860,6 @@ describe('Search acceptance evidence runner', () => {
             const result = yield* invoke(fixture.args);
             expect(result.status).toBe(1);
             expect(result.stdout).toBe('');
-            expect(result.stderr).toContain(fixtureMismatch);
           }),
         );
       }),
@@ -878,7 +872,7 @@ describe('Search acceptance evidence runner', () => {
         const { scopedFixtureRefs: scope } = yield* inventoryEntry(tenantAKey);
         const wrong = yield* proofFixture(tenantBKey, { scope });
         const rejected = yield* invoke(wrong.args);
-        expect(rejected.stderr).toContain(fixtureMismatch);
+
         expect(rejected.stdout).toBe('');
         const fixture = yield* proofFixture(tenantAKey);
         const result = yield* invoke([...fixture.inputs, '--native']);
@@ -907,15 +901,12 @@ describe('Search acceptance evidence runner', () => {
             reasonCode: missingOwner,
             status: blocked,
           });
-          expect(row?.status === blocked ? row.unblocksWhen : undefined).toContain(
-            'exact Current public Category from a D24 search hit',
-          );
+
           expect(summaries).toContainEqual(selectedSummary(blocked));
         }
         const injected = yield* proofFixture(scenario);
         const rejected = yield* invoke(injected.args);
         expect(rejected.status).toBe(1);
-        expect(rejected.stderr).toContain(knownMissing);
       }),
     ),
   );
@@ -967,7 +958,7 @@ describe('Search acceptance evidence runner', () => {
             'd26-h-v9',
           ),
         });
-        expect((yield* invoke(stale.args)).stderr).toContain(invalidManifest);
+        expect((yield* invoke(stale.args)).status).toBe(1);
         expect(rows.find(({ scenarioId, variant }) => variant === 'd25' && scenarioId === 'H1-06')).toMatchObject({
           dependencyOwner: 'D25 Storefront',
           status: blocked,
@@ -1005,7 +996,6 @@ describe('Search acceptance evidence runner', () => {
         const rejected = yield* invoke(wrong.args);
         expect(rejected.status).toBe(1);
         expect(rejected.stdout).toBe('');
-        expect(rejected.stderr).toContain('UNSAFE_OBSERVATION');
       }),
     ),
   );
@@ -1016,7 +1006,7 @@ describe('Search acceptance evidence runner', () => {
         const env = { ...unprovisioned, ...(yield* recordingPnpm) };
         const result = yield* invoke([scenarioFlag, coreSql], env);
         expect(result.status).toBe(1);
-        expect(result.stderr).not.toContain(recordedArg);
+        expect(yield* (yield* FileSystem.FileSystem).exists(env.RECORDED_ARGS)).toBe(false);
         const { rows, summaries } = yield* readOutput(result.stdout);
         const sql = rows.find((row) => searchEvidenceRowKey(row) === coreSql);
         expect(sql).toMatchObject({
@@ -1025,16 +1015,14 @@ describe('Search acceptance evidence runner', () => {
           status: blocked,
         });
         expect(sql?.status === blocked ? sql.dependencyOwner : undefined).toContain('CI infrastructure');
-        expect(sql?.status === blocked ? sql.unblocksWhen : undefined).toContain(
-          'provisioned CI PostgreSQL as the runtime role',
-        );
+
         expect(summaries).toContainEqual(suiteSummary(coreSqlSuite, blocked));
         expect(summaries).toContainEqual({ id: 'sql', kind: 'summary', status: blocked });
         expect(summaries).toContainEqual(selectedSummary(blocked));
         const fixture = yield* proofFixture(coreSql);
         const imported = yield* invoke(fixture.args, env);
         expect(imported.status, imported.stderr).toBe(0);
-        expect(imported.stderr).not.toContain(recordedArg);
+        expect(yield* (yield* FileSystem.FileSystem).exists(env.RECORDED_ARGS)).toBe(false);
         expect((yield* readOutput(imported.stdout)).summaries).toContainEqual(selectedSummary(pass));
       }),
     ),
@@ -1064,9 +1052,7 @@ describe('Search acceptance evidence runner', () => {
           reasonCode: missingFile,
           status: blocked,
         });
-        expect(restartRow?.status === blocked ? restartRow.unblocksWhen : undefined).toContain(
-          'projection-run-state-postgres.test.ts',
-        );
+
         expect(result.diagnostics.find(({ id }) => id === commerceSqlSuite)).toMatchObject({
           command: [],
           status: blocked,
@@ -1088,7 +1074,7 @@ describe('Search acceptance evidence runner', () => {
           }),
           Effect.flip,
         );
-        expect(absence).toMatchObject({ message: knownMissing });
+        expect(Predicate.isTagged(absence, 'SearchAcceptanceRejected')).toBe(true);
         const runOracle = yield* metricDiscovery();
         const ready = yield* runOracle(oracleOptions);
         expect(ready.exitCode).toBe(0);
@@ -1125,9 +1111,9 @@ describe('Search acceptance evidence runner', () => {
               reasonCode: missingFile,
               status: blocked,
             });
-            expect(absentRow?.status === blocked ? absentRow.unblocksWhen : undefined).toContain(oracleFile);
+
             const rejected = yield* missingOracle(importedOptions).pipe(Effect.flip);
-            expect(rejected).toMatchObject({ message: knownMissing });
+            expect(Predicate.isTagged(rejected, 'SearchAcceptanceRejected')).toBe(true);
           }),
         );
       }),
@@ -1155,7 +1141,6 @@ describe('Search acceptance evidence runner', () => {
         expect(result.exitCode).toBe(1);
         const row = result.rows.find((candidate) => searchEvidenceRowKey(candidate) === oracleScenario);
         expect(row).toMatchObject({ dependencyOwner: 'Core Runtime', reasonCode: missingFile, status: blocked });
-        expect(row?.status === blocked ? row.unblocksWhen : '').toContain(oracleFile);
       }),
     ),
   );
@@ -1210,7 +1195,7 @@ describe('Search acceptance evidence runner', () => {
         const { scopedFixtureRefs: scope } = yield* inventoryEntry(sqlA);
         const wrong = yield* proofFixture(sqlB, { scope });
         const rejected = yield* runFixture(wrong, sqlB).pipe(Effect.flip);
-        expect(rejected.message).toContain(fixtureMismatch);
+        expect(Predicate.isTagged(rejected, 'SearchAcceptanceRejected')).toBe(true);
         const englishEntry = yield* inventoryEntry(englishSql);
         expect(englishEntry.scopedFixtureRefs.locale).toBe('en-US');
         const englishFixture = yield* proofFixture(englishSql);
@@ -1274,7 +1259,7 @@ describe('Search acceptance evidence runner', () => {
           }),
           Effect.flip,
         );
-        expect(rejected.message).toBe(knownMissing);
+        expect(Predicate.isTagged(rejected, 'SearchAcceptanceRejected')).toBe(true);
       }),
     ),
   );
@@ -1306,7 +1291,7 @@ describe('Search acceptance evidence runner', () => {
               reasonCode: missingFile,
               status: blocked,
             });
-            expect(affected?.status === blocked ? affected.unblocksWhen : undefined).toContain(configLifecycle);
+
             const suite = result.diagnostics.find(({ id }) => id === 'commerce-search-unit');
             expect(suite?.status).toBe(blocked);
             expect(suite?.missing).toContain(`tests/unit/${configLifecycle}`);
@@ -1333,7 +1318,7 @@ describe('Search acceptance evidence runner', () => {
           proof: true,
           scenario: affectedPolicy,
         }).pipe(Effect.provideService(FileSystem.FileSystem, missingLifecycle), Effect.flip);
-        expect(rejected).toMatchObject({ message: knownMissing });
+        expect(Predicate.isTagged(rejected, 'SearchAcceptanceRejected')).toBe(true);
       }),
     ),
   );

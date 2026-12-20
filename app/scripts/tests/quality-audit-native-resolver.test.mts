@@ -17,6 +17,16 @@ const scopeFile = 'quality-audit/scope.json';
 const configFile = 'quality-audit/knip.json';
 const nodeModulesPattern = '**/node_modules/**';
 const nativeReportFile = 'report.ndjson';
+const nativeIssues = (directory: string) => {
+  const names = Schema.Array(Schema.Struct({ name: Schema.String }));
+  return Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Struct({
+        issues: Schema.Array(Schema.Struct({ devDependencies: names, duplicates: Schema.Array(names) })),
+      }),
+    ),
+  )(readFileSync(path.join(directory, nativeReportFile), 'utf-8').split('\n')[0]).issues;
+};
 const summaryFile = 'summary.json';
 const wireAliasKind = 'api-schema-alias';
 const appRoot = path.resolve(import.meta.dirname, '../..');
@@ -439,7 +449,7 @@ it.live(
     expect(
       usages.every((usage) => usage.category === 'devDependencies' && usage.file === `${owner}/package.json`),
     ).toBe(true);
-    const native = readFileSync(path.join(knip.directory, nativeReportFile), 'utf-8');
+    const native = nativeIssues(knip.directory).flatMap((issue) => issue.devDependencies.map(({ name }) => name));
     expect(native).toContain(used);
     expect(native).toContain(unused);
     // The unused neighbor and other workspace declarations stay native when the
@@ -523,8 +533,6 @@ it.live(
       const aliases = result.evidence.filter((fact) => fact.kind === wireAliasKind);
       expect(aliases).toHaveLength(1);
       expect(aliases[0]?.aliasMembers?.map((member) => member.name)).toEqual([...names]);
-      expect(aliases[0]?.reason).toContain('defineAction resultSchema consumer');
-      expect(aliases[0]?.reason).toContain('endpoint success');
       expect(result.config.workspaces['.']?.ignoreIssues ?? {}).toEqual({});
     }
   }),
@@ -684,7 +692,9 @@ it.live(
     if (report === undefined) {
       throw new Error('Expected Action alias report');
     }
-    expect(readFileSync(path.join(report.directory, nativeReportFile), 'utf-8')).toContain('UnusedAliasSchema');
+    expect(
+      nativeIssues(report.directory).flatMap((issue) => issue.duplicates.flat().map(({ name }) => name)),
+    ).toContain('UnusedAliasSchema');
     write(
       root,
       'src/group-0.ts',
@@ -764,8 +774,6 @@ it.live(
     const aliases = result.evidence.filter((fact) => fact.kind === wireAliasKind);
     expect(aliases).toHaveLength(1);
     expect(aliases[0]?.aliasMembers?.map((member) => member.name)).toEqual(['BasisSchema', 'ResponseSchema']);
-    expect(aliases[0]?.reason).toContain('endpoint success');
-    expect(aliases[0]?.reason).toContain('consumes exported schema-derived type Basis');
     expect(result.config.workspaces['.']?.ignoreIssues ?? {}).toEqual({});
   }),
 );
@@ -842,7 +850,9 @@ it.live(
     if (report === undefined) {
       throw new Error('Expected Knip report');
     }
-    expect(readFileSync(path.join(report.directory, nativeReportFile), 'utf-8')).toContain('UnusedAliasSchema');
+    expect(
+      nativeIssues(report.directory).flatMap((issue) => issue.duplicates.flat().map(({ name }) => name)),
+    ).toContain('UnusedAliasSchema');
     write(root, aliasFile, registeredAlias.replace('success: ResponseSchema', 'success: BasisSchema'));
     yield* runQualityAudit(root, output, 'knip').pipe(Effect.provide(NodeServices.layer));
     const [invalid] = decode(readFileSync(path.join(output, summaryFile), 'utf-8')).results;

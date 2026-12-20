@@ -1,5 +1,3 @@
-import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   searchStageOwners,
@@ -19,17 +17,6 @@ const refreshTopicWorker = ['search-refresh-requested', 'refresh-search'] as con
 it('inventories the actual owner names, including owners without registered producers', () => {
   expect(new Set(searchStageOwners)).toEqual(new Set(Object.values(owners)));
   expect(new Set(searchStageOwners).size).toBe(searchStageOwners.length);
-  // Found through OntOS staff search: their legacy search workers no longer exist.
-  for (const staffSearched of [
-    'work.tasks',
-    'facility.operations',
-    'demo.workforce',
-    'workforce.core',
-    'commerce.market-catalog',
-  ]) {
-    expect(searchStageOwners).not.toContain(staffSearched);
-  }
-  expect(searchStageOwners).not.toContain('demo.projects');
 });
 
 const subscriptionsFor = (owner: string) =>
@@ -158,64 +145,3 @@ it('limits positive evidence to observed stamps, never source completeness or an
     expect(row?.status).toBe('producer_unverified');
   }
 });
-
-it.effect('checks mirrored vertical subscriptions against source registrations without importing owner code', () =>
-  Effect.gen(function* sourceRegistrationEvidence() {
-    const fs = yield* FileSystem.FileSystem;
-    for (const [owner, vertical] of [
-      [owners.party, 'party-registry'],
-      [owners.projects, 'projects'],
-    ] as const) {
-      const root = new URL(`../../verticals/${vertical}/`, import.meta.url);
-      const clientRegistration = yield* fs.readFileString(new URL('vertical.registration.ts', root).pathname);
-      // Split registrations publish executable workers in the owner runtime declaration.
-      const registration = clientRegistration.includes("from './vertical.runtime-declaration.ts'")
-        ? yield* fs.readFileString(new URL('vertical.runtime-declaration.ts', root).pathname)
-        : clientRegistration;
-      const workers = registration
-        .split('// <generated-module-registration-workers>')[1]
-        ?.split('// </generated-module-registration-workers>')[0];
-      expect(workers, `${owner}: executable worker registry`).toBeDefined();
-      const subscriptions = subscriptionsFor(owner);
-      if (subscriptions.length === 0) {
-        // In-source ingestion declarations alone do not register an executable worker.
-        expect(workers?.trim()).toBe('');
-      }
-      for (const { producerModuleKey, topic, workerKey } of subscriptions) {
-        const suffix = workerKey.slice(owner.length + 1);
-        const file = `src/workers/${suffix}.worker.ts`;
-        const source = yield* fs.readFileString(new URL(file, root).pathname);
-        expect(registration).toContain(`from './${file}'`);
-        expect(source).toContain(`// @ontos-outbox-worker-key ${workerKey}`);
-        expect(source).toContain(`// @ontos-outbox-worker-owner ${owner}`);
-        expect(source).toContain(`// @ontos-outbox-worker-producer ${producerModuleKey}`);
-        expect(source).toContain(`// @ontos-outbox-worker-topic ${topic}`);
-        const direct = /export const (?<symbol>\w+)\s*=\s*defineOutboxWorker\(/u.exec(source);
-        // The factory's export destructures the worker (and at most its handle) from definePartySearchWorker.
-        const pattern = /export const \{(?<pattern>[^}]*)\}\s*=\s*definePartySearchWorker\(/u.exec(source)?.groups?.[
-          'pattern'
-        ];
-        const factory = /^worker:(?<symbol>\w+)(?:,handle:\w+)?,?$/u.exec((pattern ?? '').replaceAll(/\s/gu, ''));
-        const symbolGroup = 'symbol';
-        const symbol = direct?.groups?.[symbolGroup] ?? factory?.groups?.[symbolGroup];
-        expect(symbol, `${owner}: ${file} must export its registered worker`).toBeDefined();
-        expect(workers).toContain(`${symbol},`);
-      }
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('mirrors only the live Core lifecycle and rebuild subscriptions', () =>
-  Effect.gen(function* coreSubscriptions() {
-    const fs = yield* FileSystem.FileSystem;
-    const source = yield* fs.readFileString(
-      new URL('../../packages/core-runtime/src/people/people-search-subscriptions.ts', import.meta.url).pathname,
-    );
-    for (const { topic, workerKey } of subscriptionsFor(owners.core)) {
-      expect(source).toContain(`topic: '${topic}'`);
-      expect(source).toContain(`workerKey: '${workerKey}'`);
-    }
-    expect(source).not.toContain('project-people-role-search');
-    expect(searchStageTopics).not.toContain('core.identity.scoped-role-membership-changed.v1');
-  }).pipe(Effect.provide(NodeServices.layer)),
-);

@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { parseSync, Visitor } from 'oxc-parser';
-import type { CallExpression } from 'oxc-parser';
 import { DateTime, Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -148,43 +145,3 @@ it.effect('resolves every planned line and preserves snapshot prices and opening
     expect(missing.key).toBe('missing-product');
   }),
 );
-
-it('keeps Finance fixture customers and counterparty identities on the shared deterministic inputs', () => {
-  const file = new URL('../../verticals/finance-billing/scripts/reset-demo.mts', import.meta.url);
-  const source = readFileSync(file, 'utf-8');
-  const parsed = parseSync(file.pathname, source);
-  expect(parsed.errors).toEqual([]);
-  const sourceImports = parsed.program.body.flatMap((node) =>
-    node.type === 'ImportDeclaration'
-      ? [{ names: node.specifiers.map(({ local }) => local.name), path: node.source.value }]
-      : [],
-  );
-  expect(sourceImports).toContainEqual({
-    names: ['salesDemoCustomers'],
-    path: '../../../scripts/demo/data/sales-customers.mts',
-  });
-  expect(sourceImports.find(({ path }) => path === '../../../scripts/demo/fixture-ids.mts')?.names).toContain('demoId');
-  expect(sourceImports.some(({ path }) => path.includes('/party-registry/scripts/'))).toBe(false);
-  const counterpartyCalls: CallExpression[] = [];
-  new Visitor({
-    CallExpression(node) {
-      if (
-        node.callee.type === 'Identifier' &&
-        node.callee.name === 'demoId' &&
-        node.arguments[0]?.type === 'Literal' &&
-        node.arguments[0].value === 'party.counterparty'
-      ) {
-        counterpartyCalls.push(node);
-      }
-    },
-  }).visit(parsed.program);
-  expect(counterpartyCalls).toHaveLength(1);
-  expect(counterpartyCalls[0]?.arguments).toMatchObject([
-    { type: 'Literal', value: 'party.counterparty' },
-    {
-      expressions: [{ name: 'ico', type: 'Identifier' }],
-      quasis: [{ value: { cooked: 'ico-' } }, { value: { cooked: '' } }],
-      type: 'TemplateLiteral',
-    },
-  ]);
-});

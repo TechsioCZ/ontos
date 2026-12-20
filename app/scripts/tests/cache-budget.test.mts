@@ -159,16 +159,16 @@ const CHECKOUT_BROWSER_SAVE = {
     "ultramodern-workspace-gates.yml workspace-gate › Restore the checkout proof's pinned Chromium and system-library packages",
 };
 
+const clauses = (step: CacheStep | undefined) => step?.step.if?.split('&&').map((clause) => clause.trim()) ?? [];
+
 it.effect('makes every content-keyed save depend only on its exact entry not being restored', () =>
   Effect.gen(function* saveClauses() {
     const steps = yield* cacheSteps;
     const saves = steps.filter(({ key, save }) => save && allowedFor(key) === undefined);
-    expect(steps.find(({ label }) => label === CHECKOUT_BROWSER_SAVE.restore)?.step.if).toBe(
-      CHECKOUT_BROWSER_SAVE.clause,
-    );
-    expect(saves.find(({ label }) => label === CHECKOUT_BROWSER_SAVE.label)?.step.if).toContain(
-      CHECKOUT_BROWSER_SAVE.clause,
-    );
+    const restore = steps.find(({ label }) => label === CHECKOUT_BROWSER_SAVE.restore);
+    const save = saves.find(({ label }) => label === CHECKOUT_BROWSER_SAVE.label);
+    expect(clauses(restore)).toHaveLength(1);
+    expect(clauses(save).filter((clause) => clauses(restore).includes(clause))).toEqual(clauses(restore));
     const offenders = saves.flatMap(({ label, step }) =>
       (step.if ?? '')
         .split('&&')

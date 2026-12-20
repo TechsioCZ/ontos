@@ -163,7 +163,7 @@ describe("native customer account presentation", () => {
       );
       expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
       expect(html).not.toContain("<img src=");
-      expect(html).toContain("Unit price");
+      expect(html).toContain(getDictionary("en").accountPage.unitPrice);
       expect(html).not.toContain("€20.00");
     }),
   );

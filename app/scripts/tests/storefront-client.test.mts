@@ -220,7 +220,7 @@ describe('storefront client operator commands', () => {
       const error = yield* Effect.flip(
         registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(foreign.layer)),
       );
-      expect(error.reason).toContain('another Tenant');
+      expect(Schema.is(StorefrontClientCommandError)(error)).toBe(true);
       expect(foreign.observed.requests).toHaveLength(1);
       expect(foreign.observed.core).toEqual(['preview', 'revision']);
     }),
@@ -245,14 +245,14 @@ describe('storefront client operator commands', () => {
       const error = yield* Effect.flip(
         registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(stale.layer)),
       );
-      expect(error.reason).toContain('Storefront Registry refused');
+      expect(Schema.is(StorefrontClientCommandError)(error)).toBe(true);
       expect(stale.observed.core).toEqual(['preview', 'revision']);
 
       const keyless = world({ environment: {} });
       const missing = yield* Effect.flip(
         registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(keyless.layer)),
       );
-      expect(missing.reason).toContain('ONTOS_OPERATOR_API_KEY');
+      expect(Schema.is(StorefrontClientCommandError)(missing)).toBe(true);
       expect(keyless.observed.requests).toEqual([]);
     }),
   );

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Array as EffectArray, Effect, Order, Schema } from 'effect';
+import { Predicate, Array as EffectArray, Effect, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { buildKnipModel } from '../../quality-audit/knip-model.mts';
@@ -11,13 +11,19 @@ import { buildKnipRuntimeEvidence, workspaceDirectories } from '../../quality-au
 import { runQualityAudit } from '../quality-audit.mts';
 import { runPinnedKnip } from './quality-audit-test-support.mts';
 
-const nativeReadinessReason = 'Native invoked performance-readiness';
+const knipNames = (stdout: string, kind: 'exports' | 'files') => {
+  const names = Schema.Array(Schema.Struct({ name: Schema.String }));
+  return Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Struct({ issues: Schema.Array(Schema.Struct({ exports: names, files: names })) })),
+  )(stdout).issues.flatMap((issue) => issue[kind].map(({ name }) => name));
+};
+
 const nativeScriptPattern = 'scripts/**/*.mjs';
 const reactSourcePattern = 'src/**/*.tsx';
 const storefrontWorkspace = 'akros-storefront';
 const inertNodeCommand = 'node scripts/unused-neighbor.mjs';
 const appWorkingDirectoryLine = 'cd "$APP"\n';
-const nativeNextCssReason = 'Native Next layout CSS';
+
 const packageJson = 'package.json';
 const nativeResolver = 'native-resolver';
 const badVersion = '  "version": "wrong-';
@@ -537,7 +543,7 @@ it.live(
       );
       const evidence = yield* facts(root);
       expect(
-        evidence.filter((fact) => fact.reason.includes('literal workspace configuration')),
+        evidence.filter((fact) => fact.source === `${shellRoot}/package.json` && fact.target.includes('.config.ts')),
         command,
       ).toEqual([]);
     }
@@ -551,7 +557,11 @@ it.live(
         scripts: { test: `rstest --config ${linkedConfig}` },
       }),
     );
-    expect((yield* facts(root)).filter((fact) => fact.reason.includes('literal workspace configuration'))).toEqual([]);
+    expect(
+      (yield* facts(root)).filter(
+        (fact) => fact.source === `${shellRoot}/package.json` && fact.target.includes('.config.ts'),
+      ),
+    ).toEqual([]);
   }),
 );
 
@@ -640,12 +650,12 @@ it.live(
     write(root, compilerConfig, '{ "compilerOptions": {');
     yield* facts(root).pipe(
       Effect.flip,
-      Effect.map((error) => expect(String(error)).toMatch(/InvalidTsconfig/u)),
+      Effect.map((error) => expect(Predicate.isTagged(error, 'InvalidTsconfig')).toBe(true)),
     );
     write(root, compilerConfig, '{ "compilerOptions": { "plugins": false } }');
     yield* facts(root).pipe(
       Effect.flip,
-      Effect.map((error) => expect(String(error)).toMatch(/plugins/u)),
+      Effect.map((error) => expect(error).toBeInstanceOf(Schema.SchemaError)),
     );
   }),
 );
@@ -715,7 +725,7 @@ it.live(
     const configured = yield* facts(root);
     const tool = configured.find((fact) => fact.target === 'lefthook');
     expect(tool?.kind).toBe('dependency');
-    expect(tool?.reason ?? '').toMatch(/does not establish hook activation/u);
+
     write(
       root,
       '../lefthook.yml',
@@ -858,9 +868,9 @@ it.live(
     };
     const model = yield* buildKnipModel(root, config, consumer).pipe(Effect.provide(NodeServices.layer));
     const native = yield* runPinnedKnip(root, consumer, model).pipe(Effect.provide(NodeServices.layer));
-    expect(native.stdout).toContain('unusedServerExport');
-    expect(native.stdout).toContain(dead);
-    expect(native.stdout).not.toContain('"name":"default"');
+    expect(knipNames(native.stdout, 'exports')).toContain('unusedServerExport');
+    expect(knipNames(native.stdout, 'files')).toContain(dead);
+    expect(knipNames(native.stdout, 'exports')).not.toContain('default');
     expect(model.evidence.some((fact) => fact.target === `${server}#default`)).toBe(true);
 
     write(
@@ -871,7 +881,7 @@ it.live(
     const disconnected = yield* buildKnipModel(root, config, consumer).pipe(Effect.provide(NodeServices.layer));
     expect(disconnected.evidence.some((fact) => fact.target === `${server}#default`)).toBe(false);
     const control = yield* runPinnedKnip(root, consumer, disconnected).pipe(Effect.provide(NodeServices.layer));
-    expect(control.stdout).toContain(`"name":"${server}"`);
+    expect(knipNames(control.stdout, 'files')).toContain(server);
     write(root, `${shellRoot}/${packageJson}`, yield* stringify(manifest));
     write(root, documentation, 'Unrelated configuration contract.');
     expect((yield* facts(root)).some((fact) => fact.target === `${server}#default`)).toBe(false);
@@ -934,18 +944,18 @@ jobs:
       ).toBe(false);
     }
     const native = yield* runPinnedKnip(root, consumer, model).pipe(Effect.provide(NodeServices.layer));
-    expect(native.stdout).toContain('unusedEntryExport');
-    expect(native.stdout).toContain('unusedWorkflowExport');
+    expect(knipNames(native.stdout, 'exports')).toContain('unusedEntryExport');
+    expect(knipNames(native.stdout, 'exports')).toContain('unusedWorkflowExport');
     for (const file of [adjacent, heredoc, wrongCwd]) {
-      expect(native.stdout, file).toContain(`"name":"${file}"`);
+      expect(knipNames(native.stdout, 'files'), file).toContain(file);
     }
-    expect(native.stdout).not.toContain(`"name":"${invoked}"`);
+    expect(knipNames(native.stdout, 'files')).not.toContain(invoked);
     write(root, workflow, `jobs:\n  proof:\n    steps:\n      - run: echo "node app/${invoked}"\n`);
     expect((yield* facts(root)).some((fact) => fact.source === workflow)).toBe(false);
     write(root, workflow, 'jobs: [');
-    expect(String(yield* Effect.flip(facts(root)))).toMatch(/InvalidWorkflow/u);
+    expect(Predicate.isTagged(yield* Effect.flip(facts(root)), 'InvalidWorkflow')).toBe(true);
     write(root, workflow, 'jobs:\n  proof:\n    steps: not-an-array\n');
-    expect(String(yield* Effect.flip(facts(root)))).toMatch(/steps/u);
+    expect(yield* Effect.flip(facts(root))).toBeInstanceOf(Schema.SchemaError);
   }),
 );
 
@@ -1003,8 +1013,8 @@ it.live(
     expect(Object.hasOwn(model.config.workspaces ?? {}, tool)).toBe(true);
     expect(Object.hasOwn(model.config.workspaces ?? {}, 'tools/no-package')).toBe(false);
     const run = yield* runPinnedKnip(root, consumerPath, model).pipe(Effect.provide(NodeServices.layer));
-    expect(run.stdout).toContain('unusedToolExport');
-    expect(run.stdout).toContain(`${tool}/src/dead.ts`);
+    expect(knipNames(run.stdout, 'exports')).toContain('unusedToolExport');
+    expect(knipNames(run.stdout, 'files')).toContain(`${tool}/src/dead.ts`);
   }),
 );
 
@@ -1154,7 +1164,7 @@ it.live(
     );
     write(root, `${owner}/node_modules/${tokenPackage}/tokens.css`, '@import "tailwindcss";');
     const initial = yield* facts(root);
-    const modeled = initial.filter((fact) => fact.reason.startsWith(nativeNextCssReason));
+    const modeled = initial.filter((fact) => fact.workspace === owner && fact.source.endsWith('.css'));
     expect(
       EffectArray.sort(
         modeled.map((fact) => fact.target),
@@ -1167,10 +1177,10 @@ it.live(
     write(root, configuration, 'export default { plugins: { "@fixture/fake-postcss": {} } };');
     expect((yield* facts(root)).some((fact) => fact.target === iconPlugin)).toBe(false);
     write(root, layout, "const inert = './globals.css'; export default function Layout() { return null; }");
-    expect((yield* facts(root)).some((fact) => fact.reason.startsWith(nativeNextCssReason))).toBe(false);
+    expect((yield* facts(root)).some((fact) => fact.workspace === owner && fact.source.endsWith('.css'))).toBe(false);
     write(root, layout, "import './globals.css'; export default function Layout() { return null; }");
     write(root, manifest, yield* writeManifest({ build: 'printf "next build"' }));
-    expect((yield* facts(root)).some((fact) => fact.reason.startsWith(nativeNextCssReason))).toBe(false);
+    expect((yield* facts(root)).some((fact) => fact.workspace === owner && fact.source.endsWith('.css'))).toBe(false);
   }),
 );
 
@@ -1205,7 +1215,7 @@ it.live(
     const initial = yield* facts(root);
     expect(
       initial
-        .filter((fact) => fact.workspace === owner && fact.reason.startsWith(nativeReadinessReason))
+        .filter((fact) => fact.workspace === owner && fact.kind === 'file' && fact.target === target)
         .map((fact) => [fact.kind, fact.target]),
     ).toEqual([['file', target]]);
     const consumerPath = path.join(root, consumerFile);
@@ -1222,10 +1232,8 @@ it.live(
     ).pipe(Effect.provide(NodeServices.layer));
     const run = yield* runPinnedKnip(root, consumerPath, model).pipe(Effect.provide(NodeServices.layer));
     expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(1);
-    expect(model.consumerSource).toContain(path.join(root, owner, target));
-    expect(model.consumerSource).toContain(path.join(root, shellRoot, target));
-    expect(run.stdout).toContain('unusedRouteHeadNeighbor');
-    expect(run.stdout).toContain(`${owner}/src/routes/unselected-head.tsx`);
+    expect(knipNames(run.stdout, 'exports')).toContain('unusedRouteHeadNeighbor');
+    expect(knipNames(run.stdout, 'files')).toContain(`${owner}/src/routes/unselected-head.tsx`);
     for (const invalid of [
       source.replace('files.map(readText)', 'files.map(fakeRead)'),
       source.replace('await main();', 'void main;'),
@@ -1234,7 +1242,7 @@ it.live(
       `const inert = ${JSON.stringify(source)};`,
     ]) {
       write(root, vendor, invalid);
-      expect((yield* facts(root)).some((fact) => fact.reason.startsWith(nativeReadinessReason))).toBe(false);
+      expect((yield* facts(root)).some((fact) => fact.kind === 'file' && fact.target === target)).toBe(false);
     }
     write(root, vendor, source);
     write(
@@ -1245,6 +1253,6 @@ it.live(
         'templates/workspace-scripts/other.mjs',
       ),
     );
-    expect((yield* facts(root)).some((fact) => fact.reason.startsWith(nativeReadinessReason))).toBe(false);
+    expect((yield* facts(root)).some((fact) => fact.kind === 'file' && fact.target === target)).toBe(false);
   }),
 );

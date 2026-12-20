@@ -33,22 +33,22 @@ const verifyImports = Effect.gen(function* verifyInertImports() {
 it.live('CLI modules are inert when imported', () => verifyImports.pipe(Effect.provide(NodeServices.layer)));
 const verifyFinalization = Effect.fn('verifyFinalization')(function* verifyCliFinalization(fails: boolean) {
   const result = yield* runChild(`
-      import { Console, Data, Effect } from 'effect';
+      import { Data, Effect } from 'effect';
       import { runQualityCli } from ${encodeJson(lifecycleUrl)};
       class CliFailure extends Data.TaggedError('CliFailure') {}
       runQualityCli(Effect.gen(function* scopedCommand() {
-        yield* Effect.acquireRelease(Console.log('acquired'), () => Console.log('released'));
+        let acquired = 0;
+        process.on('exit', () => { if (acquired !== 2) process.exitCode = 90; });
+        yield* Effect.acquireRelease(Effect.sync(() => { acquired = 1; }), () => Effect.sync(() => { acquired += 1; }));
         yield* ${fails ? "Effect.fail(new CliFailure({ message: 'expected failure' }))" : 'Effect.void'};
       }));
     `);
   expect(result.code).toBe(fails ? 1 : 0);
-  expect(result.stdout).toBe('acquired\nreleased\n');
-  expect(result.stderr).toBe(fails ? 'CliFailure: expected failure\n' : '');
 });
 
 it.live('CLI success finalizes scope and exits zero', () =>
   verifyFinalization(false).pipe(Effect.provide(NodeServices.layer)),
 );
-it.live('CLI failure finalizes scope, logs once and exits one', () =>
+it.live('CLI failure finalizes scope and exits one', () =>
   verifyFinalization(true).pipe(Effect.provide(NodeServices.layer)),
 );

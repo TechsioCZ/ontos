@@ -1,4 +1,4 @@
-import { Cause, Effect, Schema } from 'effect';
+import { Predicate, Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { validateQualityAuditSummary } from '../quality-audit-gate.mts';
@@ -195,8 +195,8 @@ it.effect(
     knip.coverage.nativeFindingCounts = { exports: 0, unlisted: 4 };
     yield* validate(summary);
     knip.coverage.modeledUsages = 5;
-    yield* Effect.matchCause(validate(summary), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/inconsistent/u),
+    yield* Effect.match(validate(summary), {
+      onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
       onSuccess: () => {
         throw new Error(EXPECTED_EFFECT_FAILURE);
       },
@@ -211,20 +211,20 @@ it.effect(
 it.effect(
   'partial, duplicate, unknown, failed and empty reports fail closed',
   Effect.fn(function* mergedScenario8() {
-    yield* Effect.matchCause(validate({}), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed/u),
+    yield* Effect.match(validate({}), {
+      onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
       onSuccess: () => {
         throw new Error(EXPECTED_EFFECT_FAILURE);
       },
     });
-    yield* Effect.matchCause(validate({ ...clean(), status: 'error' }), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed/u),
+    yield* Effect.match(validate({ ...clean(), status: 'error' }), {
+      onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
       onSuccess: () => {
         throw new Error(EXPECTED_EFFECT_FAILURE);
       },
     });
-    yield* Effect.matchCause(validate({ results: [], status: 'reported' }), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/six unique/u),
+    yield* Effect.match(validate({ results: [], status: 'reported' }), {
+      onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
       onSuccess: () => {
         throw new Error(EXPECTED_EFFECT_FAILURE);
       },
@@ -233,13 +233,13 @@ it.effect(
       names.map(
         Effect.fn(function* mergedScenario6(name) {
           const summary = clean();
-          yield* Effect.matchCause(
+          yield* Effect.match(
             validate({
               ...summary,
               results: summary.results.filter((entry) => entry.name !== name),
             }),
             {
-              onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/six unique/u),
+              onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
               onSuccess: () => {
                 throw new Error(EXPECTED_EFFECT_FAILURE);
               },
@@ -250,23 +250,23 @@ it.effect(
           if (!result) {
             throw new Error(EXPECTED_PROOF_VALUE);
           }
-          yield* Effect.matchCause(validate({ ...summary, results: [...summary.results, result] }), {
-            onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/six unique/u),
+          yield* Effect.match(validate({ ...summary, results: [...summary.results, result] }), {
+            onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
             onSuccess: () => {
               throw new Error(EXPECTED_EFFECT_FAILURE);
             },
           });
           result.status = 'error';
-          yield* Effect.matchCause(validate(summary), {
-            onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed/u),
+          yield* Effect.match(validate(summary), {
+            onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
             onSuccess: () => {
               throw new Error(EXPECTED_EFFECT_FAILURE);
             },
           });
           result.status = 'reported';
           result.files = 0;
-          yield* Effect.matchCause(validate(summary), {
-            onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed/u),
+          yield* Effect.match(validate(summary), {
+            onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
             onSuccess: () => {
               throw new Error(EXPECTED_EFFECT_FAILURE);
             },
@@ -279,8 +279,8 @@ it.effect(
     const [first] = summary.results;
     assert.isOk(first);
     first.name = 'unknown';
-    yield* Effect.matchCause(validate(summary), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed/u),
+    yield* Effect.match(validate(summary), {
+      onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
       onSuccess: () => {
         throw new Error(EXPECTED_EFFECT_FAILURE);
       },
@@ -288,8 +288,8 @@ it.effect(
     yield* Effect.all(
       ['', '{broken', 'null', '{"status":"reported","results":{}}'].map(
         Effect.fn(function* mergedScenario7(source) {
-          yield* Effect.matchCause(validateQualityAuditSummary(source), {
-            onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed/u),
+          yield* Effect.match(validateQualityAuditSummary(source), {
+            onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
             onSuccess: () => {
               throw new Error(EXPECTED_EFFECT_FAILURE);
             },
@@ -317,8 +317,8 @@ it.effect(
                   throw new Error(EXPECTED_PROOF_VALUE);
                 }
                 Object.assign(result, { findings: invalid });
-                yield* Effect.matchCause(validate(summary), {
-                  onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed/u),
+                yield* Effect.match(validate(summary), {
+                  onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
                   onSuccess: () => {
                     throw new Error(EXPECTED_EFFECT_FAILURE);
                   },
@@ -347,8 +347,8 @@ it.effect(
             throw new Error(EXPECTED_PROOF_VALUE);
           }
           Object.assign(result, patch);
-          yield* Effect.matchCause(validate(summary), {
-            onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed|inconsistent/u),
+          yield* Effect.match(validate(summary), {
+            onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
             onSuccess: () => {
               throw new Error(EXPECTED_EFFECT_FAILURE);
             },
@@ -367,8 +367,8 @@ it.effect(
     const [, repeated] = duplicate.results;
     assert.isOk(repeated);
     duplicate.results[0] = repeated;
-    yield* Effect.matchCause(validate(duplicate), {
-      onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/six unique/u),
+    yield* Effect.match(validate(duplicate), {
+      onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
       onSuccess: () => {
         throw new Error(EXPECTED_EFFECT_FAILURE);
       },
@@ -394,8 +394,8 @@ it.effect(
             throw new Error(EXPECTED_PROOF_VALUE);
           }
           Object.assign(result.coverage, coverage);
-          yield* Effect.matchCause(validate(summary), {
-            onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed|inconsistent/u),
+          yield* Effect.match(validate(summary), {
+            onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
             onSuccess: () => {
               throw new Error(EXPECTED_EFFECT_FAILURE);
             },
@@ -435,8 +435,8 @@ it.effect(
         throw new Error(EXPECTED_PROOF_VALUE);
       }
       Object.assign(changedKnip.coverage, invalid);
-      yield* Effect.matchCause(validate(changed), {
-        onFailure: (cause) => expect(String(Cause.squash(cause))).toMatch(/Malformed|inconsistent/u),
+      yield* Effect.match(validate(changed), {
+        onFailure: (error) => expect(Predicate.isTagged(error, 'QualityAuditGateError')).toBe(true),
         onSuccess: () => {
           throw new Error(EXPECTED_EFFECT_FAILURE);
         },

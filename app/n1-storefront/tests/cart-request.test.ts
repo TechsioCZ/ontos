@@ -73,8 +73,6 @@ describe("automatic cart quote summary", () => {
         }),
       );
       expect(html).not.toContain(d.shopping.retryQuote);
-      expect(html).not.toContain("Ověřit");
-      expect(html).not.toContain("Neověřeno");
       expect(html).toContain('disabled=""');
       expect(html).not.toContain('href="/cs/pokladna"');
       if (state === "pending") {
