@@ -3,6 +3,7 @@ import { ResourceServices } from '../application/read-page.ts';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Aead } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import {
@@ -36,6 +37,7 @@ export const productsChannelIngressLive = HttpApiBuilder.group(commerceStorefron
     ),
 ).pipe(
   Layer.provide(ResourceServices.live),
+  Layer.provide(FetchHttpClient.layer),
   Layer.provide(storefrontChannelBoundaryLive(productsChannelEntrypoint)),
   Layer.provide(Aead.layerWebCrypto),
 );
