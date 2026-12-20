@@ -5,7 +5,7 @@ import { Effect } from 'effect';
 import { expect } from 'effect-rstest';
 
 import { PORTAL_PASSWORD } from './commerce-storefront-customer.ts';
-import { storefrontCorrelationId } from './commerce-storefront-world.ts';
+import { customerContext, storefrontCorrelationId } from './commerce-storefront-world.ts';
 import type { Answer, Unit, World } from './commerce-storefront-world.ts';
 
 /*
@@ -264,6 +264,26 @@ export const expectOwnersCalled = (record: Readonly<Record<string, string>> | un
   expect(ownersListedBy(record)).toEqual(owners);
 };
 
+/** The invitation secret is checked before the governed claim gets an invocation. */
+const isUnopenedInvitation = (edge: ProcessRecord | undefined, owner: string, record: ProcessRecord) => {
+  if (
+    owner !== customerContext ||
+    edge?.['routeKey'] !== 'invitation-acceptance.accept' ||
+    edge['outcomeClass'] !== 'rejected' ||
+    edge['outcomeCode'] !== 'INVITATION_NOT_FOUND' ||
+    edge['status'] !== '404'
+  ) {
+    return false;
+  }
+  const failure = /\bfailures:\s*\[\s*\{\s*code:\s*'(?<code>[^']+)',\s*tag:\s*'(?<tag>[^']+)'\s*\}\s*\]/u.exec(
+    record.raw,
+  )?.groups;
+  return (
+    failure?.['code'] === 'invitation_not_found' &&
+    failure['tag'] === 'AcceptCounterpartyAccessInvitationActionNotFoundProblem'
+  );
+};
+
 /**
  * SEC-03: one followed request of a route resolves from its correlation id alone: the edge wrote one record that names
  * the route, and every owner it lists as called wrote its own record under the same id.
@@ -281,7 +301,10 @@ export const expectRouteRecorded = (
   for (const owner of owners) {
     const written = entriesOf(logOf(logs, owner), correlationId).filter(
       (record) =>
-        record['readKey'] !== undefined || record['actionKey'] !== undefined || record['invocationId'] !== undefined,
+        record['readKey'] !== undefined ||
+        record['actionKey'] !== undefined ||
+        record['invocationId'] !== undefined ||
+        isUnopenedInvitation(records[0], owner, record),
     );
     expect(written.length, `${routeKey}: no record of ${owner} under ${correlationId}`).toBeGreaterThan(0);
   }
