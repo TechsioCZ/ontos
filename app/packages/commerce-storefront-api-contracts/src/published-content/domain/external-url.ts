@@ -4,9 +4,9 @@ const parseUrl = Option.liftThrowable((input: string) => new URL(input));
 
 /** Published links are browser navigation, never server-side fetch targets. */
 export const ExternalUrlSchema = Schema.String.check(
-  Schema.isMaxLength(2048),
   Schema.makeFilter(
     (input: string) =>
+      input.length <= 2048 &&
       input.isWellFormed() &&
       !/[\p{Cc}\\]/u.test(input) &&
       Option.exists(
