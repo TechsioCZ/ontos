@@ -661,9 +661,11 @@ it.layer(NodeFileSystem.layer)('schema-contract', (suite) => {
       const migration = yield* FileSystem.FileSystem.use((fs) =>
         fs.readFileString(fileURLToPath(new URL(`${migrationFolders[0] ?? ''}/migration.sql`, migrationDirectory))),
       );
-      const tables = [...migration.matchAll(/CREATE TABLE ("party"\."[^"]+")/gu)];
+      const tables = [...migration.matchAll(/CREATE TABLE (?<table>"party"\."[^"]+")/gu)].map(
+        (match) => match.groups?.['table'],
+      );
       expect(tables.length).toBeGreaterThan(0);
-      for (const [, table] of tables) {
+      for (const table of tables) {
         expect(migration).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
         expect(migration).toContain(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;`);
       }
