@@ -12,6 +12,7 @@ import {
 } from '../../../../packages/core-runtime/src/media/storage-key.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
 import { MEDIA_CAPABILITIES, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld, ShellEdge } from '../support/core-media-e2e-fixture.ts';
@@ -182,9 +183,14 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             expect(yield* namesOf(world, asset.id)).toEqual({ display_filename: 'database.pdf', disposed: false });
 
             const edge = yield* heldShell(world);
-            expect((yield* downloadOf(edge, scene.reader, asset.id)).status).toBe(503);
+            observeOutcome(ctx, 'held download', 503, (yield* downloadOf(edge, scene.reader, asset.id)).status);
             const found = yield* runPass(world);
-            expect(reportOf(found, asset.id)).toMatchObject({ status: 'marker_without_disposal' });
+            observeOutcome(
+              ctx,
+              'pass report',
+              'marker_without_disposal',
+              reportOf(found, asset.id)?.status ?? 'MISSING',
+            );
             expect(found.summary.everyAssetAccountedFor).toBe(false);
             // The pass repaired nothing.
             expect(yield* namesOf(world, asset.id)).toMatchObject({ disposed: false });
@@ -227,7 +233,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             const edge = yield* heldShell(world);
             const found = yield* runPass(world);
             for (const asset of assets) {
-              expect(reportOf(found, asset.id)).toMatchObject({ status: 'erased_content_present' });
+              observeOutcome(
+                ctx,
+                'pass report',
+                'erased_content_present',
+                reportOf(found, asset.id)?.status ?? 'MISSING',
+              );
               expect(reportOf(found, asset.id)?.reason).toBeUndefined();
               // Read-only: what the restore left is still there.
               expect(yield* isStored(world, asset.content)).toBe(true);

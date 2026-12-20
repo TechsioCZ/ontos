@@ -907,6 +907,16 @@ const shellAuthenticationRequiredProblem = (): ShellAuthenticationRequiredProble
     'https://ontos.dev/problems/shell-authentication-required',
   );
 
+/** The same declared 401 for a caller that sent an API key: it never tells a machine to sign in to the Shell. */
+const apiKeyAuthenticationRequiredProblem = (): ShellAuthenticationRequiredProblem =>
+  problemDetails(
+    'ShellAuthenticationRequiredProblem',
+    'A valid API key is required.',
+    401,
+    'API key authentication required',
+    'https://ontos.dev/problems/api-key-authentication-required',
+  );
+
 const shellCapabilityUnavailableProblem = (): ShellCapabilityUnavailableProblem =>
   extendedProblemDetails(
     'ShellCapabilityUnavailableProblem',
@@ -1060,7 +1070,9 @@ const identityActionPolicyProblem = (
   return shellCapabilityUnavailableProblem();
 };
 
-const identityApiKeyRateLimitedProblem = (rateLimit: IdentityApiKeyRateLimited): IdentityProblem =>
+const identityApiKeyRateLimitedProblem = (
+  rateLimit: Pick<IdentityApiKeyRateLimited, 'retryAfterSeconds'>,
+): IdentityProblem =>
   extendedProblemDetails(
     'ShellRateLimitedProblem',
     'The credential provider rate limit was exceeded.',
@@ -2300,6 +2312,55 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
   return { principal, principalKind: identity.principalKind };
 });
 
+/** Core Media ingest and own-upload metadata opt into tenant API keys; a supplied key never falls back to a session. */
+const resolveCoreMediaIngressPrincipal = Effect.fn('CoreMedia.resolveIngressPrincipal')(function* resolveIngress(
+  request: RequestWithHeaders,
+) {
+  const rawKey = headerValue(request.headers, 'x-api-key');
+  if (rawKey !== undefined) {
+    yield* noStore;
+    const legalEntityId = headerValue(request.headers, 'x-legal-entity-id');
+    // The key is judged first: the company header of a caller whose key is not accepted is never answered about.
+    const malformedLegalEntityId =
+      legalEntityId !== undefined && !Schema.is(Schema.String.check(Schema.isUUID()))(legalEntityId);
+    const identity = yield* resolveApiKeyGatewayPrincipal(
+      rawKey,
+      malformedLegalEntityId ? undefined : legalEntityId,
+      request,
+    ).pipe(
+      Effect.mapError((error): IdentityProblem =>
+        Match.value(error).pipe(
+          Match.tags({
+            GatewayAuthenticationRequiredProblem: apiKeyAuthenticationRequiredProblem,
+            GatewayForbiddenProblem: shellTargetForbiddenProblem,
+            GatewayRateLimitedProblem: identityApiKeyRateLimitedProblem,
+            GatewayUnavailableProblem: shellCapabilityUnavailableProblem,
+          }),
+          Match.exhaustive,
+        ),
+      ),
+    );
+    // Native API-key resolution excludes Core system principals; never create their attestation at this edge.
+    if (identity.principalKind !== 'integration' && identity.principalKind !== 'service') {
+      return yield* failIdentityProblem(shellTargetForbiddenProblem());
+    }
+    if (malformedLegalEntityId) {
+      return yield* failIdentityProblem(shellPolicyUnprocessableProblem());
+    }
+    const principal: TrustedPrincipalContext = identity.principal;
+    return { principal };
+  }
+  const authentication = yield* AuthenticationService;
+  const resolved = yield* authentication
+    .resolveTenantContext(requestHeaders(request.headers))
+    .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+  yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+  if (resolved.state !== 'authenticated') {
+    return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+  }
+  return { principal: resolved.principal };
+});
+
 /** Forward the caller’s safe correlation ID to the owner; defect logs prefer the edge request ID. */
 const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* symmyCorrelation(
   request: HttpServerRequest.HttpServerRequest,
@@ -2879,14 +2940,7 @@ const coreReadAssetMetadataGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeAssetMetadata', ({ payload, request }) =>
       Effect.gen(function* executeAssetMetadataCoreRead() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
         const runtime = yield* ReadRuntime;
         return yield* runtime
           .runRead({
@@ -2995,9 +3049,29 @@ const settleReservedUpload = Effect.fn('shell.coreMedia.settleReservedUpload')(f
   if (Option.isNone(offered)) {
     return yield* mediaUnavailable('The reserved asset could not be read');
   }
-  return yield* confirmReservedUpload<Failure, Exclude<Requirements, StoredMediaObjectVerification>>({
+  const actions = yield* ActionRuntime;
+  // The same attempt as `run`, under the same key, told that an uncertain answer is the expected one.
+  const decide = actions.runAction({
+    expectedFailureTag: 'MediaIngestUncertain',
+    payload,
+    principal,
+    registration: confirmAssetAction,
+    savedReply: 'answer',
+    transport,
+  });
+  return yield* confirmReservedUpload<
+    Failure | Effect.Error<typeof decide>,
+    Exclude<Requirements | Effect.Services<typeof decide>, StoredMediaObjectVerification>
+  >({
     asset: offered.value,
-    confirm: (verification) => run.pipe(Effect.provideService(StoredMediaObjectVerification, verification)),
+    confirm: (verification, beforeReadBack) => {
+      const attempt: Effect.Effect<
+        ConfirmAssetResult,
+        Failure | Effect.Error<typeof decide>,
+        Requirements | Effect.Services<typeof decide>
+      > = beforeReadBack === true ? decide : run;
+      return attempt.pipe(Effect.provideService(StoredMediaObjectVerification, verification));
+    },
     mediaAssetRef,
     principalId: principal.principalId,
     selectedLegalEntityId: principal.legalEntityId,
@@ -3086,21 +3160,15 @@ const coreActionConfirmAssetGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeConfirmAsset', ({ headers, payload, request }) =>
       Effect.gen(function* executeConfirmAssetCoreAction() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
+
         const idempotencyKey = yield* requiredIdempotencyKey(headers);
         const correlationId = correlationFromRequest(request);
         const runtime = yield* ActionRuntime;
         return yield* provideConfirmAssetEvidence({
           payload,
           principal: resolved.principal,
-          transport: { correlationId },
+          transport: { correlationId, idempotencyKey },
         })(
           runtime.runAction({
             payload,
@@ -3117,7 +3185,6 @@ const coreActionConfirmAssetGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
-
 // @ontos-core-action upload-asset
 const coreActionUploadAssetProblem = (
   error: ActionCoreError | typeof uploadAssetAction.descriptor.domainErrorSchema.Type,
@@ -3139,14 +3206,8 @@ const coreActionUploadAssetGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeUploadAsset', ({ headers, payload, request }) =>
       Effect.gen(function* executeUploadAssetCoreAction() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
+
         const idempotencyKey = yield* requiredIdempotencyKey(headers);
         const correlationId = correlationFromRequest(request);
         const runtime = yield* ActionRuntime;
@@ -3411,6 +3472,7 @@ const coreActionRevokePublicUseGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
+
 // @ontos-codesmith-core-action-server-groups:end
 
 /**
@@ -3657,15 +3719,7 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
   handlers.handle('uploadAssetBytes', ({ params, request }) =>
     Effect.gen(function* uploadCoreMediaBytes() {
       yield* privateUploadResponse;
-      const authentication = yield* AuthenticationService;
-      const resolved = yield* authentication
-        .resolveTenantContext(requestHeaders(request.headers))
-        .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-      yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-      if (resolved.state !== 'authenticated') {
-        return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-      }
-      const { principal } = resolved;
+      const { principal } = yield* resolveCoreMediaIngressPrincipal(request);
       // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
       const mediaAssetRef = {
         moduleId: 'core.media',
@@ -3701,27 +3755,30 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
         return yield* Effect.fail(shellCapabilityUnavailableProblem());
       }
       const actions = yield* ActionRuntime;
+      // Each request is its own fresh decision of the confirm capability, even when two requests share a correlation
+      // and a clock reading; the asset row arbitrates, never the key.
+      const [nanos, first, second] = yield* Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], {
+        concurrency: 1,
+      });
+      const attempt = `${correlationId}\0${nanos}\0${first}\0${second}`;
+      const confirmation = confirmAssetRequest(mediaAssetRef, attempt);
+      const lateWrite = confirmAssetRequest(mediaAssetRef, `${attempt}\0late-write`);
       return yield* ingestMediaBytes({
         asset: offered.value,
         body: request.stream,
-        confirm: (verification) =>
-          Effect.all([Clock.currentTimeNanos, Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
-            Effect.flatMap(([nanos, first, second]) => {
-              // Each request is its own fresh decision of the confirm capability, even when two requests share a
-              // correlation and a clock reading; the asset row arbitrates, never the key.
-              const confirmation = confirmAssetRequest(
-                mediaAssetRef,
-                `${correlationId}\0${nanos}\0${first}\0${second}`,
-              );
-              return actions.runAction({
-                payload: confirmation.payload,
-                principal,
-                registration: confirmAssetAction,
-                transport: { correlationId, idempotencyKey: confirmation.idempotencyKey },
-              });
-            }),
-            Effect.provideService(StoredMediaObjectVerification, verification),
-          ),
+        confirm: (verification, beforeBytes) => {
+          // A late write is reported after this attempt's invocation ended: it is a request of its own.
+          const { idempotencyKey, payload } = verification.outcome === 'late_write_left' ? lateWrite : confirmation;
+          return actions
+            .runAction({
+              expectedFailureTag: beforeBytes === true ? 'MediaIngestUncertain' : undefined,
+              payload,
+              principal,
+              registration: confirmAssetAction,
+              transport: { correlationId, idempotencyKey },
+            })
+            .pipe(Effect.provideService(StoredMediaObjectVerification, verification));
+        },
         contentDisposed: readReservedAsset.pipe(
           Effect.map(Option.exists((asset) => asset.contentDisposalRequestedAt !== null)),
         ),
@@ -4561,15 +4618,8 @@ export const makeShellAuthenticationApiRuntime = (
     PaymentReconciliationBoundaryLive,
   );
   const paymentGatewayHandlersLive = Layer.mergeAll(PaymentNotificationHandlersLive, PaymentReconciliationHandlersLive);
-  const apiHandlersLive = Layer.mergeAll(
-    authenticationGroupLive,
-    identityGroupLive,
-    tenantGroupLive,
-    legalEntityGroupLive,
-    compositionGroupLive,
-    resourcesGroupLive,
-    gatewayContextGroupLive,
-    storefrontClientTokenHandlersLive,
+  // The Core Read, Action and byte upload routes read their API-key callers' module bindings from this source.
+  const coreOperationHandlersLive = Layer.mergeAll(
     // @ontos-codesmith-core-read-server-layers:start
 
     // @ontos-core-read legal-entity-detail
@@ -4608,9 +4658,20 @@ export const makeShellAuthenticationApiRuntime = (
     // @ontos-core-action revoke-public-use
     coreActionRevokePublicUseGroupLive,
     // @ontos-codesmith-core-action-server-layers:end
+    coreMediaUploadHandlersLive,
+  ).pipe(Layer.provide(moduleCredentialLayer));
+  const apiHandlersLive = Layer.mergeAll(
+    authenticationGroupLive,
+    identityGroupLive,
+    tenantGroupLive,
+    legalEntityGroupLive,
+    compositionGroupLive,
+    resourcesGroupLive,
+    gatewayContextGroupLive,
+    storefrontClientTokenHandlersLive,
+    coreOperationHandlersLive,
     coreMediaDownloadHandlersLive,
     documentDownloadHandlersLive,
-    coreMediaUploadHandlersLive,
     coreMediaDisposalHandlersLive,
     publicMediaHandlersLive,
     coreHostedOperationsHandlersLive,

@@ -1,7 +1,8 @@
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
-import { Effect, Stream } from 'effect';
+import { Effect, Schema, Stream } from 'effect';
+import { isDeepStrictEqual } from 'node:util';
 import { expect, it } from 'effect-rstest';
 
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
@@ -25,6 +26,11 @@ import {
   rowsOf,
   textOf,
 } from '../support/core-media-e2e-steps.ts';
+import {
+  observeContent,
+  observeOutcome,
+  observeFields,
+} from '../../../../scripts/integration/support/core-media-observations.mts';
 import { deriveMediaStorageKey } from '../../../../packages/core-runtime/src/media/storage-key.ts';
 
 /*
@@ -45,6 +51,8 @@ const platform = {
   makeReadRuntime,
   makeShellAuthenticationApiRuntime,
 };
+
+const ReportedIdentitySchema = Schema.Struct({ byteSize: Schema.Int, contentSha256: Schema.String });
 
 const uploaderCapabilities = [MEDIA_CAPABILITIES.upload, MEDIA_CAPABILITIES.confirm];
 const readerCapabilities = [MEDIA_CAPABILITIES.metadata, MEDIA_CAPABILITIES.download];
@@ -73,6 +81,17 @@ const storedBytes = (world: MediaE2eWorld, mediaAssetId: string) =>
 
 const identityOf = (response: { readonly json: unknown; readonly status: number }) => response.json;
 
+/** The sealed content a byte PUT answer states, as observed. */
+const sealedIn = (response: { readonly bytes: Uint8Array }) => {
+  const { byteSize, contentSha256 } = Schema.decodeUnknownSync(Schema.fromJsonString(ReportedIdentitySchema))(
+    textOf(response.bytes),
+  );
+  return { byteSize, sha256: contentSha256 };
+};
+
+const rowStateOf = (world: MediaE2eWorld, mediaAssetId: string) =>
+  rowOf(world, mediaAssetId).pipe(Effect.map((row) => row?.processing_status ?? 'MISSING'));
+
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media end to end: stored bytes, identity and retry (rows 1-3)',
   (suite) => {
@@ -92,17 +111,32 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               const reservation = yield* reserve(world, uploader, bytes, { idempotencyKey: 'happy-1' });
               const id = reservation.mediaAssetRef.resourceId;
-              expect(reservation.processingStatus).toBe('uploaded');
+              observeOutcome(ctx, 'reservation state', 'uploaded', reservation.processingStatus);
               // A reservation is not a success: the row exists, nothing is usable yet.
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
-              expect((yield* metadataOf(edge, reader, id)).json).toMatchObject({
+              observeOutcome(ctx, 'row after reserve', 'uploaded', yield* rowStateOf(world, id));
+              const reserved = yield* metadataOf(edge, reader, id);
+              observeOutcome(ctx, 'metadata before the bytes are stored', 200, reserved.status);
+              observeFields(
+                ctx,
+                'metadata before the bytes are stored',
+                { contentVerified: false, processingStatus: 'uploaded' },
+                reserved.json,
+              );
+              expect(reserved.json).toMatchObject({
                 contentVerified: false,
                 processingStatus: 'uploaded',
               });
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(409);
+              observeOutcome(
+                ctx,
+                'download before the bytes are stored',
+                409,
+                (yield* downloadOf(edge, reader, id)).status,
+              );
 
               const put = yield* putBytes(edge, uploader, id, bytes);
-              expect(put.status).toBe(200);
+              observeOutcome(ctx, 'byte upload', 200, put.status);
+              observeContent(ctx, 'identity answered by the byte upload', bytes, sealedIn(put));
+              observeFields(ctx, 'byte upload answer', { processingStatus: 'ready' }, JSON.parse(textOf(put.bytes)));
               expect(JSON.parse(textOf(put.bytes))).toEqual({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
@@ -112,7 +146,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               // A different authorized client reads the verified metadata and downloads the same bytes.
               const metadata = yield* metadataOf(edge, reader, id);
-              expect(metadata.status).toBe(200);
+              observeOutcome(ctx, 'verified metadata', 200, metadata.status);
+              observeFields(
+                ctx,
+                'verified metadata',
+                { contentVerified: true, processingStatus: 'ready' },
+                metadata.json,
+              );
               expect(metadata.json).toMatchObject({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
@@ -120,26 +160,39 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 displayFilename: 'Brochure.pdf',
                 processingStatus: 'ready',
               });
+              const reported = yield* Schema.decodeUnknownEffect(ReportedIdentitySchema)(metadata.json);
+              observeContent(ctx, 'identity reported by the metadata read', bytes, {
+                byteSize: reported.byteSize,
+                sha256: reported.contentSha256,
+              });
               // No storage internal is ever public: no provider, key, version reference, credential or URL.
-              expect(textOf(metadata.bytes)).not.toMatch(/storage|provider|s3:|core-media\/v1|credential|http/iu);
+              observeOutcome(
+                ctx,
+                'metadata names a storage internal',
+                false,
+                /storage|provider|s3:|core-media\/v1|credential|http/iu.test(textOf(metadata.bytes)),
+              );
               const download = yield* downloadOf(edge, reader, id);
-              expect(download.status).toBe(200);
-              expect(download.bytes.byteLength).toBe(bytes.byteLength);
-              expect(digestOf(download.bytes)).toBe(digestOf(bytes));
-              expect(download.bytes).toEqual(bytes);
-              expect(download.headers.get('cache-control')).toContain('no-store');
+              observeOutcome(ctx, 'authorized download', 200, download.status);
+              observeContent(ctx, 'authorized download', bytes, download.bytes);
+              observeOutcome(
+                ctx,
+                'download forbids storing',
+                true,
+                download.headers.get('cache-control')?.includes('no-store') ?? false,
+              );
               // The bytes come from the governed route itself: no redirect, no provider header, no reusable address.
               for (const name of ['location', 'etag', 'x-amz-request-id', 'x-amz-version-id', 'server']) {
-                expect(download.headers.get(name), name).toBeNull();
+                observeOutcome(ctx, `download carries the ${name} header`, false, download.headers.get(name) !== null);
               }
               // The object the provider holds is the same bytes (observed straight at the emulator).
-              expect(digestOf(yield* storedBytes(world, id))).toBe(digestOf(bytes));
+              observeContent(ctx, 'object held by the provider', bytes, yield* storedBytes(world, id));
               const row = yield* rowOf(world, id);
-              expect(row).toMatchObject({
-                byte_size: String(bytes.byteLength),
-                content_sha256: digestOf(bytes),
-                processing_status: 'ready',
+              observeContent(ctx, 'identity recorded on the asset row', bytes, {
+                byteSize: Number(row?.byte_size),
+                sha256: row?.content_sha256 ?? '',
               });
+              observeOutcome(ctx, 'row after the download', 'ready', row?.processing_status ?? 'MISSING');
             }),
           ),
         ),
@@ -164,7 +217,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 originalFilename: 'photo.png',
               });
               const a = first.mediaAssetRef.resourceId;
-              expect((yield* putBytes(edge, uploader, a, bytes)).status).toBe(200);
+              observeOutcome(ctx, 'first upload', 200, (yield* putBytes(edge, uploader, a, bytes)).status);
               const before = yield* metadataOf(edge, reader, a);
 
               // An independent upload of the same name and the same bytes is a new asset, whatever the hash says.
@@ -174,16 +227,24 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 originalFilename: 'photo.png',
               });
               const b = second.mediaAssetRef.resourceId;
-              expect(b).not.toBe(a);
-              expect((yield* putBytes(edge, uploader, b, bytes)).status).toBe(200);
+              observeOutcome(ctx, 'same file again is another asset', true, b !== a);
+              observeOutcome(ctx, 'second upload', 200, (yield* putBytes(edge, uploader, b, bytes)).status);
 
               expect((yield* rowsOf(world)).map((row) => row.media_asset_id).toSorted()).toEqual([a, b].toSorted());
               const rows = yield* rowsOf(world);
-              expect(new Set(rows.map((row) => row.storage_key)).size).toBe(2);
+              observeOutcome(ctx, 'asset rows of two same files', 2, rows.length);
+              observeOutcome(
+                ctx,
+                'storage keys of two same files',
+                2,
+                new Set(rows.map((row) => row.storage_key)).size,
+              );
               // A is untouched by B: the same metadata and the same bytes.
-              expect(identityOf(yield* metadataOf(edge, reader, a))).toEqual(identityOf(before));
-              expect((yield* downloadOf(edge, reader, a)).bytes).toEqual(bytes);
-              expect((yield* downloadOf(edge, reader, b)).bytes).toEqual(bytes);
+              const after = identityOf(yield* metadataOf(edge, reader, a));
+              observeOutcome(ctx, 'first metadata unchanged', true, isDeepStrictEqual(after, identityOf(before)));
+              expect(after).toEqual(identityOf(before));
+              observeContent(ctx, 'first of two same files', bytes, (yield* downloadOf(edge, reader, a)).bytes);
+              observeContent(ctx, 'second of two same files', bytes, (yield* downloadOf(edge, reader, b)).bytes);
             }),
           ),
         ),
@@ -205,34 +266,53 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const first = yield* reserve(world, uploader, bytes, { idempotencyKey: 'retry-1' });
               const id = first.mediaAssetRef.resourceId;
               // The same operation again: not a second asset (the governed runtime answers the committed one).
-              expect(yield* failureCodeOf(reserve(world, uploader, bytes, { idempotencyKey: 'retry-1' }))).toBe(
+              observeOutcome(
+                ctx,
+                'same reservation again',
                 'action_already_committed',
+                yield* failureCodeOf(reserve(world, uploader, bytes, { idempotencyKey: 'retry-1' })),
               );
-              expect(yield* rowsOf(world)).toHaveLength(1);
+              observeOutcome(ctx, 'asset rows after the repeat', 1, (yield* rowsOf(world)).length);
               // The same key with another request is a conflict, never a silent swap of the payload.
-              expect(
+              observeOutcome(
+                ctx,
+                'same key for another request',
+                'ActionRequestHashConflict',
                 yield* failureTagOf(reserve(world, uploader, bytesOf('another file'), { idempotencyKey: 'retry-1' })),
-              ).toBe('ActionRequestHashConflict');
-              expect(yield* rowsOf(world)).toHaveLength(1);
+              );
+              observeOutcome(ctx, 'asset rows after the conflict', 1, (yield* rowsOf(world)).length);
 
-              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(200);
+              observeOutcome(ctx, 'byte upload', 200, (yield* putBytes(edge, uploader, id, bytes)).status);
               const sealedAt = (yield* rowOf(world, id))?.sealed_at;
-              expect(sealedAt).not.toBeNull();
+              observeOutcome(ctx, 'asset is sealed', true, sealedAt !== undefined && sealedAt !== null);
               // The same PUT again after success: the same identity, no second confirmation, nothing rewritten.
               const replay = yield* putBytes(edge, uploader, id, bytes);
-              expect(replay.status).toBe(200);
+              observeOutcome(ctx, 'identical byte replay', 200, replay.status);
+              observeContent(ctx, 'identity answered to the replay', bytes, sealedIn(replay));
+              observeFields(ctx, 'replay answer', { processingStatus: 'ready' }, JSON.parse(textOf(replay.bytes)));
               expect(JSON.parse(textOf(replay.bytes))).toMatchObject({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
                 processingStatus: 'ready',
               });
-              expect((yield* rowOf(world, id))?.sealed_at).toEqual(sealedAt);
-              expect(yield* rowsOf(world)).toHaveLength(1);
+              const sealedAfterReplay = (yield* rowOf(world, id))?.sealed_at;
+              observeOutcome(ctx, 'seal unchanged by the replay', true, isDeepStrictEqual(sealedAfterReplay, sealedAt));
+              observeOutcome(ctx, 'asset rows after the replay', 1, (yield* rowsOf(world)).length);
               // Other bytes for the already confirmed asset are a conflict, and the asset keeps its own.
               const other = yield* putBytes(edge, uploader, id, bytesOf('not the same!'));
-              expect(other.status).toBe(409);
-              expect((yield* downloadOf(edge, reader, id)).bytes).toEqual(bytes);
-              expect(reservationPayload(bytes).declaredContentSha256).toBe((yield* rowOf(world, id))?.content_sha256);
+              observeOutcome(ctx, 'other bytes for the confirmed asset', 409, other.status);
+              observeContent(
+                ctx,
+                'download after the refused bytes',
+                bytes,
+                (yield* downloadOf(edge, reader, id)).bytes,
+              );
+              const kept = yield* rowOf(world, id);
+              observeContent(ctx, 'identity kept on the asset row', bytes, {
+                byteSize: Number(kept?.byte_size),
+                sha256: kept?.content_sha256 ?? '',
+              });
+              expect(reservationPayload(bytes).declaredContentSha256).toBe(kept?.content_sha256);
             }),
           ),
         ),
@@ -257,13 +337,18 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               // The provider commits the object but its answer never reaches Core.
               proxy.setRules([{ fault: { kind: 'drop-answer-after-commit' }, method: 'PUT' }]);
               const answered = yield* putBytes(edge, uploader, id, bytes);
-              expect(proxy.injected().map(({ fault }) => fault)).toContain('drop-answer-after-commit');
+              observeOutcome(
+                ctx,
+                'the provider answer was dropped',
+                true,
+                proxy.injected().some(({ fault }) => fault === 'drop-answer-after-commit'),
+              );
               proxy.setRules([]);
               // Success only because the stored bytes were read back and proved to be the declared ones: one asset.
-              expect(answered.status).toBe(200);
-              expect(yield* rowsOf(world)).toHaveLength(1);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
-              expect((yield* downloadOf(edge, reader, id)).bytes).toEqual(bytes);
+              observeOutcome(ctx, 'write with lost provider answer', 200, answered.status);
+              observeOutcome(ctx, 'asset rows after the lost answer', 1, (yield* rowsOf(world)).length);
+              observeOutcome(ctx, 'row after the read back', 'ready', yield* rowStateOf(world, id));
+              observeContent(ctx, 'download after the read back', bytes, (yield* downloadOf(edge, reader, id)).bytes);
             }),
           ),
         ),
@@ -292,27 +377,32 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 { fault: { kind: 'reset-before' }, method: 'HEAD', times: 50 },
               ]);
               const lost = yield* putBytes(edge, uploader, id, bytes);
-              expect(proxy.injected().length).toBeGreaterThan(1);
+              observeOutcome(ctx, 'the provider could not be asked afterwards', true, proxy.injected().length > 1);
               // Never a success: a typed, retryable non-success, and the asset is not usable.
-              expect(lost.status).toBe(503);
-              expect(textOf(lost.bytes)).not.toMatch(/ready|contentSha256|storage|s3:/u);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
+              observeOutcome(ctx, 'uncertain write', 503, lost.status);
+              observeOutcome(
+                ctx,
+                'uncertain answer claims ready content or storage',
+                false,
+                /ready|contentSha256|storage|s3:/u.test(textOf(lost.bytes)),
+              );
+              observeOutcome(ctx, 'row after the uncertain write', 'uploaded', yield* rowStateOf(world, id));
               proxy.setRules([]);
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(409);
+              observeOutcome(ctx, 'download while uncertain', 409, (yield* downloadOf(edge, reader, id)).status);
 
               // A client that no longer holds the bytes cannot finish the attempt by sending nothing: an empty body is
               // not the declared identity, so there is no confirm-without-bytes route and none is needed here.
               const withoutBytes = yield* putBytes(edge, uploader, id, new Uint8Array(0));
-              expect(withoutBytes.status).toBe(409);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
+              observeOutcome(ctx, 'retry without the bytes', 409, withoutBytes.status);
+              observeOutcome(ctx, 'row after the empty retry', 'uploaded', yield* rowStateOf(world, id));
 
               // The retry of the same attempt checks the stored bytes against the original intent and completes the
               // same asset: still exactly one.
               const retried = yield* putBytes(edge, uploader, id, bytes);
-              expect(retried.status).toBe(200);
-              expect(yield* rowsOf(world)).toHaveLength(1);
-              expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
-              expect((yield* downloadOf(edge, reader, id)).bytes).toEqual(bytes);
+              observeOutcome(ctx, 'retry of the same attempt', 200, retried.status);
+              observeOutcome(ctx, 'asset rows after the retry', 1, (yield* rowsOf(world)).length);
+              observeOutcome(ctx, 'row after the retry', 'ready', yield* rowStateOf(world, id));
+              observeContent(ctx, 'download after the retry', bytes, (yield* downloadOf(edge, reader, id)).bytes);
             }),
           ),
         ),

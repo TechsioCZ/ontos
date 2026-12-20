@@ -6,6 +6,7 @@ import { Hex } from 'effect/encoding';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { TenantMediaAssetKeySchema } from '../../src/media/identity.ts';
 import { ObjectStorage } from '../../src/media/object-storage.ts';
 import type { ObjectStorageService } from '../../src/media/object-storage.ts';
@@ -13,7 +14,13 @@ import { verifyRestoredMediaAsset } from '../../src/media/restore-verification.t
 import type { RestoredMediaAssetRow } from '../../src/media/restore-verification.ts';
 import { makeS3ObjectStorage } from '../../src/media/s3-object-storage.ts';
 import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
-import { recordKey, s3ProviderConfig, s3Providers, spaceSameKeyWrites } from '../support/s3-provider-under-test.ts';
+import {
+  recordKey,
+  s3EvidenceName,
+  s3ProviderConfig,
+  s3Providers,
+  spaceSameKeyWrites,
+} from '../support/s3-provider-under-test.ts';
 
 /*
  * EVIDENCE LEVEL: INTEGRATION EXECUTED against an S3-compatible EMULATOR (MinIO) and the R2-behaviour MOCK built from
@@ -70,6 +77,7 @@ for (const provider of s3Providers) {
         (ctx) =>
           Effect.gen(function* restored() {
             const base = yield* s3ProviderConfig(ctx);
+            const on = yield* s3EvidenceName;
             // Two writers of one object: another part size gives the same bytes another multipart ETag.
             const original = yield* makeS3ObjectStorage({ ...base, partSizeBytes: Option.some(5 * MIB) });
             const restoredCopy = yield* makeS3ObjectStorage({
@@ -94,37 +102,50 @@ for (const provider of s3Providers) {
               verifyRestoredMediaAsset(candidate).pipe(Effect.provideService(ObjectStorage, original));
 
             // 1. Untouched object: the sealed size, SHA-256 and pin.
-            expect(yield* verify(row)).toMatchObject({ pin: 'matches', status: 'verified' });
-            const statBefore = yield* original.stat(identity.key);
+            const untouched = yield* verify(row);
+            observeOutcome(ctx, `untouched object status, ${on}`, 'verified', untouched.status);
+            expect(untouched).toMatchObject({ pin: 'matches', status: 'verified' });
 
             // 2. The same bytes written again by another path (a restore or a copy): bytes verified, pin changed.
             yield* spaceSameKeyWrites;
             yield* put(restoredCopy, bytes);
             const rewritten = yield* verify(row);
-            expect(rewritten.status).toBe('verified');
-            expect(rewritten.pin).toBe('changed');
+            observeOutcome(ctx, `same bytes rewritten, status, ${on}`, 'verified', rewritten.status);
+            observeOutcome(ctx, `same bytes rewritten, pin, ${on}`, 'changed', rewritten.pin);
             // The pass never re-pinned anything: a row still carrying the old pin is judged the same again.
-            expect((yield* verify(row)).pin).toBe('changed');
+            observeOutcome(ctx, `old pin judged again, ${on}`, 'changed', (yield* verify(row)).pin);
             const statAfterRewrite = yield* original.stat(identity.key);
-            expect(statAfterRewrite.byteSize).toBe(statBefore.byteSize);
+            observeOutcome(ctx, `size after the rewrite, ${on}`, bytes.byteLength, statAfterRewrite.byteSize);
             // Running the pass changed nothing at the provider.
-            expect(yield* original.stat(identity.key)).toEqual(statAfterRewrite);
+            const statAfterPass = yield* original.stat(identity.key);
+            observeOutcome(
+              ctx,
+              `the pass changed the stored object, ${on}`,
+              false,
+              statAfterPass.versionRef !== statAfterRewrite.versionRef ||
+                statAfterPass.byteSize !== statAfterRewrite.byteSize,
+            );
 
             // 3. An older version of the file under the key: another size and digest.
             yield* spaceSameKeyWrites;
             const older = patterned(3 * MIB, 11);
             yield* put(restoredCopy, older);
-            expect(yield* verify(row)).toMatchObject({ status: 'integrity_failed' });
+            observeOutcome(ctx, `older object status, ${on}`, 'integrity_failed', (yield* verify(row)).status);
 
             // 4. Same length, other bytes.
             yield* spaceSameKeyWrites;
             const substitute = patterned(11 * MIB, 13);
             yield* put(restoredCopy, substitute);
-            expect(yield* verify(row)).toMatchObject({ status: 'integrity_failed' });
+            observeOutcome(
+              ctx,
+              `same length substitute status, ${on}`,
+              'integrity_failed',
+              (yield* verify(row)).status,
+            );
             // Reported, not acted on: the substituted object is still exactly what the restore left.
             const kept = yield* original.get(identity.key);
             const keptBytes = Buffer.concat(yield* Stream.runCollect(kept.body));
-            expect(digestOf(keptBytes)).toBe(digestOf(substitute));
+            observeContent(ctx, `substitute left in place, ${on}`, substitute, keptBytes);
           }).pipe(Effect.scoped),
       );
 
@@ -140,7 +161,12 @@ for (const provider of s3Providers) {
           const verify = verifyRestoredMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
 
           // Nothing under either key, as in a store rebuilt without its markers.
-          expect(yield* verify).toMatchObject({ status: 'disposal_without_marker' });
+          observeOutcome(
+            ctx,
+            `disposal with no marker, ${yield* s3EvidenceName}`,
+            'disposal_without_marker',
+            (yield* verify).status,
+          );
 
           const marker = deriveMediaDisposalMarkerKey(identity);
           yield* recordKey(marker);
@@ -150,7 +176,7 @@ for (const provider of s3Providers) {
             contentType: 'text/plain',
             key: marker,
           });
-          expect(yield* verify).toMatchObject({ status: 'erased' });
+          observeOutcome(ctx, `disposal beside its marker, ${yield* s3EvidenceName}`, 'erased', (yield* verify).status);
         }).pipe(Effect.scoped),
       );
 
@@ -161,7 +187,7 @@ for (const provider of s3Providers) {
           const identity = yield* freshIdentity;
           const row = rowOf(storage, identity, { bytes: encoder.encode('never restored'), versionRef: null });
           const report = yield* verifyRestoredMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
-          expect(report.status).toBe('missing_object');
+          observeOutcome(ctx, `object never restored, ${yield* s3EvidenceName}`, 'missing_object', report.status);
         }).pipe(Effect.scoped),
       );
     },

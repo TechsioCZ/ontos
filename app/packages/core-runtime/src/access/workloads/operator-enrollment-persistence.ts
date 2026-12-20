@@ -7,7 +7,7 @@ import type { CoreTransaction } from '../../db/types.ts';
 import type { OperatorEnrollmentBinding } from './operator-enrollment.ts';
 
 /*
- * The reads and writes of the operator enrollments of a storefront's service Principals, inside the caller's one
+ * The reads and writes of the operator enrollments of machine Principals, inside the caller's one
  * transaction over the administrative database connection. Row security does not scope that connection, so every
  * statement names the Tenant. Failures are the database's own; each enrollment store names them for its command.
  */
@@ -122,7 +122,7 @@ export interface OperatorEnrollmentAudit extends OperatorEnrollmentTarget {
   readonly reason: string;
   readonly sessionUser: string | undefined;
   /** Which Principal was enrolled, as the audit names it. */
-  readonly subject: 'channel-publication-integration' | 'storefront-client';
+  readonly subject: 'channel-publication-integration' | 'core-media-integration' | 'storefront-client';
   readonly verb: 'registered' | 'revoked';
   readonly written: readonly Pick<OperatorEnrollmentBinding, 'bindingId' | 'workloadKey'>[];
 }

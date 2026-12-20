@@ -315,6 +315,9 @@ const resolveImportedConstant = (sources: ReadonlyMap<string, string>, file: str
   };
 };
 
+// Only a machine Principal can use it, and `scripts/core-media-integration.mts` is what binds one.
+const OPERATOR_COMMAND_WORKLOADS: ReadonlySet<string> = new Set(['core.media.own-upload-metadata']);
+
 const SYMMY_ROOT = `${APP_ROOT}verticals/symmy-integration`;
 const ENTRYPOINT_KEY = /entrypointKey: '(?<key>[^']+)'/u;
 const REGISTERED_CALL = /^ {2}\{\n[^{}]+^ {2}\},/gmu;
@@ -386,13 +389,19 @@ it.layer(NodeFileSystem.layer)('the carrier workload keys', (suite) => {
           }
         }
         const delegatedFixtureWorkloads = new Set(symmyFixtureEnrollmentWorkloads(sources));
+        for (const key of OPERATOR_COMMAND_WORKLOADS) {
+          expect(declared.has(key), `No carrier declares operator workload ${key}`).toBe(true);
+        }
         for (const key of delegatedFixtureWorkloads) {
           expect(key === undefined ? false : declared.has(key), `No carrier declares enrolled workload ${key}`).toBe(
             true,
           );
         }
         const bindable = [...declared].filter(
-          (key) => !coreSystemWorkloadKeys.has(key) && !delegatedFixtureWorkloads.has(key),
+          (key) =>
+            !coreSystemWorkloadKeys.has(key) &&
+            !delegatedFixtureWorkloads.has(key) &&
+            !OPERATOR_COMMAND_WORKLOADS.has(key),
         );
         expect(bindable.toSorted()).toStrictEqual([...STAGE_DECLARED_WORKLOAD_KEYS].toSorted());
       }),
@@ -400,3 +409,15 @@ it.layer(NodeFileSystem.layer)('the carrier workload keys', (suite) => {
     30_000,
   );
 });
+
+it.effect('refuses the own-upload metadata key: a stage account is a person, whom no workload binding admits', () =>
+  Effect.gen(function* refusesMachineOnlyKey() {
+    const [first, second] = validFile.tenants;
+    const principalId = first?.accounts[1]?.principalId;
+    const reason = yield* rejectionReason({
+      ...validFile,
+      tenants: [{ ...first, workloads: [{ principalId, workloadKey: 'core.media.own-upload-metadata' }] }, second],
+    });
+    expect(reason).toMatch(/documented schema/u);
+  }),
+);

@@ -14,7 +14,8 @@ import type { AccessIntentError } from '../intent/errors.ts';
  * with its whole declared worker identity and ends it. Every call names the trusted request scope it
  * runs in (O66), so a command that names another tenant is refused before SQL sees it. The drizzle
  * implementation is `binding-store.ts`. Apart from this store, an operator connects and ends a
- * Storefront Client over the administrative connection (`storefront-client-enrollment-store.ts`).
+ * Storefront Client, a publication integration or a Core Media machine over the administrative connection
+ * (`storefront-client-enrollment-store.ts`).
  */
 
 export const WORKLOAD_BINDING_STATUSES = ['active', 'revoked'] as const;

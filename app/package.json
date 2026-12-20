@@ -89,6 +89,7 @@
     "outbox:dead-delivery": "node ./scripts/outbox-dead-delivery.mts",
     "channel-publication:integration": "node ./scripts/channel-publication-integration.mts",
     "local:channel-publication-integration": "node ./scripts/local-channel-publication-integration.mts",
+    "core-media:integration": "node ./scripts/core-media-integration.mts",
     "storefront:client": "node ./scripts/storefront-client.mts",
     "zerops:materialize-environment": "node ./scripts/materialize-zerops-environment.mts",
     "action:test:unit": "pnpm --filter @app/core-runtime action:test:unit",

@@ -11,6 +11,7 @@ import {
 } from '../../../../packages/core-runtime/src/media/storage-key.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
 import { MEDIA_CAPABILITIES, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld, ShellEdge } from '../support/core-media-e2e-fixture.ts';
@@ -166,16 +167,21 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             expect(yield* isStored(world, keys.content)).toBe(true);
 
             const disposed = yield* disposeOverHttp(edge, disposer, id, 'erase-1');
-            expect(disposed.status).toBe(200);
+            observeOutcome(ctx, 'disposal status', 200, disposed.status);
             expect(disposed.json).toEqual(answerOf(world, id, 'succeeded'));
             expect(yield* isStored(world, keys.content)).toBe(false);
             expect(yield* isStored(world, keys.marker)).toBe(true);
             expect(yield* disposalRow(world, id)).toEqual({ executed: true, status: 'succeeded' });
 
             // Every way back to the bytes is closed.
-            expect((yield* downloadOf(edge, reader, id)).status).toBe(410);
-            expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(410);
-            expect((yield* confirmOverHttp(edge, uploader, id, 'erase-confirm')).status).toBe(410);
+            observeOutcome(ctx, 'download after disposal', 410, (yield* downloadOf(edge, reader, id)).status);
+            observeOutcome(ctx, 'upload after disposal', 410, (yield* putBytes(edge, uploader, id, bytes)).status);
+            observeOutcome(
+              ctx,
+              'confirm after disposal',
+              410,
+              (yield* confirmOverHttp(edge, uploader, id, 'erase-confirm')).status,
+            );
             expect(yield* isStored(world, keys.content)).toBe(false);
 
             // The same key and a new key both verify again; content that came back is erased again.
@@ -212,10 +218,20 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               expect(yield* isStored(world, keys.marker)).toBe(false);
             });
 
-            expect((yield* disposeOverHttp(edge, undefined, id, 'anonymous')).status).toBe(401);
-            expect((yield* disposeOverHttp(edge, disposer, id, null)).status).toBe(428);
-            expect((yield* disposeOverHttp(edge, uploader, id, 'no-capability')).status).toBe(403);
-            expect((yield* disposeOverHttp(edge, recordOnly, id, 'record-only')).status).toBe(403);
+            observeOutcome(ctx, 'anonymous', 401, (yield* disposeOverHttp(edge, undefined, id, 'anonymous')).status);
+            observeOutcome(ctx, 'no idempotency key', 428, (yield* disposeOverHttp(edge, disposer, id, null)).status);
+            observeOutcome(
+              ctx,
+              'no dispose capability',
+              403,
+              (yield* disposeOverHttp(edge, uploader, id, 'no-capability')).status,
+            );
+            observeOutcome(
+              ctx,
+              'record capability only',
+              403,
+              (yield* disposeOverHttp(edge, recordOnly, id, 'record-only')).status,
+            );
             const held = disposalDecision(1, [{ blockerRef: 'hold-1', kind: 'LEGAL_HOLD' }]);
             expect((yield* disposeOverHttp(edge, disposer, id, 'held', held)).status).toBe(409);
             const stranger = yield* needed(world.foreign.get('owner'), 'foreign owner');
@@ -280,6 +296,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const failed = yield* disposeOverHttp(edge, disposer, id, `${name}-1`);
               relay.setRules([]);
               expect(failed.json, name).toEqual(answerOf(world, id, expected));
+              observeOutcome(
+                ctx,
+                `${name}, recorded status`,
+                expected,
+                (yield* disposalRow(world, id))?.status ?? 'MISSING',
+              );
               expect(yield* disposalRow(world, id), name).toEqual({ executed: true, status: expected });
               expect(yield* isStored(world, keys.content), name).toBe(true);
               // Released: the same request resumes it.
@@ -315,7 +337,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               .pipe(Effect.orDie);
             const lost = yield* disposeOverHttp(edge, disposer, id, 'lost-1');
             expect(lost.status).toBeGreaterThanOrEqual(500);
-            expect(yield* isStored(world, keys.content)).toBe(false);
+            observeOutcome(ctx, 'content after lost record', false, yield* isStored(world, keys.content));
+            observeOutcome(
+              ctx,
+              'row after lost record',
+              'requested',
+              (yield* disposalRow(world, id))?.status ?? 'MISSING',
+            );
             expect(yield* disposalRow(world, id)).toEqual({ executed: false, status: 'requested' });
 
             yield* world.admin
@@ -348,7 +376,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               }
             }
             expect(answers.map((answer) => answer.json)).toContainEqual(answerOf(world, id, 'succeeded'));
-            expect(yield* isStored(world, keysOf(world, id).content)).toBe(false);
+            observeOutcome(
+              ctx,
+              'content after concurrent calls',
+              false,
+              yield* isStored(world, keysOf(world, id).content),
+            );
             // Whatever attempt was recorded last, the next call proves the content gone.
             expect((yield* disposeOverHttp(edge, disposer, id, 'after')).json).toEqual(
               answerOf(world, id, 'succeeded'),
@@ -375,8 +408,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               answerOf(world, id, 'succeeded'),
             );
             yield* hold.release;
-            expect((yield* Fiber.join(put)).status).toBe(410);
-            expect(yield* isStored(world, keys.content)).toBe(false);
+            observeOutcome(ctx, 'late upload answer', 410, (yield* Fiber.join(put)).status);
+            observeOutcome(ctx, 'content after late upload', false, yield* isStored(world, keys.content));
             const [row] = yield* world.admin
               .unsafe<{ readonly processing_status: string; readonly sealed_at: Date | null }>(
                 'select processing_status, sealed_at from core.media_assets where media_asset_id = $1',
@@ -407,9 +440,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             // CONTROLLED FAULT INJECTION: the provider refuses to remove what the held PUT is about to commit.
             relay.setRules([{ fault: { code: 'AccessDenied', kind: 'status', status: 403 }, method: 'DELETE' }]);
             yield* hold.release;
-            expect((yield* Fiber.join(put)).status).toBe(410);
+            observeOutcome(ctx, 'kept late upload answer', 410, (yield* Fiber.join(put)).status);
             relay.setRules([]);
-            expect(yield* isStored(world, keys.content)).toBe(true);
+            observeOutcome(ctx, 'content kept by the provider', true, yield* isStored(world, keys.content));
+            observeOutcome(ctx, 'lowered status', 'blocked', (yield* disposalRow(world, id))?.status ?? 'MISSING');
             expect(yield* disposalRow(world, id)).toEqual({ executed: true, status: 'blocked' });
 
             expect((yield* disposeOverHttp(edge, disposer, id, 'put-kept-2')).json).toEqual(
@@ -440,7 +474,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               answerOf(world, id, 'succeeded'),
             );
             yield* hold.release;
-            expect((yield* Fiber.join(confirm)).status).toBe(410);
+            observeOutcome(ctx, 'confirm racing a disposal', 410, (yield* Fiber.join(confirm)).status);
             expect(yield* isStored(world, keys.content)).toBe(false);
             expect(yield* disposalRow(world, id)).toEqual({ executed: true, status: 'succeeded' });
           }),
@@ -457,7 +491,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             expect((yield* disposeOverHttp(edge, disposer, id, 'empty-1')).json).toEqual(
               answerOf(world, id, 'succeeded'),
             );
-            expect((yield* putBytes(edge, uploader, id, bytesOf('late'))).status).toBe(410);
+            observeOutcome(
+              ctx,
+              'upload to disposed reservation',
+              410,
+              (yield* putBytes(edge, uploader, id, bytesOf('late'))).status,
+            );
             expect(yield* isStored(world, keysOf(world, id).content)).toBe(false);
           }),
         ),

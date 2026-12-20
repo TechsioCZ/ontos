@@ -1,6 +1,7 @@
 import { Result, Schema } from 'effect';
 
 import type { PrincipalKind } from '../../db/schema.ts';
+import { CORE_MEDIA_INGEST_WORKLOAD, CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD } from '../../media/identity.ts';
 import { workloadKeysWithStatus } from './operator-enrollment.ts';
 import type { OperatorEnrollmentFacts } from './operator-enrollment.ts';
 
@@ -31,11 +32,14 @@ const isEnrollmentWorkload = Schema.is(StorefrontClientEnrollmentWorkloadSchema)
 
 export const StorefrontClientRefusalCodeSchema = Schema.Literals([
   'conflicting_workload',
+  'not_a_core_media_integration',
   'not_a_publication_integration',
   'not_a_storefront_client',
   'principal_has_api_key',
+  'principal_is_storefront_client',
   'principal_not_active',
   'principal_not_integration',
+  'principal_not_integration_or_service',
   'principal_not_service',
   'principal_unknown',
   'revoked_binding_not_confirmed',
@@ -56,27 +60,34 @@ const refuseWhen = (failed: boolean, code: StorefrontClientRefusalCode, detail: 
 /** The kinds of machine Principal an operator enrolls here. */
 type EnrolledPrincipalKind = Extract<PrincipalKind, 'integration' | 'service'>;
 
+/** The kinds one enrollment takes. */
+type EnrolledPrincipalKinds = readonly [EnrolledPrincipalKind, ...EnrolledPrincipalKind[]];
+
+const STOREFRONT_KINDS: EnrolledPrincipalKinds = ['service'];
+
 const principalRefusals = (
   { principal }: OperatorEnrollmentFacts,
-  kind: EnrolledPrincipalKind = 'service',
+  kinds: EnrolledPrincipalKinds = STOREFRONT_KINDS,
 ): readonly StorefrontClientRefusal[] => {
   if (principal === null) {
     return [refusal('principal_unknown', 'The Tenant has no such Principal')];
   }
+  const [first, second] = kinds;
+  const taken = kinds.map((kind) => (kind === 'service' ? 'a service' : 'an integration')).join(' or ');
   return refuseWhen(
-    principal.kind !== kind,
-    `principal_not_${kind}`,
-    `This enrollment takes ${kind === 'service' ? 'a service' : 'an integration'} Principal; this one is of kind ${principal.kind}`,
+    !kinds.some((kind) => kind === principal.kind),
+    second === undefined ? `principal_not_${first}` : 'principal_not_integration_or_service',
+    `This enrollment takes ${taken} Principal; this one is of kind ${principal.kind}`,
   );
 };
 
 /** Why nothing is bound to this Principal at all: it, or its Tenant, is not an active Principal of the kind. */
 const activityRefusals = (
   facts: OperatorEnrollmentFacts,
-  kind: EnrolledPrincipalKind = 'service',
+  kinds: EnrolledPrincipalKinds = STOREFRONT_KINDS,
 ): readonly StorefrontClientRefusal[] => [
   ...refuseWhen(facts.tenantStatus !== 'active', 'tenant_not_active', 'The Tenant is not active'),
-  ...principalRefusals(facts, kind),
+  ...principalRefusals(facts, kinds),
   ...refuseWhen(
     facts.principal !== null && facts.principal.status !== 'active',
     'principal_not_active',
@@ -158,12 +169,16 @@ export const decideStorefrontClientRevocation = (
 /*
  * A dedicated workload Principal is a machine Principal of its own that holds exactly one workload, with the companion
  * keys its calls need under another module's namespace (O73). Revoking the bindings ends it; a binding again after that
- * has to be asked for.
+ * has to be asked for. A workload that shares its Principal with another one names it: that key is neither bound nor
+ * ended with it.
  */
 interface DedicatedWorkload {
   readonly companionWorkloadKeys?: readonly string[];
-  readonly kind: EnrolledPrincipalKind;
+  readonly kinds: EnrolledPrincipalKinds;
   readonly neverHeld: StorefrontClientRefusal;
+  /** Why this Principal is not taken, beyond the rules every dedicated workload has. */
+  readonly refusals?: (facts: OperatorEnrollmentFacts) => readonly StorefrontClientRefusal[];
+  readonly sharedWorkloadKeys?: readonly string[];
   readonly workloadKey: string;
 }
 
@@ -183,9 +198,11 @@ const decideDedicatedRegistration = (
   const missing = [...keys].filter((workloadKey) => !active.has(workloadKey));
   const ended = workloadKeysWithStatus(facts, 'revoked');
   const revoked = missing.filter((workloadKey) => ended.has(workloadKey));
+  const allowed = new Set([...keys, ...(dedicated.sharedWorkloadKeys ?? [])]);
   const refusals = [
-    ...activityRefusals(facts, dedicated.kind),
-    ...conflictingWorkloads([...active].filter((held) => !keys.has(held))),
+    ...activityRefusals(facts, dedicated.kinds),
+    ...(dedicated.refusals?.(facts) ?? []),
+    ...conflictingWorkloads([...active].filter((held) => !allowed.has(held))),
     ...refuseWhen(
       !request.rebindRevoked && revoked.length > 0,
       'revoked_binding_not_confirmed',
@@ -203,7 +220,7 @@ const decideDedicatedRevocation = (
   readonly { readonly bindingId: string; readonly workloadKey: string }[],
   readonly StorefrontClientRefusal[]
 > => {
-  const refusals = principalRefusals(facts, dedicated.kind);
+  const refusals = principalRefusals(facts, dedicated.kinds);
   if (refusals.length > 0) {
     return Result.fail(refusals);
   }
@@ -227,7 +244,7 @@ export const PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD = 'commerce.storefront-reg
 export const PUBLICATION_INTEGRATION_RETENTION_WORKLOAD = 'privacy.core.retention-classification-check';
 const publicationIntegration: DedicatedWorkload = {
   companionWorkloadKeys: [PUBLICATION_INTEGRATION_RETENTION_WORKLOAD, PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD],
-  kind: 'integration',
+  kinds: ['integration'],
   neverHeld: refusal(
     'not_a_publication_integration',
     'The Principal never held the owner-reads workload; nothing is revoked',
@@ -242,3 +259,37 @@ export const decidePublicationIntegrationRegistration = (
 
 export const decidePublicationIntegrationRevocation = (facts: OperatorEnrollmentFacts) =>
   decideDedicatedRevocation(publicationIntegration, facts);
+
+/*
+ * The Core Media workloads of a machine that uploads for a Tenant (#1443): one to upload, one to read the safe metadata
+ * of its own uploads. An operator grants and ends each on its own, and one `integration` or `service` Principal may hold
+ * both. A Storefront Client's keys are made for a browser-facing shop, so no client, past or present, is given either.
+ */
+const coreMediaDecisions = (workloadKey: string, sharedWorkloadKey: string) => {
+  const dedicated: DedicatedWorkload = {
+    kinds: ['integration', 'service'],
+    neverHeld: refusal('not_a_core_media_integration', `The Principal never held ${workloadKey}; nothing is revoked`),
+    refusals: ({ bindings }) =>
+      refuseWhen(
+        bindings.some((binding) => binding.workloadKey === STOREFRONT_CLIENT_WORKLOAD),
+        'principal_is_storefront_client',
+        'A Storefront Client never uploads Core Media. Use a Principal of its own',
+      ),
+    sharedWorkloadKeys: [sharedWorkloadKey],
+    workloadKey,
+  };
+  return {
+    register: (request: { readonly rebindRevoked: boolean }, facts: OperatorEnrollmentFacts) =>
+      decideDedicatedRegistration(dedicated, request, facts),
+    revoke: (facts: OperatorEnrollmentFacts) => decideDedicatedRevocation(dedicated, facts),
+  };
+};
+
+export const coreMediaIngestDecisions = coreMediaDecisions(
+  CORE_MEDIA_INGEST_WORKLOAD,
+  CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD,
+);
+export const coreMediaOwnUploadMetadataDecisions = coreMediaDecisions(
+  CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD,
+  CORE_MEDIA_INGEST_WORKLOAD,
+);

@@ -15,13 +15,24 @@ it.layer(NodeServices.layer)('module contract source walk', (suite) => {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fileSystem.makeTempDirectoryScoped();
-      const files = ['src/owned.ts', 'node_modules/a/index.js', 'dist/b.js', '.output/server/c.mjs'];
+      const files = [
+        'src/owned.ts',
+        '.codex/module-contract-bundles/active/entry.mts',
+        '.codex-source/owned.ts',
+        'node_modules/a/index.js',
+        'dist/b.js',
+        '.output/server/c.mjs',
+      ];
       for (const file of files) {
         const target = path.join(root, file);
         yield* fileSystem.makeDirectory(path.dirname(target), { recursive: true });
         yield* fileSystem.writeFileString(target, 'registerSystemWorkload');
       }
-      expect(yield* walkSourceFiles(root)).toEqual([path.join(root, 'src/owned.ts')]);
+      const sources = yield* walkSourceFiles(root);
+      expect(sources).toHaveLength(2);
+      expect(sources).toEqual(
+        expect.arrayContaining([path.join(root, 'src/owned.ts'), path.join(root, '.codex-source/owned.ts')]),
+      );
     }),
   );
 

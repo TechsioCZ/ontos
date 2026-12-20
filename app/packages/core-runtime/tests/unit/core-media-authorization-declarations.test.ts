@@ -307,15 +307,15 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   expect(unpublish.accessWorkload).toBeUndefined();
 });
 
-it('rides the machine carrier on the upload legs, the integrity record and the download only', () => {
+it('keeps metadata, ingest, integrity and document download workloads separate', () => {
   expect(upload.accessWorkload?.workloads).toEqual(['core.media.ingest']);
   expect(confirm.accessWorkload?.workloads).toEqual(['core.media.ingest']);
   // Recording proven corruption is its own workload: the ingest binding of an uploader never records integrity.
   expect(integrity.accessWorkload?.workloads).toEqual(['core.media.integrity']);
   expect(integrity.accessTarget).toBeUndefined();
-  // Rename and the metadata read are human and agent only: a bound machine is refused by the declaration carrier.
+  // Rename remains declaration-only; metadata has an independent own-upload workload.
   expect(rename.accessWorkload).toBeUndefined();
-  expect(metadata.accessWorkload).toBeUndefined();
+  expect(metadata.accessWorkload?.workloads).toEqual(['core.media.own-upload-metadata']);
   // The download admits one document owner workload beside people (#1791); an agent is refused (sensitive read).
   expect(download.accessWorkload?.workloads).toEqual(['core.media.catalog-document-download']);
   // The owner workload cannot change the link that bounds what it downloads.
