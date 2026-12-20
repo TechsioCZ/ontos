@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 
 import type { ReactNode } from "react";
 import { NextRouter } from "../support/router";
-import { restore } from "next/dist/client/components/navigator";
+import type { restore } from "next/dist/client/components/navigator";
 import { renderStorefront } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 
@@ -93,6 +93,11 @@ interface HistoryEntry {
   state?: Parameters<typeof restore>[1];
 }
 const initialHistoryEntry: HistoryEntry = {};
+const restoreRoute = async (path: string) => {
+  // Load the navigator only after Next's router has initialized its action queue.
+  const navigator = await import("next/dist/client/components/navigator");
+  act(() => navigator.restore(new URL(path, network.origin), initialHistoryEntry.state));
+};
 const parseSearchRequest = Schema.decodeUnknownSync(Schema.Struct({ q: Schema.String }));
 
 const product: RemoteSearchSuggestion = {
@@ -141,7 +146,7 @@ describe("SiteHeader search", () => {
     );
     browserAt(`${network.origin}/cs`);
     if (hydrated) {
-      act(() => restore(new URL(`${network.origin}/cs`), initialHistoryEntry.state));
+      await restoreRoute("/cs");
     }
   });
 
@@ -366,7 +371,7 @@ describe("SiteHeader search", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    act(() => restore(new URL("/cs/blog", network.origin), initialHistoryEntry.state));
+    await restoreRoute("/cs/blog");
     rendered.rerender(
       <NextRouter>
         <CartProvider storage={null}>
