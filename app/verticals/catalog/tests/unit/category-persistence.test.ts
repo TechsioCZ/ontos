@@ -34,9 +34,7 @@ const input = {
 
 const revisionLockQuery = () => ({
   where: () => ({
-    for: () => {
-      return { limit: () => Effect.succeed([{ assignmentRevision: 0, hierarchyRevision: 1, tenantId }]) };
-    },
+    for: () => ({ limit: () => Effect.succeed([{ assignmentRevision: 0, hierarchyRevision: 1, tenantId }]) }),
   }),
 });
 
@@ -134,7 +132,7 @@ describe('Category persistence transaction boundary', () => {
         },
         select: () => ({
           from: (table: typeof productCategories | typeof productCategoryHierarchyRevisions) =>
-            table === productCategoryHierarchyRevisions ? revisionLockQuery([]) : categoryReadQuery([]),
+            table === productCategoryHierarchyRevisions ? revisionLockQuery() : categoryReadQuery([]),
         }),
         update: () => ({ set: () => ({ where: () => Effect.succeed([]) }) }),
       };
@@ -189,7 +187,7 @@ describe('Category persistence transaction boundary', () => {
         },
         select: () => ({
           from: (table: typeof productCategories | typeof productCategoryHierarchyRevisions) =>
-            table === productCategoryHierarchyRevisions ? revisionLockQuery([]) : categoryReadQuery([previous]),
+            table === productCategoryHierarchyRevisions ? revisionLockQuery() : categoryReadQuery([previous]),
         }),
         update: (table: typeof productCategories | typeof productCategoryHierarchyRevisions) => {
           if (table === productCategoryHierarchyRevisions) {

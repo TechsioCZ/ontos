@@ -318,11 +318,26 @@ it('preserves Shell Problem Details wire shapes and sign-in failures', () => {
     type: 'https://ontos.dev/problems/shell-rate-limited',
   } as const;
   const decodedUnavailable = Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema)(unavailable);
-  expect(Schema.encodeSync(AuthenticationUnavailableProblemSchema)(decodedUnavailable)).toEqual(unavailable);
+  expect(
+    Schema.toEquivalence(Schema.toEncoded(AuthenticationUnavailableProblemSchema))(
+      Schema.encodeSync(AuthenticationUnavailableProblemSchema)(decodedUnavailable),
+      unavailable,
+    ),
+  ).toBe(true);
   const decodedRetryable = Schema.decodeUnknownSync(TenantCapabilityUnavailableProblemSchema)(retryable);
-  expect(Schema.encodeSync(TenantCapabilityUnavailableProblemSchema)(decodedRetryable)).toEqual(retryable);
+  expect(
+    Schema.toEquivalence(Schema.toEncoded(TenantCapabilityUnavailableProblemSchema))(
+      Schema.encodeSync(TenantCapabilityUnavailableProblemSchema)(decodedRetryable),
+      retryable,
+    ),
+  ).toBe(true);
   const decodedRateLimited = Schema.decodeUnknownSync(ShellRateLimitedProblemSchema)(rateLimited);
-  expect(Schema.encodeSync(ShellRateLimitedProblemSchema)(decodedRateLimited)).toEqual(rateLimited);
+  expect(
+    Schema.toEquivalence(Schema.toEncoded(ShellRateLimitedProblemSchema))(
+      Schema.encodeSync(ShellRateLimitedProblemSchema)(decodedRateLimited),
+      rateLimited,
+    ),
+  ).toBe(true);
   expect(() =>
     Schema.decodeUnknownSync(AuthenticationUnavailableProblemSchema, {
       onExcessProperty: 'error',

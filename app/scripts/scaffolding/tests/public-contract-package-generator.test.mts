@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { hasCompleteGeneratedModuleApiSeam } from '../../generated-governed-http-boundary.mts';
 import { planGovernedContributionScaffold } from '../governed-contribution/scaffold.mts';
-import { readValueContractPackage, readWorkspaceManifests } from '../../tests/module-entrypoint-boundary-fixtures.mts';
+import { readWorkspaceManifests } from '../../tests/module-entrypoint-boundary-fixtures.mts';
 import { readGeneratedSlotEntries, removeGeneratedSlotEntry } from '../shared.mts';
 
 const paymentVertical = 'payment-term-catalog';
@@ -64,8 +64,8 @@ const loadSources = Effect.fn(function* loadSources(folders: readonly string[]) 
 
 const loadPaymentContractSources = () => loadSources([paymentVerticalPath, publicContractPackagePath]);
 
-const loadCustomerContractSources = Effect.fn(function* customerContractSources() {
-  const sources = yield* loadSources([
+const loadCustomerContractSources = () =>
+  loadSources([
     customerVerticalPath,
     customerContractPackagePath,
     // The module's other contract package: a seam reads every contract package its module owns.
@@ -74,9 +74,6 @@ const loadCustomerContractSources = Effect.fn(function* customerContractSources(
     'packages/counterparty-invitation-contracts',
     publicContractPackagePath,
   ]);
-  const valueContracts = yield* readValueContractPackage(appRoot, 'packages/commerce-customer-context-contracts');
-  return new Map([...sources, ...valueContracts]);
-});
 
 /** The reads the module's other contract packages publish, which stay beside the focused one. */
 const otherPackageReads = [
@@ -102,6 +99,8 @@ const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): R
       ([file]) => !file.startsWith(`${customerVerticalPath}/shared/apis/`) || file.endsWith('-action.ts'),
     ),
   );
+  // This companion publishes only reads outside the focused seam.
+  focused.delete('packages/commerce-customer-context-contracts/package.json');
   // The client files of the reads that leave go with them.
   for (const [file, source] of focused) {
     const contracts = [...source.matchAll(/'\.\.\/\.\.\/shared\/(?<contract>apis\/[^']+)'/gu)].map(
