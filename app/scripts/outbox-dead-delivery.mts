@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Console, Effect, Layer, Option, Schema } from 'effect';
+import { Cause, Console, Effect, Layer, Option, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 
 import { CoreDatabase } from '../packages/core-runtime/src/db/client.ts';
+import { ApplicationCompositionAuthorityError } from '../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
+  OutboxDeliveryResolutionError,
   describeDeadOutboxDeliveries,
   listDeadOutboxDeliveries,
   resolveDeadOutboxDelivery,
 } from '../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
+import type { OutboxDeliveryResolutionReceipt } from '../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from './application-composition-authority-publication.mts';
 
 export class OutboxDeadDeliveryCommandError extends Schema.TaggedError<OutboxDeadDeliveryCommandError>()(
@@ -74,6 +77,44 @@ export const decodeOutboxDeadDeliveryListArguments = (flags: OutboxDeadDeliveryL
     ),
   );
 
+/**
+ * The outcome of one resolution, as a public log may carry it (the DEV workflow mode `outbox-dead-delivery` prints it
+ * into a public GitHub Actions log): the action, the delivery id and the ids that name the delivery, nothing else. The
+ * receipt's `recordedBy` is a database role name and stays in the resolution ledger.
+ */
+export const resolutionOutcomeLine = (
+  receipt: Pick<
+    OutboxDeliveryResolutionReceipt,
+    'action' | 'outboxDeliveryId' | 'outboxMessageId' | 'tenantId' | 'workerKey'
+  >,
+): string =>
+  `${receipt.action === 'redrive' ? 'Redrove' : 'Released'} delivery ${receipt.outboxDeliveryId}: ` +
+  `--tenant-id ${receipt.tenantId} --message-id ${receipt.outboxMessageId} --worker-key ${receipt.workerKey}`;
+
+const isResolutionError = Schema.is(OutboxDeliveryResolutionError);
+const isAuthorityError = Schema.is(ApplicationCompositionAuthorityError);
+const isCommandError = Schema.is(OutboxDeadDeliveryCommandError);
+
+/** A failure's code and code-authored reason, or its class alone: never its cause, which can name a role or a host. */
+const failureSummary = (problem: { readonly _tag: string }): string => {
+  if (isResolutionError(problem) || isAuthorityError(problem)) {
+    return `${problem.code}: ${problem.reason}`;
+  }
+  return isCommandError(problem) ? problem.reason : problem._tag;
+};
+
+/**
+ * A failed resolution as a public log may carry it. The database's own errors (a connection, a login, a trigger) can
+ * name roles, hosts and connection details, so their cause never leaves this process.
+ */
+export const resolutionFailure = (action: 'redrive' | 'release', cause: Cause.Cause<{ readonly _tag: string }>) =>
+  new OutboxDeadDeliveryCommandError({
+    reason: `The ${action} did not take effect (${Option.match(Cause.findErrorOption(cause), {
+      onNone: () => 'a defect or an interruption',
+      onSome: failureSummary,
+    })})`,
+  });
+
 const resolutionFlags = {
   messageId: Flag.String('message-id').pipe(Flag.withDescription('Dead delivery Outbox message id')),
   operator: Flag.String('operator').pipe(Flag.withDescription('Who decides, recorded with the resolution')),
@@ -97,15 +138,16 @@ const resolveCommand = (action: 'redrive' | 'release', description: string) =>
           workerKey: input.workerKey,
         }),
       );
-      yield* Console.log(
-        `${receipt.action === 'redrive' ? 'Redrove' : 'Released'} delivery ${receipt.outboxDeliveryId} ` +
-          `(${describeDeadOutboxDeliveries([{ ...receipt, attemptsCount: receipt.deadAttemptsCount }])}); ` +
-          `now ${receipt.deliveryStatus}, recorded by ${receipt.recordedBy} at ${receipt.recordedAt.toISOString()}`,
-      );
-    }),
+      yield* Console.log(resolutionOutcomeLine(receipt));
+    }).pipe(Effect.catchCause((cause) => Effect.fail(resolutionFailure(action, cause)))),
   ).pipe(
     Command.withDescription(description),
-    Command.provide(() => ApplicationCompositionAuthorityAdminDatabaseLive),
+    // Opening the database fails the same way: summarized, never with its cause.
+    Command.provide(() =>
+      ApplicationCompositionAuthorityAdminDatabaseLive.pipe(
+        Layer.catchCause((cause) => Layer.effect(CoreDatabase, Effect.fail(resolutionFailure(action, cause)))),
+      ),
+    ),
   );
 
 const listCommand = Command.make(

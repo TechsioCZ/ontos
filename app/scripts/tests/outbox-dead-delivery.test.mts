@@ -1,10 +1,14 @@
-import { Effect, Schema } from 'effect';
+import { Cause, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import { OutboxDeliveryResolutionError } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import {
   OutboxDeadDeliveryCommandError,
   decodeOutboxDeadDeliveryListArguments,
   decodeOutboxDeadDeliveryResolutionArguments,
+  resolutionFailure,
+  resolutionOutcomeLine,
 } from '../outbox-dead-delivery.mts';
 import type { OutboxDeadDeliveryResolutionFlags } from '../outbox-dead-delivery.mts';
 
@@ -89,4 +93,74 @@ describe('outbox dead-delivery operator arguments', () => {
       }
     }),
   );
+});
+
+/** What an outsider must never read in the public log the DEV workflow mode prints these lines into. */
+const ROLE = 'ontos_admin_operator';
+const HOST = 'db18.internal';
+const CONNECTION = `postgresql://${ROLE}:secret@${HOST}:5432/ontos`;
+
+describe('outbox dead-delivery public output', () => {
+  it('names the action, the delivery, the Tenant, the message and the worker key, and nothing else', () => {
+    const line = resolutionOutcomeLine({
+      action: 'release',
+      outboxDeliveryId: '9d0e3c1a-6b2f-4a8e-9c7d-1e2f3a4b5c6d',
+      outboxMessageId: valid.messageId,
+      tenantId: valid.tenantId,
+      workerKey: valid.workerKey,
+    });
+    expect(line).toBe(
+      `Released delivery 9d0e3c1a-6b2f-4a8e-9c7d-1e2f3a4b5c6d: --tenant-id ${valid.tenantId} --message-id ${valid.messageId} --worker-key ${valid.workerKey}`,
+    );
+    expect(
+      resolutionOutcomeLine({
+        action: 'redrive',
+        outboxDeliveryId: 'delivery',
+        outboxMessageId: valid.messageId,
+        tenantId: valid.tenantId,
+        workerKey: valid.workerKey,
+      }),
+    ).toMatch(/^Redrove delivery delivery: /u);
+  });
+
+  it('summarizes a failure by its code and code-authored reason, never by its cause', () => {
+    const databaseCause = new Error(`password authentication failed for user "${ROLE}" at ${HOST} (${CONNECTION})`);
+    const resolution = resolutionFailure(
+      'redrive',
+      Cause.fail(
+        new OutboxDeliveryResolutionError({
+          cause: databaseCause,
+          code: 'outbox_delivery_resolution_unavailable',
+          reason: 'The Outbox delivery could not be locked',
+        }),
+      ),
+    );
+    expect(resolution.reason).toBe(
+      'The redrive did not take effect (outbox_delivery_resolution_unavailable: The Outbox delivery could not be locked)',
+    );
+    const database = resolutionFailure(
+      'release',
+      Cause.fail(
+        new ApplicationCompositionAuthorityError({
+          cause: databaseCause,
+          code: 'application_composition_authority_unavailable',
+          reason: 'The administrative Core database is unavailable',
+        }),
+      ),
+    );
+    expect(database.reason).toBe(
+      'The release did not take effect (application_composition_authority_unavailable: The administrative Core database is unavailable)',
+    );
+    // Any other failure is named by its class alone, and a defect by what it is.
+    const query = resolutionFailure('release', Cause.fail({ _tag: 'DatabaseQueryError' }));
+    expect(query.reason).toBe('The release did not take effect (DatabaseQueryError)');
+    const defect = resolutionFailure('release', Cause.die(databaseCause));
+    expect(defect.reason).toBe('The release did not take effect (a defect or an interruption)');
+    for (const problem of [resolution, database, query, defect]) {
+      const printed = JSON.stringify(problem);
+      expect(printed).not.toContain(ROLE);
+      expect(printed).not.toContain(HOST);
+      expect(printed).not.toContain('postgresql://');
+    }
+  });
 });
