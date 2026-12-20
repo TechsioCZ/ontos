@@ -52,7 +52,9 @@ const canonicalUrl = (input: string): Option.Option<string> =>
       value.length <= EXTERNAL_URL_MAX_LENGTH &&
       value.isWellFormed() &&
       !/[\p{Cc}\\]/u.test(value) &&
-      /^(?:https?:\/\/[^/?#\s]|(?:mailto|tel):\S)/iu.test(value),
+      /^(?:https?:\/\/[^/?#\s]|(?:mailto|tel):\S)/iu.test(value) &&
+      // A percent-encoded host only disguises where a link goes.
+      !/^https?:\/\/[^/?#]*%/iu.test(value),
   ).pipe(
     Option.flatMap(parseUrl),
     // A user name or password before the host only disguises where a link goes.
