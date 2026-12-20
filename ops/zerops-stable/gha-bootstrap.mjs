@@ -774,7 +774,23 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
       );
     }
     retired.push(...legacy.map((principal) => ({ cookie, principal, slug: tenant.slug })));
+    // A channel token names the client, not the portal key holder. Bind only the AKROS
+    // clients provisioned by storefront-access and still held by this tenant's service.
+    const channelPrincipalIds = [];
+    if (tenant.storefronts.some(({ service }) => service === 'storefront')) {
+      const entries = await store.list(config.services.storefront);
+      for (const [variable, name] of [['ONTOS_STOREFRONT_CLIENT_ID', 'akros-storefront-client'], ['AKROS_B2B_CLIENT_ID', 'akros-b2b-client']]) {
+        const ids = entries.filter(({ key }) => key === variable);
+        if (ids.length === 0) continue;
+        const client = managed.find((item) => item.principalId === ids[0].content);
+        if (ids.length !== 1 || client?.displayName !== name || client.kind !== 'service' || client.principalStatus !== 'active' || client.key?.bindingStatus !== 'active') {
+          fail(`${variable} does not identify the active ${name} service of ${tenant.slug}`);
+        }
+        channelPrincipalIds.push(client.principalId);
+      }
+    }
     workloads.push({
+      ...(channelPrincipalIds.length ? { channelPrincipalIds } : {}),
       apiKeyName: COMMERCE_PORTAL_PRINCIPAL,
       displayName: COMMERCE_PORTAL_PRINCIPAL,
       legalEntityId: written.legalEntity.legalEntityId,
@@ -827,8 +843,10 @@ export const withPortalWorkloads = (registrations, workloads) => ({
       ...tenant.workloads,
       ...workloads
         .filter(({ tenantId }) => tenantId === tenant.tenantId)
-        .flatMap(({ legalEntityId, principalId }) =>
-          COMMERCE_PORTAL_WORKLOADS.map((workloadKey) => ({ legalEntityId, principalId, workloadKey })),
+        .flatMap(({ channelPrincipalIds = [], legalEntityId, principalId }) =>
+          [principalId, ...channelPrincipalIds].flatMap((id) =>
+            COMMERCE_PORTAL_WORKLOADS.map((workloadKey) => ({ legalEntityId, principalId: id, workloadKey })),
+          ),
         ),
     ],
   })),
