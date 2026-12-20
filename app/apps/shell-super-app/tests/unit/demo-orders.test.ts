@@ -71,6 +71,8 @@ it('exports persisted order/customer IDs, address snapshots, quantity, totals, s
   assert.equal(order.totalVatMinor, stored.totalVatMinor);
   assert.equal(order.totalNetMinor, 21_000);
   assert.equal(order.currencyCode, 'CZK');
+  assert.equal(Schema.is(SymmyDemoOrderSchema.fields.currencyCode)('EUR'), true);
+  assert.equal(Schema.is(SymmyDemoOrderSchema.fields.currencyCode)('eur'), false);
   assert.equal(order.pricesIncludeVat, false);
   assert.equal(order.status, stored.status);
   assert.deepEqual(order.billingAddress, stored.billingAddress);

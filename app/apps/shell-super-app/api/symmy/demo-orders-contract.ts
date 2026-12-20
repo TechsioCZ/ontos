@@ -10,7 +10,7 @@ import {
 } from '@app/shared-contracts/order-line-amounts';
 import type { AmountRule } from '@app/shared-contracts/order-line-amounts';
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
-import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/market-offers';
+import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
 import {
   ErpDocumentNumberSchema,
   ErpImportRejectedLinesSchema,
@@ -149,7 +149,7 @@ export const SymmyDemoOrderSchema = Schema.Struct({
   ]),
   amountRule: SymmyAmountRuleSchema,
   createdAt: orderFields.createdAt,
-  currencyCode: MarketCurrencySchema,
+  currencyCode: PricingCurrencyCodeSchema,
   customerId: orderFields.partyId,
   lines: Schema.Array(
     Schema.Struct({
