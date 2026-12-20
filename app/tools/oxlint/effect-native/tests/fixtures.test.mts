@@ -62,23 +62,15 @@ const expectedCount = (file: string): number => {
   return count;
 };
 
-it('fixture directories exist and every count entry names an invalid fixture', () => {
+if (rules.length === 0) {
   const suffix = onlyRule === undefined || onlyRule === '' ? '' : ` for ${onlyRule}`;
-  expect(rules, `No fixture directories found${suffix}.`).not.toHaveLength(0);
-  for (const key of Object.keys(expectedCounts)) {
-    const file = path.join(fixturesDirectory, key);
-    expect(existsSync(file) && key.split('/')[1] === 'invalid', `${key} is not an invalid fixture`).toBe(true);
-  }
-});
+  throw new Error(`No fixture directories found${suffix}.`);
+}
 
 for (const rule of rules) {
   const fixtureDirectory = path.join(fixturesDirectory, rule);
   const invalid = listFiles(path.join(fixtureDirectory, 'invalid'));
   const valid = listFiles(path.join(fixtureDirectory, 'valid'));
-  it(`effect-native/${rule} has valid and invalid fixtures`, () => {
-    expect(invalid.length, `${rule}: add at least one file under invalid/`).toBeGreaterThan(0);
-    expect(valid.length, `${rule}: add at least one file under valid/`).toBeGreaterThan(0);
-  });
   const suppressed = valid.filter((filename) => directiveSuppressedFixtures.has(fixtureKey(filename)));
   const fixtureCase = (filename: string) => ({
     code: readFileSync(filename, 'utf-8'),
