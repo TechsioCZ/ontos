@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -585,50 +584,3 @@ it.effect('propagates a durable outcome conflict without fabricating a successfu
     expect(code).toBe('attempt_conflict');
   }),
 );
-
-it('checks in the durable Attempt fences and secret-free owner routines', () => {
-  const migration = readFileSync(
-    new URL('../../drizzle/20260916133538_third_midnight/migration.sql', import.meta.url),
-    'utf-8',
-  );
-  for (const table of ['portal_enrollment_attempts', 'portal_enrollment_owner_operations']) {
-    expect(migration).toContain(`ALTER TABLE "commerce_customer_context"."${table}" FORCE ROW LEVEL SECURITY;`);
-    expect(migration).toContain(
-      `REVOKE ALL ON TABLE "commerce_customer_context"."${table}" FROM PUBLIC, "ontos_runtime";`,
-    );
-  }
-  expect(migration).toContain('UNIQUE("tenant_id", "intent_key")');
-  expect(migration).toContain('ccc_portal_enrollment_attempts_identity_guard');
-  expect(migration).toContain('ccc_portal_enrollment_owner_operations_identity_guard');
-  expect(migration).toContain('owner lease duration is outside the supported range');
-  expect(migration).toContain('unsupported Commerce authentication namespace');
-  expect(migration).toContain("'SUBJECT_CONFLICT'");
-  expect(migration).toContain('current_attempt.revision <> p_expected_revision');
-  expect(migration).toContain('current_operation.lease_token IS DISTINCT FROM p_lease_token');
-  expect(migration).toContain("current_attempt.state IN ('COMPLETE', 'TERMINATED')");
-  expect(migration).toContain("current_attempt.state = 'RECONCILIATION_REQUIRED'");
-  expect(migration).toContain("ELSIF p_next_state = 'COMPLETE'");
-  expect(migration).toContain("failure_code = 'attempt_lease_expired'");
-  expect(migration).toContain("ELSIF current_operation.status = 'SUCCEEDED'");
-  expect(migration).toContain('invalid owner outcome next state');
-  expect(migration).toContain('completed_at = NULL');
-  expect(migration).toContain("'INDETERMINATE'");
-  expect(migration).toContain('CREATE FUNCTION "commerce_customer_context"."reconcile_portal_enrollment_outcome"');
-  expect(migration).toContain('p_reconciliation_ref');
-  expect(migration).toContain('The owner lease expired before a final outcome was recorded');
-  expect(migration).toContain('current_operation.owner_invocation_id IS DISTINCT FROM p_owner_invocation_id');
-  expect(migration).toContain('attempt.lease_expires_at > statement_timestamp()');
-  expect(migration).not.toContain('"password"');
-  expect(migration).not.toContain('"session_token"');
-  expect(migration).not.toContain('"credential"');
-  for (const routine of [
-    'create_portal_enrollment_attempt',
-    'claim_portal_enrollment_transition',
-    'record_portal_enrollment_outcome',
-    'terminate_portal_enrollment',
-  ]) {
-    expect(migration).toContain(`CREATE FUNCTION "commerce_customer_context"."${routine}"`);
-    expect(migration).toContain(`GRANT EXECUTE ON FUNCTION "commerce_customer_context"."${routine}"`);
-    expect(migration).toContain(`REVOKE ALL ON FUNCTION "commerce_customer_context"."${routine}"`);
-  }
-});

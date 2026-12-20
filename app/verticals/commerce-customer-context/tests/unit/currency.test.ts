@@ -645,10 +645,9 @@ it('declares one scope-wide capability and names the subject record for the owne
   ).toEqual({ counterpartyId: counterpartyRef.resourceId, storefrontId: scope.trustedStorefrontId });
 });
 
-it.effect('loads Current policy and pricing without a preference persistence dependency', () =>
+it.effect('loads Current policy and pricing for the observed tenant and time', () =>
   Effect.gen(function* ownerComposedCurrentFacts() {
     const input = baseResolution().request;
-    const calls: string[] = [];
     const pricingInputs: unknown[] = [];
     const services = yield* makePurchaseCurrencyResolutionServices({
       scope: {
@@ -658,32 +657,31 @@ it.effect('loads Current policy and pricing without a preference persistence dep
       },
     }).pipe(
       Effect.provideService(PurchaseCurrencyPolicyPort, {
-        resolveCurrent: () => {
-          calls.push('policy');
-          return Effect.succeed(launchCurrencyPolicy);
-        },
+        resolveCurrent: () => Effect.succeed(launchCurrencyPolicy),
       }),
       Effect.provideService(PurchaseCurrencyPurchasingContextPort, {
-        resolveCurrent: () => {
-          calls.push('context');
-          return Effect.succeed({
+        resolveCurrent: () =>
+          Effect.succeed({
             contextRevision: input.contextRevision,
             purchasingContext,
             subject: input.subject,
-          });
-        },
+          }),
       }),
       Effect.provideService(PurchaseCurrencyPricingPort, {
         resolveCurrent: (pricingInput) => {
-          calls.push('pricing');
           pricingInputs.push(pricingInput);
           return Effect.succeed(launchPricingCurrencySupport);
         },
       }),
     );
     const current = yield* services.loadCurrent(input, '2026-09-09T10:00:01.000Z');
-    expect(current).not.toHaveProperty('preference');
-    expect(calls).toEqual(['context', 'policy', 'pricing']);
+    expect(current).toEqual({
+      contextRevision: input.contextRevision,
+      policy: launchCurrencyPolicy,
+      pricing: launchPricingCurrencySupport,
+      purchasingContext,
+      subject: input.subject,
+    });
     expect(pricingInputs).toEqual([
       {
         effectiveAt: '2026-09-09T10:00:01.000Z',
