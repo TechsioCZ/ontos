@@ -1,4 +1,5 @@
-import { DateTime, Effect, Option, Ref, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Option, Ref, Schema } from 'effect';
+import { HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it, rstest } from 'effect-rstest';
 
@@ -10,7 +11,9 @@ import {
   ONTOS_SHELL_CONTRIBUTION_ABI,
 } from '../../packages/core-runtime/src/modules/application-composition.ts';
 import { applicationCompositionRevision } from '../active-application-composition.mts';
-import { AppHostError, makeCompositionPointer, writeAndHold } from '../zerops/app-host.mts';
+import { AppHostError, hostControlApplication, makeCompositionPointer, writeAndHold } from '../zerops/app-host.mts';
+
+import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
 
 const observedAt = 1000;
 const validUntil = 100_000;
@@ -318,5 +321,42 @@ it.effect('keeps its hold across a peer publication through the real writer, to 
     expect('revisionActivatedAt' in set).toBe(false);
     yield* host.set({ ...own, validUntilMillis: DateTime.toEpochMillis(DateTime.makeUnsafe(set.validUntil)) });
     expect(servedLease(yield* host.pointer.load)).toEqual(lease(validUntil));
+  }),
+);
+
+it.effect('readiness requires worker startup and rechecks the exact active hold after the worker responds', () =>
+  Effect.gen(function* probeDuringTakeover() {
+    yield* TestClock.setTime(observedAt);
+    const own = snapshot();
+    const row = rowOf(own);
+    const host = yield* hostOver(row);
+    expect(yield* host.pointer.load).toEqual(Option.none());
+    expect(yield* host.reads).toBe(0);
+    yield* host.commit(own, row);
+    const settled = yield* Ref.make(false);
+    const probe = (worker: Effect.Effect<boolean>) =>
+      hostControlApplication(settled, host.pointer.load, makeHostRefusalLog(), worker, host.pointer.active).pipe(
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(new Request('http://127.0.0.1/_host/ready')),
+        ),
+        Effect.map(({ status }) => status),
+      );
+    expect(yield* probe(Effect.never)).toBe(503);
+    yield* Ref.set(settled, true);
+    expect(yield* probe(Effect.succeed(false))).toBe(503);
+    expect(yield* probe(Effect.succeed(true))).toBe(200);
+    const started = yield* Deferred.make<boolean>();
+    const response = yield* Deferred.make<boolean>();
+    const pending = yield* probe(Deferred.succeed(started, true).pipe(Effect.andThen(Deferred.await(response)))).pipe(
+      Effect.forkChild,
+    );
+    yield* Deferred.await(started);
+    yield* host.set({ ...row, activatedAtMicros: OTHER_ACTIVATION });
+    yield* Deferred.succeed(response, true);
+    expect(yield* Fiber.join(pending)).toBe(503);
+    yield* host.set({ ...row, phase: 'draining' });
+    expect(Option.isSome(yield* host.pointer.load)).toBe(true);
+    expect(yield* probe(Effect.succeed(true))).toBe(503);
   }),
 );

@@ -183,7 +183,10 @@ import {
   publishApplicationCompositionAuthoritySnapshot,
   renewApplicationCompositionAuthoritySnapshot,
   runApplicationCompositionMigration,
+  withApplicationCompositionRelease,
 } from '../application-composition-authority-publication.mts';
+import type { ApplicationCompositionReleaseSession } from '../application-composition-authority-publication.mts';
+import { installApplicationCompositionCompletionSchema } from '../application-composition-schema-expansion.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
 import {
   OWNER_RUNTIME_CONFIGURATIONS,
@@ -1755,6 +1758,7 @@ const hostControlResponse = <Failure, Requirements>(
   ready: Ref.Ref<boolean>,
   loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
   refusals: HostRefusalLog,
+  ...checks: readonly Effect.Effect<boolean, never, Requirements>[]
 ) =>
   Effect.gen(function* answerHostControl() {
     if (request.url === COMPOSITION_PATH) {
@@ -1766,7 +1770,7 @@ const hostControlResponse = <Failure, Requirements>(
     if (request.url === READY_PATH) {
       // A readiness probe before publication (after a takeover: before the container settled) is expected to answer
       // 503; the boot lines say why.
-      const isReady = yield* Ref.get(ready);
+      const isReady = (yield* Ref.get(ready)) && (yield* Effect.all(checks, { concurrency: 1 })).every(Boolean);
       return Option.some(
         HttpServerResponse.text(isReady ? 'ready\n' : 'starting\n', {
           headers: { 'cache-control': 'no-store' },
@@ -1785,10 +1789,11 @@ export const hostControlApplication = <Failure, Requirements>(
   ready: Ref.Ref<boolean>,
   loadComposition: Effect.Effect<Option.Option<string>, Failure, Requirements>,
   refusals: HostRefusalLog,
+  ...checks: readonly Effect.Effect<boolean, never, Requirements>[]
 ) =>
   Effect.gen(function* routeControlRequest() {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const control = yield* hostControlResponse(request, ready, loadComposition, refusals);
+    const control = yield* hostControlResponse(request, ready, loadComposition, refusals, ...checks);
     if (Option.isSome(control)) {
       return control.value;
     }
@@ -2061,6 +2066,7 @@ export const hostApplication = <Failure, Requirements>(
     readonly searchPorts: ReadonlySet<number>;
     readonly shell: ProcessBalancer;
   },
+  ...checks: readonly Effect.Effect<boolean, never, Requirements>[]
 ) => {
   const forwardDispatcher = new Agent({
     bodyTimeout: 0,
@@ -2092,7 +2098,7 @@ export const hostApplication = <Failure, Requirements>(
       }
       return fixture;
     }
-    const control = yield* hostControlResponse(request, ready, loadComposition, refusals);
+    const control = yield* hostControlResponse(request, ready, loadComposition, refusals, ...checks);
     if (Option.isSome(control)) {
       return control.value;
     }
@@ -2218,6 +2224,13 @@ interface MigrationHolder {
   readonly revision: string;
 }
 
+/** One session callback: no intermediate migration result can escape to an unlocked publication. */
+export const hostReleaseOperation = <Session, Guard, E, R, A, F, S, Locked>(
+  migrate: (session: Session) => Effect.Effect<Guard, E, R>,
+  publish: (session: Session, guard: Guard) => Effect.Effect<A, F, S>,
+  lock: (operation: (session: Session) => Effect.Effect<A, E | F, R | S>) => Locked,
+) => lock((session) => migrate(session).pipe(Effect.flatMap((guard) => publish(session, guard))));
+
 /** A renewal cannot replace a sealed revision. Only a different, observed release can finish that cutover. */
 export const migrateHostRelease = <E, R, F, S, V, W>(input: {
   readonly boot: Parameters<typeof restartMayPublish>[0]['boot'];
@@ -2291,34 +2304,40 @@ export const makeCompositionPointer = <Failure, Requirements>(
   Effect.gen(function* makePointer() {
     const journal = yield* Ref.make<readonly ApprovedCompositionObservation[]>([]);
     const held = yield* Ref.make(Option.none<ApplicationCompositionHold>());
-    const load = Effect.gen(function* loadApprovedPointer() {
-      // Mutable authority is always re-read. Only immutable content validation moves to publication.
-      const [authority] = yield* readAuthority;
-      if (authority === undefined || (authority.phase !== 'active' && authority.phase !== 'draining')) {
-        return Option.none<string>();
-      }
-      // Only the hold this host's own committed write left: its revision and the exact moment it took the row.
-      if (
-        !Option.exists(
-          yield* Ref.get(held),
-          ({ activatedAtMicros, revision }) =>
-            revision === authority.revision && activatedAtMicros === authority.activatedAtMicros,
-        )
-      ) {
-        return Option.none<string>();
-      }
-      for (const { encoded, snapshot } of yield* Ref.get(journal)) {
-        const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(Effect.option);
-        if (
-          Option.isSome(approved) &&
-          approved.value.composition.revision === authority.revision &&
-          DateTime.toEpochMillis(approved.value.validUntil) <= authority.validUntilMillis
-        ) {
-          return Option.some(encoded);
+    const load = (allowDrain: boolean) =>
+      Effect.gen(function* loadApprovedPointer() {
+        // Before the first commit even the activation column may not have been installed yet.
+        const current = yield* Ref.get(held);
+        if (Option.isNone(current)) {
+          return Option.none<string>();
         }
-      }
-      return Option.none<string>();
-    });
+        // Mutable authority is always re-read. Only immutable content validation moves to publication.
+        const [authority] = yield* readAuthority;
+        if (
+          authority === undefined ||
+          (authority.phase !== 'active' && !(allowDrain && authority.phase === 'draining'))
+        ) {
+          return Option.none<string>();
+        }
+        // Only the hold this host's own committed write left: its revision and the exact moment it took the row.
+        if (
+          current.value.revision !== authority.revision ||
+          current.value.activatedAtMicros !== authority.activatedAtMicros
+        ) {
+          return Option.none<string>();
+        }
+        for (const { encoded, snapshot } of yield* Ref.get(journal)) {
+          const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(Effect.option);
+          if (
+            Option.isSome(approved) &&
+            approved.value.composition.revision === authority.revision &&
+            DateTime.toEpochMillis(approved.value.validUntil) <= authority.validUntilMillis
+          ) {
+            return Option.some(encoded);
+          }
+        }
+        return Option.none<string>();
+      });
     const publish = Effect.fn('AppHost.publishCompositionPointer')(function* publishPointer(
       snapshot: ActiveApplicationCompositionSnapshot,
     ) {
@@ -2328,7 +2347,15 @@ export const makeCompositionPointer = <Failure, Requirements>(
     });
     /** The hold this host's own committed authority write left in the row; set only after that commit. */
     const hold = (committed: ApplicationCompositionHold) => Ref.set(held, Option.some(committed));
-    return { hold, load, publish };
+    return {
+      active: load(false).pipe(
+        Effect.map(Option.isSome),
+        Effect.orElseSucceed(() => false),
+      ),
+      hold,
+      load: load(true),
+      publish,
+    };
   });
 
 /**
@@ -2510,6 +2537,11 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     'objects',
   );
   const pointer = yield* makeCompositionPointer(readAuthority);
+  const takesAuthority = yield* Config.Boolean('ONTOS_APP_HOST_PUBLISH').pipe(Config.withDefault(true));
+  // Check the hold last: a takeover while the worker probe is in flight must refuse this request.
+  const readiness = takesAuthority
+    ? [fetchLoopback(`${loopbackOrigin(OUTBOX_HEALTH_PORT)}/ready`).pipe(Effect.isSuccess), pointer.active]
+    : [];
 
   // The provided server is the loopback control port. The public port opens below, once this host can serve, and
   // closes when a newer release takes the authority: from then on this host refuses every governed request.
@@ -2518,7 +2550,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // Superseded, this host keeps its public port open as a relay to the new release (supersede-drain.mts).
   const drain = yield* SupersedeDrains;
   yield* refusals.flush.pipe(Effect.repeat(Schedule.spaced(HOST_REFUSAL_LOG_WINDOW)), Effect.forkScoped);
-  yield* HttpServer.serveEffect(hostControlApplication(ready, pointer.load, refusals));
+  yield* HttpServer.serveEffect(hostControlApplication(ready, pointer.load, refusals, ...readiness));
   // The owner and Shell processes for this container's cores (http-processes.mts); the public port balances the owners'.
   const cores = yield* readContainerCores;
   const httpProcesses = httpProcessesFor(cores);
@@ -2541,7 +2573,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   }).pipe(
     Effect.mapError(() => failure(`public port ${String(publicPort)} could not be opened`)),
     Effect.flatMap((server) =>
-      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, processBalancers)),
+      server.serve(hostApplication(ports, ready, pointer.load, refusals, drain, processBalancers, ...readiness)),
     ),
     Scope.provide(publicScope),
     Effect.andThen(Console.log(`[app-host] accepting application traffic on port ${String(publicPort)}`)),
@@ -2757,6 +2789,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const publishSnapshot = <E, Requirements>(
     snapshot: ActiveApplicationCompositionSnapshot,
     guard: Effect.Effect<void, E, Requirements>,
+    session: ApplicationCompositionReleaseSession,
   ) =>
     Effect.gen(function* publishObservedComposition() {
       const allowed = yield* publicationAllowed({
@@ -2768,7 +2801,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         return yield* failure(HOST_SUPERSEDED);
       }
       yield* writeAndHold(pointer, snapshot, (journal) =>
-        publishApplicationCompositionAuthoritySnapshot(snapshot, journal, guard),
+        publishApplicationCompositionAuthoritySnapshot(snapshot, journal, guard, session),
       );
       yield* Ref.set(ownRevision, Option.some(snapshot.composition.revision));
       yield* Console.log(
@@ -2857,7 +2890,6 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
 
   // ONTOS_APP_HOST_PUBLISH=false starts and observes every unit without migrating or taking the authority, so a new
   // environment can be checked beside the one that still holds it.
-  const takesAuthority = yield* Config.Boolean('ONTOS_APP_HOST_PUBLISH').pipe(Config.withDefault(true));
   const observeOnly = Effect.gen(function* observeWithoutAuthority() {
     yield* waitForUnits(units);
     const snapshot = yield* observeOwners(units, publicOrigin);
@@ -2910,130 +2942,143 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const successor = yield* releaseOutboxSubscriptions(
       yield* validateActiveApplicationCompositionSnapshot(releaseSnapshot),
     );
-    const read = Effect.gen(function* readMigrationHolder() {
-      const [catalog] = yield* database.executor.execute<{ initialized: boolean }>(
-        sql`select to_regclass('core.application_composition_authority') is not null as initialized`,
-        'objects',
-      );
-      if (catalog === undefined) {
-        return yield* failure('Unable to inspect the composition authority');
-      }
-      return catalog.initialized ? (yield* readAuthority)[0] : undefined;
-    });
     const migrator = (verifyOnly: boolean) =>
       runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
         MIGRATOR_ONCE: 'true',
         MIGRATOR_VERIFY_ONLY: String(verifyOnly),
       });
-    const guard = yield* migrateHostRelease({
-      boot,
-      read,
-      revision: releaseSnapshot.composition.revision,
-      seal: (operation, check, resume) => {
-        // Retry only a refusal before the drain. Never replay a child whose SQL may have started.
-        const attempt = check.pipe(
-          Effect.andThen(runApplicationCompositionMigration(operation, check, successor, {}, resume)),
+    const migrateRelease = Effect.fn('AppHost.migrateRelease')(function* migrateRelease(
+      session: ApplicationCompositionReleaseSession,
+    ) {
+      const initialized = Effect.gen(function* inspectAuthority() {
+        const [catalog] = yield* database.executor.execute<{ initialized: boolean }>(
+          sql`select to_regclass('core.application_composition_authority') is not null as initialized`,
+          'objects',
         );
-        return attempt.pipe(
-          Effect.retry({
-            schedule: Schedule.spaced(PUBLICATION_RETRY_SPACING).pipe(
-              Schedule.upTo({ duration: PUBLICATION_RETRY_WINDOW }),
-            ),
-            while: isDrainNotStartedRefusal,
-          }),
-        );
-      },
-      sql: migrator(false),
-      verify: migrator(true),
-    }).pipe(timedBootStage('host.migrator'));
-    // After migrations, the role bootstrap and schema verification (all inside the migrator) and before this host
-    // serves anything: the observed release's keys are issued and handed to the owners.
-    const release = hostReleaseOf(releaseSnapshot);
-    // Keys can only be issued for registrations that exist: the platform registers every module's declared internal
-    // workloads first (per tenant and company), so the boot's provisioning keys them in the same pass.
-    yield* registerInternalWorkloads(release).pipe(
-      timedBootStageJudged('host.register-internal-workloads', (registered: boolean) => registered),
-    );
-    // The release access proof and the key issuing run side by side. The proof reads every Tenant that serves people
-    // (intent in PostgreSQL, the projection in SpiceDB) after the registrations above, and writes only a differing
-    // Tenant's projection through the Core writer (its fence, journal and release actor); the issuing writes only the
-    // Shell's key store and the platform tenant's module principals, which the proof never reads or writes, and no
-    // relationship. The proof's outcome is held until the keys are handed over, as they were before it ran. A refused
-    // proof keeps this boot here, before publication, never ready, and proves again in place every minute; any other
-    // failure stops the boot here with the same failure.
-    const [, releaseAccessProof] = yield* Effect.all(
-      [
-        // Provisioning reports a failed pass as callers without a key instead of failing; the line says so.
-        provisionForRelease(release).pipe(timedBootStageJudged('host.module-credentials', provisionedEveryKey)),
-        // A refused proof holds here, not ready, and proves again every minute (`untilBootAccepted`).
-        Effect.exit(
-          verifyReleaseAccessIntent(releaseSnapshot).pipe(
-            timedBootStage('host.release-access-verification'),
-            untilBootAccepted,
-          ),
-        ),
-      ],
-      { concurrency: 2 },
-    );
-    yield* releaseAccessProof;
-    // A failed demo refresh keeps the records an earlier boot applied and never holds the boot; its failed stage and
-    // reason fail the release afterwards (`app-boot-stages.sh verify`, .github/actions/deliver-stage).
-    yield* bootstrapStageSymmyDemo.pipe(
-      timedBootStage('host.symmy-demo-bootstrap'),
-      Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),
-    );
-    yield* reconcileErpEditorGrants.pipe(timedBootStageJudged('host.erp-editor-grants', (granted: boolean) => granted));
-    // The tenants' themes are in place before the first page is served in them.
-    yield* seedTenantThemes.pipe(timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded));
-    // Whether this publication takes the authority from a running release, whose host then relays its traffic here.
-    const takesOver = Option.exists(
-      yield* activeRevision.pipe(Effect.option, Effect.map(Option.flatten)),
-      (active) => active !== releaseSnapshot.composition.revision,
-    );
-    const publishedAtFirst = yield* Clock.currentTimeMillis;
-    const publishObserved = observeOwners(units, publicOrigin).pipe(
-      Effect.flatMap((snapshot) =>
-        snapshot.composition.revision === releaseSnapshot.composition.revision
-          ? guard.pipe(Effect.andThen(publishSnapshot(snapshot, guard)))
-          : Effect.fail(failure('the observed composition changed while its publication waited for the drain')),
-      ),
-    );
-    const revision = yield* publishObserved.pipe(
-      Effect.tap(() =>
-        Clock.currentTimeMillis.pipe(
-          Effect.flatMap((now) =>
-            Console.log(
-              `[app-host] composition published ${String(now - publishedAtFirst)} ms after its first attempt`,
+        if (catalog === undefined) {
+          return yield* failure('Unable to inspect the composition authority');
+        }
+        return catalog.initialized;
+      });
+      // Use the journaled expansion, never a guessed activation derived from the lease or boot clock.
+      if (yield* initialized) {
+        yield* installApplicationCompositionCompletionSchema();
+      }
+      const read = Effect.gen(function* readMigrationHolder() {
+        return (yield* initialized) ? (yield* readAuthority)[0] : undefined;
+      });
+      return yield* migrateHostRelease({
+        boot,
+        read,
+        revision: releaseSnapshot.composition.revision,
+        seal: (operation, check, resume) => {
+          // Retry only a refusal before the drain. Never replay a child whose SQL may have started.
+          const attempt = check.pipe(
+            Effect.andThen(runApplicationCompositionMigration(operation, check, successor, {}, resume, session)),
+          );
+          return attempt.pipe(
+            Effect.retry({
+              schedule: Schedule.spaced(PUBLICATION_RETRY_SPACING).pipe(
+                Schedule.upTo({ duration: PUBLICATION_RETRY_WINDOW }),
+              ),
+              while: isDrainNotStartedRefusal,
+            }),
+          );
+        },
+        sql: migrator(false),
+        verify: migrator(true),
+      }).pipe(timedBootStage('host.migrator'));
+    });
+    const publishRelease = Effect.fn('AppHost.publishRelease')(function* publishRelease(
+      session: ApplicationCompositionReleaseSession,
+      guard: Effect.Success<ReturnType<typeof migrateRelease>>,
+    ) {
+      // After migrations, the role bootstrap and schema verification (all inside the migrator) and before this host
+      // serves anything: the observed release's keys are issued and handed to the owners.
+      const release = hostReleaseOf(releaseSnapshot);
+      // Keys can only be issued for registrations that exist: the platform registers every module's declared internal
+      // workloads first (per tenant and company), so the boot's provisioning keys them in the same pass.
+      yield* registerInternalWorkloads(release).pipe(
+        timedBootStageJudged('host.register-internal-workloads', (registered: boolean) => registered),
+      );
+      // The release access proof and the key issuing run side by side. The proof reads every Tenant that serves people
+      // (intent in PostgreSQL, the projection in SpiceDB) after the registrations above, and writes only a differing
+      // Tenant's projection through the Core writer (its fence, journal and release actor); the issuing writes only the
+      // Shell's key store and the platform tenant's module principals, which the proof never reads or writes, and no
+      // relationship. The proof's outcome is held until the keys are handed over, as they were before it ran. A refused
+      // proof keeps this boot here, before publication, never ready, and proves again in place every minute; any other
+      // failure stops the boot here with the same failure.
+      const [, releaseAccessProof] = yield* Effect.all(
+        [
+          // Provisioning reports a failed pass as callers without a key instead of failing; the line says so.
+          provisionForRelease(release).pipe(timedBootStageJudged('host.module-credentials', provisionedEveryKey)),
+          // A refused proof holds here, not ready, and proves again every minute (`untilBootAccepted`).
+          Effect.exit(
+            verifyReleaseAccessIntent(releaseSnapshot).pipe(
+              timedBootStage('host.release-access-verification'),
+              untilBootAccepted,
             ),
           ),
+        ],
+        { concurrency: 2 },
+      );
+      yield* releaseAccessProof;
+      // A failed demo refresh keeps the records an earlier boot applied and never holds the boot; its failed stage and
+      // reason fail the release afterwards (`app-boot-stages.sh verify`, .github/actions/deliver-stage).
+      yield* bootstrapStageSymmyDemo.pipe(
+        timedBootStage('host.symmy-demo-bootstrap'),
+        Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),
+      );
+      yield* reconcileErpEditorGrants.pipe(
+        timedBootStageJudged('host.erp-editor-grants', (granted: boolean) => granted),
+      );
+      // The tenants' themes are in place before the first page is served in them.
+      yield* seedTenantThemes.pipe(timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded));
+      // Whether this publication takes the authority from a running release, whose host then relays its traffic here.
+      const takesOver = Option.exists(
+        yield* activeRevision.pipe(Effect.option, Effect.map(Option.flatten)),
+        (active) => active !== releaseSnapshot.composition.revision,
+      );
+      const publishedAtFirst = yield* Clock.currentTimeMillis;
+      const publishObserved = observeOwners(units, publicOrigin).pipe(
+        Effect.flatMap((snapshot) =>
+          snapshot.composition.revision === releaseSnapshot.composition.revision
+            ? guard.pipe(Effect.andThen(publishSnapshot(snapshot, guard, session)))
+            : Effect.fail(failure('the observed composition changed while its publication waited for the drain')),
         ),
-      ),
-      timedBootStage('host.publish'),
-    );
+      );
+      const revision = yield* publishObserved.pipe(timedBootStage('host.publish'));
+      const now = yield* Clock.currentTimeMillis;
+      yield* Console.log(
+        `[app-host] composition published ${String(now - publishedAtFirst)} ms after its first attempt`,
+      );
+      return { release, revision, takesOver };
+    });
+    const committed = yield* hostReleaseOperation(migrateRelease, publishRelease, withApplicationCompositionRelease);
+    const { release: servingRelease, revision: servingRevision, takesOver: takingOver } = committed;
     // From this commit on Core refuses the old release's governed requests, and the old host relays its public
-    // traffic here until the balancer moved (supersede-drain.mts); this one serves at once. It reports ready at once
-    // too, unless it took over from a running release: then once it settled, so that Zerops stops the old container
+    // traffic here until the balancer moved (supersede-drain.mts); this one serves at once. Readiness also requires a healthy Outbox,
+    // the same active hold and, on takeover, settled traffic, so that Zerops stops the old container
     // (cutting what it still relays) while this one answers fast.
     const [published] = yield* readAuthority;
-    yield* requirePublishedRelease(revision, published);
+    yield* requirePublishedRelease(servingRevision, published);
     yield* openPublicPort.pipe(timedBootStage('host.open-public-port'));
-    const reportReady = takesOver
+    const reportReady = takingOver
       ? reportReadyOnceSettled(drain.waits, ready).pipe(
           Effect.flatMap((held) => Console.log(bootTimingLine('host.takeover-ready-hold', held, 'ok'))),
           Effect.forkChild,
           Effect.asVoid,
         )
       : Ref.set(ready, true);
-    yield* reportReady;
     const servingAt = yield* Clock.monotonicTimeNanos;
     yield* Console.log(
       bootTimingLine('host.start-to-serving', Duration.toMillis(Duration.nanos(servingAt - hostStarted)), 'ok'),
     );
-    yield* drainWhenSuperseded(revision).pipe(Effect.forkChild);
+    yield* drainWhenSuperseded(servingRevision).pipe(Effect.forkChild);
     // Once in-flight delegated calls had time to finish, this host retires its own earlier boots' keys and, as it holds
     // the authority now, the credentials its release superseded. The provisioning program checks the authority row
     // itself: only while this release holds it, and only credentials bound before its revision took it.
-    yield* retireReplaced(release, { replaced: [], superseded: true }).pipe(Effect.forkChild);
+    yield* retireReplaced(servingRelease, { replaced: [], superseded: true }).pipe(Effect.forkChild);
     // Platform module installation (`release-tenant-modules.mts`): against the composition just published, every
     // stage Tenant gets the approved modules it still lacks, written as `system` and projected into SpiceDB by the
     // step itself, so routine module installs need neither a person nor a host shell. It is additive only, keeps its
@@ -3065,7 +3110,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     // held. A module this release installed has its workloads registered and keyed in the same boot; a module
     // installed later at runtime gets its registrations at the next deploy (ADR-0028). Neither step holds the boot.
     yield* installReleaseModules.pipe(
-      Effect.andThen(registerInternalWorkloads(release)),
+      Effect.andThen(registerInternalWorkloads(servingRelease)),
       Effect.andThen(renewWhenRegistrationsChanged),
       Effect.forkChild,
     );
@@ -3110,11 +3155,12 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     );
     yield* Ref.update(credentialHolders, (holders) => [...holders, outboxHost]);
     const outbox = outboxHost.exit;
+    yield* reportReady;
     // While this release holds the authority, keep every caller holding a live key.
     yield* healCredentials(
-      release,
+      servingRelease,
       readAuthority.pipe(
-        Effect.map((rows) => rows[0]?.revision === revision),
+        Effect.map((rows) => rows[0]?.revision === servingRevision),
         Effect.orElseSucceed(() => true),
       ),
     ).pipe(Effect.forkChild);

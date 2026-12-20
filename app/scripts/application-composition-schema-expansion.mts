@@ -12,6 +12,7 @@ import { ApplicationCompositionAuthorityError } from '../packages/core-runtime/s
 const additiveMigrations = [
   '20261019161320_outbox-composition-completion',
   '20261029194254_outbox-delivery-resolution',
+  '20261111043919_application-composition-revision-activation',
   '20261114011916_application-composition-drain-abandonment',
 ] as const;
 const unavailable = (cause: unknown) =>

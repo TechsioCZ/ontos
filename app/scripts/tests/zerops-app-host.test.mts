@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Duration, Effect, Fiber, Option, Redacted, Ref, Schema } from 'effect';
+import { ConfigProvider, Deferred, Duration, Effect, Fiber, Option, Redacted, Ref, Schema, Semaphore } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -12,6 +12,7 @@ import { ApplicationCompositionValidationError } from '../../packages/core-runti
 
 import {
   AppHostError,
+  hostReleaseOperation,
   migrateHostRelease,
   requirePublishedRelease,
   compositionFailureReasons,
@@ -901,5 +902,49 @@ it.effect('migration completion alone never opens the public port', () =>
     expect(events).toEqual([]);
     yield* open({ phase: 'active', revision: 'new' });
     expect(events).toEqual(['ready']);
+  }),
+);
+
+it.effect('a second successor cannot reseal the same activation between migration and publication', () =>
+  Effect.gen(function* concurrentReleases() {
+    const mutex = yield* Semaphore.make(1);
+    const waiting = yield* Deferred.make<boolean>();
+    const migrated = yield* Deferred.make<boolean>();
+    const promote = yield* Deferred.make<boolean>();
+    const { events, input, record } = migrationFixture('active');
+    const replace = (revision: string) =>
+      hostReleaseOperation(
+        (session: string) => migrateHostRelease({ ...input, revision: session }),
+        (session, guard) =>
+          Effect.gen(function* promoteObserved() {
+            if (session === 'first') {
+              yield* Deferred.succeed(migrated, true);
+              yield* Deferred.await(promote);
+            }
+            yield* guard;
+            yield* record(session);
+          }),
+        (operation) => mutex.withPermits(1)(operation(revision)),
+      );
+    const first = yield* replace('first').pipe(Effect.forkChild);
+    yield* Deferred.await(migrated);
+    const second = yield* Deferred.succeed(waiting, true).pipe(Effect.andThen(replace('second')), Effect.forkChild);
+    yield* Deferred.await(waiting);
+    expect(events).toEqual(['cutover', 'sql', 'verify', 'completed']);
+    yield* Deferred.succeed(promote, true);
+    yield* Fiber.join(first);
+    yield* Fiber.join(second);
+    expect(events).toEqual([
+      'cutover',
+      'sql',
+      'verify',
+      'completed',
+      'first',
+      'old',
+      'sql',
+      'verify',
+      'completed',
+      'second',
+    ]);
   }),
 );

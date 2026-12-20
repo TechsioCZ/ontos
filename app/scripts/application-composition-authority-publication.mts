@@ -1334,6 +1334,42 @@ export const resumeApplicationCompositionDurableWork = Effect.fn('ApplicationCom
   },
 );
 
+// A host release must not yield the publication session between migration and promotion:
+// another migrated successor can have the same predecessor, activation and subscriptions.
+const releaseSession = Symbol('ApplicationCompositionRelease');
+export interface ApplicationCompositionReleaseSession {
+  readonly [releaseSession]: () => boolean;
+}
+export const withApplicationCompositionRelease = <A, E, R>(
+  operation: (session: ApplicationCompositionReleaseSession) => Effect.Effect<A, E, R>,
+) =>
+  withApplicationCompositionPublicationLock(
+    Effect.suspend(() => {
+      let held = true;
+      return operation({ [releaseSession]: () => held }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            held = false;
+          }),
+        ),
+      );
+    }),
+  );
+
+const serializeReleaseStep = <A, E, R>(
+  session: ApplicationCompositionReleaseSession | undefined,
+  operation: Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* serialize() {
+    if (session === undefined) {
+      return yield* withApplicationCompositionPublicationLock(operation);
+    }
+    if (!session[releaseSession]()) {
+      return yield* unavailable('The Application Composition release session ended');
+    }
+    return yield* operation;
+  });
+
 /** Sealing is committed before the migration; the session lock remains held until its native callback finishes. */
 export const runApplicationCompositionMigration = Effect.fn('ApplicationCompositionAuthority.migrate')(
   function* runApplicationCompositionMigration<Value, Failure, Requirements, InitialFailure, InitialRequirements>(
@@ -1346,6 +1382,7 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
     successor: readonly StoredOutboxSubscription[],
     budgets: ApplicationCompositionMigrationBudgets = {},
     resumeMigratedRevision?: string,
+    session?: ApplicationCompositionReleaseSession,
   ) {
     if (resumeMigratedRevision !== undefined && !/^[a-f0-9]{64}$/u.test(resumeMigratedRevision)) {
       return yield* unavailable('A schema retry requires an exact retired composition revision');
@@ -1380,7 +1417,8 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
         }),
       );
     const database = yield* CoreDatabase;
-    return yield* withApplicationCompositionPublicationLock(
+    return yield* serializeReleaseStep(
+      session,
       Effect.gen(function* migrateSealedComposition() {
         const [schema] = yield* database.executor.execute<{ readonly initialized: boolean }>(
           sql`select to_regclass('core.application_composition_authority') is not null as initialized`,
@@ -1558,6 +1596,7 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
   snapshot: ActiveApplicationCompositionSnapshot,
   publishProviderPointer: Effect.Effect<unknown, Failure, Requirements>,
   verifyInitialCutover: Effect.Effect<void, InitialFailure, InitialRequirements>,
+  session?: ApplicationCompositionReleaseSession,
 ) {
   const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(
     Effect.mapError(() => unavailable('The complete Application Composition snapshot is invalid or expired')),
@@ -1621,5 +1660,5 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
       );
     }).pipe(restoringAuthorityOnFailure(current.revision));
   });
-  return yield* withApplicationCompositionPublicationLock(publication);
+  return yield* serializeReleaseStep(session, publication);
 });
