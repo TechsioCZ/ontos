@@ -46,9 +46,11 @@ import { createSecretStore } from '../zerops-stable/secret-store.mjs';
 import { applySecrets } from '../zerops-stable/secrets.mjs';
 
 const APP_ROOT = fileURLToPath(new URL('../../app/', import.meta.url));
+export const DEMO_TENANT_ID = '3f3bacd0-8dc8-4228-820a-5b245f15c8c0';
 export const DEMO_TENANT_SLUG = 'ontos-demo';
 /** The storefront the search proof publishes on and searches through. */
 export const DEMO_STOREFRONT_APP_ID = 'ontos-demo-search';
+export const REFERENCE_STOREFRONT_APP_ID = 'ontos-demo-reference';
 export const DEMO_MARKET_CODE = 'ONTOSDEMO-CZ';
 /** The Storefront Client service Principal, found again by this display name. */
 export const DEMO_CLIENT_NAME = 'ontos-demo-search-client';
@@ -148,6 +150,7 @@ import { AssociateStorefrontPayloadSchema, CreateMarketPayloadSchema, CreateMark
 import { CurrentMarketCatalogRequestSchema, CurrentMarketCatalogResponseSchema } from './verticals/commerce-market-catalog/shared/apis/current-market-catalog.ts';
 import { RegisterStorefrontApplicationPayloadSchema, RegisterStorefrontApplicationResultSchema } from './verticals/storefront-registry/shared/actions/register-storefront-application.ts';
 import { StorefrontApplicationsRequestSchema, StorefrontApplicationsResponseSchema } from './verticals/storefront-registry/shared/apis/storefront-applications.ts';
+import { randomUUID } from 'node:crypto';
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -159,13 +162,19 @@ const sellerRef = { moduleId: 'core.identity', resourceId: input.legalEntityId, 
 const marketRef = { moduleId: 'commerce.market-catalog', resourceId: input.marketId, resourceType: 'commerce.market-catalog.market', tenantId: input.tenantId };
 const program = Effect.gen(function* () {
   const client = yield* Effect.acquireRelease(
-    connectSeedClient({ legalEntityId: input.legalEntityId, shellUrl: input.shellUrl, tenantId: input.tenantId }, input.email, Redacted.make(input.password)),
+    connectSeedClient({ legalEntityId: input.legalEntityId, shellUrl: input.shellUrl, tenantId: input.tenantId }, input.email, Redacted.make(input.password),
+      input.referenceSite ? (_, path) => Effect.succeed(path.endsWith('/change-storefront-address') ? input.homepageKey : randomUUID()) : undefined),
     (session) => session.signOut.pipe(Effect.ignore),
   );
   const now = () => DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const applications = () => now().pipe(Effect.flatMap((at) => client.call('storefront-registry', '/reads/storefront-applications', enc(StorefrontApplicationsRequestSchema), { at }, enc(StorefrontApplicationsResponseSchema))));
   const catalog = () => now().pipe(Effect.flatMap((at) => client.call('commerce-market-catalog', '/reads/current-market-catalog', enc(CurrentMarketCatalogRequestSchema), { at }, enc(CurrentMarketCatalogResponseSchema))));
   const report = [];
+  if (input.referenceSite) {
+    const { provisionReferenceSite } = yield* Effect.promise(() => import('./scripts/demo/reference-site.mts'));
+    return yield* provisionReferenceSite(input, client, applications, catalog);
+  }
+  if (input.inspectOnly) return { registry: yield* applications(), catalog: yield* catalog() };
   if (!(yield* applications()).applications.some(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId)) {
     report.push('registered ' + input.storefrontAppId);
     yield* client.call('storefront-registry', '/storefront-registry/actions/register-storefront-application', enc(RegisterStorefrontApplicationPayloadSchema), {
@@ -237,17 +246,36 @@ export const runStorefrontLauncher = (input) => {
     encoding: 'utf8',
     env: { PATH: process.env.PATH },
     input: JSON.stringify(input),
-    stdio: ['pipe', 'pipe', 2],
+    stdio: ['pipe', 'pipe', input.inspectOnly ? 'pipe' : 2],
   });
   if (result.error || result.status !== 0) fail(`the storefront ${input.storefrontAppId} could not be registered`);
   return JSON.parse(result.stdout.trim().split('\n').at(-1));
+};
+
+/** Called only after the reference client has verified DEV, --apply and the shop service. */
+export const setupReferenceSite = ({ demo, shell, shop }) => {
+  const { tenantId, legalEntityId, owner } = demo;
+  if (shell !== 'https://ontos.web-revolution.cz' || shop !== 'https://ontos-shop.web-revolution.cz' ||
+      tenantId !== DEMO_TENANT_ID || owner.email !== 'demo-owner@ontos.web-revolution.cz') {
+    fail('Expected the DEV Demo reference shop and owner');
+  }
+  return runStorefrontLauncher({
+    referenceSite: true, shellUrl: shell, tenantId, legalEntityId, email: owner.email, password: owner.password,
+    storefrontAppId: REFERENCE_STOREFRONT_APP_ID, marketCode: DEMO_MARKET_CODE,
+    marketId: demoId(tenantId, `market:${DEMO_MARKET_CODE}`),
+    associationId: demoId(tenantId, `association:${DEMO_MARKET_CODE}:${REFERENCE_STOREFRONT_APP_ID}`),
+    homepageKey: demoId(tenantId, `homepage:${REFERENCE_STOREFRONT_APP_ID}:/cs`),
+  });
 };
 
 /** The client's Registry binding and Core workloads, as demo-owner with a short-lived key of its own. */
 export const registerClientScript = ({ legalEntityId, operatorKey, principalId, storefrontAppId, tenantId }) =>
   [
     ...REMOTE_PREAMBLE,
-    `ONTOS_OPERATOR_API_KEY="$(printf %s ${quoted(base64(operatorKey))} | base64 -d)"`,
+    `ONTOS_OPERATOR_API_KEY="$(base64 -d <<'OPERATOR_KEY'
+${base64(operatorKey)}
+OPERATOR_KEY
+)"`,
     'export ONTOS_OPERATOR_API_KEY',
     // A finite command owns its pools, as the app host runs its one-shot children (finiteProcessEnvironment); the
     // container's shared-pool setting needs a registry only the long-running hosts install.
@@ -259,7 +287,7 @@ export const registerClientScript = ({ legalEntityId, operatorKey, principalId, 
   ].join('\n');
 
 /** The Shell's identity routes the bootstrap client does not cover; secrets never reach an error. */
-const shellPost = async (origin, route, body, headers) => {
+export const shellPost = async (origin, route, body, headers) => {
   const response = await fetch(`${origin}${SHELL_AUTH}${route}`, {
     body: JSON.stringify(body),
     headers: { 'content-type': 'application/json', origin, 'x-correlation-id': randomUUID(), ...headers },

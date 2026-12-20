@@ -284,11 +284,52 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
+  reference-build:
+    name: Package the DEV reference shop without credentials
+    needs: pin
+    if: github.event_name == 'push' || inputs.mode == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - &reference-checkout
+        name: Checkout the pinned shop revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.pin.outputs.sha }}
+          persist-credentials: false
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+      - name: Package and seal the shop archive and manifest
+        id: package
+        env:
+          RELEASE_SHA: ${{ needs.pin.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 ops/zerops-dev/reference_artifact.py
+          cd "$RUNNER_TEMP/dev-reference"
+          digest=$(sha256sum reference.tar.gz reference.json | sha256sum)
+          echo "digest=${digest%% *}" >>"$GITHUB_OUTPUT"
+      - name: Upload the pinned shop package
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dev-reference-${{ needs.pin.outputs.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/dev-reference/reference.tar.gz
+            ${{ runner.temp }}/dev-reference/reference.json
+          if-no-files-found: error
+          retention-days: 30
   deploy:
     name: Install the release into DEV
     needs:
       - pin
       - build
+      - reference-build
     if: github.event_name == 'push' || inputs.mode == 'deploy'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -457,7 +498,7 @@ jobs:
           set -euo pipefail
           mapfile -t routes < <(jq -r --slurpfile config "$STABLE_CONFIG" '
             . as $install | $config[0] as $c
-            | (["app", "shell", 3000], ["storefront", "storefront", 3070], ["shop", "shop", 3070], ["n1", "n1", 3071])
+            | (["app", "shell", 3000], ["storefront", "storefront", 3070])
             | . as [$service, $origin, $port]
             | select($c.services[$service] != null)
             | select($install.versions[$service] != null or ($install.pushed | index($service)) != null)
@@ -584,7 +625,7 @@ jobs:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: node ops/zerops-dev/resources.mjs --config "$STABLE_CONFIG" --apply >"$RUNNER_TEMP/dev-resources.json"
       - &retire-dev
-        name: Stop the two retired DEV storefront runtimes without deleting data
+        name: Stop the retired DEV n1 runtime without deleting data
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: node ops/zerops-dev/lifecycle.mjs retire --config "$STABLE_CONFIG"
@@ -597,13 +638,11 @@ jobs:
       # owner after the publication grants the Registry Action, and added to the app's owner secrets only while missing;
       # the app is restarted with it and DEV verified again. Never printed.
       - name: Add the missing Search address reader key
-        if: steps.plan.outputs.bootstrap != 'true'
         env: &reader-env
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: &reader-run node ops/zerops-dev/demo-storefront.mjs address-reader --config "$STABLE_CONFIG" --apply
       - name: Verify DEV after the address reader
-        if: steps.plan.outputs.bootstrap != 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: *verify-dev
@@ -633,6 +672,62 @@ jobs:
           fi
           sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
           exit "$cleanup_status"
+  reference-promote:
+    name: Promote the reference shop on verified DEV
+    needs: [pin, reference-build, deploy]
+    if: github.event_name == 'push' || inputs.mode == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: sales-stable
+      deployment: false
+    steps:
+      - *reference-checkout
+      - *install-dev
+      - name: Download the pinned shop package
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.reference-build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/dev-reference
+      - name: Check both shop files before provisioning
+        env:
+          EXPECTED: ${{ needs.reference-build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dev-reference"
+          digest=$(sha256sum reference.tar.gz reference.json | sha256sum)
+          [[ "${digest%% *}" == "$EXPECTED" ]]
+      - *configure-dev
+      - *join-dev
+      - name: Require the app SSH host on the DEV VPN
+        run: getent hosts app >/dev/null
+      - name: Provision the isolated DEV shop client
+        env: *reader-env
+        run: node ops/zerops-dev/reference-client.mjs --config "$STABLE_CONFIG" --apply >/dev/null 2>&1
+      - name: Deploy the pinned reference shop
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          RELEASE_SHA: ${{ needs.pin.outputs.sha }}
+        run: node ops/zerops-dev/reference-deploy.mjs --config "$STABLE_CONFIG" --artifacts "$RUNNER_TEMP/dev-reference" --sha "$RELEASE_SHA" --apply >/dev/null 2>&1
+      - name: Route only the DEV reference hostname
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.STABLE_CLOUDFLARE_ZONE_ID }}
+          ZEROPS_SHARED_IPV4: ${{ vars.ZEROPS_SHARED_IPV4 }}
+        run: |
+          [[ "$ZEROPS_PROJECT_ID" == TMULOfPyTFWAKabzFcvANQ ]] || exit 1
+          bash app/scripts/zerops/route-stage-domains.sh ontos-shop.web-revolution.cz kWAsjGyoTHClG0pL4S1GJA 3070 >/dev/null 2>&1
+      - name: Require the DEV shop through its public HTTPS route
+        run: |
+          for _ in $(seq 1 30); do
+            if node ops/zerops-dev/reference-verify.mjs --config "$STABLE_CONFIG" >/dev/null 2>&1; then exit 0; fi
+            sleep 30
+          done
+          exit 1
+      - *clear-dev
   # DEV accounts as data, repeatable on the running project: the bundle's accounts file unchanged plus
   # DEV_EXTRA_ACCOUNTS_JSON, through the first install's own VPN, app-container run and native bootstrap.
   # accounts-plan only prints the checked dry run; accounts also backs up db18, commits and verifies.
