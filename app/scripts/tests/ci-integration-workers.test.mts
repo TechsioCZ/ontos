@@ -273,16 +273,57 @@ it('launches package and root suites with the assigned lane and propagates failu
       }),
     ).toThrow();
     const failures = path.join(directory, 'failures');
+    const privacyShard = './verticals/privacy#2/8';
     const runLane = (task: string, status: string) =>
       spawnSync('/bin/bash', [script, '--task', task], {
         cwd: path.resolve(path.dirname(script), '../..'),
         env: { ...launchEnvironment, INTEGRATION_FAILURES: failures, LAUNCH_STATUS: status },
       }).status;
-    expect(runLane('./verticals/privacy#2/8', '0')).toBe(0);
+    expect(runLane(privacyShard, '0')).toBe(0);
     expect(runLane('./verticals/not-in-matrix', '9')).toBe(9);
     expect(existsSync(failures)).toBe(false);
-    expect(runLane('./verticals/privacy#2/8', '9')).toBe(9);
-    expect(readFileSync(failures, 'utf-8')).toBe('task=./verticals/privacy#2/8 slot=2 status=9\n');
+    expect(runLane(privacyShard, '9')).toBe(9);
+    expect(readFileSync(failures, 'utf-8')).toBe('task=./verticals/privacy#2/8 slot=2 status=9 phase=execute\n');
+    const app = path.resolve(path.dirname(script), '../..');
+    const tracked = 'verticals/privacy/tests/integration/privacy-composition-drain.test.ts';
+    writeFileSync(
+      mise,
+      `#!/bin/sh
+case "$*" in *"--config $PWD/scripts/ci/gate.mts") ;; *) exit 88 ;; esac
+printf '%s' "$EVENTS" > "$ONTOS_INTEGRATION_EVENTS"
+exit "$LAUNCH_STATUS"
+`,
+    );
+    const runOwner = (events: string, status: string) =>
+      spawnSync('/bin/bash', [script, '--task', privacyShard], {
+        cwd: app,
+        env: {
+          ...launchEnvironment,
+          EVENTS: events,
+          GITHUB_WORKSPACE: path.dirname(app),
+          INTEGRATION_FAILURES: failures,
+          LAUNCH_STATUS: status,
+          RUNNER_TEMP: directory,
+        },
+      }).status;
+    rmSync(failures);
+    expect(runOwner('started\n', '0')).toBe(0);
+    expect(existsSync(failures)).toBe(false);
+    // Missing required reset inputs stop before any database command.
+    const reset = spawnSync('/bin/bash', [script, '--task', privacyShard], {
+      cwd: app,
+      env: { ...launchEnvironment, INTEGRATION_FAILURES: failures, ONTOS_CI_ISOLATED_WORKERS: '2' },
+    });
+    expect(reset.status).toBe(1);
+    expect(runOwner('', '17')).toBe(17);
+    expect(runOwner('started\n', '124')).toBe(124);
+    expect(runOwner(`started\n../outside.test.ts\nuntracked.test.ts\nsecret text\n${tracked}\n`, '9')).toBe(9);
+    expect(readFileSync(failures, 'utf-8')).toBe(
+      'task=./verticals/privacy#2/8 slot=2 status=1 phase=reset\n' +
+        'task=./verticals/privacy#2/8 slot=2 status=17 phase=setup\n' +
+        'task=./verticals/privacy#2/8 slot=2 status=124 phase=test\n' +
+        `task=./verticals/privacy#2/8 slot=2 status=9 phase=test file=app/${tracked}\n`,
+    );
     expect(() =>
       execFileSync('/bin/bash', [script, '--task', pricingSelector], {
         env: { ...launchEnvironment, ONTOS_CI_WORKER_SLOT: '5' },

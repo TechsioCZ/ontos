@@ -27,16 +27,37 @@ if [[ "${1:-}" == --task ]]; then
 task="${2:?}"
 [[ "${ONTOS_CI_WORKER_SLOT:?}" =~ ^[0-3]$ ]] || exit 2
 export ONTOS_CI_WORKER_SLOT="$((ONTOS_CI_WORKER_SLOT + 1))"
+phase=reset
+export ONTOS_INTEGRATION_EVENTS=''
 report_failure() {
-local code=$?
+local code=$? file
+set +e
 if [[ "$code" != 0 && -n "${INTEGRATION_FAILURES:-}" && "$task" =~ ^[a-z0-9./:#-]+$ ]] &&
 jq -e --arg task "$task" 'any(.integration[].tasks[]?; . == $task)' scripts/ci-matrices.json >/dev/null; then
-printf 'task=%s slot=%s status=%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" >>"$INTEGRATION_FAILURES"
+if [[ -s "$ONTOS_INTEGRATION_EVENTS" ]]; then
+phase=test
+while IFS= read -r file; do
+if [[ "$file" =~ ^([a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*/)*[a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*\.(test|spec)\.[cm]?[jt]sx?$ ]] &&
+git ls-files -- "$file" 2>/dev/null | grep -Fxq -- "$file"; then
+printf 'task=%s slot=%s status=%s phase=test file=app/%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" "$file" >>"$INTEGRATION_FAILURES"
+phase=reported
 fi
+done <"$ONTOS_INTEGRATION_EVENTS"
+fi
+if [[ "$phase" != reported ]]; then
+printf 'task=%s slot=%s status=%s phase=%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" "$phase" >>"$INTEGRATION_FAILURES"
+fi
+fi
+if [[ -n "$ONTOS_INTEGRATION_EVENTS" ]]; then rm -f -- "$ONTOS_INTEGRATION_EVENTS"; fi
+exit "$code"
 }
 trap report_failure EXIT
 if [[ -n "${ONTOS_CI_ISOLATED_WORKERS:-}" ]]; then
 bash scripts/ci/reset-integration-database.sh "$ONTOS_CI_WORKER_SLOT"
+fi
+phase=execute
+if [[ -n "${INTEGRATION_FAILURES:-}" && -n "${GITHUB_WORKSPACE:-}" && "$task" != ./verticals/finance-billing ]]; then
+ONTOS_INTEGRATION_EVENTS="$(mktemp "${RUNNER_TEMP:-/tmp}/owner-events.XXXXXXXX")" && phase=setup
 fi
 started=$SECONDS
 echo "Suite start: slot=$ONTOS_CI_WORKER_SLOT task=$task"
@@ -61,6 +82,8 @@ for file in "$@"; do excluded+=(--exclude "$file"); done
 }
 if [[ "${1:-}" == --execute ]]; then
 task="${2:?}"
+set --
+if [[ -n "${ONTOS_INTEGRATION_EVENTS:-}" ]]; then set -- --config "$PWD/scripts/ci/gate.mts"; fi
 case "$task" in
 whole:party-worker)
 @@EXEC@@ ;;

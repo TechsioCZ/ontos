@@ -454,6 +454,8 @@ const integrationCommand = (executor: string, task: string) => {
   );
   const expand = (command: string, excluded: readonly string[]) =>
     command
+      // The fixed supervisor above sets positional arguments to just the gate config or nothing.
+      .replace(/ "\$@"\s*$/u, '')
       .replaceAll(/"\$\{(?<name>\w+)\[@\]\}"/gu, (_match, name: string) =>
         name === 'excluded'
           ? excluded.map((file) => `--exclude ${file}`).join(' ')

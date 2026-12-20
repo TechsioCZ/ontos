@@ -35,16 +35,38 @@ if [[ "${1:-}" == --task ]]; then
   [[ "${ONTOS_CI_WORKER_SLOT:?}" =~ ^[0-3]$ ]] || exit 2
   export ONTOS_CI_WORKER_SLOT="$((ONTOS_CI_WORKER_SLOT + 1))"
   # Record the lane exit before xargs collapses failures to 123, including failures during reset.
+  phase=reset
+  export ONTOS_INTEGRATION_EVENTS=''
   report_failure() {
-    local code=$?
+    local code=$? file
+    set +e
     if [[ "$code" != 0 && -n "${INTEGRATION_FAILURES:-}" && "$task" =~ ^[a-z0-9./:#-]+$ ]] &&
       jq -e --arg task "$task" 'any(.integration[].tasks[]?; . == $task)' scripts/ci-matrices.json >/dev/null; then
-      printf 'task=%s slot=%s status=%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" >>"$INTEGRATION_FAILURES"
+      if [[ -s "$ONTOS_INTEGRATION_EVENTS" ]]; then
+        phase=test
+        while IFS= read -r file; do
+          if [[ "$file" =~ ^([a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*/)*[a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*\.(test|spec)\.[cm]?[jt]sx?$ ]] &&
+            git ls-files -- "$file" 2>/dev/null | grep -Fxq -- "$file"; then
+            printf 'task=%s slot=%s status=%s phase=test file=app/%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" "$file" >>"$INTEGRATION_FAILURES"
+            phase=reported
+          fi
+        done <"$ONTOS_INTEGRATION_EVENTS"
+      fi
+      if [[ "$phase" != reported ]]; then
+        printf 'task=%s slot=%s status=%s phase=%s\n' "$task" "$ONTOS_CI_WORKER_SLOT" "$code" "$phase" >>"$INTEGRATION_FAILURES"
+      fi
     fi
+    if [[ -n "$ONTOS_INTEGRATION_EVENTS" ]]; then rm -f -- "$ONTOS_INTEGRATION_EVENTS"; fi
+    exit "$code"
   }
   trap report_failure EXIT
   if [[ -n "${ONTOS_CI_ISOLATED_WORKERS:-}" ]]; then
     bash scripts/ci/reset-integration-database.sh "$ONTOS_CI_WORKER_SLOT"
+  fi
+  phase=execute
+  if [[ -n "${INTEGRATION_FAILURES:-}" && -n "${GITHUB_WORKSPACE:-}" && "$task" != ./verticals/finance-billing ]]; then
+    # Finance already pins --config. Without file events, leave its execution phase unspecified.
+    ONTOS_INTEGRATION_EVENTS="$(mktemp "${RUNNER_TEMP:-/tmp}/owner-events.XXXXXXXX")" && phase=setup
   fi
   started=$SECONDS
   echo "Suite start: slot=$ONTOS_CI_WORKER_SLOT task=$task"
@@ -80,27 +102,29 @@ excluding() {
 
 if [[ "${1:-}" == --execute ]]; then
   task="${2:?}"
+  set --
+  if [[ -n "${ONTOS_INTEGRATION_EVENTS:-}" ]]; then set -- --config "$PWD/scripts/ci/gate.mts"; fi
   case "$task" in
     whole:party-worker)
-      exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:worker-cycle --pool.maxWorkers 1 ;;
+      exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:worker-cycle --pool.maxWorkers 1 "$@" ;;
     whole:migrations)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/scoped-owner-migrations.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/scoped-owner-migrations.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:organization)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/organization-source-customer-owner-conformance.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/organization-source-customer-owner-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:organization-identity)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/organization-source-customer-identity-conformance.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/organization-source-customer-identity-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:customer-readback)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/symmy-c14-customer-owner-conformance.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/symmy-c14-customer-owner-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:customer-roundtrip)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:storefront-acceptance)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
-        tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1 ;;
+        tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1 "$@" ;;
     # Nine independent worlds took 16 minutes in a single file. Partition by suite, not by individual case
     # names: the outcomes partition is the exact complement of the other two, so it also runs any future
     # ungrouped case.
@@ -109,55 +133,55 @@ if [[ "${1:-}" == --execute ]]; then
     whole:storefront-price-markets)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 \
-        -t '^[^>]+ > Market selection > keeps one application ' ;;
+        -t '^[^>]+ > Market selection > keeps one application ' "$@" ;;
     whole:storefront-price-availability)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 \
-        -t '^[^>]+ > Guest and unavailable prices > ' ;;
+        -t '^[^>]+ > Guest and unavailable prices > ' "$@" ;;
     whole:storefront-price-outcomes)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 \
-        -t '^(?![^>]+ > (Market selection|Guest and unavailable prices) > )' ;;
+        -t '^(?![^>]+ > (Market selection|Guest and unavailable prices) > )' "$@" ;;
     whole:pricing-routes)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:migrator-owner-access)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/migrator-runtime-owner-access.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/migrator-runtime-owner-access.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:stage-recovery)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/stage-recovery-lifecycle.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/stage-recovery-lifecycle.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:vat-deploy-sequence)
       exec mise exec -- pnpm exec rstest --project integration \
-        scripts/integration/vat-deploy-sequence.test.mts --pool.maxWorkers 1 ;;
+        scripts/integration/vat-deploy-sequence.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:core-runtime-migrations)
       exec mise exec -- pnpm --filter ./packages/core-runtime run test:integration \
-        "${core_runtime_migrations[@]}" --pool.maxWorkers 1 ;;
+        "${core_runtime_migrations[@]}" --pool.maxWorkers 1 "$@" ;;
     whole:customer-context-migrations)
       exec mise exec -- pnpm --filter ./verticals/commerce-customer-context run test:integration \
-        "${customer_context_migrations[@]}" --pool.maxWorkers 1 ;;
+        "${customer_context_migrations[@]}" --pool.maxWorkers 1 "$@" ;;
     whole:party-migrations)
       exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared \
-        "${party_migrations[@]}" --pool.maxWorkers 1 ;;
+        "${party_migrations[@]}" --pool.maxWorkers 1 "$@" ;;
     whole:privacy)
       exec mise exec -- pnpm --filter ./verticals/privacy run test:integration \
         tests/integration/privacy-composition-drain.test.ts --pool.maxWorkers 1 \
-        -t '^(?!Privacy message-bound completion recovery)' ;;
+        -t '^(?!Privacy message-bound completion recovery)' "$@" ;;
     whole:privacy-recovery)
       exec mise exec -- pnpm --filter ./verticals/privacy run test:integration \
         tests/integration/privacy-composition-drain.test.ts --pool.maxWorkers 1 \
-        -t '^Privacy message-bound completion recovery' ;;
+        -t '^Privacy message-bound completion recovery' "$@" ;;
     whole:shell-agent-entities-replay)
       exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
         mise exec -- pnpm --filter ./apps/shell-super-app run test:integration:replay \
-        tests/integration/agent-entities-replay.test.ts --pool.maxWorkers 1 ;;
+        tests/integration/agent-entities-replay.test.ts --pool.maxWorkers 1 "$@" ;;
     whole:pricing)
       exec mise exec -- pnpm --filter ./verticals/pricing run test:integration \
-        tests/integration/market-revision-whole-current-pricing-postgres.test.ts --pool.maxWorkers 1 ;;
+        tests/integration/market-revision-whole-current-pricing-postgres.test.ts --pool.maxWorkers 1 "$@" ;;
     whole:preproposal-basis)
-      exec timeout --kill-after=3s 20m mise exec -- pnpm --filter @app/commerce-customer-context run test:integration:native-preproposal -t 'produces an exact preproposal basis' ;;
+      exec timeout --kill-after=3s 20m mise exec -- pnpm --filter @app/commerce-customer-context run test:integration:native-preproposal -t 'produces an exact preproposal basis' "$@" ;;
     whole:preproposal-approval)
-      exec timeout --kill-after=3s 20m mise exec -- pnpm --filter @app/commerce-customer-context run test:integration:native-preproposal -t 'submits and approves' ;;
+      exec timeout --kill-after=3s 20m mise exec -- pnpm --filter @app/commerce-customer-context run test:integration:native-preproposal -t 'submits and approves' "$@" ;;
   esac
   if [[ "$task" == root:* ]]; then
     # The Content acceptance needs the Core Media object store that demo's CI does not provision; no case of it
@@ -176,22 +200,22 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/vat-deploy-sequence.test.mts \
       --exclude scripts/integration/content-acceptance.test.mts \
       --exclude scripts/integration/channel-publication-owner-admission.test.mts \
-      --exclude scripts/integration/commerce-search-discovery.test.mts
+      --exclude scripts/integration/commerce-search-discovery.test.mts "$@"
   fi
   if [[ "$task" == ./verticals/party-registry#* ]]; then
     excluding "${party_migrations[@]}"
     exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared --pool.maxWorkers 1 \
-      --shard "${task##*#}" "${excluded[@]}"
+      --shard "${task##*#}" "${excluded[@]}" "$@"
   fi
   if [[ "$task" == ./packages/core-runtime#* ]]; then
     excluding "${core_runtime_migrations[@]}"
     exec mise exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 \
-      --shard "${task##*#}" "${excluded[@]}"
+      --shard "${task##*#}" "${excluded[@]}" "$@"
   fi
   if [[ "$task" == ./verticals/commerce-customer-context#* ]]; then
     excluding "${customer_context_migrations[@]}"
     exec mise exec -- pnpm --filter ./verticals/commerce-customer-context run test:integration --pool.maxWorkers 1 \
-      --shard "${task##*#}" "${excluded[@]}"
+      --shard "${task##*#}" "${excluded[@]}" "$@"
   fi
   # The storefront acceptance and Current Price worlds run as their own whole: tasks, never inside a Shell shard.
   if [[ "$task" == ./apps/shell-super-app#* ]]; then
@@ -207,24 +231,24 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude tests/integration/commerce-storefront-invitation-chain.test.ts \
       --exclude tests/integration/commerce-storefront-invitation-claim-recovery.test.ts \
       --exclude tests/integration/commerce-storefront-payment-terms.test.ts \
-      --exclude tests/integration/commerce-storefront-consent.test.ts
+      --exclude tests/integration/commerce-storefront-consent.test.ts "$@"
   fi
   if [[ "$task" == *#* ]]; then
     if [[ "${task%#*}" == ./verticals/privacy ]]; then
       exec mise exec -- pnpm --filter ./verticals/privacy run test:integration --pool.maxWorkers 1 \
-        --shard "${task##*#}" --exclude tests/integration/privacy-composition-drain.test.ts
+        --shard "${task##*#}" --exclude tests/integration/privacy-composition-drain.test.ts "$@"
     fi
     if [[ "${task%#*}" == ./verticals/pricing ]]; then
       exec mise exec -- pnpm --filter ./verticals/pricing run test:integration --pool.maxWorkers 1 \
-        --shard "${task##*#}" --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts
+        --shard "${task##*#}" --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts "$@"
     fi
-    exec mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}"
+    exec mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}" "$@"
   fi
   if [[ "$task" == ./verticals/pricing ]]; then
     exec mise exec -- pnpm --filter "$task" run test:integration --pool.maxWorkers 1 \
-      --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts
+      --exclude tests/integration/market-revision-whole-current-pricing-postgres.test.ts "$@"
   fi
-  exec mise exec -- pnpm --filter "$task" run test:integration --pool.maxWorkers 1
+  exec mise exec -- pnpm --filter "$task" run test:integration --pool.maxWorkers 1 "$@"
 fi
 
 # ci-matrices.json lists every row's tasks explicitly; the planner only removes unaffected ones.
