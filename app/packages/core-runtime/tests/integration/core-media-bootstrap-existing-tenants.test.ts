@@ -2368,7 +2368,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
           ];
           const refused = yield* recordFieldPathsAsOperator(stage, elsewhere);
           expect(refused.status).not.toBe(0);
-          expect(printedBy(refused)).toContain('nothing was recorded');
+          expect(printedBy(refused)).toContain(`Releases still without paths: ${PRE_FIELDS_RELEASE.id}`);
           expect((yield* Effect.flip(governed)).unknownFieldMapping).toBe(true);
 
           // A check lists what the file would record and writes nothing.
