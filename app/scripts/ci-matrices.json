@@ -296,12 +296,18 @@
     },
     {
       "suite": "integration",
+      "name": "Owner Integration (Content and Channel Publication)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": ["./verticals/channel-publication", "./verticals/content"]
+    },
+    {
+      "suite": "integration",
       "name": "Owner Integration (7/13)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./verticals/content",
-        "./verticals/channel-publication",
+        "./apps/shell-super-app#8/30",
         "./verticals/pricing#3/4",
         "whole:customer-roundtrip",
         "./packages/core-runtime#3/8",
@@ -316,7 +322,6 @@
         "./verticals/price-group-catalog#2/4",
         "./packages/email-dispatch",
         "./verticals/commerce-customer-context#47/56",
-        "./apps/shell-super-app#8/30",
         "./apps/shell-super-app#23/30"
       ]
     },
