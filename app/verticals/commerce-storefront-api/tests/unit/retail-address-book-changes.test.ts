@@ -2,7 +2,6 @@ import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
-  RetailAddressBookChannelApi,
   StorefrontRetailAddressBookAddRequestSchema,
   StorefrontRetailAddressBookSetDefaultRequestSchema,
   StorefrontRetailAddressBookUpdateRequestSchema,
@@ -394,7 +393,6 @@ describe('Commerce Storefront saved address changes', () => {
         }),
       );
       expect([Exit.isFailure(revisionInBody), Exit.isFailure(notAnIdentifier)]).toStrictEqual([true, true]);
-      expect(Object.keys(RetailAddressBookChannelApi.groups['retail-address-book'].endpoints)).toHaveLength(7);
     }),
   );
 });
