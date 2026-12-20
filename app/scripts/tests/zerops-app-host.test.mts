@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Duration, Effect, Option, Redacted, Ref, Schema } from 'effect';
+import { ConfigProvider, Duration, Effect, Fiber, Option, Redacted, Ref, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { parseDocument } from 'yaml';
 
@@ -10,6 +11,7 @@ import { ApplicationCompositionAuthorityError } from '../../packages/core-runtim
 import { ApplicationCompositionValidationError } from '../../packages/core-runtime/src/modules/application-composition.ts';
 
 import {
+  AppHostError,
   compositionFailureReasons,
   BOOT_COMPILE_CACHE,
   containerCompileCache,
@@ -24,6 +26,12 @@ import {
   moduleCredentialCallersOf,
   routeRequest,
 } from '../zerops/app-host.mts';
+import {
+  AppHostBootRefused,
+  BOOT_REFUSAL_RECHECK,
+  bootRefusalLine,
+  untilBootAccepted,
+} from '../zerops/boot-refusal.mts';
 import { demoFixturesEnabled, n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 import { hostedUnits } from '../zerops/hosted-units.mts';
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
@@ -731,4 +739,66 @@ it('renders the typed composition failure chain and stops at an untyped cause', 
       'ApplicationCompositionValidationError: module integration.symmy contribution does not match its component expose',
     ].join(' <- '),
   );
+});
+
+const DEAD_OUTBOX_REFUSAL = new AppHostBootRefused({
+  detail: '1 dead Outbox delivery listed in Tenant 3f3bacd0-8dc8-4228-820a-5b245f15c8c0',
+  reason: 'Dead Outbox deliveries block migrations; inspect with pnpm outbox:dead-delivery',
+});
+
+it.effect('holds a refused boot step and runs it again in place every minute until it is accepted, never exiting', () =>
+  Effect.gen(function* holdsRefusedBoot() {
+    let attempts = 0;
+    const step = Effect.suspend(() => {
+      attempts += 1;
+      return attempts < 3 ? Effect.fail(DEAD_OUTBOX_REFUSAL) : Effect.succeed('accepted');
+    });
+    const held = yield* untilBootAccepted(step).pipe(Effect.forkChild);
+    yield* TestClock.adjust(Duration.seconds(1));
+    expect(attempts).toBe(1);
+    yield* TestClock.adjust(BOOT_REFUSAL_RECHECK);
+    expect(attempts).toBe(2);
+    yield* TestClock.adjust(BOOT_REFUSAL_RECHECK);
+    expect(yield* Fiber.join(held)).toBe('accepted');
+    expect(attempts).toBe(3);
+  }),
+);
+
+it.effect('fails a boot step at once on a failure that is not a refusal, so a transient fault still restarts', () =>
+  Effect.gen(function* failsOtherwise() {
+    let attempts = 0;
+    const problem = yield* untilBootAccepted(
+      Effect.suspend(() => {
+        attempts += 1;
+        return Effect.fail(new AppHostError({ reason: 'Unable to read the dead Outbox inventory before migrations' }));
+      }),
+    ).pipe(Effect.flip);
+    expect(Schema.is(AppHostError)(problem)).toBe(true);
+    expect(attempts).toBe(1);
+  }),
+);
+
+it('names a refused boot, its reason and what the platform does with it', () => {
+  const line = bootRefusalLine(DEAD_OUTBOX_REFUSAL);
+  expect(line).toContain('[app-host] BOOT REFUSED (Dead Outbox deliveries block migrations');
+  expect(line).toContain('1 dead Outbox delivery listed in Tenant 3f3bacd0-8dc8-4228-820a-5b245f15c8c0');
+  expect(line).toContain('not restarted');
+  expect(line).toContain('fails this deploy at its readiness limit');
+  expect(line).not.toContain('unclassified');
+});
+
+it('holds the dead Outbox gate and the release access proof instead of exiting on their refusals', () => {
+  const host = readFileSync(new URL('../zerops/app-host.mts', import.meta.url), 'utf-8');
+  const startup = host.slice(host.indexOf('const startup = Effect.gen(function* startupSequence()'));
+  const gate = startup.slice(startup.indexOf('withOutboxDeadStartupGate('), startup.indexOf("runChild('migrator'"));
+  expect(gate).toContain('new AppHostBootRefused({ detail: problem.summary, reason: DEAD_OUTBOX_BLOCKED })');
+  expect(gate).toContain('failure(OUTBOX_INVENTORY_FAILED)');
+  expect(gate).toContain('untilBootAccepted');
+  const proof = startup.slice(
+    startup.indexOf('verifyReleaseAccessIntent(releaseSnapshot)'),
+    startup.indexOf('yield* releaseAccessProof;'),
+  );
+  expect(proof).toContain('untilBootAccepted');
+  const step = host.slice(host.indexOf('const verifyReleaseAccessIntent'), host.indexOf('// ONTOS_APP_HOST_PUBLISH'));
+  expect(step).toContain('new AppHostBootRefused({ detail: problem.reason, reason: RELEASE_ACCESS_REFUSED })');
 });

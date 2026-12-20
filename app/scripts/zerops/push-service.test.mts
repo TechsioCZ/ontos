@@ -578,6 +578,29 @@ it.live('another app version failing never classifies this candidate as failed',
   }),
 );
 
+it.live('an app version still DEPLOYING past its readiness limit fails the waiter and points at the boot refusal', () =>
+  Effect.gen(function* refusedBoot() {
+    const result = yield* runPush(
+      () => ({
+        body: JSON.stringify({
+          appVersion: { id: 'version-1', status: 'DEPLOYING' },
+          id: 'process-1',
+          status: 'RUNNING',
+        }),
+        status: 200,
+      }),
+      { DEPLOYING_LIMIT_SECONDS: '0' },
+    );
+    expect(result.status).toBe(1);
+    expect(result.polls).toBe(1);
+    expect(result.stderr).toContain('app version version-1 still DEPLOYING after 0s, past its readiness limit');
+    expect(result.stderr).toContain("'[app-host] BOOT REFUSED'");
+    expect(result.stderr).toContain('Native process process-1 was not canceled');
+    expect(result.stdout).not.toContain(DEPLOYED);
+    expect(writes(result.calls)).toEqual(ONE_EACH);
+  }),
+);
+
 it.live('a deploy still running at its deadline fails and names the service', () =>
   Effect.gen(function* deadline() {
     const result = yield* runPush(() => processState('BUILDING'), { DEPLOY_LIMIT_SECONDS: '0' });

@@ -60,6 +60,7 @@ import {
 import type { DrainPeer, SupersedeDrain } from './supersede-drain.mts';
 import { observeRuntimeJob } from '../../packages/core-runtime/src/observability/runtime-jobs.ts';
 import { bootTimingLine, timedBootStage, timedBootStageJudged } from './boot-stage-timing.mts';
+import { AppHostBootRefused, untilBootAccepted } from './boot-refusal.mts';
 import { ProcessDatabasePoolsLive } from './process-database-pools.mts';
 import {
   readSymmyDemoCustomerEnvironment,
@@ -245,6 +246,7 @@ const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer
 const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; composition not published';
 const OUTBOX_INVENTORY_FAILED = 'Unable to read the dead Outbox inventory before migrations';
 const DEAD_OUTBOX_BLOCKED = 'Dead Outbox deliveries block migrations; inspect with pnpm outbox:dead-delivery';
+const RELEASE_ACCESS_REFUSED = 'release access verification refused this release';
 const HOST_SUPERSEDED = 'this host was superseded and never writes the authority again';
 
 const CUSTOMER_ENROLLMENT_PREFIX = 'AKROS customer workload enrollment failed reason=';
@@ -2779,9 +2781,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
           recordReleaseAccessStatus(releaseAccessVerificationFailure(snapshot.composition.revision, problem)),
         ),
       ),
-      Effect.mapError((problem) =>
-        failure(`release access verification failed: ${problem.reason}. ${problem.remediation}`),
-      ),
+      Effect.mapError((problem) => new AppHostBootRefused({ detail: problem.reason, reason: RELEASE_ACCESS_REFUSED })),
       observeRuntimeJob('release-access-verification'),
     );
 
@@ -2816,15 +2816,23 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ).pipe(Effect.mapError(() => failure('Unable to verify the Core bootstrap catalog before owner migrations')));
       return catalog.exists;
     });
+    // The detailed reason includes delivery identifiers; expose the gate's classification and its summary (counts,
+    // Tenant ids, an error class). An unreadable inventory may be transient and fails the boot; dead deliveries wait
+    // for an operator, so the boot holds and checks again in place.
     yield* withOutboxDeadStartupGate(
       startupDeadOutboxInventory(coreSchemaExists, listDeadOutboxDeliveries(database.executor, { limit: 10 })),
       Effect.void,
     ).pipe(
-      // The detailed reason includes delivery identifiers; expose only the gate's classification.
+      Effect.tapError(({ inventoryUnavailable, summary }) =>
+        inventoryUnavailable ? Console.error(`[app-host] dead Outbox gate: ${summary}`) : Effect.void,
+      ),
       Effect.mapError((problem) =>
-        failure(problem.inventoryUnavailable ? OUTBOX_INVENTORY_FAILED : DEAD_OUTBOX_BLOCKED),
+        problem.inventoryUnavailable
+          ? failure(OUTBOX_INVENTORY_FAILED)
+          : new AppHostBootRefused({ detail: problem.summary, reason: DEAD_OUTBOX_BLOCKED }),
       ),
       timedBootStage('host.dead-outbox-gate'),
+      untilBootAccepted,
     );
     yield* Effect.all(
       [
@@ -2859,14 +2867,19 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     // (intent in PostgreSQL, the projection in SpiceDB) after the registrations above, and writes only a differing
     // Tenant's projection through the Core writer (its fence, journal and release actor); the issuing writes only the
     // Shell's key store and the platform tenant's module principals, which the proof never reads or writes, and no
-    // relationship. The proof's outcome is held until the keys are handed over, as they were before it ran, and a
-    // refusal then stops this boot here, before publication, with the same failure.
+    // relationship. The proof's outcome is held until the keys are handed over, as they were before it ran. A refused
+    // proof keeps this boot here, before publication, never ready, and proves again in place every minute; any other
+    // failure stops the boot here with the same failure.
     const [, releaseAccessProof] = yield* Effect.all(
       [
         // Provisioning reports a failed pass as callers without a key instead of failing; the line says so.
         provisionForRelease(release).pipe(timedBootStageJudged('host.module-credentials', provisionedEveryKey)),
+        // A refused proof holds here, not ready, and proves again every minute (`untilBootAccepted`).
         Effect.exit(
-          verifyReleaseAccessIntent(releaseSnapshot).pipe(timedBootStage('host.release-access-verification')),
+          verifyReleaseAccessIntent(releaseSnapshot).pipe(
+            timedBootStage('host.release-access-verification'),
+            untilBootAccepted,
+          ),
         ),
       ],
       { concurrency: 2 },

@@ -324,6 +324,11 @@ log "build and deploy process $process_id for app version $version_id"
 # job end within seconds of the deploy (15 s added up to 12 s per push, runs of 2026-11-15); it changes no upload rule.
 wait_started=$SECONDS
 deadline=$((wait_started + ${DEPLOY_LIMIT_SECONDS:-3600}))
+# A container that never becomes ready ends the deploy at its readiness limit (app/zerops.yaml: app 15 m, storefronts
+# 3 m), so an app version still DEPLOYING well past it will not finish: an app host that refuses its boot holds there,
+# not ready (scripts/zerops/boot-refusal.mts), and on DEV 2026-12-20 a deploy stayed DEPLOYING for the whole hour.
+# DEPLOYING_LIMIT_SECONDS (default 20 min: the 15 m readiness limit and a margin) fails the waiter then.
+deploying_since=''
 previous_status=''
 previous_version_status=''
 while true; do
@@ -340,6 +345,15 @@ while true; do
   if [ -n "$version_status" ] && [ "$version_status" != "$previous_version_status" ]; then
     log "app version state: $version_status (wait elapsed $((SECONDS - wait_started))s)"
     previous_version_status="$version_status"
+  fi
+  if [ "$previous_version_status" = DEPLOYING ]; then
+    deploying_since="${deploying_since:-$SECONDS}"
+    if ((SECONDS - deploying_since >= ${DEPLOYING_LIMIT_SECONDS:-1200})); then
+      log_error "$setup app version $version_id still DEPLOYING after $((SECONDS - deploying_since))s, past its readiness limit: the new container never became ready. The app host names why on its '[app-host] BOOT REFUSED' runtime log line"
+      log_error "Native process $process_id was not canceled; exiting this CI waiter does not stop or supersede it"
+      zerops_timeline "$state"
+      exit 1
+    fi
   fi
   case "$version_status" in
     DEPLOY_FAILED | BUILD_FAILED | PREPARING_RUNTIME_FAILED | BUILD_VALIDATION_FAILED | CANCELLED)

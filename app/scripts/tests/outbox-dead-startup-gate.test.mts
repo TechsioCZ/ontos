@@ -7,6 +7,7 @@ import {
   withOutboxDeadStartupGate,
 } from '../zerops/outbox-dead-startup-gate.mts';
 
+const OTHER_TENANT = '3f3bacd0-8dc8-4228-820a-5b245f15c8c0';
 const dead = {
   attemptsCount: 5,
   completionOriginalRevision: null,
@@ -32,6 +33,31 @@ it.effect('refuses an untracked dead delivery from any Tenant before invoking mi
     expect(failure.reason).toContain(dead.outboxMessageId);
     expect(failure.reason).toContain(dead.workerKey);
     expect(failure.reason).not.toContain(dead.lastError);
+  }),
+);
+it.effect('summarizes dead deliveries for the log by count and Tenant id, never by message id or worker key', () =>
+  Effect.gen(function* deadSummary() {
+    const other = { ...dead, outboxMessageId: '510a39db-7124-4bda-8e18-b26fb8c1c982', tenantId: OTHER_TENANT };
+    const failure = yield* Effect.flip(withOutboxDeadStartupGate(Effect.succeed([dead, other, dead]), Effect.void));
+    expect(failure.inventoryUnavailable).toBe(false);
+    expect(failure.summary).toBe(`3 dead Outbox deliveries listed in Tenants ${OTHER_TENANT}, ${dead.tenantId}`);
+    expect(failure.summary).not.toContain(dead.outboxMessageId);
+    expect(failure.summary).not.toContain(dead.workerKey);
+  }),
+);
+it.effect('names the class of a failed inventory read, never its message', () =>
+  Effect.gen(function* unavailableSummary() {
+    const tagged = yield* Effect.flip(
+      withOutboxDeadStartupGate(
+        Effect.fail({ _tag: 'OutboxDeliveryResolutionUnavailable', message: 'secret' }),
+        Effect.void,
+      ),
+    );
+    expect(tagged.inventoryUnavailable).toBe(true);
+    expect(tagged.summary).toBe('the dead Outbox inventory could not be read (OutboxDeliveryResolutionUnavailable)');
+    const untagged = yield* Effect.flip(withOutboxDeadStartupGate(Effect.fail('secret database failure'), Effect.void));
+    expect(untagged.summary).toBe('the dead Outbox inventory could not be read (an untagged failure)');
+    expect(untagged.summary).not.toContain('secret');
   }),
 );
 it.effect('fails closed when the native inventory cannot be read, without starting DDL', () =>

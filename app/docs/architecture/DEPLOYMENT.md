@@ -34,6 +34,7 @@ Each service runs one container, with no HA and no autoscaling. The app host kee
   - all owners in one process: `serve-units.mts <appId> …`, so shared dependencies load once;
   - the Outbox Worker host, with its health endpoint on port 4100.
 - If any process exits, the container stops, and Zerops restarts it from a clean state.
+- A boot refusal a restart cannot change does not exit: dead Outbox deliveries at the start, or release access this release cannot prove (step 3 below). The host prints `[app-host] BOOT REFUSED (<reason>): <ids and counts>` once a minute, stays up and not ready, and checks the refusal again in place (`scripts/zerops/boot-refusal.mts`). It continues the boot as soon as the cause is resolved (a dead delivery redriven or released through `pnpm outbox:dead-delivery`); otherwise the platform fails the deploy at its readiness limit while the running release keeps serving, and the install's waiter fails once the app version is still `DEPLOYING` 20 minutes on (`DEPLOYING_LIMIT_SECONDS` in `scripts/zerops/push-service.sh`). An exit used to make the platform restart the same refusal every few seconds while the deploy neither failed nor finished.
 - Browser owners keep their topology port. Server-only owners (api-only, or without a Module Federation remote) start at 4200. Every unit listens on `127.0.0.1` only.
 
 Each owner's composition backend is its loopback `node-http` origin. The browser loads each remote's manifest and assets from `https://<origin>/_m/<appId>/`.
