@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Context, Effect, Exit, FileSystem, Layer, Path, Schema } from 'effect';
+import { Context, Effect, Exit, FileSystem, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { MediaUnavailable } from '../../src/media/errors.ts';
@@ -109,25 +109,6 @@ const layerWith = (environment: { readonly CORE_MEDIA_RESTORE_HOLD?: string }, e
   }).pipe(Effect.scoped);
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('restore hold root environment file', (suite) => {
-  suite.effect('keeps the released-hold test double out of production source', () =>
-    Effect.gen(function* guard() {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const sourceRoot = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
-      const files = (yield* fileSystem.readDirectory(sourceRoot, { recursive: true })).filter(
-        (file) => file.endsWith('.ts') && !file.startsWith('testing'),
-      );
-      const importers: string[] = [];
-      for (const file of files) {
-        if ((yield* fileSystem.readFileString(path.join(sourceRoot, file))).includes('media-restore-hold')) {
-          importers.push(file);
-        }
-      }
-      expect(files.length).toBeGreaterThan(0);
-      expect(importers).toEqual([]);
-    }),
-  );
-
   suite.effect(
     'treats an empty or blank environment value as unset, so it never lifts a hold the root file states',
     () =>

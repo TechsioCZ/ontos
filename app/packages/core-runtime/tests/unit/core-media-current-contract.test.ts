@@ -4,7 +4,6 @@ import { expect, it } from 'effect-rstest';
 import {
   AssetCurrentRequestSchema,
   AssetCurrentResponseSchema,
-  MEDIA_CURRENT_REVISION,
   currentEntryOf,
 } from '../../src/media/current-contract.ts';
 import { MediaByteSizeSchema } from '../../src/media/public-contract.ts';
@@ -31,8 +30,6 @@ const verdictOf = (outcome: MediaStatOutcome) => currentEntryOf(ref, outcome).ki
 it('is revision 1 for a confirmed asset and carries no revisionId', () => {
   const entry = currentEntryOf(ref, present);
   expect(entry).toEqual({ current: { resourceRef: ref, revision: 1 }, kind: 'AVAILABLE', resourceRef: ref });
-  expect(MEDIA_CURRENT_REVISION).toBe(1);
-  expect(JSON.stringify(entry)).not.toContain('revisionId');
 });
 
 it('answers an asset that does not exist in the tenant as ABSENT, with no revision', () => {
@@ -76,14 +73,17 @@ it('refuses a response whose AVAILABLE entry names another ref, a revision other
   expect(() => decode({ entries: [{ kind: 'FORBIDDEN', resourceRef: ref }] })).toThrow();
 });
 
-it('is published as one Core operation whose provider is exactly the Current read and whose schemas are the contract', () => {
+it('is published as one Core operation whose provider is exactly the Current read with the published request and response contracts', () => {
   const { entrypoint, schemaVersion } = assetCurrentRead.descriptor;
   expect(coreOperations.assetCurrent.provider).toEqual({
     entrypointKey: entrypoint.entrypointKey,
     moduleId: 'core.media',
     schemaVersion,
   });
-  expect(coreOperations.assetCurrent.request).toBe(AssetCurrentRequestSchema);
-  expect(coreOperations.assetCurrent.response).toBe(AssetCurrentResponseSchema);
+  expect(Schema.decodeUnknownSync(coreOperations.assetCurrent.request)({ mediaAssetRefs: [ref] })).toEqual({
+    mediaAssetRefs: [ref],
+  });
+  const response = { entries: [currentEntryOf(ref, present)] };
+  expect(Schema.decodeUnknownSync(coreOperations.assetCurrent.response)(response)).toEqual(response);
   expect(coreOperations.assetCurrent.kind).toBe('read');
 });

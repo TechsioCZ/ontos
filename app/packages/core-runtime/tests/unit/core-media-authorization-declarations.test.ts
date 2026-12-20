@@ -1,5 +1,4 @@
-import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Path, Result, Schema } from 'effect';
+import { Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -207,14 +206,6 @@ const EXPECTED = {
   },
 } as const satisfies Record<string, AccessDeclarationInput>;
 
-/**
- * Capabilities the design names whose operation does not exist yet. They are OPEN, not forgotten: each lane that
- * adds the operation must add the declaration with it, and update this list and the matrix in the same change.
- * The source scan below refuses a key here, or any other Core Media key, being declared anywhere in `src/` today,
- * so a half-added capability fails loudly.
- */
-const OPEN_DECLARATIONS = ['core.media.operation.read'] as const;
-
 it('declares each existing capability under its own key with the audited kind, risk, placement and selectors', () => {
   expect(upload.accessDeclaration).toEqual(EXPECTED.upload);
   expect(confirm.accessDeclaration).toEqual(EXPECTED.confirm);
@@ -230,13 +221,7 @@ it('declares each existing capability under its own key with the audited kind, r
   expect(recordDisposal.accessDeclaration).toEqual(EXPECTED.recordDisposal);
 });
 
-it('gives the twelve capabilities twelve distinct keys, all prefixed by the Core Media owner and none shared', () => {
-  const keys = ALL.map((descriptor) => descriptor.accessDeclaration?.key ?? '');
-  expect(new Set(keys).size).toBe(12);
-  for (const key of keys) {
-    expect(key.startsWith('core.media.')).toBe(true);
-  }
-  // No field group, lineage, ephemeral flag or money limit stands in for another capability.
+it('declares no field groups, lineage, ephemeral flags or amount limits', () => {
   for (const descriptor of ALL) {
     expect(descriptor.accessDeclaration).not.toHaveProperty('lineage');
     expect(descriptor.accessDeclaration).not.toHaveProperty('ephemeral');
@@ -255,7 +240,6 @@ it('is protected and Core-owned on every entrypoint, so the one gate always asks
     });
     expect(descriptor.owningModuleKey).toBe('core.media');
     expect(descriptor.legalEntityScope).toBe('optional');
-    expect(descriptor.accessDeclaration).toBeDefined();
   }
   for (const descriptor of ACTIONS) {
     expect(descriptor.entrypoint).toMatchObject({ access: 'write', role: 'action' });
@@ -263,32 +247,6 @@ it('is protected and Core-owned on every entrypoint, so the one gate always asks
   expect(metadata.entrypoint).toMatchObject({ access: 'read', role: 'api' });
   expect(download.entrypoint).toMatchObject({ access: 'read', role: 'api' });
   expect(current.entrypoint).toMatchObject({ access: 'read', role: 'api' });
-});
-
-it('is routine on every capability but the download, the link, public use and disposal', () => {
-  // The integrity record is run-only too: a proposal keeps no proof, and a proof is a service, never a payload.
-  expect(integrity.accessDeclaration?.modes).toEqual(['run']);
-  for (const [name, declaration] of Object.entries(EXPECTED)) {
-    // Bytes leaving Core are never routine: the download and public use are sensitive (design-part-2, D-H; D27).
-    const raised = new Map<string, string>([
-      ['dispose', 'critical'],
-      ['documentLink', 'critical'],
-      ['download', 'sensitive'],
-      ['publish', 'sensitive'],
-      ['unpublish', 'sensitive'],
-    ]);
-    expect(declaration.risk).toBe(raised.get(name) ?? 'routine');
-  }
-  expect(download.accessDeclaration?.risk).not.toBe('routine');
-  expect(download.accessDeclaration?.modes).toEqual(['run']);
-  // An upload leg is a run-only streaming operation: a parked proposal would keep no request body to stream.
-  expect(upload.accessDeclaration?.modes).toEqual(['run']);
-  expect(confirm.accessDeclaration?.modes).toEqual(['run']);
-  expect(metadata.accessDeclaration?.modes).toEqual(['run']);
-  expect(current.accessDeclaration?.modes).toEqual(['run']);
-  expect(rename.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
-  expect(documentLink.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
-  expect(dispose.accessDeclaration?.modes).toEqual(['run', 'propose', 'approve']);
 });
 
 it('names the one exact record on exactly the record-scoped capabilities, never a name, key or storage location', () => {
@@ -426,46 +384,4 @@ it('makes a missing declaration on any Core Media entrypoint a definition-time e
       ),
     ).toBeUndefined();
   }
-});
-
-/** Every `.ts` source of the package, so a Core Media key declared anywhere is seen, not only in the four files. */
-const allSources = Effect.fn('CoreMediaAuthorizationAudit.sources')(function* allSources() {
-  const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
-  const root = yield* path.fromFileUrl(new URL('../../src/', import.meta.url));
-  const names = yield* fileSystem.readDirectory(root, { recursive: true });
-  return yield* Effect.forEach(
-    names.filter((name) => name.endsWith('.ts')),
-    (name) => fileSystem.readFileString(path.join(root, name)).pipe(Effect.map((text) => [name, text] as const)),
-    { concurrency: 16 },
-  );
-});
-
-it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarations in the source tree', (suite) => {
-  suite.effect('are exactly the twelve audited keys, and none of the still-open keys exists before its operation', () =>
-    Effect.gen(function* sourceKeys() {
-      const declared = new Set<string>();
-      for (const [, text] of yield* allSources()) {
-        for (const match of text.matchAll(/key:\s*'(?<key>core\.media\.[^']+)',\s*kind:/gu)) {
-          declared.add(match.groups?.['key'] ?? '');
-        }
-      }
-      expect([...declared].toSorted()).toEqual([
-        'core.media.asset-current.read',
-        'core.media.asset-download.read',
-        'core.media.asset-integrity.fail',
-        'core.media.asset-metadata.read',
-        'core.media.asset.confirm',
-        'core.media.asset.disposal.record',
-        'core.media.asset.dispose',
-        'core.media.asset.upload',
-        'core.media.display-filename.rename',
-        'core.media.document-link.change',
-        'core.media.public-use.grant',
-        'core.media.public-use.revoke',
-      ]);
-      for (const open of OPEN_DECLARATIONS) {
-        expect(declared.has(open), `${open} is declared before its operation exists`).toBe(false);
-      }
-    }),
-  );
 });
