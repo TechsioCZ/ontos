@@ -131,12 +131,10 @@ if [[ "${1:-}" == --execute ]]; then
     # Nine independent worlds took 16 minutes in a single file. Partition by suite, not by individual case
     # names: the outcomes partition is the exact complement of the other two, so it also runs any future
     # ungrouped case.
-    # Runs only the anonymous Market selection case; the two signed-in priced cases wait.
-    # demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)
     whole:storefront-price-markets)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 \
-        -t '^[^>]+ > Market selection > keeps one application ' "$@" ;;
+        -t '^[^>]+ > Market selection > ' "$@" ;;
     whole:storefront-price-availability)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 \
@@ -190,7 +188,6 @@ if [[ "${1:-}" == --execute ]]; then
     # The Content acceptance needs the Core Media object store that demo's CI does not provision; no case of it
     # skips, so it runs in no root task here.
     # channel-publication-owner-admission: demo trunk only: every admit-owner-refresh call answers 401 "A valid audience-scoped token is required"; put back by the repair "D26 trunk repair A2" (#1599)
-    # commerce-search-discovery (H1–H6 only; E1 and F5 run from commerce-search-discovery-units-links): demo trunk only: H1–H6 is no hang, every scenario completes, but the journey needs more than its 600 s on this trunk (run 50575512579: owners up in 35 s, H1–H2 4 m 15 s, H3 to G2 2 m 11 s, G2 to I1 1 m 39 s, timed out inside G5 with E3 and G4 still ahead); put back by the repair "D26 trunk repair R" (#1599)
     exec mise exec -- pnpm exec rstest --project integration --pool.maxWorkers 1 --shard "${task#root:}" \
       --exclude scripts/integration/organization-source-customer-owner-conformance.test.mts \
       --exclude scripts/integration/organization-source-customer-identity-conformance.test.mts \
@@ -202,8 +199,7 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/stage-recovery-lifecycle.test.mts \
       --exclude scripts/integration/vat-deploy-sequence.test.mts \
       --exclude scripts/integration/content-acceptance.test.mts \
-      --exclude scripts/integration/channel-publication-owner-admission.test.mts \
-      --exclude scripts/integration/commerce-search-discovery.test.mts "$@"
+      --exclude scripts/integration/channel-publication-owner-admission.test.mts "$@"
   fi
   if [[ "$task" == ./verticals/party-registry#* ]]; then
     excluding "${party_migrations[@]}"
@@ -223,18 +219,12 @@ if [[ "${1:-}" == --execute ]]; then
   # The storefront acceptance and Current Price worlds run as their own whole: tasks, never inside a Shell shard.
   if [[ "$task" == ./apps/shell-super-app#* ]]; then
     # The command line replaces rstest.config.ts's exclude list, so the config's operator and replay files are repeated here.
-    # The five commerce-storefront invitation, payment-terms and consent files: demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)
     exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
       mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}" \
       --exclude tests/integration/storefront-e0-acceptance.test.ts \
       --exclude tests/integration/commerce-storefront-price.test.ts \
       --exclude tests/integration/person-invitation-runtime.test.ts \
-      --exclude tests/integration/agent-entities-replay.test.ts \
-      --exclude tests/integration/commerce-storefront-invitations.test.ts \
-      --exclude tests/integration/commerce-storefront-invitation-chain.test.ts \
-      --exclude tests/integration/commerce-storefront-invitation-claim-recovery.test.ts \
-      --exclude tests/integration/commerce-storefront-payment-terms.test.ts \
-      --exclude tests/integration/commerce-storefront-consent.test.ts "$@"
+      --exclude tests/integration/agent-entities-replay.test.ts "$@"
   fi
   if [[ "$task" == *#* ]]; then
     if [[ "${task%#*}" == ./verticals/privacy ]]; then

@@ -201,7 +201,7 @@ it('launches package and root suites with the assigned lane and propagates failu
     '#!/bin/sh\nprintf "%s\\n" "$ONTOS_CI_WORKER_SLOT" "$@" > "$LAUNCH_OUTPUT"\nexit "$LAUNCH_STATUS"\n',
   );
   chmodSync(mise, 0o755);
-  const launch = () => readFileSync(output, 'utf-8').trimEnd().split('\n');
+  const launch = () => readFileSync(output, 'utf-8').split('\n').slice(0, -1);
   const launchEnvironment = {
     LAUNCH_OUTPUT: output,
     LAUNCH_STATUS: '0',
@@ -262,8 +262,6 @@ it('launches package and root suites with the assigned lane and propagates failu
       'scripts/integration/content-acceptance.test.mts',
       '--exclude',
       'scripts/integration/channel-publication-owner-admission.test.mts',
-      '--exclude',
-      'scripts/integration/commerce-search-discovery.test.mts',
     ]);
     execFileSync('/bin/bash', [script, '--task', './verticals/commerce-customer-context#2/4'], {
       env: launchEnvironment,
@@ -464,9 +462,12 @@ it('launches package and root suites with the assigned lane and propagates failu
       pricePatterns.set(partition, new RegExp(command.at(-1) ?? '', 'u'));
     }
     for (const [name, expected] of [
-      ['Market selection > keeps one application from pricing through another', 'markets'],
-      // demo trunk only: the signed-in priced Market selection cases wait; put back by the repair "D26 trunk repair R" (#1599)
-      ['Market selection > prices the chosen Market', undefined],
+      [
+        'Market selection > answers an anonymous visitor and a signed-in Retail customer with Pricing’s own decision',
+        'markets',
+      ],
+      ['Market selection > prices the Market the customer chose and asks for a choice between two', 'markets'],
+      ['Market selection > keeps one application from pricing through another application’s Market', 'markets'],
       ['Guest and unavailable prices > refuses an unknown session', 'availability'],
       ['Pricing outcomes > keeps the stale outcome', 'outcomes'],
       ['a new case outside the named groups', 'outcomes'],
@@ -475,7 +476,7 @@ it('launches package and root suites with the assigned lane and propagates failu
       expect(
         [...pricePatterns].filter(([, pattern]) => pattern.test(title)).map(([part]) => part),
         title,
-      ).toEqual(expected === undefined ? [] : [expected]);
+      ).toEqual([expected]);
     }
     const privacyAdmissionTask = 'whole:privacy';
     const privacyRecoveryTask = 'whole:privacy-recovery';
