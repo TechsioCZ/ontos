@@ -31,6 +31,7 @@ import { ownerCallContext, signIn } from '../search-local/session.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { loadConfig } from './config.mts';
 import { ProofRecorderLive } from './report.mts';
+import { DEFAULT_AUTOCOMPLETE } from './suggestion-groups.mts';
 
 // D26 changes an existing Demo storefront, never its client, keys, workloads or projection enrollment.
 const target = { kind: 'STOREFRONT', storefrontAppId: 'ontos-demo-search' } as const;
@@ -146,7 +147,11 @@ const demoFingerprint = (businessDefaultsVersion: string, options: SearchOptions
 
 const enableGroups = <Options extends SearchOptionsPatch>(options: Options) => ({
   ...options,
-  autocompleteLimits: { ...options.autocompleteLimits, categories: 3, content: 3 },
+  autocompleteLimits: {
+    ...options.autocompleteLimits,
+    categories: DEFAULT_AUTOCOMPLETE.limits.categories,
+    content: DEFAULT_AUTOCOMPLETE.limits.content,
+  },
   fullSearch: { ...options.fullSearch, categories: true, content: true },
 });
 

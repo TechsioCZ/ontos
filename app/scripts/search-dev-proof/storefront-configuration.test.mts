@@ -36,7 +36,7 @@ const deployed = {
 } as const;
 const reactivated = {
   ...deployed,
-  autocompleteLimits: { categories: 3, content: 3 },
+  autocompleteLimits: { categories: 2, content: 2 },
   fullSearch: { categories: true, content: true },
 } as const;
 const disabled = {
@@ -48,7 +48,7 @@ const disabled = {
 } as const;
 const enabled = {
   ...disabled,
-  autocompleteLimits: { categories: 3, content: 3, products: 9 },
+  autocompleteLimits: { categories: 2, content: 2, products: 9 },
   fullSearch: { categories: true, content: true },
 } as const;
 
