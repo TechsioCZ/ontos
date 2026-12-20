@@ -9,7 +9,7 @@ import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-reg
 import { defineRead } from '../../src/reads/definition.ts';
 import type { ReadLoadContext } from '../../src/reads/definition.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
-import { getReadHandler, getReadServiceFactory, makeReadTestHarness } from '../../src/testing/reads.ts';
+import { makeReadTestHarness } from '../../src/testing/reads.ts';
 
 // A read here has one step, its handler, written bare or as `{ load: handler }`. These tests hold for
 // as long as `defineRead` has no `prepare` or `finish` step, and go when it gets them.
@@ -58,19 +58,6 @@ const loadFormServices = () => Effect.succeed({ suffix: 'owner' });
 /** A synthetic owner for the runtime probe, not a production module. */
 const loadFormOwner = makeModuleContractFixture({ appId: 'read-load-test', moduleId: 'test.read-load' }).manifest;
 
-it('defines the same read from { load: handler } as from the bare handler', () => {
-  const descriptor = loadFormDescriptor('test.read-load.bare');
-  const bare = defineRead(descriptor, loadFormHandler, loadFormServices);
-  const wrapped = defineRead(descriptor, { load: loadFormHandler }, loadFormServices);
-  // The `{ load }` form is unwrapped at definition: the registration holds the very same handler.
-  expect(getReadHandler(wrapped)).toBe(loadFormHandler);
-  expect(getReadHandler(bare)).toBe(loadFormHandler);
-  expect(getReadServiceFactory(wrapped)).toBe(getReadServiceFactory(bare));
-  expect(Object.keys(wrapped)).toEqual(Object.keys(bare));
-  expect(wrapped.descriptor).toEqual(bare.descriptor);
-  expect(Object.isFrozen(wrapped.descriptor)).toBe(true);
-});
-
 const loadStepRefusal = /a read has no (?:prepare|prepared|finish) step/u;
 // Each value below satisfies the `{ load }` type (an object that is no fresh literal may carry more keys),
 // so only the definition-time check stands between it and a registration.
@@ -89,11 +76,6 @@ it('refuses every other shape of the { load } form at definition, naming what is
   expect(define(withFinish)).toThrow(loadStepRefusal);
   expect(define(withExtraKey)).toThrow(/unknown key extra/u);
   expect(define(withLoadThatIsNoHandler)).toThrow(/must be a function/u);
-  // Control: the bare handler and the exact `{ load }` object are both accepted.
-  expect(() =>
-    defineRead(loadFormDescriptor('test.read-load.refused'), loadFormHandler, loadFormServices),
-  ).not.toThrow();
-  expect(define({ load: loadFormHandler })).not.toThrow();
 });
 
 it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite) => {

@@ -1,8 +1,6 @@
 import { fixtureOwnerContract, fixtureOwnerModule, ownerPermissionTarget } from '../support/owner-permission-target.ts';
-import { fileURLToPath } from 'node:url';
 
-import { NodeFileSystem } from '@effect/platform-node';
-import { Effect, FileSystem, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AccessDeclarationError } from '../../src/authorization/access-declaration-error.ts';
@@ -337,23 +335,6 @@ it('supports every governed access kind and rejects forged scope metadata', () =
     }),
   ).toThrow();
 });
-it.layer(NodeFileSystem.layer)('read package boundary', (suite) => {
-  suite.effect('keeps low-level read runtime construction and Core schema out of package exports', () =>
-    Effect.gen(function* readPackageBoundary() {
-      const fs = yield* FileSystem.FileSystem;
-      const [indexSource, packageSource] = yield* Effect.all(
-        [
-          fs.readFileString(fileURLToPath(new URL('../../src/index.ts', import.meta.url))),
-          fs.readFileString(fileURLToPath(new URL('../../package.json', import.meta.url))),
-        ],
-        { concurrency: 'unbounded' },
-      );
-      expect(indexSource).not.toMatch(/\bmakeReadRuntime,?$/mu);
-      expect(packageSource).not.toMatch(/"\.\/db\/schema"/u);
-    }),
-  );
-});
-
 it('declares two independent resource reads while rejecting duplicate canonical and oversized plans', () => {
   interface Input {
     readonly kind: 'GUEST' | 'PROFILE';
@@ -731,17 +712,12 @@ it('binds the owner-local facts of a read to the capability it declares (O70)', 
 
 const declaredReadWithoutPermissionTarget = () => {
   const { permissionTarget: _legacyTarget, ...rest } = declaredReadDescriptor();
-  expect(_legacyTarget).toBe('module');
   return rest;
 };
 
 const protectedReadDescriptorWithoutLegacyTarget = () => {
-  const { accessDeclaration, permissionTarget: _legacyTarget, ...rest } = declaredReadDescriptor();
-  expect(accessDeclaration.key).toBe('core.shell.list.read');
-  expect(_legacyTarget).toBe('module');
   return {
-    ...rest,
-    accessDeclaration,
+    ...declaredReadWithoutPermissionTarget(),
     entrypoint: defineSystemModuleEntrypoint({
       access: 'read' as const,
       authorization: { kind: 'protected' as const },

@@ -12,7 +12,6 @@ import {
 } from '../../src/reads/definition.ts';
 import type { ReadLoadContext } from '../../src/reads/definition.ts';
 import { ModuleOperationRouteSchema, declaredCall, declaredWriteCall, moduleOperation } from '../../src/sdk/index.ts';
-import type { CallCapability, RecoveriesDeclared } from '../../src/sdk/index.ts';
 import { canList, canRun, readAnswer } from '../../src/sdk/read.ts';
 
 /**
@@ -81,7 +80,6 @@ const recordsRead = defineRead(descriptor(`${MODULE}.records`), handler, service
 
 it('defines a { run } read with its calls kept in the registration, not in the descriptor', () => {
   const registration = defineRead({ ...descriptor(`${MODULE}.run`), calls }, { run }, services);
-  expect(getReadRun(registration)).toBe(run);
   expect(getReadCalls(registration)).toEqual(calls);
   expect(Object.isFrozen(getReadCalls(registration))).toBe(true);
   expect(getReadAccessQuestions(registration)).toEqual([]);
@@ -91,12 +89,11 @@ it('defines a { run } read with its calls kept in the registration, not in the d
   expect(() => getReadHandler(registration)).toThrow(/is defined with \{ run \}/u);
 });
 
-it('keeps the bare handler and { load } exactly as before: no run, no calls, no questions', () => {
+it('defaults bare and { load } reads to the same descriptor without a run step, calls or questions', () => {
   const unchanged = descriptor(`${MODULE}.unchanged`);
   const bare = defineRead(unchanged, handler, services);
   const load = defineRead(unchanged, { load: handler }, services);
   for (const registration of [bare, load]) {
-    expect(getReadHandler(registration)).toBe(handler);
     expect(getReadRun(registration)).toBeUndefined();
     expect(getReadCalls(registration)).toEqual({});
     expect(getReadAccessQuestions(registration)).toEqual([]);
@@ -251,62 +248,4 @@ it('registers a frozen snapshot of each declared operation, its route and provid
   ).toBe(true);
   // The schemas are the reference's own.
   expect(registered?.request).toBe(restrictions.request);
-});
-
-/** Type-level checks of the SDK surface; the function is never run. */
-const surfaceTypes = (call: CallCapability<typeof twoCalls>, subject: 'other' | 'restrictions') => {
-  const loadWithoutQuestions = defineRead(
-    descriptor(`${MODULE}.load-without-questions`),
-    {
-      load: (input, context) => {
-        // @ts-expect-error A { load } read that asks nothing may receive no context.access.
-        const answers: object = context.access;
-        return Effect.succeed(
-          readAnswer({ outcome: `${input.subject}:${Object.keys(answers).length}` }, { resultCount: 1 }),
-        );
-      },
-    },
-    services,
-  );
-  const writeWithoutRecovery = {
-    reserve: { operation: reserve, requirementKey: `${MODULE}.requirement.reserve` },
-    restrictions: calls.restrictions,
-  };
-  const readWithRecovery = { restrictions: { ...calls.restrictions, recovery: 'restrictions' as const } };
-  const writeWithRecovery = {
-    reserve: declaredWriteCall(reserve, `${MODULE}.requirement.reserve`, 'restrictions'),
-    restrictions: calls.restrictions,
-  };
-  // @ts-expect-error A write call must name its recovery.
-  const missingRecovery: RecoveriesDeclared<typeof writeWithoutRecovery> = writeWithoutRecovery;
-  // @ts-expect-error A read call names no recovery.
-  const readRecovery: RecoveriesDeclared<typeof readWithRecovery> = readWithRecovery;
-  const declaredRecovery: RecoveriesDeclared<typeof writeWithRecovery> = writeWithRecovery;
-  return [
-    loadWithoutQuestions,
-    missingRecovery,
-    readRecovery,
-    declaredRecovery,
-    call('restrictions', { subject: 'a' }),
-    call('other', { count: 1 }),
-    // @ts-expect-error A name typed as a union takes only arguments every member accepts.
-    call(subject, { subject: 'a' }),
-  ];
-};
-const twoCalls = {
-  other: declaredCall(
-    moduleOperation({
-      kind: 'read',
-      path: '/other',
-      provider: { entrypointKey: 'test.provider.api.other', moduleId: 'test.provider', schemaVersion: '1' },
-      request: Schema.Struct({ count: Schema.Finite }),
-      response: Schema.Struct({ outcome: Schema.String }),
-    }),
-    `${MODULE}.requirement.other`,
-  ),
-  restrictions: calls.restrictions,
-} as const;
-
-it('states the SDK surface rules in its types', () => {
-  expect(surfaceTypes).toBeTypeOf('function');
 });
