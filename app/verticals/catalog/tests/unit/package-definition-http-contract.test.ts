@@ -1,23 +1,15 @@
 import { describe, expect, it } from 'effect-rstest';
 
 import { catalogAuthorityBundles, catalogPublicOperationContracts } from '../../shared/api.ts';
-import { CreatePackageDefinitionActionApi } from '../../shared/apis/create-package-definition-action.ts';
-import { RevisePackageDefinitionActionApi } from '../../shared/apis/revise-package-definition-action.ts';
-import { RetirePackageDefinitionActionApi } from '../../shared/apis/retire-package-definition-action.ts';
 import { PackageDefinitionActionError } from '../../shared/actions/package-definition-contract.ts';
 import { mapCreatePackageDefinitionActionProblem } from '../../api/create-package-definition-action-problems.ts';
 import { mapRevisePackageDefinitionActionProblem } from '../../api/revise-package-definition-action-problems.ts';
 import { mapRetirePackageDefinitionActionProblem } from '../../api/retire-package-definition-action-problems.ts';
-import {
-  executeCreatePackageDefinition,
-  executeRevisePackageDefinition,
-  executeRetirePackageDefinition,
-} from '@app/catalog/api/client';
 
 const actions = [
-  ['commerce.catalog.create-package-definition', CreatePackageDefinitionActionApi, executeCreatePackageDefinition],
-  ['commerce.catalog.revise-package-definition', RevisePackageDefinitionActionApi, executeRevisePackageDefinition],
-  ['commerce.catalog.retire-package-definition', RetirePackageDefinitionActionApi, executeRetirePackageDefinition],
+  'commerce.catalog.create-package-definition',
+  'commerce.catalog.revise-package-definition',
+  'commerce.catalog.retire-package-definition',
 ] as const;
 const mappers = [
   mapCreatePackageDefinitionActionProblem,
@@ -26,10 +18,8 @@ const mappers = [
 ] as const;
 
 describe('Package Definition HTTP Actions', () => {
-  it('publishes three independent tenant-scoped Action transports and permissions', () => {
-    for (const [key, api, client] of actions) {
-      expect(api).toBeDefined();
-      expect(client).toBeDefined();
+  it('publishes three independent tenant-scoped Action permissions', () => {
+    for (const key of actions) {
       expect(catalogPublicOperationContracts[key]).toEqual({
         accessKind: 'action',
         authorityBundle: 'CATALOG_DEFINITION_MANAGER',

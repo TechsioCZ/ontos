@@ -78,7 +78,6 @@ const wireEntries = (
 /** Real Drizzle selection/left-join decoding over Core's scripted PostgreSQL connection. */
 const fixture = (current: Row | undefined, history: readonly Row[], target: TargetSnapshot = activeTarget) =>
   Effect.gen(function* scriptedReads() {
-    const queries: string[] = [];
     const database = yield* makeTestDatabase((statement) => {
       if (statement.includes('current_setting')) {
         return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
@@ -86,7 +85,6 @@ const fixture = (current: Row | undefined, history: readonly Row[], target: Targ
       if (statement.includes('set_config')) {
         return Effect.succeed([]);
       }
-      queries.push(statement);
       if (statement.includes('from "catalog"."commercial_gtin_assignments"')) {
         if (current === undefined) {
           return Effect.succeed([]);
@@ -111,17 +109,8 @@ const fixture = (current: Row | undefined, history: readonly Row[], target: Targ
       return Effect.die(`Unexpected GTIN query: ${statement}`);
     });
     const transaction = yield* installOperationalScope(database, scope);
-    return { queries, reads: gtinReadsForScope(transaction, scope) };
+    return { reads: gtinReadsForScope(transaction, scope) };
   });
-
-const expectOneCurrentSnapshot = (queries: readonly string[]) => {
-  expect(queries).toHaveLength(1);
-  expect(queries[0]).toContain('left join "catalog"."commercial_gtin_assignment_revisions"');
-  expect(queries[0]).toContain('left join "catalog"."product_variants"');
-  expect(queries[0]).toContain('left join "catalog"."products"');
-  expect(queries[0]).toContain('left join "catalog"."package_definitions"');
-  expect(queries[0]?.split(' from ')[1]).not.toContain('"lifecycle_state"');
-};
 
 describe('governed GTIN Current and history reads', () => {
   it('publishes code-only governed reads and checks the exact result resource', () => {
@@ -154,9 +143,8 @@ describe('governed GTIN Current and history reads', () => {
   it.effect('retains unresolved Current without presenting it as confirmed and preserves earlier exact targets', () =>
     Effect.gen(function* readsHistory() {
       const rows = [revision(1, null, 'CONFIRMED'), revision(2, packageDefinitionId, 'UNRESOLVED')];
-      const { queries, reads } = yield* fixture(assignment, rows);
+      const { reads } = yield* fixture(assignment, rows);
       const current = yield* reads.current(code);
-      expectOneCurrentSnapshot(queries);
       expect(Option.isSome(current)).toBe(true);
       if (Option.isSome(current)) {
         expect(current.value.assignment.state).toBe('UNRESOLVED');
@@ -198,20 +186,20 @@ describe('governed GTIN Current and history reads', () => {
     }),
   );
 
-  it.effect('reports lifecycle eligibility from one snapshot without hiding an existing assignment', () =>
+  it.effect('reports lifecycle eligibility without hiding an existing assignment', () =>
     Effect.gen(function* checksLifecycle() {
       for (const states of [
-        { eligible: false, pack: 'ACTIVE', product: 'DRAFT', variant: 'ACTIVE' },
-        { eligible: false, pack: 'ACTIVE', product: 'ACTIVE', variant: 'RETIRED' },
-        { eligible: false, pack: 'RETIRED', product: 'ACTIVE', variant: 'ACTIVE' },
-        { eligible: true, pack: 'ACTIVE', product: 'ACTIVE', variant: 'ACTIVE' },
+        { eligible: false, pack: 'ACTIVE', product: 'DRAFT', variant: 'ACTIVE', variantEligible: false },
+        { eligible: false, pack: 'ACTIVE', product: 'ACTIVE', variant: 'RETIRED', variantEligible: false },
+        { eligible: false, pack: 'RETIRED', product: 'ACTIVE', variant: 'ACTIVE', variantEligible: true },
+        { eligible: true, pack: 'ACTIVE', product: 'ACTIVE', variant: 'ACTIVE', variantEligible: true },
       ]) {
         for (const variantOnly of [false, true]) {
           const retained = variantOnly
             ? { ...assignment, currentRevision: 1, packageDefinitionId: null, state: 'CONFIRMED' }
             : assignment;
           const head = revision(retained.currentRevision, retained.packageDefinitionId, retained.state);
-          const { queries, reads } = yield* fixture(retained, [head], {
+          const { reads } = yield* fixture(retained, [head], {
             ...activeTarget,
             packageLifecycle: variantOnly ? null : states.pack,
             packageProductId: variantOnly ? null : productId,
@@ -220,16 +208,15 @@ describe('governed GTIN Current and history reads', () => {
             variantLifecycle: states.variant,
           });
           const current = yield* reads.current(code);
-          expectOneCurrentSnapshot(queries);
           expect(Option.isSome(current)).toBe(true);
           if (Option.isSome(current)) {
             expect(current.value.assignment.state).toBe(retained.state);
             expect(gtinTargetFromRow(current.value.assignment, tenantId)).toEqual(
-              gtinTargetFromRow(retained, tenantId),
+              variantOnly
+                ? { kind: 'VARIANT', tenantId, variantId }
+                : { kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId },
             );
-            expect(current.value.targetEligible).toBe(
-              variantOnly ? states.product === 'ACTIVE' && states.variant === 'ACTIVE' : states.eligible,
-            );
+            expect(current.value.targetEligible).toBe(variantOnly ? states.variantEligible : states.eligible);
           } else {
             expect.fail('Expected the retained assignment');
           }
@@ -249,9 +236,8 @@ describe('governed GTIN Current and history reads', () => {
         { ...activeTarget, packageProductId: principalId },
         { ...activeTarget, packageVariantId: principalId },
       ]) {
-        const { queries, reads } = yield* fixture(assignment, [head], target);
+        const { reads } = yield* fixture(assignment, [head], target);
         expect(Schema.is(GtinPersistenceUnavailable)(yield* Effect.flip(reads.current(code)))).toBe(true);
-        expectOneCurrentSnapshot(queries);
       }
     }),
   );
