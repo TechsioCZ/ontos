@@ -8,31 +8,48 @@ import { PLATFORM_TENANT } from '../../packages/core-runtime/src/auth/module-cre
 
 import {
   RELEASE_ACCESS_BOOTSTRAP_REMEDIATION,
+  RELEASE_ACCESS_DRIFT_REMEDIATION,
   RELEASE_ACCESS_VERIFICATION_STATUS_FILE,
   ReleaseAccessVerificationError,
   SCHEMA_CUTOVER_REMEDIATION,
   loadReleaseAccessConfiguration,
+  reconcileAndProveTenant,
   recordReleaseAccessVerification,
   releaseAccessVerificationFailure,
   releaseAccessVerificationStatus,
   verifyReleaseAccessWith,
   verifyTenantAccessIntent,
+  verifyTenantProjection,
 } from './release-access-verification.mts';
+import type { ReleaseAccessDriftFact, ReleaseAccessProjectionFacts } from './release-access-verification.mts';
 
 const gateSource = readFileSync(new URL('release-access-verification.mts', import.meta.url), 'utf-8');
 
 const ACTIVE_TENANT = '11111111-1111-4111-8111-111111111111';
 const OTHER_TENANT = '22222222-2222-4222-8222-222222222222';
 const SUSPENDED_TENANT = '33333333-3333-4333-8333-333333333333';
+const THIRD_TENANT = '44444444-4444-4444-8444-444444444444';
 
+const NO_OWNER = 'no canonical owner membership';
 const completeIntent = { members: [{}], owners: [{}], scopes: [{}] };
 const matchingProjection = { drift: [], ok: true, tupleCount: 12 };
+
+/** One differing tuple, named as the engine schema names its kind. */
+const drift = (
+  kind: ReleaseAccessDriftFact['kind'],
+  resourceType: string,
+  relation: string,
+  subject: ReleaseAccessDriftFact['relationship']['subject'],
+): ReleaseAccessDriftFact => ({ kind, relationship: { relation, resourceType, subject } });
+const roleGrant = (kind: ReleaseAccessDriftFact['kind']) =>
+  drift(kind, 'access_capability', 'grant', { objectType: 'access_role' });
+const assignmentHolder = (kind: ReleaseAccessDriftFact['kind']) =>
+  drift(kind, 'access_role', 'assignee', { objectType: 'access_assignment', relation: 'holder' });
 
 it('refuses an active Tenant whose intent carries no canonical authority', () => {
   const problem = verifyTenantAccessIntent({
     intent: { members: [], owners: [], scopes: [] },
     tenantId: ACTIVE_TENANT,
-    verification: matchingProjection,
   });
   expect(problem?.reason).toContain(ACTIVE_TENANT);
   expect(problem?.reason).toContain('no canonical access scope');
@@ -44,30 +61,148 @@ it('refuses a Tenant whose scopes exist but whose owner membership does not', ()
   const problem = verifyTenantAccessIntent({
     intent: { members: [{}], owners: [], scopes: [{}] },
     tenantId: ACTIVE_TENANT,
-    verification: matchingProjection,
   });
-  expect(problem?.reason).toContain('no canonical owner membership');
+  expect(problem?.reason).toContain(NO_OWNER);
 });
 
 it('refuses a Tenant whose projection differs from its intent', () => {
-  const problem = verifyTenantAccessIntent({
-    intent: completeIntent,
+  const problem = verifyTenantProjection({
     tenantId: ACTIVE_TENANT,
-    verification: { drift: [{}, {}], ok: false, tupleCount: 12 },
+    verification: { drift: [roleGrant('missing'), roleGrant('unexpected')], ok: false, tupleCount: 12 },
   });
   expect(problem?.reason).toContain('2 tuple(s) that differ from its intent');
   expect(problem?.reason).toContain(ACTIVE_TENANT);
 });
 
-it('accepts a Tenant whose intent is complete and whose projection matches', () => {
-  expect(
-    verifyTenantAccessIntent({
-      intent: completeIntent,
-      tenantId: ACTIVE_TENANT,
-      verification: matchingProjection,
-    }),
-  ).toBeUndefined();
+it('names the tuples a still differing projection lacks and holds extra, by kind, with no object id', () => {
+  const problem = verifyTenantProjection({
+    tenantId: ACTIVE_TENANT,
+    verification: {
+      drift: [
+        roleGrant('missing'),
+        roleGrant('missing'),
+        assignmentHolder('missing'),
+        roleGrant('unexpected'),
+        drift('stale', 'access_capability', 'grant', { objectType: 'access_role' }),
+      ],
+      ok: false,
+      tupleCount: 12,
+    },
+  });
+  expect(problem?.reason).toContain(
+    'the engine lacks 3 (access_capability#grant@access_role 2, access_role#assignee@access_assignment#holder 1); holds extra 1 (access_capability#grant@access_role 1); holds with other content 1 (access_capability#grant@access_role 1)',
+  );
+  // A canonical Tenant gets the advice of a canonical Tenant, never the bootstrap one.
+  expect(problem?.remediation).toBe(RELEASE_ACCESS_DRIFT_REMEDIATION);
+  expect(problem?.remediation).not.toContain('canonical access bootstrap');
+  expect(problem?.tenantId).toBe(ACTIVE_TENANT);
 });
+
+it('accepts a Tenant whose intent is complete and whose projection matches', () => {
+  expect(verifyTenantAccessIntent({ intent: completeIntent, tenantId: ACTIVE_TENANT })).toBeUndefined();
+  expect(verifyTenantProjection({ tenantId: ACTIVE_TENANT, verification: matchingProjection })).toBeUndefined();
+});
+
+/**
+ * An engine the previous release projected: until this release's Core writer reconciles the Tenant, it differs from
+ * this release's reading of intent by `before`; afterwards it holds `after`.
+ */
+const previousReleaseEngine = (before: ReleaseAccessProjectionFacts, after: ReleaseAccessProjectionFacts) => {
+  const reconciled: string[] = [];
+  const state = { reconciled, verified: 0 };
+  return {
+    engine: {
+      verify: () =>
+        Effect.sync(() => {
+          state.verified += 1;
+          return state.reconciled.length === 0 ? before : after;
+        }),
+    },
+    reconcile: (tenantId: string) =>
+      Effect.sync(() => {
+        state.reconciled.push(tenantId);
+        return { deletions: 1, touches: 3 };
+      }),
+    state,
+  };
+};
+const previousReading = {
+  drift: [roleGrant('missing'), roleGrant('missing'), roleGrant('unexpected')],
+  ok: false,
+  tupleCount: 12,
+};
+
+it.effect("brings a canonical Tenant the previous release projected to this release's reading, then proves it", () =>
+  Effect.gen(function* reconcilesThenProves() {
+    const { engine, reconcile, state } = previousReleaseEngine(previousReading, matchingProjection);
+    const outcome = yield* reconcileAndProveTenant({
+      engine,
+      readIntent: Effect.succeed(completeIntent),
+      reconcile,
+      tenantId: ACTIVE_TENANT,
+    });
+    expect(state.reconciled).toEqual([ACTIVE_TENANT]);
+    // Proven before (to decide) and after (to prove) the reconcile, from a fresh read of intent.
+    expect(state.verified).toBe(2);
+    expect(outcome).toEqual({ reconciled: true, tuples: 12 });
+  }),
+);
+
+it.effect("writes nothing for a Tenant whose projection already equals this release's reading", () =>
+  Effect.gen(function* leavesEqualAlone() {
+    const { engine, reconcile, state } = previousReleaseEngine(matchingProjection, matchingProjection);
+    const outcome = yield* reconcileAndProveTenant({
+      engine,
+      readIntent: Effect.succeed(completeIntent),
+      reconcile,
+      tenantId: ACTIVE_TENANT,
+    });
+    expect(state.reconciled).toEqual([]);
+    expect(outcome).toEqual({ reconciled: false, tuples: 12 });
+  }),
+);
+
+for (const [name, intent, reason] of [
+  ['no scope', { members: [{}], owners: [{}], scopes: [] }, 'no canonical access scope'],
+  ['no owner', { members: [{}], owners: [], scopes: [{}] }, NO_OWNER],
+  ['no member', { members: [], owners: [{}], scopes: [{}] }, NO_OWNER],
+] as const) {
+  it.effect(`refuses a Tenant with ${name} before it writes anything, with the bootstrap remediation`, () =>
+    Effect.gen(function* refusesImproperTenant() {
+      const { engine, reconcile, state } = previousReleaseEngine(previousReading, matchingProjection);
+      const problem = yield* reconcileAndProveTenant({
+        engine,
+        readIntent: Effect.succeed(intent),
+        reconcile,
+        tenantId: ACTIVE_TENANT,
+      }).pipe(Effect.flip);
+      expect(problem.reason).toContain(reason);
+      expect(problem.remediation).toBe(RELEASE_ACCESS_BOOTSTRAP_REMEDIATION);
+      expect(state.reconciled).toEqual([]);
+      expect(state.verified).toBe(0);
+    }),
+  );
+}
+
+it.effect('refuses a Tenant still apart from intent after the reconcile, with its counts by kind', () =>
+  Effect.gen(function* refusesLastingDrift() {
+    const { engine, reconcile, state } = previousReleaseEngine(previousReading, {
+      drift: [roleGrant('unexpected')],
+      ok: false,
+      tupleCount: 12,
+    });
+    const problem = yield* reconcileAndProveTenant({
+      engine,
+      readIntent: Effect.succeed(completeIntent),
+      reconcile,
+      tenantId: ACTIVE_TENANT,
+    }).pipe(Effect.flip);
+    expect(state.reconciled).toEqual([ACTIVE_TENANT]);
+    expect(problem.reason).toContain('after this release reconciled it');
+    expect(problem.reason).toContain('holds extra 1 (access_capability#grant@access_role 1)');
+    expect(problem.remediation).toBe(RELEASE_ACCESS_DRIFT_REMEDIATION);
+  }),
+);
 
 it.effect('verifies every active Tenant and skips suspended ones', () =>
   Effect.gen(function* verifiesActiveTenants() {
@@ -83,11 +218,11 @@ it.effect('verifies every active Tenant and skips suspended ones', () =>
       verifyTenant: (tenantId) =>
         Effect.sync(() => {
           asked.push(tenantId);
-          return { tuples: 3 };
+          return { reconciled: tenantId === OTHER_TENANT, tuples: 3 };
         }),
     });
     expect(asked.toSorted()).toEqual([ACTIVE_TENANT, OTHER_TENANT]);
-    expect(result).toEqual({ tenants: 2, tuples: 6, verified: 2 });
+    expect(result).toEqual({ reconciled: 1, tenants: 2, tuples: 6, verified: 2 });
   }),
 );
 
@@ -104,11 +239,11 @@ it.effect('never asks the platform tenant for people, scopes or an owner', () =>
       verifyTenant: (tenantId) =>
         Effect.sync(() => {
           asked.push(tenantId);
-          return { tuples: 1 };
+          return { reconciled: false, tuples: 1 };
         }),
     });
     expect(asked).toEqual([ACTIVE_TENANT]);
-    expect(result).toEqual({ tenants: 1, tuples: 1, verified: 1 });
+    expect(result).toEqual({ reconciled: 0, tenants: 1, tuples: 1, verified: 1 });
   }),
 );
 
@@ -130,10 +265,43 @@ it.effect('fails closed when one active Tenant cannot be proven', () =>
                 tenantId,
               }),
             )
-          : Effect.succeed({ tuples: 1 }),
+          : Effect.succeed({ reconciled: false, tuples: 1 }),
     }).pipe(Effect.exit);
     expect(Exit.isFailure(exit)).toBe(true);
     expect(JSON.stringify(exit)).toContain(OTHER_TENANT);
+  }),
+);
+
+it.effect("decides every Tenant and names every refused one, never cutting off another Tenant's step", () =>
+  Effect.gen(function* namesEveryRefusal() {
+    const decided: string[] = [];
+    const problem = yield* verifyReleaseAccessWith({
+      inventory: {
+        tenants: [
+          { status: 'active', tenantId: ACTIVE_TENANT },
+          { status: 'active', tenantId: OTHER_TENANT },
+          { status: 'active', tenantId: THIRD_TENANT },
+        ],
+      },
+      verifyTenant: (tenantId) =>
+        Effect.sync(() => decided.push(tenantId)).pipe(
+          Effect.andThen(
+            tenantId === ACTIVE_TENANT
+              ? Effect.succeed({ reconciled: true, tuples: 1 })
+              : Effect.fail(
+                  new ReleaseAccessVerificationError({
+                    reason: `refused ${tenantId}`,
+                    remediation: tenantId === OTHER_TENANT ? 'drift' : RELEASE_ACCESS_BOOTSTRAP_REMEDIATION,
+                    tenantId,
+                  }),
+                ),
+          ),
+        ),
+    }).pipe(Effect.flip);
+    expect(decided.toSorted()).toEqual([ACTIVE_TENANT, OTHER_TENANT, THIRD_TENANT]);
+    expect(problem.reason).toBe(`refused ${OTHER_TENANT} | refused ${THIRD_TENANT}`);
+    expect(problem.remediation).toBe(`drift ${RELEASE_ACCESS_BOOTSTRAP_REMEDIATION}`);
+    expect(problem.tenantId).toBe(OTHER_TENANT);
   }),
 );
 
@@ -160,7 +328,7 @@ it.effect('refuses outside stage and against any SpiceDB other than the fixed st
   }),
 );
 
-it('app-host verifies the release before publishing it, does not ignore a failure, and never writes', () => {
+it('app-host verifies the release before publishing it, does not ignore a failure, and writes only through the Core writer', () => {
   const host = readFileSync(new URL('app-host.mts', import.meta.url), 'utf-8');
   const startup = host.indexOf('const startup = Effect.gen(function* startupSequence()');
   const verify = host.indexOf('verifyReleaseAccessIntent(releaseSnapshot)', startup);
@@ -178,11 +346,22 @@ it('app-host verifies the release before publishing it, does not ignore a failur
   expect(host.slice(verify, proven)).not.toContain('Effect.ignore');
   const step = host.slice(host.indexOf('const verifyReleaseAccessIntent'), host.indexOf('// ONTOS_APP_HOST_PUBLISH'));
   expect(step).not.toContain('Effect.ignore');
-  // The gate is read-only: it reads intent and verifies the projection, and it has no write path at all.
+  // The gate reconciles a differing Tenant only through the one Core writer (its fence, journal and verification),
+  // never through the compiler's raw reconcile or an engine write of its own.
   const source = readFileSync(new URL('release-access-verification.mts', import.meta.url), 'utf-8');
   expect(source).not.toContain('.reconcile(');
   expect(source).not.toContain('writeRelationships');
   expect(source).not.toContain('provisionReleaseActionAuthorization');
+  expect(source).toContain('AccessProjectionWriterLive');
+  expect(source).toContain('.reconcileTenant({ scope })');
+  // The scope, owner and member tests decide before the reconcile, and the proof runs after it.
+  const prove = source.slice(source.indexOf('export const reconcileAndProveTenant'));
+  const improper = prove.indexOf('verifyTenantAccessIntent(');
+  const reconcile = prove.indexOf('yield* reconcile(tenantId)');
+  const proof = prove.indexOf('verifyTenantProjection(');
+  expect(improper).toBeGreaterThan(-1);
+  expect(reconcile).toBeGreaterThan(improper);
+  expect(proof).toBeGreaterThan(reconcile);
 });
 
 it.effect('records the verification as a readable status file under the workspace', () =>
@@ -190,13 +369,14 @@ it.effect('records the verification as a readable status file under the workspac
     const fs = yield* FileSystem.FileSystem;
     const workspace = yield* fs.makeTempDirectoryScoped();
     yield* recordReleaseAccessVerification(workspace, {
-      ...releaseAccessVerificationStatus('r1', { tenants: 2, tuples: 8, verified: 2 }),
+      ...releaseAccessVerificationStatus('r1', { reconciled: 1, tenants: 2, tuples: 8, verified: 2 }),
       finishedAt: DateTime.makeUnsafe('2026-11-05T12:00:00Z'),
     });
     const text = yield* fs.readFileString(`${workspace}/${RELEASE_ACCESS_VERIFICATION_STATUS_FILE}`);
     expect(JSON.parse(text)).toEqual({
       finishedAt: '2026-11-05T12:00:00.000Z',
       outcome: 'verified',
+      reconciled: 1,
       revision: 'r1',
       tenants: 2,
       tuples: 8,

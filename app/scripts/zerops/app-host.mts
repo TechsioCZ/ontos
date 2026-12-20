@@ -193,7 +193,7 @@ import { PublicOriginSchema, demoFixturesEnabled, n1StorefrontOrigin } from './d
 import { STAGE_CIMD_FIXTURE_PATH, stageCimdFixtureResponse } from './stage-cimd-fixture.mts';
 import { listDeadOutboxDeliveries } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import { startupDeadOutboxInventory, withOutboxDeadStartupGate } from './outbox-dead-startup-gate.mts';
-import { ReleaseAccessIntentReader } from './release-access-intent-reader.mts';
+import { ReleaseAccessRuntime } from './release-access-runtime.mts';
 import {
   ReleaseAccessVerificationError,
   loadReleaseAccessDatabaseConfiguration,
@@ -2747,10 +2747,12 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     observeRuntimeJob('composition-renewal'),
   );
   // Before this release takes the authority, every active Tenant's canonical access must be proven: its scopes, its
-  // owner membership, and a SpiceDB projection that equals PostgreSQL intent (see release-access-verification.mts).
-  // The proof is read-only — it never writes, revokes or re-grants — and it is not ignored. A Tenant without v2 intent,
-  // which is what the retired demo tooling left behind, fails the release here with the exact Tenant and the canonical
-  // remediation, instead of publishing a release that locks its people out.
+  // owner membership, and a SpiceDB projection that equals PostgreSQL intent as this release reads it (see
+  // release-access-verification.mts). A Tenant that passes the first three and whose projection differs is first
+  // reconciled through this release's Core writer, as the Tenant's platform release actor; nothing else is written,
+  // no catalog is published (that stays after live, #2249), and the outcome is not ignored. A Tenant without v2 intent,
+  // which is what the retired demo tooling left behind, fails the release here, before any write, with the exact Tenant
+  // and the canonical remediation, instead of publishing a release that locks its people out.
   const verifyReleaseAccessIntent = (snapshot: ActiveApplicationCompositionSnapshot) =>
     Effect.gen(function* verifyReleaseSnapshot() {
       // The settings this step receives: the owner secrets over the container environment.
@@ -2764,7 +2766,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       Effect.tap((result) =>
         Effect.andThen(
           Console.log(
-            `[app-host] release access verification: tenants=${String(result.tenants)} verified=${String(result.verified)} tuples=${String(result.tuples)}`,
+            `[app-host] release access verification: tenants=${String(result.tenants)} reconciled=${String(result.reconciled)} verified=${String(result.verified)} tuples=${String(result.tuples)}`,
           ),
           recordReleaseAccessStatus(releaseAccessVerificationStatus(snapshot.composition.revision, result)),
         ),
@@ -2854,9 +2856,10 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       timedBootStageJudged('host.register-internal-workloads', (registered: boolean) => registered),
     );
     // The release access proof and the key issuing run side by side. The proof reads every Tenant that serves people
-    // (intent in PostgreSQL, the projection in SpiceDB) after the registrations above, and writes nothing; the issuing
-    // writes only the Shell's key store and the platform tenant's module principals, which the proof never reads, and
-    // no relationship. The proof's outcome is held until the keys are handed over, as they were before it ran, and a
+    // (intent in PostgreSQL, the projection in SpiceDB) after the registrations above, and writes only a differing
+    // Tenant's projection through the Core writer (its fence, journal and release actor); the issuing writes only the
+    // Shell's key store and the platform tenant's module principals, which the proof never reads or writes, and no
+    // relationship. The proof's outcome is held until the keys are handed over, as they were before it ran, and a
     // refusal then stops this boot here, before publication, with the same failure.
     const [, releaseAccessProof] = yield* Effect.all(
       [
@@ -3046,14 +3049,17 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   return yield* Effect.raceFirst(Effect.raceAllFirst(exits), takesAuthority ? startup : observeOnly);
 });
 
-/** The runtime reader and publication administrator must never share a Layer memo entry. */
-export const ReleaseAccessIntentReaderLive = Layer.effect(
-  ReleaseAccessIntentReader,
-  Effect.gen(function* releaseAccessRuntimeReader() {
+/**
+ * The release access step's runtime database (its intent reader, and the database the Core writer reconciles on). It
+ * and the publication administrator must never share a Layer memo entry.
+ */
+export const ReleaseAccessRuntimeLive = Layer.effect(
+  ReleaseAccessRuntime,
+  Effect.gen(function* releaseAccessRuntime() {
     const provider = yield* ConfigProvider.ConfigProvider;
     const configuration = yield* loadReleaseAccessDatabaseConfiguration(provider);
-    const reader = TenantIntentLoaderLive.pipe(
-      Layer.provide(
+    const runtime = TenantIntentLoaderLive.pipe(
+      Layer.provideMerge(
         CoreDatabaseLive.pipe(
           Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
           Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
@@ -3062,13 +3068,13 @@ export const ReleaseAccessIntentReaderLive = Layer.effect(
     );
     const memoMap = yield* Layer.makeMemoMap;
     const scope = yield* Effect.scope;
-    const context = yield* Layer.buildWithMemoMap(reader, memoMap, scope);
-    return Context.get(context, TenantIntentLoader);
+    const context = yield* Layer.buildWithMemoMap(runtime, memoMap, scope);
+    return { database: Context.get(context, CoreDatabase), loader: Context.get(context, TenantIntentLoader) };
   }).pipe(
     Effect.mapError(
       () =>
         new ReleaseAccessVerificationError({
-          reason: 'The release access runtime reader could not be opened',
+          reason: 'The release access runtime database could not be opened',
           remediation:
             'Configure DATABASE_URL for the enrolled shared runtime role, separately from DATABASE_ADMIN_URL.',
         }),
@@ -3100,7 +3106,7 @@ if (import.meta.main) {
     Effect.scoped,
     Effect.raceFirst(stopSignal),
     Effect.provide(NodeHttpServer.layer(withKeepAlive(createServer), { host: '127.0.0.1', port: CONTROL_PORT })),
-    Effect.provide(ReleaseAccessIntentReaderLive),
+    Effect.provide(ReleaseAccessRuntimeLive),
     Effect.provide(Layer.merge(HostRefusalsLive, SupersedeDrainsLive)),
     // Every authority transition re-observes legacy owner completion, as the operator publisher does.
     Effect.provide(

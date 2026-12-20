@@ -48,7 +48,7 @@ it('no repaired module imports a retired authorization module', () => {
   expect(violations).toEqual([]);
 });
 
-it('the release gate is read-only and the deploy host runs it before publishing', () => {
+it('the release gate writes no relationship of its own and the deploy host runs it before publishing', () => {
   const host = readFileSync(script('zerops/app-host.mts'), 'utf-8');
   const gate = readFileSync(script('zerops/release-access-verification.mts'), 'utf-8');
   const startup = host.indexOf('const startup = Effect.gen(function* startupSequence()');

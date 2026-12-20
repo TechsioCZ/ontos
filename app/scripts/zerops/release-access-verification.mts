@@ -4,24 +4,31 @@ import {
 } from '@app/core-runtime/access/compiler/spice-db-compiler';
 import { TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 /**
- * Release step: canonical access readiness for every active Tenant, proven read-only before the release
- * takes the authority.
+ * Release step: canonical access readiness for every active Tenant, projected by this release and proven before the
+ * release takes the authority.
  *
  * Authorization v2 owns the engine (`ADR-0030`, `app/docs/architecture/AUTHORIZATION.md`): PostgreSQL holds
  * intent, one Core writer projects it, and nothing else writes a relationship. The retired release step
  * derived legacy `action` edges from the composition and reconciled them for every active Tenant; that
  * mechanism no longer exists and has no import path.
  *
- * What a release still must prove before it is published is that the Tenants it is about to serve carry
- * canonical authority: every active Tenant has its scopes, its owner membership and its published release,
- * and the engine projection equals that intent. The proof is read-only — it never writes, revokes or re-grants
- * — so a release that cannot be proven stops before publication with the exact Tenant and the remediation,
- * instead of taking the authority and locking its people out.
+ * What a release must prove before it is published is that the Tenants it is about to serve carry canonical
+ * authority: every active Tenant has its scopes, its owner membership and its people, and the engine projection
+ * equals that intent as THIS release reads it. A release whose Core reads unchanged intent differently (a compiler
+ * change) could never prove that against an engine the previous release projected, and the governed access release
+ * that rewrites every Tenant runs only once this release serves (`authorization-catalog-publish.mts
+ * --application-live`, #2249). So a Tenant that passes the first three tests and whose projection differs is
+ * reconciled first, through the one Core writer as the Tenant's platform release actor, the writer and actor the
+ * governed release and the access fence sweep use: under the Tenant's fence, idempotent, verified after its write.
+ * It writes tuples only; no catalog release, Novinky item or Role revision (those stay after publication). Then the
+ * projection is proven equal. A Tenant whose projection already equals intent is not written at all.
  *
  * A Tenant created by the retired demo tooling has no canonical intent at all; that is the lockout this gate
- * refuses. The remediation names the canonical bootstrap, because the legacy SpiceDB scoped-role and
- * action-grant policy has no migration or import step (ADR-0030).
+ * refuses before any write. The remediation names the canonical bootstrap, because the legacy SpiceDB scoped-role and
+ * action-grant policy has no migration or import step (ADR-0030). A canonical Tenant that still differs after its
+ * reconcile is refused with its own counts and its own remediation.
  */
+import { NodeCrypto } from '@effect/platform-node';
 import { v1 } from '@authzed/authzed-node';
 import { and, eq } from 'drizzle-orm';
 import {
@@ -31,26 +38,39 @@ import {
   Duration,
   Effect,
   FileSystem,
+  Layer,
   Order,
   Redacted,
+  Result,
   Schedule,
   Schema,
 } from 'effect';
 import type { ConfigProvider } from 'effect';
 
-import type { AccessProjectionCompiler } from '../../packages/core-runtime/src/access/intent/projection-compiler.ts';
-import type { TenantIntentLoader } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
+import type { ProjectionDriftKind } from '../../packages/core-runtime/src/access/compiler/diff.ts';
+import { AccessProjectionCompiler } from '../../packages/core-runtime/src/access/intent/projection-compiler.ts';
+import {
+  AccessProjectionWriter,
+  AccessProjectionWriterLive,
+  isFenceBusy,
+} from '../../packages/core-runtime/src/access/intent/projection-writer.ts';
+import type { TenantProjectionWrite } from '../../packages/core-runtime/src/access/intent/projection-writer.ts';
+import type { AccessProjectionWriteError } from '../../packages/core-runtime/src/access/intent/projection-write-error.ts';
+import { TenantIntentLoader } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
+import { AccessWriteJournalStoreLive } from '../../packages/core-runtime/src/access/lifecycle/persistence/journal-store.ts';
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
 import { loadDatabaseConfig } from '../../packages/core-runtime/src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../packages/core-runtime/src/db/database-identity-manifest.ts';
 import { tenantServesPeople } from '../../packages/core-runtime/src/auth/module-credentials.ts';
 import { accessMemberships, tenants } from '../../packages/core-runtime/src/db/schema.ts';
+import { ensureReleaseActor } from '../../packages/core-runtime/src/install/release-full-access.ts';
 import { stageScopeOf } from '../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
 import { parseSpiceDbConfig } from '../../packages/core-runtime/src/permissions/config.ts';
 import type { SpiceDbConfigValue } from '../../packages/core-runtime/src/permissions/config.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../packages/core-runtime/src/permissions/schema.ts';
 import { openSpiceDbGrpcRpc } from '../../packages/core-runtime/src/permissions/spicedb-grpc-rpc.ts';
-import { ReleaseAccessIntentReader } from './release-access-intent-reader.mts';
+import { ReleaseAccessRuntime } from './release-access-runtime.mts';
 
 export class ReleaseAccessVerificationError extends Schema.TaggedError<ReleaseAccessVerificationError>()(
   'ReleaseAccessVerificationError',
@@ -73,11 +93,24 @@ export const SCHEMA_CUTOVER_REMEDIATION =
 const schemaRefusal = (reason: string): ReleaseAccessVerificationError =>
   new ReleaseAccessVerificationError({ reason, remediation: SCHEMA_CUTOVER_REMEDIATION });
 
-const refusal = (reason: string, tenantId?: string): ReleaseAccessVerificationError =>
+/**
+ * A canonical Tenant this release's Core writer reconciled and whose projection still differs from intent. Nothing
+ * about the Tenant calls for a bootstrap; the counts by kind say which tuples the engine still lacks or holds extra.
+ */
+export const RELEASE_ACCESS_DRIFT_REMEDIATION =
+  "The Tenant has canonical intent, so no bootstrap applies, and nothing was published. This release's Core writer reconciled it under its fence and verified that write, yet the proof that followed still found the engine apart from intent: another writer projected the Tenant in between (the release still serving reads intent with its own code whenever a person changes access in this Tenant), or the engine did not keep the write. Install again once nobody changes access in the Tenant; the boot reconciles it again. If the same counts return, report them with the Tenant id as a Core writer defect. Never edit the engine by hand and never re-bootstrap a canonical Tenant (ADR-0030).";
+
+/** A canonical Tenant this release's Core could not project, read back or reconcile. */
+export const RELEASE_ACCESS_PROJECTION_REMEDIATION =
+  "The Tenant has canonical intent, so no bootstrap applies, and nothing was published. This release's Core could not project or reconcile it (the codes above): a plan code (`access_projection_write_plan_refused`, or a compiler code such as `access_projection_cell_outside_declaration`) means this release's compiler refuses the Tenant's intent as it stands, which only a repaired Role or a corrected compiler changes; `access_projection_write_fence_refused` means another writer held the Tenant's fence for the whole step; an unavailable code means PostgreSQL or SpiceDB did not answer. Install again once that cause is gone. Never edit the engine by hand and never re-bootstrap a canonical Tenant (ADR-0030).";
+
+const refusal = (
+  reason: string,
+  tenantId?: string,
+  remediation: string = RELEASE_ACCESS_BOOTSTRAP_REMEDIATION,
+): ReleaseAccessVerificationError =>
   new ReleaseAccessVerificationError(
-    tenantId === undefined
-      ? { reason, remediation: RELEASE_ACCESS_BOOTSTRAP_REMEDIATION }
-      : { reason, remediation: RELEASE_ACCESS_BOOTSTRAP_REMEDIATION, tenantId },
+    tenantId === undefined ? { reason, remediation } : { reason, remediation, tenantId },
   );
 
 export interface ReleaseAccessTenantInventory {
@@ -90,11 +123,19 @@ export interface ReleaseAccessInventory {
 }
 
 export interface ReleaseAccessVerificationResult {
+  /** The active Tenants this release reconciled before proving them: their projection differed from its reading. */
+  readonly reconciled: number;
   /** The active Tenants the release is about to serve. */
   readonly tenants: number;
   /** Projected tuples the verification compared with intent, across every active Tenant. */
   readonly tuples: number;
   readonly verified: number;
+}
+
+/** What one Tenant's step did: the tuples it proved, and whether it reconciled the Tenant first. */
+export interface ReleaseAccessTenantOutcome {
+  readonly reconciled: boolean;
+  readonly tuples: number;
 }
 
 /**
@@ -107,9 +148,23 @@ export interface ReleaseAccessIntentFacts {
   readonly scopes: readonly unknown[];
 }
 
+/**
+ * One tuple the engine and intent disagree on, as far as a log may name it: the direction and the tuple's kind
+ * (resource type, relation and subject type, all names of the engine schema), never an object id. `ProjectionDrift`
+ * satisfies it structurally.
+ */
+export interface ReleaseAccessDriftFact {
+  readonly kind: ProjectionDriftKind;
+  readonly relationship: {
+    readonly relation: string;
+    readonly resourceType: string;
+    readonly subject: { readonly objectType: string; readonly relation?: string };
+  };
+}
+
 /** The verification facts a release gate reads. `ProjectionVerification` satisfies it structurally. */
 export interface ReleaseAccessProjectionFacts {
-  readonly drift: readonly unknown[];
+  readonly drift: readonly ReleaseAccessDriftFact[];
   readonly ok: boolean;
   readonly tupleCount: number;
 }
@@ -152,14 +207,14 @@ export const readReleaseAccessInventory = Effect.gen(function* readInventory() {
 });
 
 /**
- * One Tenant's canonical authority as intent. A Tenant whose intent carries no scope, no owner or no member was
- * never bootstrapped by v2 — the legacy tooling wrote its rights straight into the engine — so the release refuses
- * instead of publishing a release that answers nobody.
+ * One Tenant's canonical authority as intent, decided before anything is written for it. A Tenant whose intent
+ * carries no scope, no owner or no member was never bootstrapped by v2 — the legacy tooling wrote its rights
+ * straight into the engine — so the release refuses instead of projecting or publishing a release that answers
+ * nobody.
  */
 export const verifyTenantAccessIntent = (input: {
   readonly intent: ReleaseAccessIntentFacts;
   readonly tenantId: string;
-  readonly verification: ReleaseAccessProjectionFacts;
 }): ReleaseAccessVerificationError | undefined => {
   if (input.intent.scopes.length === 0) {
     return refusal(
@@ -173,14 +228,62 @@ export const verifyTenantAccessIntent = (input: {
       input.tenantId,
     );
   }
-  if (!input.verification.ok) {
-    return refusal(
-      `Active Tenant ${input.tenantId} projects ${String(input.verification.drift.length)} tuple(s) that differ from its intent; the engine and PostgreSQL disagree`,
-      input.tenantId,
-    );
-  }
   return undefined;
 };
+
+/** A tuple's kind as the engine schema names it: `resource#relation@subject` or `resource#relation@subject#relation`. */
+const tupleKindOf = ({ relationship }: ReleaseAccessDriftFact): string => {
+  const { relation, resourceType, subject } = relationship;
+  const subjectKind = subject.relation === undefined ? subject.objectType : `${subject.objectType}#${subject.relation}`;
+  return `${resourceType}#${relation}@${subjectKind}`;
+};
+
+/** The tuples of one direction counted by kind, most first, then by name: `3 (a#b@c 2, d#e@f 1)`. */
+const countedByKind = (drift: readonly ReleaseAccessDriftFact[]): string => {
+  const counts = new Map<string, number>();
+  for (const fact of drift) {
+    counts.set(tupleKindOf(fact), (counts.get(tupleKindOf(fact)) ?? 0) + 1);
+  }
+  const kinds = [...counts]
+    .toSorted(([leftKind, left], [rightKind, right]) => right - left || leftKind.localeCompare(rightKind))
+    .map(([kind, count]) => `${kind} ${String(count)}`);
+  return `${String(drift.length)} (${kinds.join(', ')})`;
+};
+
+/**
+ * Where an engine and intent differ, by direction and tuple kind, with no object id: the engine LACKS a tuple intent
+ * asks for (`missing`), holds one EXTRA that intent does not ask for (`unexpected`), or holds one with OTHER CONTENT
+ * (a caveat or an expiry, `stale`). An empty direction is left out.
+ */
+export const projectionDriftSummary = (drift: readonly ReleaseAccessDriftFact[]): string => {
+  const directions: readonly (readonly [ProjectionDriftKind, string])[] = [
+    ['missing', 'lacks'],
+    ['unexpected', 'holds extra'],
+    ['stale', 'holds with other content'],
+  ];
+  return directions
+    .flatMap(([kind, label]) => {
+      const ofKind = drift.filter((fact) => fact.kind === kind);
+      return ofKind.length === 0 ? [] : [`${label} ${countedByKind(ofKind)}`];
+    })
+    .join('; ');
+};
+
+/**
+ * One canonical Tenant's projection after this release's reconcile. Still apart from intent, it refuses the release
+ * with the counts by direction and kind, and with the remediation of a canonical Tenant, never the bootstrap one.
+ */
+export const verifyTenantProjection = (input: {
+  readonly tenantId: string;
+  readonly verification: ReleaseAccessProjectionFacts;
+}): ReleaseAccessVerificationError | undefined =>
+  input.verification.ok
+    ? undefined
+    : refusal(
+        `Active Tenant ${input.tenantId} still projects ${String(input.verification.drift.length)} tuple(s) that differ from its intent after this release reconciled it; the engine ${projectionDriftSummary(input.verification.drift)}`,
+        input.tenantId,
+        RELEASE_ACCESS_DRIFT_REMEDIATION,
+      );
 
 /** The Tenant's canonical owner: the one management relation the bootstrap writes before any assignment. */
 export const readTenantOwner = (tenantId: string) =>
@@ -243,15 +346,15 @@ export const verifyReleaseSchema = (configuration: SpiceDbConfigValue) =>
   });
 
 /**
- * Verifies every active Tenant's projection against its intent, read-only. Nothing here writes: the engine is read
- * through `AccessProjectionCompiler.verify`, and intent is read through the one loader. A failure stops the release
- * before publication with the Tenant and the remediation.
+ * Reconciles where needed and proves every active Tenant, two at a time. One Tenant's refusal never interrupts
+ * another's step (a reconcile is never cut off while it holds its Tenant's fence): every Tenant is decided, and the
+ * release is refused with every refused Tenant's reason, so one boot names all of them.
  */
 export const verifyReleaseAccessWith = <Requirements,>(input: {
   readonly inventory: ReleaseAccessInventory;
   readonly verifyTenant: (
     tenantId: string,
-  ) => Effect.Effect<{ readonly tuples: number }, ReleaseAccessVerificationError, Requirements>;
+  ) => Effect.Effect<ReleaseAccessTenantOutcome, ReleaseAccessVerificationError, Requirements>;
 }) =>
   Effect.gen(function* verifyAllTenants() {
     // The platform tenant serves no person (`tenantServesPeople`): no owner, scope or Role to prove.
@@ -260,10 +363,21 @@ export const verifyReleaseAccessWith = <Requirements,>(input: {
       ({ tenantId }) => tenantId,
       Order.String,
     );
-    const results = yield* Effect.forEach(active, ({ tenantId }) => input.verifyTenant(tenantId), {
+    const decided = yield* Effect.forEach(active, ({ tenantId }) => Effect.result(input.verifyTenant(tenantId)), {
       concurrency: 2,
     });
+    const refused = decided.flatMap((outcome) => (Result.isFailure(outcome) ? [outcome.failure] : []));
+    const [first] = refused;
+    if (first !== undefined) {
+      return yield* refusal(
+        refused.map(({ reason }) => reason).join(' | '),
+        first.tenantId,
+        [...new Set(refused.map(({ remediation }) => remediation))].join(' '),
+      );
+    }
+    const results = decided.flatMap((outcome) => (Result.isSuccess(outcome) ? [outcome.success] : []));
     return {
+      reconciled: results.filter(({ reconciled }) => reconciled).length,
       tenants: active.length,
       tuples: results.reduce((total, result) => total + result.tuples, 0),
       verified: results.length,
@@ -274,13 +388,76 @@ export const verifyReleaseAccessWith = <Requirements,>(input: {
 const projectionFailureCodes = (failures: readonly { readonly code: string; readonly grpcStatus?: string }[]) =>
   [...new Set(failures.map(({ code, grpcStatus }) => [code, grpcStatus ?? ''].join(' ').trim()))].join(', ');
 
-/** One Tenant's read-only verification: owner, scope, intent, projection. */
-const verifyOneTenant = (
+/** Brings one Tenant's projection to this release's reading of its intent, through the one Core writer. */
+export type ReleaseAccessReconcile = (
+  tenantId: string,
+) => Effect.Effect<Pick<TenantProjectionWrite, 'deletions' | 'touches'>, ReleaseAccessVerificationError>;
+
+/** The part of the projection compiler this step reads with: `AccessProjectionCompiler` satisfies it. */
+export interface ReleaseAccessProjectionEngine<Intent> {
+  readonly verify: (input: {
+    readonly tenants: readonly Intent[];
+  }) => Effect.Effect<ReleaseAccessProjectionFacts, readonly { readonly code: string; readonly grpcStatus?: string }[]>;
+}
+
+/**
+ * One Tenant's projection, from its intent: the scope, owner and member tests refuse before anything is written. A
+ * projection that already equals this release's reading of intent is left alone. One that differs is logged by
+ * direction and kind, reconciled through the Core writer, and proven again from a fresh read of intent: a Tenant this
+ * release still cannot prove equal refuses the release with its counts.
+ */
+export const reconcileAndProveTenant = <Intent extends ReleaseAccessIntentFacts, Requirements>(input: {
+  readonly engine: ReleaseAccessProjectionEngine<Intent>;
+  readonly readIntent: Effect.Effect<Intent, ReleaseAccessVerificationError, Requirements>;
+  readonly reconcile: ReleaseAccessReconcile;
+  readonly tenantId: string;
+}) =>
+  Effect.gen(function* reconcileAndProve() {
+    const { engine, reconcile, tenantId } = input;
+    const proper = input.readIntent.pipe(
+      Effect.flatMap((intent) => {
+        const improper = verifyTenantAccessIntent({ intent, tenantId });
+        return improper === undefined ? Effect.succeed(intent) : Effect.fail(improper);
+      }),
+    );
+    const verifyAgainst = (intent: Intent) =>
+      engine.verify({ tenants: [intent] }).pipe(
+        // The codes are code-authored literals; the reasons can name records, so they stay out of the refusal.
+        Effect.mapError((failures) =>
+          refusal(
+            `The SpiceDB projection of Tenant ${tenantId} could not be verified (${projectionFailureCodes(failures)})`,
+            tenantId,
+            RELEASE_ACCESS_PROJECTION_REMEDIATION,
+          ),
+        ),
+      );
+    const before = yield* verifyAgainst(yield* proper);
+    if (before.ok) {
+      return { reconciled: false, tuples: before.tupleCount } satisfies ReleaseAccessTenantOutcome;
+    }
+    yield* Console.log(
+      `[release-access] tenant ${tenantId}: the engine ${projectionDriftSummary(before.drift)} against this release's reading of its intent; reconciling it through the Core writer as its release actor`,
+    );
+    const written = yield* reconcile(tenantId);
+    yield* Console.log(
+      `[release-access] tenant ${tenantId}: reconciled and verified by the Core writer (${String(written.touches)} tuple(s) written, ${String(written.deletions)} deleted)`,
+    );
+    const verification = yield* verifyAgainst(yield* proper);
+    const problem = verifyTenantProjection({ tenantId, verification });
+    if (problem !== undefined) {
+      return yield* problem;
+    }
+    return { reconciled: true, tuples: verification.tupleCount } satisfies ReleaseAccessTenantOutcome;
+  });
+
+/** One Tenant: its canonical owner and the scope intent is read in, then its projection (`reconcileAndProveTenant`). */
+const reconcileAndVerifyTenant = (
   tenantId: string,
   loader: (typeof TenantIntentLoader)['Service'],
   engine: (typeof AccessProjectionCompiler)['Service'],
+  reconcile: ReleaseAccessReconcile,
 ) =>
-  Effect.gen(function* verifyTenant() {
+  Effect.gen(function* reconcileAndVerify() {
     const owner = yield* readTenantOwner(tenantId);
     if (owner === undefined) {
       return yield* refusal(
@@ -291,23 +468,40 @@ const verifyOneTenant = (
     const scope = yield* stageScopeOf({ principalId: owner, tenantId }).pipe(
       Effect.mapError(() => refusal(`The verification scope of Tenant ${tenantId} is invalid`, tenantId)),
     );
-    const intent = yield* loader
+    const readIntent = loader
       .loadProjection(scope)
       .pipe(Effect.mapError(() => refusal(`The access intent of Tenant ${tenantId} could not be read`, tenantId)));
-    const verification = yield* engine.verify({ tenants: [intent] }).pipe(
-      // The codes are code-authored literals; the reasons can name records, so they stay out of the refusal.
-      Effect.mapError((failures) =>
+    return yield* reconcileAndProveTenant({ engine, readIntent, reconcile, tenantId });
+  });
+
+/**
+ * One Tenant reconciled through the one Core writer as the Tenant's platform release actor, the actor the governed
+ * access release (`release-full-access.ts`) and the access fence sweep act as: a `system` principal of the Tenant,
+ * never a person, created once and revalidated here. It runs on the step's runtime database (`verifyReleaseAccess`).
+ */
+const reconcileAsReleaseActor = (tenantId: string) =>
+  Effect.gen(function* reconcileAsReleaseActorEffect() {
+    const scope = yield* ensureReleaseActor(tenantId).pipe(
+      Effect.mapError((problem: { readonly _tag: string }) =>
         refusal(
-          `The SpiceDB projection of Tenant ${tenantId} could not be verified (${projectionFailureCodes(failures)})`,
+          `The release actor of Tenant ${tenantId} could not be ensured (${problem._tag})`,
           tenantId,
+          RELEASE_ACCESS_PROJECTION_REMEDIATION,
         ),
       ),
     );
-    const problem = verifyTenantAccessIntent({ intent, tenantId, verification });
-    if (problem !== undefined) {
-      return yield* problem;
-    }
-    return { tuples: verification.tupleCount };
+    const writer = yield* AccessProjectionWriter;
+    return yield* writer
+      .reconcileTenant({ scope })
+      .pipe(
+        Effect.mapError((problem: AccessProjectionWriteError) =>
+          refusal(
+            `This release's Core writer could not reconcile Tenant ${tenantId} (${problem.code}${isFenceBusy(problem) ? ': another writer is projecting it' : ''})`,
+            tenantId,
+            RELEASE_ACCESS_PROJECTION_REMEDIATION,
+          ),
+        ),
+      );
   });
 
 /** The scoped reader must connect as the enrolled runtime role, never the publication administrator. */
@@ -328,15 +522,17 @@ export const loadReleaseAccessDatabaseConfiguration = (provider: ConfigProvider.
     );
 
 /**
- * The engine transport and scoped runtime reader belong to this step. Inventory and owner discovery still use the
- * publication administrator. Verification retries twice; a final refusal prevents publication and writes no access.
+ * The engine transport, the scoped runtime reader and the Core writer belong to this step; the writer journals and
+ * fences on the runtime database, never the administrator's. Inventory and owner discovery still use the publication
+ * administrator. The whole step retries twice (a Tenant another writer held, or an engine that did not answer); a
+ * final refusal prevents publication. Only a Tenant that passed the scope, owner and member tests is ever written.
  */
 export const verifyReleaseAccess = (provider: ConfigProvider.ConfigProvider) =>
   Effect.gen(function* verifyRelease() {
     const configuration = yield* loadReleaseAccessConfiguration(provider);
     // The engine must already serve the canonical v2 schema. This host never installs it: a live engine
     // keeps whatever schema it was given, so the schema cutover is its own approved operation (see
-    // `SCHEMA_CUTOVER_REMEDIATION`). Proving it here stops a release that would read a stale graph.
+    // `SCHEMA_CUTOVER_REMEDIATION`). Proving it here stops a release that would read a stale graph, before any write.
     yield* verifyReleaseSchema(configuration);
     const inventory = yield* readReleaseAccessInventory;
     const transport = yield* Effect.acquireRelease(
@@ -344,10 +540,31 @@ export const verifyReleaseAccess = (provider: ConfigProvider.ConfigProvider) =>
       (engine) => Effect.sync(() => engine.close()),
     );
     const engine = makeAccessProjectionCompiler(transport);
-    const loader = yield* ReleaseAccessIntentReader;
+    const runtime = yield* ReleaseAccessRuntime;
+    // The writer's own graph, as the Outbox host's access fence sweep builds it: this step's engine, the runtime reader
+    // and the runtime database (never the administrator's, which a scoped write refuses), with the root's enrollment.
+    const owned = Layer.mergeAll(
+      Layer.succeed(CoreDatabase, runtime.database),
+      Layer.succeed(DatabaseIdentityEnrollmentContext, yield* DatabaseIdentityEnrollmentContext),
+    );
+    const writerContext = yield* Layer.build(
+      AccessProjectionWriterLive.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(AccessProjectionCompiler, engine),
+            Layer.succeed(TenantIntentLoader, runtime.loader),
+            AccessWriteJournalStoreLive,
+            NodeCrypto.layerSecureRandom,
+          ),
+        ),
+        Layer.provideMerge(owned),
+      ),
+    );
+    const reconcile: ReleaseAccessReconcile = (tenantId) =>
+      reconcileAsReleaseActor(tenantId).pipe(Effect.provideContext(writerContext));
     return yield* verifyReleaseAccessWith({
       inventory,
-      verifyTenant: (tenantId) => verifyOneTenant(tenantId, loader, engine),
+      verifyTenant: (tenantId) => reconcileAndVerifyTenant(tenantId, runtime.loader, engine, reconcile),
     }).pipe(Effect.retry({ schedule: Schedule.spaced(Duration.seconds(5)), times: 2 }));
   }).pipe(
     Effect.scoped,
@@ -364,6 +581,7 @@ const ReleaseAccessVerificationStatusSchema = Schema.Struct({
   finishedAt: Schema.DateTimeUtcFromString,
   outcome: Schema.Literals(['verified', 'failed']),
   reason: Schema.optional(Schema.String),
+  reconciled: Schema.optional(Schema.Number),
   remediation: Schema.optional(Schema.String),
   revision: Schema.String,
   tenants: Schema.optional(Schema.Number),
@@ -395,6 +613,7 @@ export const releaseAccessVerificationStatus = (
   result: ReleaseAccessVerificationResult,
 ): Omit<ReleaseAccessVerificationStatus, 'finishedAt'> => ({
   outcome: 'verified',
+  reconciled: result.reconciled,
   revision,
   tenants: result.tenants,
   tuples: result.tuples,
