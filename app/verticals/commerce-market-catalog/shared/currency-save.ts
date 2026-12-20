@@ -1,8 +1,8 @@
 import { Schema } from 'effect';
+import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
 import {
   MarketIdSchema,
   MarketCodeSchema,
-  MarketCurrencySchema,
   ExchangeRateSchema,
   MarketOfferModeSchema,
   RoundingMinorSchema,
@@ -11,7 +11,7 @@ import {
 const revision = Schema.Int.check(Schema.isGreaterThan(0));
 export const CurrencyRequest = Schema.Struct({
   command: Schema.TaggedStruct('ConfigureMarket', {
-    currency: MarketCurrencySchema,
+    currency: PricingCurrencyCodeSchema,
     exchangeRate: ExchangeRateSchema,
     expectedRevision: revision,
     marketCode: MarketCodeSchema,
@@ -40,13 +40,13 @@ export const EligibilityRequest = Schema.Struct({
   marketId: Schema.optionalKey(MarketIdSchema),
 });
 export const EligibleCurrencies = Schema.Struct({
-  additions: Schema.Array(MarketCurrencySchema),
+  additions: Schema.Array(PricingCurrencyCodeSchema),
   candidate: Schema.optionalKey(
     Schema.Struct({ code: Schema.String, status: Schema.Literals(['enabled', 'consent-required', 'ineligible']) }),
   ),
-  currencies: Schema.Array(MarketCurrencySchema),
-  defaultCurrency: Schema.optionalKey(MarketCurrencySchema),
+  currencies: Schema.Array(PricingCurrencyCodeSchema),
+  defaultCurrency: Schema.optionalKey(PricingCurrencyCodeSchema),
   retained: Schema.Array(
-    Schema.Struct({ currency: MarketCurrencySchema, eligible: Schema.Boolean, marketId: MarketIdSchema }),
+    Schema.Struct({ currency: PricingCurrencyCodeSchema, eligible: Schema.Boolean, marketId: MarketIdSchema }),
   ),
 });

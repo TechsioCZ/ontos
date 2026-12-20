@@ -24,6 +24,7 @@
     "*.config.ts"
   ],
   "references": [
+    { "path": "../../packages/pricing-contracts" },
     { "path": "../../packages/merchandise-storefront-contracts" },
     {
       "path": "../../packages/commerce-market-catalog-contracts"

@@ -58,6 +58,7 @@
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/merchandise": "workspace:*",
     "@app/merchandise-storefront-contracts": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",

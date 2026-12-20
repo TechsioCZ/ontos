@@ -2958,6 +2958,9 @@ importers:
       '@app/merchandise-storefront-contracts':
         specifier: workspace:*
         version: link:../../packages/merchandise-storefront-contracts
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../../packages/pricing-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

@@ -1,7 +1,8 @@
 // Market definition and price-list forms of the staff screens (DESIGN 4): what the person types, its validation, and
 // the Action/command inputs it becomes. Pure; the dialogs decode the result with the owners' schemas before sending.
 import { DateTime, Option, Schema } from 'effect';
-import { MarketCurrencySchema, MarketOfferModeSchema } from '@app/merchandise-storefront-contracts/market-offers';
+import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
+import { MarketOfferModeSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import type {
   MarketCurrency,
   MarketOfferMode,
@@ -177,7 +178,7 @@ export const MarketPricingInputSchema = Schema.Struct({
 
 /** The price list the form holds, as the merchandise command takes it. */
 export const MarketPricingFormSchema = Schema.Struct({
-  currency: MarketCurrencySchema,
+  currency: PricingCurrencyCodeSchema,
   exchangeRate: Schema.String,
   offerMode: MarketOfferModeSchema,
   roundingMinor: Schema.String,
