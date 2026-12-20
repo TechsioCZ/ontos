@@ -70,7 +70,7 @@ describe('the published set and change feed over the production HTTP assembly', 
             dependencies: {
               assetRefs: [asset],
               blockVariantIds: [block.variantId],
-              hostKeys: [sha256('example.org')],
+              hostKeys: [],
               linkedTargets: [],
             },
             language: 'cs',

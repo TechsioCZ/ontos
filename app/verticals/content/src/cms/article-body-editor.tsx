@@ -165,7 +165,9 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
         {address !== null && (
           <div className="flex flex-wrap items-end gap-100 p-100">
             <FormInput
-              helpText={href === null && address !== '' ? 'Zadejte platnou adresu začínající https://.' : ''}
+              helpText={
+                href === null && address !== '' ? 'Zadejte platný odkaz (http://, https://, mailto: nebo tel:).' : ''
+              }
               id={id}
               label={t(editorKey('fields.linkAddress'))}
               onChange={(event) => setAddress(event.target.value)}

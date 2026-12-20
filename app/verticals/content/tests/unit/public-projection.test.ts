@@ -2,7 +2,6 @@ import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { PublishedBlockSchema, PublishedDependenciesSchema } from '@app/content-contracts/published-projection';
 import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { createHash } from 'node:crypto';
 
 import {
   assetRef,
@@ -30,11 +29,9 @@ const encodeBlocks = Schema.encodeUnknownSync(Schema.Array(PublishedBlockSchema)
 const encodeDependencies = Schema.encodeUnknownSync(PublishedDependenciesSchema, { onExcessProperty: 'error' });
 
 const nothingUsable: LinkJudgements = {
-  allowedHosts: new Set(),
   unusableContentLink: () => Option.some('NO_SELECTION'),
 };
 const everythingUsable: LinkJudgements = {
-  allowedHosts: new Set(['example.org']),
   unusableContentLink: () => Option.none(),
 };
 
@@ -57,7 +54,6 @@ const published = <Input>(input: Input): PlacedBlockVariant => ({
 const placement = { blockId: 'shared', blockVariantRef: blockVariantRef(5), type: 'blockReference' } as const;
 
 const entryOf = (blockId: string, id: number) => ({ blockId, target: toProduct(id), type: 'collectionItem' });
-const sha256 = (value: string) => createHash('sha256').update(value, 'utf-8').digest('hex');
 
 const bannerBlock = <Carried>(blockId: string, carried: Carried) => ({
   blockId,
@@ -123,18 +119,20 @@ describe('the public form of a published revision', () => {
     expect(refused).toMatchObject({
       spans: [
         { link: { target: { reason: 'NO_SELECTION', type: 'content', usable: false }, text: 'here' } },
-        { link: { target: { type: 'external', usable: false }, text: 'here' } },
+        { link: { target: { type: 'external', url: 'https://example.org/page', usable: true }, text: 'here' } },
         { link: { target: product } },
       ],
     });
-    expect(JSON.stringify(refused)).not.toContain('example.org');
     expect(JSON.stringify(refused)).not.toContain(uuid(10));
   });
 
-  it('allows a host only by its exact name', () => {
-    const input = document(paragraph('p', linkTo(toUrl('https://shop.example.org/page'))));
-    expect(blocksOf(input)[0]).toMatchObject({ spans: [{ link: { target: { usable: false } } }] });
-  });
+  it.each(['https://shop.example.org/page', 'http://example.test:8090/', 'mailto:a@example.org', 'tel:+420123456789'])(
+    'publishes %s without a host decision',
+    (url) => {
+      const input = document(paragraph('p', linkTo(toUrl(url))));
+      expect(blocksOf(input)[0]).toMatchObject({ spans: [{ link: { target: { url, usable: true } } }] });
+    },
+  );
 
   it('binds products to blocks, rows, columns, collection items and banner links', () => {
     const blocks = blocksOf(fullDocument(), everythingUsable, placedAs(uuid(26), published(document())));
@@ -237,7 +235,10 @@ describe('the public form of a published revision', () => {
             blockId: 'inner',
             spans: [
               words('Shipping '),
-              { link: { target: { type: 'external', usable: false }, text: 'here' }, type: 'link' },
+              {
+                link: { target: { type: 'external', url: 'https://example.org/page', usable: true }, text: 'here' },
+                type: 'link',
+              },
             ],
             subjects: [],
             type: 'paragraph',
@@ -314,14 +315,13 @@ describe('what a published text depends on', () => {
     ),
   );
 
-  it('lists each asset, placed block, linked Content and host once, those of placed blocks included', () => {
+  it('lists each asset, placed block, and linked Content once, those of placed blocks included', () => {
     const dependencies = publishedDependencies(page, [decode(inner)]);
 
     expect(encodeDependencies(dependencies)).toEqual({
       assetRefs: [assetRef(6), assetRef(31)],
       blockVariantIds: [uuid(5)],
-      // Every referenced host, allowed or not, so a later decision about it is recognised.
-      hostKeys: [sha256('example.org'), sha256('source.example')],
+      hostKeys: [],
       linkedTargets: [
         { contentId: uuid(10), subjectKey: '', useKey: 'terms' },
         { contentId: uuid(30), subjectKey: '', useKey: 'terms' },
@@ -335,7 +335,6 @@ describe('what a published text depends on', () => {
         { contentId: uuid(10), useKey: 'terms' },
         { contentId: uuid(30), useKey: 'terms' },
       ],
-      hosts: ['example.org', 'source.example'],
     });
   });
 });

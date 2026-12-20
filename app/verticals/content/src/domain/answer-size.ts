@@ -2,7 +2,7 @@ import type { ContentDocument } from '@app/content-contracts/document';
 import { Option } from 'effect';
 
 import { answeredBytes } from './answer-budget.ts';
-import { publicDocument, publishedDependencies, referencedTargets } from './public-projection.ts';
+import { publicDocument, publishedDependencies } from './public-projection.ts';
 import type { LinkJudgements, PlacedBlockVariant } from './public-projection.ts';
 
 /**
@@ -35,7 +35,6 @@ export const worstPublishedTextBytes = (
     variant.state === 'PUBLISHED' ? [variant.document] : [],
   );
   const judgements: LinkJudgements = {
-    allowedHosts: new Set(referencedTargets([document, ...blockDocuments]).hosts),
     unusableContentLink: () => Option.none(),
   };
   return Option.map(publicDocument(document, { judgements, placed, tenantId }), (text) =>

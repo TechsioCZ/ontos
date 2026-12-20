@@ -36,6 +36,49 @@ const sentRequestIds = (requests: readonly Request[]) =>
 const unconfirmed = () =>
   Response.json({ message: "Přijetí dotazu se nepodařilo potvrdit." }, { status: 503 });
 
+it("sends the original complaint details only to the governed inquiry endpoint", async () => {
+  const network = await serveHttp(() => Response.json({ taskId: "complaint-task" }));
+  browserAt(network.origin);
+  try {
+    render(<ContactForm kind="COMPLAINT" />);
+    for (const [label, value] of [
+      ["Společnost", "Firma"],
+      ["Jméno", "Jan"],
+      ["Telefon", "+420123456789"],
+      ["E-mail", "jan@example.test"],
+      ["Číslo objednávky", "OBJ-1"],
+      ["Kód produktu", "A-42"],
+      ["Důvod", "Vadný závit"],
+    ]) {
+      fireEvent.change(screen.getByRole("textbox", { name: new RegExp(`^${label}`, "u") }), {
+        target: { value },
+      });
+    }
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "přijato od zákazníka" } });
+    expect(screen.getByRole("spinbutton").getAttribute("min")).toBe("0");
+    const send = screen.getByRole("button", { name: "Odeslat reklamaci" });
+    expect(send.closest("form")?.checkValidity()).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(send);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("complaint-task");
+    expect(network.requests).toHaveLength(1);
+    const [request] = network.requests;
+    expect(new URL(request.url).pathname).toBe("/api/ontos/inquiries");
+    expect(await request.json()).toMatchObject({
+      email: "jan@example.test",
+      kind: "COMPLAINT",
+      message:
+        "Typ reklamace: přijato od zákazníka\nSpolečnost: Firma\nTelefon: +420123456789\nČíslo objednávky: OBJ-1\nKód produktu: A-42\nPočet: 1\nDůvod: Vadný závit\nSouhlas o zpracování osobních údajů pro reklamaci",
+      name: "Jan",
+    });
+  } finally {
+    cleanup();
+    await network.idle();
+    await network.close();
+  }
+});
+
 it("sends one request for a double submit of the same form", async () => {
   const arrived = Promise.withResolvers<null>();
   const answer = Promise.withResolvers<Response>();

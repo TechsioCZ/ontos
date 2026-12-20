@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import {
   linkTo,
@@ -20,7 +20,6 @@ import type { PublishedTenant } from '../support/published.fixture.ts';
  * confirms nothing, so a Storefront context is only proved to answer unavailable.
  */
 
-const sha256 = (value: string) => createHash('sha256').update(value, 'utf-8').digest('hex');
 const statusOf = ({ status }: ContentResponse) => status;
 const problemOf = ({ body, status }: ContentResponse) => ({ body, status });
 const answers = <Failure, Requirements>(responses: readonly Effect.Effect<ContentResponse, Failure, Requirements>[]) =>
@@ -460,7 +459,7 @@ describe('the published read over the production HTTP assembly', () => {
                 { link: { target: { ...linkTarget(terms.contentId, 'terms'), usable: true } } },
                 { link: { target: { reason: 'NO_SELECTION', type: 'content', usable: false } } },
                 { link: { target: { url: 'https://example.org/allowed', usable: true } } },
-                { link: { target: { type: 'external', usable: false } } },
+                { link: { target: { type: 'external', url: 'https://refused.example/secret-path', usable: true } } },
                 { link: { target: { productRef: product, verification: 'NOT_VERIFIED_BY_CONTENT' } } },
               ],
               subjects: [product],
@@ -486,7 +485,7 @@ describe('the published read over the production HTTP assembly', () => {
           dependencies: {
             assetRefs: [asset],
             blockVariantIds: [shipping.variantId, gone.variantId, drafted.variantId],
-            hostKeys: ['example.org', 'refused.example', 'carrier.example'].map(sha256),
+            hostKeys: [],
             linkedTargets: [
               { contentId: terms.contentId, subjectKey: '', useKey: 'terms' },
               { contentId: hidden.contentId, subjectKey: '', useKey: 'nowhere' },
@@ -494,16 +493,15 @@ describe('the published read over the production HTTP assembly', () => {
           },
           outcome: 'PUBLISHED',
         });
-        // A refused address, an unavailable target and an unpublished block's words are nowhere in the answer.
-        for (const absent of ['secret-path', 'refused.example', 'carrier.example', 'Unpublished block', 'Gone block']) {
+        expect(response.text).toContain('https://carrier.example/rates');
+        for (const absent of ['Unpublished block', 'Gone block']) {
           expect(response.text).not.toContain(absent);
         }
 
-        // Disallowing the host ends the link at the very next read, with no new publication.
         yield* decideHost('example.org', false);
         yield* decideHost('carrier.example', true);
         const after = yield* askPublished(asked('delivery'));
-        expect(after.text).not.toContain('example.org/allowed');
+        expect(after.text).toContain('example.org/allowed');
         expect(after.text).toContain('https://carrier.example/rates');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,

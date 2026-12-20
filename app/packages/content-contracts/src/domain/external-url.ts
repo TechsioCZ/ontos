@@ -26,11 +26,8 @@ const isWritableUrl = (input: string): boolean =>
 const isCanonicalHostName = (host: string): boolean =>
   host.length <= EXTERNAL_HOST_MAX_LENGTH && HOST_PATTERN.test(host) && !IPV4_PATTERN.test(host);
 
-/**
- * The one judgement of an external link: the document, the allow-list Action and the allow-list row all use it, so the
- * string that is stored is the string whose host is judged.
- */
-const canonicalUrl = (input: string): Option.Option<string> =>
+/** Host administration still uses the database's plain-host format, independent of navigation. */
+const canonicalHostUrl = (input: string): Option.Option<string> =>
   Option.liftPredicate(input, isWritableUrl).pipe(
     Option.flatMap(parseUrl),
     Option.flatMap((url) => {
@@ -46,7 +43,27 @@ const canonicalUrl = (input: string): Option.Option<string> =>
 const canonicalHost = (input: string): Option.Option<string> =>
   HOST_ONLY_FORBIDDEN.test(input)
     ? Option.none()
-    : canonicalUrl(`${HTTPS_PREFIX}${input}`).pipe(Option.map((href) => new URL(href).hostname));
+    : canonicalHostUrl(`${HTTPS_PREFIX}${input}`).pipe(Option.map((href) => new URL(href).hostname));
+
+const canonicalUrl = (input: string): Option.Option<string> =>
+  Option.liftPredicate(
+    input,
+    (value) =>
+      value.length <= EXTERNAL_URL_MAX_LENGTH &&
+      value.isWellFormed() &&
+      !/[\p{Cc}\\]/u.test(value) &&
+      /^(?:https?:\/\/[^/?#\s]|(?:mailto|tel):\S)/iu.test(value),
+  ).pipe(
+    Option.flatMap(parseUrl),
+    Option.filter((url) => ['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol)),
+    Option.map((url) => {
+      if (url.hostname.endsWith('.') && url.hostname.length > 1) {
+        url.hostname = url.hostname.slice(0, -1);
+      }
+      return url.href;
+    }),
+    Option.filter((href) => href.length <= EXTERNAL_URL_MAX_LENGTH),
+  );
 
 const canonicalising = (canonicalise: (input: string) => Option.Option<string>, message: string) =>
   SchemaGetter.transformEffect<string, string>((input, options) =>
@@ -59,7 +76,7 @@ const canonicalising = (canonicalise: (input: string) => Option.Option<string>, 
 const isCanonical = (canonicalise: (input: string) => Option.Option<string>, message: string) =>
   Schema.makeFilter((value: string) => Option.contains(canonicalise(value), value) || message);
 
-const URL_MESSAGE = 'Expected an HTTPS URL with a plain host name';
+const URL_MESSAGE = 'Expected an HTTP, HTTPS, mailto or tel link';
 const HOST_MESSAGE = 'Expected a plain host name';
 
 const CanonicalExternalUrlSchema = Schema.String.check(isCanonical(canonicalUrl, URL_MESSAGE)).pipe(
@@ -78,7 +95,7 @@ export const ExternalUrlSchema = Schema.String.pipe(
 );
 export type ExternalUrl = typeof ExternalUrlSchema.Type;
 
-/** Decodes a host name into the form links are judged by and the allow list is keyed on. */
+/** Decodes a host name into the database key used by host administration. */
 export const ExternalHostSchema = Schema.String.pipe(
   Schema.decodeTo(CanonicalExternalHostSchema, {
     decode: canonicalising(canonicalHost, HOST_MESSAGE),
@@ -86,6 +103,3 @@ export const ExternalHostSchema = Schema.String.pipe(
   }),
 );
 export type ExternalHost = typeof ExternalHostSchema.Type;
-
-export const hostOfExternalUrl = (url: ExternalUrl): ExternalHost =>
-  CanonicalExternalHostSchema.make(new URL(url).hostname);

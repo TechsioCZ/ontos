@@ -295,7 +295,7 @@ describe("blog articles from OntOS Content", () => {
     expect(container.querySelector(".sf-article strong")?.textContent).toBe("nerez A4");
     const external = screen.getByRole("link", { name: "webu AKROS" });
     expect(external.getAttribute("href")).toBe("https://www.akros.cz/");
-    expect(external.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+    expect(external.getAttribute("rel")).toBe("noopener noreferrer");
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toContain(
       "Nerez A4 k moři a bazénu",
     );

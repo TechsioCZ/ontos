@@ -80,7 +80,7 @@ const storedDocumentOf = (content: PublishedTenant, variantId: string) =>
 
 describe('external hosts over the production HTTP assembly', () => {
   it.live(
-    '1455-S07/S10/R3/R4 delivers a link while its exact host is allowed and stops on the next read after revocation',
+    '1455-S07/S10/R3/R4 keeps published navigation independent of audited host decisions',
     () =>
       Effect.gen(function* allowAndRevoke() {
         const content = yield* domainsTenant();
@@ -95,11 +95,10 @@ describe('external hosts over the production HTTP assembly', () => {
         const entries = shown({ useKey: 'sources' }).pipe(Effect.map(entryTargetsOf));
         const stored = yield* storedDocumentOf(content, banner.variantId);
 
-        const refused = { target: { type: 'external', usable: false }, text: 'How to care for oak' };
+        const link = { target: { type: 'external', url, usable: true }, text: 'How to care for oak' };
         const before = yield* shown({ useKey: 'home-banner' });
-        expect(linksOf(before)).toEqual([refused]);
-        // A collection's entry is judged like any other link.
-        expect(yield* entries).toEqual([refused.target]);
+        expect(linksOf(before)).toEqual([link]);
+        expect(yield* entries).toEqual([link.target]);
 
         // Any spelling of the host decides the one canonical host.
         const allowed = yield* changed({ allowed: true, expectedVersion: 0, host: 'Example.ORG.' });
@@ -114,9 +113,8 @@ describe('external hosts over the production HTTP assembly', () => {
         const revoked = yield* changed({ allowed: false, expectedVersion: 1, host: 'example.org' });
         expect(revoked).toEqual({ changePosition: expect.any(Number), version: 2 });
         const after = yield* shown({ useKey: 'home-banner' });
-        // The same published revision, with no address and none in its place.
-        expect(linksOf(after)).toEqual([refused]);
-        expect(yield* entries).toEqual([refused.target]);
+        expect(linksOf(after)).toEqual([link]);
+        expect(yield* entries).toEqual([link.target]);
         expect(after).toMatchObject({ revisionRef: { resourceId: banner.revisionId } });
         expect(yield* storedDocumentOf(content, banner.variantId)).toEqual(stored);
         const preview = yield* read(editor, 'content-revision-preview', {
@@ -149,7 +147,7 @@ describe('external hosts over the production HTTP assembly', () => {
             kind: 'EXTERNAL_DOMAIN_CHANGED',
           })),
         );
-        expect(before.outcome === 'PUBLISHED' && before.dependencies.hostKeys).toEqual([hostKey]);
+        expect(before.outcome === 'PUBLISHED' && before.dependencies.hostKeys).toEqual([]);
         const signals = (yield* contentSignals(content)).filter(({ topic }) => topic === TOPIC);
         const payloads = yield* Effect.forEach(
           signals,
@@ -233,7 +231,7 @@ describe('external hosts over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1455-S09/S13/R3 judges a link by the one host it really names, and takes nothing else as a host or a link',
+    '1455-S09/S13/R3 validates link schemes independently of host administration',
     () =>
       Effect.gen(function* judged() {
         const content = yield* domainsTenant();
@@ -261,13 +259,8 @@ describe('external hosts over the production HTTP assembly', () => {
         yield* changed({ allowed: true, expectedVersion: 0, host: 'BÜCHER.example' });
         expect((yield* domains).domains.map(({ host }) => host)).toEqual(['example.org', 'xn--bcher-kva.example']);
 
-        // Neither plain HTTP on an allowed host nor an allowed name in userinfo is a link a draft may hold.
         const draft = yield* newVariant('BANNER');
-        for (const url of [
-          'http://example.org/zdroje',
-          'https://example.org@evil.example/cesta',
-          'https://example.org:8443/',
-        ]) {
+        for (const url of ['data:text/html,hi', 'vbscript:msgbox(1)', 'file:///local']) {
           const refused = yield* post(
             editor,
             'save-revision',
@@ -277,7 +270,9 @@ describe('external hosts over the production HTTP assembly', () => {
         }
 
         const spellings = [
-          // Only the exact host that was allowed, however its URL is spelled.
+          ['http://example.org:8443/', 'http://example.org:8443/'],
+          ['mailto:a@example.org', 'mailto:a@example.org'],
+          ['tel:+420123456789', 'tel:+420123456789'],
           ['https://EXAMPLE.org./a?next=https://evil.example', 'https://example.org/a?next=https://evil.example'],
           ['https://example.org:443/b#@evil.example', 'https://example.org/b#@evil.example'],
           ['https://bücher.example/c', 'https://xn--bcher-kva.example/c'],
@@ -297,16 +292,14 @@ describe('external hosts over the production HTTP assembly', () => {
         yield* publish(page, yield* save(page, document));
         yield* select(page, { useKey: 'about-us' });
         expect(linksOf(yield* shown()).map(({ target }) => target)).toEqual(
-          spellings.map(([, url]) =>
-            url === undefined ? { type: 'external', usable: false } : { type: 'external', url, usable: true },
-          ),
+          spellings.map(([input, url]) => ({ type: 'external', url: url ?? new URL(input).href, usable: true })),
         );
-        // Allowing a subdomain is its own decision, and it allows neither the parent nor a sibling.
         yield* changed({ allowed: true, expectedVersion: 0, host: 'shop.allowed.example' });
         yield* chosenBanner('https://allowed.example/');
         expect(linksOf(yield* shown({ useKey: 'home-banner' }))[0]?.target).toEqual({
           type: 'external',
-          usable: false,
+          url: 'https://allowed.example/',
+          usable: true,
         });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
@@ -352,11 +345,12 @@ describe('external hosts over the production HTTP assembly', () => {
         const machine = yield* change(allowing('machine.example'), storefront);
         expect(machine.status, machine.text).toBe(403);
 
-        // A host another Tenant allowed is not allowed here, and neither list shows the other.
+        // Public navigation does not disclose the other tenant's host decisions.
         yield* chosenBanner('https://keeper.example/');
         expect(linksOf(yield* shown({ useKey: 'home-banner' }))[0]?.target).toEqual({
           type: 'external',
-          usable: false,
+          url: 'https://keeper.example/',
+          usable: true,
         });
         const listed = yield* read(editor, 'content-external-domains', {});
         expect(listed.body).toEqual({ domains: [], events: [] });

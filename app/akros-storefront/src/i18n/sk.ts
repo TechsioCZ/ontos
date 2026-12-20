@@ -6,6 +6,7 @@ const formatCount = (value: number) => value.toLocaleString("sk-SK");
 const availabilityLabel = "Dostupnosť";
 const deliveryTitle = "Doprava a platba";
 const orderDetailTitle = "Detail objednávky";
+const orderNumberLabel = "Číslo objednávky";
 const orderStatusLabel = "Stav objednávky";
 const orderSummary = "Súhrn objednávky";
 const retryLabel = "Skúsiť znova";
@@ -110,7 +111,7 @@ export const sk: Dictionary = {
       pageFiltersNote: "Filtre platia pre objednávky na tejto stránke.",
       pages: "Stránky objednávok",
       period: "Obdobie",
-      search: "Číslo objednávky",
+      search: orderNumberLabel,
       shown: (visible: number, total: number) =>
         `Zobrazené ${formatCount(visible)} z ${formatCount(total)} objednávok`,
       state: "Stav",
@@ -715,7 +716,7 @@ export const sk: Dictionary = {
       intro:
         "Toto je testovacia platobná brána. Žiadna skutočná platba ani platobná karta sa nepoužije.",
       note: "Platobné údaje tu nezadávate. Po potvrdení sa výsledok odošle do OntOS a vrátite sa na prehľad objednávky.",
-      order: "Číslo objednávky",
+      order: orderNumberLabel,
       pay: "Zaplatiť testovacou kartou",
       title: "Platba kartou (demo)",
     },
@@ -848,9 +849,23 @@ export const sk: Dictionary = {
   },
   contact: {
     form: {
+      complaint: {
+        code: "Kód produktu",
+        company: "Spoločnosť",
+        consent: "Súhlas so spracovaním osobných údajov na účely reklamácie",
+        customer: "Zákazník",
+        customerStock: "tovar u zákazníka",
+        goods: "Reklamácia tovaru",
+        order: orderNumberLabel,
+        phone: "Telefón",
+        quantity: "Počet",
+        reason: "Dôvod",
+        received: "prijaté od zákazníka",
+        submit: "Odoslať reklamáciu",
+        type: "Typ reklamácie",
+      },
       complaintNote:
         "Odoslaním vznikne úloha pre podporu, nie automaticky zaevidovaný reklamačný prípad.",
-      complaintPlaceholder: "Uveďte číslo objednávky, kód produktu a popis problému.",
       complaintSubject: "Podnet na reklamáciu",
       connectionFailed: "Spojenie zlyhalo. Údaje si ponechajte a skúste to znova.",
       contactLegend: "Kontaktná otázka",

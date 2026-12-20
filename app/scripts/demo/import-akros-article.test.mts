@@ -35,22 +35,26 @@ it.effect(
         text: 'Nevhodný typ kotvy pro daný podklad',
       });
       expect(document.blocks.find((b) => b.type === 'bulletList')?.items).toHaveLength(2);
-      expect(warnings).toContain('plain text: https://www.akros.cz/kotevni-technikalepidla');
+      expect(warnings).not.toContain('plain text: https://www.akros.cz/kotevni-technikalepidla');
+      expect(JSON.stringify(document)).toContain('https://www.akros.cz/kotevni-technikalepidla');
       expect(document.seo?.entries.find((e) => e.field === 'summary')?.text).toContain('upevnit zábradlí');
     }),
 );
-it.effect('retains emphasis and strong runs and rejects insecure links and executable markup', () =>
+it.effect('retains emphasis and strong runs and preserves HTTP and contact links but rejects executable markup', () =>
   Effect.gen(function* inline() {
     const html = fixture('jak-cist-materialovy').replace(
       '</article>',
-      '<p><a href="https://example.org/">Zdroj</a><br><a href="http://example.org">text</a><script>ignored()</script><style>ignored()</style></p></article>',
+      '<p><a href="https://example.org/">Zdroj</a><br><a href="http://example.org">text</a><a href="mailto:a@example.org">mail</a><a href="tel:+420123456789">call</a><a href="data:text/html,hi">unsafe</a><script>ignored()</script><style>ignored()</style></p></article>',
     );
     const { document } = yield* convertArticle(html, 'atest', new Map(), () => asset);
     const spans = document.blocks.flatMap((b) => (b.type === 'paragraph' ? b.spans : []));
     expect(spans).toContainEqual({ emphasis: 'emphasis', text: 'heat number', type: 'text' });
     expect(spans.some((s) => s.type === 'text' && s.emphasis === 'strong')).toBe(true);
-    expect(spans.filter((s) => s.type === 'link')).toEqual([
+    expect(spans.filter((s) => s.type === 'link').slice(-4)).toEqual([
       { link: { target: { type: 'external', url: 'https://example.org/' }, text: 'Zdroj' }, type: 'link' },
+      { link: { target: { type: 'external', url: 'http://example.org/' }, text: 'text' }, type: 'link' },
+      { link: { target: { type: 'external', url: 'mailto:a@example.org' }, text: 'mail' }, type: 'link' },
+      { link: { target: { type: 'external', url: 'tel:+420123456789' }, text: 'call' }, type: 'link' },
     ]);
     expect(spanText(spans)).toContain('Zdroj\ntext');
     expect(spanText(spans)).not.toContain('ignored');

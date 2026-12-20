@@ -9,8 +9,6 @@ import {
   tableRowSubjects,
 } from '@app/content-contracts/document/subjects';
 import { blockTargets, sourceTargets } from '@app/content-contracts/document/traversal';
-import { hostOfExternalUrl } from '@app/content-contracts/external-url';
-import type { ExternalHost } from '@app/content-contracts/external-url';
 import { HostKeySchema } from '@app/content-contracts/published-projection';
 import type { PublishedDependencies, PublishedLinkTarget } from '@app/content-contracts/published-projection';
 import type { UnresolvedReason } from '@app/content-contracts/resolution';
@@ -29,8 +27,6 @@ type Source = Extract<NonNullable<ContentDocument['attribution']>['sources'], re
 
 /** What this read found out about the places a text points at. */
 export interface LinkJudgements {
-  /** The hosts the Tenant allows now, by their exact name. */
-  readonly allowedHosts: ReadonlySet<string>;
   /** Why the linked Content cannot be read in this context now; none when it can. */
   readonly unusableContentLink: (contentId: string, useKey: string) => Option.Option<UnresolvedReason>;
 }
@@ -70,7 +66,7 @@ const stating = <Base extends object, Key extends string, Value, Projected>(
 const unverified = 'NOT_VERIFIED_BY_CONTENT' as const;
 
 /** Content never calls Catalog, and a refused link carries neither its address nor what it pointed at. */
-const judgedTarget = ({ allowedHosts, unusableContentLink }: LinkJudgements) =>
+const judgedTarget = ({ unusableContentLink }: LinkJudgements) =>
   Match.type<ContentLinkTarget>().pipe(
     Match.discriminatorsExhaustive('type')({
       content: ({ contentRef, useKey }): PublishedLinkTarget =>
@@ -78,10 +74,7 @@ const judgedTarget = ({ allowedHosts, unusableContentLink }: LinkJudgements) =>
           onNone: () => ({ contentRef, type: 'content', usable: true, useKey }),
           onSome: (reason) => ({ reason, type: 'content', usable: false }),
         }),
-      external: ({ url }): PublishedLinkTarget =>
-        allowedHosts.has(hostOfExternalUrl(url))
-          ? { type: 'external', url, usable: true }
-          : { type: 'external', usable: false },
+      external: ({ url }): PublishedLinkTarget => ({ type: 'external', url, usable: true }),
       product: ({ productRef }): PublishedLinkTarget => ({ productRef, type: 'product', verification: unverified }),
       productCategory: ({ productCategoryRef }): PublishedLinkTarget => ({
         productCategoryRef,
@@ -304,7 +297,7 @@ const uniqueBy = <Value>(values: readonly Value[], keyOf: (value: Value) => stri
   ...new Map(values.map((value) => [keyOf(value), value])).values(),
 ];
 
-/** The linked Contents and external hosts of the documents, each once, in the order they are first named. */
+/** The linked Contents of the documents, each once, in the order they are first named. */
 export const referencedTargets = (documents: readonly ContentDocument[]) => {
   const targets = documents.flatMap(documentTargets);
   return {
@@ -313,12 +306,6 @@ export const referencedTargets = (documents: readonly ContentDocument[]) => {
         target.type === 'content' ? [{ contentId: target.contentRef.resourceId, useKey: target.useKey }] : [],
       ),
       ({ contentId, useKey }) => `${contentId}|${useKey}`,
-    ),
-    hosts: uniqueBy(
-      targets.flatMap((target): readonly ExternalHost[] =>
-        target.type === 'external' ? [hostOfExternalUrl(target.url)] : [],
-      ),
-      (host) => host,
     ),
   };
 };
@@ -336,11 +323,11 @@ export const publishedDependencies = (
 ): PublishedDependencies => {
   const all = [page, ...documents];
 
-  const { contentLinks, hosts } = referencedTargets(all);
+  const { contentLinks } = referencedTargets(all);
   return {
     assetRefs: uniqueBy(all.flatMap(articleAssets), ({ resourceId }) => resourceId),
     blockVariantIds: referencedBlockVariantIds(page),
-    hostKeys: hosts.map(hostKeyOf),
+    hostKeys: [],
     // A link names a use without a subject, so its determination has the empty subject key.
     linkedTargets: contentLinks.map(({ contentId, useKey }) => ({
       contentId,

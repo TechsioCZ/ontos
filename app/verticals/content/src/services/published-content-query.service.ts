@@ -14,14 +14,7 @@ import { Effect, Option, Schema } from 'effect';
 
 import { committedChangePosition } from '../database/change-position.ts';
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
-import {
-  contentChanges,
-  contentRevisions,
-  contentVariants,
-  contents,
-  externalHosts,
-  useSelections,
-} from '../database/schema.ts';
+import { contentChanges, contentRevisions, contentVariants, contents, useSelections } from '../database/schema.ts';
 import {
   nullableColumn,
   ofRegistration,
@@ -263,20 +256,6 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
         target: articleImageTarget(variantId),
       }).pipe(Effect.mapError(contentPersistenceUnavailable));
     }),
-    /** The allowed hosts among those named. */
-    allowedHosts: Effect.fn('PublishedContent.allowedHosts')(function* allowedHosts(hosts: readonly string[]) {
-      const rows = yield* transaction
-        .select({ host: externalHosts.host })
-        .from(externalHosts)
-        .where(
-          and(
-            eq(externalHosts.tenantId, tenantId),
-            eq(externalHosts.allowed, true),
-            inArray(externalHosts.host, [...hosts]),
-          ),
-        );
-      return rows.map(({ host }) => host);
-    }, withContentPersistenceFailure),
     /**
      * The changes of the committed positions in `(after, upTo]` that can concern the context: its exact target's
      * selections, publications of variants whose scope fits it, and every host decision. Positions commit in order and

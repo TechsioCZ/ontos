@@ -16,6 +16,17 @@ const inquiryRefusal = Schema.Struct({ message: Schema.String });
 const formText = (data: FormData, name: string) =>
   Option.getOrElse(Schema.decodeUnknownOption(Schema.String)(data.get(name)), () => "");
 
+const complaintMessage = (data: FormData, labels: Dictionary["contact"]["form"]["complaint"]) =>
+  (["type", "company", "phone", "order", "code", "quantity", "reason", "consent"] as const)
+    .flatMap((key) => {
+      const value = formText(data, key).trim();
+      if (!value) {
+        return [];
+      }
+      return [key === "consent" ? labels.consent : `${labels[key]}: ${value}`];
+    })
+    .join("\n");
+
 const defaultSubject = (kind: InquiryKind, copy: Dictionary["contact"]["form"]) => {
   if (kind === "COMPLAINT") {
     return copy.complaintSubject;
@@ -25,6 +36,13 @@ const defaultSubject = (kind: InquiryKind, copy: Dictionary["contact"]["form"]) 
 
 const productSubject = (name: string, copy: Dictionary["contact"]["form"]) =>
   name === "" ? "" : copy.productSubjectValue(name).slice(0, 160);
+
+const submitLabel = (pending: boolean, kind: InquiryKind, copy: Dictionary["contact"]["form"]) => {
+  if (pending) {
+    return copy.sending;
+  }
+  return kind === "COMPLAINT" ? copy.complaint.submit : copy.submit;
+};
 
 const fieldSize = (compact: boolean) => (compact ? "sm" : "md");
 
@@ -44,6 +62,7 @@ export const ContactForm = ({
 }) => {
   const brand = useBrand();
   const copy = useDictionary().contact.form;
+  const complaint = kind === "COMPLAINT" ? copy.complaint : undefined;
   const [pending, setPending] = useState(false);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
@@ -54,7 +73,7 @@ export const ContactForm = ({
     const fields: Omit<InquirySubmission, "requestId"> = {
       email: formText(data, "email"),
       kind,
-      message: formText(data, "message"),
+      message: complaint ? complaintMessage(data, complaint) : formText(data, "message"),
       name: formText(data, "name"),
       subject: formText(data, "subject").trim() || defaultSubject(kind, copy),
     };
@@ -116,6 +135,27 @@ export const ContactForm = ({
         <legend className="sr-only">
           {kind === "COMPLAINT" ? copy.complaintSubject : copy.contactLegend}
         </legend>
+        {complaint && (
+          <>
+            <h2>{complaint.customer}</h2>
+            <div className="sf-form-grid">
+              <label className="grid gap-1">
+                {complaint.type}
+                <select className="rounded border p-2" name="type">
+                  <option>{complaint.customerStock}</option>
+                  <option>{complaint.received}</option>
+                </select>
+              </label>
+              <FormInput
+                autoComplete="organization"
+                id="claim-company"
+                label={complaint.company}
+                maxLength={100}
+                name="company"
+              />
+            </div>
+          </>
+        )}
         <div className="sf-form-grid">
           <FormInput
             autoComplete="name"
@@ -126,6 +166,17 @@ export const ContactForm = ({
             required
             size={fieldSize(compact)}
           />
+          {complaint && (
+            <FormInput
+              autoComplete="tel"
+              id="claim-phone"
+              label={complaint.phone}
+              maxLength={32}
+              name="phone"
+              required
+              type="tel"
+            />
+          )}
           <FormInput
             autoComplete="email"
             id={compact ? "faq-email" : "contact-email"}
@@ -143,32 +194,84 @@ export const ContactForm = ({
             {copy.productQuestion} <strong>{productName}</strong>
           </p>
         )}
-        {!compact && (
-          <FormInput
-            defaultValue={productSubject(productName, copy)}
-            id="contact-subject"
-            label={copy.subject}
-            maxLength={160}
-            name="subject"
-            placeholder={copy.subjectPlaceholder}
-            size="md"
-          />
+        {complaint ? (
+          <>
+            <h2>{complaint.goods}</h2>
+            <div className="sf-form-grid">
+              <FormInput
+                id="claim-order"
+                label={complaint.order}
+                maxLength={64}
+                name="order"
+                required
+              />
+              <FormInput
+                id="claim-code"
+                label={complaint.code}
+                maxLength={100}
+                name="code"
+                required
+              />
+              <FormInput
+                defaultValue="1"
+                id="claim-quantity"
+                label={complaint.quantity}
+                min={0}
+                name="quantity"
+                required
+                step="any"
+                type="number"
+              />
+            </div>
+            <FormTextarea
+              id="claim-reason"
+              label={complaint.reason}
+              maxLength={950}
+              name="reason"
+              required
+              rows={5}
+            />
+            <label>
+              <input name="consent" required type="checkbox" /> {complaint.consent}{" "}
+              <a
+                href="https://www.akros.cz/souhlas-o-zpracovani-osobnich-udaju-pro-reklamaci"
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                &gt;&gt;
+              </a>
+            </label>
+            <p>{copy.complaintNote}</p>
+          </>
+        ) : (
+          <>
+            {!compact && (
+              <FormInput
+                defaultValue={productSubject(productName, copy)}
+                id="contact-subject"
+                label={copy.subject}
+                maxLength={160}
+                name="subject"
+                placeholder={copy.subjectPlaceholder}
+                size="md"
+              />
+            )}
+            <FormTextarea
+              defaultValue={defaultMessage?.slice(0, 1500)}
+              id={compact ? "faq-message" : "contact-message"}
+              label={copy.message}
+              maxLength={1500}
+              name="message"
+              placeholder={copy.messagePlaceholder}
+              required
+              rows={compact ? 4 : 6}
+              size={fieldSize(compact)}
+            />
+            <p>{copy.privacyNote(brand.name)}</p>
+          </>
         )}
-        <FormTextarea
-          defaultValue={defaultMessage?.slice(0, 1500)}
-          id={compact ? "faq-message" : "contact-message"}
-          label={copy.message}
-          maxLength={1500}
-          name="message"
-          placeholder={kind === "COMPLAINT" ? copy.complaintPlaceholder : copy.messagePlaceholder}
-          required
-          rows={compact ? 4 : 6}
-          size={fieldSize(compact)}
-        />
-        <p>{copy.privacyNote(brand.name)}</p>
-        {kind === "COMPLAINT" && <p>{copy.complaintNote}</p>}
         <Button severity="primary" size={compact ? "md" : undefined} type="submit">
-          {pending ? copy.sending : copy.submit}
+          {submitLabel(pending, kind, copy)}
         </Button>
       </fieldset>
       {errorMessage !== "" && <p role="alert">{errorMessage}</p>}

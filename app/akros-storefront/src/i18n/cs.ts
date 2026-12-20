@@ -3,6 +3,7 @@ const formatCount = (value: number) => value.toLocaleString("cs-CZ");
 
 const deliveryTitle = "Doprava a platba";
 const orderDetailTitle = "Detail objednávky";
+const orderNumberLabel = "Číslo objednávky";
 const orderStatusLabel = "Stav objednávky";
 const orderSummary = "Souhrn objednávky";
 const retryLabel = "Zkusit znovu";
@@ -108,7 +109,7 @@ export const cs = {
       pageFiltersNote: "Filtry platí pro objednávky na této stránce.",
       pages: "Stránky objednávek",
       period: "Období",
-      search: "Číslo objednávky",
+      search: orderNumberLabel,
       shown: (visible: number, total: number) =>
         `Zobrazeno ${formatCount(visible)} z ${formatCount(total)} objednávek`,
       state: "Stav",
@@ -713,7 +714,7 @@ export const cs = {
       intro:
         "Toto je testovací platební brána. Žádná skutečná platba ani platební karta se nepoužije.",
       note: "Platební údaje zde nezadáváte. Po potvrzení se výsledek odešle do OntOS a vrátíte se na přehled objednávky.",
-      order: "Číslo objednávky",
+      order: orderNumberLabel,
       pay: "Zaplatit testovací kartou",
       title: "Platba kartou (demo)",
     },
@@ -846,9 +847,23 @@ export const cs = {
   },
   contact: {
     form: {
+      complaint: {
+        code: "Kód produktu",
+        company: "Společnost",
+        consent: "Souhlas o zpracování osobních údajů pro reklamaci",
+        customer: "Zákazník",
+        customerStock: "zboží u zákazníka",
+        goods: "Reklamace zboží",
+        order: orderNumberLabel,
+        phone: "Telefon",
+        quantity: "Počet",
+        reason: "Důvod",
+        received: "přijato od zákazníka",
+        submit: "Odeslat reklamaci",
+        type: "Typ reklamace",
+      },
       complaintNote:
         "Odesláním vznikne úkol pro podporu, nikoli automaticky zaevidovaný reklamační případ.",
-      complaintPlaceholder: "Uveďte číslo objednávky, kód produktu a popis problému.",
       complaintSubject: "Podnět k reklamaci",
       connectionFailed: "Spojení se nezdařilo. Údaje zachovejte a zkuste znovu.",
       contactLegend: "Kontaktní dotaz",

@@ -366,8 +366,10 @@ describe('marketing copy over the production HTTP assembly', () => {
         expect(answer.outcome === 'PUBLISHED' ? answer.blocks.slice(1) : []).toEqual([
           {
             ...ownTest('Held 40 kg'),
-            // The address of a host the Tenant has not allowed is withheld; what the source is stays stated.
-            source: { link: { target: { type: 'external', usable: false }, text: 'record' }, text: 'Our workshop' },
+            source: {
+              link: { target: { type: 'external', url: 'https://lab.example/report', usable: true }, text: 'record' },
+              text: 'Our workshop',
+            },
             subjects: [],
           },
           {
@@ -425,7 +427,7 @@ describe('marketing copy over the production HTTP assembly', () => {
         const ofLinking = yield* dependenciesOf(linking);
         expect(ofPictured).toMatchObject({ assetRefs: [asset], hostKeys: [] });
         expect(ofLinking).toMatchObject({ assetRefs: [] });
-        expect(ofLinking?.hostKeys).toHaveLength(1);
+        expect(ofLinking?.hostKeys).toEqual([]);
 
         const { entries } = yield* set({ context: {} });
         const stated = new Map(

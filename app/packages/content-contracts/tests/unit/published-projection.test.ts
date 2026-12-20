@@ -227,7 +227,7 @@ describe('public projection', () => {
       { contentRef: contentRef(), reason: 'NOT_FOUND', type: 'content', usable: false },
     ],
     ['a Catalog target claimed as verified', { productRef: productRef(), type: 'product', verification: 'VERIFIED' }],
-    ['a URL that is not HTTPS', { type: 'external', url: 'http://example.org/', usable: true }],
+    ['a URL with an unsafe scheme', { type: 'external', url: 'data:text/html,hi', usable: true }],
   ])('refuses %s', (_name, target) => {
     expect(Option.isNone(Schema.decodeUnknownOption(PublishedLinkTargetSchema, strict)(target))).toBe(true);
   });

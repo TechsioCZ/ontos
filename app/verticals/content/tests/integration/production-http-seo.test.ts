@@ -450,7 +450,7 @@ describe('Content SEO and provenance inputs over the production HTTP assembly', 
   );
 
   it.live(
-    '1457-S07/S08/R5 delivers an allowed source with its anchor text and no other once its host is disallowed',
+    '1457-S07/S08/R5 keeps source addresses and anchor text independent of host administration',
     () =>
       Effect.gen(function* externalSources() {
         const content = yield* seoTenant();
@@ -496,11 +496,9 @@ describe('Content SEO and provenance inputs over the production HTTP assembly', 
 
         yield* decideHost('lab.example', false);
         const revoked = yield* sourcesOf;
-        expect(revoked.links).toEqual(
-          anchors.map((anchor) => ({ target: { type: 'external', usable: false }, text: anchor })),
-        );
+        expect(revoked.links).toEqual(allowed.links);
         expect(revoked.hostKeys).toEqual(allowed.hostKeys);
-        expect(revoked.hostKeys).toHaveLength(1);
+        expect(revoked.hostKeys).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

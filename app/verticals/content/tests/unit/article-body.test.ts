@@ -65,7 +65,7 @@ describe('article editing', () => {
   it('keeps wording and supported formatting, never pasted behavior or unsafe links', () => {
     const container = new DOMParser().parseFromString(
       sanitizePaste(
-        '<p class="x" onclick="bad()" style="color:red"><strong>Text</strong><script>bad()</script><style>p{}</style><a href="http://example.org"> slovo</a><u>!</u></p><a href="https://Example.org">Web</a>',
+        '<p class="x" onclick="bad()" style="color:red"><strong>Text</strong><script>bad()</script><style>p{}</style><a href="data:text/plain,example"> slovo</a><u>!</u></p><a href="https://Example.org">Web</a>',
       ),
       'text/html',
     );
@@ -78,13 +78,10 @@ describe('article editing', () => {
   });
   it('uses the contract URL policy including canonicalization', () => {
     expect(externalUrl('https://Example.org:443')).toBe('https://example.org/');
-    for (const url of [
-      'http://example.org',
-      'https://user@example.org',
-      'https://127.0.0.1',
-      '/relative',
-      'mailto:a@example.org',
-    ]) {
+    for (const url of ['http://example.org/', 'https://127.0.0.1/', 'mailto:a@example.org', 'tel:+420123456789']) {
+      expect(externalUrl(url)).toBe(url);
+    }
+    for (const url of ['/relative', 'data:text/plain,example', 'vbscript:msgbox(1)']) {
       expect(externalUrl(url)).toBeNull();
     }
   });

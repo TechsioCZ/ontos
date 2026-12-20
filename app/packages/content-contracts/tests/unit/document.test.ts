@@ -52,7 +52,7 @@ describe('plain text only', () => {
     ['an embed block', { blockId: 'p', type: 'html', value: '<iframe></iframe>' }],
     ['an unknown link target', paragraph('p', linkTo({ href: SCRIPT_URL, type: 'raw' }))],
     ['a script URL', paragraph('p', linkTo(toUrl(SCRIPT_URL)))],
-    ['an insecure URL', paragraph('p', linkTo(toUrl('http://example.org')))],
+    ['an unsafe URL', paragraph('p', linkTo(toUrl('data:text/html,hi')))],
     ['an unlisted media URL', { alt: 'x', blockId: 'm', type: 'mediaPlacement', url: 'https://example.org/a.png' }],
   ])('refuses %s', (_name, block) => {
     expect(accepts(document(block))).toBe(false);

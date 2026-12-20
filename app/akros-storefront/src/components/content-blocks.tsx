@@ -52,7 +52,11 @@ const CatalogLink = async ({ link }: LinkSpan) => {
 
 const linkHref = ({ link }: LinkSpan): { external: boolean; href: string } | undefined => {
   const { target } = link;
-  if (target.type === "external" && target.usable) {
+  if (
+    target.type === "external" &&
+    target.usable &&
+    /^(?:https?:\/\/|mailto:|tel:)/iu.test(target.url)
+  ) {
     return { external: true, href: target.url };
   }
   if (target.type === "content" && target.usable) {
@@ -98,7 +102,7 @@ const SpanText = ({ contacts, span }: { contacts?: boolean; span: Span }) => {
     return span.link.text;
   }
   return href.external ? (
-    <a href={href.href} rel="noopener noreferrer nofollow" target="_blank">
+    <a href={href.href} rel="noopener noreferrer" target="_blank">
       {span.link.text}
     </a>
   ) : (

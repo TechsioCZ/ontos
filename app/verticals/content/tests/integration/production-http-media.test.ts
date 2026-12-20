@@ -389,8 +389,7 @@ describe('Content media placements over the production HTTP assembly', () => {
 
         yield* decideHost('lab.example', false);
         const disallowed = yield* answerOf({ useKey: 'about-us' });
-        expect(disallowed.blocks).toEqual([judged({ type: 'external', usable: false })]);
-        // The host decision moves the link alone: the reference to the asset is the same in both answers.
+        expect(disallowed.blocks).toEqual(allowed.blocks);
         expect(allowed.dependencies['assetRefs']).toEqual([image.assetRef]);
         expect(disallowed.dependencies['assetRefs']).toEqual([image.assetRef]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),

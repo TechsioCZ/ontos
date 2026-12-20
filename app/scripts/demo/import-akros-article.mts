@@ -74,24 +74,13 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   const warnings = new Set<string>();
   const resolve = (href: string) => {
     const link = URL.parse(href, url);
-    if (link && ['www.akros.cz', 'akros.cz'].includes(link.hostname)) {
+    if (link && ['http:', 'https:'].includes(link.protocol) && ['www.akros.cz', 'akros.cz'].includes(link.hostname)) {
       const target = targets.get(link.pathname.slice(1).replace(/\/$/u, ''));
       if (target) {
         return target;
       }
-      if (!pages) {
-        warnings.add(`plain text: ${href}`);
-        return null;
-      }
     }
-    if (
-      pages &&
-      link?.protocol === 'http:' &&
-      ['www.coi.cz', 'www.toptrans.cz', 'www.baliky.cz'].includes(link.hostname)
-    ) {
-      link.protocol = 'https:';
-    }
-    if (link?.protocol === 'https:') {
+    if (link) {
       const external = Schema.decodeUnknownOption(ExternalUrlSchema)(link.href);
       if (Option.isSome(external)) {
         return { type: 'external' as const, url: external.value };

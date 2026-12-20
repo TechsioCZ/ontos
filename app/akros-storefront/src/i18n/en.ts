@@ -4,6 +4,7 @@ import type { Dictionary } from "./index";
 const formatCount = (value: number) => value.toLocaleString("en-GB");
 
 const orderDetailTitle = "Order details";
+const orderNumberLabel = "Order number";
 const orderStatusLabel = "Order status";
 const orderSummary = "Order summary";
 const shippedStatus = "Handed over to the carrier";
@@ -110,7 +111,7 @@ export const en: Dictionary = {
       pageFiltersNote: "Filters apply to the orders on this page.",
       pages: "Order pages",
       period: "Period",
-      search: "Order number",
+      search: orderNumberLabel,
       shown: (visible: number, total: number) =>
         `Showing ${formatCount(visible)} of ${formatCount(total)} orders`,
       state: "Status",
@@ -716,7 +717,7 @@ export const en: Dictionary = {
       fail: "Payment failed",
       intro: "This is a test payment gateway. No real payment or card is used.",
       note: "Do not enter payment details here. After confirmation the outcome is sent to OntOS and you return to the order overview.",
-      order: "Order number",
+      order: orderNumberLabel,
       pay: "Pay with a test card",
       title: "Card payment (demo)",
     },
@@ -846,10 +847,23 @@ export const en: Dictionary = {
   },
   contact: {
     form: {
+      complaint: {
+        code: "Product code",
+        company: "Company",
+        consent: "Consent to processing personal data for the complaint",
+        customer: "Customer",
+        customerStock: "goods with customer",
+        goods: "Product complaint",
+        order: orderNumberLabel,
+        phone: "Phone",
+        quantity: "Quantity",
+        reason: "Reason",
+        received: "received from customer",
+        submit: "Submit complaint",
+        type: "Complaint type",
+      },
       complaintNote:
         "Sending creates a task for our support team, not an automatically registered complaint case.",
-      complaintPlaceholder:
-        "Give the order number, the product code and a description of the problem.",
       complaintSubject: "Complaint request",
       connectionFailed: "The connection failed. Keep the details you entered and try again.",
       contactLegend: "Contact enquiry",

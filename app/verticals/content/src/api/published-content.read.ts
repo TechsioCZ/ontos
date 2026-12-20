@@ -114,8 +114,6 @@ const publishedText = Effect.fnUntraced(function* publishedText(
             ),
           ),
         };
-  const allowedHosts =
-    targets.hosts.length === 0 ? [] : yield* answerableOrUnavailable(services.allowedHosts(targets.hosts));
 
   /** An internal link is usable only when its own use shows the Content it names, published, in this context. */
   const unusableContentLink = (contentId: string, useKey: string) => {
@@ -130,7 +128,7 @@ const publishedText = Effect.fnUntraced(function* publishedText(
   };
 
   const text = publicDocument(document, {
-    judgements: { allowedHosts: new Set(allowedHosts), unusableContentLink },
+    judgements: { unusableContentLink },
     placed,
     tenantId,
   });
