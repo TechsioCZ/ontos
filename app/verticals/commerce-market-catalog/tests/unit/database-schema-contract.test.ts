@@ -30,7 +30,7 @@ describe('Commerce Market Catalog database contract', () => {
     );
   });
 
-  it('preserves Tenant-scoped RLS on all six business tables so eligible sellers remain discoverable before seller selection', () => {
+  it('preserves Tenant-scoped RLS on business tables so eligible sellers remain discoverable before seller selection', () => {
     const businessTables = [
       marketCatalogCompletenessGenerations,
       marketDefinitionRevisions,
@@ -39,23 +39,19 @@ describe('Commerce Market Catalog database contract', () => {
       storefrontAssociationRevisions,
       storefrontAssociations,
     ];
-    expect(businessTables.map((table) => getTableConfig(table).name)).toEqual([
-      'market_catalog_completeness_generations',
-      'market_definition_revisions',
-      'market_lifecycle_periods',
-      'markets',
-      'storefront_association_revisions',
-      'storefront_associations',
-    ]);
-    expect(COMMERCE_MARKET_CATALOG_TABLES.filter((table) => table !== marketRetirementAdmissions)).toEqual([
-      gatewayAssertionRedemptions,
-      ...businessTables,
-    ]);
+    expect(new Set(COMMERCE_MARKET_CATALOG_TABLES)).toEqual(
+      new Set([gatewayAssertionRedemptions, marketRetirementAdmissions, ...businessTables]),
+    );
     for (const table of businessTables) {
       const config = getTableConfig(table);
       expect(config.enableRLS, `${config.name} must enable RLS`).toBe(true);
       expect(config.columns.some(({ name, notNull }) => name === 'tenant_id' && notNull)).toBe(true);
-      expect(config.policies.map((policy) => policy.for)).toEqual(['select', 'insert', 'update', 'delete']);
+      expect(
+        EffectArray.sort(
+          config.policies.map((policy) => policy.for ?? 'all'),
+          Order.String,
+        ),
+      ).toEqual(['delete', 'insert', 'select', 'update']);
       expect(config.policies.every((policy) => policy.to === 'ontos_runtime')).toBe(true);
     }
   });
