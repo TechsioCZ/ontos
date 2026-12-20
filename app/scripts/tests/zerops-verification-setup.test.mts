@@ -48,52 +48,42 @@ const readDelivery = Effect.gen(function* readDeliveryAction() {
   return (yield* Schema.decodeUnknownEffect(Action)(parse(source))).runs.steps;
 });
 
-const fakeCurl = `#!/usr/bin/env bash
-url="\${!#}"
-printf '%s\\n' "$url" >>"$CALLS"
-case "$url" in
-  *ontos-stage-shop*) printf '%s' "\${SHOP_CODE:-200}" ;;
-  *) printf '200' ;;
+const fakeCurl = `#!/bin/bash
+case "\${!#}" in
+  "$STAGE_SHELL_URL") touch "$UNAVAILABLE"; printf '503' ;;
+  "$STAGE_STOREFRONT_URL") test -f "$UNAVAILABLE" && touch "$CONTINUED"; printf '200' ;;
 esac
 `;
 
-it.effect(
-  'requests every public origin under strict Bash and warns, without failing, on one that does not answer',
-  () =>
-    Effect.gen(function* originsAnswer() {
-      const fs = yield* FileSystem.FileSystem;
-      const command = (yield* readDelivery).find((step) => step.name === ORIGINS_CHECK)?.run;
-      if (command === undefined) {
-        return yield* Effect.die('The delivery must check the stage origins');
-      }
-      for (const shop of ['200', '503']) {
-        const directory = yield* fs.makeTempDirectoryScoped();
-        yield* fs.writeFileString(path.join(directory, 'curl'), fakeCurl);
-        yield* fs.chmod(path.join(directory, 'curl'), 0o700);
-        const calls = path.join(directory, 'calls');
-        const result = yield* collectToolingProcess(
-          ChildProcess.make('bash', ['-e', '-u', '-o', 'pipefail', '-c', command], {
-            env: {
-              CALLS: calls,
-              PATH: `${directory}:${yield* Config.String('PATH')}`,
-              SHOP_CODE: shop,
-              STAGE_N1_URL: 'https://ontos-stage-n1.example.test',
-              STAGE_SHELL_URL: 'https://ontos-stage.example.test',
-              STAGE_SHOP_URL: 'https://ontos-stage-shop.example.test',
-              STAGE_STOREFRONT_URL: 'https://ontos-stage-akros.example.test',
-            },
-          }),
-        );
-        expect(result.status, result.stderr).toBe(0);
-        expect((yield* fs.readFileString(calls)).trim().split('\n')).toEqual([
-          'https://ontos-stage.example.test',
-          'https://ontos-stage-akros.example.test',
-          'https://ontos-stage-shop.example.test',
-          'https://ontos-stage-n1.example.test',
-        ]);
-      }
-      return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+it.effect('continues after an HTTP 503 under strict Bash without shop or N1 configuration', () =>
+  Effect.gen(function* originsAnswer() {
+    const fs = yield* FileSystem.FileSystem;
+    const command = (yield* readDelivery).find((step) => step.name === ORIGINS_CHECK)?.run;
+    if (command === undefined) {
+      return yield* Effect.die('The delivery must check the stage origins');
+    }
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const curl = path.join(directory, 'curl');
+    const continued = path.join(directory, 'continued');
+    yield* fs.writeFileString(curl, fakeCurl);
+    yield* fs.chmod(curl, 0o700);
+    const result = yield* collectToolingProcess(
+      ChildProcess.make('/bin/bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', command], {
+        env: {
+          CONTINUED: continued,
+          PATH: `${directory}:/usr/bin:/bin`,
+          STAGE_DELIVERY_SCOPE: 'app-akros',
+          STAGE_SHELL_URL: 'https://ontos-stage.example.test',
+          STAGE_STOREFRONT_URL: 'https://ontos-stage-akros.example.test',
+          UNAVAILABLE: path.join(directory, 'unavailable'),
+        },
+        extendEnv: false,
+      }),
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(yield* fs.exists(continued)).toBe(true);
+    return yield* Effect.void;
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 const HEAD = 'a'.repeat(40);
