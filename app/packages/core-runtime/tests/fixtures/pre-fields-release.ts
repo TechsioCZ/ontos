@@ -74,3 +74,23 @@ export const PRE_FIELDS_RELEASE = {
   ],
   id: 'c97b06d2-b274-87b9-bc4a-2771ccb0da8b',
 } as const;
+
+/**
+ * The same declarations as the demo trunk's release activation published them once it retired capabilities and
+ * before releases carried `fields`: that build's own compiler output (commit e370ba99fc,
+ * `buildDeploymentCatalogRelease`) with one retirement. Its digest covers the retirement; do not regenerate it with a
+ * current compiler.
+ */
+export const PRE_FIELDS_RETIRING_RELEASE = {
+  digest: 'c02b42b9358a1b359419dd30baf78e4c3e6ce50881e365dc0510526ab946e87b',
+  entries: PRE_FIELDS_RELEASE.entries,
+  id: '68854b86-a08f-8963-af28-bb3e119a590d',
+  retired: [
+    {
+      key: 'core.identity.legal-entity.archive',
+      moduleKey: MODULE_KEY,
+      reason: 'Legal entities are no longer archived from the Shell.',
+      retiredIn: 'demo/sales-crm f36521f84d',
+    },
+  ],
+} as const;

@@ -346,7 +346,15 @@ const itemsOfRelease = Effect.fn('AccessReleasePublication.itemsOfRelease')(func
   return plan.success.items;
 });
 
-/** The items one tenant is owed: every release after the oldest one a role of it was saved against. */
+/** A change of a release as the handoff counts it: its release and identity, never the id an item was given. */
+const changeOf = ({ capabilityKey, catalogSnapshotId, kind }: AccessChangeItem): string =>
+  `${catalogSnapshotId}:${changeItemIdentityKey(kind, capabilityKey)}`;
+
+/**
+ * The items one tenant is owed: every release after the oldest one a role of it was saved against, except the
+ * changes it already holds. The demo trunk's release activation recorded items under ids of its own, so a change
+ * held under another id is the same item, as the handoff counts it, and is never written a second time.
+ */
 export const owedItemsOf = Effect.fn('AccessReleasePublication.owedItemsOf')(function* owedItemsOfEffect(
   tenantId: string,
   tenant: AccessReleaseTenant,
@@ -360,7 +368,8 @@ export const owedItemsOf = Effect.fn('AccessReleasePublication.owedItemsOf')(fun
   const items = yield* Effect.forEach(steps, (step) => itemsOfRelease({ ...step, releasesById, tenant, tenantId }), {
     concurrency: 1,
   });
-  return items.flat();
+  const held = new Set(tenant.items.flatMap((item) => (item.tenantId === tenantId ? [changeOf(item)] : [])));
+  return items.flat().filter((item) => !held.has(changeOf(item)));
 });
 
 const recordTenantItems = Effect.fn('AccessReleasePublication.recordTenantItems')(function* recordTenantItemsEffect(
@@ -519,6 +528,10 @@ export const publishAccessCatalogRelease = Effect.fn('AccessReleasePublication.p
         publication.loadTenant(tenantId).pipe(
           Effect.mapError(storeRefusal),
           Effect.flatMap((tenant) => recordTenantItems(tenantId, tenant, history)),
+          // The report names the tenant only; its reason is what the operator acts on before a retry.
+          Effect.tapError((error) =>
+            Effect.logWarning('Novinky stay incomplete for a tenant', { reason: error.reason, tenantId }),
+          ),
           Effect.result,
         ),
       { concurrency: 1 },

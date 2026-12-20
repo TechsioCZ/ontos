@@ -1,14 +1,19 @@
-import { DateTime, Effect, Layer, Result } from 'effect';
+import { DateTime, Effect, Layer, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
 import { buildAccessCatalogRelease, catalogReleaseDigest, catalogReleaseId } from '../../src/access/catalog/release.ts';
+import { stableUuid } from '../../src/access/catalog/stable-id.ts';
+import { requireCompleteHandoff } from '../../src/access/changes/handoff.ts';
+import { changeItemIdentityKey } from '../../src/access/changes/items.ts';
 import { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
-import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
+import { owedItemsOf, publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
 import type { PublishAccessReleaseInput } from '../../src/access/changes/release-publication.ts';
 import { TenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
-import type { CatalogSnapshot } from '../../src/access/model.ts';
+import { AccessChangeItemIdSchema } from '../../src/access/ids.ts';
+import { RoleRevisionSchema } from '../../src/access/model.ts';
+import type { AccessChangeItem, CatalogSnapshot } from '../../src/access/model.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 
 /*
@@ -221,5 +226,59 @@ it.effect('publishes an admission withdrawn since a release that recorded it, wh
       heldAtCurrent: [],
       unpublished: [AGENTS],
     });
+  }),
+);
+
+/* The demo trunk's release activation recorded Novinky items under ids of its own (`ontos.access.release-item`). */
+const TENANT = '11111111-1111-4111-8111-111111111111';
+const ROLE = '22222222-2222-4222-8222-222222222222';
+const OWNER = '33333333-3333-4333-8333-333333333333';
+
+const tenantOn = (pinned: CatalogSnapshot, items: readonly AccessChangeItem[]) =>
+  Effect.gen(function* tenantOnRelease() {
+    const revision = yield* Schema.decodeUnknownEffect(RoleRevisionSchema)({
+      catalogSnapshotId: pinned.id,
+      cells: [],
+      createdAt: pinned.publishedAt,
+      createdBy: OWNER,
+      id: '44444444-4444-4444-8444-444444444444',
+      provenance: 'manual',
+      revision: 1,
+      roleId: ROLE,
+      tenantId: TENANT,
+    });
+    return {
+      installedModuleKeys: new Set(['billing.invoices', 'shell-super-app']),
+      items,
+      revisions: [revision],
+      roles: [],
+    };
+  });
+
+it.effect('owes nothing for a change the tenant already holds under the release activation id', () =>
+  Effect.gen(function* heldUnderActivationIds() {
+    const first = releaseAt(FIRST, 1);
+    const releases = [first, releaseAt(SECOND, 2)];
+    const planned = yield* owedItemsOf(TENANT, yield* tenantOn(first, []), releases);
+    expect(planned.length).toBeGreaterThan(0);
+    // The same changes as the activation recorded them: same release, kind and key, another id.
+    const recorded = planned.map((item) => ({
+      ...item,
+      id: AccessChangeItemIdSchema.make(
+        stableUuid(
+          [
+            'ontos.access.release-item',
+            TENANT,
+            item.catalogSnapshotId,
+            changeItemIdentityKey(item.kind, item.capabilityKey),
+          ].join(':'),
+        ),
+      ),
+    }));
+    expect(recorded.map(({ id }) => id)).not.toEqual(planned.map(({ id }) => id));
+    const tenant = yield* tenantOn(first, recorded);
+    expect(yield* owedItemsOf(TENANT, tenant, releases)).toEqual([]);
+    // The handoff counts them complete, so the publication reports the tenant complete.
+    expect(yield* requireCompleteHandoff(tenant, TENANT, tenant.installedModuleKeys, releases)).toEqual(releases);
   }),
 );
